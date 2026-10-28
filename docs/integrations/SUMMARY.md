@@ -165,6 +165,7 @@
 * [Parallel Choice](block-integrations/parallel/choice.md)
 * [Parallel Score](block-integrations/parallel/score.md)
 * [Parallel Yes No](block-integrations/parallel/yes_no.md)
+* [Perplexity Search Search](block-integrations/perplexity_search/search.md)
 * [Quickbooks Bills](block-integrations/quickbooks/bills.md)
 * [Quickbooks Invoices](block-integrations/quickbooks/invoices.md)
 * [Quickbooks Lookups](block-integrations/quickbooks/lookups.md)
