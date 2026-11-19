@@ -207,6 +207,8 @@ COPY --from=docs-filter /docs /app/docs
 # (e.g., rest, executor, ws, db, scheduler, notification - see [tool.poetry.scripts])
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root
+RUN .venv/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash \
+    backend /app/autogpt_platform/autogpt_libs/autogpt_libs
 
 ENV PORT=8000
 
