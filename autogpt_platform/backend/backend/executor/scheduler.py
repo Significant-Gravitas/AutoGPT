@@ -118,7 +118,6 @@ from backend.copilot.scheduled_chats.notices import (
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
-from backend.data.api_activity import no_plan_report_enabled
 from backend.data.db_accessors import experts_db, orgs_db
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.memory_schedule import ScopeRunKind
@@ -178,6 +177,7 @@ from backend.util.service import (
 )
 from backend.util.settings import Config
 from backend.util.system_jobs import (
+    SCHEDULER_OPERATION_TIMEOUT_SECONDS,
     Jobstores,
     SystemJob,
     SystemJobSource,
@@ -216,7 +216,6 @@ apscheduler_logger.addFilter(PrefixFilter("[Scheduler] [APScheduler]"))
 config = Config()
 
 # Timeout constants
-SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
 # Dream / nightly / community-rebuild operations call into OpenRouter
 # with 50K-token prompts and FalkorDB-backed Leiden passes that
 # legitimately take >5 min. Match the dream lock's 30 min TTL so the
@@ -1752,7 +1751,6 @@ def _morning_briefing_crontab(user_id: str) -> str:
 
 
 _POSTHOG_LIFECYCLE_JOB_ID = "sync_posthog_lifecycles"
-_NO_PLAN_ACTIVITY_REPORT_JOB_ID = "report_no_plan_api_activity"
 RECORDING_PURGE_JOB_ID = "purge_expired_brain_dump_recordings"
 
 
@@ -2398,11 +2396,6 @@ def cleanup_auth_ip_events():
         return await db.delete_expired_ip_events(config.auth_ip_event_retention_days)
 
     run_async(_cleanup())
-
-
-def no_plan_api_activity_report():
-    """Post the daily report of API activity by accounts without a plan."""
-    return run_async(report_no_plan_api_activity())
 
 
 def cleanup_failed_push_subscriptions():
@@ -4585,7 +4578,7 @@ class Scheduler(AppService):
     @expose
     def execute_report_no_plan_api_activity(self):
         """Manually post yesterday's report of no-plan API activity."""
-        return no_plan_api_activity_report()
+        return run_async(report_no_plan_api_activity())
 
     @expose
     def execute_report_stalled_account_erasures(self):
@@ -5380,17 +5373,6 @@ def scheduler_system_jobs(config: Config) -> list[SystemJob]:
             id=_POSTHOG_LIFECYCLE_JOB_ID,
             func=sync_posthog_lifecycles,
             trigger=CronTrigger.from_crontab("15 4 * * *"),
-            max_instances=1,
-            after_start=True,
-            keep_if_unchanged=True,
-        ),
-        # Just after the UTC day it reports ends, and only where an account can be
-        # without a plan; kept like the PostHog sweep, so a late restart still runs it.
-        SystemJob(
-            id=_NO_PLAN_ACTIVITY_REPORT_JOB_ID,
-            func=no_plan_api_activity_report,
-            trigger=CronTrigger(hour=0, minute=5, timezone=ZoneInfo("UTC")),
-            enabled=no_plan_report_enabled(),
             max_instances=1,
             after_start=True,
             keep_if_unchanged=True,

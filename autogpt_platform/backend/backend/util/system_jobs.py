@@ -45,6 +45,8 @@ class SystemJob(BaseModel):
 # A feature's declarations, built from the scheduler's config at each start.
 SystemJobSource = Callable[[Config], list[SystemJob]]
 
+SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+
 _loop_runner: Callable[..., Any] | None = None
 
 

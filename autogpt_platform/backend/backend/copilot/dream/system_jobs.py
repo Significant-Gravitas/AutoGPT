@@ -1,5 +1,5 @@
 """The dream pass system jobs, over every user's passes: the reaper and the
-retention sweep. ``backend/scheduler.py`` lists them for the scheduler."""
+retention sweep. ``backend/scheduler_service.py`` lists them for the scheduler."""
 
 from apscheduler.triggers.cron import CronTrigger
 
