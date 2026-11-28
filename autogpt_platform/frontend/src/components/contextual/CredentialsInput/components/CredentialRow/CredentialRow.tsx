@@ -105,7 +105,7 @@ export function CredentialRow({
       <TypeIcon className="h-5 w-5 shrink-0 text-foreground-emphasis" />
       <div
         className={cn(
-          "relative flex min-w-0 flex-1 flex-nowrap items-center gap-4",
+          "flex min-w-0 flex-1 flex-nowrap items-center gap-4",
           isNodeVariant && "overflow-hidden",
         )}
       >
@@ -124,17 +124,24 @@ export function CredentialRow({
           )}
         </div>
         {!(asSelectTrigger && isNodeVariant) && showMaskedKey && (
-          <Text
-            variant="large"
-            mono
-            tracking="tight"
+          // In the row's flow, so a long name truncates before it rather than
+          // running under it; no taller than the row's icons, and nudged down
+          // because asterisks sit high in their line
+          <div
             className={cn(
-              "absolute top-[65%] -translate-y-1/2 overflow-hidden whitespace-nowrap",
-              asSelectTrigger ? "right-0" : "right-6",
+              "flex h-6 shrink-0 translate-y-[11%] items-center",
+              !asSelectTrigger && "mr-6",
             )}
           >
-            {"*".repeat(MASKED_KEY_LENGTH)}
-          </Text>
+            <Text
+              variant="large"
+              mono
+              tracking="tight"
+              className="whitespace-nowrap"
+            >
+              {"*".repeat(MASKED_KEY_LENGTH)}
+            </Text>
+          </div>
         )}
       </div>
       {(showCaret || (asSelectTrigger && !readOnly)) && (
