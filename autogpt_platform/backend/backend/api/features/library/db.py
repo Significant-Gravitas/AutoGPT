@@ -252,9 +252,9 @@ async def list_library_agents(
             ],
         )
 
-    async def page_with_execution_counts() -> (
-        tuple[list[prisma.models.LibraryAgent], dict[str, int]]
-    ):
+    async def page_with_execution_counts() -> tuple[
+        list[prisma.models.LibraryAgent], dict[str, int]
+    ]:
         """The page, then its graphs' run counts, beside the total and the
         schedules: the counts need only the page."""
         agents = await prisma.models.LibraryAgent.prisma().find_many(
@@ -271,12 +271,14 @@ async def list_library_agents(
         graph_ids = [a.agentGraphId for a in agents if a.agentGraphId]
         return agents, await _fetch_execution_counts(user_id, graph_ids)
 
-    (library_agents, execution_counts), agent_count, schedule_info = (
-        await asyncio.gather(
-            page_with_execution_counts(),
-            prisma.models.LibraryAgent.prisma().count(where=where_clause),
-            _fetch_schedule_info(user_id),
-        )
+    (
+        (library_agents, execution_counts),
+        agent_count,
+        schedule_info,
+    ) = await asyncio.gather(
+        page_with_execution_counts(),
+        prisma.models.LibraryAgent.prisma().count(where=where_clause),
+        _fetch_schedule_info(user_id),
     )
 
     logger.debug(f"Retrieved {len(library_agents)} library agents for user #{user_id}")
@@ -1409,9 +1411,7 @@ async def is_store_listing_version_available_for_install(
           AND slv."submissionStatus" = 'APPROVED'
           AND sl."isDeleted" = false
         {lock_clause}
-        """.format(
-            schema_prefix=schema_prefix, lock_clause=lock_clause
-        ),
+        """.format(schema_prefix=schema_prefix, lock_clause=lock_clause),
     )
     client = tx if tx is not None else prisma.get_client()
     rows = await client.query_raw(query, store_listing_version_id)
@@ -2804,12 +2804,13 @@ async def set_preset_webhook(
         if webhook.user_id != user_id:
             raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
         if current.expertId:
-            organization_id, team_id = (
-                await _resolve_private_expert_tenancy_or_not_found(
-                    user_id,
-                    current.expertId,
-                    f"Preset #{preset_id} not found",
-                )
+            (
+                organization_id,
+                team_id,
+            ) = await _resolve_private_expert_tenancy_or_not_found(
+                user_id,
+                current.expertId,
+                f"Preset #{preset_id} not found",
             )
             if (webhook.organization_id, webhook.team_id) != (
                 organization_id,
