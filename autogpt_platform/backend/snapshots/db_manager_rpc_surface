@@ -85,6 +85,7 @@
   "expert_row_exists": "expert_row_exists",
   "expert_setup_status": "expert_setup_status",
   "fetch_workspace_artifact": "fetch_workspace_artifact",
+  "find_accounts_sharing_an_ip": "find_accounts_sharing_an_ip",
   "find_server_link_owner": "find_server_link_owner",
   "find_suppression": "find_suppression",
   "find_user_link_owner": "find_user_link_owner",
@@ -92,6 +93,7 @@
   "finish_background_turn": "finish_background_turn",
   "forget_scheduled_chat": "forget_scheduled_chat",
   "forget_scope_job": "forget_scope_job",
+  "get_account_created_at": "get_account_created_at",
   "get_active_user_ids_in_timerange": "get_active_user_ids_in_timerange",
   "get_active_versions": "get_active_versions",
   "get_agent": "get_agent",
@@ -1070,7 +1072,8 @@
     "*, session_mode: str | None = None",
     "*, pinned_session_id: str | None = None",
     "*, grants_credentials: bool | None = None",
-    "*, credential_pins: dict[str, backend.copilot.credential_selection.CredentialPin] | None = None"
+    "*, credential_pins: dict[str, backend.copilot.credential_selection.CredentialPin] | None = None",
+    "*, permissions: backend.copilot.permissions.CopilotPermissions | None = None"
    ],
    "returns": "backend.api.features.experts.models.ExpertRoutine"
   },
@@ -1143,6 +1146,15 @@
    ],
    "returns": "backend.platform_linking.models.WorkspaceArtifact | None"
   },
+  "find_accounts_sharing_an_ip": {
+   "params": [
+    "since: datetime.datetime",
+    "until: datetime.datetime",
+    "min_accounts: int",
+    "tiers: list[prisma.enums.SubscriptionTier]"
+   ],
+   "returns": "list[list[str]]"
+  },
   "find_server_link_owner": {
    "params": [
     "platform: str",
@@ -1199,6 +1211,12 @@
     "job_id: str"
    ],
    "returns": "bool"
+  },
+  "get_account_created_at": {
+   "params": [
+    "user_ids: list[str]"
+   ],
+   "returns": "dict[str, datetime.datetime]"
   },
   "get_accuracy_trends_and_alerts": {
    "params": [
