@@ -54,6 +54,8 @@ const test = journeyTest.extend<{ someoneElse: Person }>({
 
 // A template started after its key was removed is refused by the server.
 const TEMPLATE_START = /\/api\/proxy\/api\/library\/presets\/[^/]+\/execute$/;
+// What a key picker reads with no key picked: its placeholder's value.
+const NO_KEY_PICKED = "__none__";
 
 test.describe("credentials journey", () => {
   test("an API key added in Settings → Integrations is listed under its service by name, stays through a reload and a new session, and nobody else can see, read, delete or run with it", async ({
@@ -297,13 +299,14 @@ test.describe("credentials journey: removing a key in use", () => {
     expectedResponses: [{ status: 400, method: "POST", url: TEMPLATE_START }],
   });
 
-  test("removing a key that a workflow, a template and a schedule use warns before it goes, and the run dialog, the template and the builder each say it is gone", async ({
+  test("removing a key that a workflow, a task, a template and a schedule use warns before it goes; the run dialog, the template and the builder each say it is gone, and Rerun on the task names it and runs on another key", async ({
     page,
     journeyUser: _user,
   }, testInfo) => {
     test.setTimeout(120_000);
     const stamp = uniqueStamp();
     const credential = await createAPIKey(page, `Journey key ${stamp}`);
+    let otherKey: Credential | undefined;
     // The test removes the key itself; this covers a failure before then.
     try {
       const workflow = await createWorkflow(
@@ -311,17 +314,20 @@ test.describe("credentials journey: removing a key in use", () => {
         createUniqueAgentName("Journey scraping"),
         credential,
       );
-      const firstRunID = await startedRunID(
-        await startRun(
-          page,
-          workflow,
-          `First ${stamp}`,
-          credentialRef(credential),
-        ),
+      // A task run from the Library on the key, to rerun once it's gone.
+      const firstNote = `First ${stamp}`;
+      const firstRunID = await startFirstTask(
+        page,
+        workflow,
+        firstNote,
+        credential,
       );
-      expect((await waitForRunToEnd(page, workflow, firstRunID)).status).toBe(
-        "COMPLETED",
-      );
+      const firstRun = await waitForRunToEnd(page, workflow, firstRunID);
+      expect(firstRun.status).toBe("COMPLETED");
+      expect(
+        firstRun.credential_inputs?.[workflow.credentialsInput],
+        "the task should run on the key",
+      ).toMatchObject({ id: credential.id });
       const template = await createTemplate(
         page,
         firstRunID,
@@ -344,7 +350,7 @@ test.describe("credentials journey: removing a key in use", () => {
         );
         observe(
           testInfo,
-          `removing a key a workflow, a template and a schedule use, the ` +
+          `removing a key a workflow, a task, a template and a schedule use, the ` +
             `dialog says: "${warning}"; the server answered ${JSON.stringify(answer)}`,
         );
         expect(warning).toContain(
@@ -421,10 +427,61 @@ test.describe("credentials journey: removing a key in use", () => {
           step.getByText(`${credential.title} was removed.`, { exact: false }),
           "the builder should say the step's key was removed",
         ).toBeVisible();
+
+        // Rerun on the task: it sends nothing on the removed key (the guard
+        // would catch the server refusing it), and opens the run form with
+        // the task's inputs instead, naming the key and leaving its field for
+        // the user, who picks another Firecrawl key.
+        otherKey = await createAPIKey(page, `Journey other key ${stamp}`);
+        await openTask(page, workflow, firstRunID);
+        await expect(
+          page.getByText(`${credential.title} (deleted)`, { exact: true }),
+          "the task's input should say its key was deleted",
+        ).toBeVisible();
+        await page.getByRole("button", { name: "Rerun task" }).click();
+        const rerunForm = page.getByRole("dialog", { name: "Rerun task" });
+        await expect(
+          rerunForm.getByText(
+            `A key this task used was deleted: ${credential.title}. Choose another key below to run it again.`,
+            { exact: true },
+          ),
+          "the rerun form should name the key that was removed",
+        ).toBeVisible();
+        await expect(rerunForm.getByTestId("agent-input-note")).toHaveValue(
+          firstNote,
+        );
+        const picker = rerunForm.getByRole("combobox", {
+          name: `Select ${PROVIDER_NAME} credential`,
+        });
+        await expect(
+          picker,
+          "the field should be left for the user to pick",
+        ).toHaveValue(NO_KEY_PICKED);
+        const startTask = rerunForm.getByRole("button", {
+          name: "Start Task",
+          exact: true,
+        });
+        await expect(startTask).toBeDisabled();
+        await picker.selectOption({ label: `${otherKey.title} (API Key)` });
+        const rerunStarted = page.waitForResponse(isRunStart(workflow));
+        await startTask.click();
+        const rerunID = await startedRunID(await rerunStarted);
+        expect(rerunID, "Rerun should start a new task").not.toBe(firstRunID);
+        const rerun = await waitForRunToEnd(page, workflow, rerunID);
+        expect(rerun.status).toBe("COMPLETED");
+        expect(
+          rerun.credential_inputs?.[workflow.credentialsInput],
+          "the new task should run on the key picked",
+        ).toMatchObject({ id: otherKey.id });
+        expect(
+          rerun.outputs,
+          "the new task gets the task's note, and its scrape step never runs",
+        ).toEqual({ reply: [firstNote] });
       } finally {
         await deleteSchedule(page, schedule.id);
       }
     } finally {
+      if (otherKey) await deleteCredential(page, otherKey);
       await deleteCredential(page, credential);
     }
   });
@@ -485,6 +542,38 @@ async function openTemplate(
   await expect(
     page.getByRole("button", { name: "Start task from template" }),
   ).toBeVisible();
+}
+
+/** Starts a workflow's first task from its Library page, on the key the run
+ * dialog offers. */
+async function startFirstTask(
+  page: Page,
+  workflow: Workflow,
+  note: string,
+  credential: Credential,
+) {
+  await page.goto(`/library/agents/${workflow.libraryAgentID}`);
+  await waitForAgentPageLoad(page);
+  const setUp = page.getByRole("button", { name: "Setup your task" });
+  await expect(setUp).toBeVisible();
+  await setUp.click();
+  const dialog = runDialog(page);
+  await expect(
+    dialog.getByText(credential.title, { exact: true }),
+    "the run dialog should offer the key",
+  ).toBeVisible();
+  await dialog.getByTestId("agent-input-note").fill(note);
+  const started = page.waitForResponse(isRunStart(workflow));
+  await dialog.getByRole("button", { name: "Start Task", exact: true }).click();
+  return startedRunID(await started);
+}
+
+async function openTask(page: Page, workflow: Workflow, runID: string) {
+  await page.goto(
+    `/library/agents/${workflow.libraryAgentID}?activeTab=runs&activeItem=${runID}`,
+  );
+  await waitForAgentPageLoad(page);
+  await expect(page.getByRole("button", { name: "Rerun task" })).toBeVisible();
 }
 
 async function startedRunID(response: {
