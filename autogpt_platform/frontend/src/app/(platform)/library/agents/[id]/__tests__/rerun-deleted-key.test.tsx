@@ -214,8 +214,8 @@ interface Setup {
   // The keys /integrations/credentials lists, read again on every request
   savedCredentials?: () =>
     | Array<Record<string, unknown>>
-    | Promise<Array<Record<string, unknown>>>
-    | Response;
+    | Response
+    | Promise<Array<Record<string, unknown>> | Response>;
   // How the server answers a run request
   answerRun?: () => Response | Promise<Response>;
   // The workflow's credential field
@@ -646,6 +646,168 @@ test("a Rerun pressed while the saved keys load opens the form when the server r
   expect(
     await screen.findByRole("dialog", { name: "Rerun task" }),
   ).toBeDefined();
+});
+
+describe("a refusal that comes back before the page has loaded the user's keys", () => {
+  // The platform's own key under an id that doesn't say so: only the saved
+  // keys mark it as the platform's
+  const BUILT_IN_KEY = {
+    id: "6b9fc200-4726-4973-86c9-cd526f5ce5db",
+    provider: "firecrawl",
+    type: "api_key",
+    title: "Firecrawl API Key",
+    is_system: true,
+  };
+
+  // The page's own reads of the user's keys never answer during the test;
+  // the reads made once Rerun is pressed get `answer`, and are counted
+  function keysLoadedOnlyAfterRerun(
+    answer: () =>
+      | Array<Record<string, unknown>>
+      | Response
+      | Promise<Array<Record<string, unknown>> | Response>,
+  ) {
+    let rerunPressed = false;
+    let readsAfterRerun = 0;
+    const pageRead = new Promise<void>((resolve) => {
+      heldAnswers.push(resolve);
+    });
+    return {
+      savedCredentials: async () => {
+        if (!rerunPressed) await pageRead;
+        else readsAfterRerun += 1;
+        return answer();
+      },
+      pressRerun: async () => {
+        rerunPressed = true;
+        await rerun();
+      },
+      readsAfterRerun: () => readsAfterRerun,
+    };
+  }
+
+  async function waitForRunViewWithoutKeys() {
+    expect(await screen.findByText(`Output of ${RUN_ID}`)).toBeDefined();
+    expect(screen.queryByText("Saved keys loaded")).toBeNull();
+  }
+
+  test("the keys are read then, and a deleted key opens the form to pick another", async () => {
+    const keys = keysLoadedOnlyAfterRerun(() => [PLATFORM_KEY, OTHER_KEY]);
+    const { runRequests } = setup({
+      savedCredentials: keys.savedCredentials,
+      answerRun: refusedOverCredentials(`Unknown credentials #${USED_KEY.id}`),
+    });
+    await waitForRunViewWithoutKeys();
+
+    // Nothing is known to be deleted yet, so the rerun is sent
+    await keys.pressRerun();
+
+    await waitFor(() => expect(runRequests).toHaveLength(1));
+    expect(
+      await screen.findByText(
+        "A key this task used was deleted: My Firecrawl key.",
+      ),
+    ).toBeDefined();
+    const form = await screen.findByRole("dialog", { name: "Rerun task" });
+    expect(
+      within(form).getByText(
+        "A key this task used was deleted: My Firecrawl key. Choose another key below to run it again.",
+      ),
+    ).toBeDefined();
+  });
+
+  test("the platform's key is still never called deleted", async () => {
+    const keys = keysLoadedOnlyAfterRerun(() => [BUILT_IN_KEY, OTHER_KEY]);
+    setup({
+      runKey: BUILT_IN_KEY,
+      savedCredentials: keys.savedCredentials,
+      answerRun: refusedOverCredentials(
+        `Unknown credentials #${BUILT_IN_KEY.id}`,
+      ),
+    });
+    await waitForRunViewWithoutKeys();
+
+    await keys.pressRerun();
+
+    expect(await screen.findByText("Failed to start run")).toBeDefined();
+    expect(
+      await screen.findByText(`Unknown credentials #${BUILT_IN_KEY.id}`, {
+        exact: false,
+      }),
+    ).toBeDefined();
+    expect(screen.queryByText(/was deleted/)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Rerun task" })).toBeNull();
+  });
+
+  test("Rerun stays busy while the keys are read, and the form opens once they answer", async () => {
+    let answerRead: (() => void) | undefined;
+    const readHeld = new Promise<void>((resolve) => {
+      answerRead = resolve;
+      heldAnswers.push(resolve);
+    });
+    const keys = keysLoadedOnlyAfterRerun(async () => {
+      await readHeld;
+      return [PLATFORM_KEY, OTHER_KEY];
+    });
+    setup({
+      savedCredentials: keys.savedCredentials,
+      answerRun: refusedOverCredentials(`Unknown credentials #${USED_KEY.id}`),
+    });
+    await waitForRunViewWithoutKeys();
+
+    await keys.pressRerun();
+
+    await waitFor(() => expect(keys.readsAfterRerun()).toBe(1));
+    // Long enough for the refused request to settle: only the read holds it
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(isDisabled("Rerun task", document.body)).toBe(true);
+    answerRead?.();
+    expect(
+      await screen.findByRole("dialog", { name: "Rerun task" }),
+    ).toBeDefined();
+  });
+
+  test("a refusal of a key the task didn't use reads nothing more, and is shown as the server gave it", async () => {
+    // Such as a step's own saved key: the rerun form couldn't replace it
+    const keys = keysLoadedOnlyAfterRerun(() => [PLATFORM_KEY, OTHER_KEY]);
+    setup({
+      savedCredentials: keys.savedCredentials,
+      answerRun: refusedOverCredentials("Unknown credentials #a-steps-own-key"),
+    });
+    await waitForRunViewWithoutKeys();
+
+    await keys.pressRerun();
+
+    expect(await screen.findByText("Failed to start run")).toBeDefined();
+    expect(
+      await screen.findByText("Unknown credentials #a-steps-own-key", {
+        exact: false,
+      }),
+    ).toBeDefined();
+    expect(keys.readsAfterRerun()).toBe(0);
+    expect(screen.queryByRole("dialog", { name: "Rerun task" })).toBeNull();
+  });
+
+  test("when the keys can't be read, the refusal is shown as the server gave it", async () => {
+    const keys = keysLoadedOnlyAfterRerun(() =>
+      HttpResponse.json({ detail: "Unavailable" }, { status: 500 }),
+    );
+    setup({
+      savedCredentials: keys.savedCredentials,
+      answerRun: refusedOverCredentials(`Unknown credentials #${USED_KEY.id}`),
+    });
+    await waitForRunViewWithoutKeys();
+
+    await keys.pressRerun();
+
+    expect(await screen.findByText("Failed to start run")).toBeDefined();
+    expect(
+      await screen.findByText(`Unknown credentials #${USED_KEY.id}`, {
+        exact: false,
+      }),
+    ).toBeDefined();
+    expect(screen.queryByRole("dialog", { name: "Rerun task" })).toBeNull();
+  });
 });
 
 test("when the keys can't be read again, the rerun goes to the server on the task's key", async () => {
