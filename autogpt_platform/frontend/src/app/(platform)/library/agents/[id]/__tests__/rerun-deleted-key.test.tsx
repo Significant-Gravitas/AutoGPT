@@ -660,23 +660,29 @@ describe("a refusal that comes back before the page has loaded the user's keys",
   };
 
   // The page's own reads of the user's keys never answer during the test;
-  // the reads made once Rerun is pressed get `answer`
+  // the reads made once Rerun is pressed get `answer`, and are counted
   function keysLoadedOnlyAfterRerun(
-    answer: () => Array<Record<string, unknown>> | Response,
+    answer: () =>
+      | Array<Record<string, unknown>>
+      | Response
+      | Promise<Array<Record<string, unknown>> | Response>,
   ) {
     let rerunPressed = false;
+    let readsAfterRerun = 0;
     const pageRead = new Promise<void>((resolve) => {
       heldAnswers.push(resolve);
     });
     return {
       savedCredentials: async () => {
         if (!rerunPressed) await pageRead;
+        else readsAfterRerun += 1;
         return answer();
       },
       pressRerun: async () => {
         rerunPressed = true;
         await rerun();
       },
+      readsAfterRerun: () => readsAfterRerun,
     };
   }
 
@@ -730,6 +736,55 @@ describe("a refusal that comes back before the page has loaded the user's keys",
       }),
     ).toBeDefined();
     expect(screen.queryByText(/was deleted/)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Rerun task" })).toBeNull();
+  });
+
+  test("Rerun stays busy while the keys are read, and the form opens once they answer", async () => {
+    let answerRead: (() => void) | undefined;
+    const readHeld = new Promise<void>((resolve) => {
+      answerRead = resolve;
+      heldAnswers.push(resolve);
+    });
+    const keys = keysLoadedOnlyAfterRerun(async () => {
+      await readHeld;
+      return [PLATFORM_KEY, OTHER_KEY];
+    });
+    setup({
+      savedCredentials: keys.savedCredentials,
+      answerRun: refusedOverCredentials(`Unknown credentials #${USED_KEY.id}`),
+    });
+    await waitForRunViewWithoutKeys();
+
+    await keys.pressRerun();
+
+    await waitFor(() => expect(keys.readsAfterRerun()).toBe(1));
+    // Long enough for the refused request to settle: only the read holds it
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(isDisabled("Rerun task", document.body)).toBe(true);
+    answerRead?.();
+    expect(
+      await screen.findByRole("dialog", { name: "Rerun task" }),
+    ).toBeDefined();
+  });
+
+  test("a refusal of a key the task didn't use reads nothing more, and is shown as the server gave it", async () => {
+    // Such as a step's own saved key: the rerun form couldn't replace it
+    const keys = keysLoadedOnlyAfterRerun(() => [PLATFORM_KEY, OTHER_KEY]);
+    setup({
+      savedCredentials: keys.savedCredentials,
+      answerRun: refusedOverCredentials("Unknown credentials #a-steps-own-key"),
+    });
+    await waitForRunViewWithoutKeys();
+
+    await keys.pressRerun();
+
+    expect(await screen.findByText("Failed to start run")).toBeDefined();
+    expect(
+      await screen.findByText("Unknown credentials #a-steps-own-key", {
+        exact: false,
+      }),
+    ).toBeDefined();
+    expect(keys.readsAfterRerun()).toBe(0);
     expect(screen.queryByRole("dialog", { name: "Rerun task" })).toBeNull();
   });
 

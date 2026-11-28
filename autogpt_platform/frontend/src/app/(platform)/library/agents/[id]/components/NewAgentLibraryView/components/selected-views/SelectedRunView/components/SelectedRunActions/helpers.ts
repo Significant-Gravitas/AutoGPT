@@ -51,8 +51,8 @@ export function getDeletedKeys(
   credentials: RunCredentials,
   allProviders: CredentialsProvidersContextType | null,
 ): DeletedKey[] {
-  const savedKeys = getSavedKeys(allProviders);
-  if (!allProviders || !savedKeys) return [];
+  if (!allProviders) return [];
+  const savedKeys = savedKeysOf(allProviders);
   return Object.entries(credentials ?? {}).flatMap(([field, credential]) => {
     if (!credential?.id || isPlatformKey(credential, savedKeys)) return [];
     if (!Object.hasOwn(allProviders, credential.provider)) return [];
@@ -66,7 +66,10 @@ export function getDeletedKeys(
 export function getSavedKeys(
   allProviders: CredentialsProvidersContextType | null,
 ): SavedKey[] | null {
-  if (!allProviders) return null;
+  return allProviders ? savedKeysOf(allProviders) : null;
+}
+
+function savedKeysOf(allProviders: CredentialsProvidersContextType) {
   return Object.values(allProviders).flatMap(
     (provider) => provider?.savedCredentials ?? [],
   );

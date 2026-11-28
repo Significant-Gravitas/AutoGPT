@@ -158,24 +158,17 @@ export function useSelectedRunActions({
   async function confirmDeletedKeys(checkedRun: GraphExecution) {
     const missing = getDeletedKeys(checkedRun.credential_inputs, allProviders);
     if (missing.length === 0) return missing;
-    setIsConfirmingDeletedKeys(true);
-    try {
-      const saved = okData(await getV1ListCredentials());
-      if (!saved) return [];
-      const savedIDs = new Set(saved.map(({ id }) => id));
-      const deleted = missing.filter(({ field }) => {
-        const id = checkedRun.credential_inputs?.[field]?.id;
-        return id === undefined || !savedIDs.has(id);
-      });
-      // The page's own list catches up with what the read found, keys saved
-      // since included, so the form's pickers offer them
-      credentialsActions?.reload();
-      return deleted;
-    } catch {
-      return [];
-    } finally {
-      setIsConfirmingDeletedKeys(false);
-    }
+    const saved = await readSavedKeys();
+    if (!saved) return [];
+    const savedIDs = new Set(saved.map(({ id }) => id));
+    const deleted = missing.filter(({ field }) => {
+      const id = checkedRun.credential_inputs?.[field]?.id;
+      return id === undefined || !savedIDs.has(id);
+    });
+    // The page's own list catches up with what the read found, keys saved
+    // since included, so the form's pickers offer them
+    credentialsActions?.reload();
+    return deleted;
   }
 
   // The run's keys the server refused as unknown. The user's saved keys tell
@@ -186,12 +179,17 @@ export function useSelectedRunActions({
     const savedKeys = getSavedKeys(latestProviders.current);
     if (savedKeys) return getRefusedKeys(error, credentials, savedKeys);
     if (!refusesRunKeys(error, credentials)) return [];
+    return getRefusedKeys(error, credentials, await readSavedKeys());
+  }
+
+  // The user's keys as the server has them now, with Rerun busy meanwhile;
+  // none when the read fails
+  async function readSavedKeys() {
     setIsConfirmingDeletedKeys(true);
     try {
-      const saved = okData(await getV1ListCredentials());
-      return getRefusedKeys(error, credentials, saved ?? null);
+      return okData(await getV1ListCredentials()) ?? null;
     } catch {
-      return [];
+      return null;
     } finally {
       setIsConfirmingDeletedKeys(false);
     }
@@ -201,8 +199,9 @@ export function useSelectedRunActions({
     failedRun: GraphExecution,
     error: unknown,
   ) {
-    // Deleted since the page read the user's keys, e.g. in another tab: they
-    // are read again, and the run form opens to pick another
+    // The server refused one of the run's keys as unknown: it was deleted,
+    // e.g. in another tab. The page's keys are reloaded, and the run form
+    // opens to pick another.
     const refusedKeys = await findRefusedKeys(failedRun, error);
     if (refusedKeys.length > 0) {
       credentialsActions?.reload();
