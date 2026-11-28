@@ -28,7 +28,8 @@ export function RunActions({
     defaultRunType === "manual-trigger";
 
   return (
-    <div className="flex justify-end gap-3">
+    // On a narrow screen, Simulate wraps above the grouped main actions
+    <div className="flex flex-wrap items-center justify-end gap-3">
       {!isTrigger && onSimulate && (
         <Button
           variant="ghost"
@@ -41,15 +42,17 @@ export function RunActions({
           Simulate
         </Button>
       )}
-      {scheduleButton}
-      <Button
-        variant="primary"
-        onClick={onRun}
-        disabled={!isRunReady || isExecuting || isSettingUpTrigger}
-        loading={isExecuting || isSettingUpTrigger}
-      >
-        {isTrigger ? "Set up Trigger" : "Start Task"}
-      </Button>
+      <div className="flex flex-wrap justify-end gap-3">
+        {scheduleButton}
+        <Button
+          variant="primary"
+          onClick={onRun}
+          disabled={!isRunReady || isExecuting || isSettingUpTrigger}
+          loading={isExecuting || isSettingUpTrigger}
+        >
+          {isTrigger ? "Set up Trigger" : "Start Task"}
+        </Button>
+      </div>
     </div>
   );
 }
