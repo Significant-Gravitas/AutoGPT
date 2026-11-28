@@ -44,7 +44,7 @@ function Status({ section }: { section: PageExpertStatus }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-1">
-        <Text variant="body-medium">
+        <Text variant="body" weight="medium">
           {STATUS_LABELS[section.status] ?? section.status}
         </Text>
         <Text variant="body" tone="secondary">
@@ -74,7 +74,7 @@ function Work({ section }: { section: PageExpertWork }) {
           <span className="flex items-center justify-between gap-3">
             <span className="flex min-w-0 items-center gap-2">
               <RunStatusBadge status={item.status} />
-              <Text variant="body-medium" className="truncate">
+              <Text variant="body" weight="medium" className="truncate">
                 {item.workflow_name}
               </Text>
             </span>

@@ -36,13 +36,14 @@ export function PinnedPageMount({ agent, children }: Props) {
               href={`/pages/${mount.page.id}`}
               className="flex items-center px-2"
             >
-              <Text as="span" variant="small-medium">
+              <Text as="span" variant="small" weight="medium">
                 Open in Pages
               </Text>
             </NextLink>
             <Button
               variant="ghost"
               size="xs"
+              shape="sharp"
               onClick={() => mount.actions.unpin?.()}
             >
               Use the standard view

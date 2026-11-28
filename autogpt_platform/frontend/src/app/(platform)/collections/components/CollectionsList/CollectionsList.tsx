@@ -16,7 +16,9 @@ export function CollectionsList() {
   if (!collections.length) {
     return (
       <div className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-6 smooth-shadow-ring-sm">
-        <Text variant="body-medium">No collections yet</Text>
+        <Text variant="body" weight="medium">
+          No collections yet
+        </Text>
         <Text variant="body" tone="secondary">
           A collection is a table of your own. Your workflows fill one with the
           collection blocks, and Otto keeps one when you ask it to track
@@ -44,7 +46,7 @@ function CollectionRow({ collection }: { collection: CollectionInfo }) {
       className="flex items-center justify-between gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm hover:bg-surface-muted"
     >
       <span className="flex min-w-0 flex-col gap-0.5">
-        <Text variant="body-medium" className="truncate">
+        <Text variant="body" weight="medium" className="truncate">
           {collection.name}
         </Text>
         <Text variant="small" tone="secondary">

@@ -39,6 +39,7 @@ function renderParts(parts: MessagePart[], canActOnCards = true) {
         parts={parts}
         messageID="message-1"
         isCurrentlyStreaming={false}
+        isLatestAnswer
         canActOnCards={canActOnCards}
       />
     </CopilotChatActionsProvider>,

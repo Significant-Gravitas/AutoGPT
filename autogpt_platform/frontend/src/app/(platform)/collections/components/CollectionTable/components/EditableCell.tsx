@@ -60,6 +60,7 @@ export function EditableCell({
           {readOnly ? null : (
             <Button
               size="xs"
+              shape="sharp"
               variant="ghost"
               aria-label={`Use the newer value for ${label}`}
               onClick={() => onAccept()}

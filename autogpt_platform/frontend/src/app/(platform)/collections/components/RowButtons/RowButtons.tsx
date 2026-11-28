@@ -18,6 +18,7 @@ export function RowButtons({ buttons, row, rowLabel, actions }: Props) {
         <Button
           key={button.label}
           size="xs"
+          shape="sharp"
           variant="outline"
           aria-label={`${button.label}: ${rowLabel}`}
           loading={actions.isRunning(button, row)}

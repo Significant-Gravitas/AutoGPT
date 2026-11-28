@@ -74,7 +74,8 @@ export function SectionFrame({
         <div className="flex items-center justify-between gap-2">
           {title ? (
             <Text
-              variant="small-medium"
+              variant="small"
+              weight="medium"
               tone="secondary"
               transform="uppercase"
               tracking="caps"
@@ -105,6 +106,7 @@ function Control({ icon, label, disabled, onClick }: ControlProps) {
     <Button
       variant="ghost"
       size="icon-xs"
+      shape="sharp"
       aria-label={label}
       title={label}
       disabled={disabled}

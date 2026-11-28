@@ -27,7 +27,7 @@ export function FieldsPanel({ collectionID, fields }: Props) {
   const panel = useFieldsPanel(collectionID);
   return (
     <section aria-label="Fields" className="flex flex-col gap-2">
-      <Text variant="body-medium" as="h2">
+      <Text variant="body" weight="medium" as="h2">
         Fields
       </Text>
       <Text variant="small" tone="secondary">

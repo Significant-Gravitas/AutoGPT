@@ -57,7 +57,8 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
       data-testid="page-card"
     >
       <Text
-        variant="small-medium"
+        variant="small"
+        weight="medium"
         tone="secondary"
         transform="uppercase"
         tracking="caps"
@@ -73,7 +74,7 @@ export function DesignPage({ part, canAct, isCurrentlyStreaming }: Props) {
       ) : null}
       {output.saved && output.page.id ? (
         <NextLink href={`/pages/${output.page.id}`} className="w-fit underline">
-          <Text as="span" variant="body-medium">
+          <Text as="span" variant="body" weight="medium">
             Open it in Pages
           </Text>
         </NextLink>

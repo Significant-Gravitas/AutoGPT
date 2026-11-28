@@ -63,6 +63,7 @@ export function TableRowView({
             {readOnly ? null : (
               <Button
                 size="icon-xs"
+                shape="sharp"
                 variant="ghost"
                 aria-label={`Delete ${rowLabel}`}
                 onClick={() => table.deleteRow(row)}

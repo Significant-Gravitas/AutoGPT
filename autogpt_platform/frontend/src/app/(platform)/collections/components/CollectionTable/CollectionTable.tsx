@@ -73,6 +73,7 @@ export function CollectionTable({
             <Button
               key={option}
               size="xs"
+              shape="sharp"
               variant={on ? "secondary" : "ghost"}
               aria-pressed={on}
               onClick={() => table.toggleChip(option)}
@@ -112,7 +113,12 @@ export function CollectionTable({
                     isNumeric(column) && "text-right",
                   )}
                 >
-                  <Text as="span" variant="small-medium" tone="secondary">
+                  <Text
+                    as="span"
+                    variant="small"
+                    weight="medium"
+                    tone="secondary"
+                  >
                     {column.field}
                   </Text>
                 </th>

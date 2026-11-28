@@ -28,7 +28,7 @@ export function RowCard({
   const heading = cellText(title, row.values[title.field]) || "Untitled";
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 smooth-shadow-ring-sm">
-      <Text variant="body-medium" className="break-words">
+      <Text variant="body" weight="medium" className="break-words">
         {heading}
       </Text>
       {fields.length ? (

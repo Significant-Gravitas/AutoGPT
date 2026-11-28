@@ -37,7 +37,9 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
             onDrop={() => board.onDrop(column.option)}
           >
             <div className="flex items-center justify-between px-1">
-              <Text variant="small-medium">{name}</Text>
+              <Text variant="small" weight="medium">
+                {name}
+              </Text>
               <Text variant="small" tone="secondary" tabular>
                 {column.total}
               </Text>
