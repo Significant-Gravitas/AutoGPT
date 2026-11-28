@@ -16,13 +16,11 @@ export interface PhoneLayout {
    *  sideways. */
   contentWidth: number;
   /** The outermost boxes, or runs of text, past the screen's right edge
-   *  that widen the page, widest first, and how many more there are. */
+   *  that widen the page, widest first. */
   widening: Widening[];
-  moreWidening: number;
-  /** Visible controls the screen, or a box around them, cuts off, and how
-   *  many more there are. */
+  /** Every visible control the screen, or a box around it, cuts off. Each
+   *  is a problem of its own, so a pin can match each one. */
   cutOff: CutOff[];
-  moreCutOff: number;
 }
 
 export interface Widening {
@@ -43,8 +41,6 @@ export interface CutOff {
 export interface PhoneReadOptions {
   /** How far a box may stick out before it counts: layout rounds. */
   tolerance: number;
-  /** The most boxes of each kind the read names. */
-  most: number;
   /** The window property the read keeps what it found in, for
    *  markPhoneFindings. */
   keepAs: string;
@@ -52,7 +48,6 @@ export interface PhoneReadOptions {
 
 export const PHONE_READ_OPTIONS: PhoneReadOptions = {
   tolerance: 1,
-  most: 5,
   keepAs: "__routeCrawlPhoneFindings",
 };
 
@@ -69,11 +64,6 @@ export function phoneLayoutProblems(
     for (const { what, right } of layout.widening) {
       problems.push(`${scrolls}: ${what} reaches ${right} px`);
     }
-    if (layout.moreWidening > 0) {
-      problems.push(
-        `${scrolls}: ${count(layout.moreWidening, "more box reaches", "more boxes reach")} past the screen`,
-      );
-    }
   }
   for (const { what, by, side, spans, shows } of layout.cutOff) {
     const axis = side === "left" || side === "right" ? "across" : "down";
@@ -83,16 +73,7 @@ export function phoneLayoutProblems(
         `${by === "the screen" ? "the screen" : "that box"} shows ${shows[0]} to ${shows[1]} px`,
     );
   }
-  if (layout.moreCutOff > 0) {
-    problems.push(
-      `${at} ${count(layout.moreCutOff, "more control is", "more controls are")} cut off`,
-    );
-  }
   return problems;
-}
-
-function count(n: number, one: string, many: string) {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 /**
@@ -105,16 +86,16 @@ function count(n: number, one: string, many: string) {
  * overflow, past where scrolling that box can reach. One that is off the
  * screen but can still be tabbed to counts too: that's an accessibility bug
  * as well. Not counted:
- * - a control in a box that scrolls sideways (a strip of chips, a wide
- *   table): a person scrolls to it;
- * - one on a carousel's slide: slides wait outside the carousel's frame
- *   until they're shown;
- * - one clipped by a box that truncates text with an ellipsis or a line
- *   clamp: that cut is the design.
+ * - what a box that scrolls sideways (a strip of chips, a wide table), and
+ *   the boxes and screen outside it, hide across: a person scrolls to it. A
+ *   box inside that one can still cut a control off;
+ * - a control on a carousel's slide: slides wait outside the carousel's
+ *   frame until they're shown;
+ * - what a box truncating its text with an ellipsis or a line clamp hides of
+ *   a link in that text: that cut is the design.
  */
 export function readPhoneLayout({
   tolerance,
-  most,
   keepAs,
 }: PhoneReadOptions): PhoneLayout {
   const CONTROLS =
@@ -327,29 +308,50 @@ export function readPhoneLayout({
     };
   }
 
-  function isSeen(control: Element, box: DOMRect) {
+  function isVisible(control: Element) {
     return (
-      box.width > 1 &&
-      box.height > 1 &&
       control.checkVisibility({
         checkOpacity: true,
         checkVisibilityCSS: true,
-      }) &&
-      !control.closest('[aria-hidden="true"], [inert]')
+      }) && !control.closest('[aria-hidden="true"], [inert]')
     );
+  }
+
+  // The part of the control a person can see: what the boxes truncating its
+  // text show of it, as what they hide is cut by design. Null when that is
+  // 1 px or less either way.
+  function shownPart(control: Element, chain: Element[]) {
+    const box = control.getBoundingClientRect();
+    let { left, right, top, bottom } = box;
+    for (const ancestor of chain.filter(truncatesText)) {
+      const clip = clipBox(ancestor);
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    return right - left > 1 && bottom - top > 1
+      ? { left, right, top, bottom }
+      : null;
   }
 
   // Where the screen, or a box around the control, cuts it off; null when
   // nothing does.
   function cutOffOf(control: Element): Omit<CutOff, "what"> | null {
-    const box = control.getBoundingClientRect();
-    if (!isSeen(control, box)) return null;
+    if (!isVisible(control)) return null;
     if (control.closest('[aria-roledescription="slide"]')) return null;
     const { chain } = clippingChain(control);
-    if (chain.some(scrollsSideways)) return null;
+    const box = shownPart(control, chain);
+    if (!box) return null;
+    // Scrolling the nearest box that scrolls sideways brings any part of the
+    // control into view across, past that box and whatever is outside it.
+    const scroller = chain.findIndex(scrollsSideways);
     const across: [number, number] = [round(box.left), round(box.right)];
     const down: [number, number] = [round(box.top), round(box.bottom)];
-    if (box.left < -tolerance || box.right > screenWidth + tolerance) {
+    if (
+      scroller === -1 &&
+      (box.left < -tolerance || box.right > screenWidth + tolerance)
+    ) {
       return {
         by: "the screen",
         side: box.left < -tolerance ? "left" : "right",
@@ -357,7 +359,7 @@ export function readPhoneLayout({
         shows: [0, screenWidth],
       };
     }
-    for (const ancestor of chain) {
+    for (const [index, ancestor] of chain.entries()) {
       if (truncatesText(ancestor)) continue;
       const style = styleOf(ancestor);
       const clip = clipBox(ancestor);
@@ -372,7 +374,7 @@ export function readPhoneLayout({
       ];
       const showsDown: [number, number] = [round(clip.top), round(clip.bottom)];
       const by = describe(ancestor);
-      if (clipsX(ancestor)) {
+      if (clipsX(ancestor) && (scroller === -1 || index < scroller)) {
         const scrollsX = scrolls(style.overflowX);
         if (box.left < (scrollsX ? start.left : clip.left) - tolerance) {
           return { by, side: "left", spans: across, shows: showsAcross };
@@ -400,23 +402,23 @@ export function readPhoneLayout({
     const cut = cutOffOf(control);
     if (cut) cutOff.push({ control, cut });
   }
-  const found = [
-    ...cutOff.slice(0, most).map(({ control }) => control),
-    ...widening.slice(0, most).map(([element]) => element),
-  ];
-  Object.assign(window, { [keepAs]: found });
+  Object.assign(window, {
+    [keepAs]: [
+      ...cutOff.map(({ control }) => control),
+      ...widening.map(([element]) => element),
+    ],
+  });
   return {
     screenWidth,
     contentWidth,
-    widening: widening.slice(0, most).map(([element, right]) => ({
+    widening: widening.map(([element, right]) => ({
       what: describe(element),
       right: round(right),
     })),
-    moreWidening: Math.max(0, widening.length - most),
-    cutOff: cutOff
-      .slice(0, most)
-      .map(({ control, cut }) => ({ what: describe(control, true), ...cut })),
-    moreCutOff: Math.max(0, cutOff.length - most),
+    cutOff: cutOff.map(({ control, cut }) => ({
+      what: describe(control, true),
+      ...cut,
+    })),
   };
 }
 

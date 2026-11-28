@@ -117,10 +117,14 @@ way, its API quiet counted from the resize, then:
   overflow, past where scrolling that box reaches. One that is off screen but
   can still be tabbed to counts too.
 
-It leaves alone a control in a box that scrolls sideways, on a carousel's
-slide, or in text cut short with an ellipsis or a line clamp, and one a
-person can't see: hidden, transparent, `aria-hidden`, inert, or 1 px or
-smaller. A failing page gets a screenshot at 390 px with what was found
+It leaves alone what a box that scrolls sideways (and the boxes and screen
+outside it) hides across, though a box inside that one can still cut a
+control off; a control on a carousel's slide; what a box truncating its text
+with an ellipsis or a line clamp hides of a link; and a control a person
+can't see: hidden, transparent, `aria-hidden`, inert, or 1 px or smaller.
+Each control and box it finds is a problem of its own, so a pin can match
+each one; a failure lists a page's first ten, and the test's `pages.json` all
+of them. A failing page gets a screenshot at 390 px with what was found
 outlined, attached to its test. A visit that lands on another page by design
 isn't checked, as that page is; one whose other checks left less than 5 s
 of its time is noted "unchecked at phone width". `phone-layout-journey.spec.ts`
@@ -166,9 +170,11 @@ page it opened and found broken still fails.
   depending on what they list, is `showsElsewhere`: their groups note it
   rather than fail on it. A test that opens a pinned page for another
   reason, as the admin Marketplace's clock test does, notes that page's
-  known bugs too. A layout bug the phone check finds is pinned the same way:
-  its pattern matches the check's wording for that bug alone ("its button
-  … is cut off on the right", "it scrolls sideways to … px: div… reaches").
+  known bugs too. A layout bug the phone check finds is pinned the same way,
+  with `atPhoneWidth`: its pattern matches the check's wording for that bug
+  alone ("its button … is cut off on the right", "it scrolls sideways to …
+  px: div… reaches"), and a try whose visit had no time left for the phone
+  check doesn't count.
 - **When the fix lands,** drop the bug from `KNOWN_BUGS` and its visit from
   `REPRODUCTIONS`, and keep a visit that showed it every time as a test of
   its own that must load cleanly: the pages that show an age (#17309,

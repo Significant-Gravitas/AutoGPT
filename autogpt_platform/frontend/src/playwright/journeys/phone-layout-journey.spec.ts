@@ -65,8 +65,17 @@ const CONTROLS_PAGE = `${BASE}
   <a href="#" style="position: absolute; left: -500px; top: 0">Off the screen</a>
   <a href="#" style="position: fixed; right: -40px; top: 60px; width: 100px">Fixed past the edge</a>
 
-  <div class="row" style="overflow-x: auto">
-    <button>Chip one</button><button>Chip two</button><button>Chip three</button><button>Chip four</button>
+  <div style="overflow: hidden">
+    <div class="row" style="overflow-x: auto">
+      <button>Chip one</button><button>Chip two</button><button>Chip three</button><button>Chip four</button>
+    </div>
+  </div>
+  <div style="overflow-x: auto; width: 200px">
+    <div style="width: 600px">
+      <div data-testid="strip-card" style="width: 100px; overflow: hidden">
+        <button style="width: 200px">Clipped inside a strip</button>
+      </div>
+    </div>
   </div>
   <div aria-roledescription="carousel">
     <div style="overflow: hidden">
@@ -92,6 +101,9 @@ const CONTROLS_PAGE = `${BASE}
   </div>
   <p style="width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
     Read <a href="#">a link that the ellipsis cuts short</a>
+  </p>
+  <p style="position: absolute; left: 300px; top: 600px; width: 88px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
+    Read <a href="#">a link that runs far past the screen's edge</a>
   </p>
 </main>`;
 
@@ -154,14 +166,12 @@ test.describe("the route crawl's phone check", () => {
       'button "Clipped by its card", by div[data-testid="card"], right',
       'a "Off the screen", by the screen, left',
       'a "Fixed past the edge", by the screen, right',
+      'button "Clipped inside a strip", by div[data-testid="strip-card"], right',
     ]);
     expect(phoneLayoutProblems(layout)[0]).toBe(
       'at 390 px wide its button "Simulate" is cut off on the left, by div[data-testid="footer"]: ' +
         "it spans 6 to 126 px across, and that box shows 48 to 390 px",
     );
-    expect(
-      phoneLayoutProblems({ ...layout, cutOff: [], moreCutOff: 1 }),
-    ).toEqual(["at 390 px wide 1 more control is cut off"]);
   });
 
   test("outlines what it found for the screenshot, scrolled down to it but not sideways", async ({

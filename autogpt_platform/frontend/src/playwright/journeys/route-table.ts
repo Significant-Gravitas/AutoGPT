@@ -31,6 +31,10 @@ export interface KnownBug {
   /** Other pages can show it too, depending on the data they list. Their
    *  groups don't fail on it: this bug's own test pins it. */
   showsElsewhere?: boolean;
+  /** It shows at phone width, so only a visit that ran the crawl's phone
+   *  check could see it: a try whose other checks left that check no time
+   *  doesn't count. */
+  atPhoneWidth?: boolean;
 }
 
 export interface RouteRule {
@@ -89,7 +93,7 @@ export const INTERMITTENT_BUGS: IntermittentBug[] = [
 // admin shells do this: their ScrollArea clips sideways, and Radix's table
 // wrapper inside it lets the content grow wider than the screen.
 const CUT_OFF_ON_THE_RIGHT =
-  /^at 390 px wide (its .+ is cut off on the right, by the screen: |\d+ more controls? (is|are) cut off$)/;
+  /^at 390 px wide its .+ is cut off on the right, by the screen: /;
 
 // Issues for the layout bugs the phone check found (phone-layout.ts).
 const SETTINGS_CUT_OFF = 17501;
@@ -106,6 +110,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "user",
     what: "on a phone, Account is wider than the screen and its right edge is cut off",
     problem: CUT_OFF_ON_THE_RIGHT,
+    atPhoneWidth: true,
   },
   {
     route: "/settings/integrations",
@@ -113,6 +118,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "user",
     what: "on a phone, Integrations is wider than the screen and its right edge is cut off",
     problem: CUT_OFF_ON_THE_RIGHT,
+    atPhoneWidth: true,
   },
   ...[
     "/admin/diagnostics",
@@ -126,6 +132,7 @@ export const KNOWN_BUGS: KnownBug[] = [
       who: "admin",
       what: "on a phone, the admin page's filters and tables run off the screen",
       problem: CUT_OFF_ON_THE_RIGHT,
+      atPhoneWidth: true,
     }),
   ),
   {
@@ -135,6 +142,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     what: "on a phone, the search results' filter chips run off the screen and the page scrolls sideways",
     problem:
       /^at 390 px wide (it scrolls sideways to \d+ px: |its )button\.flex\.items-center\.gap-2\.5 "(All|Experts|Workflows|Skills|Creators) \d+" (reaches \d+ px$|is cut off on the right, by the screen: )/,
+    atPhoneWidth: true,
   },
   {
     route: "/microsoft-setup",
@@ -143,6 +151,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     what: "on a phone, a long command makes the Microsoft 365 setup page scroll sideways",
     problem:
       /^at 390 px wide (it scrolls sideways to \d+ px: main\.mx-auto\.flex\.max-w-2xl "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\[data-slot="link"\] "[^"]+" is cut off on the right, by the screen: )/,
+    atPhoneWidth: true,
   },
   {
     route: "/library/agents/[id]",
@@ -151,6 +160,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     what: "on a phone, a new workflow's page scrolls sideways: its buttons don't fit",
     problem:
       /^at 390 px wide (it scrolls sideways to \d+ px: div\.my-4\.flex\.min-h-0 "Ready to get started\?[^"]*" reaches \d+ px$|its button\[data-slot="(dialog-trigger|button)"\] "(Setup your task|Edit workflow|Export workflow to file|Delete workflow)" is cut off on the right, by the screen: )/,
+    atPhoneWidth: true,
   },
   {
     route: "/library",
@@ -159,6 +169,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     what: "on a phone, the empty Library's picture makes the page scroll sideways",
     problem:
       /^at 390 px wide it scrolls sideways to \d+ px: div in div\.flex\.flex-col\.items-center "Your library is empty[^"]*" reaches \d+ px$/,
+    atPhoneWidth: true,
   },
 ];
 

@@ -400,24 +400,33 @@ test.describe("route crawl journey", () => {
         // again until the bug shows: the pin then fails every run while the
         // bug is there, and passes every run once it is fixed.
         const results: VisitResult[] = [];
+        // Tries that never looked for a phone layout bug: their visit's other
+        // checks left the phone check no time (route-crawl.ts notes each).
+        const unchecked: VisitResult[] = [];
         for (let tries = 0; tries < REPRODUCE_TRIES; tries++) {
           const [result] = reproduce
             ? await reproduce(fixtures)
             : await crawlAs(fixtures, who, [route]);
           // The crawl ran out of time for this try.
           if (!result.reached) break;
+          if (bug.atPhoneWidth && !lookedAtPhoneWidth(result)) {
+            unchecked.push(result);
+            continue;
+          }
           results.push(result);
           if (result.problems.some((problem) => bug.problem.test(problem))) {
             break;
           }
         }
-        await attachPages(results);
+        await attachPages([...results, ...unchecked]);
         if (results.length === 0) {
           // Noted, as a group notes a page it didn't reach.
-          annotate(
-            "unreached page",
-            `${route} (${who}): the crawl ran out of time before it`,
-          );
+          if (unchecked.length === 0) {
+            annotate(
+              "unreached page",
+              `${route} (${who}): the crawl ran out of time before it`,
+            );
+          }
           return;
         }
         const problems = results.flatMap((result) => result.problems);
@@ -459,6 +468,12 @@ interface PinFixtures {
 
 function reproductionKey({ route, issue }: KnownBug) {
   return `${route} #${issue}`;
+}
+
+// Whether a visit could have shown a phone layout bug: it ran the phone
+// check, or failed a check before it, which its pin then reports.
+function lookedAtPhoneWidth(result: VisitResult) {
+  return result.phoneMs !== null || result.problems.length > 0;
 }
 
 // A pinned bug that a plain visit doesn't show every time gets the visit

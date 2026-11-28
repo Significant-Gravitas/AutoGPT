@@ -124,6 +124,8 @@ const PHONE_API_SETTLE_TIMEOUT_MS = 4_000;
 const PHONE_CHECK_MIN_MS = 5_000;
 const PHONE_READ_RESERVE_MS = 3_000;
 const SCREENSHOT_TIMEOUT_MS = 2_000;
+// The most problems a failure lists for one page.
+const PROBLEMS_SHOWN = 10;
 
 export function planVisit(
   route: string,
@@ -199,15 +201,23 @@ function visitCutoff(startedAt: number, timeout: number) {
     : Infinity;
 }
 
-/** Each page that didn't load cleanly, with what went wrong on it. */
+/** Each page that didn't load cleanly, with what went wrong on it: its
+ *  first problems, as the phone check can find dozens, and how many more
+ *  the test's pages.json lists. */
 export function describeFailures(results: VisitResult[]) {
   return results
     .filter((result) => result.problems.length > 0)
-    .map(
-      ({ visit, problems }) =>
-        `${visit.path} (${visit.session.who}):\n` +
-        problems.map((problem) => `  - ${indent(problem)}`).join("\n"),
-    );
+    .map(({ visit, problems }) => {
+      const lines = problems
+        .slice(0, PROBLEMS_SHOWN)
+        .map((problem) => `  - ${indent(problem)}`);
+      if (problems.length > PROBLEMS_SHOWN) {
+        lines.push(
+          `  - and ${problems.length - PROBLEMS_SHOWN} more, in the test's pages.json`,
+        );
+      }
+      return `${visit.path} (${visit.session.who}):\n${lines.join("\n")}`;
+    });
 }
 
 /** Each visit's page, whom it was for, whether the crawl reached it, how
