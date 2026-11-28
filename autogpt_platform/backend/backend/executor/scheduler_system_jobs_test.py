@@ -16,14 +16,23 @@ from apscheduler.triggers.interval import IntervalTrigger
 from pydantic_core import PydanticUndefined
 from pytest_snapshot.plugin import Snapshot
 
+from backend.data import api_activity
 from backend.executor import scheduler as scheduler_module
 from backend.executor.scheduler import Jobstores, Scheduler
+from backend.util import platform_payment
 from backend.util.settings import Config
 
 FLIPPED_SETTINGS = (
     "auth_identity_orphan_sweep_enabled",
     "account_erasure_sweep_enabled",
     "scheduler_startup_embedding_backfill",
+    "enable_platform_payment",
+)
+# The Config instances the job switches read; each setting is pinned and flipped on all.
+_CONFIGS = (
+    scheduler_module.config,
+    api_activity.config,
+    platform_payment.settings.config,
 )
 # A trigger built without a timezone takes the host's; pinned so the table reads
 # the same on every machine, and named "<local>" in it.
@@ -37,7 +46,8 @@ def test_the_system_job_table(monkeypatch, tmp_path, snapshot: Snapshot):
     for name in FLIPPED_SETTINGS:
         value = not getattr(scheduler_module.config, name)
         with monkeypatch.context() as flip:
-            flip.setattr(scheduler_module.config, name, value)
+            for config in _CONFIGS:
+                flip.setattr(config, name, value)
             flipped = _job_table(tmp_path / name)
         lines.append(f"{name}={value}:")
         for job_id in sorted(default.keys() | flipped.keys()):
@@ -57,7 +67,8 @@ def _pin_settings_to_their_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, field in Config.model_fields.items():
         default = field.get_default(call_default_factory=True)
         if default is not PydanticUndefined:
-            monkeypatch.setattr(scheduler_module.config, name, default)
+            for config in _CONFIGS:
+                monkeypatch.setattr(config, name, default)
 
 
 def _job_table(directory, register_system_tasks: bool = True) -> dict[str, str]:
