@@ -408,6 +408,10 @@ test.describe("credentials journey: removing a key in use", () => {
         // the user. The other Firecrawl key is saved after the page loaded,
         // so the form has to read the saved keys again to offer it.
         otherKey = await createAPIKey(page, `Journey other key ${stamp}`);
+        // The page can open on the schedule instead: it picks one when the
+        // schedules load before the tasks do. So the task is opened from the
+        // Tasks tab.
+        await page.getByRole("tab", { name: /^Tasks\b/ }).click();
         await page.getByTestId(`library-run-item-${firstRunID}`).click();
         await expect(
           page.getByText(`${credential.title} (deleted)`, { exact: true }),
