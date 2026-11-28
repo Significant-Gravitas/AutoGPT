@@ -28,9 +28,7 @@ export function DeleteOwnedDialog({ columns, table }: Props) {
     >
       <Dialog.Content>
         <div className="flex flex-col gap-3">
-          <Text variant="body">
-            {rows} in other collections belong to it, and go with it.
-          </Text>
+          <Text variant="body">{rows} belong to it, and go with it.</Text>
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={table.dismissOwned}>
               Cancel

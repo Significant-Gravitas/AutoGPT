@@ -91,6 +91,8 @@ function CollectionView() {
           type: field.type,
           options: field.options,
           unit: field.unit,
+          target: field.target,
+          many: field.many,
         }))}
         rows={view.rows}
         total={view.total}

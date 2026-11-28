@@ -40,7 +40,7 @@ const DRAFT = {
   library_agent_id: "lib-draft",
   graph_id: "graph-draft",
   graph_version: 3,
-  inputs: { keyword: "keyword" },
+  inputs: { keyword: "keyword", site: "company.domain" },
 };
 
 function idea(id: string, keyword: string, volume: number, status: string) {
@@ -50,6 +50,7 @@ function idea(id: string, keyword: string, volume: number, status: string) {
     pending: {},
     manual_fields: [],
     written_by: "workflow:keyword-ideas",
+    hops: { "company.domain": "tidewell.com" },
     revision: 2,
     created_at: "2026-11-20T09:00:00Z",
     updated_at: "2026-11-21T09:00:00Z",
@@ -188,7 +189,7 @@ test("a card's button runs the workflow with that row's value and rereads when i
 
   await waitFor(() =>
     expect(started).toEqual([
-      { inputs: { keyword: "cohort retention chart" } },
+      { inputs: { keyword: "cohort retention chart", site: "tidewell.com" } },
     ]),
   );
   const readsAfterStart = pageReads;
