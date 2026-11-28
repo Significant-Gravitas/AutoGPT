@@ -7,6 +7,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | Asset             | Official source                                                                                                                                                                  |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `allquiet.png`    | [All Quiet favicon](https://dtwty4t4iqzp9.cloudfront.net/img/favicon-v4/favicon-96x96.png), linked from [allquiet.app](https://allquiet.app)                                     |
+| `asana.png` | [Asana organization logo](https://assets.asana.biz/m/5f083bc48e06e1e2/original/asana-logo-1200x1200.png), linked from [asana.com](https://asana.com); resized to 256x256 |
 | `ayrshare.png`    | [Ayrshare favicon](https://www.ayrshare.com/favicon-196x196.png)                                                                                                                 |
 | `cloudflare.png`  | [Cloudflare developer docs favicon](https://developers.cloudflare.com/favicon.png), linked from [developers.cloudflare.com](https://developers.cloudflare.com)                   |
 | `compass.png`     | [Fieldy app icon](https://www.fieldy.ai/apple-touch-icon.png); the former Compass Wearable domain redirects to Fieldy                                                            |
