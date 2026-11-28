@@ -106,6 +106,17 @@ Transcript:
 {transcript}
 """
 
+# The judge's reply is held to this by the provider, not only asked for in
+# the prompt: given an answer that looks empty or like a placeholder, the
+# model sometimes asked in prose for the real one, which parses as no verdict
+# at all and sends the person to a retry that fails the same way.
+_VERDICT_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {"usable": {"type": "boolean"}},
+    "required": ["usable"],
+    "additionalProperties": False,
+}
+
 _TYPED_PROMPT = """A new user of an automation platform was asked to describe \
 their work and what they'd like automated. They typed the reply below.
 
@@ -247,6 +258,7 @@ async def _semantic_verdict(
             temperature=0,
             max_tokens=100,
             timeout=_TIMEOUT_SECONDS,
+            schema=_VERDICT_SCHEMA,
         )
     except TimeoutError as e:
         return _judge_unavailable("judge_timeout", e)
