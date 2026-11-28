@@ -1,0 +1,211 @@
+"""Each row's change history, written in the same transaction as the change.
+
+A write that changes no value records nothing, so an hourly upsert of the same
+rows leaves the history as it was. A row keeps its newest ``MAX_CHANGES_PER_ROW``
+records; deleting it removes them and leaves one "deleted" record on the
+collection for ``DELETED_RECORD_DAYS``.
+"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from prisma.models import Collection, CollectionRow, CollectionRowChange
+
+from backend.data.db import execute_raw_with_schema
+from backend.util.json import SafeJson
+
+from . import titles
+from .fields import stored_fields
+from .model import (
+    DELETED_RECORD_DAYS,
+    MAX_CHANGE_VALUE_CHARS,
+    MAX_CHANGES_PER_ROW,
+    ChangeKind,
+    CollectionField,
+    FieldChange,
+    FieldType,
+    RowChange,
+    Writer,
+)
+
+
+async def created(tx: Any, row: CollectionRow, collection: Collection) -> None:
+    changes = await _diff(tx, {}, _data(row.data), collection)
+    await _record(tx, row, collection, row.writtenBy, "created", changes)
+
+
+async def saved(
+    tx: Any,
+    before: CollectionRow,
+    after: CollectionRow,
+    collection: Collection,
+    *,
+    accepted: bool = False,
+) -> None:
+    """The values a save changed, and any newer value it held back."""
+    old, new = _data(before.data), _data(after.data)
+    changed = await _diff(tx, old, new, collection)
+    if changed:
+        kind: ChangeKind = "accepted" if accepted else "changed"
+        await _record(tx, after, collection, after.writtenBy, kind, changed)
+    if accepted:
+        return
+    was, held = _data(before.pending), _data(after.pending)
+    newly = {k: v for k, v in held.items() if was.get(k) != v}
+    held_changes = await _diff(tx, {k: new.get(k) for k in newly}, newly, collection)
+    if held_changes:
+        await _record(tx, after, collection, after.writtenBy, "held", held_changes)
+
+
+async def links_cleared(
+    tx: Any,
+    before: CollectionRow,
+    after: dict[str, Any],
+    collection: Collection,
+    writer: Writer,
+) -> None:
+    changes = await _diff(tx, _data(before.data), after, collection)
+    if changes:
+        await _record(tx, before, collection, writer, "link_cleared", changes)
+
+
+async def deleted(
+    tx: Any,
+    rows: list[CollectionRow],
+    collections: dict[str, Collection],
+    writer: Writer,
+) -> None:
+    """One record per deleted row, kept on its collection after the row is gone."""
+    if not rows:
+        return
+    await CollectionRowChange.prisma(tx).create_many(
+        data=[
+            {
+                "rowId": None,
+                "collectionId": row.collectionId,
+                "userId": row.userId,
+                "writer": writer,
+                "kind": "deleted",
+                "changes": SafeJson({}),
+                "rowTitle": titles.row_title(collections[row.collectionId], row),
+            }
+            for row in rows
+            if row.collectionId in collections
+        ]
+    )
+
+
+async def row_history(
+    user_id: str, row_id: str, limit: int = MAX_CHANGES_PER_ROW
+) -> list[RowChange]:
+    found = await CollectionRowChange.prisma().find_many(
+        where={"userId": user_id, "rowId": row_id},
+        order=[{"at": "desc"}, {"id": "desc"}],
+        take=limit,
+    )
+    return [_change(c) for c in found]
+
+
+async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChange]:
+    """The collection's newest changes, deleted rows included while they last."""
+    cutoff = datetime.now(UTC) - timedelta(days=DELETED_RECORD_DAYS)
+    await CollectionRowChange.prisma().delete_many(
+        where={
+            "userId": user_id,
+            "collectionId": collection_id,
+            "rowId": None,
+            "at": {"lt": cutoff},
+        }
+    )
+    found = await CollectionRowChange.prisma().find_many(
+        where={"userId": user_id, "collectionId": collection_id},
+        order=[{"at": "desc"}, {"id": "desc"}],
+        take=limit,
+    )
+    return [_change(c) for c in found]
+
+
+async def _record(
+    tx: Any,
+    row: CollectionRow,
+    collection: Collection,
+    writer: Writer,
+    kind: ChangeKind,
+    changes: dict[str, FieldChange],
+) -> None:
+    await CollectionRowChange.prisma(tx).create(
+        data={
+            "rowId": row.id,
+            "collectionId": row.collectionId,
+            "userId": row.userId,
+            "writer": writer,
+            "kind": kind,
+            "changes": SafeJson({k: v.model_dump() for k, v in changes.items()}),
+            "rowTitle": titles.row_title(collection, row),
+        }
+    )
+    await execute_raw_with_schema(
+        'DELETE FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 AND "id" '
+        'NOT IN (SELECT "id" FROM {schema_prefix}"CollectionRowChange" WHERE "rowId" = $1 '
+        f'ORDER BY "at" DESC, "id" DESC LIMIT {MAX_CHANGES_PER_ROW})',
+        row.id,
+        client=tx,
+    )
+
+
+async def _diff(
+    tx: Any, old: dict[str, Any], new: dict[str, Any], collection: Collection
+) -> dict[str, FieldChange]:
+    """Each field whose value differs, cut to size; a link keeps the titles it
+    named then, since a row it named may be gone by the time anyone reads it."""
+    fields = {f.name: f for f in stored_fields(collection.fields)}
+    names = [n for n in dict.fromkeys([*old, *new]) if old.get(n) != new.get(n)]
+    linked = [n for n in names if _is_link(fields.get(n))]
+    ids = {i for n in linked for v in (old.get(n), new.get(n)) for i in _ids(v)}
+    named = await titles.titles(tx, collection.userId, list(ids)) if ids else {}
+    return {
+        name: FieldChange(
+            old=_shown(fields.get(name), old.get(name), named),
+            new=_shown(fields.get(name), new.get(name), named),
+        )
+        for name in names
+    }
+
+
+def _shown(field: CollectionField | None, value: Any, named: dict[str, str]) -> Any:
+    if _is_link(field) and value is not None:
+        shown = [named.get(i, titles.UNTITLED) for i in _ids(value)]
+        return shown if isinstance(value, list) else (shown[0] if shown else None)
+    if isinstance(value, str):
+        return value[:MAX_CHANGE_VALUE_CHARS]
+    if isinstance(value, list):
+        return [v[:MAX_CHANGE_VALUE_CHARS] if isinstance(v, str) else v for v in value]
+    return value
+
+
+def _is_link(field: CollectionField | None) -> bool:
+    return field is not None and field.type is FieldType.LINK
+
+
+def _ids(value: Any) -> list[str]:
+    if value is None:
+        return []
+    return [str(v) for v in value] if isinstance(value, list) else [str(value)]
+
+
+def _change(record: CollectionRowChange) -> RowChange:
+    return RowChange.model_validate(
+        {
+            "id": record.id,
+            "at": record.at,
+            "row_id": record.rowId,
+            "row_title": record.rowTitle,
+            "writer": record.writer,
+            "kind": record.kind,
+            "changes": record.changes if isinstance(record.changes, dict) else {},
+        }
+    )
+
+
+def _data(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}

@@ -1,0 +1,75 @@
+import type { CollectionField } from "@/app/api/__generated__/models/collectionField";
+import type { CollectionInfo } from "@/app/api/__generated__/models/collectionInfo";
+import type { RowChange } from "@/app/api/__generated__/models/rowChange";
+import {
+  cellText,
+  rowText,
+  type TableColumn,
+  type TableRow,
+} from "../CollectionTable/helpers";
+
+export function rowHref(collectionID: string, rowID: string) {
+  return `/collections/${collectionID}/rows/${rowID}`;
+}
+
+export function columnsOf(fields: CollectionField[]): TableColumn[] {
+  return fields.map((field) => ({
+    field: field.name,
+    type: field.type,
+    options: field.options,
+    unit: field.unit,
+    target: field.target,
+    many: field.many,
+  }));
+}
+
+/** The row's name: its title field, else its key, else its first text field. */
+export function rowTitle(
+  info: CollectionInfo,
+  columns: TableColumn[],
+  row: TableRow,
+) {
+  const names = [info.title_field, info.key_field];
+  const column =
+    columns.find((c) => names.includes(c.field)) ??
+    columns.find((c) => c.type === "text");
+  return (column ? rowText(column, row) : "") || row.key || "Untitled";
+}
+
+/** Who wrote a value, a note or a change, as the owner reads it. */
+export function writerLabel(writer: string) {
+  if (writer === "user") return "You";
+  if (writer === "otto") return "Otto";
+  if (writer.startsWith("expert:")) return "Your expert";
+  return "A workflow";
+}
+
+/** One line per field a change touched, or one line for the whole row. */
+export function changeLines(change: RowChange, columns: TableColumn[]) {
+  const who = writerLabel(change.writer);
+  if (change.kind === "deleted") return [`${who} deleted ${change.row_title}`];
+  if (change.kind === "created") return [`${who} added ${change.row_title}`];
+  return Object.entries(change.changes ?? {}).map(([field, values]) => {
+    const column = columns.find((c) => c.field === field);
+    const was = shown(column, values.old);
+    const now = shown(column, values.new);
+    if (change.kind === "held") {
+      return `${who} has a newer ${field}, waiting for you: ${now}`;
+    }
+    if (change.kind === "accepted")
+      return `You used the newer ${field}: ${now}`;
+    if (change.kind === "link_cleared") {
+      return `${field} no longer links to ${was}, which was deleted`;
+    }
+    return `${who} changed ${field} from ${was} to ${now}`;
+  });
+}
+
+function shown(column: TableColumn | undefined, value: unknown) {
+  if (value === null || value === undefined || value === "") return "nothing";
+  if (column?.type === "link") {
+    return Array.isArray(value) ? value.map(String).join(", ") : String(value);
+  }
+  const text = column ? cellText(column, value) : String(value);
+  return text || "nothing";
+}

@@ -2,7 +2,7 @@ import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { cn } from "@/lib/utils";
-import { Delete02Icon } from "@hugeicons/core-free-icons";
+import { ArrowExpand01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
 import { RowButtons } from "../../RowButtons/RowButtons";
 import type { useRowButtons } from "../../RowButtons/useRowButtons";
 import {
@@ -21,6 +21,7 @@ export function TableRowView({
   table,
   buttons,
   runs,
+  onOpen,
 }: {
   row: TableRow;
   columns: TableColumn[];
@@ -28,6 +29,7 @@ export function TableRowView({
   table: ReturnType<typeof useCollectionTable>;
   buttons: PageButton[];
   runs: ReturnType<typeof useRowButtons>;
+  onOpen?(): void;
 }) {
   const rowLabel = (columns[0] ? rowText(columns[0], row) : "") || "this row";
   return (
@@ -59,6 +61,17 @@ export function TableRowView({
               rowLabel={rowLabel}
               actions={runs}
             />
+            {onOpen ? (
+              <Button
+                size="icon-xs"
+                shape="sharp"
+                variant="ghost"
+                aria-label={`Open ${rowLabel}`}
+                onClick={onOpen}
+              >
+                <Icon icon={ArrowExpand01Icon} size={16} />
+              </Button>
+            ) : null}
             {readOnly ? null : (
               <Button
                 size="icon-xs"

@@ -24,6 +24,7 @@ from backend.api.model import CreateGraph
 from backend.api.rest_api import app as rest_app
 from backend.blocks.collections import (
     INSTALLED_REFUSAL,
+    AddNoteToCollectionRowBlock,
     AddToCollectionBlock,
     FindCollectionRowsBlock,
     GetCollectionRowBlock,
@@ -558,3 +559,121 @@ async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
     assert kept["total"] == 2
     assert deleted.status_code == 204
     assert [r["key"] for r in left["rows"]] == ["Customs fee"]
+
+
+async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_block(
+    server: SpinTestServer, client, ledger
+):
+    http, _ = client
+    user_id, collection = ledger
+    base = f"/api/collections/{collection}"
+    row = await collections_db.get_row(user_id, collection, key="INV-3")
+    assert row is not None
+    await collections_db.update_row(
+        user_id,
+        collection,
+        {"amount": 340},
+        writer=workflow_writer("graph-intake"),
+        key="INV-3",
+    )
+
+    added = await http.post(
+        f"{base}/rows/{row.id}/notes", json={"body": "Asked Lumen for a credit note."}
+    )
+    assert added.status_code == 200, added.text
+    tool = CollectionsTool()
+    session = await create_chat_session(user_id, dry_run=False)
+    with patch(
+        f"{CollectionsTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        await tool.execute(
+            user_id,
+            session,
+            "c-note",
+            action="add_note",
+            collection="Invoices",
+            key="INV-3",
+            body="Lumen confirmed the credit note.",
+        )
+        described = await tool.execute(
+            user_id,
+            session,
+            "c-row",
+            action="describe_row",
+            collection="Invoices",
+            key="INV-3",
+        )
+    output = described.output
+    thread = json.loads(output) if isinstance(output, str) else output
+    assert [n["body"] for n in thread["row"]["notes"]] == [
+        "Lumen confirmed the credit note.",
+        "Asked Lumen for a credit note.",
+    ]
+    assert [n["author"] for n in thread["row"]["notes"]] == ["otto", "user"]
+
+    mine = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), user_id
+    )
+    theirs = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), await _user()
+    )
+    block = AddNoteToCollectionRowBlock()
+
+    async def run(graph_id: str) -> dict[str, Any]:
+        data = block.input_schema(
+            collection="Invoices", key="INV-3", note="Booked the credit."
+        )
+        return dict(
+            [
+                output
+                async for output in block.run(
+                    data,
+                    user_id=user_id,
+                    graph_id=graph_id,
+                    node_exec_id=str(uuid.uuid4()),
+                    execution_context=ExecutionContext(user_id=user_id),
+                )
+            ]
+        )
+
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        with pytest.raises(CollectionError, match="installed"):
+            await run(theirs.id)
+        assert (await run(mine.id))["row_id"] == row.id
+
+    detail = (await http.get(f"{base}/rows/{row.id}")).json()
+    assert [n["author"] for n in detail["notes"]] == [
+        workflow_writer(mine.id),
+        "otto",
+        "user",
+    ]
+    assert [(c["kind"], c["changes"]) for c in detail["history"]] == [
+        ("changed", {"amount": {"old": 3400, "new": 340}}),
+        ("created", detail["history"][1]["changes"]),
+    ]
+    history = (await http.get(f"{base}/rows/{row.id}/history")).json()
+    assert [c["id"] for c in history] == [c["id"] for c in detail["history"]]
+
+    note_id = detail["notes"][0]["id"]
+    assert (
+        await http.delete(f"{base}/rows/{row.id}/notes/{note_id}")
+    ).status_code == 204
+    assert (
+        await http.delete(f"{base}/rows/{row.id}/notes/{note_id}")
+    ).status_code == 404
+    assert len((await http.get(f"{base}/rows/{row.id}/notes")).json()) == 2
+    assert (
+        await http.post(f"{base}/rows/{row.id}/notes", json={"body": ""})
+    ).status_code == 422
+
+    deleted = await http.delete(f"{base}/rows/{row.id}")
+    assert deleted.status_code == 204
+    activity = (await http.get(f"{base}/activity", params={"limit": 5})).json()
+    assert (activity[0]["kind"], activity[0]["row_title"], activity[0]["writer"]) == (
+        "deleted",
+        "INV-3",
+        "user",
+    )
+    assert (await http.get(f"{base}/rows/{row.id}")).status_code == 404

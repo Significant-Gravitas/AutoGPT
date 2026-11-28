@@ -20,6 +20,7 @@ from backend.data.collections.model import (
 )
 
 from .collection_design import (
+    CollectionActivitySection,
     CollectionBoardSection,
     CollectionCardsSection,
     CollectionChartSection,
@@ -31,6 +32,7 @@ from .collection_design import (
 from .resolved import (
     BoardColumn,
     PageButton,
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -80,6 +82,11 @@ async def resolve_collection(
     if isinstance(section, CollectionCardsSection):
         return await _cards(
             section, source, user_id, today, by_name, keep, buttons, base
+        )
+    if isinstance(section, CollectionActivitySection):
+        changes = await source.activity(user_id, section.limit)
+        return PageCollectionActivity(
+            kind="collection_activity", changes=changes, **base
         )
     assert isinstance(section, CollectionChartSection)
     return await _chart(section, source, user_id, today, by_name, base)

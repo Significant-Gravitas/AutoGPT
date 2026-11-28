@@ -115,12 +115,20 @@ class CollectionChartSection(_OnCollection):
     filter: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
 
 
+class CollectionActivitySection(_OnCollection):
+    """The collection's newest changes, each opening its row."""
+
+    kind: Literal["collection_activity"]
+    limit: int = Field(default=10, ge=5, le=30)
+
+
 CollectionSection = (
     CollectionTableSection
     | CollectionNumbersSection
     | CollectionBoardSection
     | CollectionCardsSection
     | CollectionChartSection
+    | CollectionActivitySection
 )
 _WITH_BUTTONS = (CollectionTableSection, CollectionBoardSection, CollectionCardsSection)
 

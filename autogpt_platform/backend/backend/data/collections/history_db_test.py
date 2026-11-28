@@ -1,0 +1,295 @@
+"""Row history and notes against a real Postgres: the kind and the old and new
+values each write path records, the cap on both, and what a delete leaves."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from prisma.models import CollectionRowChange
+
+from backend.data.user import get_or_create_user
+from backend.util.test import SpinTestServer
+
+from . import db, notes
+from .model import (
+    MAX_CHANGES_PER_ROW,
+    CollectionError,
+    CollectionNotFoundError,
+    FieldSpec,
+    FieldType,
+    RowChange,
+    workflow_writer,
+)
+from .schema import SchemaChange
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+SYNC = workflow_writer("graph-ledger-sync")
+TEXT, NUMBER, LINK = FieldType.TEXT, FieldType.NUMBER, FieldType.LINK
+
+
+@pytest.fixture
+async def user_id(server: SpinTestServer) -> str:
+    return await _user()
+
+
+@pytest.fixture
+async def ledger(user_id: str) -> str:
+    created = await db.create_collection(
+        user_id,
+        "Invoices",
+        [
+            FieldSpec(name="invoice", type=TEXT),
+            FieldSpec(name="amount", type=NUMBER),
+            FieldSpec(name="memo", type=TEXT),
+        ],
+        key_field="invoice",
+    )
+    await db.write_rows(
+        user_id, "Invoices", [{"invoice": "INV-7", "amount": 3400}], writer=SYNC
+    )
+    return created.id
+
+
+async def test_each_write_path_records_its_kind_with_the_old_and_new_values(
+    user_id: str, ledger: str
+):
+    row = await db.get_row(user_id, ledger, key="INV-7")
+    assert row is not None
+    edited = await db.edit_row(
+        user_id, ledger, row.id, {"amount": 340}, based_on=row.revision
+    )
+    await db.write_rows(
+        user_id,
+        "Invoices",
+        [{"invoice": "INV-7", "amount": 3500}],
+        writer=SYNC,
+        match_on_key=True,
+    )
+    held = await db.get_row(user_id, ledger, row_id=row.id)
+    assert held is not None and held.pending == {"amount": 3500}
+    await db.accept_pending_values(
+        user_id, ledger, row.id, ["amount"], based_on=held.revision
+    )
+
+    changes = await db.row_history(user_id, ledger, row.id)
+    assert [(c.kind, c.writer) for c in changes] == [
+        ("accepted", "user"),
+        ("held", SYNC),
+        ("changed", "user"),
+        ("created", SYNC),
+    ]
+    assert _values(changes[0]) == {"amount": (340, 3500)}
+    assert _values(changes[1]) == {"amount": (340, 3500)}
+    assert _values(changes[2]) == {"amount": (3400, 340)}
+    assert _values(changes[3]) == {"invoice": (None, "INV-7"), "amount": (None, 3400)}
+    assert {c.row_title for c in changes} == {"INV-7"}
+    assert edited.revision > row.revision
+
+
+async def test_a_write_that_changes_nothing_records_nothing(user_id: str, ledger: str):
+    for _ in range(3):
+        await db.write_rows(
+            user_id,
+            "Invoices",
+            [{"invoice": "INV-7", "amount": 3400}],
+            writer=SYNC,
+            match_on_key=True,
+        )
+    row = await db.get_row(user_id, ledger, key="INV-7")
+    assert row is not None
+    await db.edit_row(user_id, ledger, row.id, {"amount": 3400}, based_on=row.revision)
+
+    changes = await db.row_history(user_id, ledger, row.id)
+    assert [c.kind for c in changes] == ["created"]
+
+
+async def test_a_row_keeps_its_newest_changes_and_drops_the_oldest(
+    user_id: str, ledger: str
+):
+    for n in range(MAX_CHANGES_PER_ROW):
+        await db.update_row(
+            user_id, "Invoices", {"memo": f"pass {n}"}, writer=SYNC, key="INV-7"
+        )
+
+    row = await db.get_row(user_id, ledger, key="INV-7")
+    assert row is not None
+    changes = await db.row_history(user_id, ledger, row.id)
+    assert len(changes) == MAX_CHANGES_PER_ROW
+    assert "created" not in {c.kind for c in changes}
+    assert _values(changes[0]) == {
+        "memo": (f"pass {MAX_CHANGES_PER_ROW - 2}", f"pass {MAX_CHANGES_PER_ROW - 1}")
+    }
+    stored = await CollectionRowChange.prisma().count(where={"rowId": row.id})
+    assert stored == MAX_CHANGES_PER_ROW
+
+
+async def test_long_text_is_cut_in_the_record_and_kept_in_the_row(
+    user_id: str, ledger: str
+):
+    memo = "x" * 900
+    row = await db.update_row(
+        user_id, "Invoices", {"memo": memo}, writer=SYNC, key="INV-7"
+    )
+
+    (latest, *_) = await db.row_history(user_id, ledger, row.id)
+    assert row.values["memo"] == memo
+    assert latest.changes["memo"].new == "x" * 200
+
+
+async def test_a_deleted_row_leaves_one_record_on_its_collection_for_30_days(
+    user_id: str, ledger: str
+):
+    await db.write_rows(
+        user_id, "Invoices", [{"invoice": "INV-8", "amount": 90}], writer=SYNC
+    )
+    row = await db.get_row(user_id, ledger, key="INV-7")
+    assert row is not None
+    assert await db.delete_rows(user_id, "Invoices", keys=["INV-7"], writer=SYNC) == 1
+
+    assert await CollectionRowChange.prisma().count(where={"rowId": row.id}) == 0
+    activity = await db.collection_activity(user_id, ledger)
+    assert [(c.kind, c.row_title, c.row_id, c.writer) for c in activity][:1] == [
+        ("deleted", "INV-7", None, SYNC)
+    ]
+    assert {c.row_title for c in activity} == {"INV-7", "INV-8"}
+
+    await CollectionRowChange.prisma().update_many(
+        where={"collectionId": ledger, "rowId": None},
+        data={"at": datetime.now(UTC) - timedelta(days=31)},
+    )
+    activity = await db.collection_activity(user_id, ledger)
+    assert [c.kind for c in activity] == ["created"]
+
+
+async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
+    companies = await db.create_collection(
+        user_id,
+        "Companies",
+        [FieldSpec(name="domain", type=TEXT), FieldSpec(name="name", type=TEXT)],
+        key_field="domain",
+    )
+    await db.change_schema(user_id, companies.id, SchemaChange(title_field="name"))
+    await db.write_rows(
+        user_id,
+        "Companies",
+        [{"domain": "tidewell.com", "name": "Tidewell"}],
+        writer=SYNC,
+    )
+    deals = await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="company", type=LINK, target=companies.id),
+        ],
+        key_field="deal",
+    )
+    await db.write_rows(
+        user_id,
+        "Deals",
+        [{"deal": "Annual plan", "company": "tidewell.com"}],
+        writer=SYNC,
+    )
+    deal = await db.get_row(user_id, deals.id, key="Annual plan")
+    assert deal is not None
+
+    await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+
+    cleared, created = await db.row_history(user_id, deals.id, deal.id)
+    assert (cleared.kind, cleared.writer) == ("link_cleared", SYNC)
+    assert _values(cleared) == {"company": ("Tidewell", None)}
+    assert _values(created)["company"] == (None, "Tidewell")
+
+
+async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):
+    invoices = await db.create_collection(
+        user_id, "Invoices", [FieldSpec(name="invoice", type=TEXT)], key_field="invoice"
+    )
+    await db.write_rows(
+        user_id, "Invoices", [{"invoice": "INV-7"}, {"invoice": "INV-8"}], writer=SYNC
+    )
+    lines = await db.create_collection(
+        user_id,
+        "Invoice lines",
+        [
+            FieldSpec(name="line", type=TEXT),
+            FieldSpec(name="invoice", type=LINK, target=invoices.id, owns=True),
+        ],
+    )
+    await db.write_rows(
+        user_id,
+        "Invoice lines",
+        [
+            {"line": "Customs fee", "invoice": "INV-7"},
+            {"line": "Freight", "invoice": "INV-7"},
+            {"line": "Handling", "invoice": "INV-8"},
+        ],
+        writer=SYNC,
+    )
+
+    detail = await db.row_detail(user_id, invoices.id, key="INV-7")
+    assert detail is not None
+    (related,) = detail.related
+    assert (
+        related.collection_name,
+        related.field,
+        related.count,
+        related.title_field,
+    ) == (
+        "Invoice lines",
+        "invoice",
+        2,
+        "line",
+    )
+    page = await db.related_rows(
+        user_id, invoices.id, detail.row.id, linking=lines.id, field="invoice"
+    )
+    assert sorted(r.values["line"] for r in page.rows) == ["Customs fee", "Freight"]
+
+
+async def test_notes_are_kept_newest_first_capped_and_only_the_owners(
+    user_id: str, ledger: str, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(notes, "MAX_NOTES_PER_ROW", 2)
+    for body in [
+        "Asked for a credit note.",
+        "Credit note came in.",
+        "Paid on the 3rd.",
+    ]:
+        await db.add_note(user_id, "Invoices", body, author=SYNC, key="INV-7")
+    row = await db.get_row(user_id, ledger, key="INV-7")
+    assert row is not None
+
+    kept = await db.row_notes(user_id, ledger, row.id)
+    assert [n.body for n in kept] == ["Paid on the 3rd.", "Credit note came in."]
+    assert {n.author for n in kept} == {SYNC}
+    with pytest.raises(CollectionError, match="some text"):
+        await db.add_note(user_id, "Invoices", "  ", author=SYNC, key="INV-7")
+    with pytest.raises(CollectionError, match="at most"):
+        await db.add_note(user_id, "Invoices", "x" * 4_001, author=SYNC, key="INV-7")
+
+    stranger = await _user()
+    with pytest.raises(CollectionNotFoundError):
+        await db.row_notes(stranger, ledger, row.id)
+    with pytest.raises(CollectionNotFoundError):
+        await db.delete_note(stranger, ledger, row.id, kept[0].id)
+    assert await db.delete_note(user_id, ledger, row.id, kept[0].id) is True
+    assert [n.body for n in await db.row_notes(user_id, ledger, row.id)] == [
+        "Credit note came in."
+    ]
+
+
+def _values(change: RowChange) -> dict[str, tuple[object, object]]:
+    return {name: (c.old, c.new) for name, c in change.changes.items()}
+
+
+async def _user() -> str:
+    user = await get_or_create_user(
+        {
+            "sub": str(uuid.uuid4()),
+            "email": f"history-{uuid.uuid4().hex[:8]}@example.com",
+            "name": "Ines",
+        }
+    )
+    return user.id

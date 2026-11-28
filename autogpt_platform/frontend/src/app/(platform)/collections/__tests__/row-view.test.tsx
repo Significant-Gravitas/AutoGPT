@@ -1,0 +1,300 @@
+import { server } from "@/mocks/mock-server";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { expect, test, vi } from "vitest";
+import CollectionViewPage from "../[id]/page";
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  useToast: () => ({ toast: vi.fn(), dismiss: vi.fn() }),
+}));
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useParams: () => ({ id: "invoices" }),
+  usePathname: () => "/collections/invoices",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/feature-flags/use-get-flag")
+  >()),
+  useGetFlag: (flag: string) => flag === "collections",
+  useFlagStatus: (flag: string) => ({
+    enabled: flag === "collections",
+    ready: true,
+    answered: true,
+  }),
+}));
+
+const API = "/api/proxy/api/collections";
+const LIMITS = { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 };
+const INVOICES = {
+  id: "invoices",
+  name: "Invoices",
+  fields: [
+    { name: "invoice", type: "text" },
+    { name: "amount", type: "number", unit: "$" },
+    { name: "memo", type: "text" },
+  ],
+  key_field: "invoice",
+  title_field: null,
+  revision: 2,
+  row_count: 1,
+  updated_at: "2026-11-21T12:00:00Z",
+};
+const LINES = {
+  ...INVOICES,
+  id: "lines",
+  name: "Invoice lines",
+  fields: [
+    { name: "line", type: "text" },
+    { name: "invoice", type: "link", target: "invoices", owns: true },
+  ],
+  key_field: null,
+};
+const INV7 = {
+  id: "r1",
+  key: "INV-7",
+  values: { invoice: "INV-7", amount: 340, memo: "Customs\nand freight" },
+  pending: { amount: 3500 },
+  manual_fields: ["amount"],
+  written_by: "workflow:g1",
+  revision: 4,
+  created_at: "2026-11-21T09:00:00Z",
+  updated_at: "2026-11-21T14:02:00Z",
+};
+const HISTORY = [
+  {
+    id: "h3",
+    at: "2026-11-21T14:05:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "workflow:g1",
+    kind: "held",
+    changes: { amount: { old: 340, new: 3500 } },
+  },
+  {
+    id: "h2",
+    at: "2026-11-21T14:02:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "user",
+    kind: "changed",
+    changes: { amount: { old: 3400, new: 340 } },
+  },
+  {
+    id: "h1",
+    at: "2026-11-21T09:00:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "workflow:g1",
+    kind: "created",
+    changes: {},
+  },
+];
+const NOTE = {
+  id: "n1",
+  row_id: "r1",
+  author: "expert:e1",
+  body: "Asked the supplier for a credit note.",
+  created_at: "2026-11-21T15:00:00Z",
+};
+const RELATED = {
+  collection_id: "lines",
+  collection_name: "Invoice lines",
+  field: "invoice",
+  count: 2,
+  title_field: "line",
+};
+
+function line(id: string, text: string) {
+  return {
+    ...INV7,
+    id,
+    key: null,
+    values: { line: text, invoice: "r1" },
+    pending: {},
+    manual_fields: [],
+    written_by: "user",
+  };
+}
+
+interface Write {
+  method: string;
+  url: string;
+  body: unknown;
+}
+
+function serve(writes: Write[]) {
+  const notes = [NOTE];
+  async function record(method: string, request: Request) {
+    const text = await request.text();
+    writes.push({
+      method,
+      url: request.url,
+      body: text ? JSON.parse(text) : null,
+    });
+  }
+  server.use(
+    http.get(`${API}/invoices`, () =>
+      HttpResponse.json({ collection: INVOICES, limits: LIMITS }),
+    ),
+    http.get(`${API}/lines`, () =>
+      HttpResponse.json({ collection: LINES, limits: LIMITS }),
+    ),
+    http.get(`${API}/invoices/rows`, () =>
+      HttpResponse.json({ rows: [INV7], total: 1 }),
+    ),
+    http.get(`${API}/invoices/rows/r1`, () =>
+      HttpResponse.json({
+        row: INV7,
+        related: [RELATED],
+        notes,
+        history: HISTORY,
+      }),
+    ),
+    http.get(`${API}/lines/rows/l9`, () =>
+      HttpResponse.json({
+        row: line("l9", ""),
+        related: [],
+        notes: [],
+        history: [],
+      }),
+    ),
+    http.get(`${API}/invoices/rows/r1/related`, ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      expect(params.get("linking")).toBe("lines");
+      expect(params.get("field")).toBe("invoice");
+      return HttpResponse.json({
+        rows: [line("l1", "Customs fee"), line("l2", "Freight")],
+        total: 2,
+      });
+    }),
+    http.post(`${API}/invoices/rows/r1/accept`, async ({ request }) => {
+      await record("POST", request);
+      return HttpResponse.json({ ...INV7, pending: {}, revision: 5 });
+    }),
+    http.post(`${API}/invoices/rows/r1/notes`, async ({ request }) => {
+      await record("POST", request);
+      const added = {
+        ...NOTE,
+        id: "n2",
+        author: "user",
+        body: "Paid on the 3rd.",
+      };
+      notes.unshift(added);
+      return HttpResponse.json(added);
+    }),
+    http.delete(
+      `${API}/invoices/rows/r1/notes/:noteID`,
+      async ({ request }) => {
+        await record("DELETE", request);
+        return new HttpResponse(null, { status: 204 });
+      },
+    ),
+    http.post(`${API}/lines/rows`, async ({ request }) => {
+      await record("POST", request);
+      return HttpResponse.json(line("l9", ""));
+    }),
+  );
+}
+
+async function openInvoice() {
+  render(<CollectionViewPage />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Open INV-7" }),
+  );
+  return screen.findByRole("dialog");
+}
+
+test("a row opens with every field, its held value and who changed what", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  const panel = within(await openInvoice());
+
+  expect(await panel.findByRole("heading", { name: "INV-7" })).toBeDefined();
+  expect(panel.getByText("Customs and freight")).toBeDefined();
+  expect(
+    panel.getByText("The workflow has a newer value: $3,500"),
+  ).toBeDefined();
+  expect(
+    panel.getByText("You changed amount from $3,400 to $340"),
+  ).toBeDefined();
+  expect(
+    panel.getByText("A workflow has a newer amount, waiting for you: $3,500"),
+  ).toBeDefined();
+  expect(panel.getByText("A workflow added INV-7")).toBeDefined();
+  expect(
+    panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
+  ).toBe("/collections/invoices/rows/r1");
+
+  await userEvent.click(
+    panel.getByRole("button", {
+      name: "Use the newer value for amount of INV-7",
+    }),
+  );
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].url).toContain("/invoices/rows/r1/accept");
+  expect(writes[0].body).toEqual({ fields: ["amount"], based_on: 4 });
+});
+
+test("notes are added and deleted, and a linking row is added already linked", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  const panel = within(await openInvoice());
+
+  expect(
+    await panel.findByText("Asked the supplier for a credit note."),
+  ).toBeDefined();
+  expect(panel.getByText(/^Your expert ·/)).toBeDefined();
+  await userEvent.type(
+    panel.getByRole("textbox", { name: "New note" }),
+    "Paid on the 3rd.",
+  );
+  await userEvent.click(panel.getByRole("button", { name: "Add note" }));
+  expect(await panel.findByText("Paid on the 3rd.")).toBeDefined();
+  expect(writes[0]).toMatchObject({
+    method: "POST",
+    body: { body: "Paid on the 3rd." },
+  });
+  expect(
+    (panel.getByRole("textbox", { name: "New note" }) as HTMLTextAreaElement)
+      .value,
+  ).toBe("");
+
+  await userEvent.click(
+    panel.getAllByRole("button", { name: "Delete note" })[1],
+  );
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1].url).toContain("/invoices/rows/r1/notes/n1");
+
+  expect(
+    await panel.findByRole("button", { name: "Customs fee" }),
+  ).toBeDefined();
+  expect(panel.getByRole("button", { name: "Freight" })).toBeDefined();
+  await userEvent.click(
+    panel.getByRole("button", { name: "Add to Invoice lines" }),
+  );
+  await waitFor(() => expect(writes).toHaveLength(3));
+  expect(writes[2]).toMatchObject({
+    method: "POST",
+    body: { values: { invoice: "r1" } },
+  });
+  expect(writes[2].url).toContain("/collections/lines/rows");
+  await waitFor(() =>
+    expect(
+      panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
+    ).toBe("/collections/lines/rows/l9"),
+  );
+});

@@ -20,6 +20,8 @@ from backend.data.collections.model import (
     Condition,
     FieldSpec,
     FieldType,
+    RowDetail,
+    RowNote,
     RowQuery,
     Sort,
     expert_writer,
@@ -34,8 +36,11 @@ from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTIONS_TOOL = "collections"
 MAX_ROWS_PER_CALL = 50
-_READS = frozenset({None, "list", "describe", "find"})
-_ROW_WRITES = frozenset({"create", "add", "update"})
+_READS = frozenset({None, "list", "describe", "find", "describe_row"})
+_ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
+# The newest notes and changes describe_row returns with the row.
+ROW_NOTES_SHOWN = 20
+ROW_CHANGES_SHOWN = 10
 # Deletes and shape changes go through the approval gate as platform edits.
 _OWNER_CHANGES = frozenset({"delete_rows", "change_schema", "delete_collection"})
 ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not None)
@@ -50,6 +55,8 @@ class CollectionsResponse(ToolResponseBase):
     rows: list[CollectionRowRecord] | None = None
     total: int | None = None
     catalogue: dict[str, Any] | None = None
+    row: RowDetail | None = None
+    note: RowNote | None = None
 
 
 class _Find(BaseModel):
@@ -109,13 +116,14 @@ class CollectionsTool(BaseTool):
                 "key": {"type": "string", "description": "update: the row's key."},
                 "row_id": {
                     "type": "string",
-                    "description": "update: or its id.",
+                    "description": "update, describe_row, add_note: or its id.",
                     "entity": None,
                 },
                 "values": {
                     "type": "object",
                     "description": "update: field name to new value.",
                 },
+                "body": {"type": "string", "description": "add_note: the note."},
                 "find": {
                     "type": "object",
                     "description": "find: conditions, sort, limit (see catalogue).",
@@ -260,6 +268,42 @@ async def _update(
     return _rows_response(f"Updated the row.{held}", session_id, None, [row], None)
 
 
+async def _describe_row(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    detail = await collections_db().row_detail(
+        user_id,
+        _required(args, "collection"),
+        key=args.get("key") or None,
+        row_id=args.get("row_id") or None,
+        notes_shown=ROW_NOTES_SHOWN,
+        changes_shown=ROW_CHANGES_SHOWN,
+    )
+    if detail is None:
+        raise NotFoundError("No such row")
+    return CollectionsResponse(
+        message=f"The row, {len(detail.notes)} notes and its newest changes.",
+        session_id=session_id,
+        row=detail,
+    ).from_outside()
+
+
+async def _add_note(
+    user_id: str, args: dict, writer: str, session_id: str
+) -> ToolResponseBase:
+    note = await collections_db().add_note(
+        user_id,
+        _required(args, "collection"),
+        str(_required(args, "body")),
+        author=writer,
+        key=args.get("key") or None,
+        row_id=args.get("row_id") or None,
+    )
+    return CollectionsResponse(
+        message="Added the note.", session_id=session_id, note=note
+    ).from_outside()
+
+
 async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolResponseBase:
     find = _Find.model_validate(args.get("find") or {})
     collection = await _collection(user_id, args)
@@ -278,11 +322,11 @@ async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolRespo
 
 
 async def _delete_rows(
-    user_id: str, args: dict, _w: str, session_id: str
+    user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
     ids = [str(i) for i in _list_arg(args, "row_ids")][:MAX_ROWS_PER_CALL]
     deleted = await collections_db().delete_rows(
-        user_id, _required(args, "collection"), row_ids=ids
+        user_id, _required(args, "collection"), row_ids=ids, writer=writer
     )
     return CollectionsResponse(
         message=f"Deleted {deleted} rows.", session_id=session_id
@@ -319,6 +363,8 @@ _ACTIONS = {
     "add": _add,
     "update": _update,
     "find": _find,
+    "describe_row": _describe_row,
+    "add_note": _add_note,
     "delete_rows": _delete_rows,
     "change_schema": _change_schema,
     "delete_collection": _delete_collection,
@@ -335,6 +381,9 @@ def catalogue() -> dict[str, Any]:
             "add": "collection, rows, match_on_key?, create_missing_links?; makes "
             "the collection and any new field on first use",
             "update": "collection, key or row_id, values",
+            "describe_row": "collection, key or row_id; the row, what links to it, "
+            "its notes and newest changes",
+            "add_note": "collection, key or row_id, body; a note on the row",
             "find": "collection, find {conditions [{field, op, value}], sort "
             "{field, direction}, limit}",
             "delete_rows": "collection, row_ids; asks the user first; rows that "

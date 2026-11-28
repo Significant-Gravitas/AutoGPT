@@ -21,6 +21,14 @@ MAX_QUERY_LIMIT = 200
 MAX_LINK_FIELDS = 5
 # Targets in one cell of a link field that takes many.
 MAX_LINK_TARGETS = 20
+MAX_NOTE_CHARS = 4_000
+# Past this a row's oldest note is dropped, and its oldest change likewise.
+MAX_NOTES_PER_ROW = 200
+MAX_CHANGES_PER_ROW = 30
+# Text in a change record is cut to this, so a record stays near half a kilobyte.
+MAX_CHANGE_VALUE_CHARS = 200
+# The record a deleted row leaves on its collection lasts this long.
+DELETED_RECORD_DAYS = 30
 
 Option = Annotated[str, Field(min_length=1, max_length=100)]
 
@@ -118,6 +126,52 @@ class CollectionRowRecord(BaseModel):
     links: dict[str, list[LinkRef]] = Field(default_factory=dict)
     # Values one link away ("company.domain") that a page asked for.
     hops: dict[str, Any] = Field(default_factory=dict)
+
+
+ChangeKind = Literal[
+    "created", "changed", "held", "accepted", "link_cleared", "deleted"
+]
+
+
+class FieldChange(BaseModel):
+    old: Any = None
+    new: Any = None
+
+
+class RowChange(BaseModel):
+    id: str
+    at: datetime
+    row_id: str | None
+    row_title: str
+    writer: Writer
+    kind: ChangeKind
+    changes: dict[str, FieldChange] = Field(default_factory=dict)
+
+
+class RowNote(BaseModel):
+    id: str
+    row_id: str
+    author: Writer
+    body: str
+    created_at: datetime
+
+
+class RelatedRows(BaseModel):
+    """Rows of another collection whose link field points at this row."""
+
+    collection_id: str
+    collection_name: str
+    field: str
+    count: int
+    # The field those rows are named by.
+    title_field: str | None = None
+
+
+class RowDetail(BaseModel):
+    row: CollectionRowRecord
+    related: list[RelatedRows] = Field(default_factory=list)
+    notes: list[RowNote] = Field(default_factory=list)
+    history: list[RowChange] = Field(default_factory=list)
 
 
 ConditionOp = Literal[

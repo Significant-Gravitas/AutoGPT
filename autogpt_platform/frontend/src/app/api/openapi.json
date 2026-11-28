@@ -6313,6 +6313,64 @@
         }
       }
     },
+    "/api/collections/{collection_id}/activity": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List Activity",
+        "description": "The collection's newest changes, including rows deleted in the last 30 days.",
+        "operationId": "list_collection_activity",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 30,
+              "minimum": 1,
+              "default": 30,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/RowChange" },
+                  "title": "Response List Collection Activity"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/collections/{collection_id}/export": {
       "get": {
         "tags": ["collections"],
@@ -6585,6 +6643,52 @@
           }
         }
       },
+      "get": {
+        "tags": ["collections"],
+        "summary": "Get Row",
+        "description": "One row with what links to it, its notes and its newest changes.",
+        "operationId": "get_collection_row",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RowDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": ["collections"],
         "summary": "Edit Row",
@@ -6698,6 +6802,272 @@
               }
             },
             "description": "Conflict"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rows/{row_id}/history": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List History",
+        "operationId": "list_collection_row_history",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/RowChange" },
+                  "title": "Response List Collection Row History"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rows/{row_id}/notes": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List Notes",
+        "operationId": "list_collection_row_notes",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/RowNote" },
+                  "title": "Response List Collection Row Notes"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["collections"],
+        "summary": "Add Note",
+        "operationId": "add_collection_row_note",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NoteRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RowNote" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rows/{row_id}/notes/{note_id}": {
+      "delete": {
+        "tags": ["collections"],
+        "summary": "Delete Note",
+        "operationId": "delete_collection_row_note",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          },
+          {
+            "name": "note_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Note Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rows/{row_id}/related": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List Related",
+        "operationId": "list_collection_row_related",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          },
+          {
+            "name": "linking",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "description": "The collection whose rows link here.",
+              "title": "Linking"
+            },
+            "description": "The collection whose rows link here."
+          },
+          {
+            "name": "field",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 60, "title": "Field" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RowPage" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "422": {
             "description": "Validation Error",
@@ -29750,6 +30120,11 @@
         "title": "FeedbackPromptToolResponse",
         "description": "A work check or mistake card, or the news that none will appear."
       },
+      "FieldChange": {
+        "properties": { "old": { "title": "Old" }, "new": { "title": "New" } },
+        "type": "object",
+        "title": "FieldChange"
+      },
       "FieldRename": {
         "properties": {
           "field": {
@@ -34415,6 +34790,19 @@
         "required": ["block_id", "graph_id", "graph_version"],
         "title": "NodeModel"
       },
+      "NoteRequest": {
+        "properties": {
+          "body": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Body"
+          }
+        },
+        "type": "object",
+        "required": ["body"],
+        "title": "NoteRequest"
+      },
       "NotificationPreference": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -35107,6 +35495,32 @@
         "type": "object",
         "required": ["kind", "index", "blocks"],
         "title": "PageCards"
+      },
+      "PageCollectionActivity": {
+        "properties": {
+          "index": { "type": "integer", "title": "Index" },
+          "collection_id": { "type": "string", "title": "Collection Id" },
+          "collection_name": { "type": "string", "title": "Collection Name" },
+          "kind": {
+            "type": "string",
+            "const": "collection_activity",
+            "title": "Kind"
+          },
+          "changes": {
+            "items": { "$ref": "#/components/schemas/RowChange" },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "collection_id",
+          "collection_name",
+          "kind",
+          "changes"
+        ],
+        "title": "PageCollectionActivity"
       },
       "PageCollectionBoard": {
         "properties": {
@@ -38206,6 +38620,22 @@
         ],
         "title": "RelatedAccount"
       },
+      "RelatedRows": {
+        "properties": {
+          "collection_id": { "type": "string", "title": "Collection Id" },
+          "collection_name": { "type": "string", "title": "Collection Name" },
+          "field": { "type": "string", "title": "Field" },
+          "count": { "type": "integer", "title": "Count" },
+          "title_field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title Field"
+          }
+        },
+        "type": "object",
+        "required": ["collection_id", "collection_name", "field", "count"],
+        "title": "RelatedRows",
+        "description": "Rows of another collection whose link field points at this row."
+      },
       "RenameFileRequest": {
         "properties": {
           "name": {
@@ -38365,12 +38795,14 @@
                 { "$ref": "#/components/schemas/PageCollectionBoard" },
                 { "$ref": "#/components/schemas/PageCollectionCards" },
                 { "$ref": "#/components/schemas/PageCollectionChart" },
+                { "$ref": "#/components/schemas/PageCollectionActivity" },
                 { "$ref": "#/components/schemas/PageNotice" }
               ],
               "discriminator": {
                 "propertyName": "kind",
                 "mapping": {
                   "cards": "#/components/schemas/PageCards",
+                  "collection_activity": "#/components/schemas/PageCollectionActivity",
                   "collection_board": "#/components/schemas/PageCollectionBoard",
                   "collection_cards": "#/components/schemas/PageCollectionCards",
                   "collection_chart": "#/components/schemas/PageCollectionChart",
@@ -38685,6 +39117,63 @@
         "required": ["values"],
         "title": "RowAddRequest"
       },
+      "RowChange": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "at": { "type": "string", "format": "date-time", "title": "At" },
+          "row_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Row Id"
+          },
+          "row_title": { "type": "string", "title": "Row Title" },
+          "writer": { "type": "string", "title": "Writer" },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "created",
+              "changed",
+              "held",
+              "accepted",
+              "link_cleared",
+              "deleted"
+            ],
+            "title": "Kind"
+          },
+          "changes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FieldChange"
+            },
+            "type": "object",
+            "title": "Changes"
+          }
+        },
+        "type": "object",
+        "required": ["id", "at", "row_id", "row_title", "writer", "kind"],
+        "title": "RowChange"
+      },
+      "RowDetail": {
+        "properties": {
+          "row": { "$ref": "#/components/schemas/CollectionRowRecord" },
+          "related": {
+            "items": { "$ref": "#/components/schemas/RelatedRows" },
+            "type": "array",
+            "title": "Related"
+          },
+          "notes": {
+            "items": { "$ref": "#/components/schemas/RowNote" },
+            "type": "array",
+            "title": "Notes"
+          },
+          "history": {
+            "items": { "$ref": "#/components/schemas/RowChange" },
+            "type": "array",
+            "title": "History"
+          }
+        },
+        "type": "object",
+        "required": ["row"],
+        "title": "RowDetail"
+      },
       "RowEditRequest": {
         "properties": {
           "values": {
@@ -38704,6 +39193,22 @@
         "type": "object",
         "required": ["values", "based_on"],
         "title": "RowEditRequest"
+      },
+      "RowNote": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "row_id": { "type": "string", "title": "Row Id" },
+          "author": { "type": "string", "title": "Author" },
+          "body": { "type": "string", "title": "Body" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": ["id", "row_id", "author", "body", "created_at"],
+        "title": "RowNote"
       },
       "RowPage": {
         "properties": {

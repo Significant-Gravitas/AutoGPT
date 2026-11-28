@@ -340,8 +340,13 @@ from ._test_data import make_session
 # base 8df02d4371b plus the tool:
 #     tree                                        86,108
 #     + headroom                       +300       86,408
+# Raised for collection links, notes and history (SECRT-3808), stacked on the
+# collections PRs; behind the same flag. Measured on that branch with links
+# and the row view:
+#     tree                                        86,331
+#     + headroom                       +300       86,631
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_408
+_CHAR_BUDGET = 86_631
 
 
 @pytest.fixture(scope="module")
