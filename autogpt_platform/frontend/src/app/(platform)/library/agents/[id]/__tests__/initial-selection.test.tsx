@@ -16,7 +16,11 @@ import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graph
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { server } from "@/mocks/mock-server";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
-import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { HttpResponse } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -92,7 +96,11 @@ function outputOf(runID: string) {
 
 // Serves a workflow with one schedule, holding the answer of `held` until
 // the test releases it.
-function serveWorkflow(runs: GraphExecutionMeta[], held: List) {
+function serveWorkflow(
+  runs: GraphExecutionMeta[],
+  held?: List,
+  { failTasks = false } = {},
+) {
   let release = () => {};
   const heldAnswer = new Promise<void>((resolve) => {
     release = resolve;
@@ -117,6 +125,9 @@ function serveWorkflow(runs: GraphExecutionMeta[], held: List) {
     ),
     getGetV1ListGraphExecutionsMockHandler(async () => {
       if (held === "tasks") await heldAnswer;
+      if (failTasks) {
+        throw HttpResponse.json({ detail: "Server error" }, { status: 500 });
+      }
       return {
         executions: runs,
         pagination: {
@@ -181,9 +192,12 @@ function renderWorkflowPage() {
             .some((query) => query.state.status === "success"),
         ).toBe(true),
       );
-      // The page hears of the answer a timer later, then renders it and
-      // picks what to open.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      // React Query tells the page in its next notification flush. Waiting
+      // for that flush, however it is scheduled, means the page has rendered
+      // the answer and picked what to open.
+      await act(
+        () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+      );
     },
     openedInURL() {
       const params = onUrlUpdate.mock.lastCall?.[0].searchParams;
@@ -242,3 +256,13 @@ test.each(ORDERS)(
     );
   },
 );
+
+test("a workflow whose task list fails shows the error and doesn't open its schedule", async () => {
+  serveWorkflow([], undefined, { failTasks: true });
+  const page = renderWorkflowPage();
+
+  expect(await screen.findByText("Something went wrong")).toBeDefined();
+  await page.waitForAnswer("schedules");
+  expect(screen.queryByText("Next run")).toBeNull();
+  expect(page.openedInURL().item).not.toBe(schedule.id);
+});
