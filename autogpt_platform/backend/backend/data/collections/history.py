@@ -3,7 +3,8 @@
 A write that changes no value records nothing, so an hourly upsert of the same
 rows leaves the history as it was. A row keeps its newest ``MAX_CHANGES_PER_ROW``
 records; deleting it removes them and leaves one "deleted" record on the
-collection for ``DELETED_RECORD_DAYS``.
+collection for ``DELETED_RECORD_DAYS``. While the collection has a rule switched on, each
+record is flagged for the rule dispatcher, unless it is too many runs deep.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -25,13 +26,17 @@ from .model import (
     FieldChange,
     FieldType,
     RowChange,
+    RuleRan,
     Writer,
 )
+from .rule_model import MAX_RULE_DEPTH, RuleCause
 
 
-async def created(tx: Any, row: CollectionRow, collection: Collection) -> None:
+async def created(
+    tx: Any, row: CollectionRow, collection: Collection, cause: RuleCause
+) -> None:
     changes = await _diff(tx, {}, _data(row.data), collection)
-    await _record(tx, row, collection, row.writtenBy, "created", changes)
+    await _record(tx, row, collection, row.writtenBy, "created", changes, cause)
 
 
 async def saved(
@@ -39,6 +44,7 @@ async def saved(
     before: CollectionRow,
     after: CollectionRow,
     collection: Collection,
+    cause: RuleCause,
     *,
     accepted: bool = False,
 ) -> None:
@@ -47,14 +53,16 @@ async def saved(
     changed = await _diff(tx, old, new, collection)
     if changed:
         kind: ChangeKind = "accepted" if accepted else "changed"
-        await _record(tx, after, collection, after.writtenBy, kind, changed)
+        await _record(tx, after, collection, after.writtenBy, kind, changed, cause)
     if accepted:
         return
     was, held = _data(before.pending), _data(after.pending)
     newly = {k: v for k, v in held.items() if was.get(k) != v}
     held_changes = await _diff(tx, {k: new.get(k) for k in newly}, newly, collection)
     if held_changes:
-        await _record(tx, after, collection, after.writtenBy, "held", held_changes)
+        await _record(
+            tx, after, collection, after.writtenBy, "held", held_changes, cause
+        )
 
 
 async def links_cleared(
@@ -66,7 +74,20 @@ async def links_cleared(
 ) -> None:
     changes = await _diff(tx, _data(before.data), after, collection)
     if changes:
-        await _record(tx, before, collection, writer, "link_cleared", changes)
+        await _record(
+            tx, before, collection, writer, "link_cleared", changes, RuleCause()
+        )
+
+
+async def rule_ran(
+    tx: Any,
+    row: CollectionRow,
+    collection: Collection,
+    writer: Writer,
+    cause: RuleCause,
+    ran: RuleRan,
+) -> None:
+    await _record(tx, row, collection, writer, "rule_ran", {}, cause, ran=ran)
 
 
 async def deleted(
@@ -132,7 +153,11 @@ async def _record(
     writer: Writer,
     kind: ChangeKind,
     changes: dict[str, FieldChange],
+    cause: RuleCause,
+    *,
+    ran: RuleRan | None = None,
 ) -> None:
+    watched = collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH
     await CollectionRowChange.prisma(tx).create(
         data={
             "rowId": row.id,
@@ -142,6 +167,12 @@ async def _record(
             "kind": kind,
             "changes": SafeJson({k: v.model_dump() for k, v in changes.items()}),
             "rowTitle": titles.row_title(collection, row),
+            "causeRuleId": cause.rule_id,
+            "depth": cause.depth,
+            "ruleCheck": watched,
+            **(
+                {"runId": ran.run_id, "meta": SafeJson(ran.model_dump())} if ran else {}
+            ),
         }
     )
     await execute_raw_with_schema(
@@ -203,6 +234,7 @@ def _change(record: CollectionRowChange) -> RowChange:
             "writer": record.writer,
             "kind": record.kind,
             "changes": record.changes if isinstance(record.changes, dict) else {},
+            "ran": record.meta if isinstance(record.meta, dict) else None,
         }
     )
 

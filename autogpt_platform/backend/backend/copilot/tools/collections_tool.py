@@ -26,23 +26,35 @@ from backend.data.collections.model import (
     Sort,
     expert_writer,
 )
+from backend.data.collections.rule_model import (
+    MAX_RULE_DEPTH,
+    MAX_RULES_PER_COLLECTION,
+    RULE_DAILY_CAP,
+    RULE_HOURLY_CAP,
+    CollectionRuleInfo,
+    RuleSpec,
+)
 from backend.data.collections.schema import SchemaChange
-from backend.data.db_accessors import collections_db
+from backend.data.db_accessors import collection_rules_db, collections_db
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .base import BaseTool
+from .collection_rule_prep import rule_workflow
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTIONS_TOOL = "collections"
 MAX_ROWS_PER_CALL = 50
-_READS = frozenset({None, "list", "describe", "find", "describe_row"})
+_READS = frozenset({None, "list", "describe", "find", "describe_row", "rules"})
 _ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
 # The newest notes and changes describe_row returns with the row.
 ROW_NOTES_SHOWN = 20
 ROW_CHANGES_SHOWN = 10
-# Deletes and shape changes go through the approval gate as platform edits.
-_OWNER_CHANGES = frozenset({"delete_rows", "change_schema", "delete_collection"})
+# Deletes, shape changes and rules go through the approval gate as platform
+# edits: a rule spends money unattended.
+_OWNER_CHANGES = frozenset(
+    {"delete_rows", "change_schema", "delete_collection", "set_rule", "delete_rule"}
+)
 ACTIONS = sorted(a for a in _READS | _ROW_WRITES | _OWNER_CHANGES if a is not None)
 
 
@@ -57,6 +69,7 @@ class CollectionsResponse(ToolResponseBase):
     catalogue: dict[str, Any] | None = None
     row: RowDetail | None = None
     note: RowNote | None = None
+    rules: list[CollectionRuleInfo] | None = None
 
 
 class _Find(BaseModel):
@@ -147,6 +160,10 @@ class CollectionsTool(BaseTool):
                     "items": {"type": "string"},
                     "description": "delete_rows: the rows' ids.",
                     "entity": None,
+                },
+                "rule": {
+                    "type": "object",
+                    "description": "set_rule, delete_rule: see catalogue.",
                 },
             },
         }
@@ -304,6 +321,48 @@ async def _add_note(
     ).from_outside()
 
 
+async def _rules(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    found = await collection_rules_db().list_rules(
+        user_id, _required(args, "collection")
+    )
+    return CollectionsResponse(
+        message=f"{len(found)} rules.", session_id=session_id, rules=found
+    ).from_outside()
+
+
+async def _set_rule(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    spec = RuleSpec.model_validate(args.get("rule") or {})
+    workflow = await rule_workflow(user_id, spec.workflow)
+    rule = await collection_rules_db().set_rule(
+        user_id, _required(args, "collection"), spec, workflow
+    )
+    return CollectionsResponse(
+        message=f"Set the rule '{rule.name}' to run {rule.workflow_name}.",
+        session_id=session_id,
+        rules=[rule],
+    ).from_outside()
+
+
+async def _delete_rule(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    rule = args.get("rule") or {}
+    name = rule.get("name") if isinstance(rule, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        raise CollectionError("Pass rule {name}")
+    if not await collection_rules_db().delete_rule(
+        user_id, _required(args, "collection"), name
+    ):
+        raise NotFoundError(f"No rule named '{name}'")
+    return CollectionsResponse(
+        message=f"Deleted the rule '{name}'.", session_id=session_id
+    ).from_outside()
+
+
 async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolResponseBase:
     find = _Find.model_validate(args.get("find") or {})
     collection = await _collection(user_id, args)
@@ -368,6 +427,9 @@ _ACTIONS = {
     "delete_rows": _delete_rows,
     "change_schema": _change_schema,
     "delete_collection": _delete_collection,
+    "rules": _rules,
+    "set_rule": _set_rule,
+    "delete_rule": _delete_rule,
 }
 
 
@@ -393,6 +455,13 @@ def catalogue() -> dict[str, Any]:
             "[{field, type}]?, key_field?, clear_key?, title_field?}; asks the user "
             "first",
             "delete_collection": "collection; asks the user first",
+            "rules": "collection; its rules, and why any is paused",
+            "set_rule": "collection, rule {name, event: row_added | field_changed "
+            "| field_set_to, field?, value?, workflow (library agent id), inputs "
+            "{workflow input: field or link_field.field}, hourly_cap?, daily_cap?}; "
+            "runs the workflow when a row changes; replaces the rule of the same "
+            "name; asks the user first",
+            "delete_rule": "collection, rule {name}; asks the user first",
         },
         "field_types": [t.value for t in FieldType],
         "ops": [
@@ -428,6 +497,12 @@ def catalogue() -> dict[str, Any]:
             "with links {field: [{id, title}]}. With owns, its rows belong to the "
             "row they link to and are deleted with it. Filter a link with is and "
             "the other row's key or title.",
+            f"A rule runs its workflow as the user within 15 seconds of the change, "
+            f"never on a change its own run made; a chain of rules stops "
+            f"{MAX_RULE_DEPTH} runs deep. {MAX_RULES_PER_COLLECTION} rules a "
+            f"collection, each at most {RULE_HOURLY_CAP} runs an hour and "
+            f"{RULE_DAILY_CAP} a day; past that it pauses until the user switches "
+            "it on.",
         ],
     }
 

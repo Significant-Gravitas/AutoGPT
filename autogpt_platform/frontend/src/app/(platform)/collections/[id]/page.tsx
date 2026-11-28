@@ -11,6 +11,7 @@ import { useParams } from "next/navigation";
 import { getExportCollectionUrl } from "@/app/api/__generated__/endpoints/collections/collections";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
 import { FieldsPanel } from "./components/FieldsPanel/FieldsPanel";
+import { RulesPanel } from "./components/RulesPanel/RulesPanel";
 import { COLLECTIONS_LIST_HREF, useCollectionView } from "./useCollectionView";
 
 function CollectionView() {
@@ -99,6 +100,7 @@ function CollectionView() {
         readOnly={false}
       />
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />
+      <RulesPanel collectionID={collection.id} />
       <Dialog
         controlled={{
           isOpen: view.confirmingDelete,

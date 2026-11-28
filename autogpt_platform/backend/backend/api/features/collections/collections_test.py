@@ -12,6 +12,12 @@ import fastapi
 import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
+from prisma.models import (
+    AgentGraphExecution,
+    CollectionRowChange,
+    CollectionRule,
+    LibraryAgent,
+)
 
 from backend.api.features.pages.design import PageDesign
 from backend.api.features.pages.resolved import (
@@ -34,6 +40,7 @@ from backend.copilot.gate.policy import Effect, effect_for, is_irreversible
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools.collections_tool import CollectionsTool
 from backend.data.collections import db as collections_db
+from backend.data.collections import rule_dispatch, rule_store
 from backend.data.collections.model import (
     CollectionError,
     FieldSpec,
@@ -46,7 +53,7 @@ from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.test import SpinTestServer
 
-from . import routes
+from . import routes, rule_routes
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 FLAG = "backend.util.feature_flag.is_feature_enabled"
@@ -301,6 +308,9 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
             "delete_rows",
             "change_schema",
             "delete_collection",
+            "rules",
+            "set_rule",
+            "delete_rule",
         ]
     }
 
@@ -309,9 +319,15 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
     assert (
         effects["update"] is not None and effects["update"].effect is Effect.WORKSPACE
     )
-    assert [
-        effects[a] for a in ("delete_rows", "change_schema", "delete_collection")
-    ] == [None] * 3
+    assert effects["rules"] is not None and effects["rules"].effect is Effect.READ
+    owner_changes = [
+        "delete_rows",
+        "change_schema",
+        "delete_collection",
+        "set_rule",
+        "delete_rule",
+    ]
+    assert [effects[a] for a in owner_changes] == [None] * 5
     assert effect_for("collections") is Effect.PLATFORM
     assert is_irreversible("collections", {"action": "delete_collection"}) is True
 
@@ -677,3 +693,143 @@ async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_
         "user",
     )
     assert (await http.get(f"{base}/rows/{row.id}")).status_code == 404
+
+
+async def test_a_rule_through_the_routes_the_tool_a_block_and_a_page(
+    server: SpinTestServer, ledger
+):
+    user_id, collection = ledger
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), user_id
+    )
+    entry = await LibraryAgent.prisma().find_first(
+        where={"userId": user_id, "agentGraphId": graph.id}
+    )
+    assert entry is not None
+    app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
+    app.include_router(rule_routes.router, prefix="/api")
+    app.dependency_overrides[get_jwt_payload] = lambda: {
+        "sub": user_id,
+        "role": "user",
+        "email": "sam@example.com",
+    }
+    base = f"/api/collections/{collection}/rules"
+    rule = {
+        "name": "Booked",
+        "event": "field_set_to",
+        "field": "status",
+        "value": "booked",
+        "workflow": entry.id,
+        "inputs": {"input_1": "invoice_no", "input_2": "supplier"},
+    }
+    with patch.object(rule_routes, "is_feature_enabled", AsyncMock(return_value=True)):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            refused = await http.post(base, json={**rule, "inputs": {}})
+            created = await http.post(base, json=rule)
+            listed = (await http.get(base)).json()
+
+    assert refused.status_code == 400 and "needs input_1" in refused.json()["detail"]
+    assert created.status_code == 200, created.text
+    assert (created.json()["workflow_name"], created.json()["value"]) == (
+        graph.name,
+        "Booked",
+    )
+    assert [r["name"] for r in listed] == ["Booked"]
+
+    await collections_db.update_row(
+        user_id,
+        collection,
+        {"status": "Booked"},
+        writer=workflow_writer("graph-intake"),
+        key="INV-3",
+    )
+    (start,) = await rule_dispatch.claim_rule_starts()
+    assert start.inputs == {"input_1": "INV-3", "input_2": "Lumen Forklift Lease"}
+    run = await AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": start.graph_id,
+            "agentGraphVersion": start.graph_version,
+            "userId": user_id,
+            "triggerSource": "collection",
+            "triggerRef": start.fire_id,
+        }
+    )
+    await rule_dispatch.rule_started(start.fire_id, run.id)
+    block = UpdateCollectionRowBlock()
+    data = block.input_schema(
+        collection="Invoices", key="INV-3", values={"status": "Needs review"}
+    )
+    with patch(
+        "backend.blocks.collections.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        [
+            output
+            async for output in block.run(
+                data,
+                user_id=user_id,
+                graph_id=graph.id,
+                execution_context=ExecutionContext(
+                    user_id=user_id, root_execution_id=run.id
+                ),
+            )
+        ]
+    written = await CollectionRowChange.prisma().find_first(
+        where={"collectionId": collection, "kind": "changed"}, order={"at": "desc"}
+    )
+    assert written is not None
+    assert (written.causeRuleId, written.depth) == (created.json()["id"], 1)
+    assert await rule_dispatch.claim_rule_starts() == []
+
+    tool = CollectionsTool()
+    session = await create_chat_session(user_id, dry_run=False)
+    with patch(
+        f"{CollectionsTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
+    ):
+        shown = await tool.execute(
+            user_id, session, "c-rules", action="rules", collection="Invoices"
+        )
+        await CollectionRule.prisma().update_many(
+            where={"collectionId": collection},
+            data={"pausedReason": "Ran 60 times in an hour, its limit"},
+        )
+        page = await _resolved_table(user_id, collection)
+        removed = await tool.execute(
+            user_id,
+            session,
+            "c-del",
+            action="delete_rule",
+            collection="Invoices",
+            rule={"name": "Booked"},
+        )
+    assert "Booked" in str(shown.output)
+    assert [(p.name, p.reason) for p in page.paused_rules] == [
+        ("Booked", "Ran 60 times in an hour, its limit")
+    ]
+    assert "Deleted the rule" in str(removed.output)
+    assert await rule_store.list_rules(user_id, collection) == []
+
+
+async def _resolved_table(user_id: str, collection: str) -> PageCollectionTable:
+    design = PageDesign.model_validate(
+        {
+            "title": "Invoices",
+            "sections": [
+                {
+                    "kind": "collection_table",
+                    "source": {"type": "collection", "id": collection},
+                    "columns": ["invoice_no"],
+                }
+            ],
+        }
+    )
+    with patch(
+        "backend.api.features.pages.sources.is_feature_enabled",
+        AsyncMock(return_value=True),
+    ):
+        sources, _ = await check(user_id, design)
+        page = await resolve_page(user_id, design, sources)
+    (table,) = page.sections
+    assert isinstance(table, PageCollectionTable)
+    return table

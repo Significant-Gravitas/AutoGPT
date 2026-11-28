@@ -15,7 +15,8 @@ from backend.data.collections.model import (
     RowPage,
     RowQuery,
 )
-from backend.data.db_accessors import collections_db
+from backend.data.collections.rule_model import PausedRule
+from backend.data.db_accessors import collection_rules_db, collections_db
 
 
 class RowSource(Protocol):
@@ -29,6 +30,8 @@ class RowSource(Protocol):
     async def query(self, user_id: str, query: RowQuery) -> RowPage: ...
 
     async def activity(self, user_id: str, limit: int) -> list[RowChange]: ...
+
+    async def paused_rules(self, user_id: str) -> list[PausedRule]: ...
 
     async def aggregate(
         self,
@@ -63,6 +66,9 @@ class CollectionRowSource:
 
     async def activity(self, user_id: str, limit: int) -> list[RowChange]:
         return await collections_db().collection_activity(user_id, self.id, limit)
+
+    async def paused_rules(self, user_id: str) -> list[PausedRule]:
+        return await collection_rules_db().paused_rules(user_id, self.id)
 
     async def aggregate(
         self,

@@ -15,7 +15,7 @@ from prisma.models import AgentGraph, Collection, CollectionRow
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from . import history, links, notes, titles
+from . import history, links, notes, rules, titles
 from .fields import (
     FieldSet,
     check_field_name,
@@ -63,6 +63,7 @@ from .query import (
     where_clause,
     where_conditions,
 )
+from .rule_model import NO_CAUSE, RuleCause
 from .schema import SchemaChange, apply_schema_change
 
 MAX_GROUPS = 100
@@ -112,13 +113,16 @@ async def write_rows(
     write_id: str | None = None,
     create: bool = True,
     create_missing_links: bool = False,
+    run: str | None = None,
 ) -> WriteResult:
     """Add *rows*, or with *match_on_key* update the row each key names and
     add the rest. A field no row had before is added with an inferred type;
     *write_id* makes a retried add of a keyless row a no-op. A link names a
-    row by key or id; with *create_missing_links* a key no row has is added."""
+    row by key or id; with *create_missing_links* a key no row has is added.
+    *run* is the workflow run writing, so a rule's run is known by its writes."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=create)
+        cause = await rules.cause_of_run(tx, user_id, run)
         fields = FieldSet(_fields(locked))
         key_field = _key_field(fields, locked.keyField)
         if match_on_key and key_field is None:
@@ -156,7 +160,14 @@ async def write_rows(
                     result.held[name] = result.held.get(name, 0) + 1
                 saved = (
                     await _save(
-                        tx, locked, existing, merged.state, writer, fields, key=key
+                        tx,
+                        locked,
+                        existing,
+                        merged.state,
+                        writer,
+                        fields,
+                        key=key,
+                        cause=cause,
                     )
                     if merged.changed
                     else existing
@@ -169,7 +180,14 @@ async def write_rows(
                     f"'{locked.name}' holds the most rows a collection takes ({MAX_ROWS:,})"
                 )
             created = await _insert(
-                tx, locked, new_row(values, by_person=False), writer, fields, key, step
+                tx,
+                locked,
+                new_row(values, by_person=False),
+                writer,
+                fields,
+                key,
+                step,
+                cause=cause,
             )
             count += 1
             result.added += 1
@@ -188,10 +206,12 @@ async def update_row(
     writer: Writer,
     key: str | None = None,
     row_id: str | None = None,
+    run: str | None = None,
 ) -> CollectionRowRecord:
     """An automated change to the named fields of one row, found by key or id."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
+        cause = await rules.cause_of_run(tx, user_id, run)
         fields = FieldSet(_fields(locked))
         row = await _one(tx, locked, key=key, row_id=row_id)
         coerced = await links.resolve(
@@ -209,7 +229,7 @@ async def update_row(
             new_key = key_text(merged.state.data.get(key_field)) if key_field else None
             await _refuse_duplicate_key(tx, locked, new_key, row.id)
             saved = await _save(
-                tx, locked, row, merged.state, writer, fields, key=new_key
+                tx, locked, row, merged.state, writer, fields, key=new_key, cause=cause
             )
         await _store_fields(tx, locked, fields)
     return (await _with_links(user_id, [saved], fields.fields))[0]
@@ -715,6 +735,8 @@ async def _insert(
     fields: FieldSet,
     key: str | None,
     write_id: str | None,
+    *,
+    cause: RuleCause = NO_CAUSE,
 ) -> CollectionRow:
     check_row_size(state.data)
     created = await CollectionRow.prisma(tx).create(
@@ -731,7 +753,7 @@ async def _insert(
         }
     )
     await links.sync(tx, created, fields.fields)
-    await history.created(tx, created, locked)
+    await history.created(tx, created, locked, cause)
     return created
 
 
@@ -745,6 +767,7 @@ async def _save(
     *,
     key: str | None,
     accepted: bool = False,
+    cause: RuleCause = NO_CAUSE,
 ) -> CollectionRow:
     check_row_size(state.data)
     saved = await CollectionRow.prisma(tx).update(
@@ -761,7 +784,7 @@ async def _save(
     )
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
-    await history.saved(tx, row, saved, locked, accepted=accepted)
+    await history.saved(tx, row, saved, locked, cause, accepted=accepted)
     return saved
 
 

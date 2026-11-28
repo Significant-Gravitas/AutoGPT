@@ -7080,6 +7080,194 @@
         }
       }
     },
+    "/api/collections/{collection_id}/rules": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List Rules",
+        "operationId": "list_collection_rules",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CollectionRuleInfo"
+                  },
+                  "title": "Response List Collection Rules"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["collections"],
+        "summary": "Set Rule",
+        "description": "Add a rule, or replace the one of the same name.",
+        "operationId": "set_collection_rule",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RuleSpec" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CollectionRuleInfo" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rules/{rule_id}": {
+      "delete": {
+        "tags": ["collections"],
+        "summary": "Delete Rule",
+        "operationId": "delete_collection_rule",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Rule Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["collections"],
+        "summary": "Update Rule",
+        "operationId": "update_collection_rule",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Rule Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RuleUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CollectionRuleInfo" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/collections/{collection_id}/titles": {
       "get": {
         "tags": ["collections"],
@@ -25234,6 +25422,70 @@
         ],
         "title": "CollectionRowRecord"
       },
+      "CollectionRuleInfo": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "collection_id": { "type": "string", "title": "Collection Id" },
+          "name": { "type": "string", "title": "Name" },
+          "event": {
+            "type": "string",
+            "enum": ["row_added", "field_changed", "field_set_to"],
+            "title": "Event"
+          },
+          "field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Field"
+          },
+          "value": {
+            "anyOf": [
+              { "type": "string" },
+              { "type": "number" },
+              { "type": "boolean" },
+              { "type": "null" }
+            ],
+            "title": "Value"
+          },
+          "library_agent_id": { "type": "string", "title": "Library Agent Id" },
+          "workflow_name": { "type": "string", "title": "Workflow Name" },
+          "inputs": {
+            "additionalProperties": { "type": "string" },
+            "type": "object",
+            "title": "Inputs"
+          },
+          "enabled": { "type": "boolean", "title": "Enabled" },
+          "paused_reason": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Paused Reason"
+          },
+          "hourly_cap": { "type": "integer", "title": "Hourly Cap" },
+          "daily_cap": { "type": "integer", "title": "Daily Cap" },
+          "runs_last_hour": {
+            "type": "integer",
+            "title": "Runs Last Hour",
+            "default": 0
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "collection_id",
+          "name",
+          "event",
+          "library_agent_id",
+          "workflow_name",
+          "inputs",
+          "enabled",
+          "hourly_cap",
+          "daily_cap",
+          "updated_at"
+        ],
+        "title": "CollectionRuleInfo"
+      },
       "CollectionUpdateRequest": {
         "properties": {
           "rename": {
@@ -35501,6 +35753,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "paused_rules": {
+            "items": { "$ref": "#/components/schemas/PausedRule" },
+            "type": "array",
+            "title": "Paused Rules"
+          },
           "kind": {
             "type": "string",
             "const": "collection_activity",
@@ -35527,6 +35784,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "paused_rules": {
+            "items": { "$ref": "#/components/schemas/PausedRule" },
+            "type": "array",
+            "title": "Paused Rules"
+          },
           "kind": {
             "type": "string",
             "const": "collection_board",
@@ -35574,6 +35836,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "paused_rules": {
+            "items": { "$ref": "#/components/schemas/PausedRule" },
+            "type": "array",
+            "title": "Paused Rules"
+          },
           "kind": {
             "type": "string",
             "const": "collection_cards",
@@ -35619,6 +35886,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "paused_rules": {
+            "items": { "$ref": "#/components/schemas/PausedRule" },
+            "type": "array",
+            "title": "Paused Rules"
+          },
           "kind": {
             "type": "string",
             "const": "collection_chart",
@@ -35645,6 +35917,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "paused_rules": {
+            "items": { "$ref": "#/components/schemas/PausedRule" },
+            "type": "array",
+            "title": "Paused Rules"
+          },
           "kind": {
             "type": "string",
             "const": "collection_numbers",
@@ -35667,6 +35944,11 @@
           "index": { "type": "integer", "title": "Index" },
           "collection_id": { "type": "string", "title": "Collection Id" },
           "collection_name": { "type": "string", "title": "Collection Name" },
+          "paused_rules": {
+            "items": { "$ref": "#/components/schemas/PausedRule" },
+            "type": "array",
+            "title": "Paused Rules"
+          },
           "kind": {
             "type": "string",
             "const": "collection_table",
@@ -36344,6 +36626,15 @@
         "type": "object",
         "required": ["total_items", "total_pages", "current_page", "page_size"],
         "title": "Pagination"
+      },
+      "PausedRule": {
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "reason": { "type": "string", "title": "Reason" }
+        },
+        "type": "object",
+        "required": ["name", "reason"],
+        "title": "PausedRule"
       },
       "PausedScheduledChat": {
         "properties": {
@@ -39135,7 +39426,8 @@
               "held",
               "accepted",
               "link_cleared",
-              "deleted"
+              "deleted",
+              "rule_ran"
             ],
             "title": "Kind"
           },
@@ -39145,6 +39437,12 @@
             },
             "type": "object",
             "title": "Changes"
+          },
+          "ran": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/RuleRan" },
+              { "type": "null" }
+            ]
           }
         },
         "type": "object",
@@ -39249,6 +39547,99 @@
         ],
         "title": "RowRun",
         "description": "A table's per-row button: run another workflow with each row's value."
+      },
+      "RuleRan": {
+        "properties": {
+          "rule": { "type": "string", "title": "Rule" },
+          "workflow": { "type": "string", "title": "Workflow" },
+          "library_agent_id": { "type": "string", "title": "Library Agent Id" },
+          "run_id": { "type": "string", "title": "Run Id" }
+        },
+        "type": "object",
+        "required": ["rule", "workflow", "library_agent_id", "run_id"],
+        "title": "RuleRan"
+      },
+      "RuleSpec": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "event": {
+            "type": "string",
+            "enum": ["row_added", "field_changed", "field_set_to"],
+            "title": "Event"
+          },
+          "field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Field"
+          },
+          "value": {
+            "anyOf": [
+              { "type": "string" },
+              { "type": "number" },
+              { "type": "boolean" },
+              { "type": "null" }
+            ],
+            "title": "Value"
+          },
+          "workflow": { "type": "string", "minLength": 1, "title": "Workflow" },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 121,
+              "minLength": 1
+            },
+            "type": "object",
+            "maxProperties": 6,
+            "title": "Inputs"
+          },
+          "hourly_cap": {
+            "type": "integer",
+            "maximum": 60.0,
+            "minimum": 1.0,
+            "title": "Hourly Cap",
+            "default": 60
+          },
+          "daily_cap": {
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Daily Cap",
+            "default": 500
+          },
+          "enabled": { "type": "boolean", "title": "Enabled", "default": true }
+        },
+        "type": "object",
+        "required": ["name", "event", "workflow"],
+        "title": "RuleSpec",
+        "description": "A rule as Otto or the page sets it; *workflow* is a library entry's id."
+      },
+      "RuleUpdate": {
+        "properties": {
+          "enabled": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Enabled"
+          },
+          "hourly_cap": {
+            "anyOf": [
+              { "type": "integer", "maximum": 60.0, "minimum": 1.0 },
+              { "type": "null" }
+            ],
+            "title": "Hourly Cap"
+          },
+          "daily_cap": {
+            "anyOf": [
+              { "type": "integer", "maximum": 500.0, "minimum": 1.0 },
+              { "type": "null" }
+            ],
+            "title": "Daily Cap"
+          }
+        },
+        "type": "object",
+        "title": "RuleUpdate"
       },
       "RunningExecutionDetail": {
         "properties": {

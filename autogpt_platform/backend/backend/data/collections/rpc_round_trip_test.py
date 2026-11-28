@@ -9,7 +9,7 @@ import pytest
 
 from backend.util.service import _build_return_adapter
 
-from . import db
+from . import db, rule_dispatch, rule_store
 from .model import (
     CollectionField,
     CollectionInfo,
@@ -23,8 +23,10 @@ from .model import (
     RowDetail,
     RowNote,
     RowPage,
+    RuleRan,
     WriteResult,
 )
+from .rule_model import CollectionRuleInfo, RuleStart
 
 WHEN = datetime(2026, 11, 22, 9, tzinfo=UTC)
 INFO = CollectionInfo(
@@ -68,6 +70,35 @@ CHANGE = RowChange(
     kind="changed",
     changes={"amount": FieldChange(old=3400, new=340)},
 )
+RAN = CHANGE.model_copy(
+    update={
+        "kind": "rule_ran",
+        "changes": {},
+        "ran": RuleRan(
+            rule="Won",
+            workflow="Send welcome pack",
+            library_agent_id="la-1",
+            run_id="r",
+        ),
+    }
+)
+RULE = CollectionRuleInfo(
+    id="rule-1",
+    collection_id="col-1",
+    name="Won",
+    event="field_set_to",
+    field="status",
+    value="Booked",
+    library_agent_id="la-1",
+    workflow_name="Send welcome pack",
+    inputs={"invoice": "invoice_no", "country": "supplier.country"},
+    enabled=True,
+    paused_reason="Ran 60 times in an hour, its limit",
+    hourly_cap=60,
+    daily_cap=500,
+    runs_last_hour=60,
+    updated_at=WHEN,
+)
 
 
 @pytest.mark.parametrize(
@@ -108,7 +139,25 @@ CHANGE = RowChange(
             ),
         ),
         (db.add_note, RowNote, NOTE),
-        (db.collection_activity, list[RowChange], [CHANGE]),
+        (db.collection_activity, list[RowChange], [CHANGE, RAN]),
+        (rule_store.list_rules, list[CollectionRuleInfo], [RULE]),
+        (rule_store.set_rule, CollectionRuleInfo, RULE),
+        (rule_store.update_rule, CollectionRuleInfo, RULE),
+        (
+            rule_dispatch.claim_rule_starts,
+            list[RuleStart],
+            [
+                RuleStart(
+                    fire_id="fire-1",
+                    rule_id="rule-1",
+                    user_id="user-1",
+                    graph_id="graph-1",
+                    graph_version=3,
+                    inputs={"invoice": "INV-7", "amount": 340.5, "paid": False},
+                    credentials={"openai": {"id": "c1", "provider": "openai"}},
+                )
+            ],
+        ),
         (
             db.write_rows,
             WriteResult,

@@ -76,6 +76,21 @@ const INV7 = {
 };
 const HISTORY = [
   {
+    id: "h4",
+    at: "2026-11-21T14:06:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "rule:rule-1",
+    kind: "rule_ran",
+    changes: {},
+    ran: {
+      rule: "Chase overdue",
+      workflow: "Send a reminder",
+      library_agent_id: "lib-remind",
+      run_id: "run-9",
+    },
+  },
+  {
     id: "h3",
     at: "2026-11-21T14:05:00Z",
     row_id: "r1",
@@ -235,6 +250,12 @@ test("a row opens with every field, its held value and who changed what", async 
     panel.getByText("A workflow has a newer amount, waiting for you: $3,500"),
   ).toBeDefined();
   expect(panel.getByText("A workflow added INV-7")).toBeDefined();
+  expect(
+    panel.getByText("The rule \u201cChase overdue\u201d ran Send a reminder"),
+  ).toBeDefined();
+  expect(
+    panel.getByRole("link", { name: "See the run" }).getAttribute("href"),
+  ).toBe("/library/agents/lib-remind?activeTab=runs&activeItem=run-9");
   expect(
     panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
   ).toBe("/collections/invoices/rows/r1");

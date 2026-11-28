@@ -601,8 +601,12 @@ def test_total_schema_char_budget() -> None:
 # collections (SECRT-3756) rides it too, eager like design_page:
 #     base 8df02d4371b + collections              77,926
 #     + headroom                       +300       78,226
+# Collection links, notes, history and rules (SECRT-3808), measured on the rules
+# branch stacked on them:
+#     tree                                        78,249
+#     + headroom                       +300       78,549
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 78_226
+_SESSION_WIRE_BUDGET = 78_549
 
 
 def test_largest_declared_session_wire_budget() -> None:

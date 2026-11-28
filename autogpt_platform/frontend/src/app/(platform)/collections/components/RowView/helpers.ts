@@ -41,6 +41,7 @@ export function writerLabel(writer: string) {
   if (writer === "user") return "You";
   if (writer === "otto") return "Otto";
   if (writer.startsWith("expert:")) return "Your expert";
+  if (writer.startsWith("rule:")) return "A rule";
   return "A workflow";
 }
 
@@ -49,6 +50,10 @@ export function changeLines(change: RowChange, columns: TableColumn[]) {
   const who = writerLabel(change.writer);
   if (change.kind === "deleted") return [`${who} deleted ${change.row_title}`];
   if (change.kind === "created") return [`${who} added ${change.row_title}`];
+  if (change.ran)
+    return [
+      `The rule \u201c${change.ran.rule}\u201d ran ${change.ran.workflow}`,
+    ];
   return Object.entries(change.changes ?? {}).map(([field, values]) => {
     const column = columns.find((c) => c.field === field);
     const was = shown(column, values.old);

@@ -93,6 +93,10 @@ def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
 
 
+def rule_writer(rule_id: str) -> Writer:
+    return f"rule:{rule_id}"
+
+
 class CollectionInfo(BaseModel):
     id: str
     name: str
@@ -129,13 +133,20 @@ class CollectionRowRecord(BaseModel):
 
 
 ChangeKind = Literal[
-    "created", "changed", "held", "accepted", "link_cleared", "deleted"
+    "created", "changed", "held", "accepted", "link_cleared", "deleted", "rule_ran"
 ]
 
 
 class FieldChange(BaseModel):
     old: Any = None
     new: Any = None
+
+
+class RuleRan(BaseModel):
+    rule: str
+    workflow: str
+    library_agent_id: str
+    run_id: str
 
 
 class RowChange(BaseModel):
@@ -146,6 +157,8 @@ class RowChange(BaseModel):
     writer: Writer
     kind: ChangeKind
     changes: dict[str, FieldChange] = Field(default_factory=dict)
+    # On a rule_ran record: the rule, the workflow it ran and the run.
+    ran: RuleRan | None = None
 
 
 class RowNote(BaseModel):

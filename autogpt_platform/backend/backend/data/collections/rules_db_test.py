@@ -1,0 +1,373 @@
+"""Rules against a real Postgres: what fires, what fires once, and what stops a
+rule. A rule's run is stood in for by an execution row carrying the rule's
+trigger, which is all the store reads to know a write came from that run."""
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    Collection,
+    CollectionRowChange,
+    LibraryAgent,
+)
+
+from backend.data.user import get_or_create_user
+from backend.util.test import SpinTestServer
+
+from . import db, rule_dispatch, rule_store
+from .model import (
+    CollectionError,
+    CollectionNotFoundError,
+    FieldSpec,
+    FieldType,
+    workflow_writer,
+)
+from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
+from .rules import RULE_TRIGGER
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+SYNC = workflow_writer("graph-crm-sync")
+NOW = datetime(2026, 11, 28, 12, 30, tzinfo=UTC)
+TEXT, NUMBER, SELECT = FieldType.TEXT, FieldType.NUMBER, FieldType.SELECT
+
+
+@pytest.fixture
+async def user_id(server: SpinTestServer) -> str:
+    return await _user()
+
+
+@pytest.fixture
+async def deals(user_id: str) -> str:
+    created = await db.create_collection(
+        user_id,
+        "Deals",
+        [
+            FieldSpec(name="deal", type=TEXT),
+            FieldSpec(name="stage", type=SELECT, options=["Lead", "Closed won"]),
+            FieldSpec(name="score", type=NUMBER),
+            FieldSpec(name="memo", type=TEXT),
+        ],
+        key_field="deal",
+    )
+    return created.id
+
+
+@pytest.fixture
+async def workflow(user_id: str) -> RuleWorkflow:
+    return await _workflow(user_id, "Send welcome pack")
+
+
+async def test_a_change_fires_a_rule_once_however_often_it_is_read(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={"deal": "deal"})
+    await _add(user_id, "Annual plan", stage="Lead")
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert start.inputs == {"deal": "Annual plan"}
+    assert start.graph_id and start.graph_version == 1
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+    await CollectionRowChange.prisma().update_many(
+        where={"collectionId": deals}, data={"ruleCheck": True}
+    )
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_a_rules_own_run_never_fires_it_again(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "Annual plan", stage="Lead")
+    await _rule(
+        user_id, workflow, "Score it", "field_changed", field="stage", inputs={}
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    run = await _start(start)
+    await _update(user_id, "Annual plan", run=run, stage="Lead", score=80)
+
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_a_chain_of_rules_stops_three_runs_deep(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    """Stage runs A, whose run sets the score; score runs B, whose run sets the
+    memo; memo runs C, whose run sets the stage again, which would run A."""
+    await _add(user_id, "Annual plan", stage="Lead")
+    for name, field in [("A", "stage"), ("B", "score"), ("C", "memo")]:
+        await _rule(user_id, workflow, name, "field_changed", field=field, inputs={})
+    writes = {"A": {"score": 1}, "B": {"memo": "x"}, "C": {"stage": "Lead"}}
+    await _update(user_id, "Annual plan", stage="Closed won")
+
+    ran: list[str] = []
+    for _ in range(10):
+        starts = await rule_dispatch.claim_rule_starts(now=NOW)
+        if not starts:
+            break
+        for start in starts:
+            name = await _rule_name(start)
+            ran.append(name)
+            run = await _start(start)
+            await _update(user_id, "Annual plan", run=run, **writes[name])
+            writes[name] = {k: _next(v) for k, v in writes[name].items()}
+
+    assert ran == ["A", "B", "C"]
+
+
+async def test_a_write_that_changes_nothing_fires_nothing(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "Annual plan", stage="Lead")
+    await _rule(
+        user_id, workflow, "On stage", "field_changed", field="stage", inputs={}
+    )
+    for _ in range(3):
+        await db.write_rows(
+            user_id,
+            "Deals",
+            [{"deal": "Annual plan", "stage": "Lead"}],
+            writer=SYNC,
+            match_on_key=True,
+        )
+
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_the_hourly_cap_pauses_the_rule_and_its_skipped_changes_never_run(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    rule = await _rule(
+        user_id, workflow, "Welcome", "row_added", inputs={}, hourly_cap=2
+    )
+    for n in range(3):
+        await _add(user_id, f"Deal {n}")
+
+    assert len(await rule_dispatch.claim_rule_starts(now=NOW)) == 2
+    (paused,) = await rule_store.list_rules(user_id, deals)
+    assert paused.paused_reason == "Ran 2 times in an hour, its limit"
+    assert (await _collection(deals)).activeRules == 0
+
+    await _add(user_id, "Deal 3")
+    await rule_store.update_rule(user_id, deals, rule.id, RuleUpdate(enabled=True))
+    assert (await _collection(deals)).activeRules == 1
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+
+async def test_five_failed_starts_in_a_row_pause_the_rule(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
+    for n in range(5):
+        await _add(user_id, f"Deal {n}")
+
+    starts = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert len(starts) == 5
+    for start in starts[:4]:
+        await rule_dispatch.rule_start_failed(start.fire_id, "No credits left")
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert rule.paused_reason is None
+    await rule_dispatch.rule_start_failed(starts[4].fire_id, "No credits left")
+
+    (rule,) = await rule_store.list_rules(user_id, deals)
+    assert rule.paused_reason == "Couldn't start 5 times in a row: No credits left"
+
+
+async def test_a_held_value_fires_only_once_the_owner_accepts_it(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _add(user_id, "Annual plan", stage="Lead")
+    await _rule(
+        user_id,
+        workflow,
+        "Won",
+        "field_set_to",
+        field="stage",
+        value="closed won",
+        inputs={"deal": "deal", "stage": "stage"},
+    )
+    row = await db.get_row(user_id, deals, key="Annual plan")
+    assert row is not None
+    edited = await db.edit_row(
+        user_id, deals, row.id, {"stage": "Lead", "memo": "mine"}, based_on=row.revision
+    )
+    await _update(user_id, "Annual plan", stage="Closed won")
+    held = await db.get_row(user_id, deals, row_id=row.id)
+    assert held is not None and held.pending == {"stage": "Closed won"}
+    assert edited.revision < held.revision
+    assert await rule_dispatch.claim_rule_starts(now=NOW) == []
+
+    await db.accept_pending_values(
+        user_id, deals, row.id, ["stage"], based_on=held.revision
+    )
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    assert start.inputs == {"deal": "Annual plan", "stage": "Closed won"}
+
+
+async def test_a_started_run_shows_on_the_rows_history(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
+    await _add(user_id, "Annual plan")
+    (start,) = await rule_dispatch.claim_rule_starts(now=NOW)
+    run = await _start(start)
+
+    row = await db.get_row(user_id, deals, key="Annual plan")
+    assert row is not None
+    ran, created = await db.row_history(user_id, deals, row.id)
+    assert (ran.kind, created.kind) == ("rule_ran", "created")
+    assert ran.ran is not None
+    assert (ran.ran.rule, ran.ran.workflow, ran.ran.run_id) == (
+        "Welcome",
+        "Send welcome pack",
+        run,
+    )
+
+
+async def test_a_rule_is_checked_against_the_collection_and_the_workflow(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    refusals = [
+        ({"event": "field_changed", "field": "owner"}, "no field named 'owner'"),
+        ({"event": "row_added", "inputs": {"region": "deal"}}, "no input named"),
+        ({"event": "row_added", "inputs": {"stage": "stage"}}, "needs deal"),
+        ({"event": "field_set_to", "field": "stage"}, "Say which value"),
+    ]
+    for args, match in refusals:
+        spec = RuleSpec.model_validate(
+            {"name": "Bad", "workflow": workflow.library_agent_id, **args}
+        )
+        with pytest.raises(CollectionError, match=match):
+            await rule_store.set_rule(user_id, deals, spec, _requiring(workflow))
+    for n in range(5):
+        await _rule(user_id, workflow, f"Rule {n}", "row_added", inputs={})
+    with pytest.raises(CollectionError, match="5 rules"):
+        await _rule(user_id, workflow, "Sixth", "row_added", inputs={})
+    await _rule(user_id, workflow, "Rule 0", "row_added", inputs={"deal": "deal"})
+
+
+async def test_another_users_collection_takes_no_rule_from_them(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    await _rule(user_id, workflow, "Welcome", "row_added", inputs={})
+    stranger = await _user()
+    theirs = await _workflow(stranger, "Their workflow")
+    spec = RuleSpec(
+        name="Mine now", event="row_added", workflow=theirs.library_agent_id
+    )
+
+    with pytest.raises(CollectionNotFoundError):
+        await rule_store.set_rule(stranger, deals, spec, theirs)
+    with pytest.raises(CollectionNotFoundError):
+        await rule_store.list_rules(stranger, deals)
+    with pytest.raises(CollectionNotFoundError):
+        await rule_store.delete_rule(stranger, deals, "Welcome")
+    assert [r.name for r in await rule_store.list_rules(user_id, deals)] == ["Welcome"]
+
+
+async def _rule(
+    user_id: str,
+    workflow: RuleWorkflow,
+    name: str,
+    event: str,
+    *,
+    field: str | None = None,
+    value: str | None = None,
+    inputs: dict[str, str],
+    hourly_cap: int = 60,
+):
+    spec = RuleSpec.model_validate(
+        {
+            "name": name,
+            "event": event,
+            "field": field,
+            "value": value,
+            "workflow": workflow.library_agent_id,
+            "inputs": inputs,
+            "hourly_cap": hourly_cap,
+        }
+    )
+    return await rule_store.set_rule(user_id, "Deals", spec, workflow)
+
+
+async def _add(user_id: str, deal: str, **values: object) -> None:
+    await db.write_rows(user_id, "Deals", [{"deal": deal, **values}], writer=SYNC)
+
+
+async def _update(
+    user_id: str, deal: str, *, run: str | None = None, **values: object
+) -> None:
+    await db.update_row(user_id, "Deals", values, writer=SYNC, key=deal, run=run)
+
+
+async def _start(start: RuleStart) -> str:
+    """Stand in for the scheduler: the run row add_graph_execution writes, then
+    the dispatcher told it started."""
+    run = await AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": start.graph_id,
+            "agentGraphVersion": start.graph_version,
+            "userId": start.user_id,
+            "triggerSource": RULE_TRIGGER,
+            "triggerRef": start.fire_id,
+        }
+    )
+    await rule_dispatch.rule_started(start.fire_id, run.id)
+    return run.id
+
+
+async def _rule_name(start: RuleStart) -> str:
+    rules = await rule_store.list_rules(start.user_id, "Deals")
+    return next(r.name for r in rules if r.id == start.rule_id)
+
+
+async def _workflow(user_id: str, name: str) -> RuleWorkflow:
+    graph = await AgentGraph.prisma().create(
+        data={"id": str(uuid.uuid4()), "version": 1, "userId": user_id, "name": name}
+    )
+    agent = await LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": 1,
+            "isCreatedByUser": True,
+        }
+    )
+    return RuleWorkflow(
+        library_agent_id=agent.id,
+        name=name,
+        input_names=["deal", "stage"],
+        required_inputs=[],
+    )
+
+
+def _requiring(workflow: RuleWorkflow) -> RuleWorkflow:
+    return workflow.model_copy(update={"required_inputs": ["deal"]})
+
+
+async def _collection(collection_id: str) -> Collection:
+    found = await Collection.prisma().find_unique(where={"id": collection_id})
+    assert found is not None
+    return found
+
+
+def _next(value: object) -> object:
+    if isinstance(value, int):
+        return value + 1
+    return {"Lead": "Closed won", "Closed won": "Lead"}.get(str(value), f"{value}x")
+
+
+async def _user() -> str:
+    user = await get_or_create_user(
+        {
+            "sub": str(uuid.uuid4()),
+            "email": f"rules-{uuid.uuid4().hex[:8]}@example.com",
+            "name": "Ines",
+        }
+    )
+    return user.id
