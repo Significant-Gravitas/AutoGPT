@@ -62,7 +62,8 @@ function CollectionView() {
         </div>
         <Button
           size="small"
-          variant="ghost-danger"
+          variant="ghost"
+          tone="quiet-danger"
           onClick={() => view.setConfirmingDelete(true)}
         >
           Delete collection

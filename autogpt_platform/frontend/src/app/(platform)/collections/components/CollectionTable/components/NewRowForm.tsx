@@ -35,7 +35,9 @@ export function NewRowForm({ columns, onAdd, onCancel }: Props) {
       aria-label="New row"
       className="flex flex-col gap-3 rounded-xl bg-surface-muted p-3"
     >
-      <Text variant="small-medium">New row</Text>
+      <Text variant="small" weight="medium">
+        New row
+      </Text>
       <div className="grid gap-2 sm:grid-cols-2">
         {columns.map((column) =>
           column.type === "checkbox" ? (
