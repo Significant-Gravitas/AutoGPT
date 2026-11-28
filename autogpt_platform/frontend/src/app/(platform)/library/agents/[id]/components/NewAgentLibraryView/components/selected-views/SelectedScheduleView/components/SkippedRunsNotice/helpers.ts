@@ -1,13 +1,15 @@
 import type { RunsSkippedProblem } from "@/app/api/__generated__/models/runsSkippedProblem";
 
+interface SkippedRunsCopy {
+  reason: string;
+  fix: string;
+}
+
 // A schedule's key and inputs can't be changed here yet, so the fix offered
 // is a new schedule. The alert email says the same in the backend's
 // _SKIP_REASONS and _SKIP_FIXES (notifications/alert_causes.py): change both
 // together.
-export const SKIPPED_RUNS_COPY: Record<
-  RunsSkippedProblem,
-  { reason: string; fix: string }
-> = {
+const SKIPPED_RUNS_COPY: Record<RunsSkippedProblem, SkippedRunsCopy> = {
   key_removed: {
     reason: "The key it used was removed.",
     fix: "Schedule the workflow again with another key, then delete this schedule.",
@@ -25,3 +27,15 @@ export const SKIPPED_RUNS_COPY: Record<
     fix: "It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again, then delete this schedule, or both will run once the step is back on.",
   },
 };
+
+// The backend is deployed apart from this page, so it can name a problem
+// this build has no copy for yet.
+const UNNAMED_PROBLEM_COPY: SkippedRunsCopy = {
+  reason: "Its runs fail the workflow’s checks.",
+  fix: "Schedule the workflow again, then delete this schedule.",
+};
+
+export function skippedRunsCopy(problem: string): SkippedRunsCopy {
+  const known: Partial<Record<string, SkippedRunsCopy>> = SKIPPED_RUNS_COPY;
+  return known[problem] ?? UNNAMED_PROBLEM_COPY;
+}

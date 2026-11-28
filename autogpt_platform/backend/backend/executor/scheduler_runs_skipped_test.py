@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pytest_mock import MockerFixture
 
+from backend.data.model import CredentialsMetaInput
 from backend.executor import scheduler as scheduler_module
 from backend.executor.schedule_skips import NoticeState, RunsSkipped
 from backend.executor.scheduler import _build_trigger
@@ -31,6 +32,7 @@ from backend.executor.scheduler_jobstore_test_helpers import (
     sqlite_scheduler,
     stored,
 )
+from backend.executor.scheduler_write_race_test import _race
 
 
 def _notice(state: NoticeState = "raising", generation: str = "g1") -> RunsSkipped:
@@ -114,6 +116,52 @@ def test_a_notice_is_written_on_a_schedule_paused_since_its_run(tmp_path):
 
         after = stored(scheduler)
         assert after.runs_skipped == _notice() and after.paused_by_expert_archive
+
+
+def test_a_notice_is_not_written_on_a_schedule_given_another_key_since_its_run(
+    tmp_path,
+):
+    """The edit #17245 is about: the run read the removed key, and the
+    schedule is on another one by the time its notice arrives."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        read_before_the_edit = graph_args().model_copy(
+            update={
+                "input_credentials": {
+                    "unreal_speech_credentials": CredentialsMetaInput.model_validate(
+                        {
+                            "id": "removed-key",
+                            "provider": "unreal_speech",
+                            "type": "api_key",
+                            "title": "Work",
+                        }
+                    )
+                }
+            }
+        )
+
+        assert (
+            scheduler.mark_runs_skipped(USER, read_before_the_edit, _notice()) is False
+        )
+
+        assert stored(scheduler).runs_skipped is None
+
+
+def test_a_notice_write_sent_again_after_its_answer_was_lost_is_accepted(tmp_path):
+    """The run's client retries it, so a write that already landed answers
+    True, and the run goes on to raise its alert. Another notice from the
+    same read is still refused."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert scheduler.mark_runs_skipped(USER, graph_args(), _notice()) is True
+
+        assert scheduler.mark_runs_skipped(USER, graph_args(), _notice()) is True
+        assert (
+            scheduler.mark_runs_skipped(USER, graph_args(), _notice(generation="g2"))
+            is False
+        )
+
+        assert stored(scheduler).runs_skipped == _notice()
 
 
 def test_no_notice_is_written_on_a_deleted_schedule(tmp_path):
@@ -230,3 +278,108 @@ def test_a_retried_create_after_a_skipped_run_still_returns_its_schedule(tmp_pat
         replayed = scheduler._replayed_graph_schedule(graph_args(), trigger)
 
         assert replayed is not None and replayed.id == "job-1"
+
+
+# Forced-order races, as in ``scheduler_write_race_test.py``: the notice's
+# writer is stopped just after its read, the other writer is let in, and the
+# test checks it waited for the jobstore lock and both changes are on the job.
+_NEW_INPUTS = {"topic": "new"}
+
+
+def test_an_edit_during_a_notice_write_is_not_undone(tmp_path, mocker):
+    """A run is writing its notice when the owner's edit arrives. The edit
+    waits, then lands on the job the notice is on: its inputs stay, the
+    notice starts withdrawing, and the edit withdraws that notice's alert."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        withdrawn = mocker.patch.object(scheduler, "_withdraw_skip_alert")
+
+        waited = _race(
+            scheduler,
+            lambda: scheduler.mark_runs_skipped(USER, graph_args(), _notice()),
+            lambda: scheduler.update_graph_execution_schedule(
+                "job-1", USER, input_data=_NEW_INPUTS
+            ),
+            seam="read",
+        )
+
+        after = stored(scheduler)
+    assert waited, "the edit did not wait for the notice's write"
+    assert after.input_data == _NEW_INPUTS
+    assert after.runs_skipped == _notice("withdrawing")
+    [edited] = [call.args[0] for call in withdrawn.call_args_list]
+    assert edited.runs_skipped == _notice()
+
+
+def test_an_archive_pause_during_a_notice_write_keeps_its_mark(tmp_path):
+    """Written back from the stale read, the kwargs would drop the archive's
+    mark, and re-hiring the expert would leave the schedule paused."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+
+        waited = _race(
+            scheduler,
+            lambda: scheduler.mark_runs_skipped(USER, graph_args(), _notice()),
+            lambda: pause(scheduler, for_expert_archive=True),
+            seam="read",
+        )
+
+        after = stored(scheduler)
+    assert waited, "the pause did not wait for the notice's write"
+    assert after.paused_by_expert_archive
+    assert after.runs_skipped == _notice()
+
+
+@pytest.mark.parametrize(
+    "move, before, after",
+    [
+        ("confirm", "raising", _notice("told")),
+        ("release", "told", _notice("withdrawing")),
+        ("clear", "withdrawing", None),
+    ],
+)
+def test_an_archive_pause_while_a_run_moves_the_notice_keeps_its_mark(
+    tmp_path, move, before, after
+):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _with_notice(scheduler, _notice(before))
+        moves = {
+            "confirm": scheduler.confirm_runs_skipped,
+            "release": scheduler.release_runs_skipped,
+            "clear": scheduler.clear_runs_skipped,
+        }
+
+        waited = _race(
+            scheduler,
+            lambda: moves[move]("job-1", USER, "g1"),
+            lambda: pause(scheduler, for_expert_archive=True),
+            seam="read",
+        )
+
+        moved = stored(scheduler)
+    assert waited, f"the pause did not wait for the notice's {move}"
+    assert moved.paused_by_expert_archive
+    assert moved.runs_skipped == after
+
+
+def test_a_run_cannot_write_its_notice_on_a_schedule_being_deleted(tmp_path):
+    """Read outside the lock, the job could gain the notice between the
+    delete's read and its removal: the run would raise its alert on a notice
+    the delete never saw, and the alert would outlive the schedule."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        written: list[bool] = []
+
+        waited = _race(
+            scheduler,
+            lambda: scheduler.delete_graph_execution_schedule("job-1", USER),
+            lambda: written.append(
+                scheduler.mark_runs_skipped(USER, graph_args(), _notice())
+            ),
+            seam="read",
+        )
+
+    assert waited, "the notice's write did not wait for the delete"
+    # Refused, so the run never raises an alert about the deleted schedule.
+    assert written == [False]

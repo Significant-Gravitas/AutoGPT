@@ -4053,9 +4053,12 @@ class Scheduler(AppService):
         ``SchedulerClient.delete_schedule`` and accepts both graph and
         copilot-turn schedules.
         """
-        job, info = self._authorized_job(schedule_id, user_id, action="delete")
-        logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
-        job.remove()
+        # Read and removed under the lock a run writes its skipped-runs notice
+        # under, so the notice this read sees is the one the job had.
+        with self._jobstore_locked():
+            job, info = self._authorized_job(schedule_id, user_id, action="delete")
+            logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
+            job.remove()
         self._delete_schedule_index_row(schedule_id)
         # Invalidate the read cache so the deletion shows up immediately
         # on the next ``get_execution_schedules`` call.
@@ -4343,7 +4346,8 @@ class Scheduler(AppService):
         Written only while the schedule is as *fired* read it, notice
         included: one edited since would carry a notice about inputs it no
         longer has, and one a newer run already wrote is that run's. Returns
-        whether it was written."""
+        whether it was written, and True for a write sent again after its
+        answer was lost, so a retrying client can send it."""
         if fired.schedule_id is None:
             return False
         fired_fields = fired.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS)
@@ -4353,9 +4357,11 @@ class Scheduler(AppService):
             except NotFoundError:
                 return False
             stored_fields = info.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS)
-            if _as_json(stored_fields) != _as_json(fired_fields) or _notice_state(
-                info.runs_skipped
-            ) != _notice_state(fired.runs_skipped):
+            if _as_json(stored_fields) != _as_json(fired_fields):
+                return False
+            if _notice_state(info.runs_skipped) == _notice_state(runs_skipped):
+                return True
+            if _notice_state(info.runs_skipped) != _notice_state(fired.runs_skipped):
                 return False
             self.scheduler.modify_job(
                 fired.schedule_id,

@@ -136,3 +136,36 @@ def test_every_cause_has_a_model_and_a_severity():
     """The engine sorts by severity and rebuilds rows by cause: a cause
     missing from either fails the send it is in."""
     assert set(_BY_CAUSE) == set(SEVERITY) == set(AlertCause)
+
+
+def test_a_skipped_schedule_ranks_just_below_an_expired_sign_in():
+    """The rank picks which condition leads a coalesced alert: a schedule
+    that skips every run comes straight after a sign-in that stops them all,
+    ahead of failures of runs that did start."""
+    ranked = sorted(SEVERITY, key=SEVERITY.__getitem__)
+
+    assert (
+        ranked.index(AlertCause.SCHEDULE_SKIPPED)
+        == ranked.index(AlertCause.AUTH_EXPIRED) + 1
+    )
+
+
+def test_it_reads_as_a_line_of_another_alert_and_as_a_briefing_card():
+    """When it is not the alert's lead it is an "also waiting" line, and when
+    it was deferred it is a card in the next Briefing."""
+    cause = _cause("key_removed", provider="Unreal Speech", key_title="Work")
+
+    line = cause.also_item("https://platform.test")
+    card = cause.attention_item("https://platform.test")
+
+    assert (line.agent, line.link_label, line.url) == (
+        "Daily digest",
+        "See the schedule",
+        f"https://platform.test{CTA}",
+    )
+    assert (card.agent, card.title, card.tag, card.cta_url) == (
+        "Daily digest",
+        "Daily digest is skipping its scheduled runs",
+        "runs skipped",
+        f"https://platform.test{CTA}",
+    )

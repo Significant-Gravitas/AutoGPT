@@ -71,6 +71,18 @@ describe("a schedule that skips its runs", () => {
     ).toBeDefined();
   });
 
+  // The backend is deployed apart from this page and can name one first.
+  test("a problem this page has no copy for still shows, and so does the schedule", async () => {
+    showSchedule(notice("a_problem_named_later", "told"));
+
+    expect(
+      await screen.findByText(
+        "Its runs fail the workflow’s checks. Schedule the workflow again, then delete this schedule.",
+      ),
+    ).toBeDefined();
+    expect(screen.getByText("Next run")).toBeDefined();
+  });
+
   // Its owner hasn't been told yet, or it is being withdrawn after a run
   // started or its inputs changed: either way it may no longer hold.
   test.each([

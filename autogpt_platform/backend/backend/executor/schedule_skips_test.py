@@ -31,10 +31,12 @@ from backend.executor.schedule_skips import (
 )
 from backend.executor.scheduler import GraphExecutionJobArgs, Scheduler, _execute_graph
 from backend.executor.scheduler_jobstore_test_helpers import (
+    STORE,
     add_graph_job,
     sqlite_scheduler,
     stored,
 )
+from backend.integrations.credentials_store import openai_credentials
 from backend.util.exceptions import BlockDisabledError, GraphValidationError
 
 _PATH = "backend.executor.schedule_skips"
@@ -180,6 +182,13 @@ def _fired(scheduler: _InProcessScheduler) -> GraphExecutionJobArgs:
     )
 
 
+def _store(scheduler: _InProcessScheduler, args: GraphExecutionJobArgs) -> None:
+    """Give the stored job other kwargs, as an edit would."""
+    scheduler.scheduler.scheduler.modify_job(
+        SCHEDULE, jobstore=STORE, kwargs=args.model_dump(mode="json")
+    )
+
+
 def _notice(scheduler: _InProcessScheduler) -> RunsSkipped | None:
     return stored(scheduler.scheduler, SCHEDULE).runs_skipped
 
@@ -287,6 +296,82 @@ async def test_each_failure_is_named_for_its_fix(alerts, scheduler, messages, pr
 
     [raised] = alerts.data.values()
     assert raised["problem"] == problem
+
+
+@pytest.mark.asyncio
+async def test_another_field_failing_the_same_way_is_news(alerts, scheduler):
+    """The fingerprint is of the failing fields, so a second input that stops
+    passing tells the owner again, though the kind of problem is the one they
+    were told about."""
+    await skip_invalid_run(_fired(scheduler), _invalid("This field is required"))
+    told = _notice(scheduler)
+
+    await skip_invalid_run(
+        _fired(scheduler),
+        _invalid("This field is required", "This field is required"),
+    )
+
+    again = _notice(scheduler)
+    assert told is not None and again is not None
+    assert alerts.raise_alert_condition.await_count == 2
+    assert (again.fingerprint != told.fingerprint, again.since) == (True, told.since)
+    assert alerts.live() == [_key(again)]
+
+
+@pytest.mark.asyncio
+async def test_the_alert_names_the_key_that_was_removed_not_another_one(
+    alerts, scheduler
+):
+    """A schedule on two keys, the second of them removed: the owner reads
+    which one, as the Integrations page lists it."""
+    personal = CredentialsMetaInput.model_validate(
+        {"id": "key-0", "provider": "github", "type": "api_key", "title": "Personal"}
+    )
+    _store(
+        scheduler,
+        _args(
+            input_credentials={
+                "github_credentials": personal,
+                **_args().input_credentials,
+            }
+        ),
+    )
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    [raised] = alerts.data.values()
+    assert (raised["provider"], raised["key_title"]) == ("Unreal Speech", "Work")
+
+
+@pytest.mark.parametrize(
+    "platform_key",
+    [openai_credentials.id, "firecrawl-default"],
+    ids=["system-key", "sdk-default"],
+)
+@pytest.mark.asyncio
+async def test_a_platform_key_that_cannot_be_found_is_not_called_removed(
+    alerts, scheduler, platform_key
+):
+    """The process lacks that provider's secret; the owner removed nothing."""
+    await skip_invalid_run(
+        _fired(scheduler), _invalid(f"Unknown credentials #{platform_key}")
+    )
+
+    [raised] = alerts.data.values()
+    assert (raised["problem"], raised["provider"]) == ("key_unusable", None)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_that_cannot_be_written_does_not_fail_the_job(alerts, scheduler):
+    """The scheduler restarting under the run, say: the job ends quietly,
+    raises no alert it could lose track of, and the next run tells."""
+    scheduler.fail.add("mark")
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    alerts.raise_alert_condition.assert_not_awaited()
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    alerts.raise_alert_condition.assert_awaited_once()
 
 
 @pytest.mark.asyncio

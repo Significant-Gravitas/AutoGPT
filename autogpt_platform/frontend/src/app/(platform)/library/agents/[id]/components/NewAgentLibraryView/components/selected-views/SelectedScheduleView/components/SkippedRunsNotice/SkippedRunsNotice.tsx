@@ -6,7 +6,7 @@ import {
   AlertTitle,
 } from "@/components/molecules/Alert/Alert";
 import { formatInTimezone } from "@/lib/timezone-utils";
-import { SKIPPED_RUNS_COPY } from "./helpers";
+import { skippedRunsCopy } from "./helpers";
 
 interface Props {
   runsSkipped: RunsSkipped;
@@ -14,7 +14,7 @@ interface Props {
 }
 
 export function SkippedRunsNotice({ runsSkipped, timezone }: Props) {
-  const { reason, fix } = SKIPPED_RUNS_COPY[runsSkipped.problem];
+  const { reason, fix } = skippedRunsCopy(runsSkipped.problem);
   const since = formatInTimezone(runsSkipped.since, timezone, {
     year: "numeric",
     month: "long",

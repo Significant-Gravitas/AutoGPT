@@ -32,6 +32,7 @@ from urllib.parse import quote
 from pydantic import BaseModel
 
 from backend.blocks import get_block
+from backend.blocks._platform_credentials import is_platform_credential
 from backend.data.model import provider_label
 from backend.executor.utils import (
     CRED_ERR_UNKNOWN_PREFIX,
@@ -102,7 +103,7 @@ async def note_run_started(args: "GraphExecutionJobArgs") -> None:
     notice = args.runs_skipped
     if notice is None or args.schedule_id is None:
         return
-    scheduler = get_scheduler_client()
+    scheduler = get_scheduler_client(should_retry=True)
     try:
         if notice.state != "withdrawing" and not await scheduler.release_runs_skipped(
             schedule_id=args.schedule_id,
@@ -165,7 +166,7 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: _Diagnosis) -> None:
         f"{args.schedule_id}): {diagnosis.problem}; the schedule is kept"
     )
     notice = _next_notice(seen, diagnosis)
-    scheduler = get_scheduler_client()
+    scheduler = get_scheduler_client(should_retry=True)
     try:
         if not await scheduler.mark_runs_skipped(
             user_id=args.user_id, fired=args, runs_skipped=notice
@@ -272,13 +273,14 @@ def _diagnose_validation(error: GraphValidationError) -> _Diagnosis:
         for node_id, errors in error.node_errors.items()
         for field, message in errors.items()
     )
-    removed = sorted(
-        {
-            message.removeprefix(CRED_ERR_UNKNOWN_PREFIX)
-            for _, _, message in failing
-            if message.startswith(CRED_ERR_UNKNOWN_PREFIX)
-        }
-    )
+    unknown = {
+        message.removeprefix(CRED_ERR_UNKNOWN_PREFIX)
+        for _, _, message in failing
+        if message.startswith(CRED_ERR_UNKNOWN_PREFIX)
+    }
+    # A platform key goes missing when the process lacks its secret, not
+    # because the owner removed it: it counts as a key it can't use.
+    removed = sorted(key for key in unknown if not is_platform_credential(key))
     problem: ScheduleProblem
     if removed:
         problem = "key_removed"
