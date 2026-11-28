@@ -2396,13 +2396,16 @@ async def test_a_drive_file_from_one_block_runs_the_next_without_the_picker():
     async def _execute(
         input_data: dict, **kwargs: Any
     ) -> AsyncIterator[tuple[str, Any]]:
-        yield "file", GoogleDriveFile.model_validate(
-            {
-                "id": "file-1",
-                "name": "Q3 report",
-                "mimeType": "application/vnd.google-apps.spreadsheet",
-                "_credentials_id": "cred-1",
-            }
+        yield (
+            "file",
+            GoogleDriveFile.model_validate(
+                {
+                    "id": "file-1",
+                    "name": "Q3 report",
+                    "mimeType": "application/vnd.google-apps.spreadsheet",
+                    "_credentials_id": "cred-1",
+                }
+            ),
         )
 
     producer.execute = _execute
