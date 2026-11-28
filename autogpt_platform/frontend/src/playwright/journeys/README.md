@@ -102,7 +102,29 @@ calls to go quiet and the browser to go idle. That is a heuristic for
   for exists there and is served (the crawl answers a missing one itself, so
   the server logs no error for it);
 - none of its API requests stays open longer than 15 s;
-- the guard sees no failed API call, page error or `console.error`.
+- the guard sees no failed API call, page error or `console.error`;
+- at phone width, it fits the screen (below).
+
+**At phone width.** A page that passed the checks above is checked again in
+the same tab, resized to 390 × 844 (`phone-layout.ts`). It settles the same
+way, its API quiet counted from the resize, then:
+
+- it must not scroll sideways (`scrollWidth` at most the screen's width,
+  plus 1 px). The failure names the outermost boxes past the screen's right
+  edge that widen the page, or the text that runs past its box;
+- no visible button, link, input, select, textarea or `[role=button]` may
+  run off the screen sideways, or be cut off by a box that clips its
+  overflow, past where scrolling that box reaches. One that is off screen but
+  can still be tabbed to counts too.
+
+It leaves alone a control in a box that scrolls sideways, on a carousel's
+slide, or in text cut short with an ellipsis or a line clamp, and one a
+person can't see: hidden, transparent, `aria-hidden`, inert, or 1 px or
+smaller. A failing page gets a screenshot at 390 px with what was found
+outlined, attached to its test. A visit that lands on another page by design
+isn't checked, as that page is; one whose other checks left less than 5 s
+of its time is noted "unchecked at phone width". `phone-layout-journey.spec.ts`
+tests the check itself on pages made for it, without the stack.
 
 The pages are read from `src/app` when the tests are listed, so a new page is
 crawled as soon as it exists. It is crawled signed in, or as an admin under

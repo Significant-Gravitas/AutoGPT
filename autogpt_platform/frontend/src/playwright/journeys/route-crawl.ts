@@ -116,11 +116,13 @@ const CONTENT_TIMEOUT_MS = 15_000;
 const SHOWS_TIMEOUT_MS = 10_000;
 const POLL_MS = 150;
 // The phone check settles the page again, its API wait capped shorter, then
-// reads its layout and, when that's wrong, takes a screenshot: all inside
-// PHONE_CHECK_MS. A visit with less of its time left skips it, with a note,
-// so a slow page never times out on it.
+// reads its layout and, when that's wrong, takes a screenshot. Its waits end
+// by its visit's deadline, keeping PHONE_READ_RESERVE_MS back for the read
+// and the screenshot, so a slow page never times out on it; a visit with
+// less than PHONE_CHECK_MIN_MS of its time left skips it, with a note.
 const PHONE_API_SETTLE_TIMEOUT_MS = 4_000;
-const PHONE_CHECK_MS = 10_000;
+const PHONE_CHECK_MIN_MS = 5_000;
+const PHONE_READ_RESERVE_MS = 3_000;
 const SCREENSHOT_TIMEOUT_MS = 2_000;
 
 export function planVisit(
@@ -377,7 +379,7 @@ async function checkAtPhoneWidth(
 ) {
   if (visit.landsOn !== pathnameOf(visit.path)) return [];
   const started = Date.now();
-  if (deadline - started < PHONE_CHECK_MS) {
+  if (deadline - started < PHONE_CHECK_MIN_MS) {
     test.info().annotations.push({
       type: "unchecked at phone width",
       description: `${visit.path} (${visit.session.who}): its other checks left too little of its time`,
@@ -388,6 +390,7 @@ async function checkAtPhoneWidth(
   await settle(page, requests, {
     quietFrom: started,
     apiTimeout: PHONE_API_SETTLE_TIMEOUT_MS,
+    giveUpAt: deadline - PHONE_READ_RESERVE_MS,
   });
   const problems = await page
     .evaluate(readPhoneLayout, PHONE_READ_OPTIONS)
@@ -402,16 +405,22 @@ async function checkAtPhoneWidth(
       `at ${PHONE_VIEWPORT.width} px wide it moved on to ${pathnameOf(page.url())}`,
     );
   }
-  if (problems.length > 0) await attachPhoneScreenshot(page, visit);
+  if (problems.length > 0) await attachPhoneScreenshot(page, visit, deadline);
   phoneCheckMs.set(page, Date.now() - started);
   return problems;
 }
 
 // What the phone check found, outlined, for whoever reads the failure.
-async function attachPhoneScreenshot(page: Page, visit: Visit) {
+async function attachPhoneScreenshot(
+  page: Page,
+  visit: Visit,
+  deadline: number,
+) {
+  const timeout = Math.min(SCREENSHOT_TIMEOUT_MS, deadline - Date.now() - 500);
+  if (timeout < 500) return;
   try {
     await page.evaluate(markPhoneFindings, PHONE_READ_OPTIONS);
-    const body = await page.screenshot({ timeout: SCREENSHOT_TIMEOUT_MS });
+    const body = await page.screenshot({ timeout });
     await test
       .info()
       .attach(
@@ -430,24 +439,30 @@ async function attachPhoneScreenshot(page: Page, visit: Visit) {
 // to be idle. That usually means React's render work is done, but it's a
 // heuristic, not a hydration signal. No wait fails a visit: each is capped,
 // and the checks after them report what's wrong. A page settling again, after
-// its tab was resized, waits for quiet from `quietFrom` on: the resize may
-// start requests of its own.
+// its tab was resized, waits for quiet from `quietFrom` on, as the resize may
+// start requests of its own, and stops waiting at `giveUpAt`.
 async function settle(
   page: Page,
   requests: ReturnType<typeof trackAPIRequests>,
-  { quietFrom = 0, apiTimeout = API_SETTLE_TIMEOUT_MS } = {},
+  {
+    quietFrom = 0,
+    apiTimeout = API_SETTLE_TIMEOUT_MS,
+    giveUpAt = Infinity,
+  } = {},
 ) {
+  // Playwright reads a timeout of 0 as none.
+  const upTo = (ms: number) => Math.max(1, Math.min(ms, giveUpAt - Date.now()));
   await page
-    .waitForLoadState("load", { timeout: LOAD_TIMEOUT_MS })
+    .waitForLoadState("load", { timeout: upTo(LOAD_TIMEOUT_MS) })
     .catch(() => {});
-  await requests.settle(quietFrom, apiTimeout);
+  await requests.settle(quietFrom, upTo(apiTimeout));
   await page
     .evaluate(
       (timeout) =>
         new Promise<void>((resolve) =>
           requestIdleCallback(() => resolve(), { timeout }),
         ),
-      IDLE_TIMEOUT_MS,
+      upTo(IDLE_TIMEOUT_MS),
     )
     .catch(() => {});
 }
