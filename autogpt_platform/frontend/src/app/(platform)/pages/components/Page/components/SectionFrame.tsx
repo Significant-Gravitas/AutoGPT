@@ -106,6 +106,7 @@ function Control({ icon, label, disabled, onClick }: ControlProps) {
     <Button
       variant="ghost"
       size="icon-xs"
+      shape="sharp"
       aria-label={label}
       title={label}
       disabled={disabled}

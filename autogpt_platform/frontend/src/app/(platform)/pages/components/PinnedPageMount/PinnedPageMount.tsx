@@ -43,6 +43,7 @@ export function PinnedPageMount({ agent, children }: Props) {
             <Button
               variant="ghost"
               size="xs"
+              shape="sharp"
               onClick={() => mount.actions.unpin?.()}
             >
               Use the standard view

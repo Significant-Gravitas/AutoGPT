@@ -51,7 +51,12 @@ export function PageMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-xs" aria-label="Page actions">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            shape="sharp"
+            aria-label="Page actions"
+          >
             <Icon icon={MoreHorizontalIcon} size={18} />
           </Button>
         </DropdownMenuTrigger>
