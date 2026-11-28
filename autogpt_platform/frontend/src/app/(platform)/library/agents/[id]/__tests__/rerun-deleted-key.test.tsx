@@ -24,6 +24,7 @@ import CredentialsProvider, {
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -502,6 +503,28 @@ test("the rerun form stays open, with what was typed in it, as the window narrow
   } finally {
     setWindowWidth(startWidth);
   }
+});
+
+test("a Create Template dialog open on one task closes when another task is shown, and doesn't open again for it", async () => {
+  setup({
+    savedCredentials: () => [PLATFORM_KEY, USED_KEY, OTHER_KEY],
+    withLaterRun: true,
+  });
+  await waitForRunView();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save task as template" }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Create Template",
+  });
+  await userEvent.type(within(dialog).getByLabelText("Name"), "Morning digest");
+
+  // Another task is shown, as by the browser's back button, while the dialog
+  // for the first one is open
+  fireEvent.click(screen.getByTestId(`library-run-item-${LATER_RUN_ID}`));
+
+  expect(await screen.findByText(`Output of ${LATER_RUN_ID}`)).toBeDefined();
+  expect(screen.queryByRole("dialog", { name: "Create Template" })).toBeNull();
 });
 
 test("closing the rerun form sends nothing, and Rerun opens it again without the earlier pick", async () => {
