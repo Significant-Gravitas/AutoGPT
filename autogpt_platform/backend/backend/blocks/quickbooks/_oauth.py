@@ -1,0 +1,174 @@
+"""Intuit OAuth 2.0 (authorization code) for QuickBooks Online.
+
+Endpoints are Intuit's discovery document's
+(https://developer.api.intuit.com/.well-known/openid_configuration); sandbox
+and production share them, and differ only in the accounting API's host.
+"""
+
+import base64
+import logging
+import time
+from typing import Any, ClassVar
+from urllib.parse import urlencode
+
+import jwt
+from pydantic import BaseModel
+
+from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName, SecretStr
+from backend.util.settings import Config
+
+from ._api import QuickBooksClient, QuickBooksError, raise_for_quickbooks_error
+
+logger = logging.getLogger(__name__)
+
+AUTHORIZE_URL = "https://appcenter.intuit.com/connect/oauth2"
+TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer"
+REVOKE_URL = "https://developer.api.intuit.com/v2/oauth2/tokens/revoke"
+
+
+class _TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    expires_in: int
+    x_refresh_token_expires_in: int | None = None
+    id_token: str | None = None
+
+
+class _IDTokenClaims(BaseModel):
+    realmid: str
+
+
+class QuickBooksOAuthHandler(BaseOAuthHandler):
+    PROVIDER_NAME = ProviderName("quickbooks")
+    # Each refresh hands back a new refresh token; refresh under the lock.
+    ROTATES_REFRESH_TOKEN: ClassVar[bool] = True
+    DEFAULT_SCOPES: ClassVar[list[str]] = ["com.intuit.quickbooks.accounting", "openid"]
+
+    def __init__(self, client_id: str, client_secret: str, redirect_uri: str):
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.redirect_uri = redirect_uri
+
+    def get_login_url(
+        self, scopes: list[str], state: str, code_challenge: str | None
+    ) -> str:
+        params = {
+            "response_type": "code",
+            "client_id": self.client_id,
+            "redirect_uri": self.redirect_uri,
+            "scope": " ".join(self.handle_default_scopes(scopes)),
+            "state": state,
+        }
+        return f"{AUTHORIZE_URL}?{urlencode(params)}"
+
+    async def exchange_code_for_tokens(
+        self, code: str, scopes: list[str], code_verifier: str | None
+    ) -> OAuth2Credentials:
+        tokens = await self._request_tokens(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": self.redirect_uri,
+            }
+        )
+        environment = "sandbox" if Config().quickbooks_use_sandbox else "production"
+        credentials = self._credentials(
+            tokens,
+            self.handle_default_scopes(scopes),
+            {"realm_id": _realm_id(tokens.id_token), "environment": environment},
+        )
+        credentials.username = await self._company_name(credentials)
+        credentials.title = credentials.username
+        return credentials
+
+    async def _refresh_tokens(
+        self, credentials: OAuth2Credentials
+    ) -> OAuth2Credentials:
+        if credentials.refresh_token is None:
+            raise ValueError("This QuickBooks connection has no refresh token")
+        tokens = await self._request_tokens(
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": credentials.refresh_token.get_secret_value(),
+            }
+        )
+        refreshed = self._credentials(tokens, credentials.scopes, credentials.metadata)
+        refreshed.id = credentials.id
+        refreshed.title = credentials.title
+        refreshed.username = credentials.username
+        return refreshed
+
+    async def revoke_tokens(self, credentials: OAuth2Credentials) -> bool:
+        token = credentials.refresh_token or credentials.access_token
+        # The credential is already deleted on our side by the time this runs,
+        # so no failure here may turn the deletion into an error.
+        try:
+            response = await QuickBooksClient.raw_requests(attempts=1).post(
+                REVOKE_URL,
+                headers={**self._basic_auth(), "Accept": "application/json"},
+                json={"token": token.get_secret_value()},
+            )
+        except Exception as e:
+            logger.warning(f"QuickBooks token revocation failed: {e}")
+            return False
+        return response.ok
+
+    async def _request_tokens(self, form: dict[str, str]) -> _TokenResponse:
+        # Once: an authorization code is single-use, and a refresh rotates
+        # the refresh token, so a retry after a lost reply would fail anyway.
+        response = await QuickBooksClient.raw_requests(attempts=1).post(
+            TOKEN_URL,
+            headers={
+                **self._basic_auth(),
+                "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            data=form,
+        )
+        raise_for_quickbooks_error(response)
+        return _TokenResponse.model_validate(response.json())
+
+    def _basic_auth(self) -> dict[str, str]:
+        pair = f"{self.client_id}:{self.client_secret}".encode()
+        return {"Authorization": f"Basic {base64.b64encode(pair).decode()}"}
+
+    def _credentials(
+        self, tokens: _TokenResponse, scopes: list[str], metadata: dict[str, Any]
+    ) -> OAuth2Credentials:
+        now = int(time.time())
+        return OAuth2Credentials(
+            provider=self.PROVIDER_NAME,
+            access_token=SecretStr(tokens.access_token),
+            refresh_token=SecretStr(tokens.refresh_token),
+            access_token_expires_at=now + tokens.expires_in,
+            refresh_token_expires_at=(
+                now + tokens.x_refresh_token_expires_in
+                if tokens.x_refresh_token_expires_in
+                else None
+            ),
+            scopes=scopes,
+            metadata=metadata,
+        )
+
+    async def _company_name(self, credentials: OAuth2Credentials) -> str | None:
+        """The company's name, so the account list says which books these are."""
+        try:
+            return await QuickBooksClient(credentials).company_name()
+        except Exception as e:
+            # Only a label: the code is spent by now, so no failure here
+            # (HTTP, transport or an odd reply) may cost the user the sign-in.
+            logger.warning(f"QuickBooks company name lookup failed: {e}")
+            return None
+
+
+def _realm_id(id_token: str | None) -> str:
+    """The company the user connected, from the ID token's `realmid` claim."""
+    if not id_token:
+        raise QuickBooksError(
+            "QuickBooks did not say which company was connected. Connect again.",
+            400,
+        )
+    # Received straight from Intuit's token endpoint over TLS, which OpenID
+    # Connect Core 3.1.3.7 accepts in place of checking the signature.
+    claims = jwt.decode(id_token, options={"verify_signature": False})
+    return _IDTokenClaims.model_validate(claims).realmid

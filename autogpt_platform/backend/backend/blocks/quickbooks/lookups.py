@@ -1,0 +1,230 @@
+"""Look up the customers, vendors and products or services other blocks need by id."""
+
+from backend.blocks.quickbooks._api import (
+    QuickBooksClient,
+    QuickBooksCustomer,
+    QuickBooksItem,
+    QuickBooksVendor,
+)
+from backend.blocks.quickbooks._config import (
+    QUICKBOOKS_OAUTH_IS_CONFIGURED,
+    TEST_CREDENTIALS,
+    TEST_CREDENTIALS_INPUT,
+    QuickBooksCredentials,
+    QuickBooksCredentialsInput,
+    quickbooks,
+)
+from backend.blocks.quickbooks._query import contains, equals
+from backend.sdk import (
+    Block,
+    BlockCategory,
+    BlockEffect,
+    BlockOutput,
+    BlockSchemaInput,
+    BlockSchemaOutput,
+    SchemaField,
+)
+
+MAX_CONTACTS = 1000
+
+_TEST_CUSTOMER = QuickBooksCustomer(
+    id="24",
+    display_name="Sonnenschein Family Store",
+    company_name="Sonnenschein Family Store",
+    email="Familiystore@intuit.com",
+    phone="(650) 557-8463",
+    balance=362.07,
+)
+_TEST_VENDOR = QuickBooksVendor(
+    id="41",
+    display_name="Hicks Hardware",
+    company_name="Hicks Hardware",
+    email="hicks@example.com",
+    balance=102.50,
+)
+_TEST_ITEM = QuickBooksItem(
+    id="5",
+    name="Rock Fountain",
+    description="Rock Fountain",
+    type="Inventory",
+    unit_price=275.0,
+)
+
+
+class QuickBooksFindCustomersBlock(Block):
+    """Find customers by name or email, for their ids and open balances."""
+
+    class Input(BlockSchemaInput):
+        credentials: QuickBooksCredentialsInput = quickbooks.credentials_field(
+            description="Your QuickBooks company"
+        )
+        name: str = SchemaField(
+            description="Part of the customer's display name; empty lists them all",
+            default="",
+        )
+        email: str = SchemaField(
+            description="Only the customer with exactly this email", default=""
+        )
+        limit: int = SchemaField(
+            description="Most customers to return", default=25, ge=1, le=MAX_CONTACTS
+        )
+
+    class Output(BlockSchemaOutput):
+        customers: list[QuickBooksCustomer] = SchemaField(
+            description="Matching customers, by name", default_factory=list
+        )
+
+    def __init__(self):
+        super().__init__(
+            id="66fa36f3-71df-42d3-811c-41bcbdf246c6",
+            description=(
+                "Find QuickBooks Online customers by name or email, with the id the "
+                "invoice and payment blocks need and what each one owes."
+            ),
+            categories={BlockCategory.CRM, BlockCategory.DATA},
+            input_schema=QuickBooksFindCustomersBlock.Input,
+            output_schema=QuickBooksFindCustomersBlock.Output,
+            test_credentials=TEST_CREDENTIALS,
+            test_input={"credentials": TEST_CREDENTIALS_INPUT, "name": "Sonnenschein"},
+            test_output=[("customers", [_TEST_CUSTOMER])],
+            test_mock={
+                "find_customers": lambda credentials, where, limit: [_TEST_CUSTOMER]
+            },
+            effect=BlockEffect.READ,
+            disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
+        )
+
+    @staticmethod
+    async def find_customers(
+        credentials: QuickBooksCredentials, where: list[str], limit: int
+    ) -> list[QuickBooksCustomer]:
+        return await QuickBooksClient(credentials).query(
+            QuickBooksCustomer, "Customer", where, "DisplayName", limit
+        )
+
+    async def run(
+        self, input_data: Input, *, credentials: QuickBooksCredentials, **kwargs
+    ) -> BlockOutput:
+        where = contact_filters(input_data.name, input_data.email)
+        yield "customers", await self.find_customers(
+            credentials, where, input_data.limit
+        )
+
+
+class QuickBooksFindVendorsBlock(Block):
+    """Find vendors (suppliers) by name or email, for their ids and open balances."""
+
+    class Input(BlockSchemaInput):
+        credentials: QuickBooksCredentialsInput = quickbooks.credentials_field(
+            description="Your QuickBooks company"
+        )
+        name: str = SchemaField(
+            description="Part of the vendor's display name; empty lists them all",
+            default="",
+        )
+        email: str = SchemaField(
+            description="Only the vendor with exactly this email", default=""
+        )
+        limit: int = SchemaField(
+            description="Most vendors to return", default=25, ge=1, le=MAX_CONTACTS
+        )
+
+    class Output(BlockSchemaOutput):
+        vendors: list[QuickBooksVendor] = SchemaField(
+            description="Matching vendors, by name", default_factory=list
+        )
+
+    def __init__(self):
+        super().__init__(
+            id="ad498fec-68ae-4f6f-9ede-526326e9ca4a",
+            description=(
+                "Find QuickBooks Online vendors (suppliers) by name or email, with "
+                "the id Find QuickBooks Bills needs and what is owed to each."
+            ),
+            categories={BlockCategory.CRM, BlockCategory.DATA},
+            input_schema=QuickBooksFindVendorsBlock.Input,
+            output_schema=QuickBooksFindVendorsBlock.Output,
+            test_credentials=TEST_CREDENTIALS,
+            test_input={"credentials": TEST_CREDENTIALS_INPUT, "name": "Hicks"},
+            test_output=[("vendors", [_TEST_VENDOR])],
+            test_mock={
+                "find_vendors": lambda credentials, where, limit: [_TEST_VENDOR]
+            },
+            effect=BlockEffect.READ,
+            disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
+        )
+
+    @staticmethod
+    async def find_vendors(
+        credentials: QuickBooksCredentials, where: list[str], limit: int
+    ) -> list[QuickBooksVendor]:
+        return await QuickBooksClient(credentials).query(
+            QuickBooksVendor, "Vendor", where, "DisplayName", limit
+        )
+
+    async def run(
+        self, input_data: Input, *, credentials: QuickBooksCredentials, **kwargs
+    ) -> BlockOutput:
+        where = contact_filters(input_data.name, input_data.email)
+        yield "vendors", await self.find_vendors(credentials, where, input_data.limit)
+
+
+class QuickBooksFindItemsBlock(Block):
+    """Find the products and services an invoice line can bill."""
+
+    class Input(BlockSchemaInput):
+        credentials: QuickBooksCredentialsInput = quickbooks.credentials_field(
+            description="Your QuickBooks company"
+        )
+        name: str = SchemaField(
+            description="Part of the product or service name; empty lists them all",
+            default="",
+        )
+        limit: int = SchemaField(
+            description="Most products and services to return",
+            default=25,
+            ge=1,
+            le=MAX_CONTACTS,
+        )
+
+    class Output(BlockSchemaOutput):
+        items: list[QuickBooksItem] = SchemaField(
+            description="Matching products and services, by name", default_factory=list
+        )
+
+    def __init__(self):
+        super().__init__(
+            id="dac4ab96-9ba4-479b-9f5c-eb5c4913ad55",
+            description=(
+                "Find QuickBooks Online products and services by name, with the id "
+                "and price an invoice line needs."
+            ),
+            categories={BlockCategory.DATA},
+            input_schema=QuickBooksFindItemsBlock.Input,
+            output_schema=QuickBooksFindItemsBlock.Output,
+            test_credentials=TEST_CREDENTIALS,
+            test_input={"credentials": TEST_CREDENTIALS_INPUT, "name": "Fountain"},
+            test_output=[("items", [_TEST_ITEM])],
+            test_mock={"find_items": lambda credentials, where, limit: [_TEST_ITEM]},
+            effect=BlockEffect.READ,
+            display_name="Find QuickBooks Products and Services",
+            disabled=not QUICKBOOKS_OAUTH_IS_CONFIGURED,
+        )
+
+    @staticmethod
+    async def find_items(
+        credentials: QuickBooksCredentials, where: list[str], limit: int
+    ) -> list[QuickBooksItem]:
+        return await QuickBooksClient(credentials).query(
+            QuickBooksItem, "Item", where, "Name", limit
+        )
+
+    async def run(
+        self, input_data: Input, *, credentials: QuickBooksCredentials, **kwargs
+    ) -> BlockOutput:
+        where = contains("Name", input_data.name)
+        yield "items", await self.find_items(credentials, where, input_data.limit)
+
+
+def contact_filters(name: str, email: str) -> list[str]:
+    return [*contains("DisplayName", name), *equals("PrimaryEmailAddr", email)]

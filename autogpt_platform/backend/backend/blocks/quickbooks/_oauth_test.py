@@ -1,0 +1,196 @@
+"""Intuit OAuth handler against a mocked HTTP layer."""
+
+import base64
+import time
+from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+import jwt
+import pytest
+
+from backend.blocks.quickbooks._api import QuickBooksClient, QuickBooksError
+from backend.blocks.quickbooks._config import TEST_CREDENTIALS
+from backend.blocks.quickbooks._oauth import (
+    REVOKE_URL,
+    TOKEN_URL,
+    QuickBooksOAuthHandler,
+)
+from backend.util import json
+from backend.util.request import HTTPClientError
+
+REALM = "9341453050298464"
+BASIC = "Basic " + base64.b64encode(b"client-id:client-secret").decode()
+
+
+def _id_token(**claims) -> str:
+    # Signed with a throwaway key: the handler reads the claims without the
+    # signature, as it may for a token taken straight from the token endpoint.
+    return jwt.encode(
+        {"iss": "https://oauth.platform.intuit.com/op/v1", "sub": "u1", **claims},
+        "test-signing-key-that-is-long-enough",
+        algorithm="HS256",
+    )
+
+
+def _tokens(**overrides) -> dict:
+    return {
+        "token_type": "bearer",
+        "access_token": "new-access-token",
+        "refresh_token": "new-refresh-token",
+        "expires_in": 3600,
+        "x_refresh_token_expires_in": 8726400,
+        "id_token": _id_token(realmid=REALM),
+        **overrides,
+    }
+
+
+def _response(status: int, body: object) -> Mock:
+    response = Mock(ok=200 <= status < 300, status=status)
+    response.content = json.dumps(body).encode()
+    response.json.return_value = body
+    return response
+
+
+def _http(*responses: Mock) -> Mock:
+    http = Mock()
+    http.post = AsyncMock(side_effect=list(responses))
+    http.request = AsyncMock(side_effect=list(responses))
+    return http
+
+
+def _handler() -> QuickBooksOAuthHandler:
+    return QuickBooksOAuthHandler(
+        "client-id",
+        "client-secret",
+        "https://app.example/auth/integrations/oauth_callback",
+    )
+
+
+def test_login_url_asks_for_accounting_and_the_id_token():
+    url = _handler().get_login_url([], "state-123", None)
+
+    parts = urlsplit(url)
+    query = parse_qs(parts.query)
+    assert f"{parts.scheme}://{parts.netloc}{parts.path}" == (
+        "https://appcenter.intuit.com/connect/oauth2"
+    )
+    assert query["scope"] == ["com.intuit.quickbooks.accounting openid"]
+    assert query["response_type"] == ["code"]
+    assert query["state"] == ["state-123"]
+    assert query["redirect_uri"] == [
+        "https://app.example/auth/integrations/oauth_callback"
+    ]
+
+
+@pytest.mark.parametrize(
+    "use_sandbox, environment", [("true", "sandbox"), ("false", "production")]
+)
+async def test_code_exchange_stores_the_company_from_the_id_token(
+    monkeypatch: pytest.MonkeyPatch, use_sandbox: str, environment: str
+):
+    monkeypatch.setenv("QUICKBOOKS_USE_SANDBOX", use_sandbox)
+    token_http = _http(_response(200, _tokens()))
+    company_http = _http(
+        _response(200, {"CompanyInfo": {"Id": "1", "CompanyName": "Craig's Design"}})
+    )
+    with patch.object(
+        QuickBooksClient,
+        "raw_requests",
+        side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
+    ):
+        credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
+
+    assert credentials.metadata == {"realm_id": REALM, "environment": environment}
+    assert (credentials.username, credentials.title) == (
+        "Craig's Design",
+        "Craig's Design",
+    )
+    assert credentials.access_token.get_secret_value() == "new-access-token"
+    assert credentials.refresh_token_expires_at is not None
+    assert credentials.refresh_token_expires_at - int(time.time()) > 8_000_000
+    token_call = token_http.post.await_args
+    assert token_call.args == (TOKEN_URL,)
+    assert token_call.kwargs["headers"]["Authorization"] == BASIC
+    assert token_call.kwargs["data"] == {
+        "grant_type": "authorization_code",
+        "code": "code-1",
+        "redirect_uri": "https://app.example/auth/integrations/oauth_callback",
+    }
+    host = "sandbox-quickbooks" if environment == "sandbox" else "quickbooks"
+    assert company_http.request.await_args.args == (
+        "GET",
+        f"https://{host}.api.intuit.com/v3/company/{REALM}/companyinfo/{REALM}",
+    )
+
+
+async def test_an_exchange_without_an_id_token_refuses_to_guess_the_company():
+    http = _http(_response(200, _tokens(id_token=None)))
+    with (
+        patch.object(QuickBooksClient, "raw_requests", return_value=http),
+        pytest.raises(QuickBooksError, match="which company"),
+    ):
+        await _handler().exchange_code_for_tokens("code-1", [], None)
+
+
+async def test_a_company_name_that_cannot_be_read_never_fails_the_sign_in():
+    token_http = _http(_response(200, _tokens()))
+    company_http = _http(_response(500, {"error": "boom"}))
+    with patch.object(
+        QuickBooksClient,
+        "raw_requests",
+        side_effect=lambda attempts=3: token_http if attempts == 1 else company_http,
+    ):
+        credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
+
+    assert credentials.metadata["realm_id"] == REALM
+    assert credentials.username is None
+
+
+async def test_refresh_keeps_the_credential_identity_and_company():
+    http = _http(_response(200, _tokens(id_token=None)))
+    with patch.object(QuickBooksClient, "raw_requests", return_value=http):
+        refreshed = await _handler().refresh_tokens(TEST_CREDENTIALS)
+
+    assert (refreshed.id, refreshed.title, refreshed.username) == (
+        TEST_CREDENTIALS.id,
+        TEST_CREDENTIALS.title,
+        TEST_CREDENTIALS.username,
+    )
+    assert refreshed.metadata == TEST_CREDENTIALS.metadata
+    assert refreshed.refresh_token is not None
+    assert refreshed.refresh_token.get_secret_value() == "new-refresh-token"
+    assert http.post.await_args.kwargs["data"] == {
+        "grant_type": "refresh_token",
+        "refresh_token": "mock-quickbooks-refresh-token",
+    }
+
+
+async def test_a_refused_refresh_is_a_client_error_the_card_handles():
+    """creds_manager hands an HTTPClientError from a refresh to the
+    reconnect card; anything else becomes a bare failure."""
+    http = _http(_response(400, {"error": "invalid_grant"}))
+    with (
+        patch.object(QuickBooksClient, "raw_requests", return_value=http),
+        pytest.raises(HTTPClientError) as caught,
+    ):
+        await _handler().refresh_tokens(TEST_CREDENTIALS)
+
+    assert caught.value.status_code == 400
+
+
+async def test_revoking_sends_the_refresh_token_with_the_app_credentials():
+    http = _http(_response(200, {}))
+    with patch.object(QuickBooksClient, "raw_requests", return_value=http):
+        assert await _handler().revoke_tokens(TEST_CREDENTIALS) is True
+
+    call = http.post.await_args
+    assert call.args == (REVOKE_URL,)
+    assert call.kwargs["json"] == {"token": "mock-quickbooks-refresh-token"}
+    assert call.kwargs["headers"]["Authorization"] == BASIC
+
+
+async def test_a_revocation_that_cannot_reach_intuit_does_not_fail_the_delete():
+    http = Mock()
+    http.post = AsyncMock(side_effect=ConnectionError("offline"))
+    with patch.object(QuickBooksClient, "raw_requests", return_value=http):
+        assert await _handler().revoke_tokens(TEST_CREDENTIALS) is False
