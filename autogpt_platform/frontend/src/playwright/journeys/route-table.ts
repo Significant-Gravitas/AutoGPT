@@ -95,7 +95,10 @@ export const INTERMITTENT_BUGS: IntermittentBug[] = [
 const CUT_OFF_ON_THE_RIGHT =
   /^at 390 px wide its .+ is cut off on the right, by the screen: /;
 
-// Issues for the layout bugs the phone check found (phone-layout.ts).
+// Issues for the layout bugs the phone check found (phone-layout.ts). Each
+// pattern names its bug's boxes and controls by their text rather than
+// their classes, so a restyle doesn't break it: `\S*` stands for any
+// selector.
 const SETTINGS_CUT_OFF = 17501;
 const ADMIN_CUT_OFF = 17502;
 const SEARCH_CHIPS = 17503;
@@ -141,7 +144,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "visitor",
     what: "on a phone, the search results' filter chips run off the screen and the page scrolls sideways",
     problem:
-      /^at 390 px wide (it scrolls sideways to \d+ px: |its )button\.flex\.items-center\.gap-2\.5 "(All|Experts|Workflows|Skills|Creators) \d+" (reaches \d+ px$|is cut off on the right, by the screen: )/,
+      /^at 390 px wide (it scrolls sideways to \d+ px: |its )button\S* "(All|Experts|Workflows|Skills|Creators) \d+" (reaches \d+ px$|is cut off on the right, by the screen: )/,
     atPhoneWidth: true,
   },
   {
@@ -150,7 +153,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "visitor",
     what: "on a phone, a long command makes the Microsoft 365 setup page scroll sideways",
     problem:
-      /^at 390 px wide (it scrolls sideways to \d+ px: main\.mx-auto\.flex\.max-w-2xl "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\[data-slot="link"\] "[^"]+" is cut off on the right, by the screen: )/,
+      /^at 390 px wide (it scrolls sideways to \d+ px: main\S* "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\S* "[^"]+" is cut off on the right, by the screen: )/,
     atPhoneWidth: true,
   },
   {
@@ -159,7 +162,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "user",
     what: "on a phone, a new workflow's page scrolls sideways: its buttons don't fit",
     problem:
-      /^at 390 px wide (it scrolls sideways to \d+ px: div\.my-4\.flex\.min-h-0 "Ready to get started\?[^"]*" reaches \d+ px$|its button\[data-slot="(dialog-trigger|button)"\] "(Setup your task|Edit workflow|Export workflow to file|Delete workflow)" is cut off on the right, by the screen: )/,
+      /^at 390 px wide (it scrolls sideways to \d+ px: div\S* "Ready to get started\?[^"]*" reaches \d+ px$|its button\S* "(Setup your task|Edit workflow|Export workflow to file|Delete workflow)" is cut off on the right, by the screen: )/,
     atPhoneWidth: true,
   },
   {
@@ -168,7 +171,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "user",
     what: "on a phone, the empty Library's picture makes the page scroll sideways",
     problem:
-      /^at 390 px wide it scrolls sideways to \d+ px: div in div\.flex\.flex-col\.items-center "Your library is empty[^"]*" reaches \d+ px$/,
+      /^at 390 px wide it scrolls sideways to \d+ px: div in div\S* "Your library is empty[^"]*" reaches \d+ px$/,
     atPhoneWidth: true,
   },
 ];

@@ -117,12 +117,14 @@ way, its API quiet counted from the resize, then:
   overflow, past where scrolling that box reaches. One that is off screen but
   can still be tabbed to counts too.
 
-It leaves alone what a box that scrolls sideways (and the boxes and screen
-outside it) hides across, and what a box that scrolls down (and the boxes
-outside it) hides down, though a box inside that one can still cut a control
-off; a control on a carousel's slide; what a box truncating its text
-with an ellipsis or a line clamp hides of a link; and a control a person
-can't see: hidden, transparent, `aria-hidden`, inert, or 1 px or smaller.
+A control inside a box that really scrolls (more content than room) is cut
+off that way only if no scroll position shows it whole inside what that box,
+and each box outside it (and across, the screen) shows; a box between the
+control and that one still cuts off what lies past its edges. The check
+leaves alone a control on a carousel's slide, what a box truncating its text
+with an ellipsis or a line clamp hides of an inline control such as a link,
+and a control a person can't see: hidden, transparent, `aria-hidden`, inert,
+or 1 px or smaller.
 Each control and box it finds is a problem of its own, so a pin can match
 each one; a failure lists a page's first ten, and the test's `pages.json` all
 of them. A failing page gets a screenshot at 390 px with what was found

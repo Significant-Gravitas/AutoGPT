@@ -111,6 +111,33 @@ const CONTROLS_PAGE = `${BASE}
     <button style="flex: none; height: 40px">Pushed off the top</button>
     <button style="flex: none; height: 40px">Last one</button>
   </div>
+  <p data-testid="truncating" style="width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
+    <button style="display: block; width: 300px">A block in truncated text</button>
+  </p>
+  <div style="width: 200px; overflow: hidden; transform: scaleX(1.5); transform-origin: left top">
+    <button style="width: 150px">Scaled with its box</button>
+  </div>
+  <div data-testid="strip-start" style="position: relative; margin-left: 50px; width: 200px; overflow-x: auto">
+    <div style="width: 600px; height: 20px"></div>
+    <button style="position: absolute; left: -30px; top: 0; width: 100px">Before the strip's start</button>
+  </div>
+  <div style="overflow-x: auto; width: 390px">
+    <div style="overflow-y: auto; width: 600px; height: 40px">
+      <button style="width: 100px; margin-left: 450px">Far along a strip</button>
+    </div>
+  </div>
+  <div style="height: 100px; overflow-y: auto">
+    <div style="overflow-x: auto; height: 300px">
+      <div style="height: 250px"></div>
+      <button>Far down a pane</button>
+    </div>
+  </div>
+  <div data-testid="short-window" style="height: 100px; overflow: hidden">
+    <div style="height: 300px; overflow-y: auto">
+      <div style="height: 600px"></div>
+      <button style="height: 32px">Past where its box scrolls</button>
+    </div>
+  </div>
   <div style="position: relative">
     <div style="overflow: hidden; width: 100px; height: 20px">
       <button style="position: absolute; top: 30px; left: 0">Escapes the clip</button>
@@ -122,6 +149,21 @@ const CONTROLS_PAGE = `${BASE}
   <p style="position: absolute; left: 300px; top: 600px; width: 88px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
     Read <a href="#">a link that runs far past the screen's edge</a>
   </p>
+</main>`;
+
+// A control its card cuts off, in a strip the page has scrolled sideways to
+// show that card.
+const IN_A_SCROLLED_STRIP = `${BASE}
+<main>
+  <div style="height: 1500px"></div>
+  <div data-testid="scrolled-strip" style="width: 200px; overflow-x: auto">
+    <div style="position: relative; width: 1000px; height: 40px">
+      <div data-testid="far-card" style="position: absolute; left: 500px; width: 100px; overflow: hidden">
+        <button style="width: 200px">In a scrolled strip</button>
+      </div>
+    </div>
+  </div>
+  <div style="height: 1500px"></div>
 </main>`;
 
 // A control a box cuts off, far down the page, where scrolling it into view
@@ -186,6 +228,9 @@ test.describe("the route crawl's phone check", () => {
       'button "Clipped inside a strip", by div[data-testid="strip-card"], right',
       `button "Below a box that doesn't scroll", by div[data-testid="short-frame"], bottom`,
       'button "Pushed off the top", by div[data-testid="top-heavy"], top',
+      'button "A block in truncated text", by p[data-testid="truncating"], right',
+      `button "Before the strip's start", by div[data-testid="strip-start"], left`,
+      'button "Past where its box scrolls", by div[data-testid="short-window"], bottom',
     ]);
     expect(phoneLayoutProblems(layout)[0]).toBe(
       'at 390 px wide its button "Simulate" is cut off on the left, by div[data-testid="footer"]: ' +
@@ -208,5 +253,21 @@ test.describe("the route crawl's phone check", () => {
     expect(
       await page.getByTestId("card").evaluate((card) => card.scrollLeft),
     ).toBe(0);
+
+    // A strip a person can scroll keeps showing what it showed.
+    await page.setContent(IN_A_SCROLLED_STRIP);
+    const strip = page.getByTestId("scrolled-strip");
+    await strip.evaluate((element) => {
+      element.scrollLeft = 500;
+    });
+    const inStrip = await page.evaluate(readPhoneLayout, PHONE_READ_OPTIONS);
+    expect(inStrip.cutOff.map(({ what, by }) => `${what}, by ${by}`)).toEqual([
+      'button "In a scrolled strip", by div[data-testid="far-card"]',
+    ]);
+    await page.evaluate(markPhoneFindings, PHONE_READ_OPTIONS);
+    await expect(
+      page.getByRole("button", { name: "In a scrolled strip" }),
+    ).toBeInViewport({ ratio: 0.4 });
+    expect(await strip.evaluate((element) => element.scrollLeft)).toBe(500);
   });
 });
