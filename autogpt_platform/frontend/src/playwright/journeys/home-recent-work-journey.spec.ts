@@ -196,12 +196,14 @@ test.describe("Home recent work journey", () => {
         "Home should no longer list the deleted schedule",
       );
       // The page reads its dashboard once a minute, so wait on the dashboard
-      // itself, then load the card that shows it.
+      // itself, then load the card that shows it. Only a dashboard that still
+      // lists the schedule is the pinned bug: a card that shows a schedule its
+      // dashboard dropped would be a new one.
       await waitForHomeToDrop(page, schedule, pinned);
       const after = await openHome(page);
       await expect(
         after.getByText(schedule.name, { exact: true }),
-        pinned,
+        "Home's card should no longer show the deleted schedule",
       ).toHaveCount(0, { timeout: 5_000 });
     },
   );

@@ -196,19 +196,32 @@ export async function waitForHomeToList(page: Page, schedule: Schedule) {
 }
 
 /** Waits up to 10 s for Home's dashboard to stop listing the schedule, as it
- * might drop a deleted one in the background, and fails with `message`. */
+ * might drop a deleted one in the background. Fails with `message` only while
+ * a dashboard that answered still lists it: a dashboard that couldn't be read
+ * fails with what went wrong instead, so an outage never passes for the bug
+ * `message` names. */
 export async function waitForHomeToDrop(
   page: Page,
   schedule: Schedule,
   message: string,
 ) {
-  await expect
-    .poll(() => homeListing(page, schedule), {
-      message,
-      timeout: 10_000,
-      intervals: [1_000],
-    })
-    .toBe("not listed");
+  let last = "no answer";
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await homeListing(page, schedule);
+          return last;
+        },
+        { message, timeout: 10_000, intervals: [1_000] },
+      )
+      .toBe("not listed");
+  } catch (error) {
+    if (last === "listed") throw error;
+    throw new Error(
+      `Home's dashboard should answer while the test waits for it to drop the schedule, got ${last}`,
+    );
+  }
 }
 
 /** The card's group for the workflow: the one whose header links to its
@@ -290,23 +303,31 @@ function isHomeRead(response: Response) {
   );
 }
 
-/** "listed" or "not listed" by Home's dashboard, or "unreadable (<status>)",
- * which a failure then shows, when the dashboard doesn't answer. */
+/** "listed" or "not listed" by Home's dashboard, or what kept it from being
+ * read: "unreadable (503)", "unreadable (socket hang up)". Never throws. */
 async function homeListing(page: Page, schedule: Schedule) {
-  const response = await page.request.get("/api/proxy/api/home");
-  if (!response.ok()) return `unreadable (${response.status()})`;
-  const home = (await response.json()) as HomeDashboard;
-  return listsSchedule(home, schedule) ? "listed" : "not listed";
+  try {
+    const response = await page.request.get("/api/proxy/api/home");
+    if (!response.ok()) return `unreadable (${response.status()})`;
+    const home = (await response.json()) as HomeDashboard;
+    return listsSchedule(home, schedule) ? "listed" : "not listed";
+  } catch (error) {
+    return `unreadable (${errorLine(error)})`;
+  }
 }
 
 async function attempt<T>(failures: string[], action: () => Promise<T>) {
   try {
     return await action();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    failures.push(message.split("\n")[0]);
+    failures.push(errorLine(error));
     return undefined;
   }
+}
+
+function errorLine(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.split("\n")[0];
 }
 
 function listsSchedule(home: HomeDashboard, schedule: Schedule) {
