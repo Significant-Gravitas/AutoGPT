@@ -18,6 +18,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 const SYSTEM_SECTION = "system-credentials";
 const NO_NODE_CREDENTIALS: CredentialsMetaInput[] = [];
 const NO_CLEARED_FIELDS: string[] = [];
+const NO_FIELDS_TO_PICK: Record<string, string> = {};
 
 type Props = {
   credentialFields: CredentialField[];
@@ -33,6 +34,8 @@ type Props = {
   nodeCredentialsUnknown?: boolean;
   /** Fields the user set to none: nothing fills them again. */
   clearedFields?: string[];
+  /** Fields left for the user to pick a key for, e.g. one whose key was deleted, each with the provider of the key it had: shown, and never filled for them. One open to several providers offers that provider's keys. */
+  fieldsToPick?: Record<string, string>;
 };
 
 export function CredentialsGroupedView({
@@ -45,6 +48,7 @@ export function CredentialsGroupedView({
   nodeCredentials = NO_NODE_CREDENTIALS,
   nodeCredentialsUnknown = false,
   clearedFields = NO_CLEARED_FIELDS,
+  fieldsToPick = NO_FIELDS_TO_PICK,
 }: Props) {
   const {
     visibleFields,
@@ -61,9 +65,10 @@ export function CredentialsGroupedView({
     nodeCredentials,
     nodeCredentialsUnknown,
     clearedFields,
+    fieldsToPick,
   });
 
-  function renderField({ key, schema, pickerSchema }: PickerField) {
+  function renderField({ key, schema, pickerSchema, autoSelect }: PickerField) {
     const isOptional = !requiredCredentials.has(key);
     if (!pickerSchema) {
       return (
@@ -84,7 +89,7 @@ export function CredentialsGroupedView({
         }}
         siblingInputs={inputValues}
         isOptional={isOptional}
-        autoSelect={!clearedFields.includes(key)}
+        autoSelect={autoSelect}
       />
     );
   }
@@ -98,10 +103,11 @@ export function CredentialsGroupedView({
           type="single"
           collapsible
           onValueChange={handleSystemSectionChange}
+          variant="plain"
           className={visibleFields.length > 0 ? "mt-4" : ""}
         >
-          <AccordionItem value={SYSTEM_SECTION} className="border-none">
-            <AccordionTrigger className="py-2 text-body text-foreground-tertiary hover:no-underline">
+          <AccordionItem value={SYSTEM_SECTION}>
+            <AccordionTrigger className="text-body text-foreground-tertiary">
               <div className="flex items-center gap-1">
                 <Icon icon={SlidersHorizontalIcon} size={16} /> System
                 credentials
