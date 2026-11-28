@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -35,6 +35,24 @@ function NoteDialog({ isOpen }: Props) {
       </Dialog.Content>
     </Dialog>
   );
+}
+
+function TriggeredNoteDialog() {
+  return (
+    <Dialog title="Notes">
+      <Dialog.Trigger>
+        <button>Open notes</button>
+      </Dialog.Trigger>
+      <Dialog.Content>
+        <input aria-label="Note" />
+      </Dialog.Content>
+    </Dialog>
+  );
+}
+
+function getTrigger() {
+  // Hidden from the accessibility tree while the dialog is open
+  return screen.getByRole("button", { name: "Open notes", hidden: true });
 }
 
 function isDrawer() {
@@ -78,10 +96,52 @@ describe("a dialog as the window crosses the lg breakpoint", () => {
     rerender(<NoteDialog isOpen={false} />);
 
     // Closing in place, not swapped for a modal before it has closed
+    expect(drawer.isConnected).toBe(true);
     expect(drawer.getAttribute("data-state")).toBe("closed");
   });
 
-  test("a dialog open in the server's HTML takes the screen's form once the page hydrates", async () => {
+  test("a forced-open dialog keeps its form, and what was typed in it", async () => {
+    setWindowWidth(1280);
+    render(
+      <Dialog title="Notes" forceOpen>
+        <Dialog.Content>
+          <input aria-label="Note" />
+        </Dialog.Content>
+      </Dialog>,
+    );
+    await userEvent.type(screen.getByLabelText("Note"), "hello");
+
+    setWindowWidth(800);
+    expect(isDrawer()).toBe(false);
+    expect(screen.getByLabelText("Note")).toHaveProperty("value", "hello");
+  });
+
+  test.each([
+    ["while it is closed", false],
+    ["while it is open", true],
+  ])(
+    "a closed dialog takes the screen's form, so the button that opens it keeps focus, when the window narrows %s",
+    async (_, crossWhileOpen) => {
+      const user = userEvent.setup();
+      setWindowWidth(1280);
+      render(<TriggeredNoteDialog />);
+      await user.click(getTrigger());
+      expect(isDrawer()).toBe(false);
+
+      if (crossWhileOpen) setWindowWidth(800);
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "Notes" })).toBeNull(),
+      );
+      if (!crossWhileOpen) setWindowWidth(800);
+
+      await user.click(getTrigger());
+      expect(isDrawer()).toBe(true);
+      expect(document.activeElement).toBe(getTrigger());
+    },
+  );
+
+  test("a dialog open while the page hydrates takes the screen's form", async () => {
     // The server can't measure the screen and renders for a large one
     const container = document.createElement("div");
     container.innerHTML = renderToString(<NoteDialog isOpen />);

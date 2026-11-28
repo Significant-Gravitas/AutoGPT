@@ -22,20 +22,25 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
     () => false,
   );
 
-  // A dialog takes the screen's form, a modal or a drawer, each time it
-  // opens, and keeps it until it opens again: switching between them
+  // A dialog takes the screen's form, a modal or a drawer, when it opens, and
+  // keeps it until its content has finished closing: switching between them
   // remounts everything in it, and with it whatever was typed there, and
-  // would cut short its closing animation. Before the page hydrates the
-  // screen isn't measured yet, so nothing is held then.
+  // would cut short its closing animation. A closed dialog follows the
+  // screen, so opening it never swaps it, and the button just pressed, out
+  // from under the user. Before the page hydrates the screen isn't measured
+  // yet, so nothing is held then.
   const [openedAsLarge, setOpenedAsLarge] = useState<boolean | null>(null);
+  const [isContentMounted, setIsContentMounted] = useState(false);
   const [wasOpen, setWasOpen] = useState(false);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open && isHydrated) setOpenedAsLarge(isLargeNow);
   } else if (open && isHydrated && openedAsLarge === null) {
+    // Open since before the page hydrated: held once the screen is measured
     setOpenedAsLarge(isLargeNow);
   }
-  const isLgScreenUp = openedAsLarge ?? isLargeNow;
+  const isHeld = open || isContentMounted;
+  const isLgScreenUp = isHeld ? (openedAsLarge ?? isLargeNow) : isLargeNow;
 
   async function handleOpen() {
     if (controlled) {
@@ -54,10 +59,11 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
   }
 
   return {
-    isOpen: controlled ? controlled.isOpen : isOpen,
+    isOpen: open,
     handleOpen,
     handleClose,
     isLgScreenUp,
+    setIsContentMounted,
   };
 }
 
