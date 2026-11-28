@@ -1,0 +1,327 @@
+"""Client for the Asana REST API (https://developers.asana.com/reference)."""
+
+from datetime import UTC, datetime
+from typing import Any, TypeVar
+
+from pydantic import ValidationError
+
+from backend.blocks.asana._config import AsanaCredentials
+from backend.sdk import BaseModel, Field, Requests
+from backend.util.request import HTTPClientError, HTTPServerError
+
+API_URL = "https://app.asana.com/api/1.0"
+TOKEN_PAGE = "https://app.asana.com/0/my-apps"
+# Throttling and 5xx are retried; without a cap a sustained one never ends.
+MAX_ATTEMPTS = 3
+PAGE_SIZE = 100  # The most Asana returns per page.
+TASK_FIELDS = (
+    "name,notes,completed,completed_at,assignee.name,due_on,due_at,"
+    "projects.name,parent.name,permalink_url,modified_at"
+)
+
+Item = TypeVar("Item", bound=BaseModel)
+
+
+class AsanaError(HTTPClientError):
+    """A 4xx from Asana, worded for the user. Keeps the shared HTTP error
+    contract (and its status) so a rejected token still gets the reconnect
+    card."""
+
+
+class AsanaRef(BaseModel):
+    """A compact Asana object: a user, project or parent task."""
+
+    gid: str
+    name: str = ""
+
+
+class AsanaUser(BaseModel):
+    gid: str
+    name: str = ""
+    email: str = ""
+
+
+class AsanaWorkspace(BaseModel):
+    gid: str
+    name: str = ""
+    is_organization: bool = False
+
+
+class AsanaProject(BaseModel):
+    gid: str
+    name: str = ""
+    archived: bool = False
+    permalink_url: str = ""
+
+
+class AsanaSection(BaseModel):
+    gid: str
+    name: str = ""
+
+
+class AsanaTask(BaseModel):
+    gid: str
+    name: str = ""
+    notes: str = ""
+    completed: bool = False
+    completed_at: str | None = None
+    assignee: AsanaRef | None = None
+    due_on: str | None = None
+    due_at: str | None = None
+    projects: list[AsanaRef] = Field(default_factory=list)
+    parent: AsanaRef | None = None
+    permalink_url: str = ""
+    modified_at: str | None = None
+
+
+class AsanaComment(BaseModel):
+    gid: str
+    text: str = ""
+    created_at: str | None = None
+    created_by: AsanaRef | None = None
+
+
+class AsanaClient:
+    def __init__(self, credentials: AsanaCredentials):
+        self._auth = credentials.auth_header()
+        self._requests = Requests(
+            raise_for_status=False, retry_max_attempts=MAX_ATTEMPTS
+        )
+        # Creating a task, subtask or comment goes out once: a 5xx after Asana
+        # already made it would otherwise make a second one.
+        self._once = Requests(raise_for_status=False, retry_max_attempts=1)
+
+    async def list_workspaces(self, limit: int) -> list[AsanaWorkspace]:
+        return await self._list(
+            "/workspaces",
+            AsanaWorkspace,
+            limit,
+            {"opt_fields": "name,is_organization"},
+        )
+
+    async def list_users(self, workspace_id: str, limit: int) -> list[AsanaUser]:
+        # This endpoint documents no page size; it returns up to 2,000 users.
+        return await self._list(
+            f"/workspaces/{workspace_id}/users",
+            AsanaUser,
+            limit,
+            {"opt_fields": "name,email"},
+            sized_pages=False,
+        )
+
+    async def list_projects(
+        self, workspace_id: str, include_archived: bool, limit: int
+    ) -> list[AsanaProject]:
+        params = {"opt_fields": "name,archived,permalink_url"}
+        if not include_archived:
+            params["archived"] = "false"
+        return await self._list(
+            f"/workspaces/{workspace_id}/projects", AsanaProject, limit, params
+        )
+
+    async def list_sections(self, project_id: str, limit: int) -> list[AsanaSection]:
+        return await self._list(
+            f"/projects/{project_id}/sections",
+            AsanaSection,
+            limit,
+            {"opt_fields": "name"},
+        )
+
+    async def list_tasks(
+        self,
+        *,
+        project_id: str = "",
+        section_id: str = "",
+        assignee: str = "",
+        workspace_id: str = "",
+        include_completed: bool,
+        limit: int,
+    ) -> list[AsanaTask]:
+        params = {"opt_fields": TASK_FIELDS}
+        if not include_completed:
+            # "Incomplete, or completed since now" leaves only the open tasks.
+            params["completed_since"] = datetime.now(UTC).isoformat()
+        if section_id:
+            path = f"/sections/{section_id}/tasks"
+        elif project_id:
+            path = f"/projects/{project_id}/tasks"
+        else:
+            path = "/tasks"
+            params |= {"assignee": assignee, "workspace": workspace_id}
+        return await self._list(path, AsanaTask, limit, params)
+
+    async def search_tasks(
+        self, workspace_id: str, filters: dict[str, str], limit: int
+    ) -> list[AsanaTask]:
+        """Asana's task search, which only premium workspaces may call."""
+        body = await self._request(
+            "GET",
+            f"/workspaces/{workspace_id}/tasks/search",
+            params={**filters, "opt_fields": TASK_FIELDS, "limit": str(limit)},
+        )
+        return _items(body, AsanaTask)
+
+    async def list_subtasks(self, task_id: str, limit: int) -> list[AsanaTask]:
+        return await self._list(
+            f"/tasks/{task_id}/subtasks", AsanaTask, limit, {"opt_fields": TASK_FIELDS}
+        )
+
+    async def get_task(self, task_id: str) -> AsanaTask:
+        body = await self._request(
+            "GET", f"/tasks/{task_id}", params={"opt_fields": TASK_FIELDS}
+        )
+        return _item(body, AsanaTask)
+
+    async def create_task(self, fields: dict[str, Any]) -> AsanaTask:
+        body = await self._request(
+            "POST",
+            "/tasks",
+            params={"opt_fields": TASK_FIELDS},
+            data=fields,
+            once=True,
+        )
+        return _item(body, AsanaTask)
+
+    async def create_subtask(self, parent_id: str, fields: dict[str, Any]) -> AsanaTask:
+        body = await self._request(
+            "POST",
+            f"/tasks/{parent_id}/subtasks",
+            params={"opt_fields": TASK_FIELDS},
+            data=fields,
+            once=True,
+        )
+        return _item(body, AsanaTask)
+
+    async def update_task(self, task_id: str, fields: dict[str, Any]) -> AsanaTask:
+        # Retried: setting the same fields twice leaves the same task.
+        body = await self._request(
+            "PUT",
+            f"/tasks/{task_id}",
+            params={"opt_fields": TASK_FIELDS},
+            data=fields,
+        )
+        return _item(body, AsanaTask)
+
+    async def add_comment(self, task_id: str, text: str) -> AsanaComment:
+        body = await self._request(
+            "POST",
+            f"/tasks/{task_id}/stories",
+            params={"opt_fields": "text,created_at,created_by.name"},
+            data={"text": text},
+            once=True,
+        )
+        return _item(body, AsanaComment)
+
+    async def add_task_to_section(self, section_id: str, task_id: str) -> None:
+        # Retried: a second add leaves the task in the same section.
+        await self._request(
+            "POST", f"/sections/{section_id}/addTask", data={"task": task_id}
+        )
+
+    async def _list(
+        self,
+        path: str,
+        model: type[Item],
+        limit: int,
+        params: dict[str, str],
+        *,
+        sized_pages: bool = True,
+    ) -> list[Item]:
+        items: list[Item] = []
+        offset: dict[str, str] = {}
+        while True:
+            page_params = {**params, **offset}
+            if sized_pages:
+                page_params["limit"] = str(min(PAGE_SIZE, limit - len(items)))
+            page = _Page.model_validate(
+                await self._request("GET", path, params=page_params)
+            )
+            items.extend(model.model_validate(item) for item in page.data)
+            if len(items) >= limit or page.next_page is None:
+                return items[:limit]
+            offset = {"offset": page.next_page.offset}
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        data: dict[str, Any] | None = None,
+        once: bool = False,
+    ) -> Any:
+        transport = self._once if once else self._requests
+        response = await transport.request(
+            method,
+            f"{API_URL}{path}",
+            headers={"Authorization": self._auth, "Accept": "application/json"},
+            json={"data": data} if data is not None else None,
+            params=params,
+        )
+        if response.ok:
+            return response.json() if response.content else None
+        message = _error_message(response.status, response.content)
+        if response.status >= 500:
+            raise HTTPServerError(message, response.status)
+        raise AsanaError(message, response.status)
+
+
+def _item(body: Any, model: type[Item]) -> Item:
+    return model.model_validate(_One.model_validate(body).data)
+
+
+def _items(body: Any, model: type[Item]) -> list[Item]:
+    return [model.model_validate(item) for item in _Page.model_validate(body).data]
+
+
+def _error_message(status: int, body: bytes) -> str:
+    detail = _detail(body)
+    if status == 401:
+        return (
+            "Asana did not accept this connection. Make a new personal access "
+            f"token at {TOKEN_PAGE}, or sign in to Asana again."
+        )
+    if status == 402:
+        return f"This needs a paid Asana plan. {detail}".strip()
+    if status == 403:
+        return f"This Asana connection is not allowed to do that. {detail}".strip()
+    if status == 404:
+        return (
+            "Asana has no such item, or this connection cannot see it. "
+            f"{detail}".strip()
+        )
+    if status == 429:
+        return "Asana is rate limiting requests. Try again in a minute."
+    return f"Asana error {status}: {detail}" if detail else f"Asana error {status}"
+
+
+def _detail(body: bytes) -> str:
+    """The reasons Asana gave, from its ``errors`` list."""
+    try:
+        error = _ErrorBody.model_validate_json(body)
+    except ValidationError:
+        return body.decode(errors="replace")[:300]
+    return " ".join(item.message for item in error.errors if item.message)[:300]
+
+
+class _ErrorItem(BaseModel):
+    message: str = ""
+
+
+class _ErrorBody(BaseModel):
+    errors: list[_ErrorItem] = Field(default_factory=list)
+
+
+# Asana wraps every reply in ``data``; parsing the envelope makes a malformed
+# reply a validation error rather than a KeyError.
+class _One(BaseModel):
+    data: dict[str, Any]
+
+
+class _NextPage(BaseModel):
+    offset: str
+
+
+class _Page(BaseModel):
+    data: list[dict[str, Any]]
+    next_page: _NextPage | None = None

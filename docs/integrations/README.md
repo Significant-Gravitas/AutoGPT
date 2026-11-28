@@ -680,6 +680,20 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 
 | Block Name | Description |
 |------------|-------------|
+| [Asana Add Comment](block-integrations/asana/comments.md#asana-add-comment) | Add a comment to an Asana task |
+| [Asana Complete Task](block-integrations/asana/tasks.md#asana-complete-task) | Mark an Asana task complete, or reopen a completed one |
+| [Asana Create Subtask](block-integrations/asana/tasks.md#asana-create-subtask) | Create a subtask under an Asana task, with a title, description, assignee and due date |
+| [Asana Create Task](block-integrations/asana/tasks.md#asana-create-task) | Create an Asana task with a title, description, assignee and due date, in a project (and section) or in a workspace |
+| [Asana Get Task](block-integrations/asana/tasks.md#asana-get-task) | Get an Asana task: its title, description, assignee, due date, projects, parent and whether it is done |
+| [Asana List Projects](block-integrations/asana/projects.md#asana-list-projects) | List the projects in an Asana workspace, with their IDs |
+| [Asana List Sections](block-integrations/asana/projects.md#asana-list-sections) | List the sections of an Asana project: the columns of its board or the headings of its list |
+| [Asana List Subtasks](block-integrations/asana/task_lists.md#asana-list-subtasks) | List the subtasks of an Asana task, done or not |
+| [Asana List Tasks](block-integrations/asana/task_lists.md#asana-list-tasks) | List the open tasks in an Asana project or section, or the tasks assigned to someone in a workspace |
+| [Asana List Users](block-integrations/asana/workspaces.md#asana-list-users) | List the people in an Asana workspace with their user IDs and emails, for choosing who a task is assigned to |
+| [Asana List Workspaces](block-integrations/asana/workspaces.md#asana-list-workspaces) | List the Asana workspaces and organizations you belong to, with the IDs the other Asana blocks ask for |
+| [Asana Move Task To Section](block-integrations/asana/projects.md#asana-move-task-to-section) | Move an Asana task to another section of its project, such as another column of a board |
+| [Asana Search Tasks](block-integrations/asana/task_lists.md#asana-search-tasks) | Search an Asana workspace's tasks by text, assignee, project or section |
+| [Asana Update Task](block-integrations/asana/tasks.md#asana-update-task) | Update an Asana task's title, description, assignee or due date, leaving the fields you leave blank as they are |
 | [Google Calendar Create Event](block-integrations/google/calendar.md#google-calendar-create-event) | This block creates a new event in Google Calendar with customizable parameters |
 | [Notion Append To Page](block-integrations/notion/append_to_page.md#notion-append-to-page) | Add content to the end of an existing Notion page |
 | [Notion Create Page](block-integrations/notion/create_page.md#notion-create-page) | Create a new page in Notion |
