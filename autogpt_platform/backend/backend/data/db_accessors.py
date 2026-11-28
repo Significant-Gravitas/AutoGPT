@@ -174,6 +174,12 @@ def review_db():
     return db_for(module)
 
 
+def auth_ip_events_db():
+    from backend.data import auth_ip_events as module
+
+    return db_for(module)
+
+
 def credit_db():
     from backend.data import db_manager as module
 
