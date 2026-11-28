@@ -84,7 +84,7 @@ async def test_quote_cannot_be_used_by_another_user_or_backdated(setup):
 
 async def test_expired_preview_never_reaches_stripe(setup, monkeypatch):
     preview = await billing.preview_subscription_upgrade("user-1", REQUEST)
-    monkeypatch.setattr(billing.time, "time", lambda: NOW + 901)
+    monkeypatch.setattr(billing, "time", lambda: NOW + 901)
     with pytest.raises(UpgradePreviewUnavailable, match="Review"):
         await billing.validate_subscription_upgrade_preview(
             "user-1", REQUEST, preview.preview_id, preview.proration_date

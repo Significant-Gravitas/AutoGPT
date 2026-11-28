@@ -10,6 +10,7 @@ from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from time import sleep
 from typing import TYPE_CHECKING, Any, Awaitable, Literal, Optional, TypeVar, cast
 
 from pika.adapters.blocking_connection import BlockingChannel
@@ -1207,7 +1208,7 @@ class ExecutionProcessor:
                     f"Couldn't keep the run's lock while holding this worker for "
                     f"stopped nodes {running}"
                 )
-            time.sleep(1)
+            sleep(1)
             # A block that never returns keeps its worker for good: keep saying so
             if time.monotonic() - warned >= STOPPED_NODE_WARNING_SECONDS:
                 warned = time.monotonic()
@@ -2013,7 +2014,7 @@ class ExecutionProcessor:
                         and (running_node_execution or running_node_evaluation)
                     ):
                         cluster_lock.refresh()
-                        time.sleep(0.1)
+                        sleep(0.1)
 
             # loop done --------------------------------------------------
 
@@ -2304,7 +2305,7 @@ class ExecutionManager(AppProcess):
         self.run_thread.start()
 
         while True:
-            time.sleep(1e5)
+            sleep(1e5)
 
     @continuous_retry()
     def _consume_execution_cancel(self):
@@ -2776,7 +2777,7 @@ class ExecutionManager(AppProcess):
                             if lock := self._execution_locks.get(graph_exec_id):
                                 lock.refresh()
 
-                    time.sleep(wait_interval)
+                    sleep(wait_interval)
                     waited += wait_interval
 
                 if self.active_graph_runs:
