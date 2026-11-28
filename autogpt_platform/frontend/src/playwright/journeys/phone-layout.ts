@@ -184,22 +184,17 @@ export function readPhoneLayout({
     return value === "auto" || value === "scroll";
   }
 
-  // Whether a box really scrolls sideways: it has more content than width.
-  function scrollsSideways(element: Element) {
-    return (
-      clipsX(element) &&
-      scrolls(styleOf(element).overflowX) &&
-      element.scrollWidth > element.clientWidth + tolerance
-    );
-  }
-
   // A box that truncates its text clips it by design, and any inline link
-  // in that text with it.
+  // in that text with it: an ellipsis across, a line clamp down. Either
+  // truncates only where the box clips its overflow.
   function truncatesText(element: Element) {
     const style = styleOf(element);
+    const clamps = !/^(none|)$/.test(
+      style.getPropertyValue("-webkit-line-clamp"),
+    );
     return (
-      style.textOverflow === "ellipsis" ||
-      !/^(none|)$/.test(style.getPropertyValue("-webkit-line-clamp"))
+      (clipsX(element) && style.textOverflow === "ellipsis") ||
+      (clipsY(element) && clamps)
     );
   }
 
@@ -258,7 +253,7 @@ export function readPhoneLayout({
 
   // The outermost boxes past the screen's right edge that widen the page:
   // where the page first overflows. Text that runs past its own box, such
-  // as a long link, widens the page too; it's read only when no box does.
+  // as a long link, widens the page too, and can reach further than any box.
   function readWidening() {
     if (contentWidth <= screenWidth + tolerance) return [];
     const edge = screenWidth + tolerance;
@@ -271,20 +266,18 @@ export function readPhoneLayout({
       if (box.right <= edge || (box.width === 0 && box.height === 0)) continue;
       if (widensPage(element)) past.set(element, box.right);
     }
-    if (past.size === 0) {
-      const walker = document.createTreeWalker(
-        document.body,
-        NodeFilter.SHOW_TEXT,
-      );
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const parent = node.parentElement;
-        if (!parent || !node.textContent?.trim()) continue;
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        const right = range.getBoundingClientRect().right;
-        if (right <= edge || !widensPage(parent)) continue;
-        past.set(parent, Math.max(right, past.get(parent) ?? 0));
-      }
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT,
+    );
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || !node.textContent?.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const right = range.getBoundingClientRect().right;
+      if (right <= edge || !widensPage(parent)) continue;
+      past.set(parent, Math.max(right, past.get(parent) ?? 0));
     }
     return [...past]
       .filter(([element]) => {
@@ -406,15 +399,8 @@ export function readPhoneLayout({
         shows: [round(lo), round(hi)] as [number, number],
       };
     }
-    const screen = () => "the screen";
-    // Across, with nothing that really scrolls sideways to bring it back, a
-    // control past the screen is off the screen, whichever box would have
-    // clipped it there.
-    const screenFirst = axis === "across" && !chain.some(scrollsSideways);
-    if (screenFirst) {
-      const cut = cutBy(screen, 0, screenWidth);
-      if (cut) return cut;
-    }
+    // The nearest box that cuts it off is named: the screen, across, only
+    // when no box around the control does.
     for (const ancestor of chain) {
       if (!clips(ancestor) || (inline && truncatesText(ancestor))) continue;
       if (scrolls(overflow(styleOf(ancestor)))) {
@@ -425,9 +411,7 @@ export function readPhoneLayout({
       const cut = cutBy(() => describe(ancestor), clip[start], clip[end]);
       if (cut) return cut;
     }
-    return axis === "across" && !screenFirst
-      ? cutBy(screen, 0, screenWidth)
-      : null;
+    return axis === "across" ? cutBy(() => "the screen", 0, screenWidth) : null;
   }
 
   // Where the screen, or a box around the control, cuts it off; null when

@@ -28,6 +28,7 @@ const WIDE_PAGE = `${BASE}
   <section class="hero">
     <div style="width: 500px; height: 10px"></div>
   </section>
+  <p style="width: 100px">${"y".repeat(100)}</p>
   <div style="overflow-x: auto">
     <div style="width: 900px; height: 20px">in a box that scrolls sideways</div>
   </div>
@@ -132,7 +133,7 @@ const CONTROLS_PAGE = `${BASE}
       <button>Far down a pane</button>
     </div>
   </div>
-  <div style="overflow: hidden; width: 390px">
+  <div data-testid="pane-frame" style="overflow: hidden; width: 390px">
     <div style="overflow-y: auto; width: 600px">
       <button style="width: 100px; margin-left: 350px">Past the screen in a pane</button>
     </div>
@@ -163,6 +164,11 @@ const CONTROLS_PAGE = `${BASE}
   <p style="width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
     Read <a href="#">a link that the ellipsis cuts short</a>
   </p>
+  <div data-testid="clip-200" style="width: 200px; overflow: hidden">
+    <p style="width: 100px; white-space: nowrap; text-overflow: ellipsis">
+      Read <a href="#" style="width: 300px">a link wider than both</a>
+    </p>
+  </div>
   <p style="position: absolute; left: 300px; top: 600px; width: 88px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
     Read <a href="#">a link that runs far past the screen's edge</a>
   </p>
@@ -201,17 +207,20 @@ test.describe("the route crawl's phone check", () => {
   }) => {
     await page.setContent(WIDE_PAGE);
     const layout = await page.evaluate(readPhoneLayout, PHONE_READ_OPTIONS);
-    expect(layout.contentWidth).toBe(650);
-    expect(layout.widening).toEqual([
+    // The long word runs furthest, past every box.
+    const [word, ...boxes] = layout.widening;
+    expect(word.what).toBe(`p "${"y".repeat(39)}…"`);
+    expect(Math.abs(word.right - layout.contentWidth)).toBeLessThanOrEqual(1);
+    expect(boxes).toEqual([
       { what: 'div[data-testid="escapes"]', right: 650 },
       { what: 'div[data-testid="too-wide"]', right: 616 },
       { what: "div in section.hero", right: 516 },
     ]);
     expect(layout.cutOff).toEqual([]);
-    expect(phoneLayoutProblems(layout)).toEqual([
-      'at 390 px wide it scrolls sideways to 650 px: div[data-testid="escapes"] reaches 650 px',
-      'at 390 px wide it scrolls sideways to 650 px: div[data-testid="too-wide"] reaches 616 px',
-      "at 390 px wide it scrolls sideways to 650 px: div in section.hero reaches 516 px",
+    expect(phoneLayoutProblems(layout).slice(1)).toEqual([
+      `at 390 px wide it scrolls sideways to ${layout.contentWidth} px: div[data-testid="escapes"] reaches 650 px`,
+      `at 390 px wide it scrolls sideways to ${layout.contentWidth} px: div[data-testid="too-wide"] reaches 616 px`,
+      `at 390 px wide it scrolls sideways to ${layout.contentWidth} px: div in section.hero reaches 516 px`,
     ]);
   });
 
@@ -248,9 +257,10 @@ test.describe("the route crawl's phone check", () => {
       'button "Pushed off the top", by div[data-testid="top-heavy"], top',
       'button "A block in truncated text", by p[data-testid="truncating"], right',
       `button "Before the strip's start", by div[data-testid="strip-start"], left`,
-      'button "Past the screen in a pane", by the screen, right',
+      'button "Past the screen in a pane", by div[data-testid="pane-frame"], right',
       'button "Past where its box scrolls", by div[data-testid="short-window"], bottom',
       'button "Past the screen in a wide bar", by the screen, right',
+      'a "a link wider than both", by div[data-testid="clip-200"], right',
     ]);
     expect(phoneLayoutProblems(layout)[0]).toBe(
       'at 390 px wide its button "Simulate" is cut off on the left, by div[data-testid="footer"]: ' +

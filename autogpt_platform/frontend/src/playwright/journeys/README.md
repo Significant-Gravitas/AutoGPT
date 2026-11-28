@@ -111,7 +111,7 @@ way, its API quiet counted from the resize, then:
 
 - it must not scroll sideways (`scrollWidth` at most the screen's width,
   plus 1 px). The failure names the outermost boxes past the screen's right
-  edge that widen the page, or the text that runs past its box;
+  edge that widen the page, and text that runs past its box;
 - no visible button, link, input, select, textarea or `[role=button]` may
   run off the screen sideways, or be cut off by a box that clips its
   overflow, past where scrolling that box reaches. One that is off screen but
@@ -125,8 +125,9 @@ leaves alone a control on a carousel's slide, what a box truncating its text
 with an ellipsis or a line clamp hides of an inline control such as a link,
 and a control a person can't see: hidden, transparent, `aria-hidden`, inert,
 or 1 px or smaller.
-Each control and box it finds is a problem of its own, so a pin can match
-each one; a failure lists a page's first ten, and the test's `pages.json` all
+A cut-off control is put down to the nearest box that cuts it off, or to
+the screen when no box does. Each control and box it finds is a problem of
+its own, so a pin can match each one; a failure lists a page's first ten, and the test's `pages.json` all
 of them. A failing page gets a screenshot at 390 px with what was found
 outlined, attached to its test. A visit that lands on another page by design
 isn't checked, as that page is; one whose other checks left less than 5 s

@@ -87,13 +87,13 @@ export const INTERMITTENT_BUGS: IntermittentBug[] = [
   },
 ];
 
-// What a page shows at 390 px when it is wider than the screen and a box
-// around it, rather than the page, cuts off its right side: its controls
-// there are cut off, and a person can't scroll to them. The settings and
-// admin shells do this: their ScrollArea clips sideways, and Radix's table
-// wrapper inside it lets the content grow wider than the screen.
-const CUT_OFF_ON_THE_RIGHT =
-  /^at 390 px wide its .+ is cut off on the right, by the screen: /;
+// What a settings or admin page shows at 390 px when it is wider than the
+// screen: its shell's ScrollArea clips sideways, and Radix's table wrapper
+// inside it lets the content grow wider than the screen, so the viewport
+// cuts off the controls on its right, and a person can't scroll to them. A
+// control cut off any other way still fails.
+const CUT_OFF_BY_THE_SHELL =
+  /^at 390 px wide its .+ is cut off on the right, by div\[data-slot="scroll-area-viewport"\]: /;
 
 // Issues for the layout bugs the phone check found (phone-layout.ts). Each
 // pattern names its bug's boxes and controls by their text rather than
@@ -113,7 +113,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     issue: SETTINGS_CUT_OFF,
     who: "user",
     what: "on a phone, Account is wider than the screen and its right edge is cut off",
-    problem: CUT_OFF_ON_THE_RIGHT,
+    problem: CUT_OFF_BY_THE_SHELL,
     atPhoneWidth: true,
   },
   {
@@ -121,7 +121,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     issue: SETTINGS_CUT_OFF,
     who: "user",
     what: "on a phone, Integrations is wider than the screen and its right edge is cut off",
-    problem: CUT_OFF_ON_THE_RIGHT,
+    problem: CUT_OFF_BY_THE_SHELL,
     atPhoneWidth: true,
   },
   ...[
@@ -135,7 +135,7 @@ export const KNOWN_BUGS: KnownBug[] = [
       issue: ADMIN_CUT_OFF,
       who: "admin",
       what: "on a phone, the admin page's filters and tables run off the screen",
-      problem: CUT_OFF_ON_THE_RIGHT,
+      problem: CUT_OFF_BY_THE_SHELL,
       atPhoneWidth: true,
     }),
   ),
