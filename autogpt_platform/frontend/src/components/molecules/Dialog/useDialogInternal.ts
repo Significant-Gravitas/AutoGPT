@@ -1,5 +1,5 @@
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 
 type Args = {
   controlled:
@@ -8,25 +8,36 @@ type Args = {
         set: (open: boolean) => Promise<void> | void;
       }
     | undefined;
+  forceOpen?: boolean;
 };
 
-export function useDialogInternal({ controlled }: Args) {
+export function useDialogInternal({ controlled, forceOpen = false }: Args) {
   const [isOpen, setIsOpen] = useState(false);
+  const open = forceOpen || (controlled ? controlled.isOpen : isOpen);
 
-  const breakpoint = useBreakpoint();
+  const isLargeNow = isLargeScreen(useBreakpoint());
+  const isHydrated = useSyncExternalStore(
+    subscribeToNothing,
+    () => true,
+    () => false,
+  );
 
-  const [isLgScreenUp, setIsLgScreenUp] = useState(isLargeScreen(breakpoint));
-
-  useEffect(() => {
-    setIsLgScreenUp(isLargeScreen(breakpoint));
-  }, [breakpoint]);
-
-  // if first opened as modal, or drawer - we need to keep it this way
-  // because, given the current implementation, we can't switch between modal and drawer without a full remount
+  // A dialog takes the screen's form, a modal or a drawer, each time it
+  // opens, and keeps it until it opens again: switching between them
+  // remounts everything in it, and with it whatever was typed there, and
+  // would cut short its closing animation. Before the page hydrates the
+  // screen isn't measured yet, so nothing is held then.
+  const [openedAsLarge, setOpenedAsLarge] = useState<boolean | null>(null);
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && isHydrated) setOpenedAsLarge(isLargeNow);
+  } else if (open && isHydrated && openedAsLarge === null) {
+    setOpenedAsLarge(isLargeNow);
+  }
+  const isLgScreenUp = openedAsLarge ?? isLargeNow;
 
   async function handleOpen() {
-    setIsLgScreenUp(isLargeScreen(breakpoint));
-
     if (controlled) {
       await controlled.set(true);
     } else {
@@ -48,4 +59,8 @@ export function useDialogInternal({ controlled }: Args) {
     handleClose,
     isLgScreenUp,
   };
+}
+
+function subscribeToNothing() {
+  return () => {};
 }

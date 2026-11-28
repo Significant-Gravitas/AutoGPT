@@ -45,7 +45,7 @@ function Dialog({
   onClose,
   controlled,
 }: Props) {
-  const config = useDialogInternal({ controlled });
+  const config = useDialogInternal({ controlled, forceOpen });
   const isOpen = forceOpen || config.isOpen;
 
   return (
