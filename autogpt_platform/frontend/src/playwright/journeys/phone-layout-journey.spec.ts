@@ -1,0 +1,144 @@
+import { expect, test } from "./fixtures";
+import {
+  PHONE_READ_OPTIONS,
+  PHONE_VIEWPORT,
+  phoneLayoutProblems,
+  readPhoneLayout,
+} from "./phone-layout";
+
+// The route crawl's phone check (phone-layout.ts), on pages made for it: what
+// it must find, and what it must leave alone. They need no stack.
+
+test.use({ viewport: PHONE_VIEWPORT });
+
+// Standards mode, as the app's pages are: in quirks mode body is the page's
+// scrolling box, and html's scrollWidth leaves out what overflows it.
+const BASE = `<!doctype html>
+<style>
+  body { margin: 0; font: 16px/1.25 sans-serif; }
+  button, a { display: inline-block; white-space: nowrap; }
+</style>`;
+
+const WIDE_PAGE = `${BASE}
+<main style="padding: 16px">
+  <div data-testid="too-wide" style="width: 600px; height: 20px"></div>
+  <div style="overflow-x: auto">
+    <div style="width: 900px; height: 20px">in a box that scrolls sideways</div>
+  </div>
+  <div style="overflow: hidden">
+    <div style="width: 800px; height: 20px">in a box that clips</div>
+  </div>
+  <div style="position: fixed; top: 0; left: 0; width: 700px; height: 10px"></div>
+  <div style="position: relative; overflow: hidden; height: 30px">
+    <div style="position: absolute; width: 750px; height: 10px"></div>
+  </div>
+  <div style="overflow: hidden; height: 30px">
+    <div data-testid="escapes" style="position: absolute; left: 0; width: 650px; height: 10px"></div>
+  </div>
+</main>`;
+
+const LONG_WORD = `${BASE}
+<main style="padding: 16px">
+  <p style="width: 200px">${"x".repeat(80)}</p>
+</main>`;
+
+// Fixed sizes, so where each control lands doesn't depend on a font.
+const CONTROLS_PAGE = `${BASE}
+<style>
+  .row { display: flex; gap: 12px; }
+  .row > * { flex: none; width: 120px; height: 32px; }
+</style>
+<main>
+  <div class="row" data-testid="footer"
+    style="margin-left: 48px; width: 342px; justify-content: flex-end; overflow-y: auto">
+    <button>Simulate</button><button>Schedule Task</button><button>Start Task</button>
+  </div>
+  <div data-testid="card" style="width: 200px; overflow: hidden">
+    <button style="width: 300px">Clipped by its card</button>
+  </div>
+  <a href="#" style="position: absolute; left: -500px; top: 0">Off the screen</a>
+  <a href="#" style="position: fixed; right: -40px; top: 60px; width: 100px">Fixed past the edge</a>
+
+  <div class="row" style="overflow-x: auto">
+    <button>Chip one</button><button>Chip two</button><button>Chip three</button><button>Chip four</button>
+  </div>
+  <div aria-roledescription="carousel">
+    <div style="overflow: hidden">
+      <div style="display: flex">
+        <div aria-roledescription="slide" style="flex: none; width: 390px"><a href="#">First slide</a></div>
+        <div aria-roledescription="slide" style="flex: none; width: 390px"><a href="#">Second slide</a></div>
+      </div>
+    </div>
+  </div>
+  <div aria-hidden="true"><button style="position: absolute; left: -100px">aria-hidden</button></div>
+  <div inert><button style="position: absolute; left: -100px">Inert</button></div>
+  <button style="position: absolute; left: -100px; opacity: 0">Transparent</button>
+  <button style="position: absolute; left: -100px; visibility: hidden">Invisible</button>
+  <a href="#main" style="position: absolute; left: -10px; width: 1px; height: 1px; overflow: hidden">Skip to content</a>
+  <div style="height: 100px; overflow-y: auto">
+    <div style="height: 300px"></div>
+    <button>Scroll down to me</button>
+  </div>
+  <div style="position: relative">
+    <div style="overflow: hidden; width: 100px; height: 20px">
+      <button style="position: absolute; top: 30px; left: 0">Escapes the clip</button>
+    </div>
+  </div>
+  <p style="width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">
+    Read <a href="#">a link that the ellipsis cuts short</a>
+  </p>
+</main>`;
+
+test.describe("the route crawl's phone check", () => {
+  test("names the outermost boxes that make a page scroll sideways", async ({
+    page,
+  }) => {
+    await page.setContent(WIDE_PAGE);
+    const layout = await page.evaluate(readPhoneLayout, PHONE_READ_OPTIONS);
+    expect(layout.contentWidth).toBe(650);
+    expect(layout.widening).toEqual([
+      { what: 'div[data-testid="escapes"]', right: 650 },
+      { what: 'div[data-testid="too-wide"]', right: 616 },
+    ]);
+    expect(layout.cutOff).toEqual([]);
+    expect(phoneLayoutProblems(layout)).toEqual([
+      'at 390 px wide it scrolls sideways to 650 px: div[data-testid="escapes"] reaches 650 px',
+      'at 390 px wide it scrolls sideways to 650 px: div[data-testid="too-wide"] reaches 616 px',
+    ]);
+  });
+
+  test("names text that runs past its box and widens the page", async ({
+    page,
+  }) => {
+    await page.setContent(LONG_WORD);
+    const layout = await page.evaluate(readPhoneLayout, PHONE_READ_OPTIONS);
+    expect(layout.widening.map(({ what }) => what)).toEqual([
+      `p "${"x".repeat(39)}…"`,
+    ]);
+    expect(layout.contentWidth).toBeGreaterThan(PHONE_VIEWPORT.width);
+    expect(
+      Math.abs(layout.widening[0].right - layout.contentWidth),
+    ).toBeLessThanOrEqual(1);
+  });
+
+  test("finds the controls the screen or a box cuts off, and passes those a person can scroll to or can't see", async ({
+    page,
+  }) => {
+    await page.setContent(CONTROLS_PAGE);
+    const layout = await page.evaluate(readPhoneLayout, PHONE_READ_OPTIONS);
+    expect(layout.contentWidth).toBe(390);
+    expect(layout.widening).toEqual([]);
+    expect(
+      layout.cutOff.map(({ what, by, side }) => `${what}, by ${by}, ${side}`),
+    ).toEqual([
+      'button "Simulate", by div[data-testid="footer"], left',
+      'button "Clipped by its card", by div[data-testid="card"], right',
+      'a "Off the screen", by the screen, left',
+      'a "Fixed past the edge", by the screen, right',
+    ]);
+    expect(phoneLayoutProblems(layout)[0]).toBe(
+      'at 390 px wide its button "Simulate" is cut off on the left, by div[data-testid="footer"]: ' +
+        "it spans 6 to 126 px across, and that box shows 48 to 390 px",
+    );
+  });
+});

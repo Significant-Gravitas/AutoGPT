@@ -1,0 +1,427 @@
+// The route crawl's phone check. Once a page has loaded cleanly, the crawl
+// turns its tab phone-sized and reads, in the page, whether the page still
+// fits the screen and whether every control on it shows whole. Nothing else
+// looks at a phone-sized viewport, so layout bugs there shipped unnoticed
+// (#17490).
+//
+// Nothing here imports @playwright/test at run time: route-crawl.ts runs it.
+
+/** A phone's screen (an iPhone 12 to 15), in CSS pixels. */
+export const PHONE_VIEWPORT = { width: 390, height: 844 };
+
+/** What readPhoneLayout reads in the page. Every length is in CSS pixels. */
+export interface PhoneLayout {
+  screenWidth: number;
+  /** How wide the page's content is: wider than the screen, it scrolls
+   *  sideways. */
+  contentWidth: number;
+  /** The outermost boxes, or runs of text, past the screen's right edge
+   *  that widen the page, widest first, and how many more there are. */
+  widening: Widening[];
+  moreWidening: number;
+  /** Visible controls the screen, or a box around them, cuts off, and how
+   *  many more there are. */
+  cutOff: CutOff[];
+  moreCutOff: number;
+}
+
+export interface Widening {
+  what: string;
+  right: number;
+}
+
+export interface CutOff {
+  what: string;
+  /** "the screen", or the box that cuts the control off. */
+  by: string;
+  side: "left" | "right" | "top" | "bottom";
+  /** Where the control spans, and where `by` shows, along that side's axis. */
+  spans: [number, number];
+  shows: [number, number];
+}
+
+export interface PhoneReadOptions {
+  /** How far a box may stick out before it counts: layout rounds. */
+  tolerance: number;
+  /** The most boxes of each kind the read names. */
+  most: number;
+  /** The window property the read keeps what it found in, for
+   *  markPhoneFindings. */
+  keepAs: string;
+}
+
+export const PHONE_READ_OPTIONS: PhoneReadOptions = {
+  tolerance: 1,
+  most: 5,
+  keepAs: "__routeCrawlPhoneFindings",
+};
+
+/** The page's problems at phone width, worded as the crawl words them. */
+export function phoneLayoutProblems(
+  layout: PhoneLayout,
+  { tolerance }: PhoneReadOptions = PHONE_READ_OPTIONS,
+) {
+  const at = `at ${layout.screenWidth} px wide`;
+  const problems: string[] = [];
+  if (layout.contentWidth > layout.screenWidth + tolerance) {
+    const scrolls = `${at} it scrolls sideways to ${layout.contentWidth} px`;
+    if (layout.widening.length === 0) problems.push(scrolls);
+    for (const { what, right } of layout.widening) {
+      problems.push(`${scrolls}: ${what} reaches ${right} px`);
+    }
+    if (layout.moreWidening > 0) {
+      problems.push(
+        `${scrolls}: ${layout.moreWidening} more boxes reach past the screen`,
+      );
+    }
+  }
+  for (const { what, by, side, spans, shows } of layout.cutOff) {
+    const axis = side === "left" || side === "right" ? "across" : "down";
+    problems.push(
+      `${at} its ${what} is cut off on the ${side}, by ${by}: ` +
+        `it spans ${spans[0]} to ${spans[1]} px ${axis}, and ` +
+        `${by === "the screen" ? "the screen" : "that box"} shows ${shows[0]} to ${shows[1]} px`,
+    );
+  }
+  if (layout.moreCutOff > 0) {
+    problems.push(`${at} ${layout.moreCutOff} more controls are cut off`);
+  }
+  return problems;
+}
+
+/**
+ * Reads the page's layout at the size it is now. Runs in the page, so it
+ * uses nothing from this file.
+ *
+ * A control counts when a person can see it: not hidden by CSS or opacity,
+ * not aria-hidden or inert, and over 1 px each way. One a person can't see
+ * but can still tab to, being on the page, counts too: that's an
+ * accessibility bug as well. It is cut off when it pokes out of the screen
+ * sideways, or out of a box around it that clips its overflow, past where
+ * scrolling that box can reach. Not counted:
+ * - a control in a box that scrolls sideways (a strip of chips, a wide
+ *   table): a person scrolls to it;
+ * - one on a carousel's slide: slides wait outside the carousel's frame
+ *   until they're shown;
+ * - one clipped by a box that truncates text with an ellipsis or a line
+ *   clamp: that cut is the design.
+ */
+export function readPhoneLayout({
+  tolerance,
+  most,
+  keepAs,
+}: PhoneReadOptions): PhoneLayout {
+  const CONTROLS =
+    'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"]';
+  const screenWidth = window.innerWidth;
+  const contentWidth = document.documentElement.scrollWidth;
+  const styles = new Map<Element, CSSStyleDeclaration>();
+
+  function styleOf(element: Element) {
+    let style = styles.get(element);
+    if (!style) {
+      style = getComputedStyle(element);
+      styles.set(element, style);
+    }
+    return style;
+  }
+
+  // Whether a box is the containing block of a fixed descendant (a
+  // transform, filter or containment makes it one), or of an absolute one.
+  function holdsFixed(style: CSSStyleDeclaration) {
+    const set = (property: string) => {
+      const value = style.getPropertyValue(property);
+      return value !== "" && value !== "none";
+    };
+    return (
+      [
+        "transform",
+        "translate",
+        "rotate",
+        "scale",
+        "perspective",
+        "filter",
+        "backdrop-filter",
+      ].some(set) ||
+      /paint|layout|strict|content/.test(style.contain) ||
+      /transform|translate|rotate|scale|perspective|filter/.test(
+        style.willChange,
+      ) ||
+      /size/.test(style.getPropertyValue("container-type"))
+    );
+  }
+
+  function holdsAbsolute(style: CSSStyleDeclaration) {
+    return style.position !== "static" || holdsFixed(style);
+  }
+
+  // The ancestors whose overflow applies to the element, nearest first:
+  // overflow clips only what its box contains, so an absolute box skips
+  // static ancestors and a fixed one all but a transformed one. body's and
+  // html's overflow are the screen's. `fixed`: the chain ends in a box fixed
+  // to the screen, which scrolls with nothing.
+  function clippingChain(element: Element) {
+    const chain: Element[] = [];
+    let position = styleOf(element).position;
+    for (
+      let ancestor = element.parentElement;
+      ancestor && ancestor !== document.body;
+      ancestor = ancestor.parentElement
+    ) {
+      const style = styleOf(ancestor);
+      if (style.display === "contents") continue;
+      if (position === "fixed" && !holdsFixed(style)) continue;
+      if (position === "absolute" && !holdsAbsolute(style)) continue;
+      chain.push(ancestor);
+      position = style.position;
+    }
+    return { chain, fixed: position === "fixed" };
+  }
+
+  // overflow doesn't apply to an inline box. "visible" is the only value
+  // that doesn't clip: a scroll box clips too, past what it scrolls to.
+  function clipsX(element: Element) {
+    const style = styleOf(element);
+    return style.display !== "inline" && style.overflowX !== "visible";
+  }
+
+  function clipsY(element: Element) {
+    const style = styleOf(element);
+    return style.display !== "inline" && style.overflowY !== "visible";
+  }
+
+  function scrolls(value: string) {
+    return value === "auto" || value === "scroll";
+  }
+
+  // overflow-y: auto makes overflow-x compute to auto too, so a box that
+  // scrolls down has overflow-x: auto. Only one with more content than width
+  // really scrolls sideways.
+  function scrollsSideways(element: Element) {
+    return (
+      clipsX(element) &&
+      scrolls(styleOf(element).overflowX) &&
+      element.scrollWidth > element.clientWidth + tolerance
+    );
+  }
+
+  // A box that truncates its text clips it by design, and any inline link
+  // in that text with it.
+  function truncatesText(element: Element) {
+    const style = styleOf(element);
+    return (
+      style.textOverflow === "ellipsis" ||
+      !/^(none|)$/.test(style.getPropertyValue("-webkit-line-clamp"))
+    );
+  }
+
+  function round(value: number) {
+    return Math.round(value);
+  }
+
+  function nameOf(element: Element) {
+    const label =
+      element.getAttribute("aria-label") ||
+      element.getAttribute("title") ||
+      element.getAttribute("placeholder") ||
+      (element instanceof HTMLElement ? element.innerText : "") ||
+      element.textContent ||
+      "";
+    const name = label.replace(/\s+/g, " ").trim();
+    return name.length > 40 ? `${name.slice(0, 39)}…` : name;
+  }
+
+  // The element as a selector would find it: a test id, an id that isn't
+  // made by React's useId (as "_R_1_" and "radix-_R_1_" are), a data-slot,
+  // or its first classes. A control's name, or a box's text when only its
+  // classes tell it apart, follows.
+  function describe(element: Element, isControl = false) {
+    const tag = element.tagName.toLowerCase();
+    const testID = element.getAttribute("data-testid");
+    const slot = element.getAttribute("data-slot");
+    const id =
+      /^[A-Za-z][\w-]*$/.test(element.id) && !/_[Rr]_/.test(element.id)
+        ? element.id
+        : "";
+    const selector = testID
+      ? `${tag}[data-testid="${testID}"]`
+      : id
+        ? `${tag}#${id}`
+        : slot
+          ? `${tag}[data-slot="${slot}"]`
+          : "";
+    const name = isControl || !selector ? nameOf(element) : "";
+    const found =
+      selector || [tag, ...Array.from(element.classList).slice(0, 3)].join(".");
+    return name ? `${found} "${name}"` : found;
+  }
+
+  // Whether the element's overflow reaches the page, so widens it: no box
+  // around it clips it sideways, and it isn't fixed to the screen.
+  function widensPage(element: Element) {
+    const { chain, fixed } = clippingChain(element);
+    return !fixed && !chain.some(clipsX);
+  }
+
+  // The outermost boxes past the screen's right edge that widen the page:
+  // where the page first overflows. Text that runs past its own box, such
+  // as a long link, widens the page too; it's read only when no box does.
+  function readWidening() {
+    if (contentWidth <= screenWidth + tolerance) return [];
+    const edge = screenWidth + tolerance;
+    const past = new Map<Element, number>();
+    for (const element of [
+      document.body,
+      ...document.body.querySelectorAll("*"),
+    ]) {
+      const box = element.getBoundingClientRect();
+      if (box.right <= edge || (box.width === 0 && box.height === 0)) continue;
+      if (widensPage(element)) past.set(element, box.right);
+    }
+    if (past.size === 0) {
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+      );
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        if (!parent || !node.textContent?.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const right = range.getBoundingClientRect().right;
+        if (right <= edge || !widensPage(parent)) continue;
+        past.set(parent, Math.max(right, past.get(parent) ?? 0));
+      }
+    }
+    return [...past]
+      .filter(([element]) => {
+        for (let up = element.parentElement; up; up = up.parentElement) {
+          if (past.has(up)) return false;
+        }
+        return true;
+      })
+      .sort(([, a], [, b]) => b - a);
+  }
+
+  // The box a clipping element shows its content in: its padding box.
+  function clipBox(element: Element) {
+    const box = element.getBoundingClientRect();
+    const left = box.left + element.clientLeft;
+    const top = box.top + element.clientTop;
+    return {
+      left,
+      top,
+      right: left + element.clientWidth,
+      bottom: top + element.clientHeight,
+    };
+  }
+
+  function isSeen(control: Element, box: DOMRect) {
+    return (
+      box.width > 1 &&
+      box.height > 1 &&
+      control.checkVisibility({
+        checkOpacity: true,
+        checkVisibilityCSS: true,
+      }) &&
+      !control.closest('[aria-hidden="true"], [inert]')
+    );
+  }
+
+  // Where the screen, or a box around the control, cuts it off; null when
+  // nothing does.
+  function cutOffOf(control: Element): Omit<CutOff, "what"> | null {
+    const box = control.getBoundingClientRect();
+    if (!isSeen(control, box)) return null;
+    if (control.closest('[aria-roledescription="slide"]')) return null;
+    const { chain } = clippingChain(control);
+    if (chain.some(scrollsSideways)) return null;
+    const across: [number, number] = [round(box.left), round(box.right)];
+    const down: [number, number] = [round(box.top), round(box.bottom)];
+    if (box.left < -tolerance || box.right > screenWidth + tolerance) {
+      return {
+        by: "the screen",
+        side: box.left < -tolerance ? "left" : "right",
+        spans: across,
+        shows: [0, screenWidth],
+      };
+    }
+    for (const ancestor of chain) {
+      if (truncatesText(ancestor)) continue;
+      const style = styleOf(ancestor);
+      const clip = clipBox(ancestor);
+      // A scroll box reaches what lies past its end, not before its start.
+      const start = {
+        left: clip.left - ancestor.scrollLeft,
+        top: clip.top - ancestor.scrollTop,
+      };
+      const showsAcross: [number, number] = [
+        round(clip.left),
+        round(clip.right),
+      ];
+      const showsDown: [number, number] = [round(clip.top), round(clip.bottom)];
+      const by = describe(ancestor);
+      if (clipsX(ancestor)) {
+        const scrollsX = scrolls(style.overflowX);
+        if (box.left < (scrollsX ? start.left : clip.left) - tolerance) {
+          return { by, side: "left", spans: across, shows: showsAcross };
+        }
+        if (!scrollsX && box.right > clip.right + tolerance) {
+          return { by, side: "right", spans: across, shows: showsAcross };
+        }
+      }
+      if (clipsY(ancestor)) {
+        const scrollsY = scrolls(style.overflowY);
+        if (box.top < (scrollsY ? start.top : clip.top) - tolerance) {
+          return { by, side: "top", spans: down, shows: showsDown };
+        }
+        if (!scrollsY && box.bottom > clip.bottom + tolerance) {
+          return { by, side: "bottom", spans: down, shows: showsDown };
+        }
+      }
+    }
+    return null;
+  }
+
+  const widening = readWidening();
+  const cutOff: { control: Element; cut: Omit<CutOff, "what"> }[] = [];
+  for (const control of document.querySelectorAll(CONTROLS)) {
+    const cut = cutOffOf(control);
+    if (cut) cutOff.push({ control, cut });
+  }
+  const found = [
+    ...cutOff.slice(0, most).map(({ control }) => control),
+    ...widening.slice(0, most).map(([element]) => element),
+  ];
+  Object.assign(window, { [keepAs]: found });
+  return {
+    screenWidth,
+    contentWidth,
+    widening: widening.slice(0, most).map(([element, right]) => ({
+      what: describe(element),
+      right: round(right),
+    })),
+    moreWidening: Math.max(0, widening.length - most),
+    cutOff: cutOff
+      .slice(0, most)
+      .map(({ control, cut }) => ({ what: describe(control, true), ...cut })),
+    moreCutOff: Math.max(0, cutOff.length - most),
+  };
+}
+
+/**
+ * Outlines what readPhoneLayout found and scrolls the first of it into view,
+ * for a screenshot. Runs in the page.
+ */
+export function markPhoneFindings({ keepAs }: PhoneReadOptions) {
+  const found = (window as unknown as Record<string, Element[] | undefined>)[
+    keepAs
+  ];
+  for (const element of found ?? []) {
+    if (element instanceof HTMLElement || element instanceof SVGElement) {
+      element.style.setProperty("outline", "2px solid red", "important");
+      element.style.setProperty("outline-offset", "-2px", "important");
+    }
+  }
+  found?.[0]?.scrollIntoView({ block: "center", inline: "nearest" });
+}
