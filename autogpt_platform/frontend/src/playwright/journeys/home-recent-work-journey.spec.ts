@@ -2,18 +2,19 @@ import { randomBytes } from "crypto";
 import { expect, test as journeyTest } from "./fixtures";
 import {
   createWorkflow,
+  deleteEverySchedule,
   deleteSchedule,
   deleteScheduleInLibrary,
   finishOttosGreeting,
   groupsListing,
   issue,
-  listSchedules,
+  markedFailedOnHome,
   openHome,
   runRow,
   scheduleInLibrary,
   statusInLibrary,
-  statusOnHome,
   UNNAMED_WORKFLOW,
+  waitForHomeToDrop,
   waitForHomeToList,
   type Workflow,
   workflowGroup,
@@ -41,11 +42,10 @@ const test = journeyTest.extend<{ scheduledWorkflows: Workflow[] }>({
   scheduledWorkflows: async ({ page }, provide) => {
     const workflows: Workflow[] = [];
     await provide(workflows);
-    for (const workflow of workflows) {
-      for (const schedule of await listSchedules(page, workflow)) {
-        await deleteSchedule(page, schedule.id);
-      }
-    }
+    expect(
+      await deleteEverySchedule(page, workflows),
+      "teardown should delete every schedule its workflows have",
+    ).toEqual([]);
   },
 });
 
@@ -98,20 +98,27 @@ test.describe("Home recent work journey", () => {
         "Home should list the workflow's runs in one group",
       ).toHaveCount(1);
       await expect(group.getByText("2 runs", { exact: true })).toBeVisible();
-      const onHome: Record<string, string> = {};
+      const markedFailed: Record<string, boolean> = {};
       for (const runID of runIDs) {
         await expect(
           runRow(group, runID),
           "the group should list each run once",
         ).toHaveCount(1);
-        onHome[runID] = await statusOnHome(runRow(group, runID));
+        markedFailed[runID] = await markedFailedOnHome(runRow(group, runID));
       }
+      // A row marks only a failure, so the card's count is what says both
+      // runs completed.
       expect(
-        onHome,
-        "Home should show each run in the status the Library shows",
-      ).toEqual(inLibrary);
+        markedFailed,
+        "Home should mark a run failed only where the Library shows it failed",
+      ).toEqual(
+        Object.fromEntries(
+          runIDs.map((runID) => [runID, inLibrary[runID] === "failed"]),
+        ),
+      );
       await expect(
         card.getByText("2 completed", { exact: true }),
+        "Home should count both runs completed, as the Library shows them",
       ).toBeVisible();
 
       const shown = await group.getAttribute("aria-label");
@@ -184,11 +191,14 @@ test.describe("Home recent work journey", () => {
 
       await deleteScheduleInLibrary(page, workflow, schedule);
 
-      const after = await openHome(page);
       const pinned = pinKnownFailure(
         "#17360: Home keeps listing a schedule after it is deleted",
         "Home should no longer list the deleted schedule",
       );
+      // The page reads its dashboard once a minute, so wait on the dashboard
+      // itself, then load the card that shows it.
+      await waitForHomeToDrop(page, schedule, pinned);
+      const after = await openHome(page);
       await expect(
         after.getByText(schedule.name, { exact: true }),
         pinned,

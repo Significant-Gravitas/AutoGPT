@@ -110,8 +110,14 @@ export async function deleteScheduleInLibrary(
   await page.getByRole("tab", { name: /^Scheduled/ }).click();
   await page.getByText(schedule.name, { exact: true }).first().click();
   await expect(page.getByText("Next run", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Delete schedule" }).first().click();
-  await page.getByRole("button", { name: "Delete Schedule" }).click();
+  await page
+    .getByRole("button", { name: "Delete schedule", exact: true })
+    .first()
+    .click();
+  await page
+    .getByRole("dialog", { name: "Delete schedule", exact: true })
+    .getByRole("button", { name: "Delete Schedule", exact: true })
+    .click();
   await expect
     .poll(() => listSchedules(page, workflow), {
       message: "the Library should delete the schedule",
@@ -135,6 +141,21 @@ export async function deleteSchedule(page: Page, scheduleID: string) {
     response.ok(),
     `deleting schedule ${scheduleID}: ${response.status()}`,
   ).toBe(true);
+}
+
+/** Deletes every schedule each workflow has. Tries them all, and returns
+ * what failed rather than stopping at the first failure. */
+export async function deleteEverySchedule(page: Page, workflows: Workflow[]) {
+  const failures: string[] = [];
+  for (const workflow of workflows) {
+    const schedules = await attempt(failures, () =>
+      listSchedules(page, workflow),
+    );
+    for (const schedule of schedules ?? []) {
+      await attempt(failures, () => deleteSchedule(page, schedule.id));
+    }
+  }
+  return failures;
 }
 
 /** Retires Otto's first greeting, as sending the first message does. Until
@@ -166,12 +187,28 @@ export async function openHome(page: Page) {
  * new schedule's activity in the background, a moment after it answers. */
 export async function waitForHomeToList(page: Page, schedule: Schedule) {
   await expect
-    .poll(async () => listsSchedule(await readHome(page), schedule), {
+    .poll(() => homeListing(page, schedule), {
       message: `Home's dashboard should list the schedule "${schedule.name}"`,
       timeout: 30_000,
       intervals: [1_000],
     })
-    .toBe(true);
+    .toBe("listed");
+}
+
+/** Waits up to 10 s for Home's dashboard to stop listing the schedule, as it
+ * might drop a deleted one in the background, and fails with `message`. */
+export async function waitForHomeToDrop(
+  page: Page,
+  schedule: Schedule,
+  message: string,
+) {
+  await expect
+    .poll(() => homeListing(page, schedule), {
+      message,
+      timeout: 10_000,
+      intervals: [1_000],
+    })
+    .toBe("not listed");
 }
 
 /** The card's group for the workflow: the one whose header links to its
@@ -187,10 +224,10 @@ export function runRow(group: Locator, runID: string) {
   return group.locator(`a[href$="activeItem=${runID}"]`);
 }
 
-/** A run's status as Home shows it: only a failed run's row says so. */
-export async function statusOnHome(row: Locator) {
-  const failed = await row.getByText("Failed", { exact: true }).count();
-  return failed > 0 ? "failed" : "completed";
+/** Whether Home marks the run failed. A failed run's row says "Failed"; a
+ * row has no mark for any other status. */
+export async function markedFailedOnHome(row: Locator) {
+  return (await row.getByText("Failed", { exact: true }).count()) > 0;
 }
 
 /** A run's status as the Library's task list shows it: "Task completed" is
@@ -253,10 +290,23 @@ function isHomeRead(response: Response) {
   );
 }
 
-async function readHome(page: Page) {
+/** "listed" or "not listed" by Home's dashboard, or "unreadable (<status>)",
+ * which a failure then shows, when the dashboard doesn't answer. */
+async function homeListing(page: Page, schedule: Schedule) {
   const response = await page.request.get("/api/proxy/api/home");
-  expect(response.ok(), `reading Home: ${response.status()}`).toBe(true);
-  return (await response.json()) as HomeDashboard;
+  if (!response.ok()) return `unreadable (${response.status()})`;
+  const home = (await response.json()) as HomeDashboard;
+  return listsSchedule(home, schedule) ? "listed" : "not listed";
+}
+
+async function attempt<T>(failures: string[], action: () => Promise<T>) {
+  try {
+    return await action();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    failures.push(message.split("\n")[0]);
+    return undefined;
+  }
 }
 
 function listsSchedule(home: HomeDashboard, schedule: Schedule) {
