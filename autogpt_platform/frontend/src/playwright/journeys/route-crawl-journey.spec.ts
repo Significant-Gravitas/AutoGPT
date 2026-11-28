@@ -43,6 +43,7 @@ import {
   KNOWN_BUGS,
   type KnownBug,
   listAppRoutes,
+  NEW_WORKFLOW_WIDE,
   ROUTE_RULES,
   type Sampler,
   samplingGaps,
@@ -461,11 +462,24 @@ function reproductionKey({ route, issue }: KnownBug) {
 }
 
 // A pinned bug that a plain visit doesn't show every time gets the visit
-// that does. Any other is crawled as whom the bug shows for.
+// that does, as does one on a page with a dynamic segment. Any other is
+// crawled as whom the bug shows for.
 const REPRODUCTIONS: Record<
   string,
   (fixtures: PinFixtures) => Promise<VisitResult[]>
-> = {};
+> = {
+  // A workflow with no tasks yet shows the page's empty state.
+  [`/library/agents/[id] #${NEW_WORKFLOW_WIDE}`]: async (fixtures) => {
+    const user = await sessionAs(fixtures, "user");
+    const workflow = await makeWorkflow(fixtures.page);
+    return crawl(fixtures.crawlEnv, [
+      planVisit("/library/agents/[id]", user, {
+        path: `/library/agents/${workflow.libraryAgentID}`,
+        shows: workflow.name,
+      }),
+    ]);
+  },
+};
 
 /** The Marketplace's `sample`, opened signed out, the browser's clock
  *  `clockAheadMs` ahead of the server's. */
@@ -650,12 +664,15 @@ async function expectAllClean(results: VisitResult[]) {
   ).toBe(0);
 }
 
-// Known bugs a group notes on its pages rather than fail on: one that other
-// pages show too, depending on what they list, which its own test pins, and
-// one that shows only now and then, which no test can pin.
+// Known bugs a test notes on its pages rather than fail on: one that other
+// pages show too, depending on what they list, which its own test pins; one
+// on a pinned page that a test opens for another reason, such as its clock;
+// and one that shows only now and then, which no test can pin.
 function noteKnownBugs(result: VisitResult): VisitResult {
   const noted = [
-    ...KNOWN_BUGS.filter((bug) => bug.showsElsewhere),
+    ...KNOWN_BUGS.filter(
+      (bug) => bug.showsElsewhere || bug.route === result.visit.route,
+    ),
     ...INTERMITTENT_BUGS,
   ];
   const problems = result.problems.filter((problem) => {

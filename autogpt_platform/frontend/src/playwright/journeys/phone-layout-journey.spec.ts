@@ -1,5 +1,6 @@
 import { expect, test } from "./fixtures";
 import {
+  markPhoneFindings,
   PHONE_READ_OPTIONS,
   PHONE_VIEWPORT,
   phoneLayoutProblems,
@@ -24,6 +25,9 @@ const WIDE_PAGE = `${BASE}
   <div data-testid="too-wide" style="width: 600px; height: 20px">
     <div style="width: 580px; height: 10px">inside what sticks out</div>
   </div>
+  <section class="hero">
+    <div style="width: 500px; height: 10px"></div>
+  </section>
   <div style="overflow-x: auto">
     <div style="width: 900px; height: 20px">in a box that scrolls sideways</div>
   </div>
@@ -91,6 +95,17 @@ const CONTROLS_PAGE = `${BASE}
   </p>
 </main>`;
 
+// A control a box cuts off, far down the page, where scrolling it into view
+// would also scroll its box sideways.
+const CUT_OFF_BELOW = `${BASE}
+<main>
+  <div style="height: 1500px"></div>
+  <div data-testid="card" style="width: 200px; overflow: hidden">
+    <button style="margin-left: 150px; width: 100px">Half shown</button>
+  </div>
+  <div style="height: 1500px"></div>
+</main>`;
+
 test.describe("the route crawl's phone check", () => {
   test("names the outermost boxes that make a page scroll sideways", async ({
     page,
@@ -101,11 +116,13 @@ test.describe("the route crawl's phone check", () => {
     expect(layout.widening).toEqual([
       { what: 'div[data-testid="escapes"]', right: 650 },
       { what: 'div[data-testid="too-wide"]', right: 616 },
+      { what: "div in section.hero", right: 516 },
     ]);
     expect(layout.cutOff).toEqual([]);
     expect(phoneLayoutProblems(layout)).toEqual([
       'at 390 px wide it scrolls sideways to 650 px: div[data-testid="escapes"] reaches 650 px',
       'at 390 px wide it scrolls sideways to 650 px: div[data-testid="too-wide"] reaches 616 px',
+      "at 390 px wide it scrolls sideways to 650 px: div in section.hero reaches 516 px",
     ]);
   });
 
@@ -142,5 +159,25 @@ test.describe("the route crawl's phone check", () => {
       'at 390 px wide its button "Simulate" is cut off on the left, by div[data-testid="footer"]: ' +
         "it spans 6 to 126 px across, and that box shows 48 to 390 px",
     );
+    expect(
+      phoneLayoutProblems({ ...layout, cutOff: [], moreCutOff: 1 }),
+    ).toEqual(["at 390 px wide 1 more control is cut off"]);
+  });
+
+  test("outlines what it found for the screenshot, scrolled down to it but not sideways", async ({
+    page,
+  }) => {
+    await page.setContent(CUT_OFF_BELOW);
+    const layout = await page.evaluate(readPhoneLayout, PHONE_READ_OPTIONS);
+    expect(layout.cutOff.map(({ what }) => what)).toEqual([
+      'button "Half shown"',
+    ]);
+    await page.evaluate(markPhoneFindings, PHONE_READ_OPTIONS);
+    const button = page.getByRole("button", { name: "Half shown" });
+    await expect(button).toBeInViewport({ ratio: 0.4 });
+    await expect(button).toHaveCSS("outline-style", "solid");
+    expect(
+      await page.getByTestId("card").evaluate((card) => card.scrollLeft),
+    ).toBe(0);
   });
 });

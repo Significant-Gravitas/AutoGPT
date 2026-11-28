@@ -71,7 +71,7 @@ export function phoneLayoutProblems(
     }
     if (layout.moreWidening > 0) {
       problems.push(
-        `${scrolls}: ${layout.moreWidening} more boxes reach past the screen`,
+        `${scrolls}: ${count(layout.moreWidening, "more box reaches", "more boxes reach")} past the screen`,
       );
     }
   }
@@ -84,9 +84,15 @@ export function phoneLayoutProblems(
     );
   }
   if (layout.moreCutOff > 0) {
-    problems.push(`${at} ${layout.moreCutOff} more controls are cut off`);
+    problems.push(
+      `${at} ${count(layout.moreCutOff, "more control is", "more controls are")} cut off`,
+    );
   }
   return problems;
+}
+
+function count(n: number, one: string, many: string) {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 /**
@@ -94,11 +100,11 @@ export function phoneLayoutProblems(
  * uses nothing from this file.
  *
  * A control counts when a person can see it: not hidden by CSS or opacity,
- * not aria-hidden or inert, and over 1 px each way. One a person can't see
- * but can still tab to, being on the page, counts too: that's an
- * accessibility bug as well. It is cut off when it pokes out of the screen
- * sideways, or out of a box around it that clips its overflow, past where
- * scrolling that box can reach. Not counted:
+ * not aria-hidden or inert, and over 1 px each way. It is cut off when it
+ * pokes out of the screen sideways, or out of a box around it that clips its
+ * overflow, past where scrolling that box can reach. One that is off the
+ * screen but can still be tabbed to counts too: that's an accessibility bug
+ * as well. Not counted:
  * - a control in a box that scrolls sideways (a strip of chips, a wide
  *   table): a person scrolls to it;
  * - one on a carousel's slide: slides wait outside the carousel's frame
@@ -234,8 +240,9 @@ export function readPhoneLayout({
   // The element as a selector would find it: a test id, an id that isn't
   // made by React's useId (as "_R_1_" and "radix-_R_1_" are), a data-slot,
   // or its first classes. A control's name, or a box's text when only its
-  // classes tell it apart, follows.
-  function describe(element: Element, isControl = false) {
+  // classes tell it apart, follows. A box with none of these is named by the
+  // box it's in.
+  function describe(element: Element, isControl = false): string {
     const tag = element.tagName.toLowerCase();
     const testID = element.getAttribute("data-testid");
     const slot = element.getAttribute("data-slot");
@@ -250,9 +257,13 @@ export function readPhoneLayout({
         : slot
           ? `${tag}[data-slot="${slot}"]`
           : "";
+    const classes = Array.from(element.classList).slice(0, 3);
     const name = isControl || !selector ? nameOf(element) : "";
-    const found =
-      selector || [tag, ...Array.from(element.classList).slice(0, 3)].join(".");
+    const parent = element.parentElement;
+    if (!selector && classes.length === 0 && !name && parent) {
+      if (parent !== document.body) return `${tag} in ${describe(parent)}`;
+    }
+    const found = selector || [tag, ...classes].join(".");
     return name ? `${found} "${name}"` : found;
   }
 
@@ -410,7 +421,7 @@ export function readPhoneLayout({
 }
 
 /**
- * Outlines what readPhoneLayout found and scrolls the first of it into view,
+ * Outlines what readPhoneLayout found and scrolls down to the first of it,
  * for a screenshot. Runs in the page.
  */
 export function markPhoneFindings({ keepAs }: PhoneReadOptions) {
@@ -423,5 +434,12 @@ export function markPhoneFindings({ keepAs }: PhoneReadOptions) {
       element.style.setProperty("outline-offset", "-2px", "important");
     }
   }
-  found?.[0]?.scrollIntoView({ block: "center", inline: "nearest" });
+  const first = found?.[0];
+  if (!first) return;
+  first.scrollIntoView({ block: "center", inline: "nearest" });
+  // Back to the left edge, as a person sees the page: a box that clips its
+  // overflow scrolls sideways for scrollIntoView, but never for them.
+  for (let box = first.parentElement; box; box = box.parentElement) {
+    box.scrollLeft = 0;
+  }
 }

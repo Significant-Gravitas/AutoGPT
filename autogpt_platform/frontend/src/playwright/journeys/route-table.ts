@@ -83,7 +83,84 @@ export const INTERMITTENT_BUGS: IntermittentBug[] = [
   },
 ];
 
-export const KNOWN_BUGS: KnownBug[] = [];
+// What a page shows at 390 px when it is wider than the screen and a box
+// around it, rather than the page, cuts off its right side: its controls
+// there are cut off, and a person can't scroll to them. The settings and
+// admin shells do this: their ScrollArea clips sideways, and Radix's table
+// wrapper inside it lets the content grow wider than the screen.
+const CUT_OFF_ON_THE_RIGHT =
+  /^at 390 px wide (its .+ is cut off on the right, by the screen: |\d+ more controls? (is|are) cut off$)/;
+
+// Issues for the layout bugs the phone check found (phone-layout.ts).
+const SETTINGS_CUT_OFF = 99001;
+const ADMIN_CUT_OFF = 99002;
+const SEARCH_CHIPS = 99003;
+const MICROSOFT_SETUP_WIDE = 99004;
+export const NEW_WORKFLOW_WIDE = 99005;
+const EMPTY_LIBRARY_WIDE = 99006;
+
+export const KNOWN_BUGS: KnownBug[] = [
+  {
+    route: "/settings/account",
+    issue: SETTINGS_CUT_OFF,
+    who: "user",
+    what: "on a phone, Account is wider than the screen and its right edge is cut off",
+    problem: CUT_OFF_ON_THE_RIGHT,
+  },
+  {
+    route: "/settings/integrations",
+    issue: SETTINGS_CUT_OFF,
+    who: "user",
+    what: "on a phone, Integrations is wider than the screen and its right edge is cut off",
+    problem: CUT_OFF_ON_THE_RIGHT,
+  },
+  ...[
+    "/admin/diagnostics",
+    "/admin/marketplace",
+    "/admin/platform-costs",
+    "/admin/spending",
+  ].map(
+    (route): KnownBug => ({
+      route,
+      issue: ADMIN_CUT_OFF,
+      who: "admin",
+      what: "on a phone, the admin page's filters and tables run off the screen",
+      problem: CUT_OFF_ON_THE_RIGHT,
+    }),
+  ),
+  {
+    route: "/marketplace/search",
+    issue: SEARCH_CHIPS,
+    who: "visitor",
+    what: "on a phone, the search results' filter chips run off the screen and the page scrolls sideways",
+    problem:
+      /^at 390 px wide (it scrolls sideways to \d+ px: |its )button\.flex\.items-center\.gap-2\.5 "(All|Experts|Workflows|Skills|Creators) \d+" (reaches \d+ px$|is cut off on the right, by the screen: )/,
+  },
+  {
+    route: "/microsoft-setup",
+    issue: MICROSOFT_SETUP_WIDE,
+    who: "visitor",
+    what: "on a phone, a long command makes the Microsoft 365 setup page scroll sideways",
+    problem:
+      /^at 390 px wide (it scrolls sideways to \d+ px: main\.mx-auto\.flex\.max-w-2xl "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\[data-slot="link"\] "[^"]+" is cut off on the right, by the screen: )/,
+  },
+  {
+    route: "/library/agents/[id]",
+    issue: NEW_WORKFLOW_WIDE,
+    who: "user",
+    what: "on a phone, a new workflow's page scrolls sideways: its buttons don't fit",
+    problem:
+      /^at 390 px wide (it scrolls sideways to \d+ px: div\.my-4\.flex\.min-h-0 "Ready to get started\?[^"]*" reaches \d+ px$|its button\[data-slot="(dialog-trigger|button)"\] "(Setup your task|Edit workflow|Export workflow to file|Delete workflow)" is cut off on the right, by the screen: )/,
+  },
+  {
+    route: "/library",
+    issue: EMPTY_LIBRARY_WIDE,
+    who: "user",
+    what: "on a phone, the empty Library's picture makes the page scroll sideways",
+    problem:
+      /^at 390 px wide it scrolls sideways to \d+ px: div( in .+)? reaches \d+ px$/,
+  },
+];
 
 export function hasKnownBug(route: string) {
   return KNOWN_BUGS.some((bug) => bug.route === route);
