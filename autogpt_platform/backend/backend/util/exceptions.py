@@ -323,9 +323,8 @@ class GraphValidationError(ValueError):
 class BlockDisabledError(ValueError):
     """A workflow uses a block that is switched off, so it can't run.
 
-    A ``ValueError``, as it was before it had a type of its own, so every
-    handler written for that still catches it. Over RPC only the message is
-    rebuilt, so ``block_id`` is then None.
+    Subclasses ``ValueError``, so a handler that catches ``ValueError`` catches
+    it too. Over RPC only the message is rebuilt, so ``block_id`` is then None.
     """
 
     def __init__(self, message: str, block_id: str | None = None):

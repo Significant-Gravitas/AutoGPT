@@ -191,7 +191,7 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
             f"its schedule “{self.schedule}”" if self.schedule else "its schedule"
         )
         if self.problem == "key_removed":
-            return f"{self._removed_key} {schedule} ran on was removed."
+            return f"{self._removed_key} that {schedule} ran on was removed."
         if self.problem == "key_unusable":
             return f"One of the keys {schedule} runs on can’t be used."
         if self.problem == "inputs_invalid":
@@ -228,6 +228,8 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
         return f"The {self.provider} key{title}"
 
 
+# The Library says the same in SKIPPED_RUNS_COPY (frontend, SkippedRunsNotice/
+# helpers.ts): change both together.
 _SKIP_REASONS: dict[ScheduleProblem, str] = {
     "key_removed": "the key it used was removed",
     "key_unusable": "it can’t use one of its keys",
@@ -250,7 +252,8 @@ _SKIP_FIXES: dict[ScheduleProblem, str] = {
     ),
     "step_disabled": (
         "The schedule is kept and runs again once the step is switched back on. "
-        "To run it before then, replace the step and schedule the workflow again."
+        "To run it before then, replace the step and schedule the workflow again, "
+        "then delete this schedule, or both will run once the step is back on."
     ),
 }
 

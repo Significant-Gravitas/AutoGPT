@@ -131,7 +131,7 @@ from backend.executor import schedule_events, schedule_skips
 from backend.executor import utils as execution_utils
 from backend.executor.jobstore import WRITE_TIMEOUT, ResilientSQLAlchemyJobStore
 from backend.executor.schedule_index import ScheduleIndex, ScheduleIndexEntry
-from backend.executor.schedule_skips import RunsSkipped
+from backend.executor.schedule_skips import NoticeState, RunsSkipped
 from backend.executor.scheduler_shutdown import StopSafeBackgroundScheduler
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.monitoring import (
@@ -214,8 +214,9 @@ config = Config()
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
 # An edit or delete withdraws its schedule's skipped-runs alert on the way out;
-# the request it answers waits no longer than this for that.
-_SKIP_ALERT_TIMEOUT_SECONDS = 30
+# the request it answers waits no longer than this for that. The notice it
+# leaves lets the next run finish a withdrawal that timed out.
+_SKIP_ALERT_TIMEOUT_SECONDS = 8
 # Dream / nightly / community-rebuild operations call into OpenRouter
 # with 50K-token prompts and FalkorDB-backed Leiden passes that
 # legitimately take >5 min. Match the dream lock's 30 min TTL so the
@@ -2720,9 +2721,9 @@ class GraphExecutionJobArgs(BaseModel):
     # user paused stays paused across the re-hire. Jobs stored without the
     # field read False, so re-hire leaves them paused.
     paused_by_expert_archive: bool = False
-    # What its owner was told about the runs it skips because they fail the
-    # workflow's checks (``schedule_skips``). Cleared by the next run that
-    # starts and by an edit.
+    # The notice of the runs it skips because they fail the workflow's checks,
+    # and of the alert about them (``schedule_skips``). Dropped by the next
+    # run that starts; an edit of its inputs or keys starts withdrawing it.
     runs_skipped: RunsSkipped | None = None
 
 
@@ -2969,8 +2970,10 @@ def _updated_graph_job_args(
     """The stored job args with each provided field replaced. Identity fields
     (schedule id, owner, graph, tenancy, expert) are never editable.
 
-    An edit drops the skipped-runs notice: a run of the edited schedule that
-    fails the checks too tells its owner again."""
+    New inputs or keys may fix what the skipped-runs notice is about, so the
+    notice starts withdrawing: a run of the edited schedule that fails the
+    checks tells its owner again. A new name or time fixes nothing, and the
+    notice stays as it was."""
     current = info.model_dump(include=set(GraphExecutionJobArgs.model_fields))
     overrides = {
         "agent_name": normalize_schedule_name(name) if name else None,
@@ -2978,11 +2981,25 @@ def _updated_graph_job_args(
         "input_data": input_data,
         "input_credentials": input_credentials,
     }
-    return GraphExecutionJobArgs.model_validate(
-        current
-        | {k: v for k, v in overrides.items() if v is not None}
-        | {"runs_skipped": None}
-    )
+    edited = current | {k: v for k, v in overrides.items() if v is not None}
+    notice = info.runs_skipped
+    if notice is not None and _refits(input_data, input_credentials):
+        edited["runs_skipped"] = notice.model_copy(update={"state": "withdrawing"})
+    return GraphExecutionJobArgs.model_validate(edited)
+
+
+def _refits(
+    input_data: GraphInput | None,
+    input_credentials: dict[str, CredentialsMetaInput] | None,
+) -> bool:
+    """Whether an edit gives the schedule new inputs or keys: the only edit
+    that can make a run pass the checks it failed."""
+    return input_data is not None or input_credentials is not None
+
+
+def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
+    """What a write of a notice compares the stored one by."""
+    return (notice.generation, notice.state) if notice else None
 
 
 def _job_to_info(
@@ -4072,7 +4089,8 @@ class Scheduler(AppService):
         resume landing in between keeps its next run time and its archive
         mark, and that write is what the size limits are checked against.
         """
-        if input_data is not None or input_credentials is not None:
+        refits = _refits(input_data, input_credentials)
+        if refits:
             self._validate_schedule_inputs(
                 schedule_id, user_id, name, cron, input_data, input_credentials
             )
@@ -4118,7 +4136,8 @@ class Scheduler(AppService):
                     schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
                 )
             self._invalidate_jobs_cache()
-        self._withdraw_skip_alert(info)
+        if refits:
+            self._withdraw_skip_alert(info)
         logger.info(
             f"Updated job {schedule_id}: cron '{job_args.cron}' in timezone "
             f"{_timezone_from_job(updated)}"
@@ -4318,12 +4337,13 @@ class Scheduler(AppService):
     def mark_runs_skipped(
         self, user_id: str, fired: GraphExecutionJobArgs, runs_skipped: RunsSkipped
     ) -> bool:
-        """Keep on a graph schedule what its owner was told about the runs it
-        skips, so later runs that fail the same way don't tell them again.
+        """Write a graph schedule's skipped-runs notice, before its alert is
+        raised (``schedule_skips``).
 
-        Kept only while the schedule is as *fired* ran it: one edited since
-        then would carry a notice about inputs it no longer has. Returns
-        whether it was kept."""
+        Written only while the schedule is as *fired* read it, notice
+        included: one edited since would carry a notice about inputs it no
+        longer has, and one a newer run already wrote is that run's. Returns
+        whether it was written."""
         if fired.schedule_id is None:
             return False
         fired_fields = fired.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS)
@@ -4333,7 +4353,9 @@ class Scheduler(AppService):
             except NotFoundError:
                 return False
             stored_fields = info.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS)
-            if _as_json(stored_fields) != _as_json(fired_fields):
+            if _as_json(stored_fields) != _as_json(fired_fields) or _notice_state(
+                info.runs_skipped
+            ) != _notice_state(fired.runs_skipped):
                 return False
             self.scheduler.modify_job(
                 fired.schedule_id,
@@ -4347,20 +4369,68 @@ class Scheduler(AppService):
         return True
 
     @expose
-    def clear_runs_skipped(self, schedule_id: str, user_id: str) -> bool:
-        """A run of the graph schedule started, so the notice is over. Returns
-        whether there was one."""
+    def confirm_runs_skipped(
+        self, schedule_id: str, user_id: str, generation: str
+    ) -> bool:
+        """The notice's alert is raised: mark it ``told``. False once a cleanup
+        or a newer run has taken the notice over, or the schedule is gone."""
+        return self._move_runs_skipped(
+            schedule_id, user_id, generation, ("raising", "told"), "told"
+        )
+
+    @expose
+    def release_runs_skipped(
+        self, schedule_id: str, user_id: str, generation: str
+    ) -> bool:
+        """A run started: mark the notice ``withdrawing`` before its alert is
+        withdrawn, so it no longer stops a retell if the next step fails."""
+        return self._move_runs_skipped(
+            schedule_id,
+            user_id,
+            generation,
+            ("raising", "told", "withdrawing"),
+            "withdrawing",
+        )
+
+    @expose
+    def clear_runs_skipped(
+        self, schedule_id: str, user_id: str, generation: str
+    ) -> bool:
+        """The notice's alert is withdrawn: drop the notice."""
+        return self._move_runs_skipped(
+            schedule_id, user_id, generation, ("raising", "told", "withdrawing"), None
+        )
+
+    def _move_runs_skipped(
+        self,
+        schedule_id: str,
+        user_id: str,
+        generation: str,
+        states: tuple[NoticeState, ...],
+        to: NoticeState | None,
+    ) -> bool:
+        """Move the notice of *generation* from one of *states* to *to*, or drop
+        it for None. A notice of another generation is a newer run's."""
         with self._jobstore_locked():
             try:
                 job, info = self._authorized_graph_job(schedule_id, user_id)
             except NotFoundError:
                 return False
-            if info.runs_skipped is None:
+            notice = info.runs_skipped
+            if notice is None or notice.generation != generation:
                 return False
+            if notice.state not in states:
+                return False
+            if notice.state == to:
+                return True
+            moved = notice.model_copy(update={"state": to}) if to else None
             self.scheduler.modify_job(
                 schedule_id,
                 jobstore=Jobstores.EXECUTION.value,
-                kwargs={**job.kwargs, "runs_skipped": None},
+                kwargs={
+                    **job.kwargs,
+                    "runs_skipped": moved.model_dump(mode="json") if moved else None,
+                },
             )
         self._invalidate_jobs_cache()
         return True
@@ -4368,8 +4438,9 @@ class Scheduler(AppService):
     def _withdraw_skip_alert(
         self, info: Union[GraphExecutionJobInfo, CopilotTurnJobInfo]
     ) -> None:
-        """An edit or delete makes an alert about the schedule's skipped runs
-        out of date. Only a schedule holding the notice can have one."""
+        """An edit of the inputs or keys, or a delete, makes the alert of the
+        schedule's notice out of date. Only a schedule holding a notice can
+        have one, and only that notice's generation is withdrawn."""
         if (
             not isinstance(info, GraphExecutionJobInfo)
             or info.runs_skipped is None
@@ -4378,7 +4449,9 @@ class Scheduler(AppService):
             return
         try:
             run_async(
-                schedule_skips.withdraw_alert(info.user_id, info.schedule_id),
+                schedule_skips.withdraw_alert(
+                    info.user_id, info.schedule_id, info.runs_skipped.generation
+                ),
                 timeout=_SKIP_ALERT_TIMEOUT_SECONDS,
             )
         except Exception:
@@ -5722,6 +5795,8 @@ class SchedulerClient(AppServiceClient):
     pause_schedule = endpoint_to_async(Scheduler.pause_execution_schedule)
     resume_schedule = endpoint_to_async(Scheduler.resume_execution_schedule)
     mark_runs_skipped = endpoint_to_async(Scheduler.mark_runs_skipped)
+    confirm_runs_skipped = endpoint_to_async(Scheduler.confirm_runs_skipped)
+    release_runs_skipped = endpoint_to_async(Scheduler.release_runs_skipped)
     clear_runs_skipped = endpoint_to_async(Scheduler.clear_runs_skipped)
     update_copilot_turn_cron = endpoint_to_async(Scheduler.update_copilot_turn_cron)
     # Graph-only typed list — for legacy callers that need GraphExecutionJobInfo.

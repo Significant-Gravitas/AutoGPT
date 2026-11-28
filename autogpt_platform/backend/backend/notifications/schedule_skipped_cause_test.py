@@ -44,8 +44,8 @@ def _cause(problem: str, **slots) -> ScheduleSkippedCause:
             {"provider": "Unreal Speech", "key_title": "Work"},
             "Daily digest is skipping its scheduled runs: the key it used was "
             "removed",
-            "The Unreal Speech key “Work” its schedule “Morning run” ran on was "
-            "removed.",
+            "The Unreal Speech key “Work” that its schedule “Morning run” ran on "
+            "was removed.",
             "See the schedule",
         ),
         (
@@ -89,10 +89,21 @@ def test_each_problem_names_its_own_fix(problem, slots, subject, preheader, cta)
 def test_a_removed_key_reads_well_without_its_name_or_its_schedules():
     cause = _cause("key_removed", schedule=None)
 
-    assert cause.preheader == "A key its schedule ran on was removed."
+    assert cause.preheader == "A key that its schedule ran on was removed."
     assert cause.body.endswith(
         "skips each run until it has another key: schedule the workflow again "
         "with one, then delete this schedule."
+    )
+
+
+def test_a_replaced_step_warns_the_old_schedule_would_run_too():
+    """It is kept, so it runs again once the step is back on, beside the
+    schedule that replaced it."""
+    cause = _cause("step_disabled", step="Text to Speech")
+
+    assert cause.body.endswith(
+        "replace the step and schedule the workflow again, then delete this "
+        "schedule, or both will run once the step is back on."
     )
 
 

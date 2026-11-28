@@ -114,7 +114,7 @@ export function SelectedScheduleView({
               ) : null}
             </div>
 
-            {schedule?.runs_skipped ? (
+            {schedule?.runs_skipped?.state === "told" ? (
               <SkippedRunsNotice
                 runsSkipped={schedule.runs_skipped}
                 timezone={viewerTimezone}

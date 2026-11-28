@@ -8,7 +8,7 @@ the email queue is stubbed, so what would be sent is what is checked.
 
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -29,6 +29,7 @@ from backend.data.user import get_or_create_user
 from backend.executor.scheduler import (
     GraphExecutionJobArgs,
     GraphExecutionJobInfo,
+    SchedulerClient,
     _execute_graph,
 )
 from backend.integrations.credentials_store import IntegrationCredentialsStore
@@ -61,7 +62,8 @@ async def test_a_schedule_whose_key_was_removed_is_kept_and_its_owner_told_once(
             "removed"
         )
         assert email.data.primary.preheader == (
-            "The All Quiet key “Work” its schedule “Morning run” ran on was removed."
+            "The All Quiet key “Work” that its schedule “Morning run” ran on was "
+            "removed."
         )
         assert email.data.primary.cta_url.endswith(
             f"/library/agents/{library_agent_id}"
@@ -93,22 +95,34 @@ async def test_a_schedule_whose_key_was_removed_is_kept_and_its_owner_told_once(
             ]
 
 
+@pytest.mark.parametrize("confirm_lost", [False, True])
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
-    server: SpinTestServer,
+    server: SpinTestServer, confirm_lost: bool
 ):
     """The key comes back (a store that couldn't be read, say), and the next
-    run starts: the alert still waiting out its debounce is never sent."""
+    run starts: the alert still waiting out its debounce is withdrawn and
+    never sent. So it is when the skipped run raised the alert but couldn't
+    mark its notice told: the notice, written first, still leads to it."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         key = schedule.input_credentials[field]
         stored_key = await store.get_creds_by_id(owner, key.id)
         assert stored_key is not None
         await store.delete_creds_by_id(owner, key.id)
 
-        await _fire(owner, graph)
+        with (
+            patch(
+                "backend.executor.schedule_skips.get_scheduler_client",
+                return_value=_ConfirmLost(get_scheduler_client()),
+            )
+            if confirm_lost
+            else nullcontext()
+        ):
+            await _fire(owner, graph)
         assert [s.id for s in await _schedules(owner, graph)] == [schedule.id]
         [skipped] = await _schedules(owner, graph)
         assert skipped.runs_skipped is not None
+        assert skipped.runs_skipped.state == ("raising" if confirm_lost else "told")
 
         await store.add_creds(owner, stored_key)
         await _fire(owner, graph)
@@ -118,6 +132,23 @@ async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
         [resumed] = await _schedules(owner, graph)
         assert resumed.runs_skipped is None
         assert await _flush_alerts(owner) == []
+        assert [row.status for row in await _alerts(owner)] == [
+            AlertConditionStatus.RESOLVED
+        ]
+
+
+class _ConfirmLost:
+    """The scheduler client, but every confirm of a notice is lost on the
+    way, as on a dropped connection."""
+
+    def __init__(self, client: SchedulerClient) -> None:
+        self.client = client
+
+    async def mark_runs_skipped(self, **kwargs) -> bool:
+        return await self.client.mark_runs_skipped(**kwargs)
+
+    async def confirm_runs_skipped(self, **kwargs) -> bool:
+        raise ConnectionError("the confirm was lost on the way")
 
 
 @asynccontextmanager
@@ -148,13 +179,15 @@ async def _a_schedule_on_a_key(
             name="Morning run",
             user_timezone="UTC",
         )
+        # Paused, so the scheduler never fires it: `_fire` is its only run.
+        assert await get_scheduler_client().pause_schedule(schedule.id, user_id=owner)
         try:
             yield owner, graph, schedule, field, store
         finally:
             try:
                 await get_scheduler_client().delete_schedule(schedule.id, user_id=owner)
             except NotFoundError:
-                pass  # The code before #17245 deleted it on the first run.
+                pass  # A run deleted it already, which these tests fail on.
 
 
 def _a_gated_key_step() -> Graph:

@@ -57,14 +57,10 @@ describe("a schedule that skips its runs", () => {
     ],
     [
       "step_disabled",
-      "One of its steps is switched off. It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again.",
+      "One of its steps is switched off. It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again, then delete this schedule, or both will run once the step is back on.",
     ],
   ])("says why for %s, and since when", async (problem, text) => {
-    showSchedule({
-      problem,
-      fingerprint: "f1",
-      since: "2026-11-28T09:00:00Z",
-    });
+    showSchedule(notice(problem, "told"));
 
     expect(
       await screen.findByText("This schedule is skipping its runs"),
@@ -75,10 +71,26 @@ describe("a schedule that skips its runs", () => {
     ).toBeDefined();
   });
 
-  test("a schedule that runs shows no notice", async () => {
-    showSchedule(null);
+  // Its owner hasn't been told yet, or it is being withdrawn after a run
+  // started or its inputs changed: either way it may no longer hold.
+  test.each([
+    ["a schedule that runs", null],
+    ["a notice not told yet", notice("key_removed", "raising")],
+    ["a notice being withdrawn", notice("key_removed", "withdrawing")],
+  ])("%s shows no notice", async (_, runsSkipped) => {
+    showSchedule(runsSkipped);
 
     expect(await screen.findByText("Next run")).toBeDefined();
     expect(screen.queryByText("This schedule is skipping its runs")).toBeNull();
   });
 });
+
+function notice(problem: string, state: string) {
+  return {
+    problem,
+    fingerprint: "f1",
+    since: "2026-11-28T09:00:00Z",
+    generation: "g1",
+    state,
+  };
+}

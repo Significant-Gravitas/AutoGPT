@@ -36483,12 +36483,22 @@
             "title": "Problem"
           },
           "fingerprint": { "type": "string", "title": "Fingerprint" },
-          "since": { "type": "string", "format": "date-time", "title": "Since" }
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "generation": { "type": "string", "title": "Generation" },
+          "state": {
+            "type": "string",
+            "enum": ["raising", "told", "withdrawing"],
+            "title": "State"
+          }
         },
         "type": "object",
-        "required": ["problem", "fingerprint", "since"],
+        "required": ["problem", "fingerprint", "since", "generation", "state"],
         "title": "RunsSkipped",
-        "description": "Why a schedule's runs are being skipped, as its owner was told."
+        "description": "Why a schedule's runs are being skipped, and the alert about it."
       },
       "SandboxSummary": {
         "properties": {

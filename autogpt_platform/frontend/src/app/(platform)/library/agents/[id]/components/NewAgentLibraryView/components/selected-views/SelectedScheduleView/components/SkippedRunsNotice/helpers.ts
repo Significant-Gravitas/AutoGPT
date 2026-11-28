@@ -1,7 +1,9 @@
 import type { RunsSkippedProblem } from "@/app/api/__generated__/models/runsSkippedProblem";
 
 // A schedule's key and inputs can't be changed here yet, so the fix offered
-// is a new schedule, as in the alert email.
+// is a new schedule. The alert email says the same in the backend's
+// _SKIP_REASONS and _SKIP_FIXES (notifications/alert_causes.py): change both
+// together.
 export const SKIPPED_RUNS_COPY: Record<
   RunsSkippedProblem,
   { reason: string; fix: string }
@@ -20,6 +22,6 @@ export const SKIPPED_RUNS_COPY: Record<
   },
   step_disabled: {
     reason: "One of its steps is switched off.",
-    fix: "It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again.",
+    fix: "It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again, then delete this schedule, or both will run once the step is back on.",
   },
 };

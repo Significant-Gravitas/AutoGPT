@@ -2,20 +2,31 @@
 
 The schedule is kept and the run skipped, as for the scheduler's other skips
 (a paused expert, a paywalled or banned owner): a skip can be undone, and a
-delete can't. Its owner is told once per problem, through the Alert family,
-and the schedule keeps what they were told (``RunsSkipped``), so one that
-fires every minute doesn't tell them every minute. The next run that starts,
-or an edit, clears it and withdraws the alert.
+delete can't. Its owner is told once per problem, through the Alert family.
+
+The schedule keeps a notice of the alert (``RunsSkipped``), so one that fires
+every minute alerts once. The notice and the alert live in different stores,
+so the order of the writes keeps them in step whichever write fails:
+
+- The notice is written before its alert is raised, so an alert never exists
+  without a notice that leads to it. The next run that starts, an edit of the
+  schedule's inputs or keys, and a delete withdraw it from there.
+- Each notice names its alert's generation, and every cleanup withdraws only
+  the generation it read, never an alert a newer run raised.
+- Only a ``told`` notice keeps a run that fails the same way from telling the
+  owner again, and a cleanup marks its notice ``withdrawing`` before it
+  withdraws the alert: a notice whose alert may be gone never stops a retell.
 
 A schedule saved before schedules had ids (2025-11, #11374) has nothing to key
-its alert by: it is kept and skipped with a warning, and its owner isn't told.
+its notice by: it is kept and skipped, and its owner isn't told.
 """
 
 import hashlib
 import json
 import logging
+import uuid
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
 from pydantic import BaseModel
@@ -35,14 +46,22 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# raising: written, its alert not raised yet (or the raise failed).
+# told: its alert is raised.
+# withdrawing: a cleanup started, and its alert may already be withdrawn.
+NoticeState = Literal["raising", "told", "withdrawing"]
+
 
 class RunsSkipped(BaseModel):
-    """Why a schedule's runs are being skipped, as its owner was told."""
+    """Why a schedule's runs are being skipped, and the alert about it."""
 
     problem: ScheduleProblem
     # Which fields fail and how, so another problem of the same kind is news.
     fingerprint: str
     since: datetime
+    # Names this notice's alert, so a cleanup withdraws only its own.
+    generation: str
+    state: NoticeState
 
 
 class _Diagnosis(BaseModel):
@@ -52,8 +71,8 @@ class _Diagnosis(BaseModel):
     step_block_id: str | None = None
 
 
-def alert_key(schedule_id: str) -> str:
-    return f"schedule_skipped:{schedule_id}"
+def alert_key(schedule_id: str, generation: str) -> str:
+    return f"schedule_skipped:{schedule_id}:{generation}"
 
 
 async def skip_invalid_run(
@@ -78,17 +97,26 @@ async def skip_run_of_disabled_step(
 
 
 async def note_run_started(args: "GraphExecutionJobArgs") -> None:
-    """A run started, so what its schedule's owner was told is over. Best
-    effort: a failure leaves the note on the schedule, and the next run that
-    starts tries again."""
-    if args.runs_skipped is None or args.schedule_id is None:
+    """A run started, so the notice and its alert are over. Best effort: a
+    failure leaves the notice, and the next run that starts tries again."""
+    notice = args.runs_skipped
+    if notice is None or args.schedule_id is None:
         return
+    scheduler = get_scheduler_client()
     try:
+        if notice.state != "withdrawing" and not await scheduler.release_runs_skipped(
+            schedule_id=args.schedule_id,
+            user_id=args.user_id,
+            generation=notice.generation,
+        ):
+            return  # Replaced since this run read it: a newer run's to clear.
         await get_database_manager_async_client().resolve_alert_condition(
-            args.user_id, alert_key(args.schedule_id)
+            args.user_id, alert_key(args.schedule_id, notice.generation)
         )
-        await get_scheduler_client().clear_runs_skipped(
-            schedule_id=args.schedule_id, user_id=args.user_id
+        await scheduler.clear_runs_skipped(
+            schedule_id=args.schedule_id,
+            user_id=args.user_id,
+            generation=notice.generation,
         )
     except Exception:
         logger.warning(
@@ -98,23 +126,35 @@ async def note_run_started(args: "GraphExecutionJobArgs") -> None:
         )
 
 
-async def withdraw_alert(user_id: str, schedule_id: str) -> None:
-    """The schedule was edited or deleted, so an alert about it is out of
-    date. Best effort: one left open is about a schedule that changed."""
+async def withdraw_alert(user_id: str, schedule_id: str, generation: str) -> None:
+    """Withdraw one generation of a schedule's alert, cancelling it outright
+    while it is still in its debounce. Best effort: an alert left open is
+    about a schedule that has since changed."""
     try:
         await get_database_manager_async_client().resolve_alert_condition(
-            user_id, alert_key(schedule_id)
+            user_id, alert_key(schedule_id, generation)
         )
     except Exception:
         logger.warning(
-            f"Could not withdraw the skipped-runs alert of schedule {schedule_id}",
+            f"Could not withdraw the skipped-runs alert {generation} of "
+            f"schedule {schedule_id}",
             exc_info=True,
         )
 
 
 async def _skip(args: "GraphExecutionJobArgs", diagnosis: _Diagnosis) -> None:
-    told = args.runs_skipped
-    if told is not None and told.fingerprint == diagnosis.fingerprint:
+    seen = args.runs_skipped
+    if args.schedule_id is None:
+        logger.info(
+            f"Skipped a scheduled run of graph #{args.graph_id}: "
+            f"{diagnosis.problem}; saved without an id, so its owner isn't told"
+        )
+        return
+    if (
+        seen is not None
+        and seen.state == "told"
+        and seen.fingerprint == diagnosis.fingerprint
+    ):
         logger.info(
             f"Skipped a scheduled run of graph #{args.graph_id} (schedule "
             f"{args.schedule_id}): {diagnosis.problem}; its owner was told"
@@ -124,35 +164,57 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: _Diagnosis) -> None:
         f"Skipped a scheduled run of graph #{args.graph_id} (schedule "
         f"{args.schedule_id}): {diagnosis.problem}; the schedule is kept"
     )
-    if args.schedule_id is None:
-        return
-    notice = RunsSkipped(
-        problem=diagnosis.problem,
-        fingerprint=diagnosis.fingerprint,
-        since=told.since if told else datetime.now(timezone.utc),
-    )
+    notice = _next_notice(seen, diagnosis)
+    scheduler = get_scheduler_client()
     try:
-        await _raise_alert(args, args.schedule_id, diagnosis)
-        recorded = await get_scheduler_client().mark_runs_skipped(
+        if not await scheduler.mark_runs_skipped(
             user_id=args.user_id, fired=args, runs_skipped=notice
-        )
+        ):
+            return  # Changed since this run read it: a run of what it is now tells.
+        if seen is not None and seen.generation != notice.generation:
+            await withdraw_alert(args.user_id, args.schedule_id, seen.generation)
+        await _raise_alert(args, args.schedule_id, notice, diagnosis)
+        if await scheduler.confirm_runs_skipped(
+            schedule_id=args.schedule_id,
+            user_id=args.user_id,
+            generation=notice.generation,
+        ):
+            return
     except Exception:
-        # Not recorded, so the next run that fails tells them again; the
-        # alert engine keeps that to one email.
         logger.warning(
             f"Could not tell the owner of schedule {args.schedule_id} why its "
             "run was skipped; the next run tries again",
             exc_info=True,
         )
         return
-    if not recorded:
-        # Edited or deleted since this run read it, so the alert is about
-        # inputs it no longer has. A run of the new ones decides again.
-        await withdraw_alert(args.user_id, args.schedule_id)
+    # Changed or deleted while the alert was raised: it is about what the
+    # schedule no longer is.
+    await withdraw_alert(args.user_id, args.schedule_id, notice.generation)
+
+
+def _next_notice(seen: RunsSkipped | None, diagnosis: _Diagnosis) -> RunsSkipped:
+    """A notice in ``raising``. One whose raise is unfinished, for the same
+    problem, keeps its generation: raising it again reaches the same alert,
+    which the alert engine won't send twice in a day."""
+    retry = (
+        seen is not None
+        and seen.state == "raising"
+        and seen.fingerprint == diagnosis.fingerprint
+    )
+    return RunsSkipped(
+        problem=diagnosis.problem,
+        fingerprint=diagnosis.fingerprint,
+        since=seen.since if seen else datetime.now(timezone.utc),
+        generation=seen.generation if seen and retry else uuid.uuid4().hex,
+        state="raising",
+    )
 
 
 async def _raise_alert(
-    args: "GraphExecutionJobArgs", schedule_id: str, diagnosis: _Diagnosis
+    args: "GraphExecutionJobArgs",
+    schedule_id: str,
+    notice: RunsSkipped,
+    diagnosis: _Diagnosis,
 ) -> None:
     db = get_database_manager_async_client()
     graph = await db.get_graph_metadata(args.graph_id, args.graph_version)
@@ -177,7 +239,7 @@ async def _raise_alert(
     await db.raise_alert_condition(
         user_id=args.user_id,
         cause=cause.cause,
-        cause_key=alert_key(schedule_id),
+        cause_key=alert_key(schedule_id, notice.generation),
         data=cause.model_dump(mode="json"),
     )
 
