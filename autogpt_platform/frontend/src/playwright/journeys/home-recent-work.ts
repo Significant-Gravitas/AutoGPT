@@ -1,4 +1,5 @@
 import {
+  errors,
   expect,
   type Locator,
   type Page,
@@ -13,6 +14,12 @@ import { type Agent, openRunDialog } from "./typed-inputs";
 // person does, then read off Home's Recent work card.
 
 const STORE_VALUE_BLOCK_ID = "1ff065e9-88e8-4358-9d82-8dc91f622ba9";
+
+// Longer than Home's own 5 s wait on the scheduler
+// (`schedule_read_timeout_seconds`), so a slow answer still counts as one.
+const HOME_READ_TIMEOUT_MS = 15_000;
+// A read still in flight: nothing it found counts until it answers.
+const NO_ANSWER = "got no answer";
 
 /** What Home calls a workflow it can't name (DEFAULT_AGENT_NAME in
  * backend/copilot/briefing/outcome.py). */
@@ -197,29 +204,35 @@ export async function waitForHomeToList(page: Page, schedule: Schedule) {
 
 /** Waits up to 10 s for Home's dashboard to stop listing the schedule, as it
  * might drop a deleted one in the background. Fails with `message` only while
- * a dashboard that answered still lists it: a dashboard that couldn't be read
- * fails with what went wrong instead, so an outage never passes for the bug
- * `message` names. */
+ * a dashboard that answered still lists it: a read that failed or hung fails
+ * with that instead, so an outage never passes for the bug `message` names. */
 export async function waitForHomeToDrop(
   page: Page,
   schedule: Schedule,
   message: string,
 ) {
-  let last = "no answer";
+  let last = NO_ANSWER;
+  let reading: Promise<string> | undefined;
   try {
     await expect
       .poll(
         async () => {
-          last = await homeListing(page, schedule);
+          last = NO_ANSWER;
+          reading = homeListing(page, schedule);
+          last = await reading;
           return last;
         },
         { message, timeout: 10_000, intervals: [1_000] },
       )
       .toBe("not listed");
   } catch (error) {
+    // The deadline can cut short a read the dashboard is answering as usual,
+    // so let that read finish, within its own timeout, and judge its answer.
+    if (last === NO_ANSWER && reading) last = await reading;
+    if (last === "not listed") return;
     if (last === "listed") throw error;
     throw new Error(
-      `Home's dashboard should answer while the test waits for it to drop the schedule, got ${last}`,
+      `Home's dashboard should answer while the test waits for it to drop the schedule, but its last read ${last}`,
     );
   }
 }
@@ -303,16 +316,22 @@ function isHomeRead(response: Response) {
   );
 }
 
-/** "listed" or "not listed" by Home's dashboard, or what kept it from being
- * read: "unreadable (503)", "unreadable (socket hang up)". Never throws. */
+/** What one read of Home's dashboard found: "listed", "not listed", or how
+ * the read went wrong ("failed with 503", "failed: <error>", "hung for more
+ * than 15 s"). Never throws. */
 async function homeListing(page: Page, schedule: Schedule) {
   try {
-    const response = await page.request.get("/api/proxy/api/home");
-    if (!response.ok()) return `unreadable (${response.status()})`;
+    const response = await page.request.get("/api/proxy/api/home", {
+      timeout: HOME_READ_TIMEOUT_MS,
+    });
+    if (!response.ok()) return `failed with ${response.status()}`;
     const home = (await response.json()) as HomeDashboard;
     return listsSchedule(home, schedule) ? "listed" : "not listed";
   } catch (error) {
-    return `unreadable (${errorLine(error)})`;
+    if (error instanceof errors.TimeoutError) {
+      return `hung for more than ${HOME_READ_TIMEOUT_MS / 1_000} s`;
+    }
+    return `failed: ${errorLine(error)}`;
   }
 }
 
