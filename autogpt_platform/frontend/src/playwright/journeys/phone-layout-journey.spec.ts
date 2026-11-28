@@ -21,7 +21,9 @@ const BASE = `<!doctype html>
 
 const WIDE_PAGE = `${BASE}
 <main style="padding: 16px">
-  <div data-testid="too-wide" style="width: 600px; height: 20px"></div>
+  <div data-testid="too-wide" style="width: 600px; height: 20px">
+    <div style="width: 580px; height: 10px">inside what sticks out</div>
+  </div>
   <div style="overflow-x: auto">
     <div style="width: 900px; height: 20px">in a box that scrolls sideways</div>
   </div>
