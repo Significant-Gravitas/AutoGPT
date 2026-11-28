@@ -1,7 +1,7 @@
 """Unit tests for the Datacircle Best API block.
 
 The block's own test_input/test_mock case mocks the API call away; these
-cover the request it sends, an unknown slug and the rate limit.
+cover the request it sends, an unknown slug and the retries.
 """
 
 from typing import Any
@@ -14,6 +14,7 @@ from backend.blocks.datacircle.best_api import (
     DatacircleError,
     DatacircleUnknownSlugError,
     get_best,
+    retry_wait,
 )
 from backend.util.exceptions import BlockExecutionError, BlockInputError
 from backend.util.json import dumps, loads
@@ -37,10 +38,12 @@ class FakeResponse:
 
 
 def fake_requests(
-    monkeypatch: pytest.MonkeyPatch, response: FakeResponse
-) -> list[tuple[str, dict[str, Any]]]:
-    """Make every GET answer `response`; returns the URLs and params asked."""
+    monkeypatch: pytest.MonkeyPatch, *responses: FakeResponse
+) -> tuple[list[tuple[str, dict[str, Any]]], list[float]]:
+    """Make the GETs answer `responses` in turn, the last one again after that;
+    returns the URLs and params asked, and the waits slept between them."""
     asked: list[tuple[str, dict[str, Any]]] = []
+    waits: list[float] = []
 
     class FakeRequests:
         def __init__(self, **kwargs: Any) -> None:
@@ -48,24 +51,29 @@ def fake_requests(
 
         async def get(self, url: str, params: dict[str, Any]) -> FakeResponse:
             asked.append((url, params))
-            return response
+            return responses[min(len(asked), len(responses)) - 1]
+
+    async def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
 
     monkeypatch.setattr(best_api, "Requests", FakeRequests)
-    return asked
+    monkeypatch.setattr(best_api, "sleep", fake_sleep)
+    return asked, waits
 
 
 @pytest.mark.asyncio
 async def test_get_best_asks_for_the_slug(monkeypatch: pytest.MonkeyPatch):
-    asked = fake_requests(monkeypatch, FakeResponse(200, {"plans": []}))
+    asked, waits = fake_requests(monkeypatch, FakeResponse(200, {"plans": []}))
     assert await get_best("email-finder", 2) == {"plans": []}
     assert asked == [
         ("https://api.datacircle.dev/v1/apis/email-finder/best", {"limit": 2})
     ]
+    assert waits == []
 
 
 @pytest.mark.asyncio
 async def test_get_best_quotes_the_slug(monkeypatch: pytest.MonkeyPatch):
-    asked = fake_requests(monkeypatch, FakeResponse(200, {"plans": []}))
+    asked, _ = fake_requests(monkeypatch, FakeResponse(200, {"plans": []}))
     await get_best("a/b", 1)
     assert asked[0][0] == "https://api.datacircle.dev/v1/apis/a%2Fb/best"
 
@@ -84,13 +92,51 @@ async def test_unknown_slug_lists_the_slugs(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-async def test_rate_limit_says_how_long_to_wait(monkeypatch: pytest.MonkeyPatch):
-    fake_requests(
+async def test_rate_limit_waits_retry_after(monkeypatch: pytest.MonkeyPatch):
+    asked, waits = fake_requests(
+        monkeypatch,
+        FakeResponse(429, {"error": "too many calls"}, {"Retry-After": "17"}),
+        FakeResponse(200, {"plans": []}),
+    )
+    assert await get_best("email-finder", 1) == {"plans": []}
+    assert len(asked) == 2
+    assert waits == [17.0]
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_gives_up_after_two_retries(monkeypatch: pytest.MonkeyPatch):
+    asked, waits = fake_requests(
         monkeypatch,
         FakeResponse(429, {"error": "too many calls"}, {"Retry-After": "17"}),
     )
     with pytest.raises(DatacircleError, match="Try again in 17 seconds"):
         await get_best("email-finder", 1)
+    assert len(asked) == 3
+    assert waits == [17.0, 17.0]
+
+
+@pytest.mark.asyncio
+async def test_server_error_is_retried(monkeypatch: pytest.MonkeyPatch):
+    asked, waits = fake_requests(
+        monkeypatch, FakeResponse(503, {}), FakeResponse(200, {"plans": []})
+    )
+    assert await get_best("email-finder", 1) == {"plans": []}
+    assert waits == [1.0]
+
+
+@pytest.mark.parametrize(
+    "retry_after, retry, wait",
+    [
+        ("17", 0, 17.0),
+        ("600", 0, 60.0),
+        ("-3", 0, 0.0),
+        (None, 0, 1.0),
+        (None, 1, 2.0),
+        ("soon", 1, 2.0),
+    ],
+)
+def test_retry_wait(retry_after: str | None, retry: int, wait: float):
+    assert retry_wait(retry_after, retry) == wait
 
 
 @pytest.mark.asyncio

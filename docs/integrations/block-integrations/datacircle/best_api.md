@@ -12,7 +12,7 @@ Find the best GTM API for a kind of data, such as an email finder or a scraper, 
 <!-- MANUAL: how_it_works -->
 Calls `GET /apis/{slug}/best` on https://api.datacircle.dev/v1 and returns that API's plans, the best score first. Each plan has its provider, its name, its score out of 100, what 1,000 calls cost and the provider's website. A slug Datacircle doesn't know fails with the list of every slug.
 
-The API takes 60 calls a minute from one address. The block retries a 429 twice, then says how many seconds to wait.
+The API takes 60 calls a minute from one address. On a 429 the block waits the seconds `Retry-After` gives (at most 60) and tries again, twice at most, then says how many seconds to wait. A 5xx is tried again too.
 <!-- END MANUAL -->
 
 ### Inputs

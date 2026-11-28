@@ -5,6 +5,7 @@ enrichment, scraping and the rest. Its API at api.datacircle.dev/v1 needs no
 account or key, and takes 60 calls a minute from one address.
 """
 
+from asyncio import sleep
 from typing import Any
 from urllib.parse import quote
 
@@ -21,6 +22,11 @@ from backend.util.exceptions import BlockExecutionError, BlockInputError
 from backend.util.request import Requests
 
 DATACIRCLE_API_URL = "https://api.datacircle.dev/v1"
+# A 429 or a 5xx is sent again this many times, each after the seconds the
+# answer's Retry-After gives (at most MAX_WAIT; 1, then 2 without one).
+RETRIES = 2
+MAX_WAIT = 60
+RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 _TEST_ANSWER: dict[str, Any] = {
     "api": "Employee email",
@@ -40,12 +46,26 @@ class DatacircleUnknownSlugError(DatacircleError):
     """No API on Datacircle has the slug asked for."""
 
 
+def retry_wait(retry_after: str | None, retry: int) -> float:
+    """The seconds to wait before retry number `retry` (from 0)."""
+    try:
+        return float(min(max(int(retry_after or ""), 0), MAX_WAIT))
+    except ValueError:
+        return float(2**retry)
+
+
 async def get_best(slug: str, limit: int) -> dict[str, Any]:
-    """GET /apis/{slug}/best. 429 and 5xx answers are retried twice."""
-    response = await Requests(raise_for_status=False, retry_max_attempts=3).get(
-        f"{DATACIRCLE_API_URL}/apis/{quote(slug, safe='')}/best",
-        params={"limit": limit},
-    )
+    """GET /apis/{slug}/best, a 429 or a 5xx sent again RETRIES times."""
+    retry = 0
+    while True:
+        response = await Requests(raise_for_status=False, retry_max_attempts=1).get(
+            f"{DATACIRCLE_API_URL}/apis/{quote(slug, safe='')}/best",
+            params={"limit": limit},
+        )
+        if response.status not in RETRY_STATUSES or retry == RETRIES:
+            break
+        await sleep(retry_wait(response.headers.get("Retry-After"), retry))
+        retry += 1
     if response.ok:
         return response.json()
     body = response.json(fallback={}) if response.content else {}
