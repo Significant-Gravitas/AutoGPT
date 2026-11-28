@@ -470,6 +470,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     is_auth_user_banned = _(user.is_auth_user_banned)
     is_account_closed = _(account_deletion.is_account_closed)
     heal_orphaned_auth_identities = _(user.heal_orphaned_auth_identities)
+    get_account_created_at = _(user.get_account_created_at)
     get_user_integrations = _(user.get_user_integrations)
     update_user_integrations = _(user.update_user_integrations)
     get_near_expiry_oauth_credentials = _(user.get_near_expiry_oauth_credentials)
@@ -593,6 +594,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Sign-in IP log ============ #
     delete_expired_ip_events = _(auth_ip_events.delete_expired_ip_events)
+    find_accounts_sharing_an_ip = _(auth_ip_events.find_accounts_sharing_an_ip)
 
     # ============ Store ============ #
     get_store_agents = _(store_db.get_store_agents)
