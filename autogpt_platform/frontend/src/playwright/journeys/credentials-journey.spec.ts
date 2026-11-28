@@ -328,6 +328,17 @@ test.describe("credentials journey: removing a key in use", () => {
         firstRun.credential_inputs?.[workflow.credentialsInput],
         "the task should run on the key",
       ).toMatchObject({ id: credential.id });
+      await expect(
+        page
+          .getByTestId(`library-run-item-${firstRunID}`)
+          .getByRole("img", { name: "Task completed" }),
+        "the Library should show the task completed",
+      ).toBeVisible();
+      // The rest is set up with no page of the app open. A first schedule
+      // completes an onboarding step, which tells every open page to read the
+      // user's onboarding again, and a page left during that read logs a
+      // console.error, which the guard counts.
+      await page.goto("about:blank");
       const template = await createTemplate(
         page,
         firstRunID,
@@ -391,49 +402,13 @@ test.describe("credentials journey: removing a key in use", () => {
         await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
 
-        // The template: it names the key that was removed.
-        await openTemplate(page, workflow, template.id);
-        await expect(
-          page.getByText(
-            `${credential.title} was removed. Choose a connection to keep this workflow running.`,
-          ),
-          "the template should say its key was removed",
-        ).toBeVisible();
-        const startFromTemplate = page.waitForResponse(
-          isTemplateStart(template.id),
-        );
-        await page
-          .getByRole("button", { name: "Start task from template" })
-          .click();
-        const refused = await startFromTemplate;
-        observe(
-          testInfo,
-          `starting the template anyway answers ${refused.status()}: ` +
-            (await refused.text()).slice(0, 300),
-        );
-        expect(refused.status()).toBe(400);
-        // The toast dismisses itself after 5 s, so only its showing is checked;
-        // the refusal's text is recorded above, from the response.
-        await expect(page.getByText("Failed to start task")).toBeVisible();
-        expect(await listRunIDs(page, workflow)).toEqual([firstRunID]);
-
-        // The builder: the step names the key that was removed.
-        const scrape = await readScrapeStep(page, workflow);
-        await page.goto(`/build?flowID=${workflow.graphID}`);
-        await new BuildPage(page).closeTutorial();
-        const step = page.locator(`[data-id="custom-node-${scrape.nodeID}"]`);
-        await expect(step).toBeVisible({ timeout: 20_000 });
-        await expect(
-          step.getByText(`${credential.title} was removed.`, { exact: false }),
-          "the builder should say the step's key was removed",
-        ).toBeVisible();
-
         // Rerun on the task: it sends nothing on the removed key (the guard
         // would catch the server refusing it), and opens the run form with
         // the task's inputs instead, naming the key and leaving its field for
-        // the user, who picks another Firecrawl key.
+        // the user. The other Firecrawl key is saved after the page loaded,
+        // so the form has to read the saved keys again to offer it.
         otherKey = await createAPIKey(page, `Journey other key ${stamp}`);
-        await openTask(page, workflow, firstRunID);
+        await page.getByTestId(`library-run-item-${firstRunID}`).click();
         await expect(
           page.getByText(`${credential.title} (deleted)`, { exact: true }),
           "the task's input should say its key was deleted",
@@ -477,6 +452,51 @@ test.describe("credentials journey: removing a key in use", () => {
           rerun.outputs,
           "the new task gets the task's note, and its scrape step never runs",
         ).toEqual({ reply: [firstNote] });
+        await expect(
+          page
+            .getByTestId(`library-run-item-${rerunID}`)
+            .getByRole("img", { name: "Task completed" }),
+          "the Library should show the new task completed",
+        ).toBeVisible();
+        // The template and the builder are checked with no key left to pick.
+        await deleteCredential(page, otherKey);
+
+        // The template: it names the key that was removed.
+        await openTemplate(page, workflow, template.id);
+        await expect(
+          page.getByText(
+            `${credential.title} was removed. Choose a connection to keep this workflow running.`,
+          ),
+          "the template should say its key was removed",
+        ).toBeVisible();
+        const startFromTemplate = page.waitForResponse(
+          isTemplateStart(template.id),
+        );
+        await page
+          .getByRole("button", { name: "Start task from template" })
+          .click();
+        const refused = await startFromTemplate;
+        observe(
+          testInfo,
+          `starting the template anyway answers ${refused.status()}: ` +
+            (await refused.text()).slice(0, 300),
+        );
+        expect(refused.status()).toBe(400);
+        // The toast dismisses itself after 5 s, so only its showing is checked;
+        // the refusal's text is recorded above, from the response.
+        await expect(page.getByText("Failed to start task")).toBeVisible();
+        expect(await listRunIDs(page, workflow)).toEqual([rerunID, firstRunID]);
+
+        // The builder: the step names the key that was removed.
+        const scrape = await readScrapeStep(page, workflow);
+        await page.goto(`/build?flowID=${workflow.graphID}`);
+        await new BuildPage(page).closeTutorial();
+        const step = page.locator(`[data-id="custom-node-${scrape.nodeID}"]`);
+        await expect(step).toBeVisible({ timeout: 20_000 });
+        await expect(
+          step.getByText(`${credential.title} was removed.`, { exact: false }),
+          "the builder should say the step's key was removed",
+        ).toBeVisible();
       } finally {
         await deleteSchedule(page, schedule.id);
       }
@@ -566,14 +586,6 @@ async function startFirstTask(
   const started = page.waitForResponse(isRunStart(workflow));
   await dialog.getByRole("button", { name: "Start Task", exact: true }).click();
   return startedRunID(await started);
-}
-
-async function openTask(page: Page, workflow: Workflow, runID: string) {
-  await page.goto(
-    `/library/agents/${workflow.libraryAgentID}?activeTab=runs&activeItem=${runID}`,
-  );
-  await waitForAgentPageLoad(page);
-  await expect(page.getByRole("button", { name: "Rerun task" })).toBeVisible();
 }
 
 async function startedRunID(response: {
