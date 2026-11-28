@@ -28,8 +28,7 @@ export function RunActions({
     defaultRunType === "manual-trigger";
 
   return (
-    // Too narrow for one row, as on a phone, Simulate goes on a row of its
-    // own and the main actions stay together below it
+    // On a narrow screen, Simulate wraps above the grouped main actions
     <div className="flex flex-wrap items-center justify-end gap-3">
       {!isTrigger && onSimulate && (
         <Button
@@ -43,7 +42,7 @@ export function RunActions({
           Simulate
         </Button>
       )}
-      <div className="flex gap-3">
+      <div className="flex flex-wrap justify-end gap-3">
         {scheduleButton}
         <Button
           variant="primary"
