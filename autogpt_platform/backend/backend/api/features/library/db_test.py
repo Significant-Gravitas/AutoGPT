@@ -3073,9 +3073,9 @@ async def test_get_folder_agents_map_does_not_warn_when_it_finishes_within_the_c
 
 @pytest.mark.asyncio
 async def test_list_library_agents_filters_on_folder_ids(mocker):
-    mocker.patch("prisma.models.AgentGraph.prisma").return_value.find_many = (
-        mocker.AsyncMock(return_value=[])
-    )
+    mocker.patch(
+        "prisma.models.AgentGraph.prisma"
+    ).return_value.find_many = mocker.AsyncMock(return_value=[])
     find_many = mocker.AsyncMock(return_value=[])
     library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
     library_agent.return_value.find_many = find_many
@@ -3094,9 +3094,9 @@ async def test_list_library_agents_filters_on_folder_ids(mocker):
 async def test_list_library_agents_search_escapes_like_wildcards(mocker):
     """`_` in the search term reaches Prisma's `contains` escaped exactly once,
     so it matches a literal underscore (#15660)."""
-    mocker.patch("prisma.models.AgentGraph.prisma").return_value.find_many = (
-        mocker.AsyncMock(return_value=[])
-    )
+    mocker.patch(
+        "prisma.models.AgentGraph.prisma"
+    ).return_value.find_many = mocker.AsyncMock(return_value=[])
     mock_find_many = mocker.AsyncMock(return_value=[])
     mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
     mock_library_agent.return_value.find_many = mock_find_many
@@ -3126,6 +3126,8 @@ async def test_list_library_agents_search_rejects_nul(mocker):
     with pytest.raises(ValueError, match="NUL"):
         await db.list_library_agents("test-user", search_term="a\x00b")
     mock_library_agent.return_value.find_many.assert_not_called()
+
+
 async def test_extra_fields_are_applied_when_the_version_is_accepted(mocker):
     """The counterpart of the refused-version test: with a valid version, the
     other fields land inside the version transaction. Dropping the extra_fields
