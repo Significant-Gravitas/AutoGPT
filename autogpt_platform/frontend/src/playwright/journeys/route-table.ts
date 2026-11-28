@@ -92,12 +92,12 @@ const CUT_OFF_ON_THE_RIGHT =
   /^at 390 px wide (its .+ is cut off on the right, by the screen: |\d+ more controls? (is|are) cut off$)/;
 
 // Issues for the layout bugs the phone check found (phone-layout.ts).
-const SETTINGS_CUT_OFF = 99001;
-const ADMIN_CUT_OFF = 99002;
-const SEARCH_CHIPS = 99003;
-const MICROSOFT_SETUP_WIDE = 99004;
-export const NEW_WORKFLOW_WIDE = 99005;
-const EMPTY_LIBRARY_WIDE = 99006;
+const SETTINGS_CUT_OFF = 17501;
+const ADMIN_CUT_OFF = 17502;
+const SEARCH_CHIPS = 17503;
+const MICROSOFT_SETUP_WIDE = 17504;
+export const NEW_WORKFLOW_WIDE = 17505;
+const EMPTY_LIBRARY_WIDE = 17506;
 
 export const KNOWN_BUGS: KnownBug[] = [
   {
@@ -158,7 +158,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "user",
     what: "on a phone, the empty Library's picture makes the page scroll sideways",
     problem:
-      /^at 390 px wide it scrolls sideways to \d+ px: div( in .+)? reaches \d+ px$/,
+      /^at 390 px wide it scrolls sideways to \d+ px: div in div\.flex\.flex-col\.items-center "Your library is empty[^"]*" reaches \d+ px$/,
   },
 ];
 

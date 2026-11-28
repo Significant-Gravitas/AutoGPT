@@ -164,7 +164,11 @@ page it opened and found broken still fails.
   it pass; a try the crawl runs out of time for ends the tries, and with
   none made the test only notes the page. A bug other pages show too,
   depending on what they list, is `showsElsewhere`: their groups note it
-  rather than fail on it.
+  rather than fail on it. A test that opens a pinned page for another
+  reason, as the admin Marketplace's clock test does, notes that page's
+  known bugs too. A layout bug the phone check finds is pinned the same way:
+  its pattern matches the check's wording for that bug alone ("its button
+  … is cut off on the right", "it scrolls sideways to … px: div… reaches").
 - **When the fix lands,** drop the bug from `KNOWN_BUGS` and its visit from
   `REPRODUCTIONS`, and keep a visit that showed it every time as a test of
   its own that must load cleanly: the pages that show an age (#17309,
