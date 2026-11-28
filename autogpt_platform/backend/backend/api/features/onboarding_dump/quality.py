@@ -106,10 +106,10 @@ Transcript:
 {transcript}
 """
 
-# The judge's reply is held to this by the provider, not only asked for in
-# the prompt: given an answer that looks empty or like a placeholder, the
-# model sometimes asked in prose for the real one, which parses as no verdict
-# at all and sends the person to a retry that fails the same way.
+# The provider holds the judge's reply to this, so it can't come back as
+# prose. Asked only in the prompt, the model sometimes answers an answer that
+# looks empty or like a placeholder by asking for the real one, which is no
+# verdict at all.
 _VERDICT_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {"usable": {"type": "boolean"}},

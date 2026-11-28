@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from openai import omit
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts.models import Expert, ExpertWorkflowRef
@@ -419,6 +420,8 @@ async def test_the_generation_asks_for_no_reasoning(client: MagicMock):
 
     kwargs = client.chat.completions.create.await_args.kwargs
     assert kwargs["extra_body"] == {"reasoning": {"enabled": False}}
+    # No schema, so every provider can still serve it
+    assert kwargs["response_format"] is omit
 
 
 @pytest.mark.asyncio
