@@ -20,6 +20,8 @@ from backend.data.collections.model import (
     CollectionInfo,
     CollectionRowRecord,
     Condition,
+    LinkRef,
+    OwnedRowsError,
     RowPage,
     RowQuery,
     Sort,
@@ -96,6 +98,11 @@ class StaleRow(BaseModel):
     row: CollectionRowRecord | None = None
 
 
+class OwnedRows(BaseModel):
+    detail: str
+    children: int = Field(description="Rows that belong to this one and go with it.")
+
+
 @router.get("", operation_id="list_collections")
 async def list_collections(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
@@ -125,6 +132,10 @@ async def list_rows(
     ] = None,
     offset: Annotated[int, Query(ge=0, le=MAX_ROWS)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    links_to: Annotated[
+        str | None,
+        Query(max_length=64, description="Only rows that link to this row id."),
+    ] = None,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> RowPage:
     await _require_flag(user_id)
@@ -140,8 +151,21 @@ async def list_rows(
         sort=Sort(field=sort, direction=direction) if sort else None,
         offset=offset,
         limit=limit,
+        links_to=links_to,
     )
     return await db.query_rows(user_id, owned.id, query)
+
+
+@router.get("/{collection_id}/titles", operation_id="search_collection_titles")
+async def search_titles(
+    collection_id: CollectionID,
+    search: Annotated[str, Query(max_length=200)] = "",
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> list[LinkRef]:
+    """Rows to link to, by title: what a link cell's picker lists."""
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    return await db.search_titles(user_id, owned.id, search)
 
 
 @router.get(
@@ -237,15 +261,26 @@ async def accept_pending(
     "/{collection_id}/rows/{row_id}",
     operation_id="delete_collection_row",
     status_code=204,
+    responses={409: {"model": OwnedRows}},
 )
 async def delete_row(
     collection_id: CollectionID,
     row_id: RowID,
+    with_children: Annotated[
+        bool, Query(description="Also delete the rows that belong to this one.")
+    ] = False,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Response:
     await _require_flag(user_id)
     owned = await _owned(user_id, collection_id)
-    if not await db.delete_rows(user_id, owned.id, row_ids=[row_id]):
+    try:
+        deleted = await db.delete_rows(
+            user_id, owned.id, row_ids=[row_id], with_children=with_children
+        )
+    except OwnedRowsError as e:
+        body = OwnedRows(detail=str(e), children=e.children)
+        return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
+    if not deleted:
         raise NotFoundError(f"Row #{row_id} not found")
     return Response(status_code=204)
 

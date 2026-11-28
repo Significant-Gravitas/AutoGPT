@@ -7,12 +7,19 @@ import {
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import type { TableRow } from "./helpers";
+
+interface OwnedDelete {
+  row: TableRow;
+  children: number;
+}
 
 /** A person's writes to one collection's rows, each refreshing what shows it. */
 export function useRowWrites(collectionID: string) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const [owned, setOwned] = useState<OwnedDelete | null>(null);
 
   function refresh() {
     return queryClient.invalidateQueries({
@@ -42,10 +49,17 @@ export function useRowWrites(collectionID: string) {
     refresh();
   }
 
+  // A row other rows belong to answers 409 with their count; deleteRow asks.
+  function onDeleteError(error: unknown) {
+    if (ownedCount(error) === null) onWriteError(error);
+  }
+
   const mutation = { onSuccess: refresh, onError: onWriteError };
   const edit = useEditCollectionRow({ mutation });
   const add = useAddCollectionRow({ mutation });
-  const remove = useDeleteCollectionRow({ mutation });
+  const remove = useDeleteCollectionRow({
+    mutation: { onSuccess: refresh, onError: onDeleteError },
+  });
   const accept = useAcceptCollectionRowValues({ mutation });
 
   return {
@@ -66,10 +80,24 @@ export function useRowWrites(collectionID: string) {
         add.mutateAsync({ collectionId: collectionID, data: { values } }),
       );
     },
-    deleteRow(row: TableRow) {
-      return settled(
-        remove.mutateAsync({ collectionId: collectionID, rowId: row.id }),
-      );
+    owned,
+    dismissOwned() {
+      setOwned(null);
+    },
+    async deleteRow(row: TableRow, withChildren = false) {
+      try {
+        await remove.mutateAsync({
+          collectionId: collectionID,
+          rowId: row.id,
+          params: withChildren ? { with_children: true } : undefined,
+        });
+        setOwned(null);
+        return true;
+      } catch (error) {
+        const children = ownedCount(error);
+        if (children !== null && !withChildren) setOwned({ row, children });
+        return false;
+      }
     },
     acceptPending(row: TableRow, field: string) {
       return settled(
@@ -91,4 +119,10 @@ async function settled(write: Promise<unknown>) {
   } catch {
     return false;
   }
+}
+
+function ownedCount(error: unknown): number | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const children = (error.response as { children?: unknown } | null)?.children;
+  return typeof children === "number" ? children : null;
 }

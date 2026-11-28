@@ -15,6 +15,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../helpers";
+import { LinkCell } from "./LinkCell/LinkCell";
 
 interface Props {
   column: TableColumn;
@@ -39,13 +40,23 @@ export function EditableCell({
   const numeric = column.type === "number";
   return (
     <div className={cn("flex flex-col gap-1", numeric && "items-end")}>
-      <CellValue
-        column={column}
-        value={value}
-        label={label}
-        readOnly={readOnly}
-        onSave={onSave}
-      />
+      {column.type === "link" ? (
+        <LinkCell
+          column={column}
+          row={row}
+          label={label}
+          readOnly={readOnly}
+          onSave={onSave}
+        />
+      ) : (
+        <CellValue
+          column={column}
+          value={value}
+          label={label}
+          readOnly={readOnly}
+          onSave={onSave}
+        />
+      )}
       {pending !== undefined && pending !== null ? (
         <div
           className={cn(
@@ -54,8 +65,9 @@ export function EditableCell({
           )}
         >
           <Text variant="small" tone="secondary">
-            {writerName(row.written_by)} has a newer value:{" "}
-            {cellText(column, pending)}
+            {column.type === "link"
+              ? `${writerName(row.written_by)} links it elsewhere`
+              : `${writerName(row.written_by)} has a newer value: ${cellText(column, pending)}`}
           </Text>
           {readOnly ? null : (
             <Button

@@ -1,10 +1,25 @@
 import type { CollectionRowRecord } from "@/app/api/__generated__/models/collectionRowRecord";
 import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { FieldType } from "@/app/api/__generated__/models/fieldType";
+import type { LinkRef } from "@/app/api/__generated__/models/linkRef";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
 
 export type TableColumn = PageTableColumn;
 export type TableRow = CollectionRowRecord;
+
+/** A row's cell as text; a link shows the titles of the rows it names. */
+export function rowText(column: TableColumn, row: TableRow): string {
+  if (column.type === "link") {
+    return linkedRows(row, column.field)
+      .map((ref) => ref.title)
+      .join(", ");
+  }
+  return cellText(column, row.values[column.field]);
+}
+
+export function linkedRows(row: TableRow, field: string): LinkRef[] {
+  return row.links?.[field] ?? [];
+}
 
 /** A cell as text, the way the table shows it when it is not being edited. */
 export function cellText(column: TableColumn, value: unknown): string {

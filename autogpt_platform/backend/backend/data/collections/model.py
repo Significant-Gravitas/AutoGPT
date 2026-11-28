@@ -18,6 +18,9 @@ MAX_NAME_CHARS = 80
 MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
+MAX_LINK_FIELDS = 5
+# Targets in one cell of a link field that takes many.
+MAX_LINK_TARGETS = 20
 
 Option = Annotated[str, Field(min_length=1, max_length=100)]
 
@@ -31,6 +34,7 @@ class FieldType(str, Enum):
     CHECKBOX = "checkbox"
     URL = "url"
     EMAIL = "email"
+    LINK = "link"
 
 
 class CollectionField(BaseModel):
@@ -40,6 +44,11 @@ class CollectionField(BaseModel):
     unit: str | None = None
     # Earlier names of a renamed field, so a writer using one still lands here.
     aliases: list[str] = Field(default_factory=list)
+    # A link field's target collection id; with owns, its rows are children of
+    # the row each links to.
+    target: str | None = None
+    many: bool = False
+    owns: bool = False
 
 
 class FieldSpec(BaseModel):
@@ -49,6 +58,18 @@ class FieldSpec(BaseModel):
     type: FieldType
     options: list[Option] = Field(default_factory=list, max_length=MAX_OPTIONS)
     unit: str | None = Field(default=None, max_length=12)
+    target: str | None = Field(
+        default=None,
+        max_length=MAX_NAME_CHARS,
+        description="link: the collection it links to, by name or id.",
+    )
+    many: bool = Field(
+        default=False, description=f"link: up to {MAX_LINK_TARGETS} rows."
+    )
+    owns: bool = Field(
+        default=False,
+        description="link: its rows belong to the row they link to and go with it.",
+    )
 
 
 Writer = str
@@ -69,9 +90,17 @@ class CollectionInfo(BaseModel):
     name: str
     fields: list[CollectionField]
     key_field: str | None = None
+    # The field a row is shown by where it is linked: the title field, else the
+    # key, else the first text field.
+    title_field: str | None = None
     revision: int
     row_count: int = 0
     updated_at: datetime
+
+
+class LinkRef(BaseModel):
+    id: str
+    title: str
 
 
 class CollectionRowRecord(BaseModel):
@@ -85,6 +114,10 @@ class CollectionRowRecord(BaseModel):
     revision: int
     created_at: datetime
     updated_at: datetime
+    # Per link field, the rows it links to, with their titles.
+    links: dict[str, list[LinkRef]] = Field(default_factory=dict)
+    # Values one link away ("company.domain") that a page asked for.
+    hops: dict[str, Any] = Field(default_factory=dict)
 
 
 ConditionOp = Literal[
@@ -129,6 +162,14 @@ class RowQuery(BaseModel):
     today: date | None = Field(
         default=None, description="The reader's date; UTC's when not given."
     )
+    links_to: str | None = Field(
+        default=None, max_length=64, description="Only rows that link to this row id."
+    )
+    hops: list[str] = Field(
+        default_factory=list,
+        max_length=6,
+        description="Values one link away to fill in, as link_field.field.",
+    )
 
 
 class RowPage(BaseModel):
@@ -171,6 +212,14 @@ class CollectionNotFoundError(NotFoundError):
 
 class RowNotFoundError(NotFoundError):
     pass
+
+
+class OwnedRowsError(CollectionError):
+    """A delete would take rows that belong to the deleted ones with it."""
+
+    def __init__(self, message: str, children: int):
+        super().__init__(message)
+        self.children = children
 
 
 class StaleRowError(CollectionError):

@@ -6,7 +6,7 @@ import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { RowButtons } from "../../RowButtons/RowButtons";
 import type { useRowButtons } from "../../RowButtons/useRowButtons";
 import {
-  cellText,
+  rowText,
   isNumeric,
   type TableColumn,
   type TableRow,
@@ -29,8 +29,7 @@ export function TableRowView({
   buttons: PageButton[];
   runs: ReturnType<typeof useRowButtons>;
 }) {
-  const rowLabel =
-    cellText(columns[0], row.values[columns[0]?.field ?? ""]) || "this row";
+  const rowLabel = (columns[0] ? rowText(columns[0], row) : "") || "this row";
   return (
     <tr className="border-t border-separator">
       {columns.map((column) => (

@@ -20,6 +20,7 @@ The row is checked against the collection's fields: a value is converted where n
 | collection | The collection's name; one is made on the first write. | str | Yes |
 | row | Field name to value. | Dict[str, Any] | Yes |
 | match_on_key | Update the row whose key field holds this row's key. | bool | No |
+| create_missing_links | A link to a key no row has adds a row with that key. | bool | No |
 
 ### Outputs
 

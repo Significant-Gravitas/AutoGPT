@@ -102,6 +102,10 @@ class CollectionsTool(BaseTool):
                     "type": "boolean",
                     "description": "add: update the row with the same key.",
                 },
+                "create_missing_links": {
+                    "type": "boolean",
+                    "description": "add: a link key no row has adds that row.",
+                },
                 "key": {"type": "string", "description": "update: the row's key."},
                 "row_id": {
                     "type": "string",
@@ -222,6 +226,7 @@ async def _add(
         rows,
         writer=writer,
         match_on_key=args.get("match_on_key") is True,
+        create_missing_links=args.get("create_missing_links") is True,
     )
     kept = (
         f" A person's edit was kept over your value in: {', '.join(sorted(result.held))}."
@@ -325,16 +330,19 @@ def catalogue() -> dict[str, Any]:
         "actions": {
             "list": "Your collections, their fields and row counts.",
             "describe": "One collection's fields and its newest rows.",
-            "create": "collection, fields [{name, type, options?, unit?}], key_field?",
-            "add": "collection, rows, match_on_key?; makes the collection and any "
-            "new field on first use",
+            "create": "collection, fields [{name, type, options?, unit?, target?, "
+            "many?, owns?}], key_field?",
+            "add": "collection, rows, match_on_key?, create_missing_links?; makes "
+            "the collection and any new field on first use",
             "update": "collection, key or row_id, values",
             "find": "collection, find {conditions [{field, op, value}], sort "
             "{field, direction}, limit}",
-            "delete_rows": "collection, row_ids; asks the user first",
+            "delete_rows": "collection, row_ids; asks the user first; rows that "
+            "belong to them go too",
             "change_schema": "collection, change {rename?, add_fields?, "
             "remove_fields?, rename_fields [{field, to}]?, change_types "
-            "[{field, type}]?, key_field?, clear_key?}; asks the user first",
+            "[{field, type}]?, key_field?, clear_key?, title_field?}; asks the user "
+            "first",
             "delete_collection": "collection; asks the user first",
         },
         "field_types": [t.value for t in FieldType],
@@ -366,6 +374,11 @@ def catalogue() -> dict[str, Any]:
             "next_days take a number of days as value.",
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
+            "A link field points at rows of another collection (target, by name): "
+            "write the other row's key or id, a list when many; a row reads back "
+            "with links {field: [{id, title}]}. With owns, its rows belong to the "
+            "row they link to and are deleted with it. Filter a link with is and "
+            "the other row's key or title.",
         ],
     }
 

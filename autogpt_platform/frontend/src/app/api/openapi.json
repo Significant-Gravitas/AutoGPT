@@ -6440,6 +6440,20 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "links_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 64 },
+                { "type": "null" }
+              ],
+              "description": "Only rows that link to this row id.",
+              "title": "Links To"
+            },
+            "description": "Only rows that link to this row id."
           }
         ],
         "responses": {
@@ -6534,12 +6548,32 @@
             "in": "path",
             "required": true,
             "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          },
+          {
+            "name": "with_children",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Also delete the rows that belong to this one.",
+              "default": false,
+              "title": "With Children"
+            },
+            "description": "Also delete the rows that belong to this one."
           }
         ],
         "responses": {
           "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OwnedRows" }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "description": "Validation Error",
@@ -6664,6 +6698,63 @@
               }
             },
             "description": "Conflict"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/titles": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "Search Titles",
+        "description": "Rows to link to, by title: what a link cell's picker lists.",
+        "operationId": "search_collection_titles",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Search"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/LinkRef" },
+                  "title": "Response Search Collection Titles"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "422": {
             "description": "Validation Error",
@@ -24636,7 +24727,13 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Aliases"
-          }
+          },
+          "target": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Target"
+          },
+          "many": { "type": "boolean", "title": "Many", "default": false },
+          "owns": { "type": "boolean", "title": "Owns", "default": false }
         },
         "type": "object",
         "required": ["name", "type"],
@@ -24654,6 +24751,10 @@
           "key_field": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Key Field"
+          },
+          "title_field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title Field"
           },
           "revision": { "type": "integer", "title": "Revision" },
           "row_count": {
@@ -24737,6 +24838,19 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "links": {
+            "additionalProperties": {
+              "items": { "$ref": "#/components/schemas/LinkRef" },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Links"
+          },
+          "hops": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Hops"
           }
         },
         "type": "object",
@@ -24794,6 +24908,19 @@
             "type": "array",
             "maxItems": 30,
             "title": "Change Types"
+          },
+          "title_field": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60 },
+              { "type": "null" }
+            ],
+            "title": "Title Field",
+            "description": "The field a row is shown by where it is linked."
+          },
+          "clear_title": {
+            "type": "boolean",
+            "title": "Clear Title",
+            "default": false
           }
         },
         "type": "object",
@@ -29663,6 +29790,26 @@
               { "type": "null" }
             ],
             "title": "Unit"
+          },
+          "target": {
+            "anyOf": [
+              { "type": "string", "maxLength": 80 },
+              { "type": "null" }
+            ],
+            "title": "Target",
+            "description": "link: the collection it links to, by name or id."
+          },
+          "many": {
+            "type": "boolean",
+            "title": "Many",
+            "description": "link: up to 20 rows.",
+            "default": false
+          },
+          "owns": {
+            "type": "boolean",
+            "title": "Owns",
+            "description": "link: its rows belong to the row they link to and go with it.",
+            "default": false
           }
         },
         "type": "object",
@@ -29680,7 +29827,8 @@
           "multi_select",
           "checkbox",
           "url",
-          "email"
+          "email",
+          "link"
         ],
         "title": "FieldType"
       },
@@ -32757,6 +32905,15 @@
         "required": ["source_id", "sink_id", "source_name", "sink_name"],
         "title": "Link"
       },
+      "LinkRef": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" }
+        },
+        "type": "object",
+        "required": ["id", "title"],
+        "title": "LinkRef"
+      },
       "LinkTokenInfoResponse": {
         "properties": {
           "platform": { "type": "string", "title": "Platform" },
@@ -34873,6 +35030,19 @@
         "required": ["version_id", "outcome"],
         "title": "OutcomeReportRequest"
       },
+      "OwnedRows": {
+        "properties": {
+          "detail": { "type": "string", "title": "Detail" },
+          "children": {
+            "type": "integer",
+            "title": "Children",
+            "description": "Rows that belong to this one and go with it."
+          }
+        },
+        "type": "object",
+        "required": ["detail", "children"],
+        "title": "OwnedRows"
+      },
       "PageButton": {
         "properties": {
           "label": { "type": "string", "title": "Label" },
@@ -35670,7 +35840,12 @@
           "unit": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Unit"
-          }
+          },
+          "target": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Target"
+          },
+          "many": { "type": "boolean", "title": "Many", "default": false }
         },
         "type": "object",
         "required": ["field", "type"],

@@ -2,7 +2,7 @@ import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
-import { cellText, type TableRow } from "../CollectionTable/helpers";
+import { rowText, type TableRow } from "../CollectionTable/helpers";
 import { RowButtons } from "../RowButtons/RowButtons";
 import type { useRowButtons } from "../RowButtons/useRowButtons";
 
@@ -25,7 +25,7 @@ export function RowCard({
   canRun,
   footer,
 }: Props) {
-  const heading = cellText(title, row.values[title.field]) || "Untitled";
+  const heading = rowText(title, row) || "Untitled";
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 smooth-shadow-ring-sm">
       <Text variant="body" weight="medium" className="break-words">
@@ -46,7 +46,7 @@ export function RowCard({
                   variant="small"
                   tabular={field.type === "number"}
                 >
-                  {cellText(field, row.values[field.field]) || "–"}
+                  {rowText(field, row) || "–"}
                 </Text>
               </dd>
             </div>
