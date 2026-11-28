@@ -1,11 +1,11 @@
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
-import { RunAgentModal } from "../../../../../modals/RunAgentModal/RunAgentModal";
-import { CreateTemplateModal } from "../../CreateTemplateModal/CreateTemplateModal";
-import { RERUN_FORM_TITLE } from "../helpers";
-import type { useSelectedRunActions } from "../useSelectedRunActions";
-import { DeletedKeysNotice } from "./DeletedKeysNotice";
-import { RunVersionErrorDialog } from "./RunVersionErrorDialog";
+import { RunAgentModal } from "../../../../modals/RunAgentModal/RunAgentModal";
+import { CreateTemplateModal } from "../CreateTemplateModal/CreateTemplateModal";
+import { RERUN_FORM_TITLE } from "../SelectedRunActions/helpers";
+import type { useSelectedRunActions } from "../SelectedRunActions/useSelectedRunActions";
+import { DeletedKeysNotice } from "../SelectedRunActions/components/DeletedKeysNotice";
+import { RunVersionErrorDialog } from "../SelectedRunActions/components/RunVersionErrorDialog";
 
 interface Props {
   run: GraphExecution | undefined;
@@ -61,7 +61,10 @@ export function SelectedRunDialogs({
         />
       ) : null}
       {canRunManually ? (
+        // A form of its own for each task: what was typed for one doesn't
+        // carry over to another
         <CreateTemplateModal
+          key={run.id}
           isOpen={isCreateTemplateModalOpen}
           onClose={() => setIsCreateTemplateModalOpen(false)}
           onCreate={handleCreateTemplate}

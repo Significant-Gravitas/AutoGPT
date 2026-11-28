@@ -472,6 +472,11 @@ test("rerunning a task whose key was deleted sends nothing, names the key and op
 
 // The run's actions sit in the page below the lg breakpoint (1024 px) and in a
 // column beside it above it, as when a tablet turns or a window is resized
+const innerWidthDescriptor = Object.getOwnPropertyDescriptor(
+  window,
+  "innerWidth",
+);
+
 function setWindowWidth(width: number) {
   act(() => {
     Object.defineProperty(window, "innerWidth", {
@@ -482,8 +487,19 @@ function setWindowWidth(width: number) {
   });
 }
 
+// Puts window.innerWidth back as it was, its own property or not
+function restoreWindowWidth() {
+  act(() => {
+    if (innerWidthDescriptor) {
+      Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
+    } else {
+      Reflect.deleteProperty(window, "innerWidth");
+    }
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
 test("the rerun form stays open, with what was typed in it, as the window narrows past the lg breakpoint and widens again", async () => {
-  const startWidth = window.innerWidth;
   try {
     setup();
     await waitForRunView();
@@ -501,16 +517,20 @@ test("the rerun form stays open, with what was typed in it, as the window narrow
     const wide = await screen.findByRole("dialog", { name: "Rerun task" });
     expect(await within(wide).findByDisplayValue("weather")).toBeDefined();
   } finally {
-    setWindowWidth(startWidth);
+    restoreWindowWidth();
   }
 });
 
-test("a Create Template dialog open on one task closes when another task is shown, and doesn't open again for it", async () => {
+test("a Create Template dialog open on one task closes when another task is shown, and opens again empty", async () => {
   setup({
     savedCredentials: () => [PLATFORM_KEY, USED_KEY, OTHER_KEY],
     withLaterRun: true,
   });
   await waitForRunView();
+  // Both tasks read once, so switching between them shows no loading state,
+  // which would unmount the dialog by itself
+  await showTask(LATER_RUN_ID);
+  await showTask(RUN_ID);
   await userEvent.click(
     screen.getByRole("button", { name: "Save task as template" }),
   );
@@ -525,6 +545,17 @@ test("a Create Template dialog open on one task closes when another task is show
 
   expect(await screen.findByText(`Output of ${LATER_RUN_ID}`)).toBeDefined();
   expect(screen.queryByRole("dialog", { name: "Create Template" })).toBeNull();
+
+  // Back on the first task the dialog stays closed, and opens again empty
+  await showTask(RUN_ID);
+  expect(screen.queryByRole("dialog", { name: "Create Template" })).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save task as template" }),
+  );
+  const reopened = await screen.findByRole("dialog", {
+    name: "Create Template",
+  });
+  expect(within(reopened).getByLabelText("Name")).toHaveProperty("value", "");
 });
 
 test("closing the rerun form sends nothing, and Rerun opens it again without the earlier pick", async () => {

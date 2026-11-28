@@ -233,6 +233,11 @@ test.each([
 
 // The run view's actions sit in the page below the lg breakpoint (1024 px)
 // and in a column beside it above it, as when a tablet turns
+const innerWidthDescriptor = Object.getOwnPropertyDescriptor(
+  window,
+  "innerWidth",
+);
+
 function setWindowWidth(width: number) {
   act(() => {
     Object.defineProperty(window, "innerWidth", {
@@ -243,8 +248,19 @@ function setWindowWidth(width: number) {
   });
 }
 
+// Puts window.innerWidth back as it was, its own property or not
+function restoreWindowWidth() {
+  act(() => {
+    if (innerWidthDescriptor) {
+      Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
+    } else {
+      Reflect.deleteProperty(window, "innerWidth");
+    }
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
 test("a template dialog opened from the run view keeps what was typed as the window narrows past the lg breakpoint and widens again", async () => {
-  const startWidth = window.innerWidth;
   try {
     const user = await renderWithRunSelected();
     await openFromRunView(user);
@@ -271,7 +287,7 @@ test("a template dialog opened from the run view keeps what was typed as the win
       TEMPLATE_NAME,
     );
   } finally {
-    setWindowWidth(startWidth);
+    restoreWindowWidth();
   }
 });
 

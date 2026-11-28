@@ -26,7 +26,7 @@ import { RunFailures } from "./components/RunFailures/RunFailures";
 import { RunOutputs } from "./components/RunOutputs";
 import { RunSummary } from "./components/RunSummary";
 import { SelectedRunActions } from "./components/SelectedRunActions/SelectedRunActions";
-import { SelectedRunDialogs } from "./components/SelectedRunActions/components/SelectedRunDialogs";
+import { SelectedRunDialogs } from "./components/SelectedRunDialogs/SelectedRunDialogs";
 import { useSelectedRunActions } from "./components/SelectedRunActions/useSelectedRunActions";
 import { WebhookTriggerSection } from "./components/WebhookTriggerSection";
 import { useSelectedRunView } from "./useSelectedRunView";
