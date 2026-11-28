@@ -118,8 +118,9 @@ way, its API quiet counted from the resize, then:
   can still be tabbed to counts too.
 
 It leaves alone what a box that scrolls sideways (and the boxes and screen
-outside it) hides across, though a box inside that one can still cut a
-control off; a control on a carousel's slide; what a box truncating its text
+outside it) hides across, and what a box that scrolls down (and the boxes
+outside it) hides down, though a box inside that one can still cut a control
+off; a control on a carousel's slide; what a box truncating its text
 with an ellipsis or a line clamp hides of a link; and a control a person
 can't see: hidden, transparent, `aria-hidden`, inert, or 1 px or smaller.
 Each control and box it finds is a problem of its own, so a pin can match

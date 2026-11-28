@@ -94,6 +94,23 @@ const CONTROLS_PAGE = `${BASE}
     <div style="height: 300px"></div>
     <button>Scroll down to me</button>
   </div>
+  <div style="height: 100px; overflow: hidden">
+    <div style="height: 100%; overflow-y: auto">
+      <div style="height: 300px"></div>
+      <button>Scroll its box down to me</button>
+    </div>
+  </div>
+  <div data-testid="short-frame" style="height: 100px; overflow: hidden">
+    <div style="height: 300px; overflow-y: auto">
+      <div style="height: 200px"></div>
+      <button>Below a box that doesn't scroll</button>
+    </div>
+  </div>
+  <div data-testid="top-heavy"
+    style="height: 60px; overflow-y: auto; display: flex; flex-direction: column; justify-content: flex-end">
+    <button style="flex: none; height: 40px">Pushed off the top</button>
+    <button style="flex: none; height: 40px">Last one</button>
+  </div>
   <div style="position: relative">
     <div style="overflow: hidden; width: 100px; height: 20px">
       <button style="position: absolute; top: 30px; left: 0">Escapes the clip</button>
@@ -167,6 +184,8 @@ test.describe("the route crawl's phone check", () => {
       'a "Off the screen", by the screen, left',
       'a "Fixed past the edge", by the screen, right',
       'button "Clipped inside a strip", by div[data-testid="strip-card"], right',
+      `button "Below a box that doesn't scroll", by div[data-testid="short-frame"], bottom`,
+      'button "Pushed off the top", by div[data-testid="top-heavy"], top',
     ]);
     expect(phoneLayoutProblems(layout)[0]).toBe(
       'at 390 px wide its button "Simulate" is cut off on the left, by div[data-testid="footer"]: ' +

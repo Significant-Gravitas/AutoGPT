@@ -87,8 +87,9 @@ export function phoneLayoutProblems(
  * screen but can still be tabbed to counts too: that's an accessibility bug
  * as well. Not counted:
  * - what a box that scrolls sideways (a strip of chips, a wide table), and
- *   the boxes and screen outside it, hide across: a person scrolls to it. A
- *   box inside that one can still cut a control off;
+ *   the boxes and screen outside it, hide across, and what a box that
+ *   scrolls down, and the boxes outside it, hide down: a person scrolls to
+ *   it. A box inside that one can still cut a control off;
  * - a control on a carousel's slide: slides wait outside the carousel's
  *   frame until they're shown;
  * - what a box truncating its text with an ellipsis or a line clamp hides of
@@ -183,12 +184,20 @@ export function readPhoneLayout({
 
   // overflow-y: auto makes overflow-x compute to auto too, so a box that
   // scrolls down has overflow-x: auto. Only one with more content than width
-  // really scrolls sideways.
+  // really scrolls sideways, and only one with more than its height down.
   function scrollsSideways(element: Element) {
     return (
       clipsX(element) &&
       scrolls(styleOf(element).overflowX) &&
       element.scrollWidth > element.clientWidth + tolerance
+    );
+  }
+
+  function scrollsDown(element: Element) {
+    return (
+      clipsY(element) &&
+      scrolls(styleOf(element).overflowY) &&
+      element.scrollHeight > element.clientHeight + tolerance
     );
   }
 
@@ -344,12 +353,17 @@ export function readPhoneLayout({
     const box = shownPart(control, chain);
     if (!box) return null;
     // Scrolling the nearest box that scrolls sideways brings any part of the
-    // control into view across, past that box and whatever is outside it.
-    const scroller = chain.findIndex(scrollsSideways);
+    // control into view across, past that box and whatever is outside it;
+    // the nearest box that scrolls down does the same down. Any other box
+    // that clips, a scroll box with nothing to scroll that way included,
+    // cuts off what lies past its edges, as overflow before a scroll box's
+    // start can't be scrolled to.
+    const sideways = chain.findIndex(scrollsSideways);
+    const downwards = chain.findIndex(scrollsDown);
     const across: [number, number] = [round(box.left), round(box.right)];
     const down: [number, number] = [round(box.top), round(box.bottom)];
     if (
-      scroller === -1 &&
+      sideways === -1 &&
       (box.left < -tolerance || box.right > screenWidth + tolerance)
     ) {
       return {
@@ -361,34 +375,26 @@ export function readPhoneLayout({
     }
     for (const [index, ancestor] of chain.entries()) {
       if (truncatesText(ancestor)) continue;
-      const style = styleOf(ancestor);
       const clip = clipBox(ancestor);
-      // A scroll box reaches what lies past its end, not before its start.
-      const start = {
-        left: clip.left - ancestor.scrollLeft,
-        top: clip.top - ancestor.scrollTop,
-      };
       const showsAcross: [number, number] = [
         round(clip.left),
         round(clip.right),
       ];
       const showsDown: [number, number] = [round(clip.top), round(clip.bottom)];
       const by = describe(ancestor);
-      if (clipsX(ancestor) && (scroller === -1 || index < scroller)) {
-        const scrollsX = scrolls(style.overflowX);
-        if (box.left < (scrollsX ? start.left : clip.left) - tolerance) {
+      if (clipsX(ancestor) && (sideways === -1 || index < sideways)) {
+        if (box.left < clip.left - tolerance) {
           return { by, side: "left", spans: across, shows: showsAcross };
         }
-        if (!scrollsX && box.right > clip.right + tolerance) {
+        if (box.right > clip.right + tolerance) {
           return { by, side: "right", spans: across, shows: showsAcross };
         }
       }
-      if (clipsY(ancestor)) {
-        const scrollsY = scrolls(style.overflowY);
-        if (box.top < (scrollsY ? start.top : clip.top) - tolerance) {
+      if (clipsY(ancestor) && (downwards === -1 || index < downwards)) {
+        if (box.top < clip.top - tolerance) {
           return { by, side: "top", spans: down, shows: showsDown };
         }
-        if (!scrollsY && box.bottom > clip.bottom + tolerance) {
+        if (box.bottom > clip.bottom + tolerance) {
           return { by, side: "bottom", spans: down, shows: showsDown };
         }
       }
