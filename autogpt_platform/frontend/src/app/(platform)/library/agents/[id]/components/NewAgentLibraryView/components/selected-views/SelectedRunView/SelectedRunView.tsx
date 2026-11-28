@@ -26,6 +26,8 @@ import { RunFailures } from "./components/RunFailures/RunFailures";
 import { RunOutputs } from "./components/RunOutputs";
 import { RunSummary } from "./components/RunSummary";
 import { SelectedRunActions } from "./components/SelectedRunActions/SelectedRunActions";
+import { SelectedRunDialogs } from "./components/SelectedRunActions/components/SelectedRunDialogs";
+import { useSelectedRunActions } from "./components/SelectedRunActions/useSelectedRunActions";
 import { WebhookTriggerSection } from "./components/WebhookTriggerSection";
 import { useSelectedRunView } from "./useSelectedRunView";
 
@@ -51,6 +53,15 @@ export function SelectedRunView({
 
   const breakpoint = useBreakpoint();
   const isLgScreenUp = isLargeScreen(breakpoint);
+  // The actions' buttons move between two places at the lg breakpoint, so
+  // their state and dialogs live here: a dialog open as the window crosses it
+  // stays open, with what was typed in it
+  const runActions = useSelectedRunActions({
+    agentGraphId: agent.graph_id,
+    run,
+    agent,
+    onSelectRun,
+  });
 
   const {
     pendingReviews,
@@ -92,8 +103,7 @@ export function SelectedRunView({
               <SelectedRunActions
                 agent={agent}
                 run={run}
-                onSelectRun={onSelectRun}
-                onScheduleCreated={onScheduleCreated}
+                actions={runActions}
                 onClearSelectedRun={onClearSelectedRun}
               />
             ) : null}
@@ -238,12 +248,17 @@ export function SelectedRunView({
           <SelectedRunActions
             agent={agent}
             run={run}
-            onSelectRun={onSelectRun}
-            onScheduleCreated={onScheduleCreated}
+            actions={runActions}
             onClearSelectedRun={onClearSelectedRun}
           />
         </div>
       ) : null}
+      <SelectedRunDialogs
+        run={run}
+        actions={runActions}
+        onSelectRun={onSelectRun}
+        onScheduleCreated={onScheduleCreated}
+      />
     </div>
   );
 }
