@@ -47,7 +47,9 @@ function PagesListPage() {
         </ul>
       ) : (
         <div className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-6 smooth-shadow-ring-sm">
-          <Text variant="body-medium">No pages yet</Text>
+          <Text variant="body" weight="medium">
+            No pages yet
+          </Text>
           <Text variant="body" tone="secondary">
             Ask Otto for a page that brings your workflows and experts together:
             a form to run one, its latest result, what an expert has done, and
@@ -70,7 +72,7 @@ function PageRow({ page }: { page: PageListItem }) {
       className="flex items-center justify-between gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm hover:bg-surface-muted"
     >
       <span className="flex min-w-0 flex-col gap-0.5">
-        <Text variant="body-medium" className="truncate">
+        <Text variant="body" weight="medium" className="truncate">
           {page.title}
         </Text>
         <Text variant="small" tone="secondary">
