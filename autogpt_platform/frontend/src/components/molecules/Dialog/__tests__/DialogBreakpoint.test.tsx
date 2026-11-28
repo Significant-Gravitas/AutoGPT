@@ -100,6 +100,20 @@ describe("a dialog as the window crosses the lg breakpoint", () => {
     expect(drawer.getAttribute("data-state")).toBe("closed");
   });
 
+  test("a drawer opened again before it has finished closing is the same drawer, with what was typed in it", async () => {
+    setWindowWidth(390);
+    const { rerender } = render(<NoteDialog isOpen />);
+    await userEvent.type(screen.getByLabelText("Note"), "hello");
+
+    setWindowWidth(1280);
+    rerender(<NoteDialog isOpen={false} />);
+    // Still closing: vaul keeps the drawer until its closing animation ends
+    rerender(<NoteDialog isOpen />);
+
+    expect(isDrawer()).toBe(true);
+    expect(screen.getByLabelText("Note")).toHaveProperty("value", "hello");
+  });
+
   test("a forced-open dialog keeps its form, and what was typed in it", async () => {
     setWindowWidth(1280);
     render(
