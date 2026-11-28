@@ -26,7 +26,9 @@ import {
   getDeletedKeys,
   getRefusedKeys,
   getRerunForm,
+  getSavedKeys,
   RerunForm,
+  refusesRunKeys,
 } from "./helpers";
 import { useRunVersionAgent } from "./useRunVersionAgent";
 
@@ -146,7 +148,7 @@ export function useSelectedRunActions({
 
       if (newRunId && onSelectRun) onSelectRun(newRunId);
     } catch (error: unknown) {
-      handleRunAgainError(run, error);
+      await handleRunAgainError(run, error);
     }
   }
 
@@ -176,14 +178,32 @@ export function useSelectedRunActions({
     }
   }
 
-  function handleRunAgainError(failedRun: GraphExecution, error: unknown) {
+  // The run's keys the server refused as unknown. The user's saved keys tell
+  // which are the platform's; a refusal can come back before the page has
+  // loaded them, and then they are read here, as the check before a rerun does.
+  async function findRefusedKeys(failedRun: GraphExecution, error: unknown) {
+    const credentials = failedRun.credential_inputs;
+    const savedKeys = getSavedKeys(latestProviders.current);
+    if (savedKeys) return getRefusedKeys(error, credentials, savedKeys);
+    if (!refusesRunKeys(error, credentials)) return [];
+    setIsConfirmingDeletedKeys(true);
+    try {
+      const saved = okData(await getV1ListCredentials());
+      return getRefusedKeys(error, credentials, saved ?? null);
+    } catch {
+      return [];
+    } finally {
+      setIsConfirmingDeletedKeys(false);
+    }
+  }
+
+  async function handleRunAgainError(
+    failedRun: GraphExecution,
+    error: unknown,
+  ) {
     // Deleted since the page read the user's keys, e.g. in another tab: they
     // are read again, and the run form opens to pick another
-    const refusedKeys = getRefusedKeys(
-      error,
-      failedRun.credential_inputs,
-      latestProviders.current,
-    );
+    const refusedKeys = await findRefusedKeys(failedRun, error);
     if (refusedKeys.length > 0) {
       credentialsActions?.reload();
       setRerunForm(getRerunForm(failedRun, refusedKeys));
