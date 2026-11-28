@@ -1,5 +1,6 @@
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
-import { useState, useSyncExternalStore } from "react";
+import { useIsHydrated } from "@/lib/hooks/useIsHydrated";
+import { useState } from "react";
 
 type Args = {
   controlled:
@@ -16,11 +17,7 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
   const open = forceOpen || (controlled ? controlled.isOpen : isOpen);
 
   const isLargeNow = isLargeScreen(useBreakpoint());
-  const isHydrated = useSyncExternalStore(
-    subscribeToNothing,
-    () => true,
-    () => false,
-  );
+  const isHydrated = useIsHydrated();
 
   // A dialog takes the screen's form, a modal or a drawer, when it opens, and
   // keeps it until its content has finished closing: switching between them
@@ -66,8 +63,4 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
     isLgScreenUp,
     setIsContentMounted,
   };
-}
-
-function subscribeToNothing() {
-  return () => {};
 }

@@ -140,6 +140,7 @@ describe("a dialog as the window crosses the lg breakpoint", () => {
       setWindowWidth(1280);
       render(<TriggeredNoteDialog />);
       await user.click(getTrigger());
+      await screen.findByRole("dialog", { name: "Notes" });
       expect(isDrawer()).toBe(false);
 
       if (crossWhileOpen) setWindowWidth(800);
@@ -150,6 +151,7 @@ describe("a dialog as the window crosses the lg breakpoint", () => {
       if (!crossWhileOpen) setWindowWidth(800);
 
       await user.click(getTrigger());
+      await screen.findByRole("dialog", { name: "Notes" });
       expect(isDrawer()).toBe(true);
       expect(document.activeElement).toBe(getTrigger());
     },
