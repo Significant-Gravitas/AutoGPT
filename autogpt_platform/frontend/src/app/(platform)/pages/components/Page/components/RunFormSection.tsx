@@ -141,7 +141,7 @@ function Fields({ fields, values, onChange, readOnly }: FieldsProps) {
         <fieldset key={index} className="flex min-w-0 flex-col gap-3">
           {group.name ? (
             <legend className="mb-1">
-              <Text as="span" variant="body-medium">
+              <Text as="span" variant="body" weight="medium">
                 {group.name}
               </Text>
             </legend>

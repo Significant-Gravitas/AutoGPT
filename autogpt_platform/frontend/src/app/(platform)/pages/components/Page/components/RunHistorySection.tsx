@@ -58,7 +58,12 @@ export function RunHistorySection({ section }: Props) {
                   className="px-4 py-2.5 font-normal whitespace-nowrap"
                 >
                   <button type="button" onClick={() => toggle(column)}>
-                    <Text as="span" variant="small-medium" tone="secondary">
+                    <Text
+                      as="span"
+                      variant="small"
+                      weight="medium"
+                      tone="secondary"
+                    >
                       {header}
                       {active ? (sort.descending ? " ↓" : " ↑") : ""}
                     </Text>
