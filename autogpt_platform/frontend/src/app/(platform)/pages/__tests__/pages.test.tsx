@@ -1,7 +1,12 @@
 import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
 import { COPILOT_PROMPT_KEYS } from "@/services/copilot/prompt-handoff";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
@@ -11,6 +16,14 @@ import { useFollowedRunStore } from "../components/Page/store";
 import PagesListPage from "../page";
 
 const router = vi.hoisted(() => ({ push: vi.fn() }));
+const toast = vi.hoisted(() => vi.fn());
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  useToast: () => ({ toast, dismiss: vi.fn() }),
+}));
 
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
@@ -34,6 +47,7 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 
 beforeEach(() => {
   router.push.mockClear();
+  toast.mockClear();
   useFollowedRunStore.setState({ runs: {} });
 });
 
@@ -250,4 +264,134 @@ test("another account's page reads as unavailable", async () => {
 
   expect(await screen.findByText(/This page isn.t available/)).toBeDefined();
   expect(screen.queryByTestId("page")).toBeNull();
+});
+
+const WORKFLOW = {
+  library_agent_id: "lib-1",
+  workflow_name: "Competitor watch",
+};
+
+function historyRows() {
+  return screen
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => within(row).getAllByRole("cell")[1].textContent);
+}
+
+test("run history sorts by a column, and a saved template starts a run the page follows", async () => {
+  const executed: string[] = [];
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: [
+            {
+              kind: "run_history",
+              index: 0,
+              ...WORKFLOW,
+              columns: ["Rival", "Price"],
+              rows: [
+                {
+                  run_id: "run-1",
+                  status: "COMPLETED",
+                  started_at: new Date("2026-11-02T09:00:00Z"),
+                  cells: ["Acme", "$1,200"],
+                },
+                {
+                  run_id: "run-2",
+                  status: "COMPLETED",
+                  started_at: new Date("2026-11-03T09:00:00Z"),
+                  cells: ["Brightline", "$900"],
+                },
+                {
+                  run_id: "run-3",
+                  status: "QUEUED",
+                  started_at: null,
+                  cells: ["Oko", null],
+                },
+              ],
+            },
+            {
+              kind: "quick_runs",
+              index: 1,
+              ...WORKFLOW,
+              templates: [{ id: "preset-1", name: "Weekly sweep" }],
+            },
+          ],
+        }),
+      ),
+    ),
+    http.post(
+      "/api/proxy/api/library/presets/:presetID/execute",
+      ({ params }) => {
+        executed.push(String(params.presetID));
+        return HttpResponse.json({ id: "run-9" });
+      },
+    ),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText("Acme")).toBeDefined();
+  expect(historyRows()).toEqual(["Brightline", "Acme", "Oko"]);
+  await userEvent.click(screen.getByRole("button", { name: "Price" }));
+  expect(historyRows()).toEqual(["Oko", "Brightline", "Acme"]);
+  await userEvent.click(screen.getByRole("button", { name: "Price ↑" }));
+  expect(historyRows()).toEqual(["Acme", "Brightline", "Oko"]);
+  const queued = screen.getAllByRole("row")[3];
+  expect(within(queued).getAllByText("Queued")).toHaveLength(2);
+  expect(within(queued).getByText("–")).toBeDefined();
+
+  await userEvent.click(screen.getByRole("button", { name: "Weekly sweep" }));
+  await waitFor(() => expect(executed).toEqual(["preset-1"]));
+  await waitFor(() =>
+    expect(useFollowedRunStore.getState().runs["page-1"]).toEqual({
+      "lib-1": "run-9",
+    }),
+  );
+});
+
+test("a run that won't start says so, and empty sections say what they wait for", async () => {
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json(
+        page({
+          sections: [
+            {
+              kind: "run_history",
+              index: 0,
+              ...WORKFLOW,
+              columns: [],
+              rows: [],
+            },
+            {
+              kind: "quick_runs",
+              index: 1,
+              ...WORKFLOW,
+              templates: [{ id: "preset-1", name: "Weekly sweep" }],
+            },
+            { kind: "quick_runs", index: 2, ...WORKFLOW, templates: [] },
+          ],
+        }),
+      ),
+    ),
+    http.post("/api/proxy/api/library/presets/:presetID/execute", () =>
+      HttpResponse.json({ detail: "No credits" }, { status: 402 }),
+    ),
+  );
+
+  render(<PageViewPage />);
+
+  expect(await screen.findByText("No runs yet.")).toBeDefined();
+  expect(
+    screen.getByText("No saved templates for this workflow yet."),
+  ).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Weekly sweep" }));
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith({
+      title: "Couldn't start the run",
+      variant: "destructive",
+    }),
+  );
+  expect(useFollowedRunStore.getState().runs["page-1"]).toBeUndefined();
 });
