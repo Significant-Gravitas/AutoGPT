@@ -86,9 +86,9 @@ export function phoneLayoutProblems(
  * overflow, past where scrolling that box can reach. One that is off the
  * screen but can still be tabbed to counts too: that's an accessibility bug
  * as well. Not counted:
- * - what a person can scroll to: a control in a box that really scrolls (a
- *   strip of chips, a wide table, a chat) counts only if no scroll position
- *   shows it whole inside what that box, and the boxes outside it, show;
+ * - what a person can scroll to: a control in scroll boxes (a strip of
+ *   chips, a wide table, a chat) counts only if no scroll positions of those
+ *   boxes together show it whole inside every box that clips it;
  * - a control on a carousel's slide: slides wait outside the carousel's
  *   frame until they're shown;
  * - what a box truncating its text with an ellipsis or a line clamp hides of
@@ -177,26 +177,19 @@ export function readPhoneLayout({
     return style.display !== "inline" && style.overflowY !== "visible";
   }
 
+  // A scroll box scrolls what it holds within its scroll range, which is 0
+  // when its content fits. overflow-y: auto makes overflow-x compute to auto
+  // too, so a box that scrolls down is a scroll box across as well.
   function scrolls(value: string) {
     return value === "auto" || value === "scroll";
   }
 
-  // overflow-y: auto makes overflow-x compute to auto too, so a box that
-  // scrolls down has overflow-x: auto. Only one with more content than width
-  // really scrolls sideways, and only one with more than its height down.
+  // Whether a box really scrolls sideways: it has more content than width.
   function scrollsSideways(element: Element) {
     return (
       clipsX(element) &&
       scrolls(styleOf(element).overflowX) &&
       element.scrollWidth > element.clientWidth + tolerance
-    );
-  }
-
-  function scrollsDown(element: Element) {
-    return (
-      clipsY(element) &&
-      scrolls(styleOf(element).overflowY) &&
-      element.scrollHeight > element.clientHeight + tolerance
     );
   }
 
@@ -360,7 +353,7 @@ export function readPhoneLayout({
       start: "left",
       end: "right",
       clips: clipsX,
-      scrollsAlong: scrollsSideways,
+      overflow: (style: CSSStyleDeclaration) => style.overflowX,
       scrolled: (element: Element) => element.scrollLeft,
       range: (element: Element) => element.scrollWidth - element.clientWidth,
     },
@@ -368,7 +361,7 @@ export function readPhoneLayout({
       start: "top",
       end: "bottom",
       clips: clipsY,
-      scrollsAlong: scrollsDown,
+      overflow: (style: CSSStyleDeclaration) => style.overflowY,
       scrolled: (element: Element) => element.scrollTop,
       range: (element: Element) => element.scrollHeight - element.clientHeight,
     },
@@ -377,82 +370,64 @@ export function readPhoneLayout({
   type Box = Record<"left" | "right" | "top" | "bottom", number>;
 
   // Where the boxes around the control, or the screen across, cut it off
-  // along one axis; null when nothing does. Boxes between the control and
-  // the nearest box that really scrolls that way move with it, so each cuts
-  // off what lies past its edges: a scroll box with nothing to scroll that
-  // way too, as overflow before its start can't be scrolled to. Scrolling
-  // that nearest box moves the control within its scroll range, so past it
-  // the control is cut off only when no scroll shows it whole inside what
-  // that box, and each box (and across, the screen) outside it, show.
+  // along one axis; null when nothing does. Walking out from the control,
+  // each scroll box can move what it holds within its scroll range, so the
+  // control can be shifted by any amount the scroll boxes passed so far
+  // allow together. Each box that clips, and across the screen, must show
+  // the control whole at a shift still open there; a box that can't scroll
+  // is a fixed edge, and overflow before a scroll box's start is out of its
+  // range.
   function cutAlong(
     axis: keyof typeof AXES,
     control: Element,
     chain: Element[],
     box: Box,
   ): Omit<CutOff, "what"> | null {
-    const { start, end, clips, scrollsAlong, scrolled, range } = AXES[axis];
+    const { start, end, clips, overflow, scrolled, range } = AXES[axis];
     const spans: [number, number] = [round(box[start]), round(box[end])];
     const inline = isInline(control);
-    const clipping = (element: Element) =>
-      clips(element) && !(inline && truncatesText(element));
-    const scroller = chain.findIndex(scrollsAlong);
-    const screen = axis === "across" ? { lo: 0, hi: screenWidth } : null;
-    function cut(by: string, side: string, lo: number, hi: number) {
+    // The shifts still open: [least, most].
+    let least = 0;
+    let most = 0;
+    // Narrows the shifts to those at which [lo, hi] shows the control whole;
+    // when none is left, says where it's cut off.
+    function cutBy(by: () => string, lo: number, hi: number) {
+      const from = Math.max(least, box[end] - hi);
+      const to = Math.min(most, box[start] - lo);
+      if (from <= to + tolerance) {
+        least = Math.min(from, to);
+        most = to;
+        return null;
+      }
       return {
-        by,
-        side: side as CutOff["side"],
+        by: by(),
+        side: (box[start] - lo < least ? start : end) as CutOff["side"],
         spans,
         shows: [round(lo), round(hi)] as [number, number],
       };
     }
-    if (scroller === -1 && screen) {
-      if (box[start] < screen.lo - tolerance) {
-        return cut("the screen", start, screen.lo, screen.hi);
-      }
-      if (box[end] > screen.hi + tolerance) {
-        return cut("the screen", end, screen.lo, screen.hi);
-      }
+    const screen = () => "the screen";
+    // Across, with nothing that really scrolls sideways to bring it back, a
+    // control past the screen is off the screen, whichever box would have
+    // clipped it there.
+    const screenFirst = axis === "across" && !chain.some(scrollsSideways);
+    if (screenFirst) {
+      const cut = cutBy(screen, 0, screenWidth);
+      if (cut) return cut;
     }
-    const inner = scroller === -1 ? chain : chain.slice(0, scroller);
-    for (const ancestor of inner.filter(clipping)) {
+    for (const ancestor of chain) {
+      if (!clips(ancestor) || (inline && truncatesText(ancestor))) continue;
+      if (scrolls(overflow(styleOf(ancestor)))) {
+        least -= scrolled(ancestor);
+        most += range(ancestor) - scrolled(ancestor);
+      }
       const clip = clipBox(ancestor);
-      if (box[start] < clip[start] - tolerance) {
-        return cut(describe(ancestor), start, clip[start], clip[end]);
-      }
-      if (box[end] > clip[end] + tolerance) {
-        return cut(describe(ancestor), end, clip[start], clip[end]);
-      }
+      const cut = cutBy(() => describe(ancestor), clip[start], clip[end]);
+      if (cut) return cut;
     }
-    if (scroller === -1) return null;
-    const scrollBox = chain[scroller];
-    const at = scrolled(scrollBox);
-    const furthest = range(scrollBox);
-    const windows: { by: Element | null; lo: number; hi: number }[] = [
-      scrollBox,
-      ...chain.slice(scroller + 1).filter(clipping),
-    ].map((element) => {
-      const clip = clipBox(element);
-      return { by: element, lo: clip[start], hi: clip[end] };
-    });
-    if (screen) windows.push({ by: null, ...screen });
-    let lo = -Infinity;
-    let hi = Infinity;
-    for (const window of windows) {
-      lo = Math.max(lo, window.lo);
-      hi = Math.min(hi, window.hi);
-      // How much further the box must scroll to bring the control's end
-      // inside, and how much at most to keep its start inside.
-      const atLeast = box[end] - hi;
-      const atMost = box[start] - lo;
-      if (
-        Math.max(atLeast, -at) >
-        Math.min(atMost, furthest - at) + tolerance
-      ) {
-        const by = window.by ? describe(window.by) : "the screen";
-        return cut(by, atMost < -at ? start : end, lo, hi);
-      }
-    }
-    return null;
+    return axis === "across" && !screenFirst
+      ? cutBy(screen, 0, screenWidth)
+      : null;
   }
 
   // Where the screen, or a box around the control, cuts it off; null when

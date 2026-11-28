@@ -132,10 +132,27 @@ const CONTROLS_PAGE = `${BASE}
       <button>Far down a pane</button>
     </div>
   </div>
+  <div style="overflow: hidden; width: 390px">
+    <div style="overflow-y: auto; width: 600px">
+      <button style="width: 100px; margin-left: 350px">Past the screen in a pane</button>
+    </div>
+  </div>
+  <div style="overflow-x: auto; width: 200px">
+    <div style="overflow-x: auto; width: 300px">
+      <div style="position: relative; width: 600px; height: 20px">
+        <button style="position: absolute; left: 500px; width: 100px">Two strips deep</button>
+      </div>
+    </div>
+  </div>
   <div data-testid="short-window" style="height: 100px; overflow: hidden">
     <div style="height: 300px; overflow-y: auto">
       <div style="height: 600px"></div>
       <button style="height: 32px">Past where its box scrolls</button>
+    </div>
+  </div>
+  <div style="position: fixed; left: 0; bottom: 0; width: 600px; overflow-x: auto">
+    <div style="position: relative; width: 900px; height: 20px">
+      <button style="position: absolute; left: 800px; width: 100px">Past the screen in a wide bar</button>
     </div>
   </div>
   <div style="position: relative">
@@ -158,6 +175,7 @@ const IN_A_SCROLLED_STRIP = `${BASE}
   <div style="height: 1500px"></div>
   <div data-testid="scrolled-strip" style="width: 200px; overflow-x: auto">
     <div style="position: relative; width: 1000px; height: 40px">
+      <button style="position: absolute; left: 100px; width: 100px">Scrolled out to the left</button>
       <div data-testid="far-card" style="position: absolute; left: 500px; width: 100px; overflow: hidden">
         <button style="width: 200px">In a scrolled strip</button>
       </div>
@@ -230,7 +248,9 @@ test.describe("the route crawl's phone check", () => {
       'button "Pushed off the top", by div[data-testid="top-heavy"], top',
       'button "A block in truncated text", by p[data-testid="truncating"], right',
       `button "Before the strip's start", by div[data-testid="strip-start"], left`,
+      'button "Past the screen in a pane", by the screen, right',
       'button "Past where its box scrolls", by div[data-testid="short-window"], bottom',
+      'button "Past the screen in a wide bar", by the screen, right',
     ]);
     expect(phoneLayoutProblems(layout)[0]).toBe(
       'at 390 px wide its button "Simulate" is cut off on the left, by div[data-testid="footer"]: ' +

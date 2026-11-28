@@ -105,6 +105,7 @@ const SEARCH_CHIPS = 17503;
 const MICROSOFT_SETUP_WIDE = 17504;
 export const NEW_WORKFLOW_WIDE = 17505;
 const EMPTY_LIBRARY_WIDE = 17506;
+const HOME_COMPOSER_WIDE = 17517;
 
 export const KNOWN_BUGS: KnownBug[] = [
   {
@@ -153,7 +154,7 @@ export const KNOWN_BUGS: KnownBug[] = [
     who: "visitor",
     what: "on a phone, a long command makes the Microsoft 365 setup page scroll sideways",
     problem:
-      /^at 390 px wide (it scrolls sideways to \d+ px: main\S* "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\S* "[^"]+" is cut off on the right, by the screen: )/,
+      /^at 390 px wide (it scrolls sideways to \d+ px: main\S* "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\S* "(Microsoft's guide|Return to connections)" is cut off on the right, by the screen: )/,
     atPhoneWidth: true,
   },
   {
@@ -172,6 +173,15 @@ export const KNOWN_BUGS: KnownBug[] = [
     what: "on a phone, the empty Library's picture makes the page scroll sideways",
     problem:
       /^at 390 px wide it scrolls sideways to \d+ px: div in div\S* "Your library is empty[^"]*" reaches \d+ px$/,
+    atPhoneWidth: true,
+  },
+  {
+    route: "/home",
+    issue: HOME_COMPOSER_WIDE,
+    who: "user",
+    what: "on a phone, the composer runs past Home's chat pane and its left edge is cut off",
+    problem:
+      /^at 390 px wide its (textarea\S* "Chat message input"|button\S* "Add files and more") is cut off on the left, by div.*: it spans /,
     atPhoneWidth: true,
   },
 ];
