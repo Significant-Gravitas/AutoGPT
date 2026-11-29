@@ -160,7 +160,7 @@ async def keep_screen_ending(session_id: str, ending: str | None) -> None:
     key = _SCREEN_ENDING_KEY.format(session_id=session_id)
     try:
         redis = await get_redis_async()
-        if fits_mode(ending, "text"):
+        if ending is not None and fits_mode(ending, "text"):
             await redis.set(key, ending, ex=_KEPT_TTL_S)
         else:
             await redis.delete(key)
