@@ -101,7 +101,7 @@ def test_a_repeat_collision_pages_once_a_day(wiring, mocker):
     """A collision needs a human but comes back on every 15-minute sweep;
     paging each time would be ~96 alerts a day per account."""
     db, notifications, sentry = wiring
-    clock = mocker.patch.object(monitor_module.time, "monotonic", return_value=1000.0)
+    clock = mocker.patch.object(monitor_module, "monotonic", return_value=1000.0)
     db.heal_orphaned_auth_identities.return_value = OrphanedAuthIdentityReport(
         collided=[_collision()]
     )
