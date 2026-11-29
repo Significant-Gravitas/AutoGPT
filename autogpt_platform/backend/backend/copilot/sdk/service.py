@@ -18,6 +18,7 @@ import stat
 import sys
 import time
 import uuid
+from asyncio import sleep
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -412,7 +413,7 @@ async def _measure_sdk_compaction(
     """
     # Let a PreCompact hook that raced this message land before we look —
     # ``emit_end_if_ready`` yields for the same reason.
-    await asyncio.sleep(0)
+    await sleep(0)
     path = ctx.compaction.pending_transcript_path
     if path is None:
         return False, None, None
@@ -717,7 +718,7 @@ async def _consume_sdk_until_done(
             and not is_tool_only
         ):
             if await wait_for_stash():
-                await asyncio.sleep(0)
+                await sleep(0)
             else:
                 logger.warning(
                     "%s Timed out waiting for PostToolUse "
@@ -2669,7 +2670,7 @@ async def _do_transient_backoff(
     if ctx.sdk_cwd and fresh_session and state.options.resume is None:
         delete_stale_cli_session_file(ctx.sdk_cwd, fresh_session, ctx.log_prefix)
     yield StreamStatus(message=f"Connection interrupted, retrying in {backoff}s…")
-    await asyncio.sleep(backoff)
+    await sleep(backoff)
     _fresh_adapter(state, ctx.message_id, ctx.session_id)
 
 
