@@ -45,12 +45,13 @@ export function CopilotPage() {
   const [sessionId] = useQueryState("sessionId", parseAsString);
 
   const isChatReady = !isUserLoading && isLoggedIn;
-  const frame = useChatFrameHandoff(isChatReady);
+  const frame = useChatFrameHandoff(isChatReady, sessionId);
   const isFrameShown = frame.isShown || !isChatReady;
   const handoff = {
     isFrameShown,
     takeSnapshot: frame.takeSnapshot,
     reportChatLoaded: frame.reportChatLoaded,
+    reportChatWaiting: frame.reportChatWaiting,
   };
 
   return (
@@ -91,7 +92,11 @@ export function CopilotPage() {
           )}
           {isFrameShown && (
             <ChatFrame
-              onUnmount={frame.keepSnapshot}
+              // A frame per conversation, so what is typed for one never
+              // reaches another's composer.
+              key={sessionId ?? "new"}
+              onUnmount={(snapshot) => frame.keepSnapshot(snapshot, sessionId)}
+              onBusyChange={frame.reportFrameBusy}
               hasSession={!!sessionId}
               className="absolute inset-0 z-raised"
             />

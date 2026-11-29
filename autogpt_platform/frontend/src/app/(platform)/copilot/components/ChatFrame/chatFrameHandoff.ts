@@ -16,12 +16,14 @@ interface ChatFrameHandoff {
   /** The frame's last state, once; null after the first call. */
   takeSnapshot: () => FrameSnapshot | null;
   reportChatLoaded: (isLoaded: boolean) => void;
+  reportChatWaiting: (isWaiting: boolean) => void;
 }
 
 export const ChatFrameHandoffContext = createContext<ChatFrameHandoff>({
   isFrameShown: false,
   takeSnapshot: () => null,
   reportChatLoaded() {},
+  reportChatWaiting() {},
 });
 
 export const SEND_PENDING_ATTRIBUTE = "data-send-pending";
@@ -44,6 +46,15 @@ export function useReportChatLoaded(isLoaded: boolean | null) {
   useEffect(() => {
     if (isLoaded !== null) reportChatLoaded(isLoaded);
   }, [isLoaded, reportChatLoaded]);
+}
+
+/** Whether the chat has answered but has no message box yet, as while a first
+ *  greeting is written; the frame keeps the box past its fallback meanwhile. */
+export function useReportChatWaiting(isWaiting: boolean) {
+  const { reportChatWaiting } = useContext(ChatFrameHandoffContext);
+  useEffect(() => {
+    reportChatWaiting(isWaiting);
+  }, [isWaiting, reportChatWaiting]);
 }
 
 export function readFrame(root: HTMLElement): FrameSnapshot | null {

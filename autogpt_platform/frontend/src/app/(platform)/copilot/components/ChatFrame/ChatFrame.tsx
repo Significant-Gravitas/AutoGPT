@@ -11,13 +11,24 @@ interface Props {
   hasSession: boolean;
   /** Receives what the box held as the frame leaves, for the chat to take. */
   onUnmount?: (snapshot: FrameSnapshot | null) => void;
+  /** Whether a composition or a press in the frame is under way. */
+  onBusyChange?: (isBusy: boolean) => void;
   className?: string;
 }
 
 // The chat while it loads, in the server's HTML too, with a real message box.
 // Spacing copies ChatContainer's and EmptySession's so the box never moves.
-export function ChatFrame({ hasSession, onUnmount, className }: Props) {
-  const { ref, isHydrating, composer } = useChatFrame(hasSession, onUnmount);
+export function ChatFrame({
+  hasSession,
+  onUnmount,
+  onBusyChange,
+  className,
+}: Props) {
+  const { ref, isHydrating, composer } = useChatFrame(
+    hasSession,
+    onUnmount,
+    onBusyChange,
+  );
   return (
     <div
       ref={ref}

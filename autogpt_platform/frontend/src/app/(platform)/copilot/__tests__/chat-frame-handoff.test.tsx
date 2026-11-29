@@ -3,12 +3,15 @@ import { hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CopilotPage } from "../CopilotPage";
+import { FRAME_FALLBACK_MS } from "../components/ChatFrame/useChatFrameHandoff";
 
 // What the chat under the frame reports, and what it was sent; the harness
 // composer below uses the real hand-over hooks.
 const chat = vi.hoisted(() => {
   interface ChatState {
     loaded: boolean;
+    waiting: boolean;
+    sessionId: string | null;
     flagReady: boolean;
     disabled: boolean;
     draft: string;
@@ -18,6 +21,8 @@ const chat = vi.hoisted(() => {
   const holder = {
     state: {
       loaded: false,
+      waiting: false,
+      sessionId: null,
       flagReady: true,
       disabled: false,
       draft: "",
@@ -40,7 +45,7 @@ const chat = vi.hoisted(() => {
 
 vi.mock("../CopilotChatHost", async () => {
   const React = await import("react");
-  const { useReportChatLoaded } = await import(
+  const { useReportChatLoaded, useReportChatWaiting } = await import(
     "../components/ChatFrame/chatFrameHandoff"
   );
   const { useComposerHandoff } = await import(
@@ -54,11 +59,13 @@ vi.mock("../CopilotChatHost", async () => {
     );
   }
   function Composer() {
-    const { loaded, disabled } = useChatState();
+    const { loaded, waiting, disabled, sessionId } = useChatState();
     const [value, setValue] = React.useState(chat.state.draft);
     useReportChatLoaded(loaded);
+    useReportChatWaiting(waiting);
     useComposerHandoff({
       inputId: "chat-input-empty",
+      draftKey: sessionId ?? "new",
       takesFrame: true,
       value,
       setValue(next) {
@@ -108,10 +115,20 @@ vi.mock("@/services/feature-flags/use-get-flag", async () => {
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ isUserLoading: false, isLoggedIn: true }),
 }));
-vi.mock("nuqs", () => ({
-  parseAsString: {},
-  useQueryState: () => [null, vi.fn()],
-}));
+vi.mock("nuqs", async () => {
+  const React = await import("react");
+  return {
+    parseAsString: {},
+    useQueryState() {
+      const sessionId = React.useSyncExternalStore(
+        chat.subscribe,
+        () => chat.state.sessionId,
+        () => chat.state.sessionId,
+      );
+      return [sessionId, vi.fn()];
+    },
+  };
+});
 vi.mock("@/components/molecules/Sidebar/Sidebar", () => ({
   SidebarProvider: ({ children }: { children: React.ReactNode }) => (
     <div>{children}</div>
@@ -143,6 +160,8 @@ let root: Root | null = null;
 beforeEach(() => {
   chat.set({
     loaded: false,
+    waiting: false,
+    sessionId: null,
     flagReady: true,
     disabled: false,
     draft: "",
@@ -241,6 +260,92 @@ describe("the chat frame's message box", () => {
     act(() => chat.set({ disabled: false }));
     expect(document.activeElement).toBe(chatBox());
     expect(chat.sent).toEqual(["go"]);
+  });
+
+  it("keeps an IME composition started before React in the frame's box until it ends", async () => {
+    typeIntoServerFrame("hello にほん", 9);
+    runFrameScript();
+    frameBox()?.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+
+    await hydrate();
+    act(() => chat.set({ loaded: true }));
+    const box = frameBox();
+    if (!box) throw new Error("the frame left mid-composition");
+    expect(document.activeElement).toBe(box);
+
+    box.value = "hello 日本";
+    box.setSelectionRange(8, 8);
+    act(() => {
+      box.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    });
+
+    expect(frameBox()).toBeNull();
+    expect(chatBox()?.value).toBe("hello 日本");
+    expect(chatBox()?.selectionStart).toBe(8);
+  });
+
+  it("sends once when a click on Send is what ends a composition", async () => {
+    typeIntoServerFrame("plan my week", 12);
+    await hydrate();
+    const box = frameBox();
+    const send =
+      frameRoot()?.querySelector<HTMLButtonElement>("[data-frame-send]");
+    act(() => {
+      box?.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    });
+    act(() => chat.set({ loaded: true }));
+
+    // The press takes focus from the box, which ends the composition first.
+    act(() => {
+      send?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      box?.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    });
+    expect(frameBox()).not.toBeNull();
+    act(() => send?.click());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(frameBox()).toBeNull();
+    expect(chat.sent).toEqual(["plan my week"]);
+  });
+
+  it("keeps its box past the fallback while the chat has none to take it", async () => {
+    vi.useFakeTimers();
+    try {
+      typeIntoServerFrame("hello", 5);
+      chat.set({ waiting: true });
+      await hydrate();
+
+      act(() => {
+        vi.advanceTimersByTime(FRAME_FALLBACK_MS + 1_000);
+      });
+      expect(frameBox()?.value).toBe("hello");
+
+      act(() => chat.set({ waiting: false, loaded: true }));
+      expect(frameBox()).toBeNull();
+      expect(chatBox()?.value).toBe("hello");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a message typed for one conversation out of another's composer", async () => {
+    chat.set({ sessionId: "chat-a" });
+    typeIntoServerFrame("for A", 5);
+    runFrameScript();
+    frameBox()?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await hydrate();
+
+    act(() => chat.set({ sessionId: "chat-b" }));
+    act(() => chat.set({ loaded: true }));
+    expect(frameBox()).toBeNull();
+    expect(chatBox()?.value).toBe("");
+    expect(chat.sent).toEqual([]);
+
+    act(() => chat.set({ sessionId: "chat-a" }));
+    expect(chatBox()?.value).toBe("for A");
+    expect(chat.sent).toEqual(["for A"]);
   });
 
   it("keeps the caret and focus when the chat swaps its composer for a new one", async () => {

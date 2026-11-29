@@ -87,7 +87,56 @@ test.describe("typing into /home's message box while the page loads", () => {
     expect(sends, "the chat should send it once").toHaveLength(1);
     expectEachTurnOnce(await readJournal(run.nonce), SCRIPT);
   });
+
+  test("a composition under way when the chat loads keeps the frame's box, and Send then sends it once", async ({
+    page,
+    journeyUser: _user,
+  }) => {
+    test.setTimeout(150_000);
+    const sends = await holdChatSends(page);
+    const releaseScripts = await holdScripts(page);
+    await page.goto("/home", { waitUntil: "commit" });
+
+    const frame = page.getByTestId("chat-frame");
+    const frameBox = page.locator("#chat-frame-input");
+    await frameBox.fill("Plan my week ");
+    const ime = await page.context().newCDPSession(page);
+    await ime.send("Input.imeSetComposition", {
+      text: "にほん",
+      selectionStart: 3,
+      selectionEnd: 3,
+    });
+
+    releaseScripts();
+    await expect(page.locator("#chat-input-empty")).toBeAttached({
+      timeout: 60_000,
+    });
+    // Past its 15 s fallback the frame hands over however the chat's load
+    // went, so a frame still up then is held by the composition.
+    await page.waitForTimeout(16_000);
+    await expect(frame).toHaveAttribute("data-hydrated");
+    await expect(frameBox).toHaveValue("Plan my week にほん");
+
+    // The press ends the composition as it takes focus from the box.
+    await frame.getByRole("button", { name: "Send message" }).click();
+    await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(1);
+    expect(sends[0]).toContain("Plan my week にほん");
+    await expect(frame).toHaveCount(0);
+    expect(sends, "the chat should send it once").toHaveLength(1);
+  });
 });
+
+/** Holds every chat stream the page opens, so no model answers, and returns
+ *  each one's request body. */
+async function holdChatSends(page: Page) {
+  const bodies: string[] = [];
+  await page.route("**/*", async (route) => {
+    if (!isChatStream("POST")(route.request())) return route.fallback();
+    bodies.push(route.request().postData() ?? "");
+    await new Promise<never>(() => {});
+  });
+  return bodies;
+}
 
 /** Holds every script the page asks for until the returned call. */
 async function holdScripts(page: Page) {

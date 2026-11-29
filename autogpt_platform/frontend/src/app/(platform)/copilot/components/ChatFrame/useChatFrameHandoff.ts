@@ -1,14 +1,23 @@
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useInsertionEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { FrameSnapshot } from "./chatFrameHandoff";
 
 // Past this the chat is shown however its load went, so a load that never
-// settles cannot leave the frame up for good.
+// settles can't hold the frame for good; a waiting chat has its own bound.
 export const FRAME_FALLBACK_MS = 15_000;
 
 /** Whether the server-rendered frame is still the message box: only a page
  *  from the server's HTML has it, until the chat under it can take the box. */
-export function useChatFrameHandoff(isChatMounted: boolean) {
+export function useChatFrameHandoff(
+  isChatMounted: boolean,
+  sessionId: string | null,
+) {
   const isHydrating = useSyncExternalStore(
     subscribeToNothing,
     () => false,
@@ -17,13 +26,23 @@ export function useChatFrameHandoff(isChatMounted: boolean) {
   const [startedWithFrame] = useState(isHydrating);
   const [isChatLoaded, setIsChatLoaded] = useState(false);
   const [hasTimedOut, setHasTimedOut] = useState(false);
+  const [isChatWaiting, setIsChatWaiting] = useState(false);
+  const [isFrameBusy, setIsFrameBusy] = useState(false);
   const [isHandedOver, setIsHandedOver] = useState(false);
-  const snapshot = useRef<FrameSnapshot | null>(null);
+  // Each conversation's box, for that conversation's composer only.
+  const snapshots = useRef(new Map<string, FrameSnapshot>());
+  const currentSession = useRef(sessionId);
+  useInsertionEffect(() => {
+    currentSession.current = sessionId;
+  });
   // The chat swaps its whole subtree when this flag answers, so the frame
   // waits for it rather than hand its box to a composer about to be replaced.
   const streamRuntime = useFlagStatus(Flag.COPILOT_STREAM_RUNTIME);
   const isReady =
-    isChatMounted && (isChatLoaded || hasTimedOut) && streamRuntime.ready;
+    isChatMounted &&
+    (isChatLoaded || (hasTimedOut && !isChatWaiting)) &&
+    streamRuntime.ready &&
+    !isFrameBusy;
   // Once handed over the box stays with the chat, even if the chat reloads.
   if (startedWithFrame && isReady && !isHandedOver) setIsHandedOver(true);
   const isShown = startedWithFrame && !isHandedOver && !isReady;
@@ -34,13 +53,15 @@ export function useChatFrameHandoff(isChatMounted: boolean) {
     return () => clearTimeout(timer);
   }, [isShown, isChatMounted]);
 
-  function keepSnapshot(next: FrameSnapshot | null) {
-    snapshot.current = next;
+  function keepSnapshot(next: FrameSnapshot | null, forSession: string | null) {
+    if (next) snapshots.current.set(forSession ?? "", next);
+    else snapshots.current.delete(forSession ?? "");
   }
 
   function takeSnapshot() {
-    const taken = snapshot.current;
-    snapshot.current = null;
+    const key = currentSession.current ?? "";
+    const taken = snapshots.current.get(key) ?? null;
+    snapshots.current.delete(key);
     return taken;
   }
 
@@ -48,7 +69,22 @@ export function useChatFrameHandoff(isChatMounted: boolean) {
     setIsChatLoaded(isLoaded);
   }
 
-  return { isShown, keepSnapshot, takeSnapshot, reportChatLoaded };
+  function reportChatWaiting(isWaiting: boolean) {
+    setIsChatWaiting(isWaiting);
+  }
+
+  function reportFrameBusy(isBusy: boolean) {
+    setIsFrameBusy(isBusy);
+  }
+
+  return {
+    isShown,
+    keepSnapshot,
+    takeSnapshot,
+    reportChatLoaded,
+    reportChatWaiting,
+    reportFrameBusy,
+  };
 }
 
 function subscribeToNothing() {

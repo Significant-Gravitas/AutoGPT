@@ -15,6 +15,7 @@ import {
 import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ChatFrameHandoffContext } from "../../ChatFrame/chatFrameHandoff";
 import { EmptySession } from "../EmptySession";
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
@@ -335,6 +336,45 @@ it.each([
     expect(screen.getByPlaceholderText(placeholder)).toBeDefined();
   },
 );
+
+it("keeps the chat frame's box while the first greeting is still written", async () => {
+  server.use(
+    getGetBrainDumpIntroMockHandler200({
+      path: "A",
+      greeting: "",
+      prompts: [],
+      greeting_done: false,
+      greeting_pending: true,
+      team: null,
+      team_pending: false,
+    }),
+  );
+  const reportChatLoaded = vi.fn();
+  const reportChatWaiting = vi.fn();
+  const Wrapper = withNuqsTestingAdapter({ searchParams: "", hasMemory: true });
+  render(
+    <Wrapper>
+      <ChatFrameHandoffContext
+        value={{
+          isFrameShown: true,
+          takeSnapshot: () => null,
+          reportChatLoaded,
+          reportChatWaiting,
+        }}
+      >
+        <EmptySession
+          isCreatingSession={false}
+          onCreateSession={() => {}}
+          onSend={vi.fn()}
+        />
+      </ChatFrameHandoffContext>
+    </Wrapper>,
+  );
+
+  await waitFor(() => expect(reportChatWaiting).toHaveBeenLastCalledWith(true));
+  expect(reportChatLoaded).toHaveBeenLastCalledWith(false);
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
 
 it("keeps the chosen expert's prompt for an existing account", async () => {
   mockDashboard({

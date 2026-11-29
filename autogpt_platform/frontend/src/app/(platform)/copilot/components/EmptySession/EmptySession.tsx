@@ -11,7 +11,10 @@ import { useEffect, type ComponentProps, type ReactNode } from "react";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
-import { useReportChatLoaded } from "../ChatFrame/chatFrameHandoff";
+import {
+  useReportChatLoaded,
+  useReportChatWaiting,
+} from "../ChatFrame/chatFrameHandoff";
 import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/ConnectionPicker";
 import { RecipientChip } from "../ChatInput/components/RecipientChip";
 import { OnboardingIntroCard } from "../OnboardingIntroCard/OnboardingIntroCard";
@@ -144,9 +147,13 @@ export function EmptySession({
     resetNewChatExecutionTarget();
   }, [resetNewChatExecutionTarget]);
 
+  // The composer is held back while the first greeting is written, so the
+  // frame keeps the message box until the greeting lands.
   useReportChatLoaded(
-    !!isKickoffStarting || (intro.isResolved && !isLoadingRecipient),
+    !!isKickoffStarting ||
+      (intro.isResolved && !intro.isAwaitingGreeting && !isLoadingRecipient),
   );
+  useReportChatWaiting(intro.isResolved && intro.isAwaitingGreeting);
 
   if (isKickoffStarting) {
     return <ExpertKickoffLoader expertName={expertName} />;
