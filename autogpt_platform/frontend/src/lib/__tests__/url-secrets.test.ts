@@ -165,6 +165,24 @@ describe("redactURLSecrets", () => {
       `https://h/api/auth/reset-password/${REDACTED}?callbackURL=https%3A%2F%2Fh%2Freset-password`,
     ],
     ["/API/Invitations/i-1/accept", `/API/Invitations/${REDACTED}/accept`],
+    // A path's token where free text starts a URL with a bracket or an "=".
+    [
+      "see (/link/l1nk-t0k3n) or <https://h/share/s-1>",
+      `see (/link/${REDACTED}) or <https://h/share/${REDACTED}>`,
+    ],
+    ["a href=/link/l1nk-t0k3n b", `a href=/link/${REDACTED} b`],
+    // The Briefing footer's one-click link, which works without a session,
+    // in its own page's URL and in a redirect.
+    [
+      "https://platform.agpt.co/settings/account?f=off&t=dXNlcjpzaWc%3D",
+      `https://platform.agpt.co/settings/account?f=off&t=${REDACTED}`,
+    ],
+    [
+      `/login?next=${encodeURIComponent("/settings/account?f=weekly&t=dXNlcjpzaWc=")}`,
+      `/login?next=${encodeURIComponent(`/settings/account?f=weekly&t=${REDACTED}`)}`,
+    ],
+    // An address goes whole with the value, whatever else in it was masked.
+    ["/x?q=ops%40example.com%20%2Fshare%2Fs-1", `/x?q=${REDACTED}`],
   ])("masks %s", (text, expected) => {
     expect(redactURLSecrets(text)).toBe(expected);
   });
@@ -187,14 +205,28 @@ describe("redactURLSecrets", () => {
     "/link/[token]",
     'a:attr__href="/link/slack"nth-child="1"',
     'a:attr__href="/share/chat/[token]"nth-child="1"',
+    "see (/link/[token])",
+    // A `t` anywhere but the footer's link: a YouTube link's is a time.
+    "https://www.youtube.com/watch?v=abc&t=42s",
   ])("keeps %s", (text) => {
     expect(redactURLSecrets(text)).toBe(text);
+  });
+
+  // Encoded once more than the first, the second is only read once the first
+  // is masked.
+  it("masks each share in a value, however deeply each was encoded", () => {
+    const masked = redactURLSecrets("/x?q=%2Fshare%2Fs-1%20%252Fshare%252Fs-2");
+
+    expect(decodedFully(masked)).toBe(
+      `/x?q=/share/${REDACTED} /share/${REDACTED}`,
+    );
   });
 });
 
 // Every string of every event goes through it on the page's main thread, and
-// a link can be crafted. The address check it first had took 4-9 s on each of
-// these, at posthog-js's longest property.
+// a link can be crafted, so each of these, at posthog-js's longest property,
+// is read once: a check that read it again from every position would take
+// seconds.
 describe("redactURLSecrets on a crafted value", () => {
   it.each([
     ["with no address", `?q=${"a".repeat(LONGEST_PROPERTY)}`],
@@ -202,6 +234,10 @@ describe("redactURLSecrets on a crafted value", () => {
     [
       "inside an encoded redirect",
       `?next=${encodeURIComponent(`/x?next=${encodeURIComponent(`/y?q=${"b".repeat(60_000)}`)}`)}`,
+    ],
+    [
+      "three redirects deep, each read again once masked",
+      redirectsIn(3, `?z=${"b".repeat(60_000)}`),
     ],
   ])(
     "masks one %s in under a second",
@@ -229,6 +265,24 @@ describe("redactURLSecrets on a crafted value", () => {
     );
   });
 });
+
+// `text` as the value of a parameter in a URL, `levels` times over.
+function redirectsIn(levels: number, text: string) {
+  let url = text;
+  for (let level = 0; level < levels; level++) {
+    url = `?a=${encodeURIComponent(url)}`;
+  }
+  return url;
+}
+
+function decodedFully(text: string) {
+  let decoded = text;
+  for (let next = decodeURIComponent(decoded); next !== decoded; ) {
+    decoded = next;
+    next = decodeURIComponent(decoded);
+  }
+  return decoded;
+}
 
 function encodedTimes(times: number, text: string) {
   let encoded = text;

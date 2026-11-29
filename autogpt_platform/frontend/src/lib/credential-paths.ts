@@ -13,13 +13,13 @@ const API_CREDENTIAL_SEGMENT =
 // /share/chat/<token>. A route name like /link/[token] holds no token.
 const PAGE_TOKEN_ROUTE =
   /\/(?:link\/(?!slack(?:[/?#\s"']|$))|share\/(?!chat\/\[)(?:chat\/)?)(?![[\]"'])/;
-const PAGE_TOKEN = /[^/?#\s"']+/;
+const PAGE_TOKEN = /[^/?#\s"'<>()]+/;
 const SCHEME = /(?:[a-z][a-z\d+.-]*:)?\/\//;
 
 /**
  * A page's token in a URL that starts where `start` matches (the text's
- * start, a space, a quote), with or without an origin. Its groups are what
- * comes before the token, so `$1$2$3` keeps them.
+ * start, a space, a bracket, a quote), with or without an origin. Its groups
+ * are what comes before the token, so `$1$2$3` keeps them.
  */
 export function pageTokenAfter(start: RegExp) {
   return new RegExp(
@@ -28,7 +28,9 @@ export function pageTokenAfter(start: RegExp) {
   );
 }
 
-const PAGE_CREDENTIAL_SEGMENT = pageTokenAfter(/^|\s/);
+// In text, a URL starts at the text's start or after a space, "(", "<" or
+// "=": `(url)`, `<url>`, `href=/link/<token>`.
+const PAGE_CREDENTIAL_SEGMENT = pageTokenAfter(/^|[\s(<=]/);
 
 /**
  * Mask the path segments that are credentials themselves: a setup link's or a

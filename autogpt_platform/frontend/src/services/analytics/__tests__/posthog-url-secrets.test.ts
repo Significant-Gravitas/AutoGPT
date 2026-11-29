@@ -144,7 +144,8 @@ describe("scrubURLSecrets", () => {
 
 describe("scrubURLSecrets on a crafted event", () => {
   // posthog-js's longest property, a page's URL whose last value holds no
-  // address: the address check this first had took seconds on it.
+  // address, which a check that reads it from every position would take
+  // seconds on.
   it(
     "masks one in under a second",
     () => {

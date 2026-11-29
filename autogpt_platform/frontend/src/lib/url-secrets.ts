@@ -59,6 +59,13 @@ const MASKED_REST_IN_URL = new RegExp(`=${MASKED}[^&#]+`, "g");
 // A page whose own path is the token, inside quotes, as autocapture records a
 // link's href; redactCredentialPaths finds one only where a URL starts.
 const QUOTED_PAGE_TOKEN = pageTokenAfter(/["']/);
+// The Briefing footer's one-click link to a setting
+// (backend/data/user.py, generate_preference_link):
+// /settings/account?f=<choice>&t=<token>. The token works without a session,
+// and its name is too short to mask anywhere else (a YouTube link's `t` is a
+// time).
+const FOOTER_LINK_QUERY = /\/settings\/account\/?(\?[^#\s"<>]*)/gi;
+const FOOTER_TOKEN = /([?&;]t=)[^&;]+/g;
 // Text with none of these holds nothing to mask.
 const MAY_HOLD_SECRET = /=|\/(?:link|share|api)\//i;
 // How deep a value is read: one level for each URL it sits in, and one for
@@ -101,6 +108,12 @@ function redact(text: string, depth: number): string {
   const inURL = depth > 0;
   const masked = text
     .replace(
+      FOOTER_LINK_QUERY,
+      (link: string, query: string) =>
+        link.slice(0, link.length - query.length) +
+        query.replace(FOOTER_TOKEN, `$1${REDACTED}`),
+    )
+    .replace(
       inURL ? PARAM_IN_URL : PARAM_IN_TEXT,
       (_, start: string, name: string, value: string) =>
         `${start}${name}=${redactValue(name, value, depth)}`,
@@ -110,14 +123,13 @@ function redact(text: string, depth: number): string {
   return redactCredentialPaths(masked);
 }
 
-// A secret's value goes whole. Any other is read as a URL of its own, and if
-// nothing in it was masked, it goes whole when it holds an address.
+// A secret's value goes whole. Any other is read as a URL of its own, and it
+// goes whole when an address is still in it after that.
 function redactValue(name: string, value: string, depth: number) {
   if (!value || value === REDACTED) return value;
   if (isSecretName(name)) return REDACTED;
   const nested = redactNested(value, depth + 1);
-  if (nested !== value) return nested;
-  return holdsEmailAddress(value) ? REDACTED : value;
+  return holdsEmailAddress(nested) ? REDACTED : nested;
 }
 
 function isSecretName(name: string) {
@@ -129,17 +141,17 @@ function isSecretName(name: string) {
   return words.split(/[^a-z\d]+/).some((word) => SECRET_WORDS.has(word));
 }
 
-// A value is masked where it shows a parameter or a path, and decoded once
-// more as long as that masked nothing and it still decodes to something new.
-// It is encoded again only when something in it was masked.
+// A value is masked where it shows a parameter or a path, and what is still
+// encoded in it then is decoded and read the same way, until it decodes to
+// nothing new. Only a read that masked more makes it encoded again, from that
+// read, so a value with nothing to mask keeps its encoding.
 function redactNested(value: string, depth: number): string {
   if (depth > MAX_DEPTH) return isPlain(value) ? value : REDACTED;
   const masked = MAY_HOLD_SECRET.test(value) ? redact(value, depth) : value;
-  if (masked !== value) return masked;
-  const decoded = decode(value);
-  if (decoded === value) return value;
+  const decoded = decode(masked);
+  if (decoded === masked) return masked;
   const inner = redactNested(decoded, depth + 1);
-  if (inner === decoded) return value;
+  if (inner === decoded) return masked;
   return inner === REDACTED ? REDACTED : encodeURIComponent(inner);
 }
 
