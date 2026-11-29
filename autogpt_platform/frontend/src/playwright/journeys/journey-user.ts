@@ -35,6 +35,12 @@ export interface ProvisionOptions {
    * really has.
    */
   grantTier?: boolean;
+  /**
+   * The domain a new user's address is at, in place of the journeys' default.
+   * A journey that reads the user's email passes CAPTURED_EMAIL_DOMAIN
+   * (`fake-postmark.ts`).
+   */
+  emailDomain?: string;
 }
 
 /** Whether journeys sign in as an existing account
@@ -83,7 +89,8 @@ export async function provisionNewJourneyUser(
   page: Page,
   options: ProvisionOptions = {},
 ): Promise<JourneyUser> {
-  return readyForTheApp(page, await signUp(page, newJourneyUser()), options);
+  const user = newJourneyUser(options.emailDomain);
+  return readyForTheApp(page, await signUp(page, user), options);
 }
 
 async function readyForTheApp(
@@ -125,10 +132,10 @@ export async function signUpWithoutOnboarding(
   return user;
 }
 
-export function newJourneyUser(): JourneyUser {
+export function newJourneyUser(domain = journeyEmailDomain()): JourneyUser {
   const id = `${Date.now()}-${randomBytes(3).toString("hex")}`;
   return {
-    email: `journey-${id}@${journeyEmailDomain()}`,
+    email: `journey-${id}@${domain}`,
     password: `Journey-${randomBytes(12).toString("hex")}`,
     name: `Journey ${id}`,
   };
