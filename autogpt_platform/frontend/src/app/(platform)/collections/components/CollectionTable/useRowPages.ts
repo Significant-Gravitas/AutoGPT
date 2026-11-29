@@ -21,9 +21,8 @@ interface Args {
   nextCursor: string | null;
 }
 
-/** The rows shown, a page of 50 at a time by the rows route's cursor: the
- *  given rows and the pages after them, or, once searched, filtered by chips
- *  or sorted by a header, that query's own pages. */
+/** The given rows and the pages after them by cursor, or, once searched,
+ *  chip-filtered or header-sorted, that query's own pages. */
 export function useRowPages({
   collectionID,
   params,

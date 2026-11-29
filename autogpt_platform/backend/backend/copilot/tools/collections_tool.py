@@ -92,14 +92,6 @@ class _Find(BaseModel):
     limit: int = Field(default=20, ge=1, le=MAX_ROWS_PER_CALL)
 
 
-class _Summarize(BaseModel):
-    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
-    op: AggregateOp = "count"
-    field: str | None = None
-    group_by: str | None = None
-    bucket: Bucket | None = None
-
-
 class CollectionsTool(BaseTool):
     has_gate_subject = True
 
@@ -434,6 +426,14 @@ async def _summarize(
         collection=collection,
         value=value,
     ).from_outside()
+
+
+class _Summarize(BaseModel):
+    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    op: AggregateOp = "count"
+    field: str | None = None
+    group_by: str | None = None
+    bucket: Bucket | None = None
 
 
 async def _delete_rows(

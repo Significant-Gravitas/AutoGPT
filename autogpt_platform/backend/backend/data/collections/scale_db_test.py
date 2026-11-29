@@ -48,44 +48,6 @@ async def user_id(server: SpinTestServer) -> str:
     return user.id
 
 
-async def _tickets(user_id: str, count: int) -> str:
-    created = await db.create_collection(
-        user_id,
-        "Tickets",
-        [
-            FieldSpec(name="ticket", type=FieldType.TEXT),
-            FieldSpec(name="status", type=FieldType.SELECT, options=ODD),
-            FieldSpec(name="urgent", type=FieldType.CHECKBOX),
-            FieldSpec(name="points", type=FieldType.NUMBER),
-        ],
-        key_field="ticket",
-    )
-    rows: list[dict[str, Any]] = []
-    for n in range(count):
-        row: dict[str, Any] = {"ticket": f"T-{n:04d}"}
-        if n % 6:
-            row["status"] = ODD[n % len(ODD)]
-        if n % 3 == 1:
-            row["urgent"] = True
-        elif n % 3 == 2:
-            row["urgent"] = False
-        if n % 4:
-            row["points"] = n % 7
-        rows.append(row)
-    await db.write_rows(user_id, "Tickets", rows, writer=SYNC)
-    return created.id
-
-
-async def _real_count(collection_id: str) -> tuple[int, int]:
-    (row,) = await query_raw_with_schema(
-        'SELECT c."rowCount" AS stored, (SELECT count(*)::int FROM '
-        '{schema_prefix}"CollectionRow" r WHERE r."collectionId" = c."id") AS real '
-        'FROM {schema_prefix}"Collection" c WHERE c."id" = $1',
-        collection_id,
-    )
-    return row["stored"], row["real"]
-
-
 async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
@@ -130,22 +92,42 @@ async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
     assert await Collection.prisma().find_unique(where={"id": collection_id}) is None
 
 
-async def _old_ids(collection_id: str, user_id: str, sql: str, *args: Any) -> set[str]:
-    found = await query_raw_with_schema(
-        'SELECT r."id" FROM {schema_prefix}"CollectionRow" r '
-        f'WHERE r."userId" = $1 AND r."collectionId" = $2 AND {sql}',
+async def _tickets(user_id: str, count: int) -> str:
+    created = await db.create_collection(
         user_id,
+        "Tickets",
+        [
+            FieldSpec(name="ticket", type=FieldType.TEXT),
+            FieldSpec(name="status", type=FieldType.SELECT, options=ODD),
+            FieldSpec(name="urgent", type=FieldType.CHECKBOX),
+            FieldSpec(name="points", type=FieldType.NUMBER),
+        ],
+        key_field="ticket",
+    )
+    rows: list[dict[str, Any]] = []
+    for n in range(count):
+        row: dict[str, Any] = {"ticket": f"T-{n:04d}"}
+        if n % 6:
+            row["status"] = ODD[n % len(ODD)]
+        if n % 3 == 1:
+            row["urgent"] = True
+        elif n % 3 == 2:
+            row["urgent"] = False
+        if n % 4:
+            row["points"] = n % 7
+        rows.append(row)
+    await db.write_rows(user_id, "Tickets", rows, writer=SYNC)
+    return created.id
+
+
+async def _real_count(collection_id: str) -> tuple[int, int]:
+    (row,) = await query_raw_with_schema(
+        'SELECT c."rowCount" AS stored, (SELECT count(*)::int FROM '
+        '{schema_prefix}"CollectionRow" r WHERE r."collectionId" = c."id") AS real '
+        'FROM {schema_prefix}"Collection" c WHERE c."id" = $1',
         collection_id,
-        *args,
     )
-    return {row["id"] for row in found}
-
-
-async def _new_ids(user_id: str, collection_id: str, query: RowQuery) -> set[str]:
-    page = await db.query_rows(
-        user_id, collection_id, query.model_copy(update={"limit": 200})
-    )
-    return {row.id for row in page.rows}
+    return row["stored"], row["real"]
 
 
 SELECT_OLD = """lower(r."data" ->> 'status') = lower($3)"""
@@ -196,6 +178,24 @@ async def test_containment_finds_the_rows_the_old_equality_did(user_id: str):
             )
             assert new == old, (flag, op)
             assert new
+
+
+async def _old_ids(collection_id: str, user_id: str, sql: str, *args: Any) -> set[str]:
+    found = await query_raw_with_schema(
+        'SELECT r."id" FROM {schema_prefix}"CollectionRow" r '
+        f'WHERE r."userId" = $1 AND r."collectionId" = $2 AND {sql}',
+        user_id,
+        collection_id,
+        *args,
+    )
+    return {row["id"] for row in found}
+
+
+async def _new_ids(user_id: str, collection_id: str, query: RowQuery) -> set[str]:
+    page = await db.query_rows(
+        user_id, collection_id, query.model_copy(update={"limit": 200})
+    )
+    return {row.id for row in page.rows}
 
 
 @pytest.mark.parametrize(
