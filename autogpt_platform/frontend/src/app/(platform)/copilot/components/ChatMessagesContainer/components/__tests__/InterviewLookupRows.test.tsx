@@ -89,7 +89,7 @@ describe("an interview's lookups in the chat", () => {
     ).toBe("Read candles.example.com");
   });
 
-  it("names a tool check by the service it found, or by your tools", () => {
+  it("says a tool check looked at your tools, whatever it found", () => {
     expect(interviewLookupLine(toolCheck("input-streaming"))).toBe(
       "Checking your tools…",
     );
@@ -97,10 +97,10 @@ describe("an interview's lookups in the chat", () => {
       interviewLookupLine(
         toolCheck("output-available", {
           type: "capability_list",
-          service: "HubSpot",
+          service: "hubspot",
         }),
       ),
-    ).toBe("Checked HubSpot");
+    ).toBe("Checked your tools");
     expect(
       interviewLookupLine(
         toolCheck("output-available", JSON.stringify({ type: "no_results" })),
@@ -129,7 +129,7 @@ describe("an interview's lookups in the chat", () => {
         toolCheck("output-available", { type: "error" }),
         toolCheck("output-available", {
           type: "capability_list",
-          service: "HubSpot",
+          service: "hubspot",
         }),
         END_SIGNAL,
       ],
@@ -137,8 +137,8 @@ describe("an interview's lookups in the chat", () => {
     );
 
     expect(screen.getByText("Read candles.example.com")).toBeDefined();
-    expect(screen.getByText("Checked HubSpot")).toBeDefined();
-    expect(screen.queryByText("Checked your tools")).toBeNull();
+    expect(screen.getByText("Checked your tools")).toBeDefined();
+    expect(screen.queryByText(/hubspot/i)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(chains).toEqual([["end"]]);
   });

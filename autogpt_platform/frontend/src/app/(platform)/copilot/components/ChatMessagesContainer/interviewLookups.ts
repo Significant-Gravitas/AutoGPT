@@ -43,9 +43,5 @@ export function interviewLookupLine(part: MessagePart) {
     if (!host) return null;
     return isDone ? `Read ${host}` : `Reading ${host}…`;
   }
-  if (!isDone) return "Checking your tools…";
-  const service = asObject(tool.output)?.service;
-  return typeof service === "string" && service.trim()
-    ? `Checked ${service.trim()}`
-    : "Checked your tools";
+  return isDone ? "Checked your tools" : "Checking your tools…";
 }
