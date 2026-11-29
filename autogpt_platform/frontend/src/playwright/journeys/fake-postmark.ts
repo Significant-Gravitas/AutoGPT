@@ -12,15 +12,19 @@ const FAKE_POSTMARK_URL =
   process.env.PLAYWRIGHT_FAKE_POSTMARK_URL ?? "http://localhost:4010";
 
 /**
- * The domain for users whose email a journey reads. The backend never mails
+ * The domain for users whose email a journey reads. It deliberately ignores
+ * PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN, which wins for every other journey user:
+ * that variable may name any domain, and the backend never mails
  * @previews.agpt.co (`_suppress_preview_email`), the journey users' default
- * against a deployed app, and PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN may name any
- * other.
+ * against a deployed app.
  */
 export const CAPTURED_EMAIL_DOMAIN = "example.com";
 
 // The default deadline for an email to arrive.
 const EMAIL_TIMEOUT_MS = 15_000;
+// One read of the fake's inbox, which answers from memory at once; a fake
+// that took the connection and never answered would otherwise wait out the test.
+const FAKE_READ_TIMEOUT_MS = 5_000;
 
 export interface CapturedEmail {
   id: string;
@@ -51,7 +55,9 @@ export async function requireCapturedEmail() {
     !isLocalStack(),
     "the fake Postmark runs only in a local stack with docker-compose.journeys.yml",
   );
-  const up = await fetch(inboxURL("nobody@example.com"))
+  const up = await fetch(inboxURL("nobody@example.com"), {
+    signal: AbortSignal.timeout(FAKE_READ_TIMEOUT_MS),
+  })
     .then((response) => response.ok)
     .catch(() => false);
   if (!up) {
@@ -67,7 +73,9 @@ export async function requireCapturedEmail() {
 export async function capturedEmails(
   address: string,
 ): Promise<CapturedEmail[]> {
-  const response = await fetch(inboxURL(address));
+  const response = await fetch(inboxURL(address), {
+    signal: AbortSignal.timeout(FAKE_READ_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(
       `reading the fake Postmark's inbox for ${address}: HTTP ${response.status}`,
@@ -78,7 +86,10 @@ export async function capturedEmails(
 
 /** Forgets every email sent to `address`, e.g. before a step that sends more. */
 export async function forgetCapturedEmails(address: string) {
-  const response = await fetch(inboxURL(address), { method: "DELETE" });
+  const response = await fetch(inboxURL(address), {
+    method: "DELETE",
+    signal: AbortSignal.timeout(FAKE_READ_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(
       `clearing the fake Postmark's inbox for ${address}: HTTP ${response.status}`,

@@ -1,5 +1,10 @@
 import { randomBytes } from "crypto";
-import type { APIRequest, BrowserContext, Page } from "@playwright/test";
+import type {
+  APIRequest,
+  BrowserContext,
+  Locator,
+  Page,
+} from "@playwright/test";
 import {
   adminGrantUnavailable,
   grantAdminRole,
@@ -211,10 +216,14 @@ test.describe("email journey", () => {
 
 async function askForAReset(page: Page, email: string) {
   await page.goto("/login");
+  // Before /login hydrates this is a plain link, which loads the reset page
+  // afresh; either way, its form is waited on below.
   await page.getByRole("link", { name: "Forgot password?" }).click();
   await expect(page).toHaveURL(/\/reset-password$/);
+  const send = page.getByRole("button", { name: "Send reset email" });
+  await waitForHydratedForm(send);
   await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Send reset email" }).click();
+  await send.click();
   await expect(
     page.locator("[data-sonner-toast]").filter({ hasText: "Check your email" }),
   ).toBeVisible();
@@ -227,10 +236,48 @@ async function setPasswordThroughLink(
 ) {
   await page.goto(link);
   await expect(page).toHaveURL(/\/reset-password\?token=/);
+  const update = page.getByRole("button", { name: "Update password" });
+  await waitForHydratedForm(update);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByLabel("Confirm Password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Update password" }).click();
+  await update.click();
   await expect(page).toHaveURL(/\/login$/);
+}
+
+/**
+ * Waits until React has hydrated the form `submit` sends. /reset-password's
+ * buttons are already enabled in the server's HTML, so a fill before
+ * hydration is lost and a click submits the form natively: a GET that drops
+ * the page's `?token=`. React puts a `__reactProps$…` key on each element it
+ * hydrates, and nothing the page renders says so sooner.
+ */
+async function waitForHydratedForm(submit: Locator) {
+  await expect(submit).toBeVisible();
+  await expect
+    .poll(() => formHydration(submit), {
+      message: "the form should be hydrated before it is used",
+    })
+    .toBe("hydrated");
+}
+
+// A status rather than a throw: expect.poll stops at the first throw.
+async function formHydration(submit: Locator) {
+  try {
+    return await submit.evaluate(
+      (button) => {
+        const { form } = button as HTMLButtonElement;
+        if (!form) return "no form";
+        const hydrated = Object.keys(form).some((key) =>
+          key.startsWith("__reactProps$"),
+        );
+        return hydrated ? "hydrated" : "not hydrated";
+      },
+      undefined,
+      { timeout: 2_000 },
+    );
+  } catch (error) {
+    return `unreadable: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+  }
 }
 
 async function logInThroughTheForm(
