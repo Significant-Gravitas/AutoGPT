@@ -19,20 +19,6 @@ def strictest_mode(*modes: AutopilotMode) -> AutopilotMode:
     return min(modes, key=_MODES_BY_STRICTNESS.index)
 
 
-def child_autopilot_mode(
-    parent: AutopilotMode | None, expert_default: AutopilotMode | None
-) -> AutopilotMode | None:
-    """The mode a delegated thread starts on.
-
-    An expert with no default follows the chat that delegated to it. One with
-    a default never gets a looser thread than that chat: a parent in
-    ``ask_first`` cannot farm work out to an unsupervised teammate.
-    """
-    if expert_default is None:
-        return parent
-    return strictest_mode(parent or DEFAULT_MODE, expert_default)
-
-
 class Effect(str, Enum):
     READ = "read"
     WORKSPACE = "workspace"
@@ -78,6 +64,7 @@ _READ = frozenset(
         "find_capability",
         "find_library_agent",
         "find_session",
+        "flag_mistake",
         "get_agent_building_guide",
         "get_doc_page",
         "get_platform_info",
@@ -97,8 +84,11 @@ _READ = frozenset(
         "memory_forget_search",
         "memory_search",
         "read_expert_chat",
+        "request_work_check",
         "read_skill",
         "read_workspace_file",
+        # Draws cards from what Otto wrote; touches nothing.
+        "render_ui",
         "search_docs",
         "search_feature_requests",
         "validate_agent_graph",
@@ -145,13 +135,9 @@ _PLATFORM = frozenset(
         "confirm_expert_change",
         "confirm_expert_soul_update",
         "grant_expert_credential",
-        "hire_expert",
         "install_expert_workflow",
-        "raise_expert",
         "remove_expert_workflow",
         "revoke_expert_credential",
-        "update_expert",
-        "update_expert_soul",
         "message_session",
         "run_sub_session",
         # Deletes inside the workspace: the user may have put the thing there.
@@ -175,6 +161,12 @@ _UNGATED = frozenset(
         "connect_integration",
         "request_credential_grant",
         "resume_capability",
+        # Previews: they only park a proposal and put it to the user on its own
+        # card. The confirm that applies it is what the gate holds.
+        "hire_expert",
+        "raise_expert",
+        "update_expert",
+        "update_expert_soul",
     }
 )
 
@@ -188,9 +180,16 @@ MCP_FILE_WRITE_TOOLS = frozenset({"Edit", "Write", "edit_file", "write_file"})
 MCP_FILE_READ_TOOLS = frozenset(
     {"Read", "glob", "grep", "read_file", "read_tool_result"}
 )
+# Registered the same way when a Local PC executor offers computer use: the
+# tool list it reads is a read. ``local_pc_computer`` stays unclassified, so it
+# is a platform edit unless its subject says a call reaches the disk.
+MCP_COMPUTER_READ_TOOLS = frozenset({"local_pc_computer_tools"})
 
 _EFFECTS: dict[str, Effect] = {
-    **{name: Effect.READ for name in _READ | MCP_FILE_READ_TOOLS},
+    **{
+        name: Effect.READ
+        for name in _READ | MCP_FILE_READ_TOOLS | MCP_COMPUTER_READ_TOOLS
+    },
     **{name: Effect.WORKSPACE for name in _WORKSPACE | MCP_FILE_WRITE_TOOLS},
     "bash_exec": Effect.SHELL,
     **{name: Effect.TEAM for name in _TEAM},

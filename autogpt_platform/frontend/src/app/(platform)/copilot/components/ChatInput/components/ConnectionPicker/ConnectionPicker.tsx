@@ -9,7 +9,8 @@ import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@/components/ui/tooltip";
+  TooltipPortal,
+} from "@/components/atoms/Tooltip/BaseTooltip";
 import {
   AlertCircleIcon,
   ArrowDown01Icon,
@@ -19,6 +20,7 @@ import {
 import Link from "next/link";
 
 import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { cn } from "@/lib/utils";
 
@@ -76,12 +78,21 @@ export function ConnectionPicker({
       <span
         aria-label="AI connections unavailable"
         className={cn(
-          "inline-flex h-9 items-center gap-1.5 rounded-full border border-destructive/20 bg-destructive/10 px-2.5 text-xs font-medium text-destructive",
+          "inline-flex h-9 items-center rounded-pill border border-error/20 bg-error/10 px-2.5",
           className,
         )}
       >
-        <Icon icon={AlertCircleIcon} size={14} />
-        <span className="hidden sm:inline">Connections unavailable</span>
+        <Text
+          variant="small"
+          weight="medium"
+          leading="4"
+          as="span"
+          tone="error"
+          className="inline-flex items-center gap-1.5"
+        >
+          <Icon icon={AlertCircleIcon} size={14} />
+          <span className="hidden sm:inline">Connections unavailable</span>
+        </Text>
       </span>
     );
   }
@@ -92,12 +103,21 @@ export function ConnectionPicker({
         href="/settings/integrations"
         aria-label="Set up an AI connection"
         className={cn(
-          "inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/80",
+          "inline-flex h-9 items-center gap-1.5 rounded-pill border border-border-base bg-surface-hover px-2.5 text-foreground-base transition-colors hover:bg-surface-hover/80",
           className,
         )}
       >
         <Icon icon={AlertCircleIcon} size={14} />
-        <span className="hidden sm:inline">Set up AI connection</span>
+        <Text
+          variant="small"
+          weight="medium"
+          leading="4"
+          as="span"
+          tone="inherit"
+          className="hidden sm:inline"
+        >
+          Set up AI connection
+        </Text>
       </Link>
     );
   }
@@ -145,19 +165,16 @@ export function ConnectionPicker({
       <Button
         type="button"
         variant="ghost"
-        size={showsTier ? "icon" : "small"}
-        unmask={false}
+        tone={showsTier ? "quiet" : undefined}
+        size={showsTier ? "icon-sm" : "small"}
+        shape={showsTier ? "pill" : undefined}
+        withTooltip={false}
         aria-label={
           showsTier
             ? `Model tier ${label} — change`
             : `Runs on ${triggerLabel} — change`
         }
-        className={cn(
-          showsTier
-            ? "size-8 p-0 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700"
-            : "h-9 min-w-0 gap-1.5 px-2.5 py-1 text-sm",
-          className,
-        )}
+        className={cn(!showsTier && "min-w-0", className)}
       >
         {/* The tier the next turn runs at, whichever half of the setting
             the label happens to be naming. It swaps on the same beat as the
@@ -173,11 +190,7 @@ export function ConnectionPicker({
             <span className="hidden sm:inline">
               <Swap>{triggerLabel}</Swap>
             </span>
-            <Icon
-              icon={ArrowDown01Icon}
-              size={14}
-              className="text-muted-foreground"
-            />
+            <Icon icon={ArrowDown01Icon} size={14} tone="muted" />
           </>
         )}
       </Button>
@@ -187,9 +200,13 @@ export function ConnectionPicker({
   return (
     <Popover>
       {showsTier ? (
-        <Tooltip>
+        <Tooltip inheritDelay>
           <TooltipTrigger asChild>{trigger}</TooltipTrigger>
-          <TooltipContent side="top">{tierLabel(active, tier)}</TooltipContent>
+          <TooltipPortal>
+            <TooltipContent side="top">
+              {tierLabel(active, tier)}
+            </TooltipContent>
+          </TooltipPortal>
         </Tooltip>
       ) : (
         trigger
@@ -198,8 +215,8 @@ export function ConnectionPicker({
       <PopoverContent
         align="end"
         className={cn(
-          "max-h-[var(--radix-popover-content-available-height)] w-[24rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-zinc-200 bg-[#F9F9FA] p-3 pt-4 text-zinc-900 shadow-lg",
-          showMaxUpgrade && "bg-white",
+          "max-h-[var(--radix-popover-content-available-height)] w-[24rem] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl bg-surface-muted p-3 pt-4 shadow-lg",
+          showMaxUpgrade && "bg-surface",
         )}
       >
         <ConnectionPickerPanel

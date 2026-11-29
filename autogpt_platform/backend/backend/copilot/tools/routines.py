@@ -16,15 +16,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from backend.api.features.experts.models import ExpertRoutine
-from backend.api.features.experts.routines import (
-    RoutineNotFoundError,
-    RoutineUnansweredAsksError,
-)
+from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
+from backend.copilot.context import get_current_permissions
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.model import ChatSession, get_chat_session
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import experts_db
+from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
 
 from .base import BaseTool
 from .expert_scope import RoutineOwner, resolve_routine_owner
@@ -178,6 +176,7 @@ class ScheduleRoutineTool(BaseTool):
                 "crons": {
                     "type": "array",
                     "items": {"type": "string"},
+                    "maxItems": MAX_ROUTINE_CRONS,
                     "description": (
                         "Repeating work: 5-field crons in the user's timezone, "
                         "one per fire time. Minute 'H' means any minute in "
@@ -304,7 +303,13 @@ class ScheduleRoutineTool(BaseTool):
             )
         except RoutineNotFoundError:
             return ErrorResponse(
-                message=f"Routine '{routine_id}' was not found.",
+                message=(
+                    f"Routine '{routine_id}' is not one of the account's own. "
+                    "If it belongs to an expert, pass that expert's `expert_id` "
+                    "from list_routines."
+                    if owner.expert_id is None
+                    else f"Routine '{routine_id}' was not found on this expert."
+                ),
                 error="routine_not_found",
                 session_id=session_id,
             )
@@ -474,6 +479,8 @@ class ScheduleRoutineTool(BaseTool):
             # Only read when the mode is PINNED; passed always so the tool
             # never has to know which modes want it.
             pinned_session_id=pinned_session_id,
+            # Its turns run under this turn's filter as well as their own.
+            permissions=get_current_permissions(),
             # Absent means "leave the grant alone", so rewording a routine
             # never quietly widens what it can touch.
             grants_credentials=grant,

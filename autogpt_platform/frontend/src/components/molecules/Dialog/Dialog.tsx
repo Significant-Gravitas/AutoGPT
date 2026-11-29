@@ -16,6 +16,10 @@ interface Props extends PropsWithChildren {
   variant?: DialogVariant;
   styling?: CSSProperties;
   className?: string;
+  /** Below lg (the drawer), move focus into the dialog when it opens, as the
+   *  modal above lg always does. Off by default: vaul's drawer leaves focus
+   *  where it was. */
+  autoFocus?: boolean;
 
   forceOpen?: boolean;
   onClose?: (() => void) | undefined;
@@ -35,13 +39,13 @@ function Dialog({
   variant = "default",
   styling,
   className,
+  autoFocus = false,
 
   forceOpen = false,
   onClose,
   controlled,
 }: Props) {
-  const config = useDialogInternal({ controlled });
-  const isOpen = forceOpen || config.isOpen;
+  const config = useDialogInternal({ controlled, forceOpen });
 
   return (
     <DialogCtx.Provider
@@ -51,19 +55,21 @@ function Dialog({
         styling,
         className,
 
-        isOpen,
+        isOpen: config.isOpen,
         isForceOpen: forceOpen,
         isLargeScreen: config.isLgScreenUp,
+        setContentMounted: config.setIsContentMounted,
         handleOpen: config.handleOpen,
         handleClose: async () => {
           await config.handleClose();
           onClose?.();
         },
+        handleCloseAutoFocus: config.handleCloseAutoFocus,
       }}
     >
       {config.isLgScreenUp ? (
         <RXDialog.Root
-          open={isOpen}
+          open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {
               config.handleClose();
@@ -76,7 +82,8 @@ function Dialog({
       ) : (
         <Drawer.Root
           shouldScaleBackground
-          open={isOpen}
+          autoFocus={autoFocus}
+          open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {
               config.handleClose();

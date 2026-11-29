@@ -49,7 +49,11 @@ def _extra_body(cfg: ChatConfig | None = None, **kwargs) -> dict:
     return json.loads(env["CLAUDE_CODE_EXTRA_BODY"])
 
 
-def test_openrouter_mode_attributes_every_request_to_the_user_and_chat():
+@pytest.mark.parametrize("release", ["", "review-validation"])
+def test_openrouter_mode_attributes_every_request_to_the_user_and_chat(
+    monkeypatch: pytest.MonkeyPatch, release: str
+):
+    monkeypatch.setattr(attribution_settings.config, "sentry_release", release)
     cfg = _config(openrouter_provider_order=ORDER)
 
     body = _extra_body(cfg, session_id="sess-1", user_id="user-1", model=SONNET)
@@ -62,6 +66,7 @@ def test_openrouter_mode_attributes_every_request_to_the_user_and_chat():
             "generation_name": "copilot-sdk",
             "environment": attribution_settings.config.app_env.value,
             "impersonated": False,
+            **({"revision": release} if release else {}),
         },
         "provider": {"order": ORDER, "allow_fallbacks": False},
     }
