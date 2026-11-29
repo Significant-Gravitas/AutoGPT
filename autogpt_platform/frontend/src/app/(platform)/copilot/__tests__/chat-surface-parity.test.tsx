@@ -64,6 +64,8 @@ interface Surface {
   /** The surface shows every message's words as plain text, so only the
    *  card's own row is compared. */
   plainText?: boolean;
+  /** Cards this surface leaves out on purpose: nothing of theirs shows. */
+  hidesCard?: (type: string) => boolean;
 }
 
 const MAIN: Surface = {
@@ -174,6 +176,9 @@ const OTHER_SURFACES: Surface[] = [
     name: "onboarding interview",
     host: "app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat.tsx",
     plainText: true,
+    // An interview shows question cards, and no other tool call.
+    hidesCard: (type) =>
+      type.startsWith("tool-") && type !== "tool-ask_question",
     // Otto's lookups read as one plain line each in the interview.
     ownCards: {
       "tool-web_fetch": /^Read |^Reading /,
@@ -345,6 +350,16 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
         surface.mount(messages);
         await settle();
         const ownLine = surface.ownCards?.[type];
+        if (!ownLine && surface.hidesCard?.(type)) {
+          const log = document.body.querySelector('[role="log"]');
+          expect(
+            log?.textContent ?? "",
+            `${type} in the ${surface.name}`,
+          ).not.toContain(fixture.marker);
+          expect(log?.querySelector("a[href]") ?? null).toBeNull();
+          cleanup();
+          continue;
+        }
         if (ownLine) {
           const log = document.body.querySelector('[role="log"]');
           const lines = [...(log?.querySelectorAll("p") ?? [])].map(
