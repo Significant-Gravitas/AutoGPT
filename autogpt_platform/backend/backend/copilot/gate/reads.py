@@ -41,9 +41,9 @@ from backend.data.db_accessors import experts_db
 from backend.data.workspace_scope import is_skill_package_path
 from backend.util.feature_flag import Flag, get_flag_variant
 
-from . import _typed_words, answered_from_chat_of_origin, held, resolve_mode
+from . import answered_from_chat_of_origin, held, resolve_mode
 from . import review as review_store
-from . import shadow
+from . import shadow, typed_words
 from .content import ContentVerdict, Image, judge_content
 from .headline import Headline, named
 from .policy import DEFAULT_MODE
@@ -385,14 +385,19 @@ async def _shadow_finding(
 
 
 def own_words(session: ChatSession, args: dict[str, Any]) -> tuple[str, ...]:
-    """What this chat already wrote, newest first, up to ``_MAX_OWN_CHARS``."""
-    kept: list[str] = []
+    """What this chat already wrote, each string once and newest first, up to
+    ``_MAX_OWN_CHARS``."""
+    kept: dict[str, None] = {}
     budget = _MAX_OWN_CHARS
     for words in _chat_words(session, args):
+        if len(words) > budget:
+            if budget < _MIN_OWN_STRETCH:
+                break
+            continue
+        if words in kept:
+            continue
         budget -= len(words)
-        if budget < 0:
-            break
-        kept.append(words)
+        kept[words] = None
     return tuple(kept)
 
 
@@ -403,11 +408,12 @@ def _chat_words(session: ChatSession, args: dict[str, Any]) -> Iterator[str]:
     for earlier in session.all_inflight_tool_call_args():
         yield from _strings(earlier)
     for message in reversed(without_stored_first_turn_memory(session.messages)):
-        if typed := _typed_words(message):
+        if typed := typed_words(message):
             yield typed
         for call in message.tool_calls or ():
             arguments = (call.get("function") or {}).get("arguments")
-            if isinstance(arguments, str):
+            # Arguments too long to keep whole are left as one string, undecoded.
+            if isinstance(arguments, str) and len(arguments) <= _MAX_OWN_CHARS:
                 try:
                     arguments = json.loads(arguments)
                 except ValueError:
@@ -424,20 +430,39 @@ def without_own_words(text: str, own: tuple[str, ...]) -> str:
         for stretch in (words, *words.splitlines()):
             if len(stretch.strip()) >= _MIN_OWN_STRETCH:
                 stretches[stretch.strip()] = None
+    # A stretch whose opening window is not in the read is not in it either.
+    windows = _windows(text) if len(stretches) > _INDEX_FROM else None
     # Longest first, so a whole passage goes before its own lines split it.
     for stretch in sorted(stretches, key=len, reverse=True):
-        for encoded in dict.fromkeys(
-            twice for once in _encodings(stretch) for twice in _encodings(once)
-        ):
-            if encoded in text:
+        if len(stretch) > len(text):
+            continue
+        for encoded in _escaped(stretch):
+            if (windows is None or encoded[:_MIN_OWN_STRETCH] in windows) and (
+                encoded in text
+            ):
                 text = text.replace(encoded, "\n")
     return text
+
+
+def _windows(text: str) -> frozenset[str]:
+    width = _MIN_OWN_STRETCH
+    return frozenset(text[i : i + width] for i in range(len(text) - width + 1))
+
+
+def _escaped(stretch: str) -> dict[str, None]:
+    """``stretch`` as it is and escaped once or twice, each form once."""
+    once = dict.fromkeys(_encodings(stretch))
+    if len(once) == 1:
+        return once
+    return dict.fromkeys(twice for each in once for twice in _encodings(each))
 
 
 # A shorter stretch is a word or a path: too common to say who wrote it.
 _MIN_OWN_STRETCH = 20
 # The newest of the chat's own words, as far back as this many characters.
 _MAX_OWN_CHARS = 400_000
+# Past this many stretches, indexing the read once costs less than a scan each.
+_INDEX_FROM = 256
 
 
 def _strings(value: Any) -> Iterator[str]:

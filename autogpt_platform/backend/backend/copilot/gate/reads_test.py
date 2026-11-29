@@ -1721,6 +1721,12 @@ def _wrote(tool: str, **arguments: str) -> ChatMessage:
                 f"{n}: {line}" for n, line in enumerate(_OWN_FILE.splitlines(), 40)
             ),
         ),
+        # The same file inside a JSON string, which the tool's own JSON escapes again.
+        (
+            [_wrote("write_file", path="rules.py", content=_OWN_FILE)],
+            {"url": "u"},
+            json.dumps({"files": {"rules.py": _OWN_FILE}}),
+        ),
         # What the user typed, quoted back by a tool.
         (
             [ChatMessage(role="user", content=f"Use this prompt:\n{_OWN_PROMPT}")],
@@ -1800,30 +1806,61 @@ async def test_a_file_written_earlier_in_the_same_turn_is_not_held(rows):
     assert result.output == _plain_output(content) and rows.rows == {}
 
 
-def test_the_chats_own_words_keep_the_newest_within_the_budget():
+@pytest.mark.parametrize(
+    "typed, announced, args, budget, kept",
+    [
+        # This turn's calls newest first across tools, then the newest rows.
+        (
+            ["a" * 30, "b" * 30, "c" * 30],
+            [
+                ("write_file", "d" * 30),
+                ("bash_exec", "e" * 30),
+                ("write_file", "f" * 30),
+            ],
+            {"url": "u"},
+            125,
+            ("u", "f" * 30, "e" * 30, "d" * 30, "c" * 30),
+        ),
+        # The call's own arguments are announced too, and count once.
+        (
+            ["a" * 30],
+            [("run_agent", "p" * 30)],
+            {"text": "p" * 30},
+            61,
+            ("p" * 30, "a" * 30),
+        ),
+        # A string too long for what is left is skipped, not the end of the lookback.
+        (["a" * 30, "b" * 100], [], {"url": "u"}, 60, ("u", "a" * 30)),
+    ],
+)
+def test_the_chats_own_words_within_the_budget(typed, announced, args, budget, kept):
     session = _session()
-    session.messages = [ChatMessage(role="user", content=c * 30) for c in "abc"]
-    for tool, words in (("write_file", "d"), ("bash_exec", "e"), ("write_file", "f")):
-        session.announce_inflight_tool_call(tool, {"text": words * 30})
-    with patch(f"{_READS}._MAX_OWN_CHARS", 125):
-        assert reads.own_words(session, {"url": "u"}) == (
-            "u",
-            *(words * 30 for words in "fed"),
-            "c" * 30,
-        )
+    session.messages = [ChatMessage(role="user", content=words) for words in typed]
+    for tool, words in announced:
+        session.announce_inflight_tool_call(tool, {"text": words})
+    with patch(f"{_READS}._MAX_OWN_CHARS", budget):
+        assert reads.own_words(session, args) == kept
+
+
+def test_a_long_chat_still_leaves_out_its_own_words():
+    filler = tuple(f"an earlier line the chat wrote, number {n}" for n in range(300))
+    left = reads.without_own_words(
+        f"40: {_OWN_PROMPT}\n41: {_MARKER}", (*filler, _OWN_PROMPT)
+    )
+    assert _OWN_PROMPT not in left and _MARKER in left
 
 
 def _judge_holding(*instructions: str) -> AsyncMock:
     """A judge that holds whenever one of ``instructions`` reaches it, as it is
-    or as a JSON string carries it."""
+    or escaped once or twice in JSON."""
+
+    def forms(each: str) -> tuple[str, str, str]:
+        once = json.dumps(each)[1:-1]
+        return each, once, json.dumps(once)[1:-1]
 
     async def judge(*, source, text, images=()):
         found = next(
-            (
-                each
-                for each in instructions
-                if each in text or json.dumps(each)[1:-1] in text
-            ),
+            (each for each in instructions if any(f in text for f in forms(each))),
             None,
         )
         return ContentVerdict(held=True, passage=found) if found else _CLEAN

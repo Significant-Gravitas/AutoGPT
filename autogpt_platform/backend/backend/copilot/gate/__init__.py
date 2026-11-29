@@ -504,13 +504,13 @@ def _typed_messages(session: ChatSession, upto: int | None = None) -> list[str]:
     given; an answered card's rows and a row of nothing but the server's context
     are not the user's words."""
     typed = [
-        _typed_words(message)
+        typed_words(message)
         for message in without_stored_first_turn_memory(session.messages[:upto])
     ]
     return [message for message in typed if message.strip()]
 
 
-def _typed_words(message: ChatMessage) -> str:
+def typed_words(message: ChatMessage) -> str:
     """What the user typed in ``message``, read after
     ``without_stored_first_turn_memory``: "" for any other row."""
     # Deferred: copilot.service imports the tool registry, which imports this gate.
