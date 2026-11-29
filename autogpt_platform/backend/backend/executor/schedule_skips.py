@@ -18,10 +18,12 @@ and the notice is the one that decides:
   replaced, one whose schedule was edited or deleted, one a run has outlived.
   So nothing here withdraws an alert, and a run that gets no answer to its
   raise or its confirm leaves its alert alone: it stands while it is current.
-- A run that starts drops the notice, as an edit of the schedule's inputs or
-  keys does, so a skip after either starts a new period and tells again. When
-  a run's release doesn't land, the next skip of the schedule in this process
-  sends it before it decides (``owe_release``).
+- A run that starts releases the notice: it is kept, ``released``, so a
+  notice write sent again from before the run is refused rather than written
+  back. An edit of the schedule's inputs or keys drops it. A skip after either
+  starts a new period and tells again. When a run's release doesn't land, the
+  next skip of the schedule in this process sends it before it decides
+  (``owe_release``).
 
 A schedule saved before schedules had ids (2025-11, #11374) has nothing to key
 its notice by: it is kept and skipped, and its owner isn't told. The notice
@@ -163,7 +165,8 @@ async def _release_owed(
     _unreleased.pop(schedule_id, None)
     if not released:
         return args
-    return args.model_copy(update={"runs_skipped": None})
+    released_notice = seen.model_copy(update={"state": "released"})
+    return args.model_copy(update={"runs_skipped": released_notice})
 
 
 async def _mark(args: "GraphExecutionJobArgs", notice: RunsSkipped) -> bool:
@@ -212,7 +215,8 @@ def _next_notice(seen: RunsSkipped | None, diagnosis: SkipDiagnosis) -> RunsSkip
     problem, keeps its generation: raising it again reaches the same alert,
     which the alert engine won't send twice in a day. Any other gets a new
     generation, and the alert of the notice it replaces is out of date from
-    then on. Skipping dates from the notice it replaces."""
+    then on. Skipping dates from the notice it replaces, unless a run
+    released that notice."""
     if (
         seen is not None
         and seen.state == "raising"
@@ -224,7 +228,11 @@ def _next_notice(seen: RunsSkipped | None, diagnosis: SkipDiagnosis) -> RunsSkip
     return RunsSkipped(
         problem=diagnosis.problem,
         fingerprint=diagnosis.fingerprint,
-        since=seen.since if seen is not None else datetime.now(timezone.utc),
+        since=(
+            seen.since
+            if seen is not None and seen.state != "released"
+            else datetime.now(timezone.utc)
+        ),
         generation=generation,
         state="raising",
     )

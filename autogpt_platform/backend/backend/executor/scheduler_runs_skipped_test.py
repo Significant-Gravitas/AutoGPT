@@ -161,7 +161,7 @@ def test_a_notice_is_not_written_on_a_schedule_given_another_key_since_its_run(
 
 
 def test_a_run_writes_no_notice_once_a_run_started_on_the_one_it_read(tmp_path):
-    """It read a notice, and a run started and dropped it since. Its notice
+    """It read a notice, and a run started and released it since. Its notice
     would carry on the period that run ended."""
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler)
@@ -176,7 +176,7 @@ def test_a_run_writes_no_notice_once_a_run_started_on_the_one_it_read(tmp_path):
         )
 
         assert written is False
-        assert stored(scheduler).runs_skipped is None
+        assert stored(scheduler).runs_skipped == _notice("released")
 
 
 def test_a_run_that_read_the_notice_raising_leaves_it_once_another_run_told(
@@ -257,7 +257,8 @@ def test_a_confirm_sent_again_after_its_answer_was_lost_answers_as_it_did(tmp_pa
         ("raising", "g1", True, "told"),
         ("told", "g1", True, "told"),
         ("raising", "another", False, "raising"),
-        # A run started, or the inputs changed, while the alert was raised.
+        # A run started while the alert was raised, or the inputs changed.
+        ("released", "g1", False, "released"),
         (None, "g1", False, None),
     ],
 )
@@ -275,18 +276,22 @@ def test_only_the_notice_of_the_alert_raised_is_marked_told(
         assert (stays.state if stays else None) == after
 
 
-def test_a_run_that_starts_drops_only_its_own_notice(tmp_path):
-    """Sent again after its answer was lost, the release finds the notice gone
-    and answers as it did."""
+def test_a_run_that_starts_releases_only_its_own_notice(tmp_path):
+    """Released, the notice is kept, so a write sent again from before the run
+    finds it changed. Sent again after its answer was lost, the release
+    answers as it did, and with no notice (an edit dropped it) there is
+    nothing to release."""
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler)
+        assert scheduler.release_runs_skipped("job-1", USER, "g1") is True
         _with_notice(scheduler, _notice("told"))
 
         assert scheduler.release_runs_skipped("job-1", USER, "another") is False
         assert stored(scheduler).runs_skipped == _notice("told")
         assert scheduler.release_runs_skipped("job-1", USER, "g1") is True
-        assert stored(scheduler).runs_skipped is None
+        assert stored(scheduler).runs_skipped == _notice("released")
         assert scheduler.release_runs_skipped("job-1", USER, "g1") is True
+        assert stored(scheduler).runs_skipped == _notice("released")
 
 
 _RAISED = datetime(2026, 11, 28, 9, 30, tzinfo=timezone.utc)
@@ -316,10 +321,11 @@ def runs(service_loop, mocker: MockerFixture) -> AsyncMock:
     [
         (_notice("raising"), True),
         (_notice("told"), True),
+        (_notice("released"), False),
         (_notice("told", generation="g2"), False),
         (None, False),
     ],
-    ids=["raising", "told", "replaced", "no notice"],
+    ids=["raising", "told", "released", "replaced", "no notice"],
 )
 def test_an_alert_is_current_while_its_notice_names_it(tmp_path, runs, notice, current):
     """What the alert engine asks right before it tells the owner about
@@ -363,7 +369,7 @@ def test_an_alert_a_run_has_outlived_is_not_current_and_its_notice_is_released(
 
         assert scheduler.skipped_runs_alerts_current(USER, [_ref()]) == [False]
 
-        assert stored(scheduler).runs_skipped is None
+        assert stored(scheduler).runs_skipped == _notice("released")
     runs.assert_awaited_once_with(USER, [("job-1", _RAISED)])
 
 
@@ -645,7 +651,7 @@ def test_an_archive_pause_during_a_notice_write_keeps_its_mark(tmp_path):
     "move, before, after",
     [
         ("confirm", "raising", _notice("told")),
-        ("release", "told", None),
+        ("release", "told", _notice("released")),
     ],
 )
 def test_an_archive_pause_while_a_run_moves_the_notice_keeps_its_mark(

@@ -659,14 +659,15 @@ def _skipping(state: str) -> RunsSkipped:
 
 
 @pytest.mark.parametrize(
-    "state, shown", [("raising", True), ("told", True), (None, False)]
+    "state, shown",
+    [("raising", True), ("told", True), ("released", False), (None, False)],
 )
 def test_a_listed_schedule_carries_its_skipped_runs_view_not_the_notice(
     mocker: pytest_mock.MockFixture, state: str | None, shown: bool
 ) -> None:
     """The notice is the scheduler's own state. The page gets why the runs
-    are skipped and since when, while they are: a run that started, or new
-    inputs or keys, dropped the notice, and the view with it."""
+    are skipped and since when, while they are: not once a run that started
+    released the notice, or new inputs or keys dropped it."""
     _patch_scheduler(
         mocker,
         get_graph_execution_schedules=AsyncMock(

@@ -185,6 +185,8 @@ class _LossyConnection:
         self.scheduler = scheduler
         self.lose: set[str] = set()
         self.sent: list[str] = []
+        # What else lands between a lost answer and the call sent again.
+        self.between: dict[str, Callable[[], None]] = {}
 
     def client(self, should_retry: bool = False) -> "_LossyClient":
         return _LossyClient(self, retries=should_retry)
@@ -213,6 +215,8 @@ class _LossyClient:
             connection.lose.discard(call)
             if not self.retries:
                 raise ConnectionError(f"the answer to {call} was lost")
+            if meanwhile := connection.between.pop(call, None):
+                meanwhile()
             connection.sent.append(call)
             answer = endpoint(**kwargs)
         return answer
@@ -788,11 +792,11 @@ async def test_a_run_with_no_answer_leaves_its_alert_for_the_engine_to_send(
 
 @pytest.mark.asyncio
 async def test_a_skip_after_a_run_started_starts_a_new_period(alerts, scheduler):
-    """A run starts and drops Monday's notice, so the next skip is skipping
+    """A run starts and releases Monday's notice, so the next skip is skipping
     since itself, not since Monday, whose period that run ended."""
     monday = await _skipping_since_monday(scheduler)
     await note_run_started(_fired(scheduler))
-    assert _notice(scheduler) is None
+    assert _notice(scheduler) == monday.model_copy(update={"state": "released"})
 
     await skip_invalid_run(_fired(scheduler), REMOVED)
 
@@ -824,18 +828,18 @@ async def test_a_skip_after_an_edit_tells_the_owner_again(
 async def test_a_run_that_read_the_notice_before_a_run_started_on_it_tells_nothing(
     alerts, scheduler
 ):
-    """It read Monday's notice, and a run started and dropped that notice
+    """It read Monday's notice, and a run started and released that notice
     before its write arrived. Written, its notice would carry on Monday's
     period past that run, so it isn't: the next run that fails tells from the
     notice as it is now."""
-    await _skipping_since_monday(scheduler)
+    monday = await _skipping_since_monday(scheduler)
     read_before_the_run = _fired(scheduler)
     await note_run_started(_fired(scheduler))
     raised = alerts.raise_alert_condition.await_count
 
     await skip_invalid_run(read_before_the_run, REQUIRED)
 
-    assert _notice(scheduler) is None
+    assert _notice(scheduler) == monday.model_copy(update={"state": "released"})
     assert alerts.raise_alert_condition.await_count == raised
 
 
@@ -863,7 +867,9 @@ async def test_an_alert_a_run_outlived_is_never_sent_though_its_release_failed(
     assert await _sent_by_the_engine(alerts) == []
 
     assert alerts.live() == []
-    assert _notice(scheduler) is None
+    assert told is not None and _notice(scheduler) == told.model_copy(
+        update={"state": "released"}
+    )
 
 
 @pytest.mark.asyncio
@@ -921,7 +927,7 @@ async def test_a_run_that_releases_the_notice_settles_what_was_owed(alerts, sche
     await note_run_started(_fired(scheduler))
 
     assert schedule_skips._unreleased == {}
-    assert _notice(scheduler) is None
+    assert _notice(scheduler) == told.model_copy(update={"state": "released"})
 
 
 @pytest.mark.asyncio
@@ -929,7 +935,7 @@ async def test_an_owed_release_whose_answer_is_lost_still_starts_a_new_period(
     alerts, lossy
 ):
     """The release a run owed lands and its answer is lost. Sent again, it
-    finds the notice gone and answers as it did, so the skip starts a new
+    finds the notice released and answers as it did, so the skip starts a new
     period and tells the owner again."""
     await skip_invalid_run(_fired(lossy), REMOVED)
     told = _notice(lossy)
@@ -994,6 +1000,32 @@ async def test_a_raise_that_failed_is_raised_again_by_the_next_run(alerts, sched
 # twice.
 
 
+@pytest.mark.asyncio
+async def test_a_notice_write_sent_again_after_a_run_released_it_writes_nothing(
+    alerts, lossy
+):
+    """The skip's write of its notice lands and its answer is lost. Before the
+    client sends it again, a run of the schedule starts and releases that
+    notice. Sent again, the write finds the released notice, not the none it
+    read, and is refused: the notice never outlives the run, and the skip
+    raises no alert, which would be raised after the run had started."""
+    real = lossy.scheduler
+
+    def a_run_releases_the_notice() -> None:
+        written = stored(real, SCHEDULE).runs_skipped
+        assert written is not None
+        assert real.release_runs_skipped(SCHEDULE, USER, written.generation)
+
+    lossy.lose.add("mark")
+    lossy.between["mark"] = a_run_releases_the_notice
+
+    await skip_invalid_run(_fired(lossy), REMOVED)
+
+    notice = _notice(lossy)
+    assert notice is not None and notice.state == "released"
+    alerts.raise_alert_condition.assert_not_awaited()
+
+
 @pytest.mark.parametrize("lost", ["mark", "confirm"])
 @pytest.mark.asyncio
 async def test_a_skipped_runs_write_whose_answer_is_lost_still_tells_the_owner(
@@ -1016,30 +1048,34 @@ async def test_a_skipped_runs_write_whose_answer_is_lost_still_tells_the_owner(
 async def test_a_started_runs_release_whose_answer_is_lost_still_ends_the_notice(
     alerts, lossy
 ):
-    """Sent again, the release finds the notice gone and answers as it did,
-    so the run owes nothing."""
+    """Sent again, the release finds the notice released and answers as it
+    did, so the run owes nothing."""
     await skip_invalid_run(_fired(lossy), REMOVED)
+    told = _notice(lossy)
+    assert told is not None
     lossy.lose.add("release")
 
     await note_run_started(_fired(lossy))
 
     assert lossy.sent.count("release") == 2
-    assert _notice(lossy) is None
+    assert _notice(lossy) == told.model_copy(update={"state": "released"})
     assert schedule_skips._unreleased == {}
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_starts_drops_the_notice_and_its_alert_is_never_sent(
+async def test_a_run_that_starts_releases_the_notice_and_its_alert_is_never_sent(
     alerts, scheduler, engine
 ):
     """One call, to the scheduler: the alert is left to the engine, which
-    finds no notice naming it."""
+    finds its notice released."""
     await skip_invalid_run(_fired(scheduler), REMOVED)
+    told = _notice(scheduler)
+    assert told is not None
     resolved = alerts.resolve_alert_condition.await_count
 
     await note_run_started(_fired(scheduler))
 
-    assert _notice(scheduler) is None
+    assert _notice(scheduler) == told.model_copy(update={"state": "released"})
     assert alerts.resolve_alert_condition.await_count == resolved
     assert await _sent_by_the_engine(alerts) == []
 

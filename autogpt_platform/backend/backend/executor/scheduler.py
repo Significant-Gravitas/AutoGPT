@@ -2758,8 +2758,8 @@ class GraphExecutionJobArgs(BaseModel):
     # field read False, so re-hire leaves them paused.
     paused_by_expert_archive: bool = False
     # The notice of the runs it skips because they fail the workflow's checks,
-    # and of the alert about them (``schedule_skips``). Dropped by the next
-    # run that starts, and by an edit of its inputs or keys.
+    # and of the alert about them (``schedule_skips``). Released by the next
+    # run that starts, and dropped by an edit of its inputs or keys.
     # The scheduler's own state: out of the API's schema, and the schedule
     # routes leave it out of their answers. A client sees ``skipped_runs``.
     runs_skipped: SkipJsonSchema[RunsSkipped | None] = None
@@ -4413,7 +4413,7 @@ class Scheduler(AppService):
         Written only while what its runs are made of, and its notice, are as
         *fired* read them: one given other inputs or keys since would carry a
         notice about ones it no longer has, one a newer run already wrote is
-        that run's, and one a run that started since dropped is over, its
+        that run's, and one a run that started since released is over, its
         problem one that run no longer had. A new name or time since changes
         neither. Returns whether it was written, and True for a write sent
         again after its answer was lost, so a retrying client can send it."""
@@ -4446,12 +4446,16 @@ class Scheduler(AppService):
         self, schedule_id: str, user_id: str, generation: str
     ) -> bool:
         """The notice's alert is raised: mark it ``told``. False once a newer
-        run has replaced the notice, a run or an edit has dropped it, or the
-        schedule is gone."""
+        run has replaced the notice, a run has released it, an edit has
+        dropped it, or the schedule is gone."""
 
         def confirm(info: GraphExecutionJobInfo) -> _NoticeChange:
             notice = info.runs_skipped
-            if notice is None or notice.generation != generation:
+            if (
+                notice is None
+                or notice.generation != generation
+                or notice.state == "released"
+            ):
                 return _NoticeChange(answer=False)
             if notice.state == "told":
                 return _NoticeChange(answer=True)
@@ -4464,10 +4468,13 @@ class Scheduler(AppService):
     def release_runs_skipped(
         self, schedule_id: str, user_id: str, generation: str
     ) -> bool:
-        """A run started: drop the notice of *generation*, so a skip after the
-        run starts a new period and tells the owner again. True once it is
-        gone, for a release sent again after its answer was lost too; False
-        while a newer notice stands."""
+        """A run started: mark the notice of *generation* ``released``, so a
+        skip after the run starts a new period and tells the owner again.
+        Kept rather than dropped: a notice write sent again from before the
+        run, its first answer lost, then finds the notice changed and is
+        refused, where a dropped one would be written back. True once
+        released, for a release sent again too, and when an edit has dropped
+        the notice; False while a newer notice stands."""
 
         def release(info: GraphExecutionJobInfo) -> _NoticeChange:
             notice = info.runs_skipped
@@ -4475,7 +4482,10 @@ class Scheduler(AppService):
                 return _NoticeChange(answer=True)
             if notice.generation != generation:
                 return _NoticeChange(answer=False)
-            return _NoticeChange(answer=True, write=True, notice=None)
+            if notice.state == "released":
+                return _NoticeChange(answer=True)
+            released = notice.model_copy(update={"state": "released"})
+            return _NoticeChange(answer=True, write=True, notice=released)
 
         return self._change_runs_skipped(schedule_id, user_id, release)
 
@@ -4488,8 +4498,8 @@ class Scheduler(AppService):
         and no run of the schedule started since the alert was raised. The
         alert engine asks right before it sends or briefs them
         (``still_current``), and resolves the rest unsent: an alert a newer
-        problem replaced, one whose notice an edit or a run dropped, and one
-        whose schedule is gone. Nothing else withdraws them.
+        problem replaced, one whose notice a run released or an edit dropped,
+        and one whose schedule is gone. Nothing else withdraws them.
 
         A run that started since is the schedule working again, even when its
         release of the notice never landed: that notice is released here, so
@@ -4511,13 +4521,17 @@ class Scheduler(AppService):
 
     def _notice_names(self, schedule_id: str, user_id: str, generation: str) -> bool:
         """Whether the schedule, as *user_id* has it, has a notice naming
-        *generation*."""
+        *generation* that no run has released."""
         try:
             _, info = self._authorized_graph_job(schedule_id, user_id)
         except (NotFoundError, NotAuthorizedError):
             return False
         notice = info.runs_skipped
-        return notice is not None and notice.generation == generation
+        return (
+            notice is not None
+            and notice.generation == generation
+            and notice.state != "released"
+        )
 
     def _schedules_run_since(
         self, user_id: str, alerts: list[ScheduleSkippedAlertRef]

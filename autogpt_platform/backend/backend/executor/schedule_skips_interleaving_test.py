@@ -18,13 +18,15 @@ of date right before it sends or briefs. Checked after every step:
   after it, up to the scheduler's answer: the edit may have fixed it;
 - no alert is resolved by a caller that read before its generation was born;
 - no notice carries on the skipping period of one a run started on, once that
-  run's first call landed: the next skip after a run starts a new period.
+  run's first call landed: the next skip after a run starts a new period;
+- no notice write brings back a generation a run started on, once that run's
+  release landed, as one sent again from before the run would.
 
 And once nothing is left in flight, and a last run, send and Briefing ran
 twice:
 - a deleted schedule has no alert that can still reach its owner;
-- a schedule whose run passes (fixed, or its key back) has no notice and no
-  such alert;
+- a schedule whose run passes (fixed, or its key back) has no notice but a
+  released one, and no such alert;
 - a schedule whose run fails has a told notice for its problem, its alert the
   only one that can still reach its owner, and not a notice a run started on:
   the problem's return after a run tells its owner again.
@@ -280,6 +282,11 @@ class _Harness:
         if after is None or after == before:
             return written
         if before is None or after.generation != before.generation:
+            if after.generation in self.run_on:
+                raise self.broken(
+                    f"a notice write brought back {after.generation[:6]}, which a "
+                    f"run started on at {self.run_on[after.generation]}"
+                )
             self.born.setdefault(after.generation, (self.step, _ACTOR.get()))
             self.born_at.setdefault(after.generation, datetime.now(timezone.utc))
         seen = kw["fired"].runs_skipped
@@ -328,7 +335,11 @@ class _Harness:
         after, the window every check leaves before its act."""
         notice = self.vouched.get(_ACTOR.get())
         generation = key.rsplit(":", 1)[-1]
-        if not (notice is not None and notice.generation == generation):
+        if not (
+            notice is not None
+            and notice.generation == generation
+            and notice.state != "released"
+        ):
             raise self.broken(
                 f"{what} {key[-6:]}, which the notice doesn't name: {notice}"
             )
@@ -597,7 +608,7 @@ class _Harness:
         problem = self.world.problem(args)
         notice = info.runs_skipped
         if problem is None:
-            if reaching or notice is not None:
+            if reaching or (notice is not None and notice.state != "released"):
                 raise self.broken(
                     f"a schedule that runs kept {notice} and {len(reaching)} alerts"
                 )

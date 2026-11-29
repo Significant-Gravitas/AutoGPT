@@ -150,9 +150,9 @@ async def test_a_run_that_starts_again_keeps_the_alert_from_being_sent(
     server: SpinTestServer, confirm: str
 ):
     """The key comes back (a store that couldn't be read, say), and the next
-    run starts and drops the notice. The alert still waiting out its debounce
-    is never sent: the alert pass finds the run and no notice naming the
-    alert, and resolves it. So too after a skipped run whose confirm failed,
+    run starts and releases the notice. The alert still waiting out its
+    debounce is never sent: the alert pass finds the run, and the notice
+    released, and resolves it. So too after a skipped run whose confirm failed,
     or that the scheduler stopped under before its confirm."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         key = schedule.input_credentials[field]
@@ -189,7 +189,9 @@ async def test_a_run_that_starts_again_keeps_the_alert_from_being_sent(
         [run] = await get_graph_executions(graph_id=graph.id, user_id=owner)
         assert run.trigger_ref == schedule.id
         [resumed] = await _schedules(owner, graph)
-        assert resumed.runs_skipped is None
+        assert resumed.runs_skipped is not None
+        assert resumed.runs_skipped.state == "released"
+        assert resumed.skipped_runs is None
         assert await _flush_alerts(owner) == []
         assert [row.status for row in await _alerts(owner)] == [
             AlertConditionStatus.RESOLVED
@@ -328,7 +330,8 @@ async def test_an_alert_a_run_outlived_is_never_sent_though_its_release_was_lost
             AlertConditionStatus.RESOLVED
         ]
         [released] = await _schedules(owner, graph)
-        assert released.runs_skipped is None
+        assert released.runs_skipped is not None
+        assert released.runs_skipped.state == "released"
 
 
 @pytest.mark.asyncio(loop_scope="session")

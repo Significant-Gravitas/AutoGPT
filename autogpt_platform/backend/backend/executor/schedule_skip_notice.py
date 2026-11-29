@@ -15,7 +15,9 @@ from backend.notifications.alert_causes import ScheduleProblem
 
 # raising: written, its alert not raised yet (or the raise failed).
 # told: its alert is raised.
-NoticeState = Literal["raising", "told"]
+# released: a run started, so the notice is over. It is kept so that a notice
+#   write sent again from before that run finds it changed and is refused.
+NoticeState = Literal["raising", "told", "released"]
 
 
 class RunsSkipped(BaseModel):
@@ -40,9 +42,9 @@ class SkippedRunsView(BaseModel):
 
 
 def skipped_runs_view(notice: RunsSkipped | None) -> SkippedRunsView | None:
-    """Shown while runs are being skipped. A problem this build has no copy
-    for is shown as nothing."""
-    if notice is None:
+    """Shown while runs are being skipped, not once a run has started. A
+    problem this build has no copy for is shown as nothing."""
+    if notice is None or notice.state == "released":
         return None
     try:
         return SkippedRunsView.model_validate(
