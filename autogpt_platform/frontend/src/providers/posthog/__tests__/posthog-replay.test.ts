@@ -1,3 +1,4 @@
+import { REDACTED } from "@/lib/credential-paths";
 import type { CapturedNetworkRequest } from "posthog-js";
 import { describe, expect, it } from "vitest";
 import { maskCapturedNetworkRequest } from "../posthog-replay";
@@ -14,6 +15,27 @@ function request(name: string): CapturedNetworkRequest {
 }
 
 describe("maskCapturedNetworkRequest", () => {
+  it("masks a secret an address carries in its path", () => {
+    expect(
+      maskCapturedNetworkRequest(
+        request("https://platform.example.com/share/chat/s-1?utm=a"),
+      ).name,
+    ).toBe(`https://platform.example.com/share/chat/${REDACTED}`);
+  });
+
+  it("masks a secret a header's URL carries", () => {
+    const masked = maskCapturedNetworkRequest({
+      ...request("https://platform.example.com/api/me"),
+      responseHeaders: {
+        location: "https://platform.example.com/reset-password?token=t0k3n",
+      },
+    });
+
+    expect(masked.responseHeaders).toEqual({
+      location: `https://platform.example.com/reset-password?token=${REDACTED}`,
+    });
+  });
+
   it("keeps a request's address and drops its query string", () => {
     expect(
       maskCapturedNetworkRequest(

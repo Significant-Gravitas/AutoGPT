@@ -28,6 +28,11 @@ type Props = {
   onCredentialChange: (key: string, value?: CredentialsMetaInput) => void;
   /** Called instead of onCredentialChange for a key the view picks itself. */
   onAutoSelect?: (key: string, value: CredentialsMetaInput) => void;
+  /**
+   * Called instead of onCredentialChange for a change a field's picker makes
+   * by itself, as when it lets go of a key it can't offer.
+   */
+  onPickerChange?: (key: string, value?: CredentialsMetaInput) => void;
   /** The credentials picked on the workflow's steps; a field starts on the user's own key among them. */
   nodeCredentials?: CredentialsMetaInput[];
   /** The steps' keys couldn't be read: a field the user has a key of their own for is left for them to pick. */
@@ -45,6 +50,7 @@ export function CredentialsGroupedView({
   inputValues,
   onCredentialChange,
   onAutoSelect,
+  onPickerChange,
   nodeCredentials = NO_NODE_CREDENTIALS,
   nodeCredentialsUnknown = false,
   clearedFields = NO_CLEARED_FIELDS,
@@ -87,6 +93,9 @@ export function CredentialsGroupedView({
         onSelectCredentials={(value) => {
           handleFieldChange(key, value);
         }}
+        onAutoSelectCredentials={
+          onPickerChange && ((value) => onPickerChange(key, value))
+        }
         siblingInputs={inputValues}
         isOptional={isOptional}
         autoSelect={autoSelect}
