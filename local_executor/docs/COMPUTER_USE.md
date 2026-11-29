@@ -22,13 +22,13 @@ the permission checks use. A shim installed from the platform's setup card
 doesn't have them. Add them to the install you have. On Linux and Windows:
 
 ```bash
-pipx inject autogpt-local-executor "cua-driver==0.38.0"
+pipx inject --force autogpt-local-executor "cua-driver==0.38.0"
 ```
 
 On macOS:
 
 ```bash
-pipx inject autogpt-local-executor "cua-driver==0.38.0" "pyobjc-framework-ApplicationServices>=10.0" "pyobjc-framework-Cocoa>=10.0" "pyobjc-framework-Quartz>=10.0"
+pipx inject --force autogpt-local-executor "cua-driver==0.38.0" "pyobjc-framework-ApplicationServices>=10.0" "pyobjc-framework-Cocoa>=10.0" "pyobjc-framework-Quartz>=10.0"
 ```
 
 `autogpt-shim doctor` and the shim's own errors print the one for the
@@ -38,6 +38,12 @@ leaves an installed package as it is, whatever it was installed from, so
 the shim stays at the revision your deployment pins. What pipx recorded
 the shim was installed from stays too: a later `pipx reinstall` installs
 the shim from that record and adds the same packages back.
+
+The `--force` is `pipx inject`'s, and is about the packages the command
+names, not the shim. Without it pipx leaves a package the environment
+already has as it is, at whatever version, and still reports success: a
+cua-driver of another version, which the shim refuses, would still be
+there afterwards. With it, that driver is replaced by the pinned one.
 
 Two ways that look simpler change what is installed, now or later:
 

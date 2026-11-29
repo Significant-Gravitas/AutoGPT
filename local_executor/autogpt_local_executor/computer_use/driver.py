@@ -66,8 +66,15 @@ def computer_use_install(platform: str | None = None) -> str:
     was `pipx install --force` on the repository with no revision, which
     replaced the shim with whatever was on the default branch; `pipx
     install` without --force does nothing for a package pipx already has.
-    docs/COMPUTER_USE.md says the same, and tests/test_install_hint.py
-    holds the hint to it.
+
+    `pipx inject` has a --force of its own, which is about the packages it
+    is given and never the shim, and the hint gives it. Without it pipx
+    leaves a package the environment already has as it is, whatever its
+    version, and exits 0: a driver of another version, which the shim
+    refuses, was still there after the hint. With it the packages are
+    installed as named; ones already there at those versions stay as they
+    are. docs/COMPUTER_USE.md says the same, and
+    tests/test_install_hint.py holds the hint to it, with pipx itself.
 
     Double quotes, which cmd.exe, PowerShell and POSIX shells all take
     (the text has no $, backtick or !, and `>` and `=` inside them are
@@ -76,7 +83,9 @@ def computer_use_install(platform: str | None = None) -> str:
     packages: tuple[str, ...] = COMPUTER_USE_PACKAGES
     if (sys.platform if platform is None else platform) == "darwin":
         packages += COMPUTER_USE_PACKAGES_MACOS
-    return "pipx inject autogpt-local-executor " + " ".join(f'"{package}"' for package in packages)
+    return "pipx inject --force autogpt-local-executor " + " ".join(
+        f'"{package}"' for package in packages
+    )
 
 
 # The hint for the computer this runs on.
