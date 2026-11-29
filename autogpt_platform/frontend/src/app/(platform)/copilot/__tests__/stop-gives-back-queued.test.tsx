@@ -248,6 +248,37 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     expect(screen.queryAllByText("Queued")).toEqual([]);
   }, 20_000);
 
+  it("a follow-up still being sent at the Stop goes back to the composer when the re-read fails", async () => {
+    const { buffer } = await ottoAnswers();
+    const send = hold();
+    buffer.sendGate = send.until;
+    await sendFollowUp();
+    await waitFor(() => expect(buffer.messages).toEqual([QUEUED]));
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    // The backend is briefly unreachable, so the re-read at the Stop fails.
+    buffer.peeksFail = true;
+    const rejections = recordUnhandledRejections();
+    try {
+      await clickStop();
+      await waitFor(() => expect(buffer.peeksFailed).toBeGreaterThan(0), {
+        timeout: 5000,
+      });
+      send.release();
+      await screen.findByText("Queued");
+      cancel.release();
+
+      await waitFor(() => expect(composer().value).toBe(QUEUED), {
+        timeout: 5000,
+      });
+      expect(screen.queryByText("Queued")).toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(rejections.reasons).toEqual([]);
+    } finally {
+      rejections.stop();
+    }
+  }, 20_000);
+
   it("a follow-up given back after a switch to another chat stays with the stopped chat", async () => {
     const { buffer, host } = await queueAFollowUpWhileOttoAnswers();
     const cancel = hold();
@@ -320,6 +351,9 @@ function serverPendingBuffer() {
     // False when the cancel's own step failed and it can't say what it took.
     discardsKnown: true,
     cancelReason: null as string | null,
+    // True while the backend is unreachable: a re-read gets the proxy's 502.
+    peeksFail: false,
+    peeksFailed: 0,
     // A re-read reads the buffer when asked and answers once this resolves.
     peekGate: Promise.resolve(),
     // The cancel also answers only after the send.
@@ -338,6 +372,10 @@ function serverPendingBuffer() {
       });
     }),
     http.get(`${PROXIED_SESSION_URL}/messages/pending`, async () => {
+      if (buffer.peeksFail) {
+        buffer.peeksFailed += 1;
+        return HttpResponse.json({ detail: "fetch failed" }, { status: 502 });
+      }
       buffer.peeksAsked += 1;
       const asked = buffer.peeksAsked;
       const messages = buffer.messages;
@@ -359,6 +397,13 @@ function serverPendingBuffer() {
     }),
   );
   return buffer;
+}
+
+function recordUnhandledRejections() {
+  const reasons: unknown[] = [];
+  const record = (reason: unknown) => reasons.push(reason);
+  process.on("unhandledRejection", record);
+  return { reasons, stop: () => process.off("unhandledRejection", record) };
 }
 
 function hold() {
