@@ -106,8 +106,12 @@ product does what the user expects.
     one of those pages, instead of failing, in every browser it watches:
     the journey's own, each `asAnotherPerson` one, the run-sharing
     journey's visitor and each page the route crawl opens. The note is an
-    annotation, `known bug seen`, with `#<issue> on <url>: <error>`, so the
-    report still shows each one and you can count them.
+    annotation, `known bug seen`, with `#<issue> on <path>: <error>`, so the
+    report still shows each one. The guard notes reports, one note each,
+    from whichever tab: an error the browser reported both as a page error
+    and as a `console.error` would make two. A hydration error is reported as
+    a page error alone (Next's production build hands it to `reportError`),
+    so each #16925 note is one occurrence.
   - A note is not an error, and CI's report validator counts only errors: a
     pinned test that also notes one still fails on its pin alone, and a note
     excuses no other error.
@@ -236,8 +240,13 @@ page it opened and found broken still fails.
   run. Add it to `INTERMITTENT_BUGS` (see **Intermittent bugs** above), with
   the pages it has been seen on. On those pages the guard notes its errors,
   and the crawl does the same for a problem its own checks find, with a
-  `known bug seen` annotation rather than a failure. On any other page it
-  still fails, until that page is added with the run that showed it there.
+  `known bug seen` annotation rather than a failure. Each is matched against
+  the page it happened on, never the path the visit opened: what the checks
+  found, against the page they ran on, where the visit's tab ended up; what
+  the guard collected, as the guard decided it, against the page each error
+  came from. On any other
+  page it still fails, until that page is added with the run that showed it
+  there.
 
 ## Run locally
 
@@ -391,6 +400,59 @@ period end. The helpers are in `fake-stripe.ts`:
 They skip against a deployed app, whose Stripe is real (test mode on
 previews).
 
+### Reading email: the fake Postmark
+
+`docker-compose.journeys.yml` points the backend's Postmark client at the
+scripted model too (its "Fake Postmark" section, `POSTMARK_API_URL`), so every
+email the stack sends stays in it: notifications, and Better Auth's reset and
+verification emails, which the frontend hands to the backend's mailer. A
+journey reads what was sent with `fake-postmark.ts`:
+
+```ts
+const user = await provisionNewJourneyUser(page, {
+  emailDomain: CAPTURED_EMAIL_DOMAIN,
+});
+// … the step that sends it …
+const [email] = await waitForEmails(user.email, 1, {
+  matching: (sent) => sent.subject === "Reset your AutoGPT Platform password",
+});
+await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
+```
+
+- **Sign the user up at `CAPTURED_EMAIL_DOMAIN`.** The backend never mails
+  `@previews.agpt.co`, the journey users' domain against a deployed app, and
+  `PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN` can name any other.
+- `waitForEmails(address, count, { matching, timeout })` waits for `count`
+  emails to the address, counting only those `matching` picks out, and
+  returns them oldest first. It fails when the deadline passes first, and
+  when more than `count` have arrived. A copy can still arrive after it
+  returns, so read `capturedEmails(address)` again once the journey's steps
+  are done, to check the email went once.
+- The default deadline (15 s) suits auth email, which is sent while the
+  request that asked for it is answered. A notification email waits in
+  RabbitMQ for the notification service, so give it
+  `timeout: QUEUED_EMAIL_TIMEOUT_MS`.
+- Each email has `to`, `cc`, `bcc`, `subject`, `tag` (the notification type,
+  `auth` or `owner_email`), `text_body`, `html_body` and `headers`.
+- `emailLink(email, pattern)` returns the one link `pattern` matches. It must
+  be in the plain-text part, and the HTML part must link there and nowhere
+  else matching.
+- `forgetCapturedEmails(address)` empties the address's inbox.
+- **Product email** (Marketplace reviews, Alerts, Briefings) goes only to an
+  address its owner has verified, on a plan: journey users have one; verify
+  the address the way `verifyAddress` in `email-journey.spec.ts` does.
+- An absence ("no email once it's switched off") needs a sign that the
+  sender has worked past it, and none is exact: a skipped notification
+  leaves no trace, and the notification queue runs ten handlers at once, so
+  a later email doesn't strictly follow it. `email-journey.spec.ts` waits
+  for another user's email, sent after a few more steps, and says so in a
+  comment. Such a check can miss a regression in a rare run; it never fails
+  a working one.
+
+They skip against a deployed app, whose email is real.
+`email-journey.spec.ts` checks a password reset and a Marketplace review's
+email this way.
+
 ### Projects: `hosted` and `selfhost`
 
 `selfhost-journey.spec.ts` asserts that nothing hosted-only exists (no
@@ -521,6 +583,6 @@ Differences from hosted that are still open:
 | `BEHAVE_AS`        | `LOCAL` on both sides; the frontend's is build time                                                                                                                                                                                       | `CLOUD`                                                                        |
 | Pods               | One `executor`, one `copilot_executor`                                                                                                                                                                                                    | Many                                                                           |
 | Frontend runtime   | Next.js standalone server in Docker                                                                                                                                                                                                       | Vercel (body size limits, edge routing)                                        |
-| External services  | No OAuth providers, Postmark or E2B; Stripe is the fake in the scripted model; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                                                                              | Real                                                                           |
+| External services  | No OAuth providers or E2B; Stripe and Postmark are fakes in the scripted model; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                                                                             | Real                                                                           |
 | LLM keys           | None; blocks that need platform credentials fail. Anthropic clients point at the scripted model, so a block run with the user's own Anthropic key reaches it                                                                              | Platform keys                                                                  |
 | Origin             | `http://localhost:3000`                                                                                                                                                                                                                   | HTTPS                                                                          |
