@@ -25,9 +25,18 @@ describe("localExecutorDeployment", () => {
       "https://app.example.com",
     );
     expect(deployment.installCommands).toEqual({
-      unix: "curl -fsSL 'https://app.example.com/local-pc/install.sh' | sh",
+      unix: "curl --proto '=https' --tlsv1.2 -fsSL 'https://app.example.com/local-pc/install.sh' | sh",
       powerShell: "irm 'https://app.example.com/local-pc/install.ps1' | iex",
     });
+  });
+
+  it("holds curl to HTTPS wherever the page is on HTTPS, this computer too", () => {
+    expect(
+      localExecutorDeployment("/api", "https://localhost:3000").installCommands
+        ?.unix,
+    ).toBe(
+      "curl --proto '=https' --tlsv1.2 -fsSL 'https://localhost:3000/local-pc/install.sh' | sh",
+    );
   });
 
   it.each([

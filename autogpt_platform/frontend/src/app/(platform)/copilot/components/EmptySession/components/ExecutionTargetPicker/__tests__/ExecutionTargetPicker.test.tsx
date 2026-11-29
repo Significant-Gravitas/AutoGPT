@@ -397,7 +397,7 @@ describe("ExecutionTargetPicker", () => {
 
     expect(
       await screen.findByText(
-        "curl -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh",
+        "curl --proto '=https' --tlsv1.2 -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh",
       ),
     ).toBeDefined();
     expect(

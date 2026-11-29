@@ -13,8 +13,13 @@ function installCommandsFrom(frontendOrigin: string) {
   }
   const script = new URL("/local-pc/install.sh", page).toString();
   const powerShellScript = new URL("/local-pc/install.ps1", page).toString();
+  // -L follows a redirect to plain HTTP too, unless curl is held to HTTPS.
+  const curl =
+    page.protocol === "https:"
+      ? "curl --proto '=https' --tlsv1.2 -fsSL"
+      : "curl -fsSL";
   return {
-    unix: `curl -fsSL ${shellArgument(script)} | sh`,
+    unix: `${curl} ${shellArgument(script)} | sh`,
     powerShell: `irm ${shellArgument(powerShellScript)} | iex`,
   };
 }
