@@ -9,6 +9,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.llm_attribution import set_turn_impersonated, set_turn_trace_id
@@ -140,6 +141,12 @@ def test_mixed_vendor_fallback_keeps_openrouters_routing(
             '["google-vertex/global", "anthropic"]',
             ["google-vertex/global", "anthropic"],
         ),
+        ('["anthropic"]\n', ["anthropic"]),
+        (
+            '\t[\n "google-vertex\\/global", "anthropic"\n]\n',
+            ["google-vertex/global", "anthropic"],
+        ),
+        ("[]\n", []),
         ("anthropic", ["anthropic"]),
         ("", []),
         ("[]", []),
@@ -162,6 +169,16 @@ def test_the_provider_order_reads_from_the_environment_in_either_spelling(
     monkeypatch.setenv("CHAT_OPENROUTER_PROVIDER_ORDER", value)
 
     assert _config().openrouter_provider_order == order
+
+
+@pytest.mark.parametrize("value", ['["anthropic",]', "[1]", '[["anthropic"]]'])
+def test_invalid_json_provider_lists_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, value: str
+):
+    monkeypatch.setenv("CHAT_OPENROUTER_PROVIDER_ORDER", value)
+
+    with pytest.raises(ValidationError, match="openrouter_provider_order"):
+        _config()
 
 
 def test_an_empty_provider_order_leaves_routing_to_openrouter(

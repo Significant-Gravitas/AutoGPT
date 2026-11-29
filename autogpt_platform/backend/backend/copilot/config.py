@@ -1,5 +1,6 @@
 """Configuration management for chat system."""
 
+import json
 import logging
 import os
 from typing import Annotated, Literal
@@ -1185,11 +1186,12 @@ class ChatConfig(BaseSettings):
     @field_validator("openrouter_provider_order", mode="before")
     @classmethod
     def split_openrouter_provider_order(cls, v):
-        """Read the environment's comma-separated list. A JSON-style list
-        (``["a", "b"]``) reads the same, so neither spelling can stop the
-        backend from starting."""
+        """Read a comma-separated provider list or a JSON array."""
         if isinstance(v, str):
-            names = (name.strip().strip("\"'") for name in v.strip("[] ").split(","))
+            v = v.strip()
+            if v.startswith("["):
+                return json.loads(v)
+            names = (name.strip().strip("\"'") for name in v.split(","))
             return [name for name in names if name]
         return v
 
