@@ -275,6 +275,8 @@ def test_pool_mode_and_limits_preserve_unrelated_query_values(pool_mode):
         **os.environ,
         "DATABASE_URL": "postgresql://u:p@pooler.example.com:6543/postgres"
         "?pgbouncer=true&options=&options=-csearch_path%3Dplatform"
+        "&socket_timeout=0&max_connection_lifetime=0&max_idle_connection_lifetime=60"
+        "&application_name=&sslpassword=&custom_option="
         "&connection_limit=1&connection_limit=2&connect_timeout=1"
         "&pool_timeout=1&statement_cache_size=1",
         "DB_POOL_MODE": pool_mode,
@@ -296,7 +298,9 @@ def test_pool_mode_and_limits_preserve_unrelated_query_values(pool_mode):
     pgbouncer = "" if pool_mode == "session" else "pgbouncer=true&"
     assert printed.stdout.strip().splitlines()[-1] == (
         f"postgresql://u:p@pooler.example.com:{port}/postgres?{pgbouncer}"
-        "options=&options=-csearch_path%3Dplatform&connection_limit=4"
+        "options=&options=-csearch_path%3Dplatform"
+        "&socket_timeout=0&max_connection_lifetime=0&max_idle_connection_lifetime=60"
+        "&application_name=&sslpassword=&custom_option=&connection_limit=4"
         "&connect_timeout=5&pool_timeout=6&statement_cache_size=7"
     )
 

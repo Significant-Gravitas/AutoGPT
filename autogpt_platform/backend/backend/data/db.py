@@ -18,10 +18,21 @@ load_dotenv()
 PRISMA_SCHEMA = os.getenv("PRISMA_SCHEMA", "schema.prisma")
 os.environ["PRISMA_SCHEMA_PATH"] = PRISMA_SCHEMA
 
-_NUMERIC_QUERY_PARAMS = {
+_DEFAULTED_QUERY_PARAMS = {
+    "channel_binding",
     "connection_limit",
     "connect_timeout",
+    "host",
+    "max_connection_lifetime",
+    "max_idle_connection_lifetime",
+    "pgbouncer",
     "pool_timeout",
+    "schema",
+    "socket_timeout",
+    "sslaccept",
+    "sslcert",
+    "sslidentity",
+    "sslmode",
     "statement_cache_size",
 }
 
@@ -37,7 +48,7 @@ def add_param(url: str, key: str, value: str) -> str:
     qs = [
         (name, item)
         for name, item in parse_qsl(p.query, keep_blank_values=True)
-        if name != key and (item or name not in _NUMERIC_QUERY_PARAMS)
+        if name != key and (item or name not in _DEFAULTED_QUERY_PARAMS)
     ]
     qs.append((key, value))
     return urlunparse(p._replace(query=urlencode(qs)))
