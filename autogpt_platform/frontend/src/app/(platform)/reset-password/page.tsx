@@ -224,7 +224,7 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
-                disabled={!canSendEmail}
+                disabled={!canChangePassword}
                 type="submit"
                 className="mt-6 w-full"
               >
@@ -258,7 +258,7 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
-                disabled={!canChangePassword || disabled}
+                disabled={!canSendEmail || disabled}
                 type="submit"
                 className="mt-6 w-full"
               >
