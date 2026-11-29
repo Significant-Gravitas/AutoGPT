@@ -101,7 +101,8 @@ export function CollectionTable({
           onCancel={() => setAdding(false)}
         />
       ) : null}
-      <div className="overflow-x-auto rounded-xl bg-surface smooth-shadow-ring-sm">
+      {/* relative: the sr-only header is absolute, and would widen the page past a phone's screen. */}
+      <div className="relative overflow-x-auto rounded-xl bg-surface smooth-shadow-ring-sm">
         <table className="w-full border-collapse text-left">
           <thead className="bg-gradient-to-b from-surface-muted to-surface-hover/50">
             <tr>
