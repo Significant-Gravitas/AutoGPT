@@ -6,13 +6,14 @@ import re
 from html import escape, unescape
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urljoin
 
 import aiohttp
 from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
 from backend.util.html_to_text import BoundedHTML2Text
-from backend.util.request import Requests
+from backend.util.request import Requests, Response
 
 from .base import BaseTool
 from .interview_lookups import (
@@ -179,6 +180,35 @@ def _is_client_rendered_shell(raw_html: str, extracted_text: str) -> bool:
     return bool(_SPA_SHELL_PATTERNS.search(raw_html)) or (
         _SPA_FALLBACK_TEXT in raw_html.lower()
     )
+
+
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_INTERVIEW_MAX_REDIRECTS = 5
+
+
+class _LeftNamedPages(Exception):
+    """An interview's read was sent on to a page the person never named."""
+
+
+async def _read_named_page(
+    client: Requests, session: ChatSession, url: str
+) -> Response:
+    """Read *url* for an interview, following a redirect only while it leads
+    to a page the person named."""
+    for _ in range(_INTERVIEW_MAX_REDIRECTS + 1):
+        response = await client.get(
+            url,
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=INTERVIEW_FETCH_TIMEOUT_S),
+            max_body_bytes=_MAX_DOWNLOAD_BYTES,
+        )
+        location = response.headers.get("location")
+        if response.status not in _REDIRECT_STATUSES or not location:
+            return response
+        url = urljoin(url, location)
+        if not page_was_named(session, url):
+            raise _LeftNamedPages
+    raise _LeftNamedPages
 
 
 class WebFetchTool(BaseTool):
@@ -360,13 +390,11 @@ class WebFetchTool(BaseTool):
             client = Requests(raise_for_status=False, retry_max_attempts=1)
             # One deadline for the whole read: every redirect and lookup.
             async with asyncio.timeout(INTERVIEW_FETCH_TIMEOUT_S):
-                response = await client.get(
-                    url,
-                    timeout=aiohttp.ClientTimeout(total=INTERVIEW_FETCH_TIMEOUT_S),
-                    max_body_bytes=_MAX_DOWNLOAD_BYTES,
-                )
+                response = await _read_named_page(client, session, url)
         except TimeoutError:
             return interview_refusal(session, PAGE_FAILED_MESSAGE, "fetch_timeout")
+        except _LeftNamedPages:
+            return interview_refusal(session, PAGE_FAILED_MESSAGE, "page_moved")
         except ValueError:
             return interview_refusal(session, PAGE_UNREADABLE_MESSAGE, "url_blocked")
         except Exception as e:

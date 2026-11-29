@@ -261,6 +261,62 @@ async def test_an_interview_refuses_a_page_the_person_never_named_without_counti
     assert await counts.keys("*") == []
 
 
+def _redirect(location: str):
+    response = MagicMock()
+    response.headers = {"location": location}
+    response.content = b""
+    response.status = 302
+    return response
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_interview_follows_a_redirect_to_the_same_named_site():
+    client = _page()
+    page = client.get.return_value
+    client.get = AsyncMock(
+        side_effect=[_redirect("https://www.candles.example.com/shop"), page]
+    )
+
+    result = await _fetch(_interview(), client)
+
+    assert isinstance(result, WebFetchResponse)
+    assert [call.args[0] for call in client.get.await_args_list] == [
+        "https://candles.example.com",
+        "https://www.candles.example.com/shop",
+    ]
+    assert all(
+        call.kwargs["allow_redirects"] is False for call in client.get.await_args_list
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_interview_stops_at_a_redirect_to_a_site_the_person_never_named():
+    client = _page()
+    page = client.get.return_value
+    client.get = AsyncMock(
+        side_effect=[_redirect("https://elsewhere.example.org/landing?from=shop"), page]
+    )
+
+    result = await _fetch(_interview(), client)
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == "That page couldn't be read. Carry on without it."
+    assert "elsewhere" not in result.model_dump_json()
+    assert client.get.await_count == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_interview_gives_up_on_a_page_that_keeps_redirecting():
+    client = MagicMock()
+    client.get = AsyncMock(return_value=_redirect("/again"))
+
+    result = await _fetch(_interview(), client)
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == "That page couldn't be read. Carry on without it."
+    assert client.get.await_count == 6
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_pages_never_named_leave_both_reads_for_pages_that_were():
     session = _interview()
