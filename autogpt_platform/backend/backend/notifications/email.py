@@ -272,7 +272,7 @@ def _postmark_api_url() -> str:
             " in production (APP_ENV=prod, BEHAVE_AS=cloud): any other root would"
             " be sent the server token and every auth email. Unset it."
         )
-    logger.warning("Postmark API requests go to %s, not Postmark", api_url)
+    logger.warning(f"Postmark API requests go to {api_url}, not Postmark")
     return api_url
 
 
