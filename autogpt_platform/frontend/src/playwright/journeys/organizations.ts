@@ -326,6 +326,7 @@ export function staleShowings(
 ) {
   const problems: string[] = [];
   let cleared = false;
+  let seenStale = false;
   for (const { org: active, cards } of timeline) {
     if (active !== org.id) continue;
     const showsStale = cards.includes(stale.libraryAgentID);
@@ -334,9 +335,10 @@ export function staleShowings(
       problems.push(`${stale.name} beside ${fresh.name}`);
     } else if (showsStale && cleared) {
       problems.push(`${stale.name} back after the list had cleared`);
-    } else if (showsFresh && !cleared) {
+    } else if (showsFresh && seenStale && !cleared) {
       problems.push(`${stale.name} kept on show until ${fresh.name} came`);
     }
+    if (showsStale) seenStale = true;
     if (!showsStale) cleared = true;
   }
   return problems;
