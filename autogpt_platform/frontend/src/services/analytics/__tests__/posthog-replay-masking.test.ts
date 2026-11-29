@@ -1,6 +1,7 @@
 import { REDACTED } from "@/lib/credential-paths";
 import type { CapturedNetworkRequest } from "posthog-js";
-import { describe, expect, it } from "vitest";
+import { record } from "posthog-js/rrweb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   maskRecordedAttribute,
   maskRecordedRequest,
@@ -124,6 +125,46 @@ describe("maskRecordedAttribute", () => {
     expect(
       fastestOfThree(() => maskRecordedAttribute("href", long)),
     ).toBeLessThan(50);
+  });
+});
+
+// The rrweb build posthog-js records with, so a recording is checked as it is
+// made, not only the function it calls.
+describe("a session replay's recording", () => {
+  beforeEach(() => {
+    // happy-dom names DOMTokenList without defining it; rrweb's start-up
+    // polyfill reads its prototype.
+    vi.stubGlobal("DOMTokenList", function DOMTokenList() {});
+  });
+
+  afterEach(() => {
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+  });
+
+  it("masks the secrets in the page it snapshots, and in an attribute changed later", async () => {
+    document.body.innerHTML =
+      '<a href="/link/l1nk-t0k3n">Set up</a><img alt="" src="https://storage.example.com/f.png?X-Amz-Signature=abc">';
+    const recorded: unknown[] = [];
+    const stop = record({
+      emit: (event) => recorded.push(event),
+      maskAttributeFn: maskRecordedAttribute,
+    });
+    try {
+      document.querySelector("a")?.setAttribute("href", "/share/s-1");
+      await vi.waitFor(() =>
+        expect(JSON.stringify(recorded)).toContain(`/share/${REDACTED}`),
+      );
+
+      const text = JSON.stringify(recorded);
+      expect(text).toContain(`/link/${REDACTED}`);
+      expect(text).toContain(`X-Amz-Signature=${REDACTED}`);
+      expect(text).not.toContain("l1nk-t0k3n");
+      expect(text).not.toContain("/share/s-1");
+      expect(text).not.toContain("X-Amz-Signature=abc");
+    } finally {
+      stop?.();
+    }
   });
 });
 
