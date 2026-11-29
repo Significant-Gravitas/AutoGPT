@@ -21,26 +21,26 @@ os.environ["PRISMA_SCHEMA_PATH"] = PRISMA_SCHEMA
 
 def add_param(url: str, key: str, value: str) -> str:
     p = urlparse(url)
-    qs = dict(parse_qsl(p.query))
-    qs[key] = value
+    qs = [
+        (name, item)
+        for name, item in parse_qsl(p.query, keep_blank_values=True)
+        if name != key
+    ]
+    qs.append((key, value))
     return urlunparse(p._replace(query=urlencode(qs)))
 
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://localhost:5432")
 
-# Supabase's transaction pooler (port 6543) needs Prisma's pgbouncer mode, which
-# turns Prisma's prepared-statement cache off: there even `SELECT 1` takes about
-# five network round trips. The session pooler (5432) gives each client
-# connection a server connection of its own, so Prisma keeps the cache and a
-# query takes about one. It also holds a server connection for every pooled
-# client connection, so size DB_CONNECTION_LIMIT for it, and leave
-# DB_STATEMENT_CACHE_SIZE unset (0 turns the cache off).
+# Session pooling reserves a server connection per pooled client connection.
+# Size DB_CONNECTION_LIMIT accordingly; DB_STATEMENT_CACHE_SIZE=0 disables
+# Prisma's prepared-statement cache.
 TRANSACTION_POOLER_PORT = 6543
 SESSION_POOLER_PORT = 5432
 
 
 def session_pooler_url(url: str) -> str:
-    """*url* moved from the transaction pooler to the session pooler."""
+    """Change port 6543 to 5432 and remove pgbouncer on every port."""
     p = urlparse(url)
     qs = [
         (key, value)
@@ -54,7 +54,11 @@ def session_pooler_url(url: str) -> str:
 
 
 DB_POOL_MODE = os.getenv("DB_POOL_MODE", "")
+SESSION_POOLER_PORT_REWRITTEN = False
 if DB_POOL_MODE == "session":
+    SESSION_POOLER_PORT_REWRITTEN = (
+        urlparse(DATABASE_URL).port == TRANSACTION_POOLER_PORT
+    )
     DATABASE_URL = session_pooler_url(DATABASE_URL)
 
 CONN_LIMIT = os.getenv("DB_CONNECTION_LIMIT")
@@ -127,10 +131,21 @@ async def connect():
     if not prisma.is_connected():
         raise ConnectionError("Failed to connect to Prisma.")
 
-    # Said at connect, not at import: logging isn't set up yet when this module
-    # loads, and a mistyped mode would otherwise look like no speed-up at all.
+    # Log at connect, after logging is configured.
     if DB_POOL_MODE == "session":
-        logger.info("Connected through Supabase's session pooler (DB_POOL_MODE)")
+        if SESSION_POOLER_PORT_REWRITTEN:
+            logger.info(
+                "DB_POOL_MODE=session: rewrote database port %s to %s "
+                "and removed pgbouncer",
+                TRANSACTION_POOLER_PORT,
+                SESSION_POOLER_PORT,
+            )
+        else:
+            logger.warning(
+                "DB_POOL_MODE=session: database port was not %s; kept the configured "
+                "endpoint and removed pgbouncer. Verify it supports session pooling.",
+                TRANSACTION_POOLER_PORT,
+            )
     elif DB_POOL_MODE:
         logger.warning(
             f"Ignored DB_POOL_MODE={DB_POOL_MODE!r}: the only mode is 'session'"
