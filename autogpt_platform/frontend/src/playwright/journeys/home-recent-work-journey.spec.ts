@@ -5,6 +5,7 @@ import {
   deleteEverySchedule,
   deleteSchedule,
   deleteScheduleInLibrary,
+  FAILING_STEP,
   finishOttosGreeting,
   groupsListing,
   issue,
@@ -106,8 +107,8 @@ test.describe("Home recent work journey", () => {
         ).toHaveCount(1);
         markedFailed[runID] = await markedFailedOnHome(runRow(group, runID));
       }
-      // A row marks only a failure, so the card's count is what says both
-      // runs completed.
+      // A plain completion has no mark of its own, so the card's count is
+      // what says both runs completed.
       expect(
         markedFailed,
         "Home should mark a run failed only where the Library shows it failed",
@@ -134,6 +135,57 @@ test.describe("Home recent work journey", () => {
         "Home should call the group by the workflow's name",
       );
       expect(shown, pinned).toBe(workflow.name);
+    },
+  );
+
+  test(
+    "a run whose step failed is listed on Home as completed with errors, as the Library shows it, and not counted as a plain completion",
+    { annotation: issue(17488) },
+    async ({ page, journeyUser: _user }) => {
+      const workflow = await createWorkflow(
+        page,
+        "Journey failed step",
+        FAILING_STEP,
+      );
+      const { runID } = await startTask(
+        page,
+        workflow,
+        await openRunDialog(page, workflow),
+      );
+      const run = await waitForRunToEnd(page, workflow, runID);
+      expect(run.status, "a failed step should not fail its run").toBe(
+        "COMPLETED",
+      );
+
+      await page.reload();
+      expect(
+        await statusInLibrary(page, runID),
+        "the Library should show the run completed with errors",
+      ).toBe("completed with errors");
+
+      const card = await openHome(page);
+      const row = runRow(workflowGroup(card, workflow), runID);
+      await expect(row, "Home should list the run once").toHaveCount(1);
+      await expect(
+        row.getByRole("img", { name: "Completed with errors", exact: true }),
+        "Home should mark the run completed with errors, as the Library does",
+      ).toBeVisible();
+      await expect(
+        row.getByText("1 step failed", { exact: true }),
+        "Home should say how many of the run's steps failed",
+      ).toBeVisible();
+      expect(
+        await markedFailedOnHome(row),
+        "Home should not mark the run failed: it completed",
+      ).toBe(false);
+      await expect(
+        card.getByText("1 completed with errors", { exact: true }),
+        "Home should count the run completed with errors",
+      ).toBeVisible();
+      await expect(
+        card.getByText("0 completed", { exact: true }),
+        "Home should not count the run a plain completion",
+      ).toBeVisible();
     },
   );
 
