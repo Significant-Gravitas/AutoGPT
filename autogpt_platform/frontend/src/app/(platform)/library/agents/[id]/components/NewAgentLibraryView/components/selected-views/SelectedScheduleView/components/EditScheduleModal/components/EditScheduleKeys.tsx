@@ -14,6 +14,23 @@ interface Props {
 }
 
 export function EditScheduleKeys({ scheduleKeys, inputValues, error }: Props) {
+  // Under every state of the section: a notice can hold a key change too
+  return (
+    <div className="flex flex-col gap-4">
+      <KeysContent scheduleKeys={scheduleKeys} inputValues={inputValues} />
+      {error ? (
+        <Text variant="small" tone="danger" role="alert">
+          {error}
+        </Text>
+      ) : null}
+    </div>
+  );
+}
+
+function KeysContent({
+  scheduleKeys,
+  inputValues,
+}: Pick<Props, "scheduleKeys" | "inputValues">) {
   if (scheduleKeys.hasVersionError) {
     return (
       <KeysErrorNotice
@@ -27,7 +44,12 @@ export function EditScheduleKeys({ scheduleKeys, inputValues, error }: Props) {
   if (scheduleKeys.hasSavedKeysError) {
     return (
       <KeysErrorNotice
-        text="Couldn't load your saved keys. Saving keeps this schedule's keys as they are."
+        text={
+          scheduleKeys.hasKeyChanges
+            ? "Couldn't load your saved keys, so your key change can't be saved yet."
+            : "Couldn't load your saved keys. Saving keeps this schedule's keys as they are."
+        }
+        isRetrying={scheduleKeys.isRetryingSavedKeys}
         onRetry={
           scheduleKeys.canRetrySavedKeys
             ? scheduleKeys.handleRetrySavedKeys
@@ -48,7 +70,7 @@ export function EditScheduleKeys({ scheduleKeys, inputValues, error }: Props) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <>
       {scheduleKeys.deletedKeys.length > 0 ? (
         <Alert variant="warning">
           <AlertDescription>
@@ -75,11 +97,6 @@ export function EditScheduleKeys({ scheduleKeys, inputValues, error }: Props) {
         clearedFields={scheduleKeys.clearedFields}
         fieldsToPick={scheduleKeys.fieldsToPick}
       />
-      {error ? (
-        <Text variant="small" tone="danger" role="alert">
-          {error}
-        </Text>
-      ) : null}
-    </div>
+    </>
   );
 }

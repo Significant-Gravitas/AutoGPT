@@ -7,6 +7,10 @@ type Keys = Record<string, CredentialsMetaInput>;
 /** The keys the dialog shows for a schedule, and who changed them. */
 export interface ScheduleKeysForm {
   scheduleId: string;
+  /** The schedule's keys as the form last checked them, or null while they're
+   *  to be checked again. When the schedule's keys move on, the form follows
+   *  them. */
+  baseKeys: Keys | null;
   deletedKeys: DeletedKey[];
   /** What the fields show: the schedule's keys that still exist, then the
    *  user's picks and the pickers' own changes. */
@@ -31,9 +35,11 @@ export function startScheduleKeysForm(
   keysUnread = false,
 ): ScheduleKeysForm {
   const deletedFields = new Set(deletedKeys.map(({ field }) => field));
-  const keys = Object.entries(schedule.input_credentials ?? {});
+  const baseKeys = schedule.input_credentials ?? {};
+  const keys = Object.entries(baseKeys);
   return {
     scheduleId: schedule.id,
+    baseKeys,
     deletedKeys,
     credentials: Object.fromEntries(
       keys.filter(([field]) => !deletedFields.has(field)),
@@ -49,12 +55,51 @@ export function startScheduleKeysForm(
   };
 }
 
+/**
+ * The form on the schedule's keys as they are now, checked as when the dialog
+ * opens. The user's picks stay. A picker's own change stays while its field
+ * still has the key it moved off; otherwise the field takes its new key.
+ */
+export function followScheduleKeys(
+  form: ScheduleKeysForm,
+  schedule: GraphExecutionJobInfo,
+  deletedKeys: DeletedKey[],
+  keysUnread = false,
+): ScheduleKeysForm {
+  const next = startScheduleKeysForm(schedule, deletedKeys, keysUnread);
+  const stored = schedule.input_credentials ?? {};
+  const pickerFields = form.pickerFields.filter(
+    (field) =>
+      form.baseKeys !== null &&
+      form.baseKeys[field]?.id === stored[field]?.id &&
+      !Object.hasOwn(next.fieldsToPick, field),
+  );
+  const credentials = [...form.userFields, ...pickerFields].reduce(
+    (keys, field) => withKey(keys, field, form.credentials[field]),
+    next.credentials,
+  );
+  return { ...next, credentials, userFields: form.userFields, pickerFields };
+}
+
+/** Whether the form was checked against the schedule's keys as they are now. */
+export function isUpToDate(
+  form: ScheduleKeysForm,
+  schedule: GraphExecutionJobInfo,
+) {
+  return (
+    form.baseKeys !== null &&
+    fingerprint(form.baseKeys) === getKeysFingerprint(schedule)
+  );
+}
+
+/** The form, to check the schedule's keys again. */
+export function checkKeysAgain(form: ScheduleKeysForm): ScheduleKeysForm {
+  return { ...form, baseKeys: null };
+}
+
 /** What the schedule's keys are, by field, as one string an effect can watch. */
 export function getKeysFingerprint(schedule: GraphExecutionJobInfo) {
-  return Object.entries(schedule.input_credentials ?? {})
-    .map(([field, key]) => `${field}=${key.id}`)
-    .sort()
-    .join("&");
+  return fingerprint(schedule.input_credentials ?? {});
 }
 
 /** The user set a field, to a key or to none. */
@@ -115,6 +160,13 @@ export function getClearedFields(form: ScheduleKeysForm, fields: string[]) {
     (field) =>
       !form.credentials[field] && !Object.hasOwn(form.fieldsToPick, field),
   );
+}
+
+function fingerprint(keys: Keys) {
+  return Object.entries(keys)
+    .map(([field, key]) => `${field}=${key.id}`)
+    .sort()
+    .join("&");
 }
 
 function withKey(keys: Keys, field: string, key?: CredentialsMetaInput) {

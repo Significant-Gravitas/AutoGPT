@@ -89,8 +89,8 @@ export function useEditScheduleModal(
     }
     // Keys go only when the user changed one, so a rename never touches
     // them. Sent, they must leave no required field without a key.
-    const credentials = scheduleKeys.changedCredentials;
-    if (scheduleKeys.saveError) errorsNow.keys = scheduleKeys.saveError;
+    const { credentials, error: keysError } = scheduleKeys.keysSave;
+    if (keysError) errorsNow.keys = keysError;
     setErrors(errorsNow);
     if (Object.keys(errorsNow).length > 0) return;
     updateSchedule({

@@ -8,7 +8,11 @@ import {
   isPlatformKey,
   type SavedKey,
 } from "../../../shared/deleted-keys";
-import type { ScheduleKeysForm } from "./schedule-keys";
+import {
+  hasChangedKeys,
+  isUpToDate,
+  type ScheduleKeysForm,
+} from "./schedule-keys";
 
 /** A picker's own change, as the dialog lists it. */
 export interface PendingKey {
@@ -17,11 +21,35 @@ export interface PendingKey {
   text: string;
 }
 
-const PENDING_KEYS_ERROR =
+export const PENDING_KEYS_ERROR =
   "To save a key change, use the keys shown above or pick other keys.";
+export const KEYS_MOVED_ERROR =
+  "This schedule's keys just changed. Check them above, then save again.";
+export const KEYS_UNREAD_ERROR =
+  "Try again above to save your key change, or cancel to leave the keys as they are.";
+
+/**
+ * What a save sends as the schedule's keys, or why it can't go. Keys go only
+ * once the user changed one, and then all of them: the server replaces the
+ * schedule's keys as a whole.
+ */
+export function getKeysSave(
+  form: ScheduleKeysForm | null,
+  schedule: GraphExecutionJobInfo,
+  fields: Record<string, { credentials_provider?: string[] }>,
+  requiredFields: string[],
+): { credentials?: ScheduleKeysForm["credentials"]; error?: string } {
+  if (!form || !hasChangedKeys(form, schedule)) return {};
+  // Unread, the keys could leave out one the schedule still holds
+  if (form.keysUnread) return { error: KEYS_UNREAD_ERROR };
+  // Until the form follows the schedule's new keys, it shows the old ones
+  if (!isUpToDate(form, schedule)) return { error: KEYS_MOVED_ERROR };
+  const error = getKeysSaveError(form, schedule, fields, requiredFields);
+  return error ? { error } : { credentials: form.credentials };
+}
 
 /** Why a save that changes keys can't go yet, if it can't. */
-export function getKeysSaveError(
+function getKeysSaveError(
   form: ScheduleKeysForm,
   schedule: GraphExecutionJobInfo,
   fields: Record<string, { credentials_provider?: string[] }>,

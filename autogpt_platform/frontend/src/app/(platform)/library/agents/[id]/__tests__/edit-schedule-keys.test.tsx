@@ -219,6 +219,8 @@ interface Setup {
   answerVersionRead?: () => Response;
   // The expert the schedule runs for
   expertId?: string;
+  // What the server waits on before it answers a read of the workflow's runs
+  answerRunsRead?: () => Promise<void> | void;
 }
 
 function setup({
@@ -230,6 +232,7 @@ function setup({
   answerVersionRead = () =>
     HttpResponse.json(graphAt(SCHEDULE_VERSION, fields)),
   expertId,
+  answerRunsRead,
 }: Setup = {}) {
   const schedules: GraphExecutionJobInfo[] = [
     {
@@ -301,14 +304,17 @@ function setup({
         ? answerVersionRead()
         : HttpResponse.json(graphAt(libraryVersion, fields));
     }),
-    getGetV1ListGraphExecutionsMockHandler({
-      executions: [],
-      pagination: {
-        total_items: 0,
-        total_pages: 0,
-        current_page: 1,
-        page_size: 20,
-      },
+    getGetV1ListGraphExecutionsMockHandler(async () => {
+      await answerRunsRead?.();
+      return {
+        executions: [],
+        pagination: {
+          total_items: 0,
+          total_pages: 0,
+          current_page: 1,
+          page_size: 20,
+        },
+      };
     }),
     getGetV2ListPresetsMockHandler({
       presets: [],
@@ -414,6 +420,29 @@ async function rename(dialog: HTMLElement) {
 
 async function save(dialog: HTMLElement) {
   await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+}
+
+function pickerIn(dialog: HTMLElement, provider: string) {
+  return within(dialog).getByRole("combobox", { name: picker(provider) });
+}
+
+// The schedule's keys change elsewhere, as in another tab, and the page reads
+// the schedule again, as it does when its window regains focus
+async function changeKeysElsewhere(
+  { schedules, queryClient }: ReturnType<typeof setup>,
+  keys: Record<string, Key>,
+) {
+  schedules[0] = {
+    ...schedules[0],
+    input_credentials: Object.fromEntries(
+      Object.entries(keys).map(([field, key]) => [field, usedBy(key)]),
+    ),
+  };
+  await act(() =>
+    queryClient.invalidateQueries({
+      queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-1"),
+    }),
+  );
 }
 
 test("switching a schedule's key saves the new key with the schedule, which then shows it", async () => {
@@ -1030,4 +1059,288 @@ test("a schedules refetch that leaves the keys as they were doesn't check them a
   } finally {
     answerRead();
   }
+});
+
+// The keys the page lists, and a Tavily key another tab saves after the page
+// read them
+const LISTED_KEYS = [
+  PLATFORM_KEY,
+  SCHEDULE_KEY,
+  NEW_KEY,
+  TAVILY_KEY,
+  OTHER_TAVILY_KEY,
+];
+const LATE_TAVILY_KEY = savedKey(
+  "late-tavily-key",
+  "tavily",
+  "Late Tavily key",
+);
+const KEYS_SAVED_SINCE = [...LISTED_KEYS, LATE_TAVILY_KEY];
+// The schedule's keys once another tab moves its Tavily key, to a key the page
+// lists or to the one it saved
+const MOVED_TAVILY = {
+  [FIRECRAWL.name]: SCHEDULE_KEY,
+  [TAVILY.name]: OTHER_TAVILY_KEY,
+};
+const MOVED_TO_LATE_KEY = {
+  [FIRECRAWL.name]: SCHEDULE_KEY,
+  [TAVILY.name]: LATE_TAVILY_KEY,
+};
+const KEYS_MOVED_ERROR =
+  "This schedule's keys just changed. Check them above, then save again.";
+
+// A schedule on a Firecrawl key and a Tavily key
+function setupOnTwoKeys(overrides: Setup = {}) {
+  return setup({
+    fields: [FIRECRAWL, TAVILY],
+    scheduleKeys: { [FIRECRAWL.name]: SCHEDULE_KEY, [TAVILY.name]: TAVILY_KEY },
+    savedCredentials: () => LISTED_KEYS,
+    ...overrides,
+  });
+}
+
+test("a key the schedule moved to elsewhere is the one a key change sends, not the one the dialog opened on", async () => {
+  const page = setupOnTwoKeys();
+
+  const dialog = await openEditSchedule();
+  expect(
+    pickerValue(
+      await within(dialog).findByRole("combobox", { name: picker("Tavily") }),
+    ),
+  ).toBe(TAVILY_KEY.id);
+  await changeKeysElsewhere(page, MOVED_TAVILY);
+
+  await waitFor(() =>
+    expect(pickerValue(pickerIn(dialog, "Tavily"))).toBe(OTHER_TAVILY_KEY.id),
+  );
+  await userEvent.selectOptions(pickerIn(dialog, "Firecrawl"), NEW_KEY.id);
+  await save(dialog);
+
+  await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+  expect(page.patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(OTHER_TAVILY_KEY),
+  });
+});
+
+test("the user's pick stays when the schedule's keys move elsewhere, the picked field's included", async () => {
+  const page = setupOnTwoKeys();
+
+  const dialog = await openEditSchedule();
+  await userEvent.selectOptions(
+    await within(dialog).findByRole("combobox", { name: picker("Firecrawl") }),
+    NEW_KEY.id,
+  );
+  await changeKeysElsewhere(page, {
+    [FIRECRAWL.name]: PLATFORM_KEY,
+    [TAVILY.name]: OTHER_TAVILY_KEY,
+  });
+
+  await waitFor(() =>
+    expect(pickerValue(pickerIn(dialog, "Tavily"))).toBe(OTHER_TAVILY_KEY.id),
+  );
+  expect(pickerValue(pickerIn(dialog, "Firecrawl"))).toBe(NEW_KEY.id);
+  await save(dialog);
+
+  await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+  expect(page.patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(OTHER_TAVILY_KEY),
+  });
+});
+
+test("a schedules refetch that leaves the keys as they were keeps the user's pick", async () => {
+  const page = setupOnTwoKeys();
+
+  const dialog = await openEditSchedule();
+  await userEvent.selectOptions(
+    await within(dialog).findByRole("combobox", { name: picker("Firecrawl") }),
+    NEW_KEY.id,
+  );
+  // The schedule's next run moves; its keys don't
+  page.schedules[0] = {
+    ...page.schedules[0],
+    next_run_time: "2030-01-16T09:00:00Z",
+  };
+  await act(() =>
+    page.queryClient.invalidateQueries({
+      queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-1"),
+    }),
+  );
+  expect(
+    (await screen.findAllByText(/January 16, 2030/)).length,
+  ).toBeGreaterThan(0);
+
+  expect(pickerValue(pickerIn(dialog, "Firecrawl"))).toBe(NEW_KEY.id);
+  await save(dialog);
+
+  await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+  expect(page.patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(TAVILY_KEY),
+  });
+});
+
+test("the dialog's own save, read back while the dialog closes, leaves its fields as they were", async () => {
+  // The save reads the runs again before the dialog closes, and that read
+  // waits until the test lets it answer
+  let holdsRuns = false;
+  let answerRuns: () => void = () => {};
+  const runsHeld = new Promise<void>((resolve) => {
+    answerRuns = resolve;
+  });
+  const page = setupOnTwoKeys({
+    answerRunsRead: () => (holdsRuns ? runsHeld : undefined),
+  });
+
+  try {
+    const dialog = await openEditSchedule();
+    const firecrawl = await within(dialog).findByRole("combobox", {
+      name: picker("Firecrawl"),
+    });
+    await userEvent.selectOptions(firecrawl, NEW_KEY.id);
+    holdsRuns = true;
+    await save(dialog);
+
+    // The saved schedule comes back while the dialog waits on the runs
+    await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+    expect(
+      await within(await inputCard()).findByText(NEW_KEY.title),
+    ).toBeDefined();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(screen.getByRole("dialog", { name: "Edit Schedule" })).toBe(dialog);
+    // The same field as before, never swapped for a loading state
+    expect(pickerIn(dialog, "Firecrawl")).toBe(firecrawl);
+    expect(pickerValue(firecrawl)).toBe(NEW_KEY.id);
+    expect(pickerValue(pickerIn(dialog, "Tavily"))).toBe(TAVILY_KEY.id);
+    expect(within(dialog).queryByText(PENDING_NOTICE)).toBeNull();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  } finally {
+    answerRuns();
+  }
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Edit Schedule" })).toBeNull(),
+  );
+});
+
+test("a key the schedule moved to elsewhere that the page doesn't list is read and shown, not called deleted", async () => {
+  // Another tab saved the key after the page read the user's keys
+  const page = setupOnTwoKeys({
+    savedCredentials: (read) => (read === 1 ? LISTED_KEYS : KEYS_SAVED_SINCE),
+  });
+
+  const dialog = await openEditSchedule();
+  expect(
+    pickerValue(
+      await within(dialog).findByRole("combobox", { name: picker("Tavily") }),
+    ),
+  ).toBe(TAVILY_KEY.id);
+  expect(page.credentialReads()).toBe(1);
+  await changeKeysElsewhere(page, MOVED_TO_LATE_KEY);
+
+  await waitFor(() =>
+    expect(pickerValue(pickerIn(dialog, "Tavily"))).toBe(LATE_TAVILY_KEY.id),
+  );
+  expect(page.credentialReads()).toBe(2);
+  expect(within(dialog).queryByText(/was deleted/)).toBeNull();
+  expect(within(dialog).queryByText(PENDING_NOTICE)).toBeNull();
+  await userEvent.selectOptions(pickerIn(dialog, "Firecrawl"), NEW_KEY.id);
+  await save(dialog);
+
+  await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+  expect(page.patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(LATE_TAVILY_KEY),
+  });
+});
+
+test("a key change saved while the dialog checks the schedule's new keys waits for them, then goes with them", async () => {
+  // Another tab saved the key after the page read the user's keys, and the
+  // dialog's read waits until the test lets it answer
+  let answerRead: () => void = () => {};
+  const readHeld = new Promise<void>((resolve) => {
+    answerRead = resolve;
+  });
+  const page = setupOnTwoKeys({
+    savedCredentials: async (read) => {
+      if (read === 1) return LISTED_KEYS;
+      await readHeld;
+      return KEYS_SAVED_SINCE;
+    },
+  });
+
+  try {
+    const dialog = await openEditSchedule();
+    await within(dialog).findByRole("combobox", { name: picker("Tavily") });
+    await changeKeysElsewhere(page, MOVED_TO_LATE_KEY);
+    await waitFor(() => expect(page.credentialReads()).toBe(2));
+
+    // The user picks and saves while the dialog's read is out
+    await userEvent.selectOptions(pickerIn(dialog, "Firecrawl"), NEW_KEY.id);
+    await save(dialog);
+    expect(await within(dialog).findByText(KEYS_MOVED_ERROR)).toBeDefined();
+    expect(page.patchBodies).toHaveLength(0);
+
+    answerRead();
+    await waitFor(() =>
+      expect(pickerValue(pickerIn(dialog, "Tavily"))).toBe(LATE_TAVILY_KEY.id),
+    );
+    expect(pickerValue(pickerIn(dialog, "Firecrawl"))).toBe(NEW_KEY.id);
+    await save(dialog);
+
+    await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+    expect(page.patchBodies[0].credentials).toEqual({
+      [FIRECRAWL.name]: usedBy(NEW_KEY),
+      [TAVILY.name]: usedBy(LATE_TAVILY_KEY),
+    });
+  } finally {
+    answerRead();
+  }
+});
+
+test("when the dialog can't read the keys a schedule moved to, a key change waits for Try again, which keeps it", async () => {
+  const page = setupOnTwoKeys({
+    savedCredentials: (read) => {
+      if (read === 1) return LISTED_KEYS;
+      if (read === 2) {
+        return HttpResponse.json({ detail: "Unavailable" }, { status: 500 });
+      }
+      return KEYS_SAVED_SINCE;
+    },
+  });
+
+  const dialog = await openEditSchedule();
+  await userEvent.selectOptions(
+    await within(dialog).findByRole("combobox", { name: picker("Firecrawl") }),
+    NEW_KEY.id,
+  );
+  await changeKeysElsewhere(page, MOVED_TO_LATE_KEY);
+  expect(
+    await within(dialog).findByText(
+      "Couldn't load your saved keys, so your key change can't be saved yet.",
+    ),
+  ).toBeDefined();
+  await save(dialog);
+  expect(
+    await within(dialog).findByText(
+      "Try again above to save your key change, or cancel to leave the keys as they are.",
+    ),
+  ).toBeDefined();
+  expect(page.patchBodies).toHaveLength(0);
+
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Try again" }),
+  );
+  await waitFor(() =>
+    expect(pickerValue(pickerIn(dialog, "Tavily"))).toBe(LATE_TAVILY_KEY.id),
+  );
+  expect(pickerValue(pickerIn(dialog, "Firecrawl"))).toBe(NEW_KEY.id);
+  await save(dialog);
+
+  await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+  expect(page.patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(LATE_TAVILY_KEY),
+  });
 });
