@@ -1189,11 +1189,24 @@ class ChatConfig(BaseSettings):
         """Read a comma-separated provider list or a JSON array."""
         if isinstance(v, str):
             v = v.strip()
-            if v.startswith("["):
-                return json.loads(v)
-            names = (name.strip().strip("\"'") for name in v.split(","))
-            return [name for name in names if name]
+            if not v:
+                return []
+            try:
+                parsed = json.loads(v)
+            except json.JSONDecodeError:
+                if v.startswith(("[", "{")):
+                    raise
+                return [name.strip().strip("\"'") for name in v.split(",")]
+            return [parsed] if isinstance(parsed, str) else parsed
         return v
+
+    @field_validator("openrouter_provider_order")
+    @classmethod
+    def validate_openrouter_provider_order(cls, v: list[str]) -> list[str]:
+        names = [name.strip() for name in v]
+        if any(not name for name in names):
+            raise ValueError("Provider entries must not be blank")
+        return names
 
     @field_validator("claude_agent_cli_path", mode="before")
     @classmethod

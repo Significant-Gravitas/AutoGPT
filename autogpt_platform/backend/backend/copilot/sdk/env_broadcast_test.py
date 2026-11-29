@@ -82,7 +82,7 @@ def test_claude_calls_keep_openrouters_routing_unless_providers_are_listed(
     """A self-hosted install that sets nothing routes as OpenRouter decides."""
     monkeypatch.delenv("CHAT_OPENROUTER_PROVIDER_ORDER", raising=False)
 
-    body = _extra_body(_config(_env_file=None), user_id="user-1", model=SONNET)
+    body = _extra_body(_config(), user_id="user-1", model=SONNET)
 
     assert "provider" not in body
 
@@ -158,11 +158,18 @@ def test_mixed_vendor_fallback_keeps_openrouters_routing(
     [
         ("google-vertex/global,anthropic", ["google-vertex/global", "anthropic"]),
         (" google-vertex/global , anthropic ", ["google-vertex/global", "anthropic"]),
+        ('"google-vertex/global","anthropic"', ["google-vertex/global", "anthropic"]),
+        ('" anthropic "', ["anthropic"]),
+        ("'google-vertex/global', 'anthropic'", ["google-vertex/global", "anthropic"]),
         (
             '["google-vertex/global", "anthropic"]',
             ["google-vertex/global", "anthropic"],
         ),
         ('["anthropic"]\n', ["anthropic"]),
+        (
+            '[" google-vertex/global ", " anthropic "]',
+            ["google-vertex/global", "anthropic"],
+        ),
         (
             '\t[\n "google-vertex\\/global", "anthropic"\n]\n',
             ["google-vertex/global", "anthropic"],
@@ -192,8 +199,24 @@ def test_the_provider_order_reads_from_the_environment_in_either_spelling(
     assert _config().openrouter_provider_order == order
 
 
-@pytest.mark.parametrize("value", ['["anthropic",]', "[1]", '[["anthropic"]]'])
-def test_invalid_json_provider_lists_are_rejected(
+@pytest.mark.parametrize(
+    "value",
+    [
+        '["anthropic",]',
+        "[1]",
+        '[["anthropic"]]',
+        '[""]',
+        '["   "]',
+        '["anthropic", ""]',
+        '{"provider": "anthropic"}',
+        "null",
+        "true",
+        "123",
+        "anthropic,,google-vertex/global",
+        'anthropic," "',
+    ],
+)
+def test_invalid_provider_lists_are_rejected(
     monkeypatch: pytest.MonkeyPatch, value: str
 ):
     monkeypatch.setenv("CHAT_OPENROUTER_PROVIDER_ORDER", value)
