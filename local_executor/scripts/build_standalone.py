@@ -13,8 +13,8 @@ It needs uv on PATH and nothing else. uv makes the build's environment: a
 Python it downloads and checks itself, the packages
 packaging/standalone/requirements.txt pins by hash, and this package. Then
 PyInstaller, inside that environment, puts them in the folder
-(packaging/standalone/autogpt-shim.spec). Nothing is taken from the machine
-the build runs on, so a build is the same wherever it is made.
+(packaging/standalone/autogpt-shim.spec). Nothing that goes into the folder
+is taken from the machine the build runs on.
 """
 
 from __future__ import annotations
