@@ -1,14 +1,13 @@
 "use client";
 
-import { isKey } from "@/lib/keyboard";
 import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
-import { type KeyboardEvent, useState } from "react";
 import { type ProfileRow, profileCorrections } from "../helpers";
+import { useEditableRows } from "../useEditableRows";
 
 interface Props {
   rows: ProfileRow[];
@@ -25,39 +24,9 @@ export function ProfileCardEnding({
   isLeaving = false,
   onConfirm,
 }: Props) {
-  const [edited, setEdited] = useState(rows);
-  const [editing, setEditing] = useState<number | null>(null);
-  // The row's value as it was when this edit began, for Escape.
-  const [before, setBefore] = useState<string | null>(null);
+  const { edited, editing, change, edit, handleKeyDown, stopEditing } =
+    useEditableRows(rows);
   const shown = isLive ? rows : edited;
-
-  function handleChange(index: number, value: string) {
-    setEdited((current) =>
-      current.map((row, at) => (at === index ? { ...row, value } : row)),
-    );
-  }
-
-  function handleEdit(index: number) {
-    setBefore(edited[index]?.value ?? null);
-    setEditing(index);
-  }
-
-  // Enter keeps the change; Escape puts the row back as it was.
-  function handleKeyDown(
-    index: number,
-    event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
-  ) {
-    if (isKey(event, "Enter")) {
-      event.preventDefault();
-      setEditing(null);
-      return;
-    }
-    if (isKey(event, "Escape")) {
-      event.preventDefault();
-      if (before !== null) handleChange(index, before);
-      setEditing(null);
-    }
-  }
 
   return (
     <section
@@ -87,9 +56,9 @@ export function ProfileCardEnding({
                   size="small"
                   value={row.value}
                   autoFocus
-                  onChange={(event) => handleChange(index, event.target.value)}
+                  onChange={(event) => change(index, event.target.value)}
                   onKeyDown={(event) => handleKeyDown(index, event)}
-                  onBlur={() => setEditing(null)}
+                  onBlur={stopEditing}
                 />
               ) : (
                 <Text variant="body" weight="medium">
@@ -102,7 +71,7 @@ export function ProfileCardEnding({
                   size="small"
                   aria-label={`Edit ${row.label.toLowerCase()}`}
                   disabled={isLeaving}
-                  onClick={() => handleEdit(index)}
+                  onClick={() => edit(index)}
                 >
                   Edit
                 </Button>

@@ -36,6 +36,9 @@ interface Props {
   };
   // The way to do the interview over, under its ending.
   startOver: ReactNode;
+  // The ending's button, and any failure of it, are in the panel beside
+  // the chat: the footer keeps only the way to start over.
+  endsBeside?: boolean;
   onSend: (message: string) => Promise<void>;
   onStop: () => void;
   onFinish: (corrections?: string | null) => Promise<void>;
@@ -58,6 +61,7 @@ export function InterviewChat({
   finishFailure,
   ending,
   startOver,
+  endsBeside = false,
   onSend,
   onStop,
   onFinish,
@@ -128,6 +132,8 @@ export function InterviewChat({
                 </Text>
               )}
             </>
+          ) : isOver && endsBeside ? (
+            <div className="flex justify-center">{startOver}</div>
           ) : isOver ? (
             <div className="flex justify-center">
               <InterviewEnding
@@ -172,7 +178,7 @@ export function InterviewChat({
               {!isMeter && finishButton}
             </div>
           )}
-          {finishFailure && (
+          {finishFailure && !(isOver && endsBeside) && (
             <Text variant="small" tone="error" role="alert">
               {finishFailureCopy(finishFailure)}
             </Text>

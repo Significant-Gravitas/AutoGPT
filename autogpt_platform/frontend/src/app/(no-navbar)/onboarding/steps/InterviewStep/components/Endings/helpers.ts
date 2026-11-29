@@ -131,29 +131,48 @@ function joined(items: (string | null | undefined)[]) {
   return items.filter((item): item is string => !!item?.trim()).join(", ");
 }
 
-// The profile card's rows, each only once something fills it.
-export function profileRowsOf(details: InterviewDetails | null): ProfileRow[] {
-  if (!details) return [];
-  const rows: ProfileRow[] = [
+// The profile's five slots, always in this order, each empty until something
+// fills it.
+export function profileSlotsOf(details: InterviewDetails | null): ProfileRow[] {
+  return [
     {
       key: "work",
       label: "Your work",
-      value: joined([details.business, details.role]),
+      value: joined([details?.business, details?.role]),
     },
     {
       key: "customers",
       label: "Your customers",
-      value: details.customers ?? "",
+      value: details?.customers ?? "",
     },
-    { key: "team", label: "Who you work with", value: details.team ?? "" },
+    { key: "team", label: "Who you work with", value: details?.team ?? "" },
     {
       key: "time",
       label: "What eats your time",
-      value: joined(details.time_sinks ?? []),
+      value: joined(details?.time_sinks ?? []),
     },
-    { key: "tools", label: "Your tools", value: joined(details.tools ?? []) },
+    {
+      key: "tools",
+      label: "Your tools",
+      value: joined(details?.tools ?? []),
+    },
   ];
-  return rows.filter((row) => row.value);
+}
+
+// The profile card's rows, each only once something fills it.
+export function profileRowsOf(details: InterviewDetails | null): ProfileRow[] {
+  if (!details) return [];
+  return profileSlotsOf(details).filter((row) => row.value);
+}
+
+// The slots whose value is new or changed from one read to the next.
+export function changedSlotKeys(previous: ProfileRow[], current: ProfileRow[]) {
+  return current
+    .filter((row) => {
+      const before = previous.find((slot) => slot.key === row.key);
+      return !!row.value && row.value !== (before?.value ?? "");
+    })
+    .map((row) => row.key);
 }
 
 export function profileCorrections(rows: ProfileRow[], edited: ProfileRow[]) {
@@ -162,7 +181,10 @@ export function profileCorrections(rows: ProfileRow[], edited: ProfileRow[]) {
       const before = rows[index];
       if (!before || before.value === row.value.trim()) return [];
       return [
-        notRightCorrection(`${before.label}: ${before.value}`),
+        // A slot that was empty is only added to, never put right.
+        before.value
+          ? notRightCorrection(`${before.label}: ${before.value}`)
+          : null,
         row.value.trim() ? alsoCorrection(`${row.label}: ${row.value}`) : null,
       ];
     }),
@@ -217,4 +239,28 @@ export function settledViewOf(
     heading: "Here's what Otto has",
     rows: rows.map(({ label, value }) => ({ label, value })),
   };
+}
+
+// --- The panel beside the typed chat --------------------------------------
+
+// What the panel shows: the slots filling in while the interview runs; at
+// the end, the slots to confirm, the read-only view of a handed-off
+// interview, or, with nothing heard, the empty slots and no button.
+export type PanelState = "live" | "confirm" | "settled" | "empty";
+
+export function panelStateOf(
+  isOver: boolean,
+  isSettled: boolean,
+  details: InterviewDetails | null,
+): PanelState {
+  if (!isOver) return "live";
+  if (isSettled) {
+    return settledViewOf("02-profile-card", details) ? "settled" : "empty";
+  }
+  return profileRowsOf(details).length > 0 ? "confirm" : "empty";
+}
+
+// The ending's button is in the panel, not under the chat.
+export function endsInPanel(state: PanelState | null) {
+  return state === "confirm" || state === "settled";
 }

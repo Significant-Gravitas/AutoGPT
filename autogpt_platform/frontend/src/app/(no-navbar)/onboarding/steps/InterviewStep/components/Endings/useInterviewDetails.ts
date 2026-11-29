@@ -36,6 +36,12 @@ export function useInterviewDetails({ sessionId, turns, isTurnRunning }: Args) {
   });
   return {
     data: query.data?.status === 200 ? (query.data.data.details ?? null) : null,
+    // When the details on screen were read; null while an earlier read
+    // stands in for the next.
+    readAt:
+      query.isPlaceholderData || !query.dataUpdatedAt
+        ? null
+        : query.dataUpdatedAt,
   };
 }
 

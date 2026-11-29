@@ -35,6 +35,7 @@ import {
 } from "./components/Endings/useInterviewDetails";
 import {
   type EndingArm,
+  panelStateOf,
   readEndingPick,
   screenEndingOf,
   typedEndingOf,
@@ -86,6 +87,8 @@ export function useInterviewStep() {
   const [savedPick, setSavedPick] = useState(() => readEndingPick("text"));
   const testerPick = isEndingPickerOn ? savedPick : null;
   const typedArm = typedEndingOf(testerPick, isNarrow);
+  // On a wide screen the profile card sits beside the chat.
+  const isPanel = typedArm === "02-profile-card" && !isNarrow;
 
   // What the person, or a server's answer, put on the step: the typed chat
   // or the call. Until then the opening below decides.
@@ -619,6 +622,8 @@ export function useInterviewStep() {
       session?.metadata?.onboarding_interview_stage,
     ].includes(HANDED_OFF_STAGE);
 
+  const isTypedEndingSettled = isTypedSettled && !wasOpenHere;
+
   return {
     mode,
     voice,
@@ -628,8 +633,15 @@ export function useInterviewStep() {
       arm: typedArm,
       data: { details },
       isTesterPick: testerPick !== null,
-      isSettled: isTypedSettled && !wasOpenHere,
+      isSettled: isTypedEndingSettled,
     },
+    panel: isPanel
+      ? {
+          state: panelStateOf(isTypedOver, isTypedEndingSettled, details),
+          details,
+          readAt: detailsQuery.readAt,
+        }
+      : null,
     typedStartOver: {
       canCall:
         voiceFlag.enabled &&

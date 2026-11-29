@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  changedSlotKeys,
   coveredCount,
+  endsInPanel,
   meterCopy,
+  panelStateOf,
+  profileCorrections,
+  profileSlotsOf,
   screenEndingOf,
   typedEndingOf,
   typedStartBody,
@@ -65,5 +70,62 @@ describe("the typed ending by screen size", () => {
       start_over: true,
       start_over_from: "session-1",
     });
+  });
+});
+
+describe("the panel's slots", () => {
+  it("are always the five, in order, empty until filled", () => {
+    expect(profileSlotsOf(null).map((slot) => [slot.key, slot.value])).toEqual([
+      ["work", ""],
+      ["customers", ""],
+      ["team", ""],
+      ["time", ""],
+      ["tools", ""],
+    ]);
+  });
+
+  it("marks a slot new or changed since the read before, never an emptied one", () => {
+    const before = profileSlotsOf({ business: "Juniper", team: "two" });
+    const after = profileSlotsOf({ business: "Juniper", tools: ["Sheets"] });
+    expect(changedSlotKeys(before, after)).toEqual(["tools"]);
+    expect(changedSlotKeys([], before)).toEqual(["work", "team"]);
+  });
+
+  it("adds to a slot that was empty without calling it wrong", () => {
+    const slots = profileSlotsOf({ business: "Juniper" });
+    const edited = slots.map((slot) =>
+      slot.key === "tools"
+        ? { ...slot, value: "Sheets" }
+        : slot.key === "work"
+          ? { ...slot, value: "Juniper Press" }
+          : slot,
+    );
+    expect(profileCorrections(slots, edited)).toBe(
+      "Not right: Your work: Juniper\nAlso: Your work: Juniper Press\nAlso: Your tools: Sheets",
+    );
+  });
+});
+
+describe("the panel's state", () => {
+  it("fills in while the interview runs", () => {
+    expect(panelStateOf(false, false, null)).toBe("live");
+  });
+
+  it("asks to confirm at the end once something was heard", () => {
+    expect(panelStateOf(true, false, { team: "two" })).toBe("confirm");
+    expect(panelStateOf(true, false, null)).toBe("empty");
+  });
+
+  it("shows a handed-off interview read-only when its details can be read", () => {
+    expect(panelStateOf(true, true, { team: "two" })).toBe("settled");
+    expect(panelStateOf(true, true, null)).toBe("empty");
+  });
+
+  it("holds the ending's button only when there is something to confirm or settle", () => {
+    expect(endsInPanel("confirm")).toBe(true);
+    expect(endsInPanel("settled")).toBe(true);
+    expect(endsInPanel("empty")).toBe(false);
+    expect(endsInPanel("live")).toBe(false);
+    expect(endsInPanel(null)).toBe(false);
   });
 });
