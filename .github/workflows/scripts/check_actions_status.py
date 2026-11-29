@@ -74,16 +74,25 @@ def get_environment_variables() -> Tuple[str, str, str, str, str]:
         sys.exit(1)
 
 
-# The check polls for as long as the slowest check runs, often more than half
-# an hour, so it makes a hundred or more requests. GitHub's API now and then
-# answers one with a 5xx or drops it; on 2026-11-29 one 502 failed a merge
-# group whose checks were all passing. Such a request is tried again. A 4xx
-# other than 429 says the request itself is wrong, so it still fails at once.
+# A request that fails for a reason that passes on its own is tried again
+# after each of these delays, in seconds: a 5xx, a 429, or a connection that
+# fails, times out or drops while the answer is read. Any other 4xx means the
+# request itself is wrong, so it fails at once. The check polls for as long as
+# the slowest check runs, often over half an hour, so one such failure among
+# its hundred or more requests would otherwise fail a merge group whose checks
+# all passed, as a single 502 did on 2026-11-29.
 RETRY_DELAYS = (5, 10, 20, 40)
+
+TRANSIENT_ERRORS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+)
 
 
 def is_transient(error: requests.RequestException) -> bool:
-    if isinstance(error, (requests.ConnectionError, requests.Timeout)):
+    if isinstance(error, TRANSIENT_ERRORS):
         return True
     response = error.response
     return response is not None and (

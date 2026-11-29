@@ -337,6 +337,18 @@ class TransientErrorTests(unittest.TestCase):
         self.assertEqual(get_paginated_items("url", {}, "check_runs"), [{"id": 1}])
         self.assertEqual([call.args for call in sleep.call_args_list], [(5,), (10,)])
 
+    def test_tries_an_answer_cut_off_mid_body_again(
+        self, get: MagicMock, sleep: MagicMock
+    ):
+        get.side_effect = [
+            requests.exceptions.ChunkedEncodingError("connection broken"),
+            requests.exceptions.ContentDecodingError("incomplete gzip"),
+            page([{"id": 1}]),
+        ]
+
+        self.assertEqual(get_paginated_items("url", {}, "check_runs"), [{"id": 1}])
+        self.assertEqual([call.args for call in sleep.call_args_list], [(5,), (10,)])
+
     def test_tries_a_rate_limited_request_again(self, get: MagicMock, sleep: MagicMock):
         get.side_effect = [answering(429), page([])]
 
