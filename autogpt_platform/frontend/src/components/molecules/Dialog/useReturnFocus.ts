@@ -16,6 +16,7 @@ export function useReturnFocus(isOpen: boolean, isContentMounted: boolean) {
 
   function handleCloseAutoFocus(event: Event) {
     returnFocus(openersRef.current, event);
+    openersRef.current = [];
   }
 
   return { handleCloseAutoFocus };
