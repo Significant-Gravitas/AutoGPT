@@ -112,18 +112,16 @@ async def test_the_greeting_is_written_by_the_local_model(
 
 
 @pytest.mark.parametrize(
-    "greeting_models, delay, overlap_wait, at_once",
+    "greeting_models, hedge_after, overlap_wait, at_once",
     [
         # Both attempts name the chat model: the backup is a second try, so it
         # waits for the first answer instead of racing it on the same server.
-        # The first answer takes a second, time for a backup started at once to
-        # arrive during it.
-        (None, 1.0, 0.0, 1),
+        (None, None, 0.0, 1),
         # Two models the operator set: the backup is the faster answer, so the
         # hedge still starts it alongside a slow first attempt. The first answer
         # waits for the backup to arrive, for up to 10 s, so a slow runner can't
         # finish it first.
-        (("big-local:8b", "small-local:1b"), 0.0, 10.0, 2),
+        (("big-local:8b", "small-local:1b"), 0, 10.0, 2),
     ],
     ids=["one-model", "two-models"],
 )
@@ -131,11 +129,14 @@ async def test_the_greeting_s_backup_races_only_a_different_model(
     local_model: LocalModelServer,
     mocker: MockerFixture,
     greeting_models: tuple[str, str] | None,
-    delay: float,
+    hedge_after: int | None,
     overlap_wait: float,
     at_once: int,
 ):
     mocker.patch.object(intro, "_HEDGE_SECONDS", 0)
+    # The hedge itself, read off the call: a backup that must not race shows
+    # as None here however slowly the runner sends it.
+    race = mocker.spy(intro, "race")
     mocker.patch.object(intro, "known_providers", return_value=PROVIDERS)
     mocker.patch.object(intro, "_fetch_langfuse_prompt", AsyncMock(return_value=None))
     if greeting_models:
@@ -145,13 +146,13 @@ async def test_the_greeting_s_backup_races_only_a_different_model(
     # Too few tasks to use, so the backup gets its turn.
     short = json.dumps({**GREETING, "prompts": GREETING["prompts"][:2]})
     local_model.replies.update({model: short for model in models})
-    local_model.delay = delay
     local_model.overlap_wait = overlap_wait
 
     greeting, prompts = await intro.generate_intro(TRANSCRIPT)
 
     assert (greeting, prompts) == (GREETING["greeting"], intro.fallback_prompts())
     assert sorted(local_model.models) == sorted(models)
+    assert race.call_args.kwargs["hedge_after"] == hedge_after
     assert local_model.most_at_once == at_once
 
 
