@@ -26,17 +26,21 @@ from typing import Any
 
 # How a packaged shim is asked for one of SCRIPTS, in place of a command
 # line of its own: `autogpt-shim --packaged-helper <name> <argument>...`.
-# Only the names below are run. A packaged shim takes no code to run from
-# its arguments, as `python -c` does.
+# Only the names below are run, each with the arguments it is listed with
+# and no more. A packaged shim takes no code to run from its command line,
+# as `python -c` does, and no folder to import from.
 HELPER_OPTION = "--packaged-helper"
 
 # The scripts that run in a process of their own, by the name a packaged
-# shim is asked for one with, and the module and constant that hold each:
-# beside the code that reads its answer. A shim on a Python hands the text
-# itself to `python -I -c`.
-SCRIPTS: dict[str, tuple[str, str]] = {
-    "consent-dialog": ("autogpt_local_executor.recording.consent", "_DIALOG_SCRIPT"),
-    "keychain-look": ("autogpt_local_executor.audit", "_FRESH_KEYCHAIN_LOOK"),
+# shim is asked for one with: the module and constant that hold each,
+# beside the code that reads its answer, and how many arguments it takes.
+# A shim on a Python hands the text itself to `python -I -c`.
+SCRIPTS: dict[str, tuple[str, str, int]] = {
+    # A title and a message.
+    "consent-dialog": ("autogpt_local_executor.recording.consent", "_DIALOG_SCRIPT", 2),
+    # The keychain's service and the account's name in it. On a Python the
+    # import path follows; a packaged shim imports from itself alone.
+    "keychain-look": ("autogpt_local_executor.audit", "_FRESH_KEYCHAIN_LOOK", 2),
 }
 # What a build is asked after it is made, on each OS it is made for
 # (scripts/check_standalone.py): that the parts PyInstaller can't see the
@@ -63,7 +67,7 @@ def shim_command() -> list[str]:
 
 def script(name: str) -> str:
     """The text of SCRIPTS[name]."""
-    module, constant = SCRIPTS[name]
+    module, constant, _arguments = SCRIPTS[name]
     text = getattr(importlib.import_module(module), constant)
     if not isinstance(text, str):
         raise TypeError(f"{module}.{constant} is not a script's text")
@@ -90,6 +94,13 @@ def run_helper(name: str, arguments: Sequence[str]) -> int:
         return _self_check()
     if name not in SCRIPTS:
         print(f"autogpt-shim: no helper is named {name!r}", file=sys.stderr)
+        return 2
+    takes = SCRIPTS[name][2]
+    if len(arguments) != takes:
+        print(
+            f"autogpt-shim: the helper {name!r} takes {takes} arguments, not {len(arguments)}",
+            file=sys.stderr,
+        )
         return 2
     sys.argv = ["-c", *arguments]
     exec(compile(script(name), f"<{name}>", "exec"), {"__name__": "__main__"})

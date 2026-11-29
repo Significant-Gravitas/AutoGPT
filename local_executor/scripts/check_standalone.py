@@ -48,6 +48,8 @@ VIABLE_KEYRINGS = {
     "windows": "keyring.backends.Windows.WinVaultKeyring",
 }
 MACOS_NAMES = ["AXIsProcessTrustedWithOptions", "CGRequestScreenCaptureAccess", "NSPasteboard"]
+# The library path the build is started with on this machine (Linux).
+THEIR_LIBRARY_PATH = "/opt/their-own-libraries"
 
 failures: list[str] = []
 
@@ -134,8 +136,15 @@ def hostile_environment(scratch: Path) -> tuple[dict[str, str], dict[str, str], 
         "WAYLAND_DISPLAY",
         "DBUS_SESSION_BUS_ADDRESS",
         "XDG_RUNTIME_DIR",
+        "LD_LIBRARY_PATH",
+        "LD_LIBRARY_PATH_ORIG",
     ):
         env.pop(name, None)
+    if sys.platform.startswith("linux"):
+        # A library path of the person's own, which what the build starts
+        # must get back as it was. (GitHub's runners set one for their
+        # Python, too.)
+        env["LD_LIBRARY_PATH"] = THEIR_LIBRARY_PATH
     at_home = dict(env)
     at_home.update(
         HOME=str(home),
@@ -160,8 +169,12 @@ def run(command: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.Com
     )
 
 
-def check_report(report: dict, version: str, system: str, where: str) -> None:
-    """What `--packaged-helper self-check` printed."""
+def check_report(
+    report: dict, version: str, system: str, where: str, inherited: dict[str, str]
+) -> None:
+    """What `--packaged-helper self-check` printed. `inherited` is what a
+    program the build starts should still find of the library settings:
+    the ones the build itself was started with."""
     expect(report.get("packaged") is True, f"{where}: it runs as the packaged build")
     expect(report.get("version") == version, f"{where}: its version is {version}")
     expect(report.get("python") == PYTHON, f"{where}: it runs on its own Python {PYTHON}")
@@ -171,9 +184,9 @@ def check_report(report: dict, version: str, system: str, where: str) -> None:
     expect(report.get("keychain") == KEYCHAINS[system], f"{where}: it holds {KEYCHAINS[system]}")
     expect(bool(report.get("openssl")), f"{where}: it holds OpenSSL")
     expect(
-        report.get("environment") == {},
-        f"{where}: what it starts inherits none of the build's library settings "
-        f"(found {report.get('environment')})",
+        report.get("environment") == inherited,
+        f"{where}: what it starts inherits the library settings the build was started with "
+        f"({inherited}) and none of the build's own (found {report.get('environment')})",
     )
     expect(
         report.get("started_again") == f"{NAME} {version}",
@@ -208,7 +221,8 @@ def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path
     expect(checked.returncode == 0, f"{where}: the self-check runs ({checked.stderr[-800:]!r})")
     if checked.returncode == 0:
         print(checked.stdout, flush=True)
-        check_report(json.loads(checked.stdout), version, system, where)
+        inherited = {"LD_LIBRARY_PATH": THEIR_LIBRARY_PATH} if system == "linux" else {}
+        check_report(json.loads(checked.stdout), version, system, where, inherited)
 
     doctor = run([shim, "--allowed-root", str(work), "doctor"], env=at_home, cwd=work)
     expect(
@@ -284,7 +298,7 @@ def check_in_container(folder: Path, version: str, image: str) -> None:
     checked = run([*docker, image, shim, "--packaged-helper", "self-check"], env=env, cwd=folder)
     expect(checked.returncode == 0, f"{where}: the self-check runs ({checked.stderr[-800:]!r})")
     if checked.returncode == 0:
-        check_report(json.loads(checked.stdout), version, "linux", where)
+        check_report(json.loads(checked.stdout), version, "linux", where, {})
 
 
 def main() -> None:
@@ -330,8 +344,10 @@ def main() -> None:
         expect(
             any((folder / "licenses").glob("python-*/LICENSE.txt"))
             and any((folder / "licenses").glob("pydantic-core-*/*")),
-            f"{NAME}/licenses holds the licences of what is inside",
+            f"{NAME}/licenses holds Python's licence and the packages'",
         )
+        empty = [path.name for path in (folder / "licenses").iterdir() if not any(path.iterdir())]
+        expect(not empty, f"{NAME}/licenses has something for every package (none for {empty})")
         check_on_this_machine(folder, version, system, scratch)
         for image in args.container:
             check_in_container(folder, version, image)

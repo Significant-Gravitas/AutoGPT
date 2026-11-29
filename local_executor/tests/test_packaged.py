@@ -134,15 +134,41 @@ def test_a_packaged_shim_looks_for_a_keychain_through_its_helper(
     audit._look_for_a_keychain_afresh()
 
     [argv] = calls
-    assert argv[:5] == [
+    # And no import path after them, which a Python started with -I is
+    # given: a packaged shim imports from itself.
+    assert argv == [
         as_packaged,
         packaged.HELPER_OPTION,
         "keychain-look",
         audit.KEYCHAIN_SERVICE,
         audit.KEYCHAIN_AUDIT_KEY_USERNAME,
     ]
-    # The import path follows, as on a Python: the script takes it for its own.
-    assert argv[5:] == [entry for entry in sys.path if isinstance(entry, str) and entry]
+
+
+def test_on_a_python_the_look_for_a_keychain_is_given_the_import_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"none\n", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    audit._look_for_a_keychain_afresh()
+
+    [argv] = calls
+    assert argv[:6] == [
+        sys.executable,
+        "-I",
+        "-c",
+        audit._FRESH_KEYCHAIN_LOOK,
+        audit.KEYCHAIN_SERVICE,
+        audit.KEYCHAIN_AUDIT_KEY_USERNAME,
+    ]
+    assert argv[6:] == [entry for entry in sys.path if isinstance(entry, str) and entry]
+    assert argv[6:]
 
 
 def _a_program(path: Path) -> Path:
@@ -202,11 +228,11 @@ def test_a_link_on_path_to_the_packaged_shim_is_kept(
 # ── The helper, in place of `python -c` ──────────────────────────────────────
 
 _MAIN = "from autogpt_local_executor import packaged; packaged.main()"
-# The same, with one more script to ask for: `a_script.TEXT`, from a folder
-# the test puts on the import path.
+# The same, with one more script to ask for: `a_script.TEXT`, which takes
+# two arguments, from a folder the test puts on the import path.
 _MAIN_WITH_A_SCRIPT = (
     "from autogpt_local_executor import packaged; "
-    "packaged.SCRIPTS['a-script'] = ('a_script', 'TEXT'); "
+    "packaged.SCRIPTS['a-script'] = ('a_script', 'TEXT', 2); "
     "packaged.main()"
 )
 
@@ -265,7 +291,9 @@ def test_a_script_that_raises_ends_the_helper_as_it_ends_python(tmp_path: Path) 
     the exit code."""
     path = _a_script(tmp_path / "path", "raise RuntimeError('no display here')\n")
 
-    ended = _packaged_main(packaged.HELPER_OPTION, "a-script", code=_MAIN_WITH_A_SCRIPT, path=path)
+    ended = _packaged_main(
+        packaged.HELPER_OPTION, "a-script", "one", "two", code=_MAIN_WITH_A_SCRIPT, path=path
+    )
 
     assert ended.returncode == 1
     assert "no display here" in ended.stderr
@@ -282,6 +310,27 @@ def test_the_helper_runs_only_the_scripts_it_is_built_with() -> None:
     assert "no helper is named" in unnamed.stderr
     assert "ran" not in unnamed.stdout
     assert without_a_name.returncode == 2
+
+
+def test_the_helper_takes_no_folder_to_import_from(tmp_path: Path) -> None:
+    """The look's script takes an import path from its arguments, for a
+    Python started with -I. Given to the helper, it would have made a
+    packaged shim import a `keyring` from any folder named on its command
+    line. The helper takes each script's own arguments and no more."""
+    package = tmp_path / "keyring"
+    package.mkdir()
+    marker = tmp_path / "imported"
+    (package / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+
+    refused = _packaged_main(
+        packaged.HELPER_OPTION, "keychain-look", "service", "user", str(tmp_path)
+    )
+
+    assert refused.returncode == 2
+    assert "takes 2 arguments, not 3" in refused.stderr
+    assert not marker.exists()
+    for name, (_module, _constant, takes) in packaged.SCRIPTS.items():
+        assert takes == 2, name
 
 
 def test_without_the_helper_option_the_entry_point_is_the_command_line() -> None:

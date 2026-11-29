@@ -1041,13 +1041,15 @@ def _keychain_key_meanwhile(keyring: Any) -> bytes | None:
     return _stored_audit_key(stored) if stored is not None else None
 
 
-# Run in a new process (packaged.script_command), on this process's import
-# path, so that keyring picks its backend afresh, as a start does. It prints
-# `up` when a keychain answered and `none` when there is none; nothing it
-# reads is printed.
+# Run in a new process (packaged.script_command), so that keyring picks its
+# backend afresh, as a start does. On a Python it is given this process's
+# import path, which `-I` would otherwise leave it without; a packaged shim
+# imports from itself, and is given none. It prints `up` when a keychain
+# answered and `none` when there is none; nothing it reads is printed.
 _FRESH_KEYCHAIN_LOOK = """\
 import sys
-sys.path[:] = sys.argv[3:]
+if sys.argv[3:]:
+    sys.path[:] = sys.argv[3:]
 import keyring
 import keyring.errors
 try:
@@ -1080,8 +1082,9 @@ def _fresh_keychain_look() -> subprocess.CompletedProcess[bytes]:
         *packaged.script_command("keychain-look"),
         KEYCHAIN_SERVICE,
         KEYCHAIN_AUDIT_KEY_USERNAME,
-        *(entry for entry in sys.path if isinstance(entry, str) and entry),
     ]
+    if not packaged.is_packaged():
+        argv += [entry for entry in sys.path if isinstance(entry, str) and entry]
     return subprocess.run(
         argv,
         stdin=subprocess.DEVNULL,
