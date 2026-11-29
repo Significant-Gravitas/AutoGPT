@@ -105,7 +105,7 @@ function armScreen({
       if (rows.length === 0) return null;
       return (
         <ProfileCardEnding
-          key={rows.map((row) => row.value).join("|")}
+          key={rows.map((row) => `${row.key}:${row.value}`).join("|")}
           rows={rows}
           isLeaving={isLeaving}
           onConfirm={onConfirm}

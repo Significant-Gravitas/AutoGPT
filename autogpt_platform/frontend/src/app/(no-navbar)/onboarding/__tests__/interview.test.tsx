@@ -36,6 +36,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OnboardingPage from "../page";
 import { readLocalProgress } from "../progress";
+import { InterviewEnding } from "../steps/InterviewStep/components/Endings/InterviewEnding";
 import { useInterviewStep } from "../steps/InterviewStep/useInterviewStep";
 import { useOnboardingWizardStore } from "../store";
 import { INTERVIEW_FLAG_WAIT_MS } from "../useOnboardingLayout";
@@ -1294,6 +1295,28 @@ describe("onboarding interview: the ending screens", () => {
     await within(card).findByText("a crew of six");
     expect(within(card).queryByText("Your customers")).toBeNull();
     expect(within(card).getByText("Who you work with")).toBeDefined();
+  });
+
+  it("relabels a card row when a later read moves its value to another row", () => {
+    const ending = (details: InterviewDetails) => (
+      <InterviewEnding
+        arm="02-profile-card"
+        data={{ details }}
+        isLeaving={false}
+        isTesterPick={false}
+        onConfirm={vi.fn()}
+        fallback={null}
+      />
+    );
+    const { rerender } = render(
+      ending({ business: "Fernbrook Gardens", customers: "garden centres" }),
+    );
+    expect(screen.getByText("Your customers")).toBeDefined();
+
+    rerender(ending({ business: "Fernbrook Gardens", team: "garden centres" }));
+
+    expect(screen.queryByText("Your customers")).toBeNull();
+    expect(screen.getByText("Who you work with")).toBeDefined();
   });
 
   it("sends an edit of the customers row as a correction under its label", async () => {
