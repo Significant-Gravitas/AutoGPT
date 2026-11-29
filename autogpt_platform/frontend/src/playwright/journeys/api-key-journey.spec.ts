@@ -1,9 +1,8 @@
-import type { APIRequestContext, Browser, Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import {
   assertRunOutputValue,
   waitForAgentPageLoad,
 } from "../pages/library.page";
-import { markChangelogSeen } from "../utils/changelog";
 import {
   beyondItsPermissions,
   byTheirIDs,
@@ -41,11 +40,13 @@ import {
   type Workflow,
   YEARLY,
 } from "./external-api";
-import { expect, serveHostedFlags, test as journeyTest } from "./fixtures";
-import { watchForUnexpectedErrors } from "./guard";
+import {
+  asAnotherPerson,
+  expect,
+  type Person,
+  test as journeyTest,
+} from "./fixtures";
 import { finishOttosGreeting, statusInLibrary } from "./home-recent-work";
-import { type JourneyUser, provisionNewJourneyUser } from "./journey-user";
-import { JOURNEY_USER_AGENT } from "./user-agent";
 
 // The external API as an integrator uses it: a key made in Settings, then
 // called on the real stack. The v2 unit tests check each route on its own;
@@ -75,11 +76,6 @@ const EVERYTHING: Scope[] = [
   "READ_INTEGRATIONS",
 ];
 
-interface Person {
-  page: Page;
-  user: JourneyUser;
-}
-
 const test = journeyTest.extend<{
   integrator: APIRequestContext;
   someoneElse: Person;
@@ -96,7 +92,23 @@ const test = journeyTest.extend<{
   // Another user, in a browser of their own, whose work no key of the
   // journey user's may reach.
   someoneElse: async ({ browser, baseURL, flagOverrides }, provide) => {
-    await asSomeoneElse(browser, { baseURL, flagOverrides }, provide);
+    await asAnotherPerson(
+      browser,
+      { baseURL, flagOverrides, who: "the other user" },
+      async (person) => {
+        try {
+          await provide(person);
+        } finally {
+          // Soft: a failed cleanup mustn't hide why the test failed.
+          expect
+            .soft(
+              await deleteEverySchedule(person.page),
+              "teardown should delete the other user's schedules",
+            )
+            .toEqual([]);
+        }
+      },
+    );
   },
   // A schedule left behind fires on a long-lived stack: the journey user's
   // are deleted even when the test stops before it deletes them itself.
@@ -550,48 +562,4 @@ async function openInLibrary(page: Page, workflow: Workflow) {
   });
   await expect(scheduledTab.or(emptyView)).toBeVisible();
   return { scheduledTab, emptyView };
-}
-
-// A brand-new user, signed in, in a browser context of their own that gets
-// what the journey's context gets: its user agent and flags, the changelog
-// marked seen, and the guard, whose findings fail the journey.
-async function asSomeoneElse(
-  browser: Browser,
-  {
-    baseURL,
-    flagOverrides,
-  }: { baseURL: string | undefined; flagOverrides: Record<string, unknown> },
-  body: (person: Person) => Promise<void>,
-) {
-  const context = await browser.newContext({
-    baseURL,
-    bypassCSP: true,
-    userAgent: JOURNEY_USER_AGENT,
-  });
-  const guard = watchForUnexpectedErrors(context, []);
-  try {
-    await markChangelogSeen(context);
-    await serveHostedFlags(context, flagOverrides);
-    const page = await context.newPage();
-    const user = await provisionNewJourneyUser(page);
-    try {
-      await body({ page, user });
-    } finally {
-      // Soft: a failed cleanup mustn't hide why the test failed.
-      expect
-        .soft(
-          await deleteEverySchedule(page),
-          "teardown should delete the other user's schedules",
-        )
-        .toEqual([]);
-    }
-    const problems = await guard.collect();
-    expect(
-      problems,
-      `the other user hit ${problems.length} unexpected error(s):\n\n` +
-        problems.join("\n\n"),
-    ).toEqual([]);
-  } finally {
-    await context.close();
-  }
 }
