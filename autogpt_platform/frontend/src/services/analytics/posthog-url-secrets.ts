@@ -2,7 +2,7 @@ import { redactURLSecrets } from "@/lib/url-secrets";
 import type {
   BeforeSendFn,
   CaptureResult,
-  PostHog,
+  PostHogInterface,
   Properties,
 } from "posthog-js";
 
@@ -14,6 +14,8 @@ import type {
 const STORED_LANDING = "$initial_person_info";
 // Deeper than any event posthog-js or the app builds.
 const MAX_DEPTH = 32;
+
+type LandingStore = Pick<PostHogInterface, "get_property" | "on" | "register">;
 
 /**
  * PostHog `before_send` hook: masks the secrets a URL carries (a reset link's
@@ -46,7 +48,7 @@ export function scrubURLSecrets(
  * visit before its first flag request reads it, and again as each later flag
  * request is about to read it.
  */
-export function maskStoredLandingBeforeFlags(instance: PostHog) {
+export function maskStoredLandingBeforeFlags(instance: LandingStore) {
   maskStoredLanding(instance);
   instance.on("featureFlagsReloading", () => maskStoredLanding(instance));
 }
@@ -58,7 +60,9 @@ export function maskStoredLandingBeforeFlags(instance: PostHog) {
  * `featureFlagsReloading`. It goes first, as a step that drops the event ends
  * the chain.
  */
-export function maskStoredLandingOnCapture(instance: PostHog): BeforeSendFn {
+export function maskStoredLandingOnCapture(
+  instance: LandingStore,
+): BeforeSendFn {
   return (event) => {
     maskStoredLanding(instance);
     return event;
@@ -66,7 +70,7 @@ export function maskStoredLandingOnCapture(instance: PostHog): BeforeSendFn {
 }
 
 /** Rewrites the landing posthog-js keeps, with the secrets in it masked. */
-export function maskStoredLanding(instance: PostHog) {
+export function maskStoredLanding(instance: LandingStore) {
   try {
     const landing: unknown = instance.get_property(STORED_LANDING);
     if (typeof landing !== "object" || landing === null) return;

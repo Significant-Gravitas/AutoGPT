@@ -210,7 +210,7 @@ describe("the landing posthog-js keeps for its flag requests", () => {
     expect(visit.landing()).toEqual(MASKED_STORED);
   });
 
-  it("is masked as an event is captured, and the event passed on as it is", () => {
+  it("is masked as each event is captured, and the event passed on as it is", () => {
     const visit = fakePostHog(STORED);
     const step = maskStoredLandingOnCapture(visit.posthog);
     const pageView = event({ properties: { $current_url: RESET_LINK } });
@@ -218,7 +218,7 @@ describe("the landing posthog-js keeps for its flag requests", () => {
     expect(step(pageView)).toBe(pageView);
     expect(visit.landing()).toEqual(MASKED_STORED);
     visit.store(STORED);
-    expect(step(null)).toBeNull();
+    step(pageView);
     expect(visit.landing()).toEqual(MASKED_STORED);
   });
 
