@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { type APIResponse, expect, type Page } from "@playwright/test";
 import {
   type Answer,
   answerOf,
@@ -20,7 +20,7 @@ const STORE_VALUE_BLOCK_ID = "1ff065e9-88e8-4358-9d82-8dc91f622ba9";
 interface Attempt {
   what: string;
   lacks: string;
-  send: (api: ExternalAPI) => ReturnType<ExternalAPI["get"]>;
+  send: (api: ExternalAPI) => Promise<APIResponse>;
 }
 
 // One request per route the reader key lacks the permission for, across the
@@ -320,6 +320,16 @@ export async function expectUntouched(page: Page, theirs: TheirWork) {
     "COMPLETED",
   );
   expect(run.is_shared ?? false, "their run should not be shared").toBe(false);
+  const runs = await page.request.get(
+    `/api/proxy/api/graphs/${theirs.workflow.graphID}/executions`,
+  );
+  expect(runs.ok(), `listing their runs: ${runs.status()}`).toBe(true);
+  expect(
+    ((await runs.json()) as { executions: { id: string }[] }).executions.map(
+      (listed) => listed.id,
+    ),
+    "their workflow should have no run but theirs",
+  ).toEqual([theirs.runID]);
   expect(
     (await schedulesInApp(page, theirs.workflow)).map((s) => s.id),
     "their schedule should still be there",

@@ -1,4 +1,4 @@
-import { randomBytes, randomInt } from "crypto";
+import { randomBytes } from "crypto";
 import {
   type APIRequestContext,
   type APIResponse,
@@ -9,6 +9,11 @@ import {
 } from "@playwright/test";
 import { createUniqueAgentName } from "../pages/build.page";
 import { backendURL } from "./backend";
+import {
+  isLoopbackHost,
+  randomClientAddress,
+  reusesJourneyAccount,
+} from "./journey-user";
 
 // The external API as an integrator calls it: v2, on the backend itself, with
 // a key made in Settings and no session.
@@ -99,7 +104,9 @@ interface ListPage<T> {
   total_count: number | null;
 }
 
-// 2,000 items at most: the API allows 200 calls a minute per user.
+// The most v2 serves a page, and the most pages a read follows: 2,000 items
+// at most, well within the API's 200 calls a minute per user.
+const LIST_PAGE_SIZE = 100;
 const LIST_PAGES = 20;
 
 interface MCPContent {
@@ -223,6 +230,39 @@ export async function revokeKeys(page: Page, keys: MadeKey[]) {
   return failures;
 }
 
+// Older than any test still running on the same account.
+const LEFTOVER_KEY_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * On an account the journey reuses, revokes the "Journey …" keys an earlier
+ * run left live, as one whose runner was killed before its teardown does.
+ * Only keys over an hour old: those of tests running beside this one on the
+ * same account are newer. Returns what failed.
+ */
+export async function revokeLeftoverKeys(page: Page) {
+  if (!reusesJourneyAccount()) return [];
+  const failures: string[] = [];
+  const listed = await attempt(failures, "listing API keys", () =>
+    page.request.get("/api/proxy/api/api-keys"),
+  );
+  if (!listed) return failures;
+  let keys: { id: string; name: string; status: string; created_at: string }[];
+  try {
+    keys = (await listed.json()) as typeof keys;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return [...failures, `reading API keys: ${message.split("\n")[0]}`];
+  }
+  const cutoff = Date.now() - LEFTOVER_KEY_AGE_MS;
+  const leftovers = keys.filter(
+    (key) =>
+      key.status === "ACTIVE" &&
+      key.name.startsWith("Journey ") &&
+      Date.parse(key.created_at) < cutoff,
+  );
+  return [...failures, ...(await revokeKeys(page, leftovers))];
+}
+
 /**
  * Sends one teardown request and records a refusal or an error in
  * `failures` instead of throwing, so the requests after it still go.
@@ -317,7 +357,7 @@ export class ExternalAPI {
     let cursor: string | null = null;
     for (let fetched = 0; fetched < LIST_PAGES; fetched += 1) {
       const response = await this.get(path, {
-        limit: "100",
+        limit: String(LIST_PAGE_SIZE),
         ...params,
         ...(cursor ? { cursor } : {}),
       });
@@ -675,17 +715,22 @@ function v2(path: string) {
  * proxies append the real address.
  */
 export function spreadsClientAddresses() {
-  const { hostname } = new URL(backendURL());
-  return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+  return isLoopbackHost(backendURL());
 }
 
 // v2 lets 5 unauthenticated calls a minute through per client address, a
 // revoked key's included; where it can, each call claims its own, as sign-ups
 // do (authHeaders). Elsewhere `UnauthenticatedPace` keeps within the limit.
+// The two proxy entries after the client match the backend's default
+// TRUSTED_PROXY_COUNT of 3, which takes the client from the third entry from
+// the right (`_client_by_hop_count` in api/external/v2/global_rate_limit.py).
+// Were that to change, every call would share one address again, and the
+// pace would slow the revoked-key test down rather than fail it.
 function ownClientAddress(): Record<string, string> {
   if (!spreadsClientAddresses()) return {};
-  const client = `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
-  return { "X-Forwarded-For": `${client}, 10.0.0.1, 10.0.0.2` };
+  return {
+    "X-Forwarded-For": `${randomClientAddress()}, 10.0.0.1, 10.0.0.2`,
+  };
 }
 
 // A stateless MCP answer is one JSON-RPC message, as an SSE event or as JSON.

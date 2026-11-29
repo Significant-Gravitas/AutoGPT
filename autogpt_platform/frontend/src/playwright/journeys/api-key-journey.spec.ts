@@ -34,6 +34,7 @@ import {
   report,
   revokeKeys,
   revokeKeyInSettings,
+  revokeLeftoverKeys,
   type Run,
   type Scope,
   schedulesInApp,
@@ -101,8 +102,15 @@ const test = journeyTest.extend<{
     await request.dispose();
   },
   // Makes a key in Settings. Every key a test makes is revoked at teardown,
-  // so none stays live on an account the journey reuses.
-  newKey: async ({ page }, provide) => {
+  // so none stays live on an account the journey reuses; on such an account
+  // the keys an earlier run left live are revoked first.
+  newKey: async ({ page, journeyUser: _user }, provide) => {
+    expect
+      .soft(
+        await revokeLeftoverKeys(page),
+        "the keys an earlier run left should be revoked",
+      )
+      .toEqual([]);
     const made: MadeKey[] = [];
     await provide((prefix, scopes) =>
       createKeyInSettings(page, prefix, scopes, made),
@@ -203,6 +211,9 @@ test.describe("API key journey", () => {
       "no schedule should have been made",
     ).toEqual([]);
     const agent = await api.get(`/library/agents/${workflow.libraryAgentID}`);
+    expect(agent.status(), `reading the workflow: ${await agent.text()}`).toBe(
+      200,
+    );
     expect(
       ((await agent.json()) as { is_favorite: boolean }).is_favorite,
       "the workflow should not have been changed",
@@ -233,6 +244,10 @@ test.describe("API key journey", () => {
     newKey,
     ownSchedules,
   }) => {
+    // Its waits on Home alone can take 3 minutes (two 30 s polls, two loads
+    // allowed 60 s each), and its Settings and Library pages one more: the
+    // named wait that stalls should fail, not the test's own timeout.
+    test.setTimeout(270_000);
     // Until the user has chatted once, Home shows Otto's greeting instead.
     await finishOttosGreeting(page);
     const workflow = await createReportWorkflow(page, "Journey API schedule");
@@ -420,6 +435,9 @@ test.describe("API key journey", () => {
     ownSchedules,
     someoneElse,
   }) => {
+    // Their run gets 60 s to complete, after signing a second user up, and
+    // the probes follow a key made in Settings: more than the default 90 s.
+    test.setTimeout(180_000);
     const theirs = await someoneElsesWork(
       someoneElse.page,
       someoneElse.workflows,
@@ -487,7 +505,27 @@ test.describe("API key journey", () => {
     ).toContain(
       `Library workflow '${theirs.workflow.libraryAgentID}' not found`,
     );
-    answers.push(toolText(viewed.reply), JSON.stringify(lists));
+    // A tool that writes as well: run_agent, which would start a run.
+    const ran = await api.mcp("tools/call", {
+      name: "run_agent",
+      arguments: {
+        library_agent_id: theirs.workflow.libraryAgentID,
+        inputs: { topic: "a probe" },
+      },
+    });
+    expect(ran.status).toBe(200);
+    expect(toolText(ran.reply), "MCP should not run their workflow").toContain(
+      `Library workflow '${theirs.workflow.libraryAgentID}' not found`,
+    );
+    expect(
+      await api.list("/runs", { graph_id: theirs.workflow.graphID }),
+      "no run of their workflow should have started for the key",
+    ).toEqual([]);
+    answers.push(
+      toolText(viewed.reply),
+      toolText(ran.reply),
+      JSON.stringify(lists),
+    );
     for (const answer of answers) {
       expect(answer, "no answer should carry their run's report").not.toContain(
         theirs.topic,
