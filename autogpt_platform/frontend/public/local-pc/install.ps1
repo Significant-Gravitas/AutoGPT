@@ -25,14 +25,14 @@
 # - Everything is inside one script block, so no variable or function of its
 #   own is left behind. What it does leave is the PATH of this window, so
 #   that `autogpt-shim` works at once.
-# - It reads the checksum and unpacks the archive with .NET. Get-FileHash and
-#   Expand-Archive live in script modules, which the default execution policy
-#   (Restricted) does not load.
-# - $ErrorActionPreference stays 'Continue'. Under 'Stop', Windows PowerShell
-#   ends a script at the first line a program writes to its error output when
-#   that output is redirected, and uv reports its progress there.
+# - It unpacks the archive with .NET. Expand-Archive is a script module, and
+#   under the Restricted execution policy (the default on Windows) PowerShell
+#   7 refuses to load it; Windows PowerShell 5.1 loads it.
+# - It checks each program's exit code itself, and stops at a cmdlet's failure
+#   with -ErrorAction Stop where one can happen.
 
 & {
+    # Whatever this window's own preferences are.
     $ErrorActionPreference = 'Continue'
     $ProgressPreference = 'SilentlyContinue'
 
@@ -90,24 +90,6 @@
         return ''
     }
 
-    function Get-Sha256 {
-        param([string]$Path)
-        $stream = [IO.File]::OpenRead($Path)
-        try {
-            $sha256 = [Security.Cryptography.SHA256]::Create()
-            try {
-                $hash = $sha256.ComputeHash($stream)
-            }
-            finally {
-                $sha256.Dispose()
-            }
-        }
-        finally {
-            $stream.Dispose()
-        }
-        return ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
-    }
-
     function Get-Uv {
         $archive = "uv-$target.zip"
         $url = "$UvReleases/$UvVersion/$archive"
@@ -124,7 +106,13 @@
         catch {
             throw "$Failed could not download $url ($($_.Exception.Message)). Check that this computer can reach github.com, then run the command again."
         }
-        $actual = Get-Sha256 $download
+        $actual = ''
+        try {
+            $actual = (Get-FileHash -LiteralPath $download -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        }
+        catch {
+            throw "$Failed could not read the download to check it ($($_.Exception.Message)). Run the command again."
+        }
         if (-not $expected -or $actual -ne $expected) {
             throw "$Failed the uv download does not match its pinned checksum (expected $expected, got $actual), so nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
         }
@@ -273,7 +261,7 @@
         }
 
         # New windows read PATH from the registry, which uv updates.
-        $null = Invoke-Quietly $uv @('tool', 'update-shell')
+        $reason = "$(Invoke-Quietly $uv @('tool', 'update-shell'))".Trim()
         $registered = $false
         foreach ($scope in 'User', 'Machine') {
             $entries = "$([Environment]::GetEnvironmentVariable('Path', $scope))" -split ';' | ForEach-Object { $_.TrimEnd('\') }
@@ -298,6 +286,7 @@
         }
         elseif (-not $registered) {
             Write-Host "autogpt-shim works in this window, but $binDir could not be added to your PATH for new ones. Add it under 'Edit environment variables for your account' in Windows Settings."
+            Write-Host "(uv's reason: $reason)"
         }
         elseif ($onPathBefore) {
             Write-Host 'autogpt-shim is on your PATH, so no new window is needed.'

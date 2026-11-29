@@ -733,6 +733,10 @@ def test_it_says_when_a_new_terminal_is_needed(
     assert expected.format(commands=computer.commands) in run.stdout
     assert "new terminal" in run.stdout
     assert ["tool", "update-shell"] in computer.uv_calls()
+    # Why, where the person has a step of their own to take.
+    assert ("uv's reason" in run.stdout) == ("export PATH" in expected)
+    if "export PATH" in expected:
+        assert f"(uv's reason: {said})" in run.stdout
 
 
 @posix

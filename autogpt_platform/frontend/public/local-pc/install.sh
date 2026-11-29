@@ -239,6 +239,7 @@ report() {
                 *)
                     say "$bin_dir is not on your PATH, and your shell's profile could not be changed to add it. Add this line to that profile, then open a new terminal:"
                     say "  export PATH=\"$bin_dir:\$PATH\""
+                    say "(uv's reason: $(printf '%s' "$profile" | tr '\n' ' '))"
                     ;;
             esac
         fi
