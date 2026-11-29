@@ -5,6 +5,7 @@ import re
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -19,6 +20,7 @@ from sqlalchemy.exc import OperationalError
 
 from backend.executor.jobstore import (
     ResilientSQLAlchemyJobStore,
+    limited_reads,
     stored_job,
     write_job_if_unchanged,
 )
@@ -470,6 +472,57 @@ def test_a_compare_and_set_write_gives_up_on_a_row_another_transaction_holds():
     finally:
         locker.close()
         apscheduler.remove_jobstore("cas", shutdown=False)
+        apscheduler.shutdown(wait=False)
+        store.jobs_t.drop(store.engine, checkfirst=True)
+        store.engine.dispose()
+
+
+@pytest.mark.skipif(_postgres_url() is None, reason="needs the PostgreSQL test DB")
+def test_a_limited_read_gives_up_on_a_table_another_transaction_locks():
+    """A skipped-runs notice's write reads the job twice while it holds the
+    process's jobstore lock, which every pause, resume, edit and tick there
+    waits on. Within ``limited_reads`` each read fails once it has waited
+    its timeout on PostgreSQL, instead of keeping that lock for as long as
+    the other transaction does."""
+    name = f"apscheduler_jobs_read_{os.getpid()}"
+    store = ResilientSQLAlchemyJobStore(url=_postgres_url(), tablename=name)
+    apscheduler = BackgroundScheduler()
+    apscheduler.add_jobstore(store, "reads")
+    apscheduler.start(paused=True)
+    locker = store.engine.connect()
+    try:
+        apscheduler.add_job(noop, "interval", hours=1, id="a", jobstore="reads")
+        hold = locker.begin()
+        locker.execute(text(f"LOCK TABLE {name} IN ACCESS EXCLUSIVE MODE"))
+        raised: dict[str, BaseException] = {}
+
+        def read(what: str, call: Callable[[], object]) -> None:
+            try:
+                with limited_reads(0.2):
+                    call()
+            except BaseException as exc:
+                raised[what] = exc
+
+        readers = [
+            threading.Thread(target=read, args=(what, call))
+            for what, call in (
+                ("lookup_job", lambda: store.lookup_job("a")),
+                ("stored_job", lambda: stored_job(store, "a")),
+            )
+        ]
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(timeout=10)
+        assert not any(reader.is_alive() for reader in readers), "a read waited"
+        assert sorted(raised) == ["lookup_job", "stored_job"]
+        for error in raised.values():
+            assert isinstance(error, OperationalError)
+            assert re.search("(lock|statement) timeout", str(error))
+        hold.rollback()
+    finally:
+        locker.close()
+        apscheduler.remove_jobstore("reads", shutdown=False)
         apscheduler.shutdown(wait=False)
         store.jobs_t.drop(store.engine, checkfirst=True)
         store.engine.dispose()

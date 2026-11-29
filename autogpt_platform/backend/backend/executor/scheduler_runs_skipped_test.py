@@ -22,6 +22,7 @@ from pytest_mock import MockerFixture
 from backend.data.model import CredentialsMetaInput
 from backend.executor import schedule_skips
 from backend.executor import scheduler as scheduler_module
+from backend.executor.jobstore import READ_TIMEOUT
 from backend.executor.schedule_skip_notice import NoticeState, RunsSkipped
 from backend.executor.scheduler import GraphExecutionJobArgs, _build_trigger
 from backend.executor.scheduler_jobstore_test_helpers import (
@@ -462,6 +463,43 @@ def test_a_notice_write_that_loses_every_race_has_no_answer(
 
     assert lost.call_count == 3
     assert all(call.kwargs["timeout"] == 5 for call in lost.call_args_list)
+
+
+@pytest.mark.parametrize("write", ["mark", "confirm", "release"])
+def test_a_notice_writes_reads_take_the_writes_limit(
+    tmp_path, mocker: MockerFixture, write
+):
+    """It reads the job twice while it holds the jobstore lock, which every
+    pause, resume, edit and tick here waits on, and both reads take the
+    write's limit. So on PostgreSQL a stalled read fails instead of keeping
+    that lock; ``jobstore_test`` checks the limit there."""
+    seen: list[float | None] = []
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        if write != "mark":
+            _with_notice(scheduler, _notice("raising"))
+        get_job = scheduler.scheduler.get_job
+        read = scheduler_module.stored_job
+
+        def get_job_noting(*args, **kwargs):
+            seen.append(READ_TIMEOUT.get())
+            return get_job(*args, **kwargs)
+
+        def read_noting(*args, **kwargs):
+            seen.append(READ_TIMEOUT.get())
+            return read(*args, **kwargs)
+
+        mocker.patch.object(scheduler.scheduler, "get_job", side_effect=get_job_noting)
+        mocker.patch.object(scheduler_module, "stored_job", side_effect=read_noting)
+        if write == "mark":
+            scheduler.mark_runs_skipped(USER, graph_args(), _notice())
+        elif write == "confirm":
+            scheduler.confirm_runs_skipped("job-1", USER, "g1")
+        else:
+            scheduler.release_runs_skipped("job-1", USER, "g1")
+
+    assert seen == [5, 5]
+    assert READ_TIMEOUT.get() is None
 
 
 @pytest.mark.parametrize("notice", ["none yet", "a notice"])

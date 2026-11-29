@@ -54,6 +54,21 @@ def _no_owed_releases():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _deadlines_past_a_slow_runner():
+    """The notice calls' and the send check's deadlines, at a minute here.
+    These tests make real calls to the scheduler and the database, which a
+    loaded runner can take seconds over, and a deadline that cut a slow one
+    would turn it into a lost answer. ``schedule_skips_test`` and
+    ``alerts_test`` check each deadline itself, against a call that never
+    answers."""
+    with (
+        patch.object(schedule_skips, "_NOTICE_CALL_TIMEOUT_S", 60.0),
+        patch.object(alert_engine, "CURRENT_CHECK_TIMEOUT_SECONDS", 60),
+    ):
+        yield
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_the_run_lookup_answers_each_schedule_in_one_read(
     mocker,

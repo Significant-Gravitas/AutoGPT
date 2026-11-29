@@ -8,7 +8,7 @@ from apscheduler.job import Job
 from apscheduler.jobstores.base import ConflictingIdError, JobLookupError
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.util import datetime_to_utc_timestamp
-from sqlalchemy import Connection, and_, select, text
+from sqlalchemy import Connection, Engine, and_, select, text
 from sqlalchemy.exc import IntegrityError
 
 logger = logging.getLogger(__name__)
@@ -20,6 +20,24 @@ logger = logging.getLogger(__name__)
 WRITE_TIMEOUT: ContextVar[float | None] = ContextVar(
     "jobstore_write_timeout", default=None
 )
+# Seconds a job read in this context may wait for a lock another transaction
+# holds, or run, on PostgreSQL: set by a caller that reads while it holds the
+# process's jobstore lock and must not keep it for as long as a stalled read
+# takes (the skipped-runs notice's writes, ``executor/scheduler.py``). Other
+# reads leave it unset.
+READ_TIMEOUT: ContextVar[float | None] = ContextVar(
+    "jobstore_read_timeout", default=None
+)
+
+
+@contextmanager
+def limited_reads(seconds: float) -> Iterator[None]:
+    """Limit the job reads of this context to *seconds* (``READ_TIMEOUT``)."""
+    token = READ_TIMEOUT.set(seconds)
+    try:
+        yield
+    finally:
+        READ_TIMEOUT.reset(token)
 
 
 class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
@@ -124,6 +142,13 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
         with self._write() as connection:
             if connection.execute(delete).rowcount == 0:
                 raise JobLookupError(job_id)
+
+    def lookup_job(self, job_id):
+        """Upstream's read of one job, bounded by ``READ_TIMEOUT`` when set."""
+        selectable = select(self.jobs_t.c.job_state).where(self.jobs_t.c.id == job_id)
+        with _read(self.engine) as connection:
+            job_state = connection.execute(selectable).scalar()
+            return self._reconstitute_job(job_state) if job_state else None
 
     @contextmanager
     def _write(self) -> Iterator[Connection]:
@@ -270,8 +295,9 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
 
 def stored_job(store: SQLAlchemyJobStore, job_id: str) -> tuple[Job, bytes] | None:
     """A job and the stored row it was read from, for a write that must land
-    on that row alone (``write_job_if_unchanged``)."""
-    with store.engine.begin() as connection:
+    on that row alone (``write_job_if_unchanged``). Bounded by
+    ``READ_TIMEOUT`` when this context sets it."""
+    with _read(store.engine) as connection:
         state = connection.execute(
             select(store.jobs_t.c.job_state).where(store.jobs_t.c.id == job_id)
         ).scalar()
@@ -302,6 +328,18 @@ def write_job_if_unchanged(
     with store.engine.begin() as connection:
         _limit(connection, timeout, "lock_timeout", "statement_timeout")
         return connection.execute(update).rowcount == 1
+
+
+@contextmanager
+def _read(engine: Engine) -> Iterator[Connection]:
+    """A read's transaction, its lock waits and statements limited to
+    ``READ_TIMEOUT`` when this context sets it: the read then fails instead
+    of holding its thread, and the jobstore lock its caller holds."""
+    with engine.begin() as connection:
+        timeout = READ_TIMEOUT.get()
+        if timeout is not None:
+            _limit(connection, timeout, "lock_timeout", "statement_timeout")
+        yield connection
 
 
 def _limit(connection: Connection, seconds: float, *settings: str) -> None:

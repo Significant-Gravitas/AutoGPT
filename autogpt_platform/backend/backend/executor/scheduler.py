@@ -152,6 +152,7 @@ from backend.executor import utils as execution_utils
 from backend.executor.jobstore import (
     WRITE_TIMEOUT,
     ResilientSQLAlchemyJobStore,
+    limited_reads,
     stored_job,
     write_job_if_unchanged,
 )
@@ -247,9 +248,11 @@ SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _RUNS_SKIPPED_WRITE_ATTEMPTS = 3
-# How long a notice's write may wait for a row another transaction holds, or
-# run, on PostgreSQL. It holds this process's jobstore lock meanwhile, which
-# every pause, resume, edit and tick here waits on.
+# How long each statement of a notice's write (its two reads and the write)
+# may wait for a lock another transaction holds, or run, on PostgreSQL. It
+# holds this process's jobstore lock meanwhile, which every pause, resume,
+# edit and tick here waits on; a statement that waits this out raises, and
+# so ends the write.
 _RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS = 5
 # How long the check of skipped-runs alerts waits on the database for the runs
 # their schedules started since: well inside the alert engine's own limit.
@@ -4603,7 +4606,10 @@ class Scheduler(AppService):
         write that waited out ``_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS`` does, and
         the caller handles it as a call that got no answer."""
         for _ in range(_RUNS_SKIPPED_WRITE_ATTEMPTS):
-            with self._jobstore_locked():
+            with (
+                self._jobstore_locked(),
+                limited_reads(_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS),
+            ):
                 try:
                     job, info, read = self._stored_graph_job(schedule_id, user_id)
                 except NotFoundError:
