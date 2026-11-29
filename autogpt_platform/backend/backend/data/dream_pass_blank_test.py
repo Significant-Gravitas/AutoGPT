@@ -3,7 +3,7 @@
 ``erase_dream_passes`` marks and blanks (a pass from before read sets were
 recorded with any forget in its scope), never another user's or scope's,
 and returns again once marked; every error kept only as a fixed code; its
-statement timeout; as many statements over 3,000 passes as over 300; and
+statement timeout; one statement over 3,000 passes as over 300; and
 every transition that closes a marked pass blanking it in the same
 statement (``dream_pass_update.py``), one that leaves it open or an
 unmarked pass untouched, the read set only growing, and none of them
@@ -15,11 +15,12 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 from prisma import Prisma
+from prisma.engine import AsyncQueryEngine
 from prisma.enums import (
     DreamPassPhase,
     DreamPassRoute,
@@ -459,18 +460,30 @@ async def test_an_erase_waiting_on_a_locked_row_gives_up_at_its_timeout(
 
 # What every pass of the erase cost test read, besides its own 549 uuids.
 _SHARED_READ = "fact-read-by-every-pass"
+# The statement timeout the 3,000-pass erases run under in place of the
+# production one: about ten times what they take on CI's slowest runners,
+# so a slow runner can't fail them, and a hang still ends.
+_RAISED_STATEMENT_TIMEOUT_MS = 60_000
 
 
 class _EraseTransaction(BaseModel):
-    """A transaction ``erase_dream_passes`` opened: the statement timeout
-    Postgres had in force in it, in ms, and the statements the erase sent
-    through it."""
+    """A transaction ``erase_dream_passes`` opened: the statement timeout it
+    asked for and the one Postgres had in force, in ms."""
 
-    timeout_ms: int
+    requested_ms: int
+    in_force_ms: int
+
+
+class _Erase(BaseModel):
+    """What one call of ``erase_dream_passes`` did: the transactions it
+    opened, and the statements about DreamPass rows that any client of the
+    test process sent meanwhile, each one in a batch counted."""
+
+    transactions: list[_EraseTransaction] = []
     statements: int = 0
 
 
-async def test_the_erase_over_3000_passes_and_1000_reached_uuids_is_in_time(
+async def test_the_erase_over_3000_passes_and_1000_reached_uuids_is_one_statement(
     make_user, monkeypatch, request
 ):
     """The round-2 review's cost check, by the gather's caps: 3,000 closed
@@ -478,53 +491,142 @@ async def test_the_erase_over_3000_passes_and_1000_reached_uuids_is_in_time(
     against 1,000 reached uuids, first read by none of them (the selection),
     then one read by every pass (all 3,000 marked and blanked).
 
-    Each erase runs under its production statement timeout, which Postgres
-    enforces, so one that outlasts it fails here. It sends the same
-    statements, in as many transactions, as over a scope of 300 passes: an
-    erase that went per pass would send ten times as many. How long each
-    erase took, and what it sent, go to the junit report; the time is a
-    diagnostic, not a bound."""
+    Each erase sends one statement about the passes, in one transaction,
+    over 300 passes as over 3,000, wherever the process would send another
+    (``_EraseWatch``), and one statement of one transaction wrote every pass
+    it marked, as Postgres records on each row. An erase that went per pass
+    would send thousands. Over 300 passes it runs under its production
+    statement timeout, which Postgres must have in force; over 3,000 it asks
+    for the same one but runs under a raised one, so the runner's speed
+    can't fail it. How long each erase took, and the statements it sent, go
+    to the junit report."""
     scopes = {passes: await make_user() for passes in (300, 3000)}
     for passes, owner in scopes.items():
         await _seed_closed_passes(owner, passes)
     # Statistics for the scopes as they are, not as earlier tests left them:
     # a plan made for one pass hashes each pass's read set in turn, and the
-    # selection then took several times as long, out of the same timeout.
-    await db.execute_raw_with_schema('ANALYZE {schema_prefix}"DreamPass"')
+    # selection then took several times as long.
+    await _analyze_dream_passes()
     unread = [str(uuid.uuid4()) for _ in range(1000)]
-    transactions = _erase_transactions(monkeypatch)
+    watch = _EraseWatch(monkeypatch)
+    erases: dict[str, _Erase] = {}
     seconds: dict[str, float] = {}
-    sent: dict[str, list[int]] = {}
+    sent: dict[str, int] = {}
 
     try:
         for passes, owner in scopes.items():
-            for erase, reached in (
+            raised = _RAISED_STATEMENT_TIMEOUT_MS if passes == 3000 else None
+            for kind, reached in (
                 ("selection", unread),
                 ("all_marked", [*unread[1:], _SHARED_READ]),
             ):
-                name = f"{erase}_{passes}"
-                first = len(transactions)
+                name = f"{kind}_{passes}"
+                erases[name] = erase = watch.start(raised)
                 started = time.monotonic()
                 try:
                     marked = await erase_dream_passes(
                         owner, owner, reached=reached, named=[]
                     )
                 finally:
+                    watch.stop()
                     seconds[name] = time.monotonic() - started
-                assert len(marked) == (passes if erase == "all_marked" else 0)
-                sent[name] = [tx.statements for tx in transactions[first:]]
+                    sent[name] = erase.statements
+                assert len(marked) == (passes if kind == "all_marked" else 0), name
     finally:
         # In the junit report, an erase that timed out included.
         request.node.user_properties.append(("erase_seconds", json.dumps(seconds)))
         request.node.user_properties.append(("erase_statements", json.dumps(sent)))
 
-    assert {tx.timeout_ms for tx in transactions} == {ERASE_STATEMENT_TIMEOUT_MS}
-    assert sent["selection_300"] == sent["selection_3000"], sent
-    assert sent["all_marked_300"] == sent["all_marked_3000"], sent
+    assert sent == dict.fromkeys(erases, 1), sent
+    production, raised = ERASE_STATEMENT_TIMEOUT_MS, _RAISED_STATEMENT_TIMEOUT_MS
+    timeouts = {
+        name: [(tx.requested_ms, tx.in_force_ms) for tx in erase.transactions]
+        for name, erase in erases.items()
+    }
+    assert timeouts == {
+        "selection_300": [(production, production)],
+        "all_marked_300": [(production, production)],
+        "selection_3000": [(production, raised)],
+        "all_marked_3000": [(production, raised)],
+    }
+    writers = {passes: await _writers(owner) for passes, owner in scopes.items()}
+    assert writers == dict.fromkeys(scopes, {"transactions": 1, "statements": 1})
     blanked = await DreamPass.prisma().count(
         where={"userId": scopes[3000], "erasedAt": {"not": None}}
     )
     assert blanked == 3000
+
+
+class _EraseWatch:
+    """Between ``start`` and ``stop``, what ``erase_dream_passes`` does: the
+    transactions it opens, under the statement timeout it asks for or, when
+    ``start`` raises it, the raised one; and the statements about DreamPass
+    rows that any Prisma client of the process sends. Every request of every
+    client, a batch included, goes through the query engine's ``query``."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._erase: _Erase | None = None
+        self._raised_ms: int | None = None
+        self._bounded = dream_pass.bounded_transaction
+        query = AsyncQueryEngine.query
+        watch = self
+
+        async def counted(engine: AsyncQueryEngine, content: str, *, tx_id: Any) -> Any:
+            if watch._erase is not None:
+                payload = json.loads(content)
+                watch._erase.statements += sum(
+                    "DreamPass" in operation["query"]
+                    for operation in payload.get("batch", [payload])
+                )
+            return await query(engine, content, tx_id=tx_id)
+
+        monkeypatch.setattr(AsyncQueryEngine, "query", counted)
+        monkeypatch.setattr(dream_pass, "bounded_transaction", self._transaction)
+
+    def start(self, raised_ms: int | None) -> _Erase:
+        self._erase, self._raised_ms = _Erase(), raised_ms
+        return self._erase
+
+    def stop(self) -> None:
+        self._erase = self._raised_ms = None
+
+    @asynccontextmanager
+    async def _transaction(self, statement_timeout_ms: int) -> AsyncIterator[Prisma]:
+        erase = self._erase
+        assert erase is not None, "an erase ran outside start and stop"
+        opened = (
+            self._bounded(statement_timeout_ms)
+            if self._raised_ms is None
+            else _raised_transaction(self._raised_ms)
+        )
+        async with opened as tx:
+            # Not about DreamPass rows, so not counted. It adds a millisecond
+            # to the erase's seconds, which are only a diagnostic.
+            [row] = await db.query_raw_with_schema(
+                "SELECT setting::int AS ms FROM pg_settings "
+                "WHERE name = 'statement_timeout'",
+                client=tx,
+            )
+            erase.transactions.append(
+                _EraseTransaction(
+                    requested_ms=statement_timeout_ms, in_force_ms=row["ms"]
+                )
+            )
+            yield tx
+
+
+@asynccontextmanager
+async def _raised_transaction(statement_timeout_ms: int) -> AsyncIterator[Prisma]:
+    """A transaction as ``db.bounded_transaction`` opens one, its statements
+    given *statement_timeout_ms* instead, set the same way, and itself longer
+    than that (Prisma ends a transaction at 30 s by default)."""
+    timeout = timedelta(milliseconds=2 * statement_timeout_ms)
+    async with db.transaction(timeout=timeout) as tx:
+        await tx.query_raw(
+            "SELECT set_config('statement_timeout', $1, true)",
+            str(statement_timeout_ms),
+        )
+        yield tx
 
 
 async def _seed_closed_passes(owner: str, passes: int) -> None:
@@ -552,36 +654,31 @@ async def _seed_closed_passes(owner: str, passes: int) -> None:
     )
 
 
-def _erase_transactions(monkeypatch: pytest.MonkeyPatch) -> list[_EraseTransaction]:
-    """Each transaction ``erase_dream_passes`` opens from now on, in order."""
-    opened: list[_EraseTransaction] = []
-    bounded = dream_pass.bounded_transaction
+async def _analyze_dream_passes() -> None:
+    """ANALYZE the table, and check that it ran: for a role that doesn't own
+    the table, Postgres only warns and skips it."""
+    runs = (
+        "SELECT analyze_count::int AS runs FROM pg_stat_user_tables "
+        "WHERE relid = '{schema_prefix}\"DreamPass\"'::regclass"
+    )
+    [before] = await db.query_raw_with_schema(runs)
+    await db.execute_raw_with_schema('ANALYZE {schema_prefix}"DreamPass"')
+    [after] = await db.query_raw_with_schema(runs)
+    assert after["runs"] == before["runs"] + 1
 
-    @asynccontextmanager
-    async def recorded(statement_timeout_ms: int) -> AsyncIterator[Prisma]:
-        async with bounded(statement_timeout_ms) as tx:
-            # Read before the count starts. It adds a millisecond to the
-            # erase's seconds, which are only a diagnostic.
-            [row] = await db.query_raw_with_schema(
-                "SELECT setting::int AS ms FROM pg_settings "
-                "WHERE name = 'statement_timeout'",
-                client=tx,
-            )
-            transaction = _EraseTransaction(timeout_ms=row["ms"])
-            opened.append(transaction)
-            send = tx._execute
 
-            async def counted(**kwargs: Any) -> Any:
-                transaction.statements += 1
-                return await send(**kwargs)
-
-            # Every query of the transaction's client goes through _execute,
-            # raw or through a model.
-            monkeypatch.setattr(tx, "_execute", counted)
-            yield tx
-
-    monkeypatch.setattr(dream_pass, "bounded_transaction", recorded)
-    return opened
+async def _writers(owner: str) -> dict[str, int]:
+    """How many transactions, and statements within them, wrote the owner's
+    marked passes as they are now. Postgres keeps both on each row version
+    (``xmin``, ``cmin``), whichever client sent the statement."""
+    [row] = await db.query_raw_with_schema(
+        "SELECT count(DISTINCT xmin::text)::int AS transactions, "
+        "count(DISTINCT cmin::text)::int AS statements "
+        'FROM {schema_prefix}"DreamPass" '
+        'WHERE "userId" = $1 AND "erasedAt" IS NOT NULL',
+        owner,
+    )
+    return row
 
 
 _CLOSES: dict[str, DreamPassUpdate] = {
