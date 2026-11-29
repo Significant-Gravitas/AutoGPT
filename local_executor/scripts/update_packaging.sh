@@ -6,10 +6,10 @@
 #   scripts/update_packaging.sh v0.0.1
 #
 # Workflow:
-#   1. Tag + push v0.0.1 → release.yml (in the
-#      Significant-Gravitas/autogpt-local-executor repo) builds, publishes
-#      to PyPI, attaches dists to the GitHub release.
-#   2. Run this script locally with the tag.
+#   1. Tag + push local-executor-v0.0.1 → local-executor-release.yml (in
+#      the AutoGPT repository's .github/workflows/) builds and publishes
+#      to PyPI.
+#   2. Run this script locally with the version (v0.0.1).
 #   3. Run `brew update-python-resources` on the formula to add its
 #      dependency resource blocks. This script does not do that, and the
 #      formula does not install a working shim without them.

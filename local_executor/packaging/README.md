@@ -27,8 +27,9 @@ When the project is ready:
 3. Generate the Homebrew formula's `resource` blocks (see step 5 of
    "Release flow" below). The formula does not work without them.
 4. Copy these files into the chosen tap / bucket repo.
-5. Tag a release in `autogpt-local-executor`; CI in the tap/bucket repo
-   should be wired to bump these manifests automatically on every new tag.
+5. Tag a release (`local-executor-v<version>` in the AutoGPT repository);
+   CI in the tap/bucket repo should be wired to bump these manifests
+   automatically on every new release.
 
 The package is not on PyPI yet. Until its first PyPI release, install it
 from the git repository at the revision your deployment's setup card names,
@@ -43,20 +44,20 @@ works too. See the "Packaging & install" table in `docs/CROSS_PLATFORM.md`.
 
 ## Release flow
 
-`.github/workflows/release.yml` in the
-`Significant-Gravitas/autogpt-local-executor` repo handles PyPI publish.
-The copy of this package in the AutoGPT monorepo (`local_executor/`) has
-no release workflow yet, so run these steps in `autogpt-local-executor`:
+`.github/workflows/local-executor-release.yml` in the AutoGPT repository
+handles PyPI publish, from `local_executor/`
+([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md) has every step):
 
 1. Bump `version` in `pyproject.toml` to match the tag you're about to push,
    and `SOURCE_TREE_VERSION` in `autogpt_local_executor/_version.py` with it
-   (a test checks that they match).
-2. Tag + push: `git tag v0.0.1 && git push --tags`.
-3. The workflow builds sdist + wheel, publishes to PyPI via trusted-publisher
-   OIDC (no `PYPI_API_TOKEN` secret needed — register the
-   `autogpt-local-executor` repo + the `release` workflow + the `pypi`
-   environment once at https://pypi.org/manage/account/publishing/), and
-   creates a GitHub release with the dists attached.
+   (a test checks that they match), in a pull request merged to `dev`.
+2. Tag + push: `git tag local-executor-v0.0.1 origin/dev && git push origin local-executor-v0.0.1`.
+3. The workflow builds sdist + wheel and publishes to PyPI via
+   trusted-publisher OIDC (no `PYPI_API_TOKEN` secret needed — register the
+   `AutoGPT` repo + the `local-executor-release.yml` workflow + the `pypi`
+   environment once at https://pypi.org/manage/account/publishing/). It
+   makes no GitHub release: one in this repository notifies everyone
+   watching it and starts the platform's release workflows.
 4. After release lands, run `scripts/update_packaging.sh v0.0.1` locally
    to refresh the Homebrew formula + Scoop manifest in this repo with
    real url+sha256+version. The script fetches the published dists from

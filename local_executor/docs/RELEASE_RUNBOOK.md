@@ -3,13 +3,13 @@
 > One-time setup + per-release steps for publishing
 > `autogpt-local-executor` to PyPI, Homebrew, and Scoop.
 >
-> Releases are built by `.github/workflows/release.yml` in
-> `Significant-Gravitas/autogpt-local-executor`. The copy of this
-> package in the AutoGPT monorepo (`local_executor/`) has no release
-> workflow yet, so run these steps in `autogpt-local-executor`.
-> `scripts/update_packaging.sh` and the formula and manifest stubs in
-> `packaging/` are in both. This doc is the "who does what" so the
-> first publisher doesn't have to reverse-engineer it.
+> Releases are built by `.github/workflows/local-executor-release.yml`
+> in the AutoGPT repository, from `local_executor/`, which is the
+> package's only source. (It was developed in
+> `Significant-Gravitas/autogpt-local-executor`; nothing is released
+> from there.) `scripts/update_packaging.sh` and the formula and
+> manifest stubs in `packaging/` are here too. This doc is the "who
+> does what" so the first publisher doesn't have to reverse-engineer it.
 
 ---
 
@@ -18,23 +18,34 @@
 ### 1. PyPI trusted publisher
 
 Trusted-publisher OIDC means the release workflow can publish without
-a long-lived `PYPI_API_TOKEN` secret in the repo. Set it up once:
+a long-lived `PYPI_API_TOKEN` secret in the repo. PyPI trusts one
+workflow file, in one repository, running in one environment. Set it
+up once:
 
 1. Sign in to https://pypi.org with an account that owns (or will
    own) the `autogpt-local-executor` package name.
 2. https://pypi.org/manage/account/publishing/ → **Add a new pending
-   publisher**.
+   publisher**. To have a PyPI organization own the project instead of
+   your own account, add the pending publisher on the organization's
+   publishing page.
 3. Fill in:
    - **PyPI project name:** `autogpt-local-executor`
    - **Owner:** `Significant-Gravitas`
-   - **Repository name:** `autogpt-local-executor`
-   - **Workflow filename:** `release.yml`
+   - **Repository name:** `AutoGPT`
+   - **Workflow filename:** `local-executor-release.yml`
    - **Environment name:** `pypi`
 4. Save. The "pending" state resolves automatically on first publish.
-5. In the GitHub repo settings → Environments → create a `pypi`
-   environment. No secrets needed, but enable "Required reviewers" if
-   you want a human-in-the-loop on every publish (recommended for the
-   first few releases — disable later if cadence picks up).
+5. In the AutoGPT repository's settings → Environments → create a
+   `pypi` environment. It needs no secrets. Set two things on it:
+   - **Required reviewers:** the people who may release. The publish
+     job waits for one of them, so a pushed tag alone publishes nothing.
+   - **Deployment branches and tags:** "Selected branches and tags",
+     with the tag pattern `local-executor-v*`, and the branches `dev`
+     and `master` for runs started by hand.
+
+Renaming the workflow file or the environment breaks publishing until
+the publisher on PyPI names the new one. `tests/test_release_workflow.py`
+keeps the names in this section and in the workflow the same.
 
 ### 2. Homebrew tap
 
@@ -66,115 +77,71 @@ End-user install: `scoop bucket add autogpt https://github.com/Significant-Gravi
 
 ### Pre-flight
 
-- All CI green on the release commit (`.github/workflows/ci.yml`
-  matrix passes on mac/Linux/Windows × py3.11/py3.12).
-- `pyproject.toml` `version` field bumped to the target tag — the
-  release workflow's `verify pyproject version matches tag` step
-  will fail loudly if not — and `SOURCE_TREE_VERSION` in
-  `autogpt_local_executor/_version.py` with it, which
-  `tests/test_packaging.py` checks. An installed shim reports the
-  distribution's version (`--version`, HELLO, the audit log); the
-  constant is for a source tree that isn't installed.
+- The release commit is on `dev` (or `master`): the workflow refuses a
+  commit neither branch holds, so a release is always reviewed code.
+- All CI green on that commit (`.github/workflows/local-executor-ci.yml`
+  passes on mac/Linux/Windows × py3.11/py3.12).
+- `pyproject.toml` `version` field bumped to the target version, in a
+  pull request merged before you tag — the release workflow's
+  `Check the tag names that version` step will fail loudly if not —
+  and `SOURCE_TREE_VERSION` in `autogpt_local_executor/_version.py`
+  with it, which `tests/test_packaging.py` checks. An installed shim
+  reports the distribution's version (`--version`, HELLO, the audit
+  log); the constant is for a source tree that isn't installed.
 - `CHANGELOG.md` (if/when added) updated.
-- Every change made to the monorepo copy (`local_executor/` in
-  AutoGPT) is in this repository too. Fixes usually land here first and
-  reach the monorepo with `git subtree pull`, but a change made only in
-  the monorepo has to come back the other way before you tag. Don't
-  `git subtree push` it onto the release branch (`experimental/local-pc-executor`
-  until there is another): the branch it writes matches `local_executor/`,
-  which has none of this repository's `.github/workflows/` (`release.yml`
-  would be gone before the tag) and has the monorepo's own `README.md`,
-  `AGENTS.md`, `CLAUDE.md` and `pyproject.toml`. Push it to a branch of its
-  own, from an AutoGPT checkout:
 
-  ```bash
-  git subtree push --prefix=local_executor \
-    git@github.com:Significant-Gravitas/autogpt-local-executor.git \
-    sync/from-monorepo  # a branch only this step writes
-  ```
+To rehearse without publishing, run the workflow by hand with
+"Publish to PyPI" left off. It builds the package, checks it and lists
+the files' hashes, and stops there. GitHub offers a run by hand only
+once the workflow file is on the default branch (`master`):
 
-  Then merge that into the release branch, from a checkout of this
-  repository:
-
-  ```bash
-  RELEASE_BRANCH=experimental/local-pc-executor  # the branch step 1 tags
-  git checkout "$RELEASE_BRANCH" && git pull
-  git fetch origin sync/from-monorepo
-  git merge --no-ff --no-commit FETCH_HEAD
-  ```
-
-  If it answers `Already up to date.`, the release branch has everything
-  the monorepo changed, and there is no merge to finish: skip the rest of
-  this step, restoring and committing too, and check the release branch
-  (below). Otherwise:
-
-  ```bash
-  git restore --source=HEAD --staged --worktree -- .github README.md pyproject.toml
-  git rm -rqf --ignore-unmatch -- AGENTS.md CLAUDE.md
-  git diff HEAD...FETCH_HEAD -- README.md pyproject.toml  # what the monorepo changed there
-  ```
-
-  `--no-ff` stops the merge before a fast-forward could take the
-  monorepo's tree whole. `git restore` puts back this repository's
-  `.github/`, `README.md` and `pyproject.toml`, conflicted or not, and
-  `git rm` leaves out the monorepo's `AGENTS.md` and `CLAUDE.md`, which
-  this repository doesn't have (only the first sync brings them in, so
-  they aren't named to `git restore`, which refuses a path it can't find).
-  A change the monorepo made to one of those files for both copies (a new
-  dependency in `pyproject.toml`, say) has to be made here by hand: the
-  last command shows what the monorepo changed. It compares with where the
-  two branches last met, so it only works before the commit; once the
-  merge is committed, `FETCH_HEAD` is part of `HEAD` and it shows nothing.
-  Make those edits, stage them, and commit the merge:
-
-  ```bash
-  git add README.md pyproject.toml  # with any edits made by hand
-  git commit --no-edit
-  ```
-
-  Then check the release branch and push it:
-
-  ```bash
-  git diff --stat FETCH_HEAD HEAD
-  ls .github/workflows/release.yml
-  git push origin "$RELEASE_BRANCH"
-  ```
-
-  The diff should list only the files the monorepo keeps its own way
-  (`.github/workflows/` as its two workflows, `AGENTS.md`, `CLAUDE.md`,
-  `README.md` and `pyproject.toml`), and any commit of this repository's
-  the monorepo hasn't pulled in yet.
+```bash
+gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT --ref dev
+```
 
 ### 1. Tag + push
 
-On the release branch, once the pre-flight's merge is pushed:
+The tag is `local-executor-v` and the version. A bare `v<version>` tag
+is the platform's.
 
 ```bash
-git checkout experimental/local-pc-executor  # the release branch, as above
-git pull
-git tag v0.0.1
-git push origin v0.0.1
+git fetch origin dev
+git tag local-executor-v0.0.1 origin/dev  # or the dev commit to release
+git push origin local-executor-v0.0.1
 ```
 
-`release.yml` triggers automatically on the tag push. Watch
-`https://github.com/Significant-Gravitas/autogpt-local-executor/actions`.
+`local-executor-release.yml` triggers automatically on the tag push. Watch
+`https://github.com/Significant-Gravitas/AutoGPT/actions/workflows/local-executor-release.yml`.
+
+Push the tag and nothing else: don't publish a GitHub release for it.
+A published release in this repository notifies everyone watching it
+and starts the platform's release workflows. The workflow makes none.
 
 ### 2. Verify PyPI publish
 
-The `release.yml` workflow does three jobs sequentially:
+The workflow does two jobs, one after the other:
 
-- `build` — builds sdist + wheel, runs `twine check`. Should pass
-  cleanly; pre-flight catches the common breakage.
-- `publish-pypi` — uploads via trusted-publisher OIDC. If the "pending
-  publisher" was set up correctly, the first run resolves it to a
-  real publisher in the PyPI dashboard.
-- `github-release` — creates the GitHub release with the dists
-  attached + `pipx install` instructions in the notes.
+- `build and check` — checks the tag against `pyproject.toml`'s version
+  and the commit against `dev` and `master`, builds sdist + wheel, runs
+  `twine check`, installs the wheel and compares the version it
+  reports, and lists the files' SHA-256 hashes in the run's summary.
+- `publish to PyPI` — waits for a reviewer of the `pypi` environment,
+  then uploads via trusted-publisher OIDC. If the "pending publisher"
+  was set up correctly, the first run resolves it to a real publisher
+  in the PyPI dashboard.
 
 Once green, https://pypi.org/project/autogpt-local-executor/ shows
-the version.
+the version. Its files' hashes there are the ones in the run's summary.
 
-### 3. Refresh packaging stubs
+### 3. Point the platform's install at the release
+
+The platform's Local PC setup names one revision of the package to
+install, the one whose protocol that deployment speaks. Change what it
+installs to `autogpt-local-executor==<version>` in a pull request, with
+the README's install section. Until that merges and deploys, people
+still install the earlier revision.
+
+### 4. Refresh packaging stubs
 
 The Homebrew formula + Scoop manifest in `packaging/` still have
 `PLACEHOLDER-` URLs and hashes. The script fetches the dists from
@@ -228,13 +195,13 @@ Rust, so also add `depends_on "rust" => :build` to the formula. Do
 this on every release, because the dependencies change. Don't copy the
 formula to the tap until it has resource blocks.
 
-### 4. Tap + bucket PRs
+### 5. Tap + bucket PRs
 
 ```bash
-# Homebrew (the formula must already have its resource blocks, see step 3,
+# Homebrew (the formula must already have its resource blocks, see step 4,
 # and have passed the check below)
 cd ~/code/Significant-Gravitas/homebrew-tap
-cp /path/to/autogpt-local-executor/packaging/homebrew/autogpt-local-executor.rb Formula/
+cp /path/to/AutoGPT/local_executor/packaging/homebrew/autogpt-local-executor.rb Formula/
 git checkout -b bump-autogpt-local-executor-v0.0.1
 git add Formula/autogpt-local-executor.rb
 git commit -m "autogpt-local-executor v0.0.1"
@@ -273,15 +240,15 @@ release cadence picks up, an "auto-update" workflow in the tap/bucket
 repos (pattern: https://github.com/scoopinstaller/scoop-bucket
 checker) becomes worth the time.
 
-### 5. Smoke test
+### 6. Smoke test
 
 Either side of merge to the tap/bucket:
 
 ```bash
-# macOS / Linux: the tag this release pushed, not the default branch's head.
+# macOS / Linux: the version this release published, by its number.
 # --force, so that a shim pipx already has is replaced: without it pipx
 # leaves that one in place, and everything below would test the old one.
-pipx install --force "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@v<version>"
+pipx install --force "autogpt-local-executor==<version>"
 autogpt-shim --version  # must print <version>, the release being tested
 autogpt-shim doctor      # confirms permissions / TCC consent
 autogpt-shim auth
@@ -297,7 +264,7 @@ scoop install autogpt/autogpt-local-executor
 autogpt-shim --version
 ```
 
-### 6. Announce
+### 7. Announce
 
 When everything is green:
 
@@ -309,22 +276,28 @@ When everything is green:
 
 ## What goes wrong (recoveries)
 
-- **`build` job fails on `verify pyproject version matches tag`** —
-  you tagged before bumping. Delete the tag (`git tag -d v0.0.1 &&
-  git push --delete origin v0.0.1`), bump `pyproject.toml`, commit,
-  re-tag, push.
-- **`publish-pypi` job fails with "OIDC trusted publisher not
+- **`build and check` fails on `Check the tag names that version`** —
+  you tagged before the version bump merged. Delete the tag
+  (`git tag -d local-executor-v0.0.1 && git push --delete origin
+  local-executor-v0.0.1`), merge the bump, re-tag, push.
+- **`build and check` fails on `Check the commit is on dev or master`** —
+  the tag is on a commit of another branch. Delete the tag, merge the
+  work, and tag the merged commit.
+- **`publish to PyPI` never starts** — it is waiting for a reviewer of
+  the `pypi` environment, or the environment's "Deployment branches and
+  tags" rule doesn't allow the tag (it should allow `local-executor-v*`).
+- **`publish to PyPI` fails with "OIDC trusted publisher not
   configured"** — the pending publisher at pypi.org/manage/account/
-  publishing/ doesn't match the workflow filename or environment
-  name. Compare the workflow's `id-token: write` permission +
-  environment name (`pypi`) against the pending publisher form.
-- **`publish-pypi` fails with "package already exists"** — a prior
+  publishing/ doesn't match. Compare its repository (`AutoGPT`),
+  workflow filename (`local-executor-release.yml`) and environment
+  name (`pypi`) against the workflow.
+- **`publish to PyPI` fails with "package already exists"** — a prior
   run uploaded the dists for this version. Either bump the version
   and re-release, or delete the version from PyPI (only possible if
   it was published in the last few minutes; otherwise yank-only).
 - **Homebrew's `autogpt-shim` fails with `ModuleNotFoundError`** for
   pydantic or another dependency — the formula reached the tap without
-  its resource blocks. Generate them (step 3), add a `revision` line to
+  its resource blocks. Generate them (step 4), add a `revision` line to
   the formula so Homebrew rebuilds it, and open a new tap PR.
 - **Smoke test pipx install fails** — confirm the wheel uploaded
   correctly: https://pypi.org/project/autogpt-local-executor/0.0.1/
@@ -335,9 +308,9 @@ When everything is green:
 
 ## Future: auto-bump tap + bucket
 
-Currently steps 3+4 are manual. A future enhancement: a separate
-workflow in the tap / bucket repos that polls the autogpt-local-executor
-GitHub releases API on a daily cron, runs `update_packaging.sh`
+Currently steps 4+5 are manual. A future enhancement: a separate
+workflow in the tap / bucket repos that polls PyPI for
+autogpt-local-executor on a daily cron, runs `update_packaging.sh`
 inside the tap/bucket, and auto-opens a PR. Pattern:
 https://github.com/dawidd6/action-homebrew-bump-formula for Homebrew;
 hand-rolled for Scoop. Not worth the complexity until release

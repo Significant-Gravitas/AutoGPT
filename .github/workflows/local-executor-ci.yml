@@ -8,11 +8,13 @@ on:
     branches: [master, dev]
     paths:
       - ".github/workflows/local-executor-ci.yml"
+      - ".github/workflows/local-executor-release.yml" # tests/test_release_workflow.py reads it
       - ".pre-commit-config.yaml" # the Ruff version the lint job runs
       - "local_executor/**"
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
+      - ".github/workflows/local-executor-release.yml"
       - ".pre-commit-config.yaml"
       - "local_executor/**"
   workflow_dispatch:
