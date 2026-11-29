@@ -35763,6 +35763,12 @@
             "const": "collection_activity",
             "title": "Kind"
           },
+          "columns": {
+            "items": { "$ref": "#/components/schemas/PageTableColumn" },
+            "type": "array",
+            "title": "Columns",
+            "description": "Every field, so a change reads as it does in the row's history."
+          },
           "changes": {
             "items": { "$ref": "#/components/schemas/RowChange" },
             "type": "array",
@@ -35775,6 +35781,7 @@
           "collection_id",
           "collection_name",
           "kind",
+          "columns",
           "changes"
         ],
         "title": "PageCollectionActivity"
