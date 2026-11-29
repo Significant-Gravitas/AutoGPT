@@ -102,7 +102,39 @@ calls to go quiet and the browser to go idle. That is a heuristic for
   for exists there and is served (the crawl answers a missing one itself, so
   the server logs no error for it);
 - none of its API requests stays open longer than 15 s;
-- the guard sees no failed API call, page error or `console.error`.
+- the guard sees no failed API call, page error or `console.error`;
+- at phone width, it fits the screen (below).
+
+**At phone width.** A page that passed the checks above is checked again in
+the same tab, resized to 390 × 844 (`phone-layout.ts`). It settles the same
+way, its API quiet counted from the resize, then:
+
+- it must not scroll sideways (`scrollWidth` at most the screen's width,
+  plus 1 px). The failure names the outermost boxes past the screen's right
+  edge that widen the page, and text that runs past its box;
+- no visible button, link, input, select, textarea or `[role=button]` may
+  run off the screen sideways, or be cut off by a box that clips its
+  overflow, past where scrolling that box reaches. One that is off screen but
+  can still be tabbed to counts too.
+
+A control inside scroll boxes is cut off only if no scroll positions of
+those boxes together show it whole inside every box that clips it (and,
+across, the screen). A box that can't scroll is a fixed edge, and overflow
+before a scroll box's start is out of its range. The check
+leaves alone a control on a carousel's slide, what a box truncating its text
+with an ellipsis or a line clamp hides of an inline control such as a link,
+and a control a person can't see: hidden, transparent, `aria-hidden`, inert,
+or 1 px or smaller.
+A cut-off control is put down to the nearest box that cuts it off, or to
+the screen when no box does. Each control and box it finds is a problem of
+its own, so a pin can match each one; a failure lists a page's first ten,
+and the test's `pages.json` all of them. A failing page gets a screenshot at
+390 px with what was found outlined, attached to its test. A visit that
+lands on another page by design isn't checked, as that page is; it is noted
+"unchecked at phone width", as is one whose other checks left less than 5 s
+of its time, or whose phone check runs into its last second.
+`phone-layout-journey.spec.ts` tests the check itself on pages made for it,
+without the stack.
 
 The pages are read from `src/app` when the tests are listed, so a new page is
 crawled as soon as it exists. It is crawled signed in, or as an admin under
@@ -118,6 +150,11 @@ page it opened and found broken still fails.
 - **A page that sends the user on, needs query parameters, or is public**
   gets an entry in `ROUTE_RULES` (`route-table.ts`), with the reason. Say
   where it lands, what it shows, or which error response it gets by design.
+- **A page slow by design** sets its own time in its entry, with the reason:
+  `landingTimeoutMs` to land and `visitTimeoutMs` for its whole visit, its
+  phone check included. Every other page keeps the defaults, 20 s and 30 s.
+  `/account-closed` (it probes the account, reloads and is sent on) and
+  `/copilot/styleguide` (it renders every tool sample) do.
 - **A page only some stacks serve** is `localOnly` (only a local stack, such
   as the test-data page) or `hostedOnly` (only a stack that takes payments,
   such as Billing, which a self-hosted build without payments answers with
@@ -132,9 +169,11 @@ page it opened and found broken still fails.
   why it can't on this stack.
 - **A page with an open bug:** add it to `KNOWN_BUGS` (`route-table.ts`):
   the page, the issue, whom it shows for, what goes wrong, and a pattern
-  matching the problems it causes. The page is then left out of its group
-  and crawled in a test of its own per bug, pinned to it. Any other problem
-  on the page still fails that test. A bug a plain visit shows only now and
+  matching the problems it causes. The page's visit as that person is then
+  left out of its group and crawled in a test of its own per bug, pinned to
+  it; its visits as anyone else stay in their groups, so a bug that shows
+  for them too gets a pin for each. Any other problem on the page still
+  fails that test. A bug a plain visit shows only now and
   then, or a page with a dynamic segment, needs a visit that shows it every
   time, in the spec's `REPRODUCTIONS`; a hydration bug can open its page
   with the browser's clock ahead (`clockAheadMs`). A pinned test tries its
@@ -142,7 +181,14 @@ page it opened and found broken still fails.
   it pass; a try the crawl runs out of time for ends the tries, and with
   none made the test only notes the page. A bug other pages show too,
   depending on what they list, is `showsElsewhere`: their groups note it
-  rather than fail on it.
+  rather than fail on it. A test that opens a pinned page for another
+  reason, as the admin Marketplace's clock test does, notes that page's
+  known bugs too. A layout bug the phone check finds is pinned the same way,
+  with `atPhoneWidth`: its pattern matches the check's wording for that bug
+  alone ("its button … is cut off on the right", "it scrolls sideways to …
+  px: div… reaches"), and a try whose visit had no time left for the phone
+  check doesn't count; with no try that ran it, the test notes "pin not
+  evaluated at phone width" rather than pass as if the bug were fixed.
 - **When the fix lands,** drop the bug from `KNOWN_BUGS` and its visit from
   `REPRODUCTIONS`, and keep a visit that showed it every time as a test of
   its own that must load cleanly: the pages that show an age (#17309,
@@ -299,6 +345,9 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   pnpm exec playwright test --config playwright.journeys.config.ts --project hosted
 ```
 
+- The route crawl's pinned phone-layout bugs attach a 390 px screenshot on
+  every run, admin pages' included. Against a deployed stack, `test-results`
+  and the HTML report keep what those pages showed, so keep them to the team.
 - Journeys present a normal Chrome user agent (`user-agent.ts`; override with
   `PLAYWRIGHT_USER_AGENT`). PostHog's edge returns no flags at all to a
   `HeadlessChrome` user agent, so with the default headless one, dev and

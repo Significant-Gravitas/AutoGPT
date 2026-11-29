@@ -15,6 +15,13 @@ import {
 } from "./guard";
 import { authHeaders, type JourneyUser } from "./journey-user";
 import {
+  markPhoneFindings,
+  PHONE_READ_OPTIONS,
+  PHONE_VIEWPORT,
+  phoneLayoutProblems,
+  readPhoneLayout,
+} from "./phone-layout";
+import {
   existsInPublic,
   inAPublicFolder,
   missingPublicImage,
@@ -57,12 +64,17 @@ export interface Visit {
   expectedResponses: ExpectedResponse[];
   ownSession: boolean;
   clockAheadMs?: number;
+  /** How long it may take to land, and its checks in all. */
+  landingTimeoutMs: number;
+  visitTimeoutMs: number;
 }
 
 export interface VisitResult {
   visit: Visit;
   problems: string[];
   ms: number;
+  /** How long its phone check took, of `ms`; null when it had none. */
+  phoneMs: number | null;
   /** False for a page the crawl ran out of time for: it has no problems
    *  and took no time, as it was never opened. */
   reached: boolean;
@@ -79,6 +91,8 @@ export interface CrawlEnv {
 // Pages loaded at once. The journeys run four workers on a 4-vCPU runner
 // beside the whole stack, so a crawl keeps to two.
 const TABS = 2;
+// What a visit's checks may take in all, and its landing, unless its route
+// sets its own (route-table.ts).
 const VISIT_TIMEOUT_MS = 30_000;
 const GUARD_COLLECT_MS = 10_000;
 // One batch of the guard's body reads past its deadline: the guard checks
@@ -89,8 +103,11 @@ const GUARD_BATCH_OVERRUN_MS = 2 * BODY_READ_TIMEOUT_MS;
 // The longest a visit runs once it has started: its checks, signing in again
 // included; its guard, which can run one batch over its deadline; and
 // opening and closing its tab.
-const VISIT_MAX_MS =
-  VISIT_TIMEOUT_MS + GUARD_COLLECT_MS + GUARD_BATCH_OVERRUN_MS + 5_000;
+function visitMaxMs(visit: Visit) {
+  return (
+    visit.visitTimeoutMs + GUARD_COLLECT_MS + GUARD_BATCH_OVERRUN_MS + 5_000
+  );
+}
 // What the test does after its last visit: closing the crawl's browser
 // contexts and attaching its report. Fixtures tear down on a timeout of
 // their own.
@@ -106,6 +123,21 @@ const STALLED_REQUEST_MS = 15_000;
 const CONTENT_TIMEOUT_MS = 15_000;
 const SHOWS_TIMEOUT_MS = 10_000;
 const POLL_MS = 150;
+// The phone check settles the page again, its API wait capped shorter, then
+// reads its layout and, when that's wrong, takes a screenshot. Its waits end
+// by its visit's deadline, keeping PHONE_READ_RESERVE_MS back for the read
+// and the screenshot, so a slow page never times out on it; a visit with
+// less than PHONE_CHECK_MIN_MS of its time left skips it, with a note.
+const PHONE_API_SETTLE_TIMEOUT_MS = 4_000;
+const PHONE_CHECK_MIN_MS = 5_000;
+const PHONE_READ_RESERVE_MS = 3_000;
+const SCREENSHOT_TIMEOUT_MS = 2_000;
+// The phone check stops this long before its visit's deadline, so a runner
+// that pauses in it notes the page unchecked instead of failing a visit
+// whose other checks passed.
+const PHONE_STOP_EARLY_MS = 1_000;
+// The most problems a failure lists for one page.
+const PROBLEMS_SHOWN = 10;
 
 export function planVisit(
   route: string,
@@ -131,6 +163,8 @@ export function planVisit(
     ],
     ownSession: rule?.ownSession ?? false,
     clockAheadMs: sample?.clockAheadMs,
+    landingTimeoutMs: rule?.landingTimeoutMs ?? LANDING_TIMEOUT_MS,
+    visitTimeoutMs: rule?.visitTimeoutMs ?? VISIT_TIMEOUT_MS,
   };
 }
 
@@ -150,7 +184,7 @@ export async function crawl(
     contexts.set(session, context);
     return context;
   }
-  const stopStartingAt = visitCutoff(env.startedAt, test.info().timeout);
+  const timeout = test.info().timeout;
   const results: VisitResult[] = new Array(visits.length);
   let next = 0;
   async function tab() {
@@ -158,9 +192,9 @@ export async function crawl(
       const index = next++;
       const visit = visits[index];
       results[index] =
-        Date.now() < stopStartingAt
+        Date.now() < visitCutoff(env.startedAt, timeout, visit)
           ? await visitOnce(env, visit, sharedContext)
-          : { visit, problems: [], ms: 0, reached: false };
+          : { visit, problems: [], ms: 0, phoneMs: null, reached: false };
     }
   }
   try {
@@ -175,32 +209,41 @@ export async function crawl(
 
 // The last moment a visit may start, for a test that started at `startedAt`
 // and times out after `timeout` (0: never).
-function visitCutoff(startedAt: number, timeout: number) {
+function visitCutoff(startedAt: number, timeout: number, visit: Visit) {
   return timeout > 0
-    ? startedAt + timeout - VISIT_MAX_MS - REPORT_MS
+    ? startedAt + timeout - visitMaxMs(visit) - REPORT_MS
     : Infinity;
 }
 
-/** Each page that didn't load cleanly, with what went wrong on it. */
+/** Each page that didn't load cleanly, with what went wrong on it: its
+ *  first problems, as the phone check can find dozens, and how many more
+ *  the test's pages.json lists. */
 export function describeFailures(results: VisitResult[]) {
   return results
     .filter((result) => result.problems.length > 0)
-    .map(
-      ({ visit, problems }) =>
-        `${visit.path} (${visit.session.who}):\n` +
-        problems.map((problem) => `  - ${indent(problem)}`).join("\n"),
-    );
+    .map(({ visit, problems }) => {
+      const lines = problems
+        .slice(0, PROBLEMS_SHOWN)
+        .map((problem) => `  - ${indent(problem)}`);
+      if (problems.length > PROBLEMS_SHOWN) {
+        lines.push(
+          `  - and ${problems.length - PROBLEMS_SHOWN} more, in the test's pages.json`,
+        );
+      }
+      return `${visit.path} (${visit.session.who}):\n${lines.join("\n")}`;
+    });
 }
 
 /** Each visit's page, whom it was for, whether the crawl reached it, how
- *  long it took and what it got wrong. */
+ *  long it and its phone check took and what it got wrong. */
 export function summarize(results: VisitResult[]) {
-  return results.map(({ visit, problems, ms, reached }) => ({
+  return results.map(({ visit, problems, ms, phoneMs, reached }) => ({
     route: visit.route,
     path: visit.path,
     who: visit.session.who,
     reached,
     ms,
+    phoneMs,
     problems,
   }));
 }
@@ -215,6 +258,7 @@ async function visitOnce(
   // context to itself.
   const ownContext = visit.ownSession || Boolean(visit.clockAheadMs);
   const problems: string[] = [];
+  let phoneMs: number | null = null;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
   let guard: ReturnType<typeof watchPageForUnexpectedErrors> | undefined;
@@ -224,23 +268,32 @@ async function visitOnce(
       : await sharedContext(visit.session);
     page = await context.newPage();
     guard = watchPageForUnexpectedErrors(page, visit.expectedResponses);
-    problems.push(...(await checkWithinTimeout(page, visit)));
+    const checked = await checkWithinTimeout(page, visit);
+    problems.push(...checked.problems);
+    phoneMs = checked.phoneMs;
   } catch (error) {
     problems.push(`the visit broke off: ${firstLine(error)}`);
   }
   if (guard) problems.push(...(await guard.collect(GUARD_COLLECT_MS)));
   await (ownContext ? context?.close() : page?.close());
-  return { visit, problems, ms: Date.now() - started, reached: true };
+  return { visit, problems, ms: Date.now() - started, phoneMs, reached: true };
+}
+
+/** What a visit's checks found, and how long its phone check took: null
+ *  when it had none. */
+interface Checked {
+  problems: string[];
+  phoneMs: number | null;
 }
 
 // The checks, after signing in again for a page that ends its session, are
-// stopped by closing the page once they run past VISIT_TIMEOUT_MS, and
+// stopped by closing the page once they run past their visit's time, and
 // waited for, so none outlives its visit.
-async function checkWithinTimeout(page: Page, visit: Visit) {
-  const checks = signInAndCheck(page, visit);
+async function checkWithinTimeout(page: Page, visit: Visit): Promise<Checked> {
+  const checks = signInAndCheck(page, visit, Date.now() + visit.visitTimeoutMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<"timed out">((resolve) => {
-    timer = setTimeout(() => resolve("timed out"), VISIT_TIMEOUT_MS);
+    timer = setTimeout(() => resolve("timed out"), visit.visitTimeoutMs);
   });
   const outcome = await Promise.race([checks, timedOut]).finally(() =>
     clearTimeout(timer),
@@ -248,12 +301,15 @@ async function checkWithinTimeout(page: Page, visit: Visit) {
   if (outcome !== "timed out") return outcome;
   await page.close();
   await checks.catch(() => {});
-  return [`its checks took over ${VISIT_TIMEOUT_MS / 1000} s`];
+  return {
+    problems: [`its checks took over ${visit.visitTimeoutMs / 1000} s`],
+    phoneMs: null,
+  };
 }
 
-async function signInAndCheck(page: Page, visit: Visit) {
+async function signInAndCheck(page: Page, visit: Visit, deadline: number) {
   if (visit.ownSession) await signInAgain(page, visit);
-  return checkPage(page, visit);
+  return checkPage(page, visit, deadline);
 }
 
 async function openContext(
@@ -284,8 +340,13 @@ async function openContext(
 
 // What "loads cleanly" means, in order: the document answers, the page ends
 // up where it should, its requests settle, its content shows, and none of
-// the app's error UI does. The guard adds what the browser saw.
-async function checkPage(page: Page, visit: Visit) {
+// the app's error UI does. A page that does all that is then checked at
+// phone width. The guard adds what the browser saw.
+async function checkPage(
+  page: Page,
+  visit: Visit,
+  deadline: number,
+): Promise<Checked> {
   const problems: string[] = [];
   const failedDocuments = recordFailedDocuments(page);
   const failedImages = recordFailedImages(page);
@@ -298,7 +359,7 @@ async function checkPage(page: Page, visit: Visit) {
   // Only the URL: an image that never loads would hold back "load".
   const landed = await page
     .waitForURL((url) => url.pathname === visit.landsOn, {
-      timeout: LANDING_TIMEOUT_MS,
+      timeout: visit.landingTimeoutMs,
       waitUntil: "commit",
     })
     .then(
@@ -334,7 +395,109 @@ async function checkPage(page: Page, visit: Visit) {
       `its request ${request} was still open after ${STALLED_REQUEST_MS / 1000} s`,
     );
   }
-  return problems;
+  if (problems.length > 0) return { problems, phoneMs: null };
+  return checkAtPhoneWidthInTime(page, visit, requests, deadline);
+}
+
+// The phone check, stopped PHONE_STOP_EARLY_MS before its visit's deadline.
+// One stopped that way is noted, and the visit stands on its other checks.
+async function checkAtPhoneWidthInTime(
+  page: Page,
+  visit: Visit,
+  requests: ReturnType<typeof trackAPIRequests>,
+  deadline: number,
+): Promise<Checked> {
+  const check = checkAtPhoneWidth(page, visit, requests, deadline);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const overran = new Promise<"overran">((resolve) => {
+    timer = setTimeout(
+      () => resolve("overran"),
+      Math.max(0, deadline - PHONE_STOP_EARLY_MS - Date.now()),
+    );
+  });
+  const outcome = await Promise.race([check, overran]).finally(() =>
+    clearTimeout(timer),
+  );
+  if (outcome !== "overran") return outcome;
+  // It ends when its visit closes the tab.
+  check.catch(() => {});
+  noteUnchecked(visit, "its phone check ran past its time");
+  return { problems: [], phoneMs: null };
+}
+
+function noteUnchecked(visit: Visit, why: string) {
+  test.info().annotations.push({
+    type: "unchecked at phone width",
+    description: `${visit.path} (${visit.session.who}): ${why}`,
+  });
+}
+
+// The same tab, turned phone-sized and settled again, should fit the screen
+// and show each of its controls whole (phone-layout.ts).
+async function checkAtPhoneWidth(
+  page: Page,
+  visit: Visit,
+  requests: ReturnType<typeof trackAPIRequests>,
+  deadline: number,
+): Promise<Checked> {
+  if (visit.landsOn !== pathnameOf(visit.path)) {
+    noteUnchecked(
+      visit,
+      `it lands on ${visit.landsOn} by design, which a visit of its own checks`,
+    );
+    return { problems: [], phoneMs: null };
+  }
+  const started = Date.now();
+  if (deadline - started < PHONE_CHECK_MIN_MS) {
+    noteUnchecked(visit, "its other checks left too little of its time");
+    return { problems: [], phoneMs: null };
+  }
+  await page.setViewportSize(PHONE_VIEWPORT);
+  await settle(page, requests, {
+    quietFrom: started,
+    apiTimeout: PHONE_API_SETTLE_TIMEOUT_MS,
+    giveUpAt: deadline - PHONE_READ_RESERVE_MS,
+  });
+  const problems = await page
+    .evaluate(readPhoneLayout, PHONE_READ_OPTIONS)
+    .then(
+      (layout) => phoneLayoutProblems(layout),
+      (error) => [
+        `at ${PHONE_VIEWPORT.width} px wide it couldn't be read (${firstLine(error)})`,
+      ],
+    );
+  if (pathnameOf(page.url()) !== visit.landsOn) {
+    problems.push(
+      `at ${PHONE_VIEWPORT.width} px wide it moved on to ${pathnameOf(page.url())}`,
+    );
+  }
+  if (problems.length > 0) await attachPhoneScreenshot(page, visit, deadline);
+  return { problems, phoneMs: Date.now() - started };
+}
+
+// What the phone check found, outlined, for whoever reads the failure. A
+// pinned page fails it on every run, so its screenshot, admin pages'
+// included, is in every run's report: against a deployed stack, that report
+// keeps what the page showed.
+async function attachPhoneScreenshot(
+  page: Page,
+  visit: Visit,
+  deadline: number,
+) {
+  const timeout = Math.min(SCREENSHOT_TIMEOUT_MS, deadline - Date.now() - 500);
+  if (timeout < 500) return;
+  try {
+    await page.evaluate(markPhoneFindings, PHONE_READ_OPTIONS);
+    const body = await page.screenshot({ timeout });
+    await test
+      .info()
+      .attach(
+        `${visit.path} (${visit.session.who}) at ${PHONE_VIEWPORT.width} px`,
+        { body, contentType: "image/png" },
+      );
+  } catch {
+    // A screenshot only illustrates the problems, which are reported anyway.
+  }
 }
 
 // The server's HTML shows a page's content before React has hydrated it, and
@@ -343,22 +506,31 @@ async function checkPage(page: Page, visit: Visit) {
 // which async chunks hold back), its API calls to go quiet, and the browser
 // to be idle. That usually means React's render work is done, but it's a
 // heuristic, not a hydration signal. No wait fails a visit: each is capped,
-// and the checks after them report what's wrong.
+// and the checks after them report what's wrong. A page settling again, after
+// its tab was resized, waits for quiet from `quietFrom` on, as the resize may
+// start requests of its own, and stops waiting at `giveUpAt`.
 async function settle(
   page: Page,
   requests: ReturnType<typeof trackAPIRequests>,
+  {
+    quietFrom = 0,
+    apiTimeout = API_SETTLE_TIMEOUT_MS,
+    giveUpAt = Infinity,
+  } = {},
 ) {
+  // Playwright reads a timeout of 0 as none.
+  const upTo = (ms: number) => Math.max(1, Math.min(ms, giveUpAt - Date.now()));
   await page
-    .waitForLoadState("load", { timeout: LOAD_TIMEOUT_MS })
+    .waitForLoadState("load", { timeout: upTo(LOAD_TIMEOUT_MS) })
     .catch(() => {});
-  await requests.settle();
+  await requests.settle(quietFrom, upTo(apiTimeout));
   await page
     .evaluate(
       (timeout) =>
         new Promise<void>((resolve) =>
           requestIdleCallback(() => resolve(), { timeout }),
         ),
-      IDLE_TIMEOUT_MS,
+      upTo(IDLE_TIMEOUT_MS),
     )
     .catch(() => {});
 }
@@ -413,7 +585,7 @@ async function signInAgain(page: Page, visit: Visit) {
   const response = await page.request.post("/api/auth/sign-in/email", {
     headers: authHeaders(),
     data: { email: user.email, password: user.password },
-    timeout: VISIT_TIMEOUT_MS,
+    timeout: visit.visitTimeoutMs,
   });
   if (!response.ok()) {
     throw new Error(`signing in again failed: ${response.status()}`);
@@ -483,10 +655,11 @@ function trackAPIRequests(page: Page) {
   page.on("requestfailed", close);
   return {
     // Not a check: a page that polls may never go quiet. It only times them.
-    async settle() {
-      const giveUpAt = Date.now() + API_SETTLE_TIMEOUT_MS;
+    async settle(quietFrom: number, timeout: number) {
+      const giveUpAt = Date.now() + timeout;
       while (Date.now() < giveUpAt && !page.isClosed()) {
-        if (open.size === 0 && Date.now() - lastChange >= API_QUIET_MS) return;
+        const quietFor = Date.now() - Math.max(lastChange, quietFrom);
+        if (open.size === 0 && quietFor >= API_QUIET_MS) return;
         await delay(POLL_MS);
       }
     },
