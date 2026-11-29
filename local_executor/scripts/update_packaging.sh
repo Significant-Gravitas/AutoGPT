@@ -2,14 +2,15 @@
 # Refresh packaging/homebrew/*.rb and packaging/scoop/*.json with the real
 # url+sha256+version after a tagged release is published to PyPI.
 #
-# Usage:
+# Usage (the release's tag, or its version with or without the v):
+#   scripts/update_packaging.sh local-executor-v0.0.1
 #   scripts/update_packaging.sh v0.0.1
 #
 # Workflow:
 #   1. Tag + push local-executor-v0.0.1 → local-executor-release.yml (in
 #      the AutoGPT repository's .github/workflows/) builds and publishes
 #      to PyPI.
-#   2. Run this script locally with the version (v0.0.1).
+#   2. Run this script locally with that tag.
 #   3. Run `brew update-python-resources` on the formula to add its
 #      dependency resource blocks. This script does not do that, and the
 #      formula does not install a working shim without them.
@@ -23,12 +24,13 @@
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
-  echo "usage: $0 <vX.Y.Z>" >&2
+  echo "usage: $0 <local-executor-vX.Y.Z | vX.Y.Z>" >&2
   exit 1
 fi
 
 TAG="$1"
-VERSION="${TAG#v}"
+VERSION="${TAG#local-executor-}"
+VERSION="${VERSION#v}"
 PKG="autogpt-local-executor"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

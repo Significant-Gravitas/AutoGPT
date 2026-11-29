@@ -35,13 +35,31 @@ up once:
    - **Workflow filename:** `local-executor-release.yml`
    - **Environment name:** `pypi`
 4. Save. The "pending" state resolves automatically on first publish.
+   A pending publisher does not reserve the name: until the first
+   release is published, anyone can register `autogpt-local-executor`
+   on PyPI, and the pending publisher is then void. Publish the first
+   release soon after this setup.
 5. In the AutoGPT repository's settings → Environments → create a
-   `pypi` environment. It needs no secrets. Set two things on it:
+   `pypi` environment. It needs no secrets. Set these on it:
    - **Required reviewers:** the people who may release. The publish
      job waits for one of them, so a pushed tag alone publishes nothing.
+   - **Prevent self-review:** on, so the person who pushed the tag
+     can't be the one who approves it.
+   - **Allow administrators to bypass configured protection rules:**
+     off.
    - **Deployment branches and tags:** "Selected branches and tags",
-     with the tag pattern `local-executor-v*`, and the branches `dev`
-     and `master` for runs started by hand.
+     with the tag pattern `local-executor-v*` only.
+6. In the repository's settings → Rules → Rulesets, add a tag ruleset
+   for `local-executor-v*` that restricts creating, updating and
+   deleting those tags to the people who may release.
+
+Steps 5 and 6 are what decides whether a release goes out. A tag's run
+reads the workflow from the tagged commit, so the workflow's own checks
+(that the tag names the version, that the commit is on `dev` or
+`master`) are there for mistakes: someone who may push the tag could
+tag a commit that leaves them out. The reviewer of the `pypi`
+environment is the gate, and checks the commit before approving (step 2
+of a release, below).
 
 Renaming the workflow file or the environment breaks publishing until
 the publisher on PyPI names the new one. `tests/test_release_workflow.py`
@@ -77,8 +95,9 @@ End-user install: `scoop bucket add autogpt https://github.com/Significant-Gravi
 
 ### Pre-flight
 
-- The release commit is on `dev` (or `master`): the workflow refuses a
-  commit neither branch holds, so a release is always reviewed code.
+- The release commit is on `dev` (or `master`), where it was reviewed.
+  The workflow refuses a commit neither branch holds, which catches a
+  tag put on the wrong commit.
 - All CI green on that commit (`.github/workflows/local-executor-ci.yml`
   passes on mac/Linux/Windows × py3.11/py3.12).
 - `pyproject.toml` `version` field bumped to the target version, in a
@@ -90,10 +109,10 @@ End-user install: `scoop bucket add autogpt https://github.com/Significant-Gravi
   log); the constant is for a source tree that isn't installed.
 - `CHANGELOG.md` (if/when added) updated.
 
-To rehearse without publishing, run the workflow by hand with
-"Publish to PyPI" left off. It builds the package, checks it and lists
-the files' hashes, and stops there. GitHub offers a run by hand only
-once the workflow file is on the default branch (`master`):
+To rehearse, run the workflow by hand. A run by hand never publishes:
+it builds the package, checks it and lists the files' hashes, and stops
+there. GitHub offers a run by hand only once the workflow file is on
+the default branch (`master`):
 
 ```bash
 gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT --ref dev
@@ -122,13 +141,20 @@ and starts the platform's release workflows. The workflow makes none.
 The workflow does two jobs, one after the other:
 
 - `build and check` — checks the tag against `pyproject.toml`'s version
-  and the commit against `dev` and `master`, builds sdist + wheel, runs
-  `twine check`, installs the wheel and compares the version it
-  reports, and lists the files' SHA-256 hashes in the run's summary.
+  and the commit against `dev` and `master`, builds sdist + wheel with
+  the tools pinned in `release-requirements.txt`, runs `twine check`,
+  lists the files' SHA-256 hashes in the run's summary, and installs
+  the wheel to compare the version it reports.
 - `publish to PyPI` — waits for a reviewer of the `pypi` environment,
   then uploads via trusted-publisher OIDC. If the "pending publisher"
   was set up correctly, the first run resolves it to a real publisher
   in the PyPI dashboard.
+
+Before approving, the reviewer opens the run and confirms two things:
+the commit it runs on is one of `dev`'s (the run's page names the
+commit; `git branch -r --contains <commit>` lists `origin/dev`), and
+the `build and check` job is this repository's own, with its tag and
+branch checks green. Approving is what publishes.
 
 Once green, https://pypi.org/project/autogpt-local-executor/ shows
 the version. Its files' hashes there are the ones in the run's summary.
@@ -149,7 +175,7 @@ PyPI and patches them in place. Running it again replaces the values
 from the previous run:
 
 ```bash
-scripts/update_packaging.sh v0.0.1
+scripts/update_packaging.sh local-executor-v0.0.1
 ```
 
 Output:

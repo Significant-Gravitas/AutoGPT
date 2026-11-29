@@ -3,15 +3,20 @@ name: Local Executor - Release
 # Publishes the Local PC companion (local_executor/) to PyPI as
 # `autogpt-local-executor`.
 #
-# Two ways in:
-#   - pushing a tag `local-executor-v<version>` publishes that version;
-#   - running it by hand builds and checks the package, and publishes only
-#     when asked. GitHub offers that once this file is on the default branch.
+# Pushing a tag `local-executor-v<version>` publishes that version. Nothing
+# else does: a run started by hand builds and checks the package and stops
+# there, as a rehearsal. GitHub offers that once this file is on the default
+# branch.
 #
 # It publishes with PyPI's trusted publishing, so there is no token to keep:
 # PyPI trusts this file, in this repository, running in the `pypi`
 # environment. Renaming the file or the environment breaks that until PyPI is
 # told the new name. local_executor/docs/RELEASE_RUNBOOK.md has the setup.
+#
+# What decides whether a release goes out is that environment: its reviewers
+# approve each publish, and its rules say which tags may reach it. A tag's
+# run reads this file from the tagged commit, so nothing written here can
+# hold back someone who may push the tag. The checks below catch mistakes.
 #
 # It makes no GitHub release. A published release in this repository notifies
 # everyone watching it and starts the platform's release workflows, which
@@ -22,11 +27,6 @@ on:
     tags:
       - "local-executor-v*"
   workflow_dispatch:
-    inputs:
-      publish:
-        description: "Publish to PyPI (off: build and check only)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -35,8 +35,11 @@ permissions:
 # workflow saved must not reach a published package.
 cache-mode: none
 
+# One run at a time for each tag, and for each branch's rehearsals. GitHub
+# keeps only the newest run waiting in a group, so with one group for
+# everything a rehearsal would drop a release that was waiting its turn.
 concurrency:
-  group: local-executor-release
+  group: local-executor-release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -78,15 +81,15 @@ jobs:
             exit 1
           fi
 
-      # Anyone who can push a tag or start a run can point this at a commit
-      # nobody reviewed. Only a commit that dev or master already holds is
-      # published; the compare API answers that without the full history.
+      # For a tag put on the wrong commit by mistake: only a commit that dev
+      # or master already holds is built. The compare API answers that
+      # without the full history. (Not a defence: see the top of this file.)
       - name: Check the commit is on dev or master
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for branch in dev master; do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$GITHUB_SHA" --jq .status)
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$GITHUB_SHA?per_page=1" --jq .status)
             echo "$GITHUB_SHA compared with $branch: $status"
             if [ "$status" = "identical" ] || [ "$status" = "behind" ]; then
               exit 0
@@ -95,11 +98,35 @@ jobs:
           echo "::error::$GITHUB_SHA is on neither dev nor master, so it is not published. Merge it first."
           exit 1
 
+      # Every tool that touches the package, the build backend included, at
+      # a pinned version and checked against a hash. --no-isolation builds
+      # with what was just installed, where a build environment of its own
+      # would fetch hatchling's newest.
       - name: Build the sdist and the wheel
         run: |
-          python -m pip install "build==1.6.1" "twine==7.0.0"
-          python -m build --sdist --wheel --outdir dist
+          python -m pip install --require-hashes -r release-requirements.txt
+          python -m build --no-isolation --sdist --wheel --outdir dist
           python -m twine check --strict dist/*
+
+      - name: List the files and their hashes
+        run: |
+          {
+            echo "### autogpt-local-executor"
+            echo
+            echo '```'
+            (cd dist && sha256sum -- *)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Before the step below, which installs the package's dependencies at
+      # whatever versions PyPI has: what is published is what was built.
+      - name: Keep the files for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-dist
+          path: local_executor/dist/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Install the wheel and ask it its version
         env:
@@ -113,28 +140,10 @@ jobs:
             exit 1
           fi
 
-      - name: List the files and their hashes
-        run: |
-          {
-            echo "### autogpt-local-executor"
-            echo
-            echo '```'
-            (cd dist && sha256sum -- *)
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep the files for the publish job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: local-executor-dist
-          path: local_executor/dist/
-          if-no-files-found: error
-          retention-days: 7
-
   publish:
     name: publish to PyPI
     needs: build
-    if: github.event_name == 'push' || inputs.publish
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
