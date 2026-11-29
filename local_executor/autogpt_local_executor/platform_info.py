@@ -518,8 +518,12 @@ class MachineIdentifierFile:
     written: tuple[int, int, int] | None
 
 
-def _as_written(status: os.stat_result) -> tuple[int, int, int]:
-    return status.st_ino, status.st_mtime_ns, status.st_size
+def _as_written(status: Callable[[], os.stat_result]) -> tuple[int, int, int] | None:
+    try:
+        found = status()
+    except (OSError, ValueError):
+        return None
+    return found.st_ino, found.st_mtime_ns, found.st_size
 
 
 def machine_identifier_files() -> Iterator[MachineIdentifierFile]:
@@ -535,23 +539,16 @@ def machine_identifier_files() -> Iterator[MachineIdentifierFile]:
     if detect_platform() not in ("linux", "wsl2"):
         return
     for candidate in _LINUX_MACHINE_ID_FILES:
+        content: str | None
         try:
             with open(candidate, encoding="utf-8") as f:
                 content = f.read().strip()
-                try:
-                    written = _as_written(os.fstat(f.fileno()))
-                except (OSError, ValueError):
-                    written = None
+                written = _as_written(lambda: os.fstat(f.fileno()))
         except PermissionError:
-            try:
-                written = _as_written(os.stat(candidate))
-            except (OSError, ValueError):
-                written = None
-            yield MachineIdentifierFile(candidate, None, written)
+            content, written = None, _as_written(lambda: os.stat(candidate))
         except (*_NOT_THERE, UnicodeDecodeError):
             continue
-        else:
-            yield MachineIdentifierFile(candidate, content, written)
+        yield MachineIdentifierFile(candidate, content, written)
 
 
 @lru_cache(maxsize=1)
