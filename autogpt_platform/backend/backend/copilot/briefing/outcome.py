@@ -44,7 +44,9 @@ def compose_run_outcome(
     """
     health = execution_health(execution)
     stats = execution.stats
-    failed_steps = stats.node_error_count if stats else 0
+    # The executor only counts up, but a negative count would fail
+    # BriefingRunItem's ge=0 and with it Home and the nightly briefing.
+    failed_steps = max(0, stats.node_error_count) if stats else 0
     raw_summary = stats.activity_status if stats else None
     fallback_title, fallback_detail = outcome_fallbacks(
         agent_name,

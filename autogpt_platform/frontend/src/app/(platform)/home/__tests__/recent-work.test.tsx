@@ -306,7 +306,7 @@ test("tells a run whose step failed apart from a plain completion", async () => 
 
   const run = within(
     screen.getByRole("article", { name: "Inbox Triage" }),
-  ).getByRole("link", { name: /Sorted 12 emails/ });
+  ).getByRole("link", { name: /^Completed with errors\s*Sorted 12 emails/ });
   expect(
     within(run).getByRole("img", { name: "Completed with errors" }),
   ).toBeDefined();

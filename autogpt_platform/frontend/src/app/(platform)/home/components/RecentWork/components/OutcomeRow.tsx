@@ -51,6 +51,7 @@ export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
         outcome={outcome}
         timezone={timezone}
         showAgentName={showAgentName}
+        noteClassName={look.noteClassName}
       />
     </>
   );
@@ -76,17 +77,20 @@ export function OutcomeRow({ outcome, timezone, showAgentName }: Props) {
   );
 }
 
-function RunMeta({ outcome, timezone, showAgentName }: Props) {
+interface RunMetaProps extends Props {
+  noteClassName: string;
+}
+
+function RunMeta({
+  outcome,
+  timezone,
+  showAgentName,
+  noteClassName,
+}: RunMetaProps) {
   const note = getOutcomeNote(outcome);
   const parts = [
     note ? (
-      <span
-        key="status"
-        className={cn(
-          "font-medium",
-          getOutcomeLook(outcome.status).noteClassName,
-        )}
-      >
+      <span key="status" className={cn("font-medium", noteClassName)}>
         {note}
       </span>
     ) : null,
