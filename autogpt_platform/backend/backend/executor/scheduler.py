@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -37,7 +37,13 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.util import ZoneInfo, obj_to_ref
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+)
 from sqlalchemy import MetaData, create_engine, inspect, or_, select
 
 from backend.api.features.experts.models import ExpertRoutine
@@ -2727,6 +2733,20 @@ class GraphExecutionJobArgs(BaseModel):
     # run that starts; an edit of its inputs or keys starts withdrawing it.
     runs_skipped: RunsSkipped | None = None
 
+    @field_validator("runs_skipped", mode="wrap")
+    @classmethod
+    def _a_notice_this_build_cannot_read_is_none(
+        cls, value: Any, read: ValidatorFunctionWrapHandler
+    ) -> RunsSkipped | None:
+        """A newer build can write a notice this one can't read: a problem or
+        a state it has no name for. The notice is state about the schedule,
+        not part of it, so it reads as none, and the schedule still lists,
+        fires, and can be edited or deleted."""
+        try:
+            return read(value)
+        except ValidationError:
+            return None
+
 
 class CopilotTurnJobArgs(BaseModel):
     kind: Literal["copilot_turn"] = "copilot_turn"
@@ -2906,13 +2926,15 @@ _SCHEDULE_KEY_TAKEN = (
     "schedules before trying again."
 )
 
-# What a graph schedule create asks for, which a create sent again must match,
-# and what each of its runs is made of. The archive's mark and the skipped-runs
-# notice are state, set later like ``next_run_time``.
+# What a graph schedule create asks for, which a create sent again must match.
+# The archive's mark and the skipped-runs notice are state, set later like
+# ``next_run_time``.
 _GRAPH_CREATE_FIELDS = set(GraphExecutionJobArgs.model_fields) - {
     "paused_by_expert_archive",
     "runs_skipped",
 }
+# What each of its runs is made of: a new name or time changes no run.
+_GRAPH_RUN_FIELDS = _GRAPH_CREATE_FIELDS - {"agent_name", "cron"}
 
 
 def _as_json(args: dict[str, Any]) -> str:
@@ -2996,11 +3018,6 @@ def _refits(
     """Whether an edit gives the schedule new inputs or keys: the only edit
     that can make a run pass the checks it failed."""
     return input_data is not None or input_credentials is not None
-
-
-def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
-    """What a write of a notice compares the stored one by."""
-    return (notice.generation, notice.state) if notice else None
 
 
 def _job_to_info(
@@ -4344,20 +4361,21 @@ class Scheduler(AppService):
         """Write a graph schedule's skipped-runs notice, before its alert is
         raised (``schedule_skips``).
 
-        Written only while the schedule is as *fired* read it, notice
-        included: one edited since would carry a notice about inputs it no
-        longer has, and one a newer run already wrote is that run's. Returns
+        Written only while what its runs are made of, and its notice, are as
+        *fired* read them: one given other inputs or keys since would carry a
+        notice about ones it no longer has, and one a newer run already wrote
+        is that run's. A new name or time since changes neither. Returns
         whether it was written, and True for a write sent again after its
         answer was lost, so a retrying client can send it."""
         if fired.schedule_id is None:
             return False
-        fired_fields = fired.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS)
+        fired_fields = fired.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
         with self._jobstore_locked():
             try:
                 job, info = self._authorized_graph_job(fired.schedule_id, user_id)
             except NotFoundError:
                 return False
-            stored_fields = info.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS)
+            stored_fields = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
             if _as_json(stored_fields) != _as_json(fired_fields):
                 return False
             if _notice_state(info.runs_skipped) == _notice_state(runs_skipped):
@@ -4377,12 +4395,22 @@ class Scheduler(AppService):
 
     @expose
     def confirm_runs_skipped(
-        self, schedule_id: str, user_id: str, generation: str
+        self,
+        schedule_id: str,
+        user_id: str,
+        generation: str,
+        withdrawn: list[str] | None = None,
     ) -> bool:
-        """The notice's alert is raised: mark it ``told``. False once a cleanup
-        or a newer run has taken the notice over, or the schedule is gone."""
+        """The notice's alert is raised: mark it ``told``, and drop the replaced
+        generations whose alerts are *withdrawn*. False once a cleanup or a
+        newer run has taken the notice over, or the schedule is gone."""
         return self._move_runs_skipped(
-            schedule_id, user_id, generation, ("raising", "told"), "told"
+            schedule_id,
+            user_id,
+            generation,
+            ("raising", "told"),
+            "told",
+            forget=withdrawn or [],
         )
 
     @expose
@@ -4415,9 +4443,11 @@ class Scheduler(AppService):
         generation: str,
         states: tuple[NoticeState, ...],
         to: NoticeState | None,
+        forget: Sequence[str] = (),
     ) -> bool:
-        """Move the notice of *generation* from one of *states* to *to*, or drop
-        it for None. A notice of another generation is a newer run's."""
+        """Move the notice of *generation* from one of *states* to *to*, less
+        the replaced generations to *forget*, or drop it for None. A notice of
+        another generation is a newer run's."""
         with self._jobstore_locked():
             try:
                 job, info = self._authorized_graph_job(schedule_id, user_id)
@@ -4428,9 +4458,18 @@ class Scheduler(AppService):
                 return False
             if notice.state not in states:
                 return False
-            if notice.state == to:
+            moved = (
+                notice.model_copy(
+                    update={
+                        "state": to,
+                        "replaced": [g for g in notice.replaced if g not in forget],
+                    }
+                )
+                if to
+                else None
+            )
+            if moved == notice:
                 return True
-            moved = notice.model_copy(update={"state": to}) if to else None
             self.scheduler.modify_job(
                 schedule_id,
                 jobstore=Jobstores.EXECUTION.value,
@@ -4445,19 +4484,22 @@ class Scheduler(AppService):
     def _withdraw_skip_alert(
         self, info: Union[GraphExecutionJobInfo, CopilotTurnJobInfo]
     ) -> None:
-        """An edit of the inputs or keys, or a delete, makes the alert of the
+        """An edit of the inputs or keys, or a delete, makes the alerts of the
         schedule's notice out of date. Only a schedule holding a notice can
-        have one, and only that notice's generation is withdrawn."""
+        have one, and only the generations that notice names are withdrawn."""
         if (
             not isinstance(info, GraphExecutionJobInfo)
             or info.runs_skipped is None
             or info.schedule_id is None
         ):
             return
+        notice = info.runs_skipped
         try:
             run_async(
-                schedule_skips.withdraw_alert(
-                    info.user_id, info.schedule_id, info.runs_skipped.generation
+                schedule_skips.withdraw_alerts(
+                    info.user_id,
+                    info.schedule_id,
+                    [notice.generation, *notice.replaced],
                 ),
                 timeout=_SKIP_ALERT_TIMEOUT_SECONDS,
             )
@@ -5711,6 +5753,11 @@ class Scheduler(AppService):
 
         result = run_async(run_ratification_pass(user_id))
         return result.model_dump(mode="json")
+
+
+def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
+    """What a write of a notice compares the stored one by."""
+    return (notice.generation, notice.state) if notice else None
 
 
 def _check_schedule_size(kwargs: dict[str, Any]) -> None:

@@ -36493,6 +36493,12 @@
             "type": "string",
             "enum": ["raising", "told", "withdrawing"],
             "title": "State"
+          },
+          "replaced": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Replaced",
+            "default": []
           }
         },
         "type": "object",

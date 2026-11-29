@@ -9,6 +9,7 @@ the email queue is stubbed, so what would be sent is what is checked.
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -95,15 +96,17 @@ async def test_a_schedule_whose_key_was_removed_is_kept_and_its_owner_told_once(
             ]
 
 
-@pytest.mark.parametrize("confirm_lost", [False, True])
+@pytest.mark.parametrize("confirm", ["answers", "fails", "is never sent"])
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
-    server: SpinTestServer, confirm_lost: bool
+    server: SpinTestServer, confirm: str
 ):
     """The key comes back (a store that couldn't be read, say), and the next
     run starts: the alert still waiting out its debounce is withdrawn and
-    never sent. So it is when the skipped run raised the alert but couldn't
-    mark its notice told: the notice, written first, still leads to it."""
+    never sent. A skipped run whose confirm fails withdraws its alert itself,
+    as its schedule could have been deleted. One the scheduler stopped under
+    before its confirm leaves the alert, and the notice, written first, still
+    leads the next run to it."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         key = schedule.input_credentials[field]
         stored_key = await store.get_creds_by_id(owner, key.id)
@@ -113,16 +116,29 @@ async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
         with (
             patch(
                 "backend.executor.schedule_skips.get_scheduler_client",
-                return_value=_ConfirmLost(get_scheduler_client()),
+                return_value=_ConfirmLost(get_scheduler_client(), confirm),
             )
-            if confirm_lost
+            if confirm != "answers"
             else nullcontext()
         ):
-            await _fire(owner, graph)
+            if confirm == "is never sent":
+                with pytest.raises(_Stopped):
+                    await _fire(owner, graph)
+            else:
+                await _fire(owner, graph)
         assert [s.id for s in await _schedules(owner, graph)] == [schedule.id]
         [skipped] = await _schedules(owner, graph)
         assert skipped.runs_skipped is not None
-        assert skipped.runs_skipped.state == ("raising" if confirm_lost else "told")
+        assert skipped.runs_skipped.state == (
+            "told" if confirm == "answers" else "raising"
+        )
+        assert [row.status for row in await _alerts(owner)] == [
+            (
+                AlertConditionStatus.RESOLVED
+                if confirm == "fails"
+                else AlertConditionStatus.PENDING
+            )
+        ]
 
         await store.add_creds(owner, stored_key)
         await _fire(owner, graph)
@@ -137,18 +153,26 @@ async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
         ]
 
 
-class _ConfirmLost:
-    """The scheduler client, but every confirm of a notice is lost on the
-    way, as on a dropped connection."""
+class _Stopped(BaseException):
+    """The scheduler stopping under the run: nothing after it runs."""
 
-    def __init__(self, client: SchedulerClient) -> None:
+
+class _ConfirmLost:
+    """The scheduler client, but every confirm of a notice is lost: it
+    ``fails``, as on a dropped connection, or ``is never sent``, as when the
+    scheduler stops under the run."""
+
+    def __init__(self, client: SchedulerClient, how: str) -> None:
         self.client = client
+        self.how = how
 
     async def mark_runs_skipped(self, **kwargs) -> bool:
         return await self.client.mark_runs_skipped(**kwargs)
 
     async def confirm_runs_skipped(self, **kwargs) -> bool:
-        raise ConnectionError("the confirm was lost on the way")
+        if self.how == "fails":
+            raise ConnectionError("the confirm was lost on the way")
+        raise _Stopped()
 
 
 @asynccontextmanager
@@ -169,19 +193,23 @@ async def _a_schedule_on_a_key(
             create_graph=CreateGraph(graph=_a_gated_key_step()), user_id=owner
         )
         [field] = graph.credentials_input_schema["properties"]
+        # Half a day off, so it can't come due before it is paused.
+        hour = (datetime.now(timezone.utc).hour + 12) % 24
         schedule = await get_scheduler_client().add_execution_schedule(
             user_id=owner,
             graph_id=graph.id,
             graph_version=graph.version,
-            cron="0 9 * * *",
+            cron=f"0 {hour} * * *",
             input_data={"title": "Checkout is down"},
             input_credentials={field: _meta(key)},
             name="Morning run",
             user_timezone="UTC",
         )
-        # Paused, so the scheduler never fires it: `_fire` is its only run.
-        assert await get_scheduler_client().pause_schedule(schedule.id, user_id=owner)
         try:
+            # Paused, so the scheduler never fires it: `_fire` is its only run.
+            assert await get_scheduler_client().pause_schedule(
+                schedule.id, user_id=owner
+            )
             yield owner, graph, schedule, field, store
         finally:
             try:
