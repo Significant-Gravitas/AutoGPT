@@ -17,7 +17,6 @@ import {
   watchCancel,
 } from "./copilot-stop";
 import { expect, test } from "./fixtures";
-import { pinKnownFailure } from "./known-failure";
 import afterStopScript from "./model-scripts/after-stop.json";
 import stopDuringToolScript from "./model-scripts/stop-during-tool.json";
 import stopMidReplyScript from "./model-scripts/stop-mid-reply.json";
