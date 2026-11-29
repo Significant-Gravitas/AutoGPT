@@ -1,9 +1,16 @@
-import type { BrowserContext } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { PW_FLAG_OVERRIDES_STORAGE_KEY } from "../../services/feature-flags/pw-flag-overrides";
 import { expect, test as base } from "../coverage-fixture";
+import { markChangelogSeen } from "../utils/changelog";
+import { markTopUpPromptSeen } from "../utils/top-up-prompt";
 import { type ExpectedResponse, watchForUnexpectedErrors } from "./guard";
 import hostedFlags from "./hosted-flags.json";
-import { type JourneyUser, provisionJourneyUser } from "./journey-user";
+import {
+  type JourneyUser,
+  provisionJourneyUser,
+  provisionNewJourneyUser,
+} from "./journey-user";
+import { JOURNEY_USER_AGENT } from "./user-agent";
 
 interface JourneyOptions {
   /** API responses of 400 or more this journey provokes on purpose. */
@@ -76,6 +83,73 @@ export async function serveHostedFlags(
       value: JSON.stringify({ ...hostedFlags, ...overrides }),
     },
   );
+}
+
+export interface Person {
+  page: Page;
+  user: JourneyUser;
+}
+
+/**
+ * Hands `body` another person: a brand-new user, signed in, in a browser
+ * context of their own that gets what the journey's context gets. That is
+ * its user agent and flags, the changelog and the day's out-of-credits prompt
+ * marked seen, and a guard whose findings fail the journey, naming `who`.
+ * Call it from a `test.extend` fixture, so the context is closed after the
+ * test.
+ */
+export async function asAnotherPerson(
+  browser: Browser,
+  options: {
+    baseURL: string | undefined;
+    flagOverrides: Record<string, unknown>;
+    /** Who they are, in the guard's report: "the admin". */
+    who: string;
+    /** API responses of 400 or more their browser gets on purpose. */
+    expectedResponses?: ExpectedResponse[];
+  },
+  body: (person: Person) => Promise<void>,
+) {
+  const { who } = options;
+  const context = await browser.newContext({
+    baseURL: options.baseURL,
+    bypassCSP: true,
+    userAgent: JOURNEY_USER_AGENT,
+  });
+  const guard = watchForUnexpectedErrors(
+    context,
+    options.expectedResponses ?? [],
+  );
+  let failure: unknown;
+  try {
+    await markChangelogSeen(context);
+    await markTopUpPromptSeen(context);
+    await serveHostedFlags(context, options.flagOverrides);
+    const page = await context.newPage();
+    await body({ page, user: await provisionNewJourneyUser(page) });
+  } catch (error) {
+    failure = error;
+  }
+  let problems: string[];
+  try {
+    problems = await guard.collect();
+  } finally {
+    await context.close();
+  }
+  if (failure) {
+    // What the guard saw often explains why the setup failed.
+    if (failure instanceof Error && problems.length > 0) {
+      failure.message +=
+        `\n\n${who} also hit ${problems.length} unexpected error(s):\n\n` +
+        problems.join("\n\n");
+    }
+    throw failure;
+  }
+  expect(
+    problems,
+    `${who} hit ${problems.length} unexpected error(s):\n\n` +
+      problems.join("\n\n"),
+  ).toEqual([]);
 }
 
 export { expect };
