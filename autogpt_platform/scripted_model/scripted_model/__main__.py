@@ -16,7 +16,14 @@ def main() -> None:
     scripts_dir = Path(os.environ.get("SCRIPTED_MODEL_SCRIPTS_DIR", "/scripts"))
     server = ScriptedModelServer(("0.0.0.0", port), scripts_dir)
     known = sorted(p.stem for p in scripts_dir.glob("*.json"))
-    logger.info("serving on :%s with scripts from %s: %s", port, scripts_dir, known)
+    # The port it is bound to, which differs from the one asked for when that
+    # was 0: the backend's tests start it that way and read the port here.
+    logger.info(
+        "serving on :%s with scripts from %s: %s",
+        server.server_address[1],
+        scripts_dir,
+        known,
+    )
     server.serve_forever()
 
 

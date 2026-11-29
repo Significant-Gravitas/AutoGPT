@@ -1,12 +1,12 @@
 "use client";
 
+import { redactURLSecrets } from "@/lib/url-secrets";
 import { isConsentManagerConfigured } from "@/services/consent/consent";
 import { useConsent } from "@/services/consent/useConsent";
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 import { environment } from "../environment";
 import { resolveAnalyticsLoading } from "./loading-policy";
-import { pageHoldsCredential } from "./url-credentials";
 
 export function useSetupAnalytics(host: string) {
   const consent = useConsent();
@@ -36,4 +36,12 @@ export function useSetupAnalytics(host: string) {
     googleTagEnabled: googleTag,
     dataFastEnabled: dataFast,
   };
+}
+
+function pageHoldsCredential() {
+  // Only the browser sees the whole URL, so the server never says no.
+  if (typeof window === "undefined") return true;
+  return [window.location.href, document.referrer].some(
+    (url) => redactURLSecrets(url) !== url,
+  );
 }
