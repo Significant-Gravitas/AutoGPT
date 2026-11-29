@@ -5,6 +5,7 @@ import os
 import re
 from enum import Enum
 from typing import Any, Dict, Generic, List, Literal, Self, Set, Tuple, Type, TypeVar
+from urllib.parse import urlparse
 
 from pydantic import (
     AliasChoices,
@@ -40,6 +41,9 @@ def _warn_single_bucket() -> None:
 T = TypeVar("T", bound=BaseSettings)
 
 _SERVICE_NAME = "MainProcess"
+
+# The Postmark REST API, the same root postmarker defaults to.
+POSTMARK_DEFAULT_API_URL = "https://api.postmarkapp.com/"
 
 
 def get_service_name():
@@ -984,6 +988,45 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default="AutoGPT Platform <platform@agpt.co>",
         description="Sender for internal ops mail to the refunds team",
     )
+    # Operator configuration only: read from the environment, never from a
+    # request. The journeys stack points it at its fake Postmark
+    # (docker-compose.journeys.yml); hosted leaves it unset.
+    postmark_api_url: str = Field(
+        default=POSTMARK_DEFAULT_API_URL,
+        description=(
+            "Where Postmark API requests go: Postmark's own, or a relay or a "
+            "test stack's fake Postmark. A scheme, host and optional port; "
+            "blank is Postmark's own."
+        ),
+    )
+
+    @field_validator("postmark_api_url")
+    @classmethod
+    def validate_postmark_api_url(cls, v: str) -> str:
+        """An origin ending in a slash. postmarker joins its endpoints onto
+        it, and `/email` replaces any path, so a URL with one would send mail
+        somewhere else than where it says: that is refused at startup, as is
+        a port that isn't one."""
+        url = v.strip()
+        if not url:
+            return POSTMARK_DEFAULT_API_URL
+        parsed = urlparse(url)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or "@" in parsed.netloc
+            or parsed.port == 0
+            or parsed.path not in ("", "/")
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "POSTMARK_API_URL must be an http(s) origin with no path, query "
+                "or credentials, e.g. https://api.postmarkapp.com/"
+            )
+        return f"{parsed.scheme}://{parsed.netloc}/"
+
     postmark_transactional_stream: str = Field(
         default="outbound",
         description=(

@@ -34,7 +34,12 @@ from backend.data.notifications import (
 )
 from backend.notifications.renderer import EmailUrls, RenderedEmail, build_urls, render
 from backend.util.exceptions import MissingConfigError
-from backend.util.settings import AppEnvironment, BehaveAs, Settings
+from backend.util.settings import (
+    POSTMARK_DEFAULT_API_URL,
+    AppEnvironment,
+    BehaveAs,
+    Settings,
+)
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -60,16 +65,21 @@ class TypedPostmarkClient(PostmarkClient):
 class EmailSender:
     def __init__(self):
         if settings.secrets.postmark_server_api_token:
+            api_url = settings.config.postmark_api_url
+            if api_url != POSTMARK_DEFAULT_API_URL:
+                logger.warning(f"Postmark API requests go to {api_url}, not Postmark")
             self.postmark = TypedPostmarkClient(
                 server_token=settings.secrets.postmark_server_api_token,
                 # postmarker defaults to no timeout, which hands `requests` an
                 # unbounded wait. Every send occupies a thread-pool worker, so a
                 # hung Postmark call would otherwise exhaust the pool.
                 timeout=POSTMARK_TIMEOUT_SECONDS,
+                root_api_url=api_url,
             )
             self.postmark_lookups = TypedPostmarkClient(
                 server_token=settings.secrets.postmark_server_api_token,
                 timeout=SUPPRESSION_LOOKUP_TIMEOUT_SECONDS,
+                root_api_url=api_url,
             )
         elif _is_hosted_production():
             raise MissingConfigError(
