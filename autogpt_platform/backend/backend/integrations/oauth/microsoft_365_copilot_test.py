@@ -1,4 +1,3 @@
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -97,7 +96,9 @@ async def test_poll_and_refresh_rotate_tokens_without_secret(
     }
     client = _mock_client(mocker, [poll, refresh])
     client.get.return_value = profile
-    mocker.patch.object(time, "time", return_value=1_000)
+    mocker.patch(
+        "backend.integrations.oauth.microsoft_365_copilot.time", return_value=1_000
+    )
     handler = Microsoft365CopilotDeviceAuthHandler()
 
     result = await handler.poll_for_tokens("device-code")

@@ -1,4 +1,5 @@
 import functools
+import ipaddress
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ from pydantic_settings import (
 )
 
 from backend.util.data import get_data_path
+from backend.util.trusted_proxies import parse_trusted_proxies
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,50 @@ def _warn_single_bucket() -> None:
 T = TypeVar("T", bound=BaseSettings)
 
 _SERVICE_NAME = "MainProcess"
+
+# The Postmark REST API, the same root postmarker defaults to.
+POSTMARK_DEFAULT_API_URL = "https://api.postmarkapp.com/"
+# A POSTMARK_API_URL as written: a host of letters, digits, ".", "-" and "_"
+# (a compose service name, such as the journeys stack's scripted_model) or a
+# bracketed IPv6 address, an optional port and an optional "/". ASCII only:
+# without re.ASCII, IGNORECASE lets the long s (U+017F) and the Kelvin sign
+# (U+212A) match [a-z].
+_POSTMARK_ROOT = re.compile(
+    r"(?P<scheme>https?)://(?P<host>[a-z0-9._-]+|\[[0-9a-f:.]+\])"
+    r"(?::(?P<port>[0-9]{1,5}))?/?",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+def _is_plain_host(host: str) -> bool:
+    """A host name whose every label starts with a letter or digit, or a
+    bracketed IPv6 address."""
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return False
+        return True
+    return all(label[:1].isalnum() for label in host.removesuffix(".").split("."))
+
+
+def _may_use_plain_http(host: str) -> bool:
+    """Loopback, or a single-label name such as a compose service: plain http
+    to either stays on this machine or its private network. Anywhere else the
+    server token and every reset link would cross the network in the clear.
+    A single label of digits, or one starting `0x`, is not a name: the
+    resolver reads it as an IPv4 address written as one number
+    (`134744072` and `0x08080808` are both 8.8.8.8)."""
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        label = host.removesuffix(".")
+        is_number = label.isdigit() or label.startswith("0x")
+        return "." not in label and not is_number
+
+
+def _is_port(port: str | None) -> bool:
+    return port is None or 0 < int(port) <= 65535
 
 
 def get_service_name():
@@ -249,19 +295,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         le=1500,
         description=(
             "Wall-clock cap on a single LLM provider request, covering the whole "
-            "generation (the block path is non-streaming). Raising it lengthens how "
+            "generation (the block path is non-streaming). An LLM block's retries "
+            "share it, each getting what is left. Raising it lengthens how "
             "long a stalled provider holds one of `num_graph_workers` slots. "
             "AgentExecutor and expert blocks opt out of the per-node cap, so for those "
             "this is the only per-call wall-clock bound."
-        ),
-    )
-    auth_legacy_token_deadline: int | None = Field(
-        default=None,
-        ge=0,
-        description=(
-            "Exclusive Unix timestamp cutoff for accepting user JWTs without sid "
-            "during auth rollout. Unset preserves legacy signature/expiry validation; "
-            "zero rejects them immediately. Tokens with sid always require an active session."
         ),
     )
     enable_subscription_credit_grant: bool = Field(
@@ -284,6 +322,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Whether the platform is paid for: an account without a plan "
         "is paywalled and the billing pages offer plans. Off for self-hosted "
         "installs; the hosted platform sets it.",
+    )
+    mobile_min_app_version: str = Field(
+        default="",
+        description="Oldest mobile app version (MAJOR.MINOR.PATCH) still allowed "
+        "in; an older app asks to be updated. Empty means no minimum.",
     )
     refund_credit_tolerance_threshold: int = Field(
         default=500,
@@ -472,6 +515,32 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Maximum orphaned auth identities healed per sweep.",
     )
 
+    # Daily report of API activity by accounts without an active plan
+    no_plan_activity_report_enabled: bool = Field(
+        default=True,
+        description=(
+            "Count each account's authenticated API requests per day, and post a "
+            "daily system alert listing what accounts without an active plan did. "
+            "Needs ENABLE_PLATFORM_PAYMENT: with payment off it does nothing."
+        ),
+    )
+    no_plan_activity_min_requests: int = Field(
+        default=500,
+        ge=1,
+        description=(
+            "Requests in one UTC day, internal and external API together, at "
+            "which an account without an active plan is reported."
+        ),
+    )
+    no_plan_activity_min_accounts_per_ip: int = Field(
+        default=3,
+        ge=2,
+        description=(
+            "Accounts without an active plan that signed up or signed in from one "
+            "IP address in one UTC day at which they are reported as a group."
+        ),
+    )
+
     # Execution Accuracy Monitoring
     execution_accuracy_check_interval_hours: int = Field(
         default=24,
@@ -583,6 +652,21 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "the API can't read them.",
     )
 
+    # Documented in docs/platform/deployment-environment-variables.md: update it
+    # with any change here.
+    server_keep_alive_timeout_seconds: int = Field(
+        # A proxy that sends a request on a connection just as the server closes
+        # it gets no answer, so the proxy has to be the one that closes an idle
+        # connection. Google's load balancer keeps one open for 600 s and asks
+        # backends for 620 s, or it answers 502
+        # (backend_connection_closed_before_data_sent_to_client):
+        # https://docs.cloud.google.com/load-balancing/docs/https/troubleshooting-ext-https-lbs
+        default=620,
+        ge=1,
+        description="How long the API and WebSocket servers keep an idle "
+        "connection open: longer than any proxy in front of them does.",
+    )
+
     notification_service_port: int = Field(
         default=8007,
         description="The port for notification service daemon to run on",
@@ -618,18 +702,36 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "This is necessary to make sure webhooks find their way.",
     )
 
+    claude_code_key_in_sandbox: bool = Field(
+        default=False,
+        description="Give the Claude Code block's E2B sandbox the user's Anthropic "
+        "key instead of sending its model calls through this server's relay. Use it "
+        "only when E2B's cloud cannot reach this server at platform_base_url.",
+    )
+
+    # Documented in docs/platform/client-ip.md: update it with any change here.
+    trusted_proxies: str = Field(
+        default="",
+        description="The proxies in front of the backend, as comma-separated IP "
+        "addresses or CIDR ranges, the same list the frontend reads. The client "
+        "is the first X-Forwarded-For address from the right that is not listed, "
+        "read only from a listed peer, for uvicorn (request.client) and the "
+        "External API's per-address limits alike. When set, TRUSTED_PROXY_COUNT "
+        "and FORWARDED_ALLOW_IPS are ignored.",
+    )
+
     # Documented in docs/platform/client-ip.md: update it with any change here.
     trusted_proxy_count: int = Field(
         # Prod is Cloudflare -> Google LB -> pod, so the client is 3rd from the
         # right; 1 keys every anonymous caller on the LB's address, one bucket.
         default=3,
         ge=0,
-        description="How many X-Forwarded-For entries our own proxies append. "
-        "The client IP is that many entries from the right; everything further "
-        "left is caller-controlled and must not be trusted. The default is the "
-        "hosted platform: Cloudflare appends the client, Google's load balancer "
-        "appends Cloudflare's address and its own. 0 ignores the header and uses "
-        "the socket peer.",
+        description="Deprecated: set TRUSTED_PROXIES, which replaces it. Read "
+        "only while TRUSTED_PROXIES is empty: how many X-Forwarded-For entries "
+        "our own proxies append, so the External API's client IP is that many "
+        "entries from the right. The default is the hosted platform: Cloudflare "
+        "appends the client, Google's load balancer appends Cloudflare's address "
+        "and its own. 0 ignores the header and uses the socket peer.",
     )
 
     e2b_egress_proxy_address: str = Field(
@@ -656,6 +758,17 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Most E2B boxes one account may have running at once in this "
         "deployment on the platform's E2B key; a start past it is refused. 0 turns "
         "the cap off.",
+    )
+
+    e2b_egress_proxy_ca_cert: str = Field(
+        default="",
+        description="PEM certificate of the swap proxy's signing CA (the "
+        "certificate only, never the key), installed in every box pinned to "
+        "the proxy (see backend.util.e2b_proxy_trust). Set it together with "
+        "e2b_egress_proxy_address: boxes are pinned without it, but TLS to "
+        "bound hosts then fails inside them, and every pin logs that. Several "
+        "certificates are trusted together, which is how a rotation is "
+        "rolled out.",
     )
 
     frontend_base_url: str = Field(
@@ -775,6 +888,27 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="How many schedules one user may hold on the scheduler.",
     )
 
+    max_schedule_payload_bytes: int = Field(
+        default=1024 * 1024,
+        ge=1024,
+        description="The most one schedule may store, its inputs or message "
+        "included, as compact JSON.",
+    )
+
+    max_schedule_payload_values: int = Field(
+        default=10_000,
+        ge=100,
+        description="The most JSON values (list items, object fields and plain "
+        "values) one schedule may store.",
+    )
+
+    max_schedule_storage_bytes: int = Field(
+        default=64 * 1024 * 1024,
+        ge=1024 * 1024,
+        description="The most one account's and its organization's schedules may "
+        "store together, measured as Python holds the data.",
+    )
+
     schedule_read_timeout_seconds: float = Field(
         default=5.0,
         gt=0,
@@ -782,6 +916,15 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             "How long a page read (library agents, Home) waits for the scheduler "
             "before rendering without schedule badges. Healthy reads take well "
             "under a second; the Vercel proxy gives up at 30s."
+        ),
+    )
+
+    schedule_list_timeout_seconds: float = Field(
+        default=10.0,
+        gt=0,
+        description=(
+            "How long a schedule list someone is waiting on (schedule pages, admin "
+            "diagnostics) waits for the scheduler before answering 503."
         ),
     )
 
@@ -886,6 +1029,51 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default="AutoGPT Platform <platform@agpt.co>",
         description="Sender for internal ops mail to the refunds team",
     )
+    # Operator configuration only: read from the environment, never from a
+    # request. The journeys stack points it at its fake Postmark
+    # (docker-compose.journeys.yml); hosted leaves it unset.
+    postmark_api_url: str = Field(
+        default=POSTMARK_DEFAULT_API_URL,
+        description=(
+            "Where Postmark API requests go: Postmark's own, or a relay or a "
+            "test stack's fake Postmark. A scheme, host and optional port, "
+            "https unless the host is loopback or a single-label name; blank "
+            "is Postmark's own, the only one hosted production accepts."
+        ),
+    )
+
+    @field_validator("postmark_api_url")
+    @classmethod
+    def validate_postmark_api_url(cls, v: str) -> str:
+        """An http(s) origin exactly as written, ending in a slash. postmarker
+        joins its endpoints onto it and `/email` replaces any path, and URL
+        parsers disagree on a host with a backslash, an `@` or a character no
+        host name has, so such a URL would be logged as one host and sent to
+        another. Anything but a plain host, an optional port and an optional
+        `/` is refused at startup, and so is plain http to anything but
+        loopback or a single-label name such as the journeys stack's
+        `scripted_model`."""
+        url = v.strip()
+        if not url:
+            return POSTMARK_DEFAULT_API_URL
+        root = _POSTMARK_ROOT.fullmatch(url)
+        if not root or not _is_plain_host(root["host"]) or not _is_port(root["port"]):
+            raise ValueError(
+                "POSTMARK_API_URL must be an http(s) origin: a host name or a "
+                "bracketed IPv6 address, an optional port and nothing else, "
+                "e.g. https://api.postmarkapp.com/"
+            )
+        scheme, host = root["scheme"].lower(), root["host"].lower()
+        if scheme == "http" and not _may_use_plain_http(host):
+            raise ValueError(
+                "POSTMARK_API_URL must use https unless it names this machine "
+                "(localhost, a loopback address) or a single-label host name "
+                "such as a compose service; a number such as 134744072 is an "
+                "IP address, not a name"
+            )
+        port = f":{root['port']}" if root["port"] else ""
+        return f"{scheme}://{host}{port}/"
+
     postmark_transactional_stream: str = Field(
         default="outbound",
         description=(
@@ -989,6 +1177,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default="product-alerts",
         description="The Discord channel for product alerts (low balance, zero balance, etc.)",
     )
+    security_alert_discord_channel: str = Field(
+        default="",
+        description="The Discord channel for security alerts; empty sends them to "
+        "the platform channel",
+    )
 
     clamav_service_host: str = Field(
         default="localhost",
@@ -998,9 +1191,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=3310,
         description="The port for the ClamAV daemon",
     )
-    clamav_service_timeout: int = Field(
-        default=60,
-        description="The timeout in seconds for the ClamAV daemon",
+    clamav_service_timeout: int | None = Field(
+        default=None,
+        gt=0,
+        description="Seconds to wait for the ClamAV daemon; unset, a scan's "
+        "deadline grows with the file (60 s plus 1 s per MiB)",
     )
     clamav_service_enabled: bool = Field(
         default=True,
@@ -1083,6 +1278,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             "value: long enough that a few weeks away never makes a relied-on "
             "memory look unused, to be tuned from the eval driver's "
             "demotion-damage data (0-3650 days)"
+        ),
+    )
+
+    stripe_api_base: str = Field(
+        default="",
+        description=(
+            "Where the Stripe SDK sends API requests, e.g. a fake Stripe in a "
+            "test stack. Blank keeps Stripe's own (https://api.stripe.com)."
         ),
     )
 
@@ -1296,6 +1499,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Allowed callback URL origins for external OAuth flows. "
         "External apps must have their callback URLs start with one of these origins.",
     )
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def validate_trusted_proxies(cls, v: str) -> str:
+        """Refuse to start on an entry no reader could match, rather than walk
+        past nothing and put every caller behind the proxy in one bucket.
+        A value listing no proxy (only commas or spaces) is unset, as the
+        frontend and the container read it. Kept as written: readers parse it
+        with parse_trusted_proxies."""
+        return v if parse_trusted_proxies(v) else ""
 
     @field_validator("trusted_frontend_origins")
     @classmethod

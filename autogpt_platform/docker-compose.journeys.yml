@@ -20,6 +20,12 @@ x-scripted-model-env: &scripted-model-env
   CHAT_USE_CLAUDE_CODE_SUBSCRIPTION: "false"
   CHAT_BASE_URL: http://scripted_model:4010/api/v1
   CHAT_API_KEY: "scripted-model-accepts-any-key" # pragma: allowlist secret
+  # The stack has no platform LLM keys, so an AI block asks the user for one.
+  # Every Anthropic client built without a base URL reads this, platform-key
+  # ones included, so an AI block run with the key the user saves calls the
+  # fake too, which journals which key each request presented. The SDK
+  # engine's CLI gets its own ANTHROPIC_BASE_URL either way.
+  ANTHROPIC_BASE_URL: http://scripted_model:4010/api
   # Keep memory inside the stack. The fake returns schema-valid empty
   # extractions and deterministic embeddings so journeys exercise memory
   # without inventing facts or sending test conversations to an external
@@ -27,6 +33,13 @@ x-scripted-model-env: &scripted-model-env
   GRAPHITI_LLM_BASE_URL: http://scripted_model:4010/api/v1
   GRAPHITI_EMBEDDER_BASE_URL: http://scripted_model:4010/api/v1
   GRAPHITI_EMBEDDER_API_KEY: "scripted-model-accepts-any-key" # pragma: allowlist secret
+  # Email goes to the fake Postmark in the scripted model, which keeps each
+  # message for the journeys to read: notifications and, through the backend's
+  # /api/auth/email/send, Better Auth's reset and verification emails. The
+  # token is a placeholder the fake accepts; it also replaces a real one a
+  # local backend/.env may hold, so a journeys stack never sends real email.
+  POSTMARK_API_URL: http://scripted_model:4010
+  POSTMARK_SERVER_API_TOKEN: "fake-postmark-accepts-any-token" # pragma: allowlist secret
   # Journeys provoke failures on purpose; keep them out of Sentry even when a
   # local .env carries a real DSN.
   SENTRY_DSN: ""
@@ -35,6 +48,16 @@ services:
   scripted_model:
     build:
       context: ./scripted_model
+    environment:
+      # It is also the stack's Postmark, which the backend services below are
+      # pointed at, and its Stripe (scripted_model/README.md), which the
+      # hosted configuration points the backend at
+      # (.github/scripts/hosted_journeys_env.py). Its checkout page is opened
+      # by the browser on the host; its webhooks go to the REST server, signed
+      # with the secret that configuration gives the backend.
+      FAKE_STRIPE_PUBLIC_URL: http://localhost:4010
+      FAKE_STRIPE_WEBHOOK_URL: http://rest_server:8006/api/credits/stripe_webhook
+      FAKE_STRIPE_WEBHOOK_SECRET: "whsec_journeys_fake_stripe" # pragma: allowlist secret
     volumes:
       - ./frontend/src/playwright/journeys/model-scripts:/scripts:ro
     # Journeys read the journal from the host.

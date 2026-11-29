@@ -18,6 +18,7 @@ import stat
 import sys
 import time
 import uuid
+from asyncio import sleep
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -121,6 +122,7 @@ from backend.util.sandbox_limits import SandboxLimitError
 
 from ..config import ChatConfig, CopilotLLMModel
 from ..constants import (
+    AUTOPILOT_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
     FRIENDLY_TRANSIENT_MSG,
@@ -132,7 +134,12 @@ from ..constants import (
     is_transient_assistant_error,
 )
 from ..session_cleanup import prune_orphan_tool_calls
-from ..context import encode_cwd_for_cli, get_workspace_manager, is_unattended_turn
+from ..context import (
+    encode_cwd_for_cli,
+    get_current_turn_id,
+    get_workspace_manager,
+    is_unattended_turn,
+)
 from ..hidden_rows import visible_to_model
 from ..model_normalize import normalize_model_for_transport
 from backend.data.llm_registry.llm_models import MODEL_DATE_SUFFIX_RE
@@ -233,11 +240,13 @@ from ..tools import (
 )
 from ..tools.render_ui import render_ui_disabled_tools
 from ..tools.e2b_sandbox import (
+    SandboxUnavailableError,
     forget_turn_ceiling,
     get_or_create_sandbox,
     pause_sandbox_direct,
 )
 from ..tools.local_pc_machine import (
+    MachineRootGrantRefusedError,
     MachineSessionBinding,
     detach_machine_session,
     get_machine_presence,
@@ -343,6 +352,8 @@ _CIRCUIT_BREAKER_ERROR_MSG = (
 # 2 h hard cap (lets long sub-AutoPilots run, still backstops a hung tool).
 _IDLE_TIMEOUT_SECONDS = 30 * 60
 _HUNG_TOOL_CAP_SECONDS = HUNG_TOOL_CAP_SECONDS
+# How long a stopped turn's CLI gets to answer the interrupt before its close.
+_CLI_INTERRUPT_SECONDS = 2.0
 
 
 @dataclass
@@ -404,7 +415,7 @@ async def _measure_sdk_compaction(
     """
     # Let a PreCompact hook that raced this message land before we look —
     # ``emit_end_if_ready`` yields for the same reason.
-    await asyncio.sleep(0)
+    await sleep(0)
     path = ctx.compaction.pending_transcript_path
     if path is None:
         return False, None, None
@@ -543,14 +554,27 @@ async def _consume_sdk_until_done(
         # output count arrives. Metering must never fail the turn it meters;
         # the CLI's own budget and turn limits still back it up.
         if state.governor is not None:
+            stop = False
             try:
                 state.governor.observe(sdk_msg)
+                await state.governor.keep_up()
+                stop = state.governor.stop()
             except Exception:
                 logger.warning(
                     "%s Turn governor could not meter a message",
                     ctx.log_prefix,
                     exc_info=True,
                 )
+            if stop:
+                # Spent past what a credit-billed turn holds: its CLI backstop
+                # sits on the most it may hold, so the turn ends here.
+                logger.info(f"{ctx.log_prefix} Turn spent what it holds; interrupting")
+                try:
+                    await client.interrupt()
+                except Exception as exc:
+                    logger.warning(
+                        f"{ctx.log_prefix} Interrupt at the turn's hold failed: {exc}"
+                    )
 
         if loop_state.provider_refused:
             if isinstance(sdk_msg, ResultMessage):
@@ -696,7 +720,7 @@ async def _consume_sdk_until_done(
             and not is_tool_only
         ):
             if await wait_for_stash():
-                await asyncio.sleep(0)
+                await sleep(0)
             else:
                 logger.warning(
                     "%s Timed out waiting for PostToolUse "
@@ -2648,7 +2672,7 @@ async def _do_transient_backoff(
     if ctx.sdk_cwd and fresh_session and state.options.resume is None:
         delete_stale_cli_session_file(ctx.sdk_cwd, fresh_session, ctx.log_prefix)
     yield StreamStatus(message=f"Connection interrupted, retrying in {backoff}s…")
-    await asyncio.sleep(backoff)
+    await sleep(backoff)
     _fresh_adapter(state, ctx.message_id, ctx.session_id)
 
 
@@ -4353,7 +4377,7 @@ def _check_empty_tool_breaker(
 async def _run_stream_attempt(
     ctx: _StreamContext,
     state: "_RetryState",
-) -> AsyncIterator[StreamBaseResponse]:
+) -> AsyncGenerator[StreamBaseResponse, None]:
     """Run one SDK streaming attempt.
 
     Opens a `ClaudeSDKClient`, sends the query, iterates SDK messages with
@@ -4513,6 +4537,17 @@ async def _run_stream_attempt(
                 client, ctx, state, acc, loop_state
             ):
                 yield ev
+    except (asyncio.CancelledError, GeneratorExit):
+        # The CLI replies on through a closed stdin, so the close would wait out
+        # its grace and then SIGTERM it; interrupted, it drops the reply at once.
+        try:
+            async with asyncio.timeout(_CLI_INTERRUPT_SECONDS):
+                await client.interrupt()
+        except Exception:
+            logger.debug(
+                "%s CLI interrupt failed or timed out", ctx.log_prefix, exc_info=True
+            )
+        raise
     finally:
         await _safe_close_sdk_client(sdk_client, ctx.log_prefix)
         # A stopped attempt gets no ResultMessage; the CLI saved its spend as it
@@ -4853,6 +4888,14 @@ async def _maybe_prepend_builder_context(
     return block + query_message if block else query_message
 
 
+# What a Local PC chat says when its computer refuses the chat's folder grant.
+_LOCAL_PC_FOLDER_CHANGED = (
+    "The folder this chat uses on your computer was moved or replaced, or "
+    f"can't be reached, so {AUTOPILOT_NAME} can't work in it. Start a new chat "
+    "and pick the folder again."
+)
+
+
 async def _setup_local_pc_executor(
     session_id: str,
     user_id: str | None,
@@ -4864,6 +4907,9 @@ async def _setup_local_pc_executor(
     Never falls back to the cloud: a Local PC chat whose machine is not
     connected (or does not match its binding) gets no executor at all, and
     the caller fails the turn.
+
+    Raises MachineRootGrantRefusedError when the machine is connected and
+    refuses the chat's folder grant, which no reconnect fixes.
     """
     if not user_id:
         return None
@@ -4876,6 +4922,7 @@ async def _setup_local_pc_executor(
         # Where RESTORE_SESSION asked the computer to attach this chat: a setup
         # that fails after that detaches it again, as the end of a turn does.
         restored_on = None
+        refused_grant: MachineRootGrantRefusedError | None = None
         try:
             manager = get_shim_manager()
             hello = await manager.get_hello_async(session_id)
@@ -4920,29 +4967,40 @@ async def _setup_local_pc_executor(
                 raise ConnectionError(
                     "The Local PC executor data channel does not match the session binding"
                 )
+        except MachineRootGrantRefusedError as refused:
+            # The person's folder changed, not a platform fault: no error log.
+            refused_grant = refused
+            logger.info(
+                "[LocalPC] [%s] The computer refused the chat's folder grant: %s",
+                session_id[:12],
+                refused,
+            )
         except Exception as shim_err:
             logger.error(
                 "[LocalPC] [%s] Shim connection failed: %s",
                 session_id[:12],
                 shim_err,
             )
-            if restored_on is not None:
-                try:
-                    await detach_machine_session(restored_on, session_id)
-                except Exception:
-                    logger.warning(
-                        "[LocalPC] [%s] Failed to detach the session after a failed setup",
-                        session_id[:12],
-                        exc_info=True,
-                    )
-            return None
-        logger.info(
-            "[LocalPC] [%s] routed to shim (platform=%s arch=%s)",
-            session_id[:12],
-            shim.platform or "?",
-            shim.arch or "?",
-        )
-        return shim
+        else:
+            logger.info(
+                "[LocalPC] [%s] routed to shim (platform=%s arch=%s)",
+                session_id[:12],
+                shim.platform or "?",
+                shim.arch or "?",
+            )
+            return shim
+        if restored_on is not None:
+            try:
+                await detach_machine_session(restored_on, session_id)
+            except Exception:
+                logger.warning(
+                    "[LocalPC] [%s] Failed to detach the session after a failed setup",
+                    session_id[:12],
+                    exc_info=True,
+                )
+        if refused_grant is not None:
+            raise refused_grant
+        return None
     logger.debug(
         "[LocalPC] [%s] session is local but the flag is off for user %s",
         session_id[:12],
@@ -5546,16 +5604,21 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # here, but that narrowing does not carry into nested functions.
         owner_expert_id = session.expert_id
         execution_target = session.metadata.execution_target
-        e2b_refusal: SandboxLimitError | None = None
+        e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
+        local_pc_folder_refused = False
 
         async def _setup_e2b():
             """Set up the turn's executor: the bound Local PC for a Local PC
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
-            nonlocal e2b_sandbox, e2b_refusal
+            nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
             if execution_target.kind == "local":
-                e2b_sandbox = await _setup_local_pc_executor(
-                    session_id, user_id, config, execution_target
-                )
+                try:
+                    e2b_sandbox = await _setup_local_pc_executor(
+                        session_id, user_id, config, execution_target
+                    )
+                except MachineRootGrantRefusedError:
+                    local_pc_folder_refused = True
+                    return None
                 return e2b_sandbox
             if not (e2b_api_key := config.active_e2b_api_key):
                 if config.use_e2b_sandbox:
@@ -5594,6 +5657,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     e2b_err,
                     exc_info=True,
                 )
+                e2b_refusal = SandboxUnavailableError()
                 await forget_turn_ceiling(session_id, owner_expert_id)
                 return None
 
@@ -5655,22 +5719,40 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             raise
         graphiti_enabled = _graphiti_enabled(user_id)
         e2b_sandbox = await e2b_task
+        setup_failure: StreamError | None = None
         if e2b_refusal is not None:
-            # Refused under a running-box limit: the turn ends here rather
-            # than running its commands on the local fallback.  The finally
-            # below saves the marker, so a reloaded chat still shows why.
+            # E2B is configured but the box did not start: the turn ends here
+            # rather than running its commands on the local fallback.  The
+            # finally below saves the marker, so a reloaded chat shows why.
             _append_error_marker(session, str(e2b_refusal), retryable=True)
-            yield StreamError(errorText=str(e2b_refusal), code=e2b_refusal.code)
-            return
-
-        if execution_target.kind == "local" and e2b_sandbox is None:
-            yield StreamError(
+            setup_failure = StreamError(
+                errorText=str(e2b_refusal), code=e2b_refusal.code
+            )
+        elif local_pc_folder_refused:
+            # The computer is connected, and a folder attaches only when a
+            # chat is created: nothing in this chat can put it right. The
+            # finally below saves the marker, so a reloaded chat still says why.
+            _append_error_marker(session, _LOCAL_PC_FOLDER_CHANGED)
+            setup_failure = StreamError(
+                errorText=_LOCAL_PC_FOLDER_CHANGED, code="local_pc_folder_changed"
+            )
+        elif execution_target.kind == "local" and e2b_sandbox is None:
+            setup_failure = StreamError(
                 errorText=(
                     "Your Local PC executor is not connected. Start it for this "
                     "chat session and try again."
                 ),
                 code="local_pc_executor_unavailable",
             )
+        if setup_failure is not None:
+            if continued_pending and any(pm.model_image for pm in continued_pending):
+                # Its rows were saved as text only; requeued, the next turn's
+                # drain finds them saved and attaches just their images.
+                try:
+                    await restore_pending_messages(session_id, continued_pending)
+                except Exception:
+                    logger.exception(f"{log_prefix} Could not requeue image batch")
+            yield setup_failure
             return
 
         is_local_pc = isinstance(e2b_sandbox, LocalPCShim)
@@ -5915,8 +5997,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Lands the turn with a checkpoint near its budget or step check-in.
         # A ChatGPT subscription pays for its own turns, so it gets the
-        # check-in only. A turn billed to credits gets what its balance covers.
+        # check-in only. A turn billed to credits gets what it holds of its
+        # balance.
         credit_turn = credit_billed_turn(user_id)
+        growing = None if is_codex_transport else credit_turn
         governor = TurnGovernor(
             budget=(
                 None
@@ -5928,6 +6012,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 )
             ),
             step_checkin=config.sdk_step_checkin,
+            # It holds the balance a step at a time, so its budget grows.
+            grow=growing.grow if growing is not None else None,
+            room=growing.model_room_usd if growing is not None else None,
         )
 
         if permissions is not None:
@@ -6161,8 +6248,18 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             )
             return
 
+        # The turn's first look at the follow-up queue. A redelivered turn runs
+        # again under the same turn id, after an attempt that may have closed
+        # the queue at its last look and then died, so this look reopens it
+        # for the turn first (#17247).
         async with recover_pending_on_failure(
-            session_id, drain_pending_safe(session_id, log_prefix, drain_backlog=True)
+            session_id,
+            drain_pending_safe(
+                session_id,
+                log_prefix,
+                drain_backlog=True,
+                open_for_turn=get_current_turn_id(),
+            ),
         ) as drained_pending:
             pending_messages: list[PendingMessage] = [*unsaved_held, *drained_pending]
             pending_messages, recovered_in_history = partition_pending_by_history(
@@ -6690,10 +6787,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # from the failed attempt in the uploaded transcript.
             transcript_snap = state.transcript_builder.snapshot()
             events_yielded = 0
-            attempt_stream = _run_stream_attempt(stream_ctx, state)
 
+            attempt_events = _run_stream_attempt(stream_ctx, state)
             try:
-                async for event in attempt_stream:
+                async for event in attempt_events:
                     if not isinstance(event, _EPHEMERAL_EVENT_TYPES):
                         events_yielded += 1
                     # Emit a one-time StreamStatus when the SDK switches
@@ -6723,11 +6820,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     attempt + 1,
                     _MAX_STREAM_ATTEMPTS,
                 )
-                raise
-            except GeneratorExit:
-                # Closed at a yield above: ``async for`` leaves the attempt
-                # suspended, and its CLI close must run before ``finally``.
-                await attempt_stream.aclose()
                 raise
             except _BuildingModeRestart:
                 # enter_agent_building_mode: relaunch this attempt with the
@@ -6886,6 +6978,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     break
                 attempt += 1  # advance to next context-level attempt
                 continue
+            finally:
+                # A Stop that lands outside the attempt still interrupts and
+                # closes its CLI here, before the stream's lock is released.
+                await attempt_events.aclose()
         else:
             # while condition became False — all attempts exhausted without
             # break.  skip_transcript_upload is already set by _reduce_context
@@ -7489,6 +7585,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # Nor does a platform turn the allowance can no longer cover: nobody
     # pressed send for the continuation, so nothing else would check it. The
     # queued messages stay queued and a not-started pause takes their place.
+    #
+    # This drain is the turn's last look at the queue. Finding it empty, it
+    # closes the queue to this turn (the executor's turn id) in the same Redis
+    # step, so a follow-up sent from here until the turn is marked done is
+    # refused with a 409 (the client then sends it as a new turn) rather than
+    # accepted into a queue no turn will drain again (#17247).
     # -------------------------------------------------------------------------
     if not ended_with_stream_error and not (governor is not None and governor.landed):
         auto_continue = await gate_auto_continue(
@@ -7497,7 +7599,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         if auto_continue.pause is not None:
             yield StreamTurnPaused.of(auto_continue.pause)
         _auto_pending_messages = (
-            await drain_pending_safe(session_id, log_prefix)
+            await drain_pending_safe(
+                session_id, log_prefix, close_for_turn=get_current_turn_id()
+            )
             if auto_continue.proceed
             else []
         )
