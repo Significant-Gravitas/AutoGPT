@@ -2022,11 +2022,11 @@ async def test_a_later_calls_take_displaces_an_earlier_calls_take_in_the_pipelin
     if held_as == "transcribed":
         run_jobs = service._run_background_jobs
 
-        async def jobs_held(user_id: str, recording_id: str, *args):
+        async def jobs_held(user_id: str, recording_id: str, *args, **kwargs):
             if recording_id == earlier_take:
                 held.set()
                 await release.wait()
-            await run_jobs(user_id, recording_id, *args)
+            await run_jobs(user_id, recording_id, *args, **kwargs)
 
         mocker.patch.object(service, "_run_background_jobs", new=jobs_held)
     else:
