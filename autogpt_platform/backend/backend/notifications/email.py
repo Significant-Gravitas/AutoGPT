@@ -79,6 +79,9 @@ class EmailSender:
                 timeout=SUPPRESSION_LOOKUP_TIMEOUT_SECONDS,
                 root_api_url=api_url,
             )
+            # A redirect would carry the server token to wherever it points.
+            for client in (self.postmark, self.postmark_lookups):
+                client.session.max_redirects = 0
         elif _is_hosted_production():
             raise MissingConfigError(
                 "POSTMARK_SERVER_API_TOKEN is not set. Production (APP_ENV=prod, "

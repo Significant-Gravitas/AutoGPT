@@ -1,21 +1,10 @@
 """POSTMARK_API_URL: where both Postmark clients send. Postmark's own unless an
 operator names another origin, such as a relay or the journeys stack's fake,
-which hosted production refuses."""
-
-import json
-import os
-import re
-import subprocess
-import sys
-import time
-import urllib.parse
-import urllib.request
-from collections.abc import Iterator
-from pathlib import Path
+which hosted production refuses. What the clients then send over HTTP is in
+postmark_http_test.py."""
 
 import pytest
 from postmarker.core import DEFAULT_API
-from postmarker.exceptions import ClientError
 from pydantic import ValidationError
 
 from backend.notifications import email as delivery
@@ -24,11 +13,6 @@ from backend.util.settings import AppEnvironment, BehaveAs, Config
 
 REFUSED = r"POSTMARK_API_URL must be an http\(s\) origin"
 NOT_HTTPS = "POSTMARK_API_URL must use https"
-# The journeys stack's fake Postmark lives in autogpt_platform/scripted_model.
-SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[3] / "scripted_model"
-FAKE_STARTUP_DEADLINE_S = 30
-# scripted_model/__main__.py's first line names the port it bound.
-SERVING_ON = re.compile(rb"serving on :(\d+) ")
 
 
 def test_unset_is_the_api_postmarker_sends_to_by_default():
@@ -113,6 +97,10 @@ def test_a_url_mail_would_not_reach_as_written_refuses_to_start(
         pytest.param("http://relay.example.com", id="name"),
         pytest.param("http://10.0.0.5:4010", id="ipv4"),
         pytest.param("http://[2001:db8::1]:4010", id="ipv6"),
+        # One label, but the resolver reads each as 8.8.8.8.
+        pytest.param("http://134744072", id="ipv4-as-a-number"),
+        pytest.param("http://0x08080808:4010", id="ipv4-as-a-hex-number"),
+        pytest.param("http://0X08080808.", id="hex-number-upper-case-trailing-dot"),
     ],
 )
 def test_plain_http_beyond_this_machine_refuses_to_start(
@@ -185,103 +173,3 @@ def test_other_installs_send_both_clients_to_the_configured_url(
     assert sender.postmark is not None and sender.postmark_lookups is not None
     assert sender.postmark.root_api_url == "http://scripted_model:4010/"
     assert sender.postmark_lookups.root_api_url == "http://scripted_model:4010/"
-
-
-def test_both_clients_reach_the_journeys_fake_postmark(
-    fake_postmark: str, monkeypatch: pytest.MonkeyPatch
-):
-    """The fake answers what the platform's own clients send, as Postmark
-    does, so a journey reads the email the real sender managed to send."""
-    _configure(monkeypatch, AppEnvironment.LOCAL, BehaveAs.LOCAL, f"{fake_postmark}/")
-    sender = delivery.EmailSender()
-    assert sender.postmark is not None and sender.postmark_lookups is not None
-    try:
-        sender.send_email_or_raise(
-            "sam@example.com", "Reset your password", "<p>Reset</p>", "Reset"
-        )
-        # is_suppressed answers False on any failure, so its lookup is read too.
-        assert sender.postmark_lookups.call(
-            "GET",
-            "message-streams/outbound/suppressions/dump",
-            EmailAddress="sam@example.com",
-        ) == {"Suppressions": []}
-        assert not sender.is_suppressed("sam@example.com")
-        with pytest.raises(ClientError) as refused:
-            sender.postmark.emails.send_batch(
-                {"From": "a@agpt.co", "To": "sam@example.com", "TextBody": "Hi"}
-            )
-        assert refused.value.error_code == 404
-    finally:
-        sender.postmark.session.close()
-        sender.postmark_lookups.session.close()
-
-    [kept] = _inbox(fake_postmark, "sam@example.com")
-    assert kept["subject"] == "Reset your password"
-    assert kept["tag"] == "auth"
-    assert (kept["track_opens"], kept["track_links"]) == (False, "None")
-
-
-@pytest.fixture
-def fake_postmark(tmp_path: Path) -> Iterator[str]:
-    """The journeys stack's fake Postmark, run as its container runs it
-    (`python -m scripted_model`), at the URL this yields. The backend can't
-    import scripted_model, and needn't: it talks to the fake over HTTP. It
-    runs on the Python each backend test leg runs (3.11 up), so scripted_model
-    must stay importable on 3.11, as its README's "Python 3.10+" says."""
-    log = tmp_path / "scripted_model.log"
-    with log.open("wb") as output:
-        process = subprocess.Popen(
-            [sys.executable, "-m", "scripted_model"],
-            cwd=SCRIPTED_MODEL_DIR,
-            env={
-                **os.environ,
-                "PYTHONPATH": str(SCRIPTED_MODEL_DIR),
-                "PYTHONUNBUFFERED": "1",
-                # It binds a free port itself and logs it, so no other
-                # process can take the port between a check and the bind.
-                "SCRIPTED_MODEL_PORT": "0",
-                "SCRIPTED_MODEL_SCRIPTS_DIR": str(tmp_path),
-            },
-            stdout=output,
-            stderr=subprocess.STDOUT,
-        )
-        try:
-            yield _url_once_up(process, log)
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-
-
-def _url_once_up(process: subprocess.Popen[bytes], log: Path) -> str:
-    deadline = time.monotonic() + FAKE_STARTUP_DEADLINE_S
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            pytest.fail(
-                f"the fake Postmark exited ({process.returncode}):\n"
-                f"{log.read_text()[-2000:]}"
-            )
-        serving = SERVING_ON.search(log.read_bytes())
-        if serving:
-            url = f"http://127.0.0.1:{int(serving[1])}"
-            try:
-                with urllib.request.urlopen(f"{url}/healthz", timeout=2):
-                    return url
-            except OSError:
-                pass
-        time.sleep(0.1)
-    pytest.fail(
-        f"the fake Postmark didn't answer within {FAKE_STARTUP_DEADLINE_S} s:\n"
-        f"{log.read_text()[-2000:]}"
-    )
-
-
-def _inbox(url: str, address: str) -> list[dict]:
-    query = urllib.parse.urlencode({"to": address})
-    with urllib.request.urlopen(
-        f"{url}/__postmark__/messages?{query}", timeout=10
-    ) as response:
-        return json.loads(response.read())["messages"]

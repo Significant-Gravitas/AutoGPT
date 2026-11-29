@@ -71,11 +71,16 @@ def _is_plain_host(host: str) -> bool:
 def _may_use_plain_http(host: str) -> bool:
     """Loopback, or a single-label name such as a compose service: plain http
     to either stays on this machine or its private network. Anywhere else the
-    server token and every reset link would cross the network in the clear."""
+    server token and every reset link would cross the network in the clear.
+    A single label of digits, or one starting `0x`, is not a name: the
+    resolver reads it as an IPv4 address written as one number
+    (`134744072` and `0x08080808` are both 8.8.8.8)."""
     try:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
-        return "." not in host.removesuffix(".")
+        label = host.removesuffix(".")
+        is_number = label.isdigit() or label.startswith("0x")
+        return "." not in label and not is_number
 
 
 def _is_port(port: str | None) -> bool:
@@ -1032,8 +1037,8 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description=(
             "Where Postmark API requests go: Postmark's own, or a relay or a "
             "test stack's fake Postmark. A scheme, host and optional port, "
-            "https unless the host is loopback or single-label; blank is "
-            "Postmark's own, the only one hosted production accepts."
+            "https unless the host is loopback or a single-label name; blank "
+            "is Postmark's own, the only one hosted production accepts."
         ),
     )
 
@@ -1062,8 +1067,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         if scheme == "http" and not _may_use_plain_http(host):
             raise ValueError(
                 "POSTMARK_API_URL must use https unless it names this machine "
-                "(localhost, a loopback address) or a single-label host such "
-                "as a compose service"
+                "(localhost, a loopback address) or a single-label host name "
+                "such as a compose service; a number such as 134744072 is an "
+                "IP address, not a name"
             )
         port = f":{root['port']}" if root["port"] else ""
         return f"{scheme}://{host}{port}/"

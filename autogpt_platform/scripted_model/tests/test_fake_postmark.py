@@ -2,7 +2,7 @@
 
 These call ``FakePostmark.handle`` directly. Like the fake, they import nothing
 from the backend, which needs a generated Prisma client. The backend's
-``notifications/postmark_api_url_test.py`` drives the platform's own
+``notifications/postmark_http_test.py`` drives the platform's own
 ``EmailSender`` against the running fake.
 """
 
