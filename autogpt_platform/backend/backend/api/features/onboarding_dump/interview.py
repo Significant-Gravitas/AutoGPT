@@ -1767,6 +1767,25 @@ def _own_corrections(corrections: str | None) -> str:
     return strip_server_injected_tags(corrections or "").strip()[:MAX_CORRECTION_CHARS]
 
 
+# How the profile card marks its edits, one to a line: a row as it was heard,
+# which the person rejected, and the row they put in its place.
+_REJECTED_ROW = "Not right:"
+_STATED_ROW = "Also:"
+
+
+def _stated_corrections(edits: str) -> str:
+    """What the person stated in their *edits*, for the memory graph: the
+    rows they put in place, without the marker. A row they rejected is what
+    was heard, often something they never said, so it is no statement of
+    theirs; the pipeline's re-run still reads it with the rest."""
+    stated = [
+        line.strip().removeprefix(_STATED_ROW).strip()
+        for line in edits.splitlines()
+        if not line.strip().startswith(_REJECTED_ROW)
+    ]
+    return "\n".join(line for line in stated if line)
+
+
 def with_corrections(transcript: str, corrections: str | None) -> str:
     """The words to hand off: the interview's, then what the person changed
     on an ending screen, as their own words too.
@@ -1836,7 +1855,7 @@ async def correct_the_take(
         background_tasks,
         input_mode=input_mode,
         mark_corrected=mark_corrected,
-        corrections=edits,
+        corrections=_stated_corrections(edits),
     )
 
 

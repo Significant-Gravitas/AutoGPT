@@ -444,7 +444,8 @@ async def rerun_corrected_take(
     (``db.reopen_for_correction``), and its jobs are queued on
     *background_tasks*. The words were judged already, so the quality gate
     does not judge them again. The memory graph holds the take's words from
-    its first hand-off, so only *corrections*, the person's edits, go to it.
+    its first hand-off, so only *corrections*, what the person stated in
+    their edits, goes to it.
 
     The spend is admitted against the personalization budget before
     anything is written, so a refusal changes nothing; then

@@ -2463,6 +2463,43 @@ async def test_a_corrected_interview_take_hands_only_the_edits_to_memory(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("corrections", "stated"),
+    [
+        (
+            "Not right: Your tools: Slack\nAlso: Your tools: Notion",
+            "Your tools: Notion",
+        ),
+        ("Not right: Your tools: Slack", None),
+    ],
+)
+async def test_a_card_row_the_person_rejected_stays_out_of_memory(
+    dumps: DumpStore, memory: AsyncMock, corrections: str, stated: str | None
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+
+    await interview.correct_the_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        TRANSCRIPT,
+        corrections,
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+
+    assert dumps.row is not None
+    assert dumps.row.transcript == f"{TRANSCRIPT}\n{corrections}"
+    if stated is None:
+        memory.assert_not_awaited()
+    else:
+        memory.assert_awaited_once_with(USER_ID, INTERVIEW_TAKE, stated)
+
+
+@pytest.mark.asyncio
 async def test_a_rerun_given_no_edits_writes_nothing_to_memory(
     dumps: DumpStore, memory: AsyncMock
 ):
