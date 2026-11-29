@@ -1,0 +1,439 @@
+"""The shim runs as a standalone download, with no Python to start.
+
+The release workflow builds the package into a folder that brings its own
+Python (scripts/build_standalone.py). There `sys.executable` is the shim:
+the commands that started it again, or a short script in a process of its
+own, were `<python> -m autogpt_local_executor` and `<python> -I -c <script>`,
+which the packaged shim would have read as arguments of its own. The
+supervisor's daemon, the autostart entry, the recording-consent dialog and
+the look for a keychain all went through one of them.
+
+scripts/check_standalone.py runs a real build on each OS. These tests hold
+the commands, on a Python and packaged, and the helper that stands in for
+`python -c` there.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import autogpt_local_executor.cli as cli
+from autogpt_local_executor import audit, doctor, packaged, supervise
+from autogpt_local_executor import install as install_mod
+from autogpt_local_executor.computer_use import driver
+from autogpt_local_executor.computer_use.driver import CuaDriverBridge, DriverUnavailable
+from autogpt_local_executor.config import ShimConfig
+from autogpt_local_executor.recording import consent as consent_module
+from autogpt_local_executor.recording.consent import ConsentBroker
+
+SHIM = str(Path(os.sep, "opt", "autogpt-shim", "autogpt-shim").absolute())
+
+
+@pytest.fixture
+def as_packaged(monkeypatch: pytest.MonkeyPatch) -> str:
+    """This process, as the packaged build reports itself: `sys.frozen`,
+    and the program's own path for `sys.executable`."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", SHIM)
+    return SHIM
+
+
+# ── The commands ─────────────────────────────────────────────────────────────
+
+
+def test_on_a_python_the_shim_and_its_scripts_are_run_by_the_interpreter() -> None:
+    assert not packaged.is_packaged()
+    assert packaged.shim_command() == [sys.executable, "-m", "autogpt_local_executor"]
+    assert packaged.script_command("consent-dialog") == [
+        sys.executable,
+        "-I",
+        "-c",
+        consent_module._DIALOG_SCRIPT,
+    ]
+    assert packaged.script_command("keychain-look") == [
+        sys.executable,
+        "-I",
+        "-c",
+        audit._FRESH_KEYCHAIN_LOOK,
+    ]
+
+
+def test_a_packaged_shim_is_its_own_command(as_packaged: str) -> None:
+    assert packaged.is_packaged()
+    assert packaged.shim_command() == [as_packaged]
+    for name in packaged.SCRIPTS:
+        assert packaged.script_command(name) == [as_packaged, packaged.HELPER_OPTION, name]
+
+
+def test_every_script_a_packaged_shim_can_be_asked_for_is_text() -> None:
+    for name in packaged.SCRIPTS:
+        compile(packaged.script(name), f"<{name}>", "exec")
+    assert packaged.SELF_CHECK not in packaged.SCRIPTS
+
+
+def test_the_helper_option_is_no_option_of_the_command_line() -> None:
+    """A shim on a Python has no helper to run, and its parser must not
+    take the option for the beginning of another."""
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args([packaged.HELPER_OPTION, "consent-dialog"])
+
+
+# ── Each place that starts a process ─────────────────────────────────────────
+
+
+def test_a_packaged_supervisor_starts_the_daemon_with_its_own_file(as_packaged: str) -> None:
+    command = supervise.daemon_command(
+        ["--config", "c.toml", "start", "--supervise", "--enable-shell"]
+    )
+
+    assert command == [as_packaged, "--config", "c.toml", "start", "--enable-shell"]
+    assert "-m" not in command
+    assert not cli._build_parser().parse_args(command[1:]).supervise
+
+
+def test_a_packaged_shim_asks_for_consent_through_its_helper(
+    as_packaged: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"approved\n", b"")
+
+    monkeypatch.setattr(consent_module.subprocess, "run", run)
+    broker = ConsentBroker()
+
+    token = consent_module.request_user_consent(
+        broker, mode="demonstration", interpretation_route="extract_then_cloud"
+    )
+
+    assert token is not None
+    [argv] = calls
+    assert argv[:3] == [as_packaged, packaged.HELPER_OPTION, "consent-dialog"]
+    assert argv[3] == "Allow AutoGPT workflow recording?"
+    assert "start a demonstration recording" in argv[4]
+    assert len(argv) == 5
+
+
+def test_a_packaged_shim_looks_for_a_keychain_through_its_helper(
+    as_packaged: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"none\n", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    audit._look_for_a_keychain_afresh()
+
+    [argv] = calls
+    assert argv[:5] == [
+        as_packaged,
+        packaged.HELPER_OPTION,
+        "keychain-look",
+        audit.KEYCHAIN_SERVICE,
+        audit.KEYCHAIN_AUDIT_KEY_USERNAME,
+    ]
+    # The import path follows, as on a Python: the script takes it for its own.
+    assert argv[5:] == [entry for entry in sys.path if isinstance(entry, str) and entry]
+
+
+def _a_program(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _name() -> str:
+    return "autogpt-shim.exe" if sys.platform == "win32" else "autogpt-shim"
+
+
+def test_a_packaged_shims_autostart_command_is_the_file_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shim = _a_program(tmp_path / "build" / _name())
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(shim))
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+
+    assert install_mod.resolve_shim_command() == (str(shim),)
+
+
+def test_another_program_of_the_name_on_path_is_not_the_packaged_shim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier install on a Python, say, which the person didn't run
+    `install` with."""
+    shim = _a_program(tmp_path / "build" / _name())
+    other = _a_program(tmp_path / "bin" / _name())
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(shim))
+    monkeypatch.setenv("PATH", str(other.parent))
+
+    assert install_mod.resolve_shim_command() == (str(shim),)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege there")
+def test_a_link_on_path_to_the_packaged_shim_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An installer's link to the build's folder, which an update moves to
+    the next build's: the service started by it starts the build that is
+    current, where the file's own path names the one it was made with."""
+    shim = _a_program(tmp_path / "builds" / "1.0" / "autogpt-shim")
+    link = tmp_path / "bin" / "autogpt-shim"
+    link.parent.mkdir()
+    link.symlink_to(shim)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(shim))
+    monkeypatch.setenv("PATH", str(link.parent))
+
+    assert install_mod.resolve_shim_command() == (str(link),)
+
+
+# ── The helper, in place of `python -c` ──────────────────────────────────────
+
+_MAIN = "from autogpt_local_executor import packaged; packaged.main()"
+# The same, with one more script to ask for: `a_script.TEXT`, from a folder
+# the test puts on the import path.
+_MAIN_WITH_A_SCRIPT = (
+    "from autogpt_local_executor import packaged; "
+    "packaged.SCRIPTS['a-script'] = ('a_script', 'TEXT'); "
+    "packaged.main()"
+)
+
+
+def _packaged_main(
+    *arguments: str, code: str = _MAIN, path: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """`packaged.main()` in a process of its own, with `arguments` for its
+    command line."""
+    env = dict(os.environ)
+    if path is not None:
+        env["PYTHONPATH"] = str(path)
+    return subprocess.run(
+        [sys.executable, "-c", code, *arguments],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+    )
+
+
+def _a_script(folder: Path, text: str) -> Path:
+    folder.mkdir(parents=True)
+    (folder / "a_script.py").write_text(f"TEXT = {text!r}\n", encoding="utf-8")
+    return folder
+
+
+def test_the_helper_runs_a_script_as_python_c_does(tmp_path: Path) -> None:
+    """The same text, as the main module, with the arguments where
+    `python -c` puts them: the scripts read their title, their message and
+    their import path from them."""
+    text = "import sys\nprint(__name__, sys.argv)\n"
+    path = _a_script(tmp_path / "path", text)
+
+    through_the_helper = _packaged_main(
+        packaged.HELPER_OPTION, "a-script", "one", "two words", code=_MAIN_WITH_A_SCRIPT, path=path
+    )
+    as_python_runs_it = subprocess.run(
+        [sys.executable, "-I", "-c", text, "one", "two words"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert through_the_helper.returncode == 0, through_the_helper.stderr
+    assert through_the_helper.stdout == "__main__ ['-c', 'one', 'two words']\n"
+    assert as_python_runs_it.stdout == through_the_helper.stdout
+
+
+def test_a_script_that_raises_ends_the_helper_as_it_ends_python(tmp_path: Path) -> None:
+    """The caller reads a failed look, or a dialog that couldn't show, from
+    the exit code."""
+    path = _a_script(tmp_path / "path", "raise RuntimeError('no display here')\n")
+
+    ended = _packaged_main(packaged.HELPER_OPTION, "a-script", code=_MAIN_WITH_A_SCRIPT, path=path)
+
+    assert ended.returncode == 1
+    assert "no display here" in ended.stderr
+    assert ended.stdout == ""
+
+
+def test_the_helper_runs_only_the_scripts_it_is_built_with() -> None:
+    """No code from its arguments: a packaged shim is not a Python to hand
+    a script to."""
+    unnamed = _packaged_main(packaged.HELPER_OPTION, "print('ran')")
+    without_a_name = _packaged_main(packaged.HELPER_OPTION)
+
+    assert unnamed.returncode == 2
+    assert "no helper is named" in unnamed.stderr
+    assert "ran" not in unnamed.stdout
+    assert without_a_name.returncode == 2
+
+
+def test_without_the_helper_option_the_entry_point_is_the_command_line() -> None:
+    from autogpt_local_executor._version import __version__
+
+    shown = _packaged_main("--version")
+
+    assert shown.returncode == 0
+    assert shown.stdout.strip() == f"autogpt-shim {__version__}"
+
+
+# ── What the programs the shim starts inherit ────────────────────────────────
+
+
+def test_a_child_gets_the_library_path_the_shim_was_started_with(tmp_path: Path) -> None:
+    """PyInstaller's loader puts the build's folder first in
+    LD_LIBRARY_PATH, which a command the person runs through the shim, and
+    cua-driver, would otherwise load the build's libraries from."""
+    bundle = str(tmp_path / "_internal")
+    environ = {
+        "LD_LIBRARY_PATH": f"{bundle}:/opt/mine",
+        "LD_LIBRARY_PATH_ORIG": "/opt/mine",
+        "PATH": "/usr/bin",
+    }
+
+    packaged._restore(environ, bundle, "linux")
+
+    assert environ == {"LD_LIBRARY_PATH": "/opt/mine", "PATH": "/usr/bin"}
+
+
+def test_a_library_path_the_loader_made_is_taken_out(tmp_path: Path) -> None:
+    bundle = str(tmp_path / "_internal")
+    environ = {"LD_LIBRARY_PATH": bundle, "HOME": "/home/someone"}
+
+    packaged._restore(environ, bundle, "linux")
+
+    assert environ == {"HOME": "/home/someone"}
+
+
+def test_the_builds_tcl_files_and_the_loaders_own_variables_are_taken_out(
+    tmp_path: Path,
+) -> None:
+    bundle = str(tmp_path / "_internal")
+    elsewhere = str(tmp_path / "their-own-tk")
+    environ = {
+        "TCL_LIBRARY": os.path.join(bundle, "_tcl_data"),
+        "TK_LIBRARY": elsewhere,
+        "_PYI_ARCHIVE_FILE": "/opt/autogpt-shim/autogpt-shim",
+        "_PYI_PARENT_PROCESS_LEVEL": "1",
+        "PYTHONUTF8": "1",
+    }
+
+    packaged._restore(environ, bundle, "darwin")
+
+    # A Tk folder that isn't the build's is the person's own setting.
+    assert environ == {"TK_LIBRARY": elsewhere, "PYTHONUTF8": "1"}
+
+
+def test_macos_and_windows_keep_a_library_path_that_was_never_the_loaders(
+    tmp_path: Path,
+) -> None:
+    for platform in ("darwin", "win32"):
+        environ = {"LD_LIBRARY_PATH": "/opt/mine", "LD_LIBRARY_PATH_ORIG": "/opt/theirs"}
+
+        packaged._restore(environ, str(tmp_path), platform)
+
+        assert environ == {"LD_LIBRARY_PATH": "/opt/mine", "LD_LIBRARY_PATH_ORIG": "/opt/theirs"}
+
+
+def test_a_shim_on_a_python_leaves_its_environment_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/mine")
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", "/opt/another-program")
+
+    packaged.restore_environment_for_children()
+
+    assert os.environ["LD_LIBRARY_PATH"] == "/opt/mine"
+    assert os.environ["_PYI_ARCHIVE_FILE"] == "/opt/another-program"
+
+
+# ── A packaged shim without cua-driver ───────────────────────────────────────
+
+
+async def test_a_packaged_shim_without_the_driver_names_no_package_manager(
+    as_packaged: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pipx inject` adds packages to an install on a Python. A packaged
+    shim has none to add them to."""
+    monkeypatch.setattr(driver, "find_driver_binary", lambda _explicit=None: None)
+    bridge = CuaDriverBridge(tools=frozenset({"click"}), platform="linux")
+    try:
+        with pytest.raises(DriverUnavailable) as missing:
+            await bridge.snapshot()
+    finally:
+        await bridge.close()
+
+    assert driver.COMPUTER_USE_PACKAGED in missing.value.message
+    assert "pipx" not in missing.value.message
+    assert "cua_driver_path" in missing.value.message
+
+
+def test_a_packaged_shims_doctor_names_no_package_manager(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setattr(doctor, "find_driver_binary", lambda _path=None: None)
+    config = ShimConfig(
+        allowed_root=tmp_path,
+        audit_log_path=tmp_path / "_audit.log",
+        platform_url="http://localhost:9999",
+        machine_id="test-machine",
+        enable_computer_use=True,
+    )
+
+    doctor.run_doctor(config)
+
+    out = capsys.readouterr().out
+    assert driver.COMPUTER_USE_PACKAGED in out
+    assert "pipx" not in out
+
+
+def test_on_a_python_the_missing_driver_is_still_answered_with_the_packages() -> None:
+    assert driver.without_the_driver("add the packages") == "add the packages"
+
+
+# ── Nothing else starts a Python ─────────────────────────────────────────────
+
+
+def test_only_packaged_starts_a_process_with_the_interpreter() -> None:
+    """A new `sys.executable -m ...` or `sys.executable -c ...` runs on a
+    Python and fails only in the standalone download, where a person finds
+    it. The modules that name `sys.executable` are these, each for a reason
+    that holds when it is the shim itself; a new one asks
+    `packaged.shim_command` or `packaged.script_command`."""
+    package = Path(packaged.__file__).parent
+    naming_it = {
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if "sys.executable" in path.read_text(encoding="utf-8")
+    }
+
+    assert naming_it == {
+        # The commands themselves.
+        "packaged.py",
+        # The console script beside the interpreter, and the packaged shim's
+        # own path, for the autostart entry.
+        "install.py",
+        # Whether there is a program to start at all.
+        "audit.py",
+    }
+    for name in ("install.py", "audit.py"):
+        text = (package / name).read_text(encoding="utf-8")
+        for option in ('"-m"', '"-c"', '"-I"'):
+            assert option not in text, f"{name} passes {option} to sys.executable"

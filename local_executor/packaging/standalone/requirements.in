@@ -1,0 +1,23 @@
+# What the standalone `autogpt-shim` is built from, besides the package's own
+# requirements in pyproject.toml. requirements.txt pins all of it, by hash:
+#
+#     uv pip compile pyproject.toml packaging/standalone/requirements.in \
+#         --universal --python-version 3.12 --generate-hashes \
+#         --output-file packaging/standalone/requirements.txt
+#
+# (run in local_executor/). Everything named here either goes into the
+# download people run or builds it, so a change is reviewed like code.
+
+# The tool that puts the shim, its packages and a Python into one folder.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+# The package's build backend, so that building it fetches nothing.
+hatchling==1.33.0
+
+# macOS: the frameworks computer use, recording and `doctor` call, as the
+# computer-use extra lists them. A standalone build can't have packages
+# added to it later, so they are part of it. cua-driver itself is not: it
+# is far larger than the shim, and only computer use needs it.
+pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'
+pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'
+pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'

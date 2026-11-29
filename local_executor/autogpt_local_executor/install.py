@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
-from . import platform_info
+from . import packaged, platform_info
 from .fsops import temporary_sibling
 from .supervise import SUPERVISE_OPTION
 
@@ -175,8 +175,11 @@ def resolve_shim_command() -> tuple[str, ...]:
 
     Prefer the `autogpt-shim` console script on PATH, then the one beside
     this interpreter (a pipx or venv install run by absolute path), then
-    `python -m autogpt_local_executor`.
+    `python -m autogpt_local_executor`. A packaged shim is its own command
+    (_packaged_shim).
     """
+    if packaged.is_packaged():
+        return (_packaged_shim(),)
     found = shutil.which("autogpt-shim") or shutil.which(
         "autogpt-shim", path=str(Path(sys.executable).parent)
     )
@@ -184,7 +187,27 @@ def resolve_shim_command() -> tuple[str, ...]:
         # A relative PATH entry gives a relative path, which a service
         # started from another working directory couldn't run.
         return (_absolute_as_given(found),)
-    return (sys.executable, "-m", "autogpt_local_executor")
+    return tuple(packaged.shim_command())
+
+
+def _packaged_shim() -> str:
+    """The packaged shim that is running, by the path a service should
+    start it with.
+
+    That is the `autogpt-shim` on PATH when it is this same file: a link an
+    installer keeps to the build's folder, which it moves to the next
+    build's at an update, where the file's own path names one build. An
+    `autogpt-shim` on PATH that is another program (an earlier install on a
+    Python, say) is not the one the person ran `install` with, so the
+    running file's own path is used."""
+    found = shutil.which("autogpt-shim")
+    if found:
+        try:
+            if os.path.samefile(found, sys.executable):
+                return _absolute_as_given(found)
+        except OSError:
+            pass
+    return sys.executable
 
 
 def default_stdout_log() -> Path:

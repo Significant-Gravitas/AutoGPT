@@ -57,6 +57,13 @@ of the Python the shim runs under (`python -m pip install` and the quoted
 names above). The commands work as they are in Windows `cmd.exe` and
 PowerShell too: both take the double quotes.
 
+The standalone download (one folder with the shim and its own Python) has
+no environment to add packages to, and no cua-driver inside: the driver is
+larger than the rest of the download put together. On macOS it does hold
+the three pyobjc packages. Install cua-driver 0.38.0 so that `cua-driver`
+is on `PATH`, or name it with `cua_driver_path` in the config; `doctor` and
+the shim's errors say the same there.
+
 Then turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
 `autogpt-shim doctor`. Doctor reads only those: `--enable-computer-use` is a

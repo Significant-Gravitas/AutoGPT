@@ -314,10 +314,11 @@ not open yet on macOS (Files and Folders), a missing permission that exits
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
-| Primary installer | `pipx` | `pipx` | `pipx` | All paths go through pipx in v0. Until the first PyPI release, install from git, at the revision the deployment's setup card names: `pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`. After it, `pipx install autogpt-local-executor==<version>` works too. |
-| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. |
-| Signing | Apple Developer ID + notarization for `.pkg` | none (pipx wheels are unsigned) | Authenticode signing for `.exe` wrapper (SmartScreen) | Required if we ship native installers. |
-| Python runtime | 3.11+ via pyenv/pipx-bundled | 3.11+ via distro or pyenv | 3.11+ via python.org or Microsoft Store | Pin to 3.11 minimum in `pyproject.toml`. |
+| Primary installer | `pipx` | `pipx` | `pipx` | Install from git, at the revision the deployment's setup card names: `pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`. The package is not on PyPI. |
+| Standalone download | `.tar.gz`, Apple silicon and Intel | `.tar.gz`, x86_64 and aarch64, glibc 2.28 or later | `.zip`, x86_64 | One folder with the shim and its own Python, for a computer that has none, built for each release ([RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md)). It has no cua-driver inside ([COMPUTER_USE.md](COMPUTER_USE.md#turning-it-on)). No build is made for Linux with musl (Alpine) or for Windows on ARM, which runs the x86_64 build through Windows' own emulation (not tried). |
+| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. The Homebrew and Scoop stubs install from PyPI and are on hold. |
+| Signing | Ad hoc only. Apple Developer ID + notarization, not set up | none | none. Authenticode, not set up (SmartScreen) | Needed before a download is offered in a browser: a file fetched by `curl` or PowerShell runs as it is. |
+| Python runtime | 3.11+ via pyenv/pipx-bundled | 3.11+ via distro or pyenv | 3.11+ via python.org or Microsoft Store | Pin to 3.11 minimum in `pyproject.toml`. The standalone download brings its own 3.12. |
 
 ### Keychain / credential storage
 

@@ -55,7 +55,7 @@ from .auth import (
     SignInBusyError,
 )
 from .computer_use import DriverUnavailable
-from .computer_use.driver import COMPUTER_USE_INSTALL
+from .computer_use.driver import COMPUTER_USE_INSTALL, without_the_driver
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowseError, DirectoryBrowser, DirectoryListing
@@ -2758,9 +2758,11 @@ class ShimDaemon:
             return
         if found is None:
             await self._fail_preflight(
-                "Computer use is enabled but cua-driver is not installed. Add computer "
-                f"use's packages to this install with `{COMPUTER_USE_INSTALL}`, then run "
-                "`autogpt-shim doctor`.",
+                "Computer use is enabled but cua-driver is not installed. "
+                + without_the_driver(
+                    f"Add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+                )
+                + ", then run `autogpt-shim doctor`.",
                 missing_permissions=["cua_driver"],
                 error_code=ErrorCode.DEPENDENCY_MISSING,
                 permanent=True,

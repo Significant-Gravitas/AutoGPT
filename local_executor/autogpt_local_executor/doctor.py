@@ -34,7 +34,12 @@ from pathlib import Path
 from . import platform_info
 from .computer_use import CuaDriverBridge, DriverUnavailable, find_driver_binary, offered_tools
 from .computer_use.catalog import REVIEWED_DRIVER_VERSION, same_minor
-from .computer_use.driver import COMPUTER_USE_INSTALL, driver_environment, ensure_executable
+from .computer_use.driver import (
+    COMPUTER_USE_INSTALL,
+    driver_environment,
+    ensure_executable,
+    without_the_driver,
+)
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowser
@@ -220,8 +225,10 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
             CheckResult(
                 "FAIL",
                 "cua-driver",
-                "not installed — add computer use's packages to this install with "
-                f"`{COMPUTER_USE_INSTALL}`",
+                "not installed — "
+                + without_the_driver(
+                    f"add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+                ),
                 blocking=True,
             )
         ]

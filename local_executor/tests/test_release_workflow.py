@@ -1,34 +1,47 @@
-"""The release workflow and the runbook that describes it stay in step.
+"""The release workflow, the build it runs and the runbook stay in step.
 
-PyPI's trusted publishing trusts one workflow file, in one repository,
-running in one environment. Those three names are typed into PyPI once, from
-the runbook, and nothing else checks them: a renamed file or environment
-publishes nothing until somebody works out why.
+A release puts programs on people's computers, so what the workflows may
+do, and in which order, is held here: a change to one of them that drops a
+check, widens a permission or lets something unpinned into a build fails a
+test and is seen in review.
+
+The builds themselves are proven where they are made: every change to the
+companion builds each download and runs it
+(.github/workflows/local-executor-standalone.yml, scripts/check_standalone.py).
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import tomllib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
+from autogpt_local_executor.computer_use import driver
+
 ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW_NAME = "local-executor-release.yml"
 WORKFLOWS = ROOT.parent / ".github" / "workflows"
+RELEASE = "local-executor-release.yml"
+STANDALONE = "local-executor-standalone.yml"
+CI = "local-executor-ci.yml"
 RUNBOOK = ROOT / "docs" / "RELEASE_RUNBOOK.md"
+PINS = ROOT / "packaging" / "standalone"
+ENVIRONMENT = "local-executor-release"
 
 
-def _workflow() -> str:
-    """The workflow's text. It lives in the repository around the package,
-    which an sdist or a copy of local_executor/ alone doesn't have: only
-    then is there nothing to check. In the repository, a workflow that
-    isn't under this name is the very break these tests are for."""
+def _workflow(name: str) -> str:
+    """A workflow's text. It lives in the repository around the package,
+    which a copy of local_executor/ alone doesn't have: only then is there
+    nothing to check. In the repository, a workflow that isn't under its
+    name is a break these tests are for."""
     if not WORKFLOWS.is_dir():
         pytest.skip("this copy of the package has no repository around it")
-    workflow = WORKFLOWS / WORKFLOW_NAME
+    workflow = WORKFLOWS / name
     if not workflow.is_file():
-        pytest.fail(f"{WORKFLOW_NAME} is gone or renamed, and PyPI trusts it by that name")
+        pytest.fail(f"{name} is gone or renamed, and the other workflows call it by that name")
     return workflow.read_text(encoding="utf-8")
 
 
@@ -39,128 +52,225 @@ def _job(workflow: str, name: str) -> str:
     return found.group(0)
 
 
-def _publisher_field(runbook: str, field: str) -> str:
-    """What the runbook says to type into one field of PyPI's publisher form."""
-    found = re.search(rf"\*\*{re.escape(field)}:\*\* `([^`]+)`", runbook)
-    assert found, f"the runbook names no {field}"
-    return found.group(1)
+def _build_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "build_standalone", ROOT / "scripts" / "build_standalone.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def test_the_runbook_gives_pypi_the_names_the_workflow_has() -> None:
-    workflow = _workflow()
-    runbook = RUNBOOK.read_text(encoding="utf-8")
-
-    assert _publisher_field(runbook, "PyPI project name") == "autogpt-local-executor"
-    assert _publisher_field(runbook, "Owner") == "Significant-Gravitas"
-    assert _publisher_field(runbook, "Repository name") == "AutoGPT"
-    assert _publisher_field(runbook, "Workflow filename") == WORKFLOW_NAME
-
-    environment = _publisher_field(runbook, "Environment name")
-    publish = _job(workflow, "publish")
-    assert re.search(rf"^    environment:\n      name: {re.escape(environment)}$", publish, re.M)
+# ── Who may release, and when ────────────────────────────────────────────────
 
 
-def test_the_runbook_protects_the_environment_before_pypi_trusts_the_workflow() -> None:
-    """GitHub makes an environment a workflow names when there is none,
-    with no reviewers. Set up after PyPI's publisher, it left a time in
-    which a pushed tag published with nobody asked."""
-    runbook = RUNBOOK.read_text(encoding="utf-8")
+def test_only_the_release_job_can_write_to_the_repository() -> None:
+    """Making a release takes `contents: write`. The jobs that build run
+    PyInstaller and the programs it made, so none of them may hold it,
+    however the permission is spelled, and no job proves itself to another
+    service."""
+    release = _workflow(RELEASE)
+    standalone = _workflow(STANDALONE)
 
-    reviewers = runbook.index("**Required reviewers:**")
-    tag_rule = runbook.index("add a tag ruleset")
-    assert max(reviewers, tag_rule) < runbook.index("Add a new pending\n   publisher")
-
-
-def test_only_the_publish_job_can_prove_itself_to_pypi() -> None:
-    """The `id-token` permission is what PyPI trusts. The build job runs
-    the package's build backend and the smoke test its dependencies, so
-    neither may hold it, however the permission is spelled."""
-    workflow = _workflow()
-
-    assert re.search(r"^      id-token: write\b", _job(workflow, "publish"), re.MULTILINE)
-    assert len(re.findall(r"^\s*id-token\s*:", workflow, re.MULTILINE)) == 1
-    top_level = re.search(r"^permissions:\n((?:  .*\n)+)", workflow, re.MULTILINE)
-    assert top_level and top_level.group(1).split() == ["contents:", "read"]
-
-
-def test_a_release_is_a_tag_and_never_a_github_release() -> None:
-    """A published release in the repository notifies everyone watching it
-    and starts the platform's release workflows. The companion's tag has a
-    prefix of its own, which those workflows read as "not ours"."""
-    workflow = _workflow()
-    runbook = RUNBOOK.read_text(encoding="utf-8")
-
-    assert re.search(r'^  push:\n    tags:\n      - "local-executor-v\*"$', workflow, re.MULTILINE)
-    for creates_a_release in ("gh release", "action-gh-release", "contents: write"):
-        assert creates_a_release not in workflow
-    assert not re.search(r"^ +release:", workflow, re.MULTILINE)
-    assert "git push origin local-executor-v0.0.1" in runbook
-    assert not re.search(r"git (tag|push origin) v\d", runbook)
+    assert re.search(r"^      contents: write\b", _job(release, "release"), re.MULTILINE)
+    assert len(re.findall(r"^\s*contents\s*:\s*write", release, re.MULTILINE)) == 1
+    for workflow in (release, standalone):
+        top_level = re.search(r"^permissions:\n((?:  .*\n)+)", workflow, re.MULTILINE)
+        assert top_level and top_level.group(1).split() == ["contents:", "read"]
+        assert not re.search(r"^\s*id-token\s*:", workflow, re.MULTILINE)
+    assert ": write" not in standalone
+    assert "secrets" not in standalone
 
 
 def test_only_a_pushed_tag_publishes() -> None:
     """A run started by hand is a rehearsal. Publishing from one would skip
     the check of the tag: whatever version pyproject.toml has on a branch
     (a `.dev0`, say) would go out with no tag naming it."""
-    workflow = _workflow()
+    release = _workflow(RELEASE)
 
-    assert re.search(r"^    if: github\.event_name == 'push'$", _job(workflow, "publish"), re.M)
-    assert "inputs." not in workflow
-    assert re.search(r"^  workflow_dispatch:\n\n", workflow, re.MULTILINE)
+    assert re.search(r'^  push:\n    tags:\n      - "local-executor-v\*"$', release, re.MULTILINE)
+    assert re.search(r"^    if: github\.event_name == 'push'$", _job(release, "release"), re.M)
+    assert "inputs." not in release
+    assert re.search(r"^  workflow_dispatch:\n\n", release, re.MULTILINE)
 
 
-def test_the_tag_and_the_commit_are_checked_before_anything_is_built() -> None:
-    """A tag that names another version, or a commit on neither branch,
-    stops the run before the build backend runs, and long before PyPI."""
-    build = _job(_workflow(), "build")
+def test_the_release_waits_for_the_environments_reviewers() -> None:
+    """The environment is what decides whether a release goes out, and the
+    runbook sets it up before the first tag: GitHub makes an environment a
+    job names when there is none, with no reviewers."""
+    release = _workflow(RELEASE)
+    runbook = RUNBOOK.read_text(encoding="utf-8")
 
-    tag_check = build.index('"$GITHUB_REF_NAME" != "local-executor-v$VERSION"')
-    branch_check = build.index("compare/$branch...$GITHUB_SHA")
-    assert tag_check < branch_check < build.index("python -m build")
+    job = _job(release, "release")
+    assert re.search(rf"^    environment:\n      name: {ENVIRONMENT}$", job, re.MULTILINE)
+    assert f"`{ENVIRONMENT}`" in runbook
+    reviewers = runbook.index("**Required reviewers:**")
+    tag_rule = runbook.index("add a tag ruleset")
+    assert max(reviewers, tag_rule) < runbook.index("git push origin local-executor-v")
+    assert not re.search(r"git (tag|push origin) v\d", runbook)
+
+
+def test_the_tag_the_commit_and_the_environment_are_checked_before_anything_is_built() -> None:
+    """A tag that names another version, a commit on neither branch, or an
+    environment with nobody to approve stops the run before a build starts,
+    and so before the release job could make the environment itself."""
+    release = _workflow(RELEASE)
+    check = _job(release, "check")
+
+    tag_check = check.index('"$GITHUB_REF_NAME" != "local-executor-v$VERSION"')
+    branch_check = check.index("compare/$branch...$GITHUB_SHA")
+    environment_check = check.index(f"environments/{ENVIRONMENT}")
+    assert tag_check < branch_check < environment_check
+    assert "required_reviewers" in check[environment_check:]
     # On the branch already, or behind its head: nothing ahead of it or apart.
-    assert re.findall(r'"\$status" = "(\w+)"', build) == ["identical", "behind"]
-    assert "for branch in dev master; do" in build
+    assert re.findall(r'"\$status" = "(\w+)"', check) == ["identical", "behind"]
+    assert "for branch in dev master; do" in check
+    assert re.search(r"^    needs: check$", _job(release, "build"), re.MULTILINE)
+    assert re.search(r"^    needs: \[check, build\]$", _job(release, "release"), re.MULTILINE)
 
 
-def test_the_build_runs_on_tools_pinned_by_hash_and_nothing_else() -> None:
-    """The tools that make the files PyPI gets, the build backend with
-    them: each at one version, each file checked against a hash, and the
-    build made with those and not with a newer backend fetched for it.
-    Nothing else is installed in that job, so nothing unpinned runs beside
-    the files while they are built and hashed."""
-    build = _job(_workflow(), "build")
-    locked = (ROOT / "release-requirements.txt").read_text(encoding="utf-8")
-    asked_for = (ROOT / "release-requirements.in").read_text(encoding="utf-8")
+def test_the_release_is_a_prerelease_for_the_pushed_tag_and_never_the_latest() -> None:
+    """The repository's "latest" release is the platform's, which its own
+    workflows and the version bump read. The companion's is a pre-release
+    under its own prefix, made for a tag that exists, and one that is there
+    already is never replaced."""
+    publish = _job(_workflow(RELEASE), "release")
 
-    assert "pip install --require-hashes -r release-requirements.txt" in build
-    assert "python -m build --no-isolation" in build
+    command = publish[publish.index('gh release create "$GITHUB_REF_NAME"') :]
+    for option in ("--verify-tag", "--prerelease", "--latest=false"):
+        assert option in command
+    for replaces in ("--clobber", "gh release upload", "gh release edit", "gh release delete"):
+        assert replaces not in publish
+
+
+# ── What goes into a build ───────────────────────────────────────────────────
+
+
+def test_ci_and_the_release_run_the_same_build() -> None:
+    """One workflow builds, and both call it: what a pull request proved is
+    what a tag builds. `$/` is this repository at the commit that is
+    running, so a tag's release runs the build of the tagged commit."""
+    uses = f"    uses: $/.github/workflows/{STANDALONE}\n"
+    ci = _workflow(CI)
+
+    assert uses in _job(_workflow(RELEASE), "build")
+    assert uses in _job(ci, "standalone")
+    assert re.search(r"^on:\n  workflow_call:", _workflow(STANDALONE), re.MULTILINE)
+    # A change to the build's workflow runs CI, under both of its triggers.
+    assert ci.count(f'      - ".github/workflows/{STANDALONE}"') == 2
+
+
+def test_a_build_is_made_for_every_target_the_script_knows() -> None:
+    standalone = _workflow(STANDALONE)
+    targets = sorted(_build_script().TARGETS)
+
+    assert sorted(re.findall(r"^          - target: (\S+)$", standalone, re.MULTILINE)) == targets
+    assert len(re.findall(r"^            runner: \S+$", standalone, re.MULTILINE)) == len(targets)
+
+
+def test_the_build_installs_only_what_is_pinned_by_hash() -> None:
+    """uv, and through it everything in the build: each at one version,
+    each file checked against a hash, wheels only, and the package built
+    with the pinned backend and not a newer one fetched for it."""
+    build = _job(_workflow(STANDALONE), "build")
+    script = (ROOT / "scripts" / "build_standalone.py").read_text(encoding="utf-8")
+    tools = (PINS / "tools.txt").read_text(encoding="utf-8")
+
     assert build.count("pip install") == 1
-    pins = re.findall(r"^([a-z0-9-]+)==\S+$", asked_for, re.MULTILINE)
-    assert pins == ["build", "hatchling", "twine"]
-    for line in re.findall(r"^[a-z0-9-]+==\S+$", asked_for, re.MULTILINE):
-        assert re.search(rf"^{re.escape(line)} \\\n    --hash=sha256:", locked, re.MULTILINE), line
-    # Every package in the resolved file has a hash, not only those three.
+    assert "pip install --require-hashes -r packaging/standalone/tools.txt" in build
+    assert re.search(r"^uv==\S+ \\\n    --hash=sha256:", tools, re.MULTILINE)
+    for option in ('"--require-hashes"', '"--only-binary"', '"--no-build-isolation"'):
+        assert option in script
+    # A Python uv downloads and checks, and no uv.toml of the machine's.
+    assert script.count('"--no-config"') == 3
+    assert '"--managed-python"' in script
+    assert "cache:" not in build
+
+
+def test_every_package_in_the_build_has_a_hash() -> None:
+    locked = (PINS / "requirements.txt").read_text(encoding="utf-8")
+
     packages = re.findall(r"^[A-Za-z0-9._-]+==\S+.*\\$", locked, re.MULTILINE)
-    assert len(packages) > len(pins)
-    assert len(re.findall(r"^[A-Za-z0-9._-]+==.*\\\n    --hash=sha256:", locked, re.M)) == len(
-        packages
-    )
+    hashed = re.findall(r"^[A-Za-z0-9._-]+==.*\\\n    --hash=sha256:", locked, re.MULTILINE)
+    assert len(packages) > 20
+    assert len(hashed) == len(packages)
+    # Nothing named without a version, which --require-hashes would refuse
+    # only when the build runs.
+    for line in locked.splitlines():
+        if line and not line.startswith(("#", " ")):
+            assert re.match(r"^[A-Za-z0-9._-]+==\S+", line), line
 
 
-def test_what_is_published_is_what_the_build_job_hashed() -> None:
-    """The smoke test installs the package's dependencies at whatever
-    versions PyPI has, so it has a job of its own, after the build. The
-    publish job waits for both, and holds the files it fetched to the
-    hashes the build job gave before it hands them to PyPI."""
-    workflow = _workflow()
-    build, smoke, publish = (_job(workflow, name) for name in ("build", "smoke", "publish"))
+def _locked_names() -> set[str]:
+    locked = (PINS / "requirements.txt").read_text(encoding="utf-8")
+    return {name.lower() for name in re.findall(r"^([A-Za-z0-9._-]+)==", locked, re.MULTILINE)}
 
-    assert "sha256: ${{ steps.hashes.outputs.sha256 }}" in build
-    assert build.index("sha256sum") < build.index("actions/upload-artifact@")
-    assert re.search(r"^    needs: build$", smoke, re.MULTILINE)
-    assert "pip install dist/*.whl" in smoke
-    assert re.search(r"^    needs: \[build, smoke\]$", publish, re.MULTILINE)
-    assert "SHA256: ${{ needs.build.outputs.sha256 }}" in publish
-    checked = publish.index("sha256sum --check --strict -")
+
+def test_the_build_holds_what_the_package_needs() -> None:
+    """requirements.txt is resolved from pyproject.toml. A requirement added
+    there and not here would be missing from the download, and found by a
+    person, since the package is installed into the build without its
+    requirements."""
+    with (ROOT / "pyproject.toml").open("rb") as file:
+        requirements = tomllib.load(file)["project"]["dependencies"]
+
+    for requirement in requirements:
+        name = re.match(r"[A-Za-z0-9._-]+", requirement)
+        assert name and name.group(0).lower() in _locked_names(), requirement
+
+
+def test_the_macos_build_holds_the_frameworks_computer_use_calls() -> None:
+    """A standalone build can't have packages added to it later, so the
+    macOS one brings what the computer-use extra lists for macOS."""
+    asked_for = (PINS / "requirements.in").read_text(encoding="utf-8")
+
+    for package in driver.COMPUTER_USE_PACKAGES_MACOS:
+        assert f"{package}; sys_platform == 'darwin'\n" in asked_for
+    names = [package.split(">=")[0] for package in driver.COMPUTER_USE_PACKAGES_MACOS]
+    assert list(_build_script().MACOS_FRAMEWORKS) == names
+    assert {name.lower() for name in names} <= _locked_names()
+
+
+def test_the_download_does_not_carry_computer_uses_driver() -> None:
+    """cua-driver is larger than the rest of the download put together, and
+    only computer use, which is off unless a person turns it on, needs it."""
+    assert "cua-driver" not in _locked_names()
+    assert "cua_driver" not in (PINS / "autogpt-shim.spec").read_text(encoding="utf-8")
+
+
+def test_a_linux_build_is_run_where_there_is_no_python() -> None:
+    """In images pinned by digest, the oldest C library the build supports
+    among them."""
+    build = _job(_workflow(STANDALONE), "build")
+
+    images = re.findall(r"^      (\w+_LINUX): (\S+)$", build, re.MULTILINE)
+    assert [name for name, _image in images] == ["OLDEST_LINUX", "CURRENT_LINUX"]
+    for _name, image in images:
+        assert re.search(r"@sha256:[0-9a-f]{64}$", image), image
+    assert '--container "$OLDEST_LINUX" --container "$CURRENT_LINUX"' in build
+
+
+# ── What is released is what was built ───────────────────────────────────────
+
+
+def test_what_is_released_is_what_the_build_jobs_hashed() -> None:
+    """The release job fetches the archives by an artifact's name. It holds
+    them to the hashes the build jobs gave, each for its own archive, and
+    stops for a file none of them hashed."""
+    release = _workflow(RELEASE)
+    standalone = _workflow(STANDALONE)
+    build = _job(standalone, "build")
+    publish = _job(release, "release")
+
+    for target in _build_script().TARGETS:
+        assert f"        value: ${{{{ jobs.build.outputs.{target} }}}}" in standalone
+        assert f"      {target}: ${{{{ steps.sum.outputs.{target} }}}}" in build
+        assert f"${{{{ needs.build.outputs.{target} }}}}" in publish
+    # Each build is run before its hash is given out or its file kept.
+    ran = build.index("scripts/check_standalone.py")
+    assert ran < build.index('>> "$GITHUB_OUTPUT"', ran) < build.index("actions/upload-artifact@")
+    checked = publish.index("sha256sum --check --strict")
     assert publish.index("actions/download-artifact@") < checked
-    assert checked < publish.index("pypa/gh-action-pypi-publish@")
+    assert checked < publish.index("gh release create")
+    assert "holds a file no build job hashed" in publish
