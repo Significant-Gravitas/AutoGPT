@@ -15,15 +15,18 @@ import {
   type Workflow,
 } from "./library-organization";
 import {
-  entriesIn,
+  completedLists,
   isLibraryEntryRead,
   isLibraryListRead,
   isWorkflowRead,
+  recordListReads,
+  waitForLibraryList,
+} from "./library-reads";
+import {
   seenActive,
   shownCards,
   staleShowings,
   timesShownIn,
-  waitForLibraryList,
   watchCardsFromFirstPaint,
   watchCardsNow,
 } from "./library-watch";
@@ -199,15 +202,10 @@ test.describe("organizations journey: switching", () => {
       await watchCardsNow(page);
 
       const menu = await openOrgMenu(page);
-      // What each read of the list answered, from the click on. The switch
-      // resets the app's cache twice, so the first read may be cut off by a
-      // second and answer nothing.
-      const answers: Promise<string[] | null>[] = [];
-      page.on("response", (response) => {
-        if (isLibraryListRead(response.request())) {
-          answers.push(entriesIn(response));
-        }
-      });
+      // Every read of the list from the click on, and what it came to. The
+      // switch resets the app's cache twice, so the second reset cancels the
+      // first read, before or after its answer starts.
+      const reads = recordListReads(page);
       const answered = page.waitForResponse(
         (response) => isLibraryListRead(response.request()) && response.ok(),
       );
@@ -215,11 +213,10 @@ test.describe("organizations journey: switching", () => {
       await answered;
       await expectMarkedActive(menu, [personal, team], team);
       await closeMenus(page);
-      const switched = await Promise.all(answers);
-      expect(
-        switched.length,
-        "the Library should read its list again after the switch",
-      ).toBeGreaterThan(0);
+      const switched = completedLists(
+        await reads.settled(),
+        "after the switch",
+      );
 
       const pinned = pinKnownFailure(
         SWITCH_CHANGES_NOTHING.bug,
@@ -249,7 +246,7 @@ test.describe("organizations journey: switching", () => {
       // A reload: the page reads the active organization afresh, and its
       // first paint may come from the server.
       await watchCardsFromFirstPaint(page);
-      const beforeReload = answers.length;
+      const beforeReload = reads.count();
       await page.reload();
       await expectListed(
         page,
@@ -266,11 +263,10 @@ test.describe("organizations journey: switching", () => {
         timesShownIn(afterReload, team, mine),
         "the personal organization's workflow should never show while the reload paints",
       ).toBe(0);
-      const reloaded = await Promise.all(answers.slice(beforeReload));
-      expect(
-        reloaded.length,
-        "the Library should read its list after the reload",
-      ).toBeGreaterThan(0);
+      const reloaded = completedLists(
+        await reads.settled(beforeReload),
+        "after the reload",
+      );
       expect(
         reloaded.map((ids) => whose(ids, mine, teams)),
         "every list the Library got after the reload should be the team organization's",
@@ -437,8 +433,7 @@ test.describe("organizations journey: making one", () => {
 const TEAMS_LIST = "the team organization's";
 
 /** Whose workflows a list the Library got holds. */
-function whose(ids: string[] | null, personal: Workflow, team: Workflow) {
-  if (ids === null) return "unreadable";
+function whose(ids: string[], personal: Workflow, team: Workflow) {
   if (ids.includes(personal.libraryAgentID)) {
     return "the personal organization's";
   }

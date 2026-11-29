@@ -1,64 +1,10 @@
-import {
-  expect,
-  type Page,
-  type Request,
-  type Response,
-} from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { Key } from "../../services/storage/local-storage";
 import type { Workflow } from "./library-organization";
 import type { Org } from "./organizations";
 
-// What the Library reads and shows: its requests and their answers, seen
-// from outside the page, and the cards it shows as the active organization
-// changes, recorded inside it.
-
-/** The Library page's read of its list of workflows. */
-export function isLibraryListRead(request: Request) {
-  return (
-    request.method() === "GET" &&
-    new URL(request.url()).pathname === "/api/proxy/api/library/agents"
-  );
-}
-
-/** The builder's read of the workflow it opens. */
-export function isWorkflowRead(workflow: Workflow) {
-  return (response: Response) =>
-    response.request().method() === "GET" &&
-    new URL(response.url()).pathname ===
-      `/api/proxy/api/graphs/${workflow.graphID}`;
-}
-
-/** The workflow page's read of its Library entry. */
-export function isLibraryEntryRead(workflow: Workflow) {
-  return (response: Response) =>
-    response.request().method() === "GET" &&
-    new URL(response.url()).pathname ===
-      `/api/proxy/api/library/agents/${workflow.libraryAgentID}`;
-}
-
-/** The Library entries an answer to a read of the list holds, or null when
- * its body can't be read. */
-export async function entriesIn(response: Response) {
-  try {
-    const body = (await response.json()) as { agents: { id: string }[] };
-    return body.agents.map((agent) => agent.id);
-  } catch {
-    return null;
-  }
-}
-
-/** Waits for the Library to show its list: a workflow's card, or the empty
- * Library. Until then it shows a spinner, and a check that a workflow is
- * missing would pass whatever the list holds. */
-export async function waitForLibraryList(page: Page) {
-  await expect(
-    page
-      .getByTestId("library-agent-card")
-      .first()
-      .or(page.getByText("Your library is empty", { exact: true })),
-    "the Library should show its list",
-  ).toBeVisible();
-}
+// The Library's cards, recorded inside the page each time they or the
+// active organization change, and what that record shows.
 
 interface Shown {
   /** The organization the app had active (what it keeps in local storage). */
