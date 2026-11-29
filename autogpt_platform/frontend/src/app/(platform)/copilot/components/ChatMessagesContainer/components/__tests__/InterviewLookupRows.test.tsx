@@ -42,6 +42,13 @@ function toolCheck(state: string, output?: unknown) {
   } as unknown as MessagePart;
 }
 
+const QUESTION = {
+  type: "tool-ask_question",
+  toolCallId: "question",
+  state: "input-available",
+  input: { questions: [] },
+} as unknown as MessagePart;
+
 const END_SIGNAL = {
   type: "tool-end_interview",
   toolCallId: "end",
@@ -69,24 +76,31 @@ describe("an interview's lookups in the chat", () => {
     chains.length = 0;
   });
 
-  it("names a page read by its host alone, while it runs and once read", () => {
+  it("names a page by the host its result carries, once read", () => {
     expect(interviewLookupLine(pageRead("input-available"))).toBe(
-      "Reading candles.example.com…",
+      "Reading your page…",
     );
     expect(
       interviewLookupLine(
-        pageRead("output-available", { type: "web_fetch", title: "Studio" }),
+        pageRead("output-available", {
+          type: "web_fetch",
+          title: "Studio",
+          url: "https://www.candles.example.com/shop",
+        }),
       ),
     ).toBe("Read candles.example.com");
     expect(
       interviewLookupLine(
         pageRead(
           "output-available",
-          { type: "web_fetch" },
-          "candles.example.com",
+          JSON.stringify({ type: "web_fetch", url: "candles.example.com" }),
+          "https://other.example.org",
         ),
       ),
     ).toBe("Read candles.example.com");
+    expect(
+      interviewLookupLine(pageRead("output-available", { type: "web_fetch" })),
+    ).toBe(null);
   });
 
   it("says a tool check looked at your tools, whatever it found", () => {
@@ -117,15 +131,15 @@ describe("an interview's lookups in the chat", () => {
       null,
     );
     expect(interviewLookupLine(pageRead("output-error"))).toBe(null);
-    expect(interviewLookupLine(pageRead("input-available", null, ""))).toBe(
-      null,
-    );
   });
 
-  it("puts each lookup on a quiet line of its own and keeps the end signal's row", () => {
+  it("puts each lookup on a quiet line of its own and leaves the end signal out", () => {
     renderChain(
       [
-        pageRead("output-available", { type: "web_fetch" }),
+        pageRead("output-available", {
+          type: "web_fetch",
+          url: "https://candles.example.com/",
+        }),
         toolCheck("output-available", { type: "error" }),
         toolCheck("output-available", {
           type: "capability_list",
@@ -140,7 +154,20 @@ describe("an interview's lookups in the chat", () => {
     expect(screen.getByText("Checked your tools")).toBeDefined();
     expect(screen.queryByText(/hubspot/i)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
-    expect(chains).toEqual([["end"]]);
+    expect(chains).toEqual([]);
+  });
+
+  it("keeps a question card in a chain of its own", () => {
+    renderChain(
+      [
+        toolCheck("output-available", { type: "no_results" }),
+        QUESTION,
+        END_SIGNAL,
+      ],
+      true,
+    );
+
+    expect(chains).toEqual([["question"]]);
   });
 
   it("leaves another chat's lookups in its tool chain", () => {

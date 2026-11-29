@@ -3,10 +3,13 @@ import type { ToolUIPart } from "ai";
 import { useContext, useMemo } from "react";
 import { HeldOutcomesContext } from "../HeldOutcomesContext";
 import { InterviewSurfaceContext } from "../InterviewSurfaceContext";
-import { isInterviewLookupPart } from "../interviewLookups";
+import {
+  isInterviewLookupPart,
+  isInterviewQuestionPart,
+} from "../interviewLookups";
 import { withHeldOutcome } from "../heldCallRows";
 import { ExpertChangeGroup } from "../../ToolChain/ExpertCards";
-import { buildChainSegments } from "../../ToolChain/helpers";
+import { buildChainSegments, type ChainSegment } from "../../ToolChain/helpers";
 import { ToolChain } from "../../ToolChain/ToolChain";
 import type {
   CompactionPhase,
@@ -91,6 +94,7 @@ export function ChainMessageParts({
         />
       );
     }
+    if (isInterview && !isShownInInterview(segment)) return null;
     // Outside the chain a part renders from its held call's outcome; chain rows
     // keep the stub, which applyHeldOutcome words.
     if (segment.kind === "experts") {
@@ -135,8 +139,8 @@ interface InterviewChainProps {
   isLatestAnswer: boolean;
 }
 
-// An interview's chain: each lookup as its own plain line, and the calls
-// between them as a chain of their own.
+// An interview's chain: each lookup as its own plain line, and its question
+// cards as a chain of their own. No other tool call shows.
 function InterviewChain({
   parts,
   messageID,
@@ -174,9 +178,18 @@ function splitLookups(parts: MessagePart[]) {
       runs.push({ kind: "lookup", part });
       continue;
     }
+    if (part.type.startsWith("tool-") && !isInterviewQuestionPart(part)) {
+      continue;
+    }
     const last = runs.at(-1);
     if (last?.kind === "chain") last.parts.push(part);
     else runs.push({ kind: "chain", parts: [part] });
   }
   return runs;
+}
+
+function isShownInInterview(segment: ChainSegment) {
+  if (segment.kind !== "part") return false;
+  const { part } = segment;
+  return !part.type.startsWith("tool-") || isInterviewQuestionPart(part);
 }

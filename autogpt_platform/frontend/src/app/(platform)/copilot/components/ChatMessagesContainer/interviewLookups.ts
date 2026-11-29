@@ -31,17 +31,23 @@ function isRefused(tool: ToolUIPart) {
   return asObject(tool.output)?.type === "error";
 }
 
+// A question card an interview shows: Otto's question, or the answer to it.
+// A failed one shows nothing.
+export function isInterviewQuestionPart(part: MessagePart) {
+  return part.type === "tool-ask_question" && !isRefused(part as ToolUIPart);
+}
+
 // The one line an interview shows for a lookup, or null for none: a refused
-// or failed lookup, or a page whose address has not come in yet.
+// or failed lookup. A page read names its host only once read, from the
+// address the result carries.
 export function interviewLookupLine(part: MessagePart) {
   const tool = part as ToolUIPart;
   if (isRefused(tool)) return null;
   const isDone = tool.state === "output-available";
-  const input = tool.state === "input-streaming" ? null : asObject(tool.input);
   if (extractToolName(tool) === "web_fetch") {
-    const host = hostOf(input?.url);
-    if (!host) return null;
-    return isDone ? `Read ${host}` : `Reading ${host}…`;
+    if (!isDone) return "Reading your page…";
+    const host = hostOf(asObject(tool.output)?.url);
+    return host ? `Read ${host}` : null;
   }
   return isDone ? "Checked your tools" : "Checking your tools…";
 }
