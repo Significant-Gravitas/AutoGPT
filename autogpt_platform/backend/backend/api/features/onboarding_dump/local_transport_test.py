@@ -84,8 +84,11 @@ def logged(caplog: pytest.LogCaptureFixture) -> Logged:
 
 @pytest.mark.parametrize("mode", [BrainDumpInputMode.typed, BrainDumpInputMode.voice])
 async def test_default_local_quality_gate_does_not_call_a_judge(
-    local_model: LocalModelServer, mode: BrainDumpInputMode
+    local_model: LocalModelServer,
+    mode: BrainDumpInputMode,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    monkeypatch.setattr(quality, "_MODEL", None)
     assert (
         await quality.check_transcript_quality("Je suis avocat", input_mode=mode)
         is None
