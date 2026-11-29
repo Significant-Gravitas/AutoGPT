@@ -1,4 +1,4 @@
-import { REDACTED } from "@/lib/sentry-url-redaction";
+import { REDACTED } from "@/lib/credential-paths";
 import { render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VercelSpeedInsights } from "../VercelSpeedInsights";

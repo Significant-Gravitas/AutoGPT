@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const posthog = vi.hoisted(() => ({
   init: vi.fn(),
   register: vi.fn(),
+  get_property: vi.fn(),
 }));
 const credentials = vi.hoisted(() => ({
   key: "phc_test" as string,
@@ -51,6 +52,7 @@ describe("PostHogProvider", () => {
   beforeEach(() => {
     posthog.init.mockClear();
     posthog.register.mockClear();
+    posthog.get_property.mockClear();
     credentials.key = "phc_test";
     credentials.host = "https://eu.i.posthog.com";
   });
@@ -70,7 +72,7 @@ describe("PostHogProvider", () => {
     );
   });
 
-  it("drops events without consent, masks the secrets their URLs carry, then marks those an admin sends while acting as a user", async () => {
+  it("masks the landing PostHog keeps, drops events without consent, masks the secrets their URLs carry, then marks those an admin sends while acting as a user", async () => {
     const { PostHogProvider } = await import("../posthog-provider");
     const { markImpersonatedEvent } = await import(
       "@/services/analytics/posthog-request-context"
@@ -82,25 +84,42 @@ describe("PostHogProvider", () => {
 
     render(<PostHogProvider>app</PostHogProvider>);
 
-    expect(posthog.init.mock.calls[0][1].before_send).toEqual([
+    const [maskLanding, ...rest] = posthog.init.mock.calls[0][1].before_send;
+    expect(rest).toEqual([
       dropWithoutConsent,
       scrubURLSecrets,
       markImpersonatedEvent,
     ]);
+    const pageView = { event: "$pageview", properties: {} };
+    expect(maskLanding(pageView)).toBe(pageView);
+    expect(posthog.get_property).toHaveBeenCalledWith("$initial_person_info");
   });
 
-  it("masks the secrets in the URLs a session replay records", async () => {
+  it("masks the landing PostHog restored before its first flag request", async () => {
     const { PostHogProvider } = await import("../posthog-provider");
-    const { maskRecordedRequest } = await import(
+    const { maskStoredLandingBeforeFlags } = await import(
       "@/services/analytics/posthog-url-secrets"
     );
 
     render(<PostHogProvider>app</PostHogProvider>);
 
-    expect(
-      posthog.init.mock.calls[0][1].session_recording
-        .maskCapturedNetworkRequestFn,
-    ).toBe(maskRecordedRequest);
+    expect(posthog.init.mock.calls[0][1].loaded).toBe(
+      maskStoredLandingBeforeFlags,
+    );
+  });
+
+  it("masks the secrets in the URLs and attributes a session replay records", async () => {
+    const { PostHogProvider } = await import("../posthog-provider");
+    const { maskRecordedAttribute, maskRecordedRequest } = await import(
+      "@/services/analytics/posthog-replay-masking"
+    );
+
+    render(<PostHogProvider>app</PostHogProvider>);
+
+    expect(posthog.init.mock.calls[0][1].session_recording).toEqual({
+      maskCapturedNetworkRequestFn: maskRecordedRequest,
+      maskAttributeFn: maskRecordedAttribute,
+    });
   });
 
   it("talks to a self-hosted PostHog directly", async () => {

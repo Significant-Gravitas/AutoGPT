@@ -1,15 +1,16 @@
-import { REDACTED } from "@/lib/sentry-url-redaction";
 import { redactURLSecrets } from "@/lib/url-secrets";
-import posthog, {
-  type CapturedNetworkRequest,
-  type CaptureResult,
-  type Properties,
+import type {
+  BeforeSendFn,
+  CaptureResult,
+  PostHog,
+  Properties,
 } from "posthog-js";
 
 // posthog-js keeps the page a visitor first landed on, and the page before
 // it, as `u` and `r` under this key, and sends both with every feature flag
-// request, which no before_send hook sees. It writes them while capturing an
-// event, before before_send runs, so they are masked there.
+// request, which no before_send hook sees. It restores them from storage as
+// it starts, and writes them while capturing an event, just before
+// before_send runs.
 const STORED_LANDING = "$initial_person_info";
 // Deeper than any event posthog-js or the app builds.
 const MAX_DEPTH = 32;
@@ -21,13 +22,12 @@ const MAX_DEPTH = 32;
  * included, wherever they appear: `$current_url`, `$referrer`,
  * `$initial_current_url`, an element's `attr__href`. The rest of each URL is
  * kept (url-secrets.ts). A replay's recording is masked as it is recorded
- * (maskRecordedRequest), so it is passed on as it is.
+ * (posthog-replay-masking.ts), so it is passed on as it is.
  */
 export function scrubURLSecrets(
   event: CaptureResult | null,
 ): CaptureResult | null {
   if (!event) return event;
-  scrubStoredLanding();
   const { $snapshot_data: snapshot, ...properties } = event.properties;
   const scrubbed: CaptureResult = {
     ...event,
@@ -35,34 +35,51 @@ export function scrubURLSecrets(
   };
   if (snapshot !== undefined) scrubbed.properties.$snapshot_data = snapshot;
   if (event.$set) scrubbed.$set = scrub(event.$set) as Properties;
-  if (event.$set_once)
+  if (event.$set_once) {
     scrubbed.$set_once = scrub(event.$set_once) as Properties;
+  }
   return scrubbed;
 }
 
-// posthog-js filters a recorded request's bodies itself only when no mask
-// function is set, so this one filters them as it would: a body that may hold
-// a credential, or a long number such as a card's, is left out.
-const BODY_CREDENTIAL =
-  /password|secret|passwd|api[-_]?key|auth|credentials|mysql_pwd|private[-_]?key|token/i;
-const LONG_NUMBER = /\d(?:[ -]?\d){8,}/;
+/**
+ * PostHog's `loaded` callback: masks the landing it restored from an earlier
+ * visit before its first flag request reads it, and again as each later flag
+ * request is about to read it.
+ */
+export function maskStoredLandingBeforeFlags(instance: PostHog) {
+  maskStoredLanding(instance);
+  instance.on("featureFlagsReloading", () => maskStoredLanding(instance));
+}
 
 /**
- * Session replay's `maskCapturedNetworkRequestFn`: posthog-js passes every
- * URL a recording keeps through it, the page's own included, so the secrets
- * those URLs carry are masked before they are recorded.
+ * A `before_send` step that masks the landing posthog-js has just stored, and
+ * passes the event on as it is, so the stored copy is never left as it was:
+ * a flag request posthog-js queues behind one in flight is sent without
+ * `featureFlagsReloading`. It goes first, as a step that drops the event ends
+ * the chain.
  */
-export function maskRecordedRequest(
-  request: CapturedNetworkRequest,
-): CapturedNetworkRequest {
-  return {
-    ...request,
-    name: redactURLSecrets(request.name),
-    requestHeaders: maskHeaders(request.requestHeaders),
-    responseHeaders: maskHeaders(request.responseHeaders),
-    requestBody: maskBody(request.requestBody),
-    responseBody: maskBody(request.responseBody),
+export function maskStoredLandingOnCapture(instance: PostHog): BeforeSendFn {
+  return (event) => {
+    maskStoredLanding(instance);
+    return event;
   };
+}
+
+/** Rewrites the landing posthog-js keeps, with the secrets in it masked. */
+export function maskStoredLanding(instance: PostHog) {
+  try {
+    const landing: unknown = instance.get_property(STORED_LANDING);
+    if (typeof landing !== "object" || landing === null) return;
+    const { u, r } = landing as { u?: unknown; r?: unknown };
+    const url = typeof u === "string" ? redactURLSecrets(u) : u;
+    const referrer = typeof r === "string" ? redactURLSecrets(r) : r;
+    if (url === u && referrer === r) return;
+    instance.register({
+      [STORED_LANDING]: { ...landing, u: url, r: referrer },
+    });
+  } catch {
+    // Analytics must never break the page; events are still masked.
+  }
 }
 
 function scrub(value: unknown, depth = 0): unknown {
@@ -80,35 +97,4 @@ function scrub(value: unknown, depth = 0): unknown {
 function isPlainObject(value: object) {
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
-}
-
-function scrubStoredLanding() {
-  try {
-    const landing: unknown = posthog.get_property(STORED_LANDING);
-    if (typeof landing !== "object" || landing === null) return;
-    const { u, r } = landing as { u?: unknown; r?: unknown };
-    const url = typeof u === "string" ? redactURLSecrets(u) : u;
-    const referrer = typeof r === "string" ? redactURLSecrets(r) : r;
-    if (url === u && referrer === r) return;
-    posthog.register({
-      [STORED_LANDING]: { ...landing, u: url, r: referrer },
-    });
-  } catch {
-    // Analytics must never break the page; the event itself is still masked.
-  }
-}
-
-function maskHeaders(headers: CapturedNetworkRequest["requestHeaders"]) {
-  if (!headers) return headers;
-  return Object.fromEntries(
-    Object.entries(headers).map(([name, value]) => [
-      name,
-      redactURLSecrets(value),
-    ]),
-  );
-}
-
-function maskBody(body: string | null | undefined) {
-  if (!body) return body;
-  return BODY_CREDENTIAL.test(body) || LONG_NUMBER.test(body) ? REDACTED : body;
 }

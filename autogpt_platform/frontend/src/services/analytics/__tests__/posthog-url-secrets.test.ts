@@ -1,7 +1,12 @@
-import { REDACTED } from "@/lib/sentry-url-redaction";
-import type { CapturedNetworkRequest, CaptureResult } from "posthog-js";
-import { describe, expect, it } from "vitest";
-import { maskRecordedRequest, scrubURLSecrets } from "../posthog-url-secrets";
+import { REDACTED } from "@/lib/credential-paths";
+import type { CaptureResult, PostHog } from "posthog-js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  maskStoredLanding,
+  maskStoredLandingBeforeFlags,
+  maskStoredLandingOnCapture,
+  scrubURLSecrets,
+} from "../posthog-url-secrets";
 
 const TOKEN = "r3s3t-t0k3n";
 const RESET_LINK = `https://platform.agpt.co/reset-password?token=${TOKEN}`;
@@ -132,62 +137,102 @@ describe("scrubURLSecrets", () => {
   });
 });
 
-describe("maskRecordedRequest", () => {
-  function request(
-    overrides: Partial<CapturedNetworkRequest>,
-  ): CapturedNetworkRequest {
-    return {
-      name: "https://platform.agpt.co/api/proxy/api/library/agents",
-      entryType: "resource",
-      initiatorType: "fetch",
-      method: "GET",
-      status: 200,
-      startTime: 10,
-      duration: 5,
-      ...overrides,
-    } as CapturedNetworkRequest;
-  }
-
-  it("masks the page's own URL, as the recording's navigation entry", () => {
-    expect(
-      maskRecordedRequest(
-        request({ name: RESET_LINK, entryType: "navigation" }),
-      ).name,
-    ).toBe(MASKED_RESET_LINK);
-  });
-
-  it("masks a redirect's target", () => {
-    const masked = maskRecordedRequest(
-      request({
-        responseHeaders: { location: RESET_LINK, "content-type": "text/html" },
-      }),
-    );
-
-    expect(masked.responseHeaders).toEqual({
-      location: MASKED_RESET_LINK,
-      "content-type": "text/html",
-    });
-  });
-
-  it("leaves out a body that may hold a credential or a card number, as posthog-js does", () => {
-    const masked = maskRecordedRequest(
-      request({
-        method: "POST",
-        requestBody: JSON.stringify({ newPassword: "typed-1", token: TOKEN }),
-        responseBody: JSON.stringify({ card: "4242 4242 4242 4242" }),
-      }),
-    );
-
-    expect(masked.requestBody).toBe(REDACTED);
-    expect(masked.responseBody).toBe(REDACTED);
-  });
-
-  it("keeps every other part of the request", () => {
-    const plain = request({
-      requestBody: JSON.stringify({ name: "My workflow" }),
-      responseBody: JSON.stringify({ id: "a-1", runs: 3 }),
+describe("scrubURLSecrets on posthog-js's longest properties", () => {
+  it("masks an event in well under 50 ms", () => {
+    const longest = "a".repeat(65_535);
+    const click = event({
+      event: "$autocapture",
+      properties: {
+        $current_url: `${RESET_LINK}#${longest}`,
+        $elements_chain: `a:attr__href="${longest}"`,
+        $el_text: longest,
+      },
     });
 
-    expect(maskRecordedRequest(plain)).toEqual(plain);
+    let fastest = Infinity;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const started = performance.now();
+      scrubURLSecrets(click);
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+
+    expect(fastest).toBeLessThan(50);
+  });
+});
+
+// The parts of posthog-js the landing is kept in.
+function fakePostHog(landing?: unknown) {
+  const props: Record<string, unknown> = { $initial_person_info: landing };
+  const listeners = new Map<string, () => void>();
+  const instance = {
+    get_property: (name: string) => props[name],
+    register: vi.fn((values: Record<string, unknown>) =>
+      Object.assign(props, values),
+    ),
+    on: (name: string, listener: () => void) => {
+      listeners.set(name, listener);
+      return () => listeners.delete(name);
+    },
+  };
+  return {
+    posthog: instance as unknown as PostHog,
+    register: instance.register,
+    landing: () => props.$initial_person_info,
+    store: (value: unknown) => {
+      props.$initial_person_info = value;
+    },
+    emit: (name: string) => listeners.get(name)?.(),
+  };
+}
+
+const STORED = { u: RESET_LINK, r: RESET_LINK, extra: 1 };
+const MASKED_STORED = { u: MASKED_RESET_LINK, r: MASKED_RESET_LINK, extra: 1 };
+
+describe("the landing posthog-js keeps for its flag requests", () => {
+  it("is rewritten masked, and left alone when nothing in it was secret", () => {
+    const visit = fakePostHog(STORED);
+
+    maskStoredLanding(visit.posthog);
+    maskStoredLanding(visit.posthog);
+
+    expect(visit.landing()).toEqual(MASKED_STORED);
+    expect(visit.register).toHaveBeenCalledOnce();
+  });
+
+  it("is masked as PostHog loads, before its first flag request, and again before each later one", () => {
+    const visit = fakePostHog(STORED);
+
+    maskStoredLandingBeforeFlags(visit.posthog);
+    expect(visit.landing()).toEqual(MASKED_STORED);
+    visit.store(STORED);
+    visit.emit("featureFlagsReloading");
+
+    expect(visit.landing()).toEqual(MASKED_STORED);
+  });
+
+  it("is masked as an event is captured, and the event passed on as it is", () => {
+    const visit = fakePostHog(STORED);
+    const step = maskStoredLandingOnCapture(visit.posthog);
+    const pageView = event({ properties: { $current_url: RESET_LINK } });
+
+    expect(step(pageView)).toBe(pageView);
+    expect(visit.landing()).toEqual(MASKED_STORED);
+    visit.store(STORED);
+    expect(step(null)).toBeNull();
+    expect(visit.landing()).toEqual(MASKED_STORED);
+  });
+
+  it("leaves a missing landing alone, and never throws", () => {
+    const visit = fakePostHog(undefined);
+    const broken = {
+      get_property: () => {
+        throw new Error("not loaded");
+      },
+    } as unknown as PostHog;
+
+    maskStoredLanding(visit.posthog);
+
+    expect(visit.register).not.toHaveBeenCalled();
+    expect(() => maskStoredLanding(broken)).not.toThrow();
   });
 });

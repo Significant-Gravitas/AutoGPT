@@ -1,16 +1,31 @@
-import { REDACTED } from "@/lib/sentry-url-redaction";
+import { REDACTED } from "@/lib/credential-paths";
 import { server } from "@/mocks/mock-server";
 import { http, HttpResponse } from "msw";
 import { gunzipSync } from "node:zlib";
-import posthog from "posthog-js";
-import { afterEach, expect, test, vi } from "vitest";
-import { scrubURLSecrets } from "../posthog-url-secrets";
+import { PostHog, type PostHogConfig } from "posthog-js";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  maskStoredLandingBeforeFlags,
+  maskStoredLandingOnCapture,
+  scrubURLSecrets,
+} from "../posthog-url-secrets";
 
 // The real posthog-js, so an upgrade that sends a page's URL somewhere new,
 // or keeps the landing page under another name, fails here.
 
 const HOST = "https://posthog.test";
 const TOKEN = "r3s3t-t0k3n";
+const RESET_PAGE = `/reset-password?token=${TOKEN}`;
+const CONFIG: Partial<PostHogConfig> = {
+  request_batching: false,
+  capture_pageview: false,
+  capture_pageleave: false,
+  autocapture: false,
+  disable_session_recording: true,
+  disable_surveys: true,
+  disable_external_dependency_loading: true,
+  opt_out_useragent_filter: true,
+};
 
 interface Sent {
   path: string;
@@ -23,6 +38,68 @@ const CORS = {
   "Access-Control-Allow-Headers": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
+
+let page = "";
+let clients: PostHog[] = [];
+
+beforeEach(() => {
+  page = window.location.href;
+});
+
+afterEach(async () => {
+  await Promise.all(clients.map((client) => client.shutdown()));
+  clients = [];
+  vi.restoreAllMocks();
+  window.history.replaceState({}, "", page);
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  for (const cookie of document.cookie.split("; ").filter(Boolean)) {
+    document.cookie = `${cookie.split("=")[0]}=; path=/; max-age=0`;
+  }
+});
+
+// A client of its own, set up as posthog-provider.tsx sets up the app's.
+function startPostHog(config: Partial<PostHogConfig>) {
+  const client = new PostHog();
+  clients.push(client);
+  client.init("phc_test", {
+    ...CONFIG,
+    api_host: HOST,
+    ...config,
+    loaded: maskStoredLandingBeforeFlags,
+    before_send: [maskStoredLandingOnCapture(client), scrubURLSecrets],
+  });
+  return client;
+}
+
+function visit(path: string, referrer = "") {
+  window.history.replaceState({}, "", path);
+  vi.spyOn(document, "referrer", "get").mockReturnValue(referrer);
+}
+
+function recordRequestsTo(host: string) {
+  const sent: Sent[] = [];
+  server.use(
+    http.options(
+      `${host}/*`,
+      () => new HttpResponse(null, { status: 204, headers: CORS }),
+    ),
+    http.all(`${host}/*`, async ({ request }) => {
+      const url = new URL(request.url);
+      sent.push({
+        path: url.pathname,
+        body: decode(url, new Uint8Array(await request.arrayBuffer())),
+      });
+      return url.pathname.startsWith("/flags")
+        ? HttpResponse.json(
+            { flags: {}, errorsWhileComputingFlags: false },
+            { headers: CORS },
+          )
+        : HttpResponse.json({ status: 1 }, { headers: CORS });
+    }),
+  );
+  return sent;
+}
 
 // Event batches are gzipped; a flag request is base64, maybe in a form field.
 function decode(url: URL, bytes: Uint8Array) {
@@ -46,67 +123,44 @@ function eventsIn(sent: Sent[]) {
     });
 }
 
-afterEach(() => {
-  posthog.opt_out_capturing();
-});
+function flagRequestsIn(sent: Sent[]) {
+  return sent
+    .filter(({ path }) => path.startsWith("/flags"))
+    .map(({ body }) => JSON.parse(body));
+}
+
+function pathsHolding(sent: Sent[], text: string) {
+  return sent.filter(({ body }) => body.includes(text)).map(({ path }) => path);
+}
 
 test("posthog-js sends a reset link's token nowhere: not in an event, its person properties, nor a flag request", async () => {
-  const sent: Sent[] = [];
-  server.use(
-    http.options(
-      `${HOST}/*`,
-      () => new HttpResponse(null, { status: 204, headers: CORS }),
-    ),
-    http.all(`${HOST}/*`, async ({ request }) => {
-      const url = new URL(request.url);
-      sent.push({
-        path: url.pathname,
-        body: decode(url, new Uint8Array(await request.arrayBuffer())),
-      });
-      return url.pathname.startsWith("/flags")
-        ? HttpResponse.json(
-            { flags: {}, errorsWhileComputingFlags: false },
-            { headers: CORS },
-          )
-        : HttpResponse.json({ status: 1 }, { headers: CORS });
-    }),
-  );
+  const sent = recordRequestsTo(HOST);
   const origin = window.location.origin;
-  window.history.replaceState({}, "", `/reset-password?token=${TOKEN}`);
-  vi.spyOn(document, "referrer", "get").mockReturnValue(
+  visit(
+    RESET_PAGE,
     `${origin}/login?next=%2Freset-password%3Ftoken%3D${TOKEN}`,
   );
-
-  posthog.init("phc_test", {
-    api_host: HOST,
-    persistence: "memory",
-    request_batching: false,
-    capture_pageview: false,
-    capture_pageleave: false,
-    autocapture: false,
-    disable_session_recording: true,
-    disable_surveys: true,
-    disable_external_dependency_loading: true,
-    opt_out_useragent_filter: true,
-    before_send: [scrubURLSecrets],
-  });
+  const client = startPostHog({ persistence: "memory" });
   // As the app's page view tracker sends it.
-  posthog.capture("$pageview", { $current_url: window.location.href });
+  client.capture("$pageview", { $current_url: window.location.href });
+  // Kept masked from the start: a flag request posthog-js queues behind one
+  // in flight is sent without the reload hook running first.
+  expect(client.get_property("$initial_person_info")).toMatchObject({
+    u: `${origin}/reset-password?token=${REDACTED}`,
+  });
 
   const sentEvents = () => eventsIn(sent).map((event) => event.event);
   await vi.waitFor(() => expect(sentEvents()).toContain("$pageview"), {
     timeout: 10_000,
   });
-  const flagRequests = () =>
-    sent.filter(({ path }) => path.startsWith("/flags"));
-  const before = flagRequests().length;
+  const before = flagRequestsIn(sent).length;
   // Signing in, after which posthog-js sends the landing page as the
   // person's initial URL, and asks for their flags again.
-  posthog.identify("user-1", { email: "someone@example.com" });
+  client.identify("user-1", { email: "someone@example.com" });
   await vi.waitFor(
     () => {
       expect(sentEvents()).toContain("$identify");
-      expect(flagRequests().length).toBeGreaterThan(before);
+      expect(flagRequestsIn(sent).length).toBeGreaterThan(before);
     },
     { timeout: 10_000 },
   );
@@ -121,9 +175,39 @@ test("posthog-js sends a reset link's token nowhere: not in an event, its person
   const identify = events.find((event) => event.event === "$identify");
   expect(identify.$set_once.$initial_current_url).toBe(maskedLink);
   expect(identify.$set.email).toBe("someone@example.com");
-  const flagRequest = JSON.parse(flagRequests().at(-1)?.body ?? "{}");
-  expect(flagRequest.person_properties.$initial_current_url).toBe(maskedLink);
   expect(
-    sent.filter(({ body }) => body.includes(TOKEN)).map(({ path }) => path),
-  ).toEqual([]);
+    flagRequestsIn(sent).at(-1).person_properties.$initial_current_url,
+  ).toBe(maskedLink);
+  expect(pathsHolding(sent, TOKEN)).toEqual([]);
+});
+
+test("posthog-js sends the landing a visitor's earlier visit kept masked, before anything is captured", async () => {
+  // An earlier visit, as the app ran before it masked the landing: posthog-js
+  // keeps the reset link as it was.
+  recordRequestsTo("https://earlier.posthog.test");
+  visit(RESET_PAGE);
+  const earlier = new PostHog();
+  clients.push(earlier);
+  earlier.init("phc_test", {
+    ...CONFIG,
+    api_host: "https://earlier.posthog.test",
+    persistence: "localStorage",
+  });
+  earlier.capture("$pageview", { $current_url: window.location.href });
+  expect(earlier.get_property("$initial_person_info")).toMatchObject({
+    u: expect.stringContaining(TOKEN),
+  });
+  await earlier.shutdown();
+
+  const sent = recordRequestsTo(HOST);
+  visit("/home");
+  startPostHog({ persistence: "localStorage" });
+
+  await vi.waitFor(() => expect(flagRequestsIn(sent)).not.toEqual([]), {
+    timeout: 10_000,
+  });
+  expect(flagRequestsIn(sent)[0].person_properties.$initial_current_url).toBe(
+    `${window.location.origin}/reset-password?token=${REDACTED}`,
+  );
+  expect(pathsHolding(sent, TOKEN)).toEqual([]);
 });

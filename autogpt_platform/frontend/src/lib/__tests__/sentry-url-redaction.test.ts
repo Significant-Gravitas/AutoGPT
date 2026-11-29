@@ -1,7 +1,7 @@
 import type { Event } from "@sentry/nextjs";
 import { describe, expect, it } from "vitest";
+import { REDACTED } from "../credential-paths";
 import {
-  REDACTED,
   redactEventURLs,
   redactURL,
   redactURLsInText,
