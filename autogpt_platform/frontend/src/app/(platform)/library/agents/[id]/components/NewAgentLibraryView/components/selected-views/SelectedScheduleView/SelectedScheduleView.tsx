@@ -118,6 +118,7 @@ export function SelectedScheduleView({
               <SkippedRunsNotice
                 skippedRuns={schedule.skipped_runs}
                 timezone={viewerTimezone}
+                forExpert={Boolean(schedule.expert_id)}
               />
             ) : null}
 

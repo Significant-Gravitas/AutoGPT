@@ -106,6 +106,7 @@ def alert_cause(
         provider=_provider_name(removed.provider.value) if removed else None,
         key_title=removed.title if removed else None,
         step=step.display_name if step else None,
+        for_expert=args.expert_id is not None,
     )
 
 

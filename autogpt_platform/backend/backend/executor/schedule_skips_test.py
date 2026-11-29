@@ -152,9 +152,6 @@ class _InProcessScheduler:
     async def release_runs_skipped(self, **kwargs) -> bool:
         return self._send("release", self.scheduler.release_runs_skipped, kwargs)
 
-    async def clear_runs_skipped(self, **kwargs) -> bool:
-        return self._send("clear", self.scheduler.clear_runs_skipped, kwargs)
-
     async def skipped_runs_alerts_current(self, **kwargs) -> list[bool]:
         # In a thread, as the service answers it: it asks the database.
         return await asyncio.to_thread(
@@ -206,9 +203,6 @@ class _LossyClient:
 
     async def release_runs_skipped(self, **kwargs) -> bool:
         return self._send("release", **kwargs)
-
-    async def clear_runs_skipped(self, **kwargs) -> bool:
-        return self._send("clear", **kwargs)
 
     def _send(self, call: str, **kwargs) -> bool:
         connection = self.connection
@@ -310,17 +304,6 @@ def _key(notice: RunsSkipped | None) -> str:
     return f"schedule_skipped:{SCHEDULE}:{notice.generation}"
 
 
-def _fail_next_withdrawal(alerts: _Alerts, error: BaseException) -> None:
-    """The alert store's next withdrawal raises *error*; the rest answer."""
-    resolve = alerts.resolve_alert_condition.side_effect
-
-    async def fails_once(user_id: str, cause_key: str) -> bool:
-        alerts.resolve_alert_condition.side_effect = resolve
-        raise error
-
-    alerts.resolve_alert_condition.side_effect = fails_once
-
-
 async def _sent_by_the_engine(alerts: _Alerts) -> list[str]:
     """The live alerts the engine's next send tells their owner about: the
     ones still current. It resolves the rest."""
@@ -394,7 +377,21 @@ async def test_a_run_on_a_removed_key_tells_the_owner_which_key_and_where(
         "provider": "Unreal Speech",
         "key_title": "Work",
         "step": None,
+        "for_expert": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_that_runs_for_an_expert_says_so_in_its_alert(
+    alerts, scheduler
+):
+    """Its alert offers a new schedule, as Edit Schedule offers it no keys."""
+    _store(scheduler, _args(expert_id="expert-1"))
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    [raised] = alerts.data.values()
+    assert raised["for_expert"] is True
 
 
 @pytest.mark.asyncio
@@ -412,8 +409,10 @@ async def test_a_run_that_fails_as_its_owner_was_told_tells_them_nothing_more(
 
 @pytest.mark.asyncio
 async def test_another_problem_replaces_the_alert_and_keeps_when_skipping_began(
-    alerts, scheduler
+    alerts, scheduler, engine
 ):
+    """The first alert is out of date once the notice names the second, so
+    the engine resolves it rather than tell its owner."""
     await skip_invalid_run(_fired(scheduler), REMOVED)
     first = _notice(scheduler)
 
@@ -426,7 +425,7 @@ async def test_another_problem_replaces_the_alert_and_keeps_when_skipping_began(
         "told",
         first.since,
     )
-    assert alerts.live() == [_key(second)]
+    assert await _sent_by_the_engine(alerts) == [_key(second)]
     assert alerts.status[_key(first)] == "resolved"
 
 
@@ -474,7 +473,7 @@ async def test_each_failure_is_named_for_its_fix(alerts, scheduler, messages, pr
 
 
 @pytest.mark.asyncio
-async def test_another_field_failing_the_same_way_is_news(alerts, scheduler):
+async def test_another_field_failing_the_same_way_is_news(alerts, scheduler, engine):
     """The fingerprint is of the failing fields, so a second input that stops
     passing tells the owner again, though the kind of problem is the one they
     were told about."""
@@ -490,7 +489,7 @@ async def test_another_field_failing_the_same_way_is_news(alerts, scheduler):
     assert told is not None and again is not None
     assert alerts.raise_alert_condition.await_count == 2
     assert (again.fingerprint != told.fingerprint, again.since) == (True, told.since)
-    assert alerts.live() == [_key(again)]
+    assert await _sent_by_the_engine(alerts) == [_key(again)]
 
 
 @pytest.mark.asyncio
@@ -625,13 +624,13 @@ async def test_a_run_of_a_schedule_renamed_or_retimed_since_it_read_it_still_tel
 
 
 @pytest.mark.asyncio
-async def test_a_run_overtaken_by_an_edit_withdraws_only_its_own_alert(
-    alerts, scheduler, service_calls
+async def test_a_run_overtaken_by_an_edit_never_tells_its_owner(
+    alerts, scheduler, service_calls, engine
 ):
     """Run A writes its notice and is held at its raise. The schedule gets a
     new key, which fails too, and run B of the edited schedule tells its
-    owner in full. Then A raises its alert, finds the notice is B's, and
-    withdraws its own alert: B's stays live, and so does B's notice."""
+    owner in full. Then A raises its alert, and its confirm finds the notice
+    is B's: only B's alert reaches the owner, and B's notice stays."""
     real = scheduler.scheduler
     run_a = _fired(scheduler)
 
@@ -654,6 +653,8 @@ async def test_a_run_overtaken_by_an_edit_withdraws_only_its_own_alert(
 
     run_b = _notice(scheduler)
     assert run_b is not None and run_b.state == "told"
+    assert len(alerts.live()) == 2
+    assert await _sent_by_the_engine(alerts) == [_key(run_b)]
     assert alerts.live() == [_key(run_b)]
 
 
@@ -698,12 +699,12 @@ async def test_overlapping_runs_of_one_schedule_tell_the_owner_once(
 
 @pytest.mark.parametrize("cleanup", ["a run starts", "inputs edited", "deleted"])
 @pytest.mark.asyncio
-async def test_an_alert_whose_notice_was_never_confirmed_is_still_withdrawn(
-    alerts, scheduler, service_calls, cleanup
+async def test_an_alert_whose_notice_was_never_confirmed_is_never_sent_after_a_cleanup(
+    alerts, scheduler, engine, cleanup
 ):
     """The scheduler stops under the run after it raised its alert and before
-    it marked its notice ``told``. The notice was written first, so it still
-    leads every cleanup to the alert."""
+    it marked its notice ``told``. A run that starts, new inputs and a delete
+    each leave no notice naming it, so the engine resolves it unsent."""
     scheduler.stop.add("confirm")
     with pytest.raises(_Stopped):
         await skip_invalid_run(_fired(scheduler), REMOVED)
@@ -713,6 +714,7 @@ async def test_an_alert_whose_notice_was_never_confirmed_is_still_withdrawn(
 
     await _clean_up(scheduler, cleanup)
 
+    assert await _sent_by_the_engine(alerts) == []
     assert alerts.live() == []
 
 
@@ -722,11 +724,9 @@ async def test_a_schedule_deleted_while_its_alert_is_raised_never_tells_its_owne
     alerts, scheduler, service_calls, engine, confirm
 ):
     """The schedule is deleted after the run wrote its notice and before it
-    raised the alert, so the delete withdraws an alert that isn't there yet.
-    A confirm that answers (the schedule is gone) has the run withdraw the
-    alert itself. One with no answer leaves it, and the alert engine resolves
-    it before it tells anyone: no alert reaches the owner about a deleted
-    schedule."""
+    raised the alert. Whether its confirm answers (the schedule is gone) or
+    not, the run leaves the alert, and the alert engine resolves it before it
+    tells anyone: no alert reaches the owner about a deleted schedule."""
     real = scheduler.scheduler
 
     async def delete_the_schedule() -> None:
@@ -740,7 +740,7 @@ async def test_a_schedule_deleted_while_its_alert_is_raised_never_tells_its_owne
 
     assert real.scheduler.get_job(SCHEDULE, jobstore=STORE) is None
     alerts.raise_alert_condition.assert_awaited_once()
-    assert len(alerts.live()) == (0 if confirm == "answers" else 1)
+    assert len(alerts.live()) == 1
     assert await _sent_by_the_engine(alerts) == []
     assert alerts.live() == []
 
@@ -787,159 +787,55 @@ async def test_a_run_with_no_answer_leaves_its_alert_for_the_engine_to_send(
 
 
 @pytest.mark.asyncio
-async def test_an_alert_a_new_problem_could_not_withdraw_is_withdrawn_by_the_next_run(
-    alerts, scheduler
-):
-    """The problem changes, and the old alert's withdrawal fails. The new
-    notice keeps the old generation, so the next run, which tells the owner
-    nothing more, withdraws the old alert and then forgets it."""
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    first = _notice(scheduler)
-    _fail_next_withdrawal(alerts, ConnectionError("database manager out"))
-    await skip_invalid_run(_fired(scheduler), REQUIRED)
-    second = _notice(scheduler)
-    assert first is not None and second is not None
-    assert (second.state, second.replaced) == ("told", [first.generation])
-    assert alerts.live() == sorted([_key(first), _key(second)])
-
-    await skip_invalid_run(_fired(scheduler), REQUIRED)
-
-    assert alerts.live() == [_key(second)]
-    assert _notice(scheduler) == second.model_copy(update={"replaced": []})
-    assert alerts.raise_alert_condition.await_count == 2
-
-
-@pytest.mark.parametrize("cleanup", ["a run starts", "inputs edited", "deleted"])
-@pytest.mark.asyncio
-async def test_an_alert_a_new_problem_could_not_withdraw_is_withdrawn_by_any_cleanup(
-    alerts, scheduler, service_calls, cleanup
-):
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    _fail_next_withdrawal(alerts, ConnectionError("database manager out"))
-    await skip_invalid_run(_fired(scheduler), REQUIRED)
-    assert len(alerts.live()) == 2
-
-    await _clean_up(scheduler, cleanup)
-
-    assert alerts.live() == []
-
-
-@pytest.mark.asyncio
-async def test_a_run_stopped_before_it_withdraws_the_old_alert_leaves_it_to_the_next(
-    alerts, scheduler
-):
-    """The scheduler stops under the run after it wrote the new notice and
-    before it withdrew the old alert. The next run raises the new alert again
-    and withdraws the old one, which the notice still names."""
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    _fail_next_withdrawal(alerts, _Stopped())
-    with pytest.raises(_Stopped):
-        await skip_invalid_run(_fired(scheduler), REQUIRED)
-    stopped = _notice(scheduler)
-    assert stopped is not None and stopped.state == "raising"
-
-    await skip_invalid_run(_fired(scheduler), REQUIRED)
-
-    second = _notice(scheduler)
-    assert second is not None
-    assert (second.state, second.generation, second.replaced) == (
-        "told",
-        stopped.generation,
-        [],
-    )
-    assert alerts.live() == [_key(second)]
-
-
-@pytest.mark.asyncio
-async def test_a_cleanup_cut_short_never_keeps_the_owner_from_being_told_again(
-    alerts, scheduler
-):
-    """A run starts and its alert is withdrawn, but the notice can't be
-    dropped. The notice says ``withdrawing`` by then, so when the same
-    problem comes back, its owner is told again."""
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    scheduler.fail.add("clear")
-    await note_run_started(_fired(scheduler))
-    left = _notice(scheduler)
-    assert left is not None and left.state == "withdrawing"
-    assert alerts.live() == []
-
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-
-    again = _notice(scheduler)
-    assert again is not None and again.state == "told"
-    assert alerts.live() == [_key(again)]
-
-
-@pytest.mark.parametrize("notice", ["told", "withdrawing, after an edit"])
-@pytest.mark.asyncio
-async def test_a_skip_after_a_run_started_starts_a_new_period(
-    alerts, scheduler, service_calls, notice
-):
-    """A run starts and withdraws Monday's alert, and then its notice can't
-    be dropped. The run's release noted it, so the next skip is skipping
-    since itself, not since Monday, whose period that run ended. A notice an
-    edit had already marked ``withdrawing`` is released all the same."""
+async def test_a_skip_after_a_run_started_starts_a_new_period(alerts, scheduler):
+    """A run starts and drops Monday's notice, so the next skip is skipping
+    since itself, not since Monday, whose period that run ended."""
     monday = await _skipping_since_monday(scheduler)
-    if notice != "told":
-        await _edit_inputs(scheduler)
-    scheduler.fail.add("clear")
     await note_run_started(_fired(scheduler))
-    left = _notice(scheduler)
-    assert left is not None
-    assert (left.generation, left.state, left.run_started) == (
-        monday.generation,
-        "withdrawing",
-        True,
-    )
+    assert _notice(scheduler) is None
 
     await skip_invalid_run(_fired(scheduler), REMOVED)
 
     again = _notice(scheduler)
     assert again is not None and again.state == "told"
-    assert again.since > MONDAY and not again.run_started
+    assert again.generation != monday.generation and again.since > MONDAY
 
 
 @pytest.mark.asyncio
-async def test_a_skip_after_an_edit_alone_keeps_when_skipping_began(
-    alerts, scheduler, service_calls
+async def test_a_skip_after_an_edit_tells_the_owner_again(
+    alerts, scheduler, service_calls, engine
 ):
-    """New inputs withdraw the alert, but no run started: runs were skipped
-    all along, so the next skip still dates from Monday."""
+    """New inputs may have fixed the problem, so the edit drops the notice:
+    a skip after it tells the owner about the problem as it is now, and
+    Monday's alert is out of date."""
     monday = await _skipping_since_monday(scheduler)
     await _edit_inputs(scheduler)
+    assert _notice(scheduler) is None
 
     await skip_invalid_run(_fired(scheduler), REMOVED)
 
     again = _notice(scheduler)
     assert again is not None and again.state == "told"
-    assert again.generation != monday.generation and again.since == MONDAY
+    assert again.generation != monday.generation and again.since > MONDAY
+    assert await _sent_by_the_engine(alerts) == [_key(again)]
 
 
 @pytest.mark.asyncio
 async def test_a_run_that_read_the_notice_before_a_run_started_on_it_tells_nothing(
-    alerts, scheduler, service_calls
+    alerts, scheduler
 ):
-    """It read Monday's notice, which an edit had marked ``withdrawing``, and
-    a run started on that notice before its write arrived. Written, its
-    notice would carry on Monday's period past that run, so it isn't: the
-    next run that fails tells from the notice as it is now."""
-    monday = await _skipping_since_monday(scheduler)
-    await _edit_inputs(scheduler)
+    """It read Monday's notice, and a run started and dropped that notice
+    before its write arrived. Written, its notice would carry on Monday's
+    period past that run, so it isn't: the next run that fails tells from the
+    notice as it is now."""
+    await _skipping_since_monday(scheduler)
     read_before_the_run = _fired(scheduler)
-    scheduler.fail.add("clear")
     await note_run_started(_fired(scheduler))
     raised = alerts.raise_alert_condition.await_count
 
-    await skip_invalid_run(read_before_the_run, REMOVED)
+    await skip_invalid_run(read_before_the_run, REQUIRED)
 
-    left = _notice(scheduler)
-    assert left is not None
-    assert (left.generation, left.state, left.run_started) == (
-        monday.generation,
-        "withdrawing",
-        True,
-    )
+    assert _notice(scheduler) is None
     assert alerts.raise_alert_condition.await_count == raised
 
 
@@ -956,7 +852,7 @@ async def test_an_alert_a_run_outlived_is_never_sent_though_its_release_failed(
     """The run starts and its release of the notice fails, so the notice
     still says ``told``. The engine finds the run, which started after the
     alert was raised: the alert is resolved, not sent, and the notice is
-    released, as that run would have."""
+    released, as that run would have, so a skip after it tells again."""
     await skip_invalid_run(_fired(scheduler), REMOVED)
     told = _notice(scheduler)
     _a_run_starts(alerts)
@@ -967,18 +863,12 @@ async def test_an_alert_a_run_outlived_is_never_sent_though_its_release_failed(
     assert await _sent_by_the_engine(alerts) == []
 
     assert alerts.live() == []
-    left = _notice(scheduler)
-    assert left is not None
-    assert (left.generation, left.state, left.run_started) == (
-        told.generation,
-        "withdrawing",
-        True,
-    )
+    assert _notice(scheduler) is None
 
 
 @pytest.mark.asyncio
 async def test_a_problem_back_after_a_run_whose_release_failed_tells_again(
-    alerts, scheduler
+    alerts, scheduler, engine
 ):
     """The owner was told on Monday. A run started on Tuesday and couldn't
     release the notice, so it still says ``told``, and the problem is back
@@ -994,8 +884,8 @@ async def test_a_problem_back_after_a_run_whose_release_failed_tells_again(
     again = _notice(scheduler)
     assert again is not None and again.state == "told"
     assert again.generation != monday.generation and again.since > MONDAY
-    assert alerts.live() == [_key(again)]
     assert schedule_skips._unreleased == {}
+    assert await _sent_by_the_engine(alerts) == [_key(again)]
 
 
 @pytest.mark.parametrize("notice_now", ["another generation", "none"])
@@ -1035,6 +925,28 @@ async def test_a_run_that_releases_the_notice_settles_what_was_owed(alerts, sche
 
 
 @pytest.mark.asyncio
+async def test_an_owed_release_whose_answer_is_lost_still_starts_a_new_period(
+    alerts, lossy
+):
+    """The release a run owed lands and its answer is lost. Sent again, it
+    finds the notice gone and answers as it did, so the skip starts a new
+    period and tells the owner again."""
+    await skip_invalid_run(_fired(lossy), REMOVED)
+    told = _notice(lossy)
+    assert told is not None
+    schedule_skips.owe_release(SCHEDULE, told.generation)
+    lossy.lose.add("release")
+
+    await skip_invalid_run(_fired(lossy), REMOVED)
+
+    again = _notice(lossy)
+    assert again is not None and again.state == "told"
+    assert again.generation != told.generation
+    assert lossy.sent.count("release") == 2
+    assert alerts.raise_alert_condition.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_a_release_owed_that_fails_again_stays_owed(alerts, scheduler):
     """The skip that sends it gets no answer either: it stays quiet, as the
     notice still says ``told``, and the next skip sends the release again."""
@@ -1049,30 +961,6 @@ async def test_a_release_owed_that_fails_again_stays_owed(alerts, scheduler):
     assert schedule_skips._unreleased == {SCHEDULE: told.generation}
     assert _notice(scheduler) == told
     alerts.raise_alert_condition.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_a_notice_keeps_only_its_newest_replaced_generations(alerts, scheduler):
-    """Withdrawals that keep failing would grow the list with every new
-    problem: it keeps the newest, and the engine finds the alerts of those it
-    drops out of date all the same."""
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    told = _notice(scheduler)
-    assert told is not None
-    full = [f"old-{i}" for i in range(schedule_skips._REPLACED_KEPT)]
-    _store(
-        scheduler,
-        _fired(scheduler).model_copy(
-            update={"runs_skipped": told.model_copy(update={"replaced": full})}
-        ),
-    )
-    alerts.resolve_alert_condition.side_effect = ConnectionError("database out")
-
-    await skip_invalid_run(_fired(scheduler), REQUIRED)
-
-    replacing = _notice(scheduler)
-    assert replacing is not None and replacing.generation != told.generation
-    assert replacing.replaced == [*full[1:], told.generation]
 
 
 @pytest.mark.asyncio
@@ -1103,8 +991,7 @@ async def test_a_raise_that_failed_is_raised_again_by_the_next_run(alerts, sched
 
 
 # The run's scheduler client retries, as each notice write is safe to send
-# twice; a starting run marks its notice before it withdraws the alert, and
-# drops it after.
+# twice.
 
 
 @pytest.mark.parametrize("lost", ["mark", "confirm"])
@@ -1125,74 +1012,36 @@ async def test_a_skipped_runs_write_whose_answer_is_lost_still_tells_the_owner(
     alerts.raise_alert_condition.assert_awaited_once()
 
 
-@pytest.mark.parametrize("lost", ["release", "clear"])
 @pytest.mark.asyncio
-async def test_a_started_runs_write_whose_answer_is_lost_still_ends_the_notice(
-    alerts, lossy, lost
+async def test_a_started_runs_release_whose_answer_is_lost_still_ends_the_notice(
+    alerts, lossy
 ):
+    """Sent again, the release finds the notice gone and answers as it did,
+    so the run owes nothing."""
     await skip_invalid_run(_fired(lossy), REMOVED)
-    told = _notice(lossy)
-    lossy.lose.add(lost)
+    lossy.lose.add("release")
 
     await note_run_started(_fired(lossy))
 
-    assert lossy.sent.count(lost) == 2
+    assert lossy.sent.count("release") == 2
     assert _notice(lossy) is None
-    assert alerts.status == {_key(told): "resolved"}
+    assert schedule_skips._unreleased == {}
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_cannot_mark_its_notice_withdrawing_leaves_the_alert(
-    alerts, scheduler
+async def test_a_run_that_starts_drops_the_notice_and_its_alert_is_never_sent(
+    alerts, scheduler, engine
 ):
-    """Marked first, withdrawn second. Withdrawn first, the notice would still
-    say ``told`` with its alert gone, and the same problem coming back would
-    tell no one."""
+    """One call, to the scheduler: the alert is left to the engine, which
+    finds no notice naming it."""
     await skip_invalid_run(_fired(scheduler), REMOVED)
-    told = _notice(scheduler)
-    scheduler.fail.add("release")
+    resolved = alerts.resolve_alert_condition.await_count
 
-    await note_run_started(_fired(scheduler))
-
-    assert _notice(scheduler) == told
-    assert alerts.live() == [_key(told)]
-
-
-@pytest.mark.asyncio
-async def test_a_withdrawal_that_fails_keeps_the_notice_for_the_next_run_to_finish(
-    alerts, scheduler
-):
-    """Withdrawn second, dropped third. Dropped first, nothing would lead to
-    the alert, and it would be sent about a schedule that runs."""
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    told = _notice(scheduler)
-    withdraw = alerts.resolve_alert_condition.side_effect
-    alerts.resolve_alert_condition.side_effect = ConnectionError("out")
-
-    await note_run_started(_fired(scheduler))
-
-    left = _notice(scheduler)
-    assert left is not None and left.state == "withdrawing"
-    assert alerts.live() == [_key(told)]
-
-    alerts.resolve_alert_condition.side_effect = withdraw
     await note_run_started(_fired(scheduler))
 
     assert _notice(scheduler) is None
-    assert alerts.live() == []
-
-
-@pytest.mark.asyncio
-async def test_a_run_that_starts_withdraws_the_alert_and_drops_the_notice(
-    alerts, scheduler
-):
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    told = _notice(scheduler)
-
-    await note_run_started(_fired(scheduler))
-
-    assert alerts.status == {_key(told): "resolved"}
-    assert _notice(scheduler) is None
+    assert alerts.resolve_alert_condition.await_count == resolved
+    assert await _sent_by_the_engine(alerts) == []
 
 
 @pytest.mark.asyncio

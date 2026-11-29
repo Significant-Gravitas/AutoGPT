@@ -10,7 +10,7 @@ import { SelectedScheduleView } from "../components/NewAgentLibraryView/componen
 // A schedule whose runs fail the workflow's checks is kept, and each run is
 // skipped (#17245). Its view says why, and what to do about it.
 
-function showSchedule(skippedRuns: unknown) {
+function showSchedule(skippedRuns: unknown, expertId: string | null = null) {
   const agent = getGetV2GetLibraryAgentResponseMock({
     id: "agent-id",
     graph_id: "graph-id",
@@ -33,6 +33,7 @@ function showSchedule(skippedRuns: unknown) {
         next_run_time: "2026-11-29T09:00:00Z",
         input_data: {},
         input_credentials: {},
+        expert_id: expertId,
         // As the backend sent it, which may name a problem this page doesn't.
         skipped_runs: skippedRuns as GraphExecutionJobInfo["skipped_runs"],
       },
@@ -45,11 +46,11 @@ describe("a schedule that skips its runs", () => {
   test.each([
     [
       "key_removed",
-      "The key it used was removed. Schedule the workflow again with another key, then delete this schedule.",
+      "The key it used was removed. Edit the schedule and choose another key.",
     ],
     [
       "key_unusable",
-      "It can’t use one of its keys. Schedule the workflow again with a key that works, then delete this schedule.",
+      "It can’t use one of its keys. Edit the schedule and choose a key that works.",
     ],
     [
       "inputs_invalid",
@@ -74,6 +75,29 @@ describe("a schedule that skips its runs", () => {
     ).toBeDefined();
   });
 
+  // Edit Schedule offers no keys on a schedule that runs for an expert.
+  test.each([
+    [
+      "key_removed",
+      "The key it used was removed. Schedule the workflow again with another key, then delete this schedule.",
+    ],
+    [
+      "key_unusable",
+      "It can’t use one of its keys. Schedule the workflow again with a key that works, then delete this schedule.",
+    ],
+    [
+      "inputs_invalid",
+      "Its inputs no longer pass the workflow’s checks. Schedule the workflow again with inputs that do, then delete this schedule.",
+    ],
+  ])(
+    "an expert's schedule is fixed with a new one for %s",
+    async (problem, text) => {
+      showSchedule(view(problem), "expert-id");
+
+      expect(await screen.findByText(text)).toBeDefined();
+    },
+  );
+
   // The backend is deployed apart from this page and can name one first.
   test("a problem this page has no copy for still shows, and so does the schedule", async () => {
     showSchedule(view("a_problem_named_later"));
@@ -86,8 +110,8 @@ describe("a schedule that skips its runs", () => {
     expect(screen.getByText("Next run")).toBeDefined();
   });
 
-  // The backend sends no view for a schedule that runs, nor while a notice is
-  // withdrawn after a run started or its inputs or keys changed.
+  // The backend sends no view for a schedule that runs, nor once a run has
+  // started or its inputs or keys have changed.
   test("a schedule with no view to show shows no notice", async () => {
     showSchedule(null);
 

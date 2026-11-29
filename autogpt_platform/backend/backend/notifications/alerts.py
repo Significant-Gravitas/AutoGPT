@@ -10,8 +10,8 @@ keep them worth reading live here:
 * **Two per day, hard cap.** Overflow folds into the Briefing. An alert channel
   that can flood is an alert channel people mute.
 * **Cancel solved problems.** A condition that clears during the debounce
-  window cancels the send. A schedule's skipped-runs alert is also checked
-  against its schedule right before it is sent or briefed (``still_current``).
+  window cancels the send. A schedule's skipped-runs alert is checked against
+  its schedule instead, right before it is sent or briefed (``still_current``).
 """
 
 import asyncio
@@ -163,11 +163,11 @@ async def still_current(
     resolved.
 
     A schedule's skipped-runs alert is current only while the schedule's
-    notice names its generation, raising or told, and no run of the schedule
-    has started since the alert was raised. One a cleanup couldn't withdraw,
-    one raised as its schedule changed or went, and one a run has outlived
-    would tell the owner something no longer true. The scheduler answers for
-    all of them in one call; with no answer within
+    notice names its generation and no run of the schedule has started since
+    the alert was raised. One a newer problem replaced, one whose schedule was
+    edited or deleted, and one a run has outlived would tell the owner
+    something no longer true, and nothing else withdraws them. The scheduler
+    answers for all of them in one call; with no answer within
     ``CURRENT_CHECK_TIMEOUT_SECONDS`` they wait for the next pass, neither
     sent nor resolved. Other causes are kept without asking."""
     asked = {

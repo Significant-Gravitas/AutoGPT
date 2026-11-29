@@ -7,17 +7,15 @@ protocol that writes it is ``schedule_skips``. A client sees only
 """
 
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Literal
 
-from pydantic import BaseModel, ValidationError, field_validator
+from pydantic import BaseModel, ValidationError
 
 from backend.notifications.alert_causes import ScheduleProblem
 
 # raising: written, its alert not raised yet (or the raise failed).
 # told: its alert is raised.
-# withdrawing: a cleanup started, and its alert may already be withdrawn.
-NoticeState = Literal["raising", "told", "withdrawing"]
-_NOTICE_STATES = get_args(NoticeState)
+NoticeState = Literal["raising", "told"]
 
 
 class RunsSkipped(BaseModel):
@@ -28,20 +26,10 @@ class RunsSkipped(BaseModel):
     # Which fields fail and how, so another problem of the same kind is news.
     fingerprint: str
     since: datetime
-    # Names this notice's alert, so a cleanup withdraws only its own.
+    # Names this notice's alert: the alert engine sends only the alert its
+    # schedule's notice names.
     generation: str
     state: NoticeState
-    # The generations it replaced whose alerts aren't withdrawn yet.
-    replaced: list[str] = []
-    # A run started since it was written, so the next skip starts a new period.
-    run_started: bool = False
-
-    @field_validator("state", mode="before")
-    @classmethod
-    def _a_state_named_later_is_withdrawing(cls, value: object) -> object:
-        """Read as ``withdrawing``, a state a newer release names never stops a
-        retell, and its generations still lead every cleanup to its alerts."""
-        return value if value in _NOTICE_STATES else "withdrawing"
 
 
 class SkippedRunsView(BaseModel):
@@ -52,10 +40,9 @@ class SkippedRunsView(BaseModel):
 
 
 def skipped_runs_view(notice: RunsSkipped | None) -> SkippedRunsView | None:
-    """Shown while runs are being skipped, the notice raising or told. Hidden
-    while it withdraws: a run started, or new inputs or keys may have fixed
-    it. A problem this build has no copy for is shown as nothing."""
-    if notice is None or notice.state == "withdrawing":
+    """Shown while runs are being skipped. A problem this build has no copy
+    for is shown as nothing."""
+    if notice is None:
         return None
     try:
         return SkippedRunsView.model_validate(

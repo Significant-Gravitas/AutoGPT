@@ -1,8 +1,9 @@
 """What the owner of a schedule whose runs are skipped reads (#17245).
 
 Each problem names its own fix. A removed key isn't an expired sign-in, so
-nothing here says to reconnect: a schedule's key can't be changed in the
-Library yet, so the fix is a new schedule.
+nothing here says to reconnect: Edit Schedule picks the schedule's keys
+(#17543), except on a schedule that runs for an expert, whose fix is a new
+schedule, as it is for inputs.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -92,9 +93,40 @@ def test_a_removed_key_reads_well_without_its_name_or_its_schedules():
 
     assert cause.preheader == "A key that its schedule ran on was removed."
     assert cause.body.endswith(
-        "skips each run until it has another key: schedule the workflow again "
-        "with one, then delete this schedule."
+        "skips each run until it has another key: edit the schedule and choose " "one."
     )
+
+
+@pytest.mark.parametrize(
+    "problem, for_expert, fix",
+    [
+        ("key_removed", False, "edit the schedule and choose one."),
+        ("key_unusable", False, "edit the schedule and choose one."),
+        (
+            "key_removed",
+            True,
+            "schedule the workflow again with one, then delete this schedule.",
+        ),
+        (
+            "key_unusable",
+            True,
+            "schedule the workflow again with one, then delete this schedule.",
+        ),
+        (
+            "inputs_invalid",
+            True,
+            "schedule the workflow again with inputs that do, then delete this "
+            "schedule.",
+        ),
+    ],
+)
+def test_a_key_is_chosen_in_edit_schedule_unless_the_schedule_runs_for_an_expert(
+    problem, for_expert, fix
+):
+    """Edit Schedule picks a schedule's keys, which keeps its id and history,
+    but offers no keys on a schedule that runs for an expert. Inputs can't be
+    changed there at all."""
+    assert _cause(problem, for_expert=for_expert).body.endswith(fix)
 
 
 def test_a_replaced_step_warns_the_old_schedule_would_run_too():
@@ -156,8 +188,8 @@ async def test_the_alert_engine_sends_it_like_any_other_cause():
 
 @pytest.mark.asyncio
 async def test_an_alert_its_schedule_no_longer_names_is_resolved_and_never_sent():
-    """A cleanup couldn't withdraw it, or it was raised as its schedule
-    changed or went: the email carries only the alert still current."""
+    """A newer problem replaced it, or it was raised as its schedule changed
+    or went: the email carries only the alert still current."""
     replaced = _row(_cause("key_removed", provider="Unreal Speech"), "g1")
     current = _row(_cause("inputs_invalid"), "g2")
 

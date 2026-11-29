@@ -24,7 +24,7 @@ from backend.api.model import CreateGraph
 from backend.blocks.allquiet.incidents import AllQuietCreateIncidentBlock
 from backend.blocks.branching import ComparisonOperator, ConditionBlock
 from backend.blocks.io import AgentInputBlock
-from backend.data.alerts import raise_alert_condition
+from backend.data.alerts import get_briefing_alert_conditions, raise_alert_condition
 from backend.data.execution import get_graph_executions, get_schedules_run_since
 from backend.data.graph import Graph, GraphModel, Link, Node
 from backend.data.model import APIKeyCredentials, CredentialsMetaInput
@@ -37,6 +37,7 @@ from backend.executor.scheduler import (
     _execute_graph,
 )
 from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.notifications import alerts as alert_engine
 from backend.notifications import briefing_runner
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import NotFoundError
@@ -136,6 +137,8 @@ async def test_a_schedule_whose_key_was_removed_is_kept_and_its_owner_told_once(
             assert run.trigger_ref == schedule.id
             [edited] = await _schedules(owner, graph)
             assert edited.runs_skipped is None
+            # The emailed alert is out of date: no Briefing carries it.
+            assert await _carried_by_a_briefing(owner) == []
             assert [row.status for row in await _alerts(owner)] == [
                 AlertConditionStatus.RESOLVED
             ]
@@ -143,14 +146,14 @@ async def test_a_schedule_whose_key_was_removed_is_kept_and_its_owner_told_once(
 
 @pytest.mark.parametrize("confirm", ["answers", "fails", "is never sent"])
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
+async def test_a_run_that_starts_again_keeps_the_alert_from_being_sent(
     server: SpinTestServer, confirm: str
 ):
     """The key comes back (a store that couldn't be read, say), and the next
-    run starts: the alert still waiting out its debounce is withdrawn and
-    never sent. A skipped run whose confirm fails, or that the scheduler
-    stopped under before its confirm, leaves the alert, and the notice,
-    written first, still leads the next run to it."""
+    run starts and drops the notice. The alert still waiting out its debounce
+    is never sent: the alert pass finds the run and no notice naming the
+    alert, and resolves it. So too after a skipped run whose confirm failed,
+    or that the scheduler stopped under before its confirm."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         key = schedule.input_credentials[field]
         stored_key = await store.get_creds_by_id(owner, key.id)
@@ -231,9 +234,10 @@ async def test_a_confirm_whose_answers_were_all_lost_still_tells_the_owner(
 async def test_an_alert_raised_out_of_step_with_its_notice_is_never_sent(
     server: SpinTestServer, out_of_date: str
 ):
-    """A raise that lands after a cleanup withdrew its generation, or after
-    the schedule was deleted: the alert pass asks the scheduler first,
-    resolves the alert, and sends nothing about it."""
+    """A raise for a generation the notice doesn't name (one a newer problem
+    replaced, say), or one that lands after the schedule was deleted: the
+    alert pass asks the scheduler first, resolves the alert, and sends
+    nothing about it."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         await store.delete_creds_by_id(owner, schedule.input_credentials[field].id)
         await _fire(owner, graph)
@@ -324,11 +328,7 @@ async def test_an_alert_a_run_outlived_is_never_sent_though_its_release_was_lost
             AlertConditionStatus.RESOLVED
         ]
         [released] = await _schedules(owner, graph)
-        assert released.runs_skipped is not None
-        assert (released.runs_skipped.state, released.runs_skipped.run_started) == (
-            "withdrawing",
-            True,
-        )
+        assert released.runs_skipped is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -361,9 +361,9 @@ async def test_a_problem_back_after_a_run_that_could_not_release_tells_again(
         [skipping] = await _schedules(owner, graph)
         assert skipping.runs_skipped is not None
         assert skipping.runs_skipped.state == "told"
-        assert sorted(row.status for row in await _alerts(owner)) == sorted(
-            [AlertConditionStatus.RESOLVED, AlertConditionStatus.SENT]
-        )
+        # The first alert is out of date: the next Briefing carries this one.
+        current = f"schedule_skipped:{schedule.id}:{skipping.runs_skipped.generation}"
+        assert await _carried_by_a_briefing(owner) == [current]
 
 
 class _ReleaseLost:
@@ -381,9 +381,6 @@ class _ReleaseLost:
 
     async def release_runs_skipped(self, **kwargs) -> bool:
         raise ConnectionError("the release was lost on the way")
-
-    async def clear_runs_skipped(self, **kwargs) -> bool:
-        return await self.client.clear_runs_skipped(**kwargs)
 
 
 class _Stopped(BaseException):
@@ -541,6 +538,14 @@ async def _flush_alerts(owner: str) -> list:
     with patch(QUEUE, queue):
         await briefing_runner._flush_user_alerts(owner)
     return [call.args[0] for call in queue.await_args_list]
+
+
+async def _carried_by_a_briefing(owner: str) -> list[str]:
+    """The owner's alerts their next Briefing would carry: those it hasn't,
+    checked by the alert engine right before it builds one, which resolves
+    the rest."""
+    unbriefed = await get_briefing_alert_conditions(owner)
+    return [row.cause_key for row in await alert_engine.still_current(unbriefed)]
 
 
 async def _alerts(owner: str) -> list[AlertCondition]:

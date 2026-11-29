@@ -8,12 +8,13 @@ stores waits at a gate, and the seed picks which waiting caller goes next, and
 whether its call fails before it lands, lands and loses its answer, or stops the
 caller (a restart).
 
-Checked after every step:
+Nothing but the alert engine resolves an alert: it resolves those it finds out
+of date right before it sends or briefs. Checked after every step:
 - no alert is sent or briefed unless the schedule's notice names its
-  generation, raising or told;
+  generation;
 - no alert is sent or briefed after a run of its schedule started, up to when
   the engine looked, whether or not that run's release of the notice landed;
-- no withdrawal resolves a generation born after the withdrawer read;
+- no alert is resolved by a caller that read before its generation was born;
 - no notice carries on the skipping period of one a run started on, once that
   run's first call landed: the next skip after a run starts a new period.
 
@@ -23,8 +24,8 @@ twice:
 - a schedule whose run passes (fixed, or its key back) has no notice and no
   such alert;
 - a schedule whose run fails has a told notice for its problem, its alert the
-  only one live, and not a notice a run started on: the problem's return
-  after a run tells its owner again.
+  only one that can still reach its owner, and not a notice a run started on:
+  the problem's return after a run tells its owner again.
 
 An alert reaches its owner while it is pending, or sent and in no Briefing yet.
 Every call can fail before it lands, land and lose its answer, stop its
@@ -172,10 +173,9 @@ class _Harness:
         return fault
 
     async def call(self, label: str, act: Callable[[], Any], retries: int) -> Any:
-        """One caller's call at a time: a caller that sends several side by
-        side (its withdrawals) sends them in turn here. A call made while one
-        of its calls is answered (the scheduler asking the database as it
-        answers) goes straight through."""
+        """One caller's call at a time. A call made while one of its calls is
+        answered (the scheduler asking the database as it answers) goes
+        straight through."""
         actor = _ACTOR.get()
         # Down for this whole call, every attempt: an outage, not a blip.
         down = self.faults and self.rng.random() < 0.06
@@ -217,7 +217,6 @@ class _Harness:
             mark_runs_skipped=endpoint("mark", self._mark),
             confirm_runs_skipped=endpoint("confirm", real.confirm_runs_skipped),
             release_runs_skipped=endpoint("release", real.release_runs_skipped),
-            clear_runs_skipped=endpoint("clear", real.clear_runs_skipped),
             # Answered in a thread, as the service does: it asks the database.
             skipped_runs_alerts_current=lambda **kw: self.call(
                 "current?", lambda: asyncio.to_thread(self._current, **kw), retries
@@ -255,8 +254,9 @@ class _Harness:
         return answers
 
     def _bridge(self, coro: Coroutine, timeout: Any = None, **_: Any) -> Any:
-        """``run_async`` from an edit's or a delete's thread, onto this loop as
-        the same caller, waiting however long the seed keeps it."""
+        """``run_async`` from the scheduler's thread as it answers the engine
+        (its run lookup), onto this loop as the same caller, waiting however
+        long the seed keeps it."""
         actor = _ACTOR.get()
 
         async def as_actor() -> Any:
@@ -298,7 +298,7 @@ class _Harness:
         actor = _ACTOR.get()
         born = self.born.get(generation)
         if born and born[1] != actor and born[0] > self.started.get(actor, self.step):
-            raise self.broken(f"{actor} withdrew {generation[:6]}, born after it read")
+            raise self.broken(f"{actor} resolved {generation[:6]}, born after it read")
         self.trace.append(f"{actor} resolved {key[-6:]}")
         if self.alerts.get(key) in ("pending", "sent"):
             self.alerts[key] = "resolved"
@@ -316,16 +316,12 @@ class _Harness:
         self.trace.append(f"sent {key[-6:]}")
 
     def _reaches(self, key: str, what: str) -> None:
-        """An alert sent or briefed is one the notice named, raising or told,
-        as of the scheduler's answer: an email built from it can't see a
-        change made after, the window every check leaves before its act."""
+        """An alert sent or briefed is one the notice named, as of the
+        scheduler's answer: an email built from it can't see a change made
+        after, the window every check leaves before its act."""
         notice = self.vouched.get(_ACTOR.get())
         generation = key.rsplit(":", 1)[-1]
-        if not (
-            notice is not None
-            and notice.generation == generation
-            and notice.state in ("raising", "told")
-        ):
+        if not (notice is not None and notice.generation == generation):
             raise self.broken(
                 f"{what} {key[-6:]}, which the notice doesn't name: {notice}"
             )
@@ -555,8 +551,9 @@ class _Harness:
 
     def check_quiet(self) -> None:
         """An alert still reaches its owner while it is pending, or sent and not
-        yet in a Briefing. One a failed withdrawal left after its Briefing is
-        never sent or shown again, so it reaches no one."""
+        yet in a Briefing; the last send and Briefing resolved those out of
+        date. One that went out of date after its Briefing is never sent or
+        shown again, so it reaches no one."""
         live = {
             key for key, status in self.alerts.items() if status in ("pending", "sent")
         }

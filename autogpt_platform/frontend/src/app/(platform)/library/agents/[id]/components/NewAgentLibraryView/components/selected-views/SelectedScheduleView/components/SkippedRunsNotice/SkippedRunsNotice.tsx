@@ -11,10 +11,14 @@ import { skippedRunsCopy } from "./helpers";
 interface Props {
   skippedRuns: SkippedRunsView;
   timezone: string;
+  forExpert: boolean;
 }
 
-export function SkippedRunsNotice({ skippedRuns, timezone }: Props) {
-  const { reason, fix } = skippedRunsCopy(skippedRuns.problem);
+export function SkippedRunsNotice({ skippedRuns, timezone, forExpert }: Props) {
+  const { reason, fix } = skippedRunsCopy({
+    problem: skippedRuns.problem,
+    forExpert,
+  });
   const since = formatInTimezone(skippedRuns.since, timezone, {
     year: "numeric",
     month: "long",

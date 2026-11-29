@@ -164,8 +164,10 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
     """A schedule whose runs fail the workflow's checks when they fire.
 
     The schedule is kept and each run skipped, so it can run again; deleting
-    it is the owner's call. A schedule's key and inputs can't be changed in
-    the Library yet, so the fix offered is a new schedule.
+    it is the owner's call. Edit Schedule picks a schedule's keys (#17543),
+    so a key problem is fixed there, except on a schedule that runs for an
+    expert, whose keys it doesn't offer. Its inputs can't be changed there,
+    so for those the fix offered is a new schedule.
     """
 
     cause: Literal[AlertCause.SCHEDULE_SKIPPED] = AlertCause.SCHEDULE_SKIPPED
@@ -177,6 +179,8 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
     key_title: str | None = None
     # The switched-off step, as the builder names it.
     step: str | None = None
+    # The schedule runs for an expert: Edit Schedule offers it no keys.
+    for_expert: bool = False
 
     @property
     def headline(self) -> str:
@@ -205,7 +209,8 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
 
     @property
     def body(self) -> str:
-        return f"{self.preheader} {_SKIP_FIXES[self.problem]}"
+        expert_fix = _EXPERT_KEY_FIXES.get(self.problem) if self.for_expert else None
+        return f"{self.preheader} {expert_fix or _SKIP_FIXES[self.problem]}"
 
     @property
     def cta_label(self) -> str:
@@ -232,8 +237,8 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
         return f"The {self.provider} key{title}"
 
 
-# The Library says the same in SKIPPED_RUNS_COPY (frontend, SkippedRunsNotice/
-# helpers.ts): change both together.
+# The Library says the same in SKIPPED_RUNS_COPY and EXPERT_KEY_FIXES
+# (frontend, SkippedRunsNotice/helpers.ts): change them together.
 _SKIP_REASONS: dict[ScheduleProblem, str] = {
     "key_removed": "the key it used was removed",
     "key_unusable": "it can’t use one of its keys",
@@ -244,11 +249,11 @@ _SKIP_REASONS: dict[ScheduleProblem, str] = {
 _SKIP_FIXES: dict[ScheduleProblem, str] = {
     "key_removed": (
         "The schedule is kept and skips each run until it has another key: "
-        "schedule the workflow again with one, then delete this schedule."
+        "edit the schedule and choose one."
     ),
     "key_unusable": (
         "The schedule is kept and skips each run until it has a key that works: "
-        "schedule the workflow again with one, then delete this schedule."
+        "edit the schedule and choose one."
     ),
     "inputs_invalid": (
         "The schedule is kept and skips each run until they pass: schedule the "
@@ -258,6 +263,19 @@ _SKIP_FIXES: dict[ScheduleProblem, str] = {
         "The schedule is kept and runs again once its workflow passes its checks. "
         "To run it sooner, replace the step and schedule the workflow again. "
         "Then delete this schedule, or both will run once it passes."
+    ),
+}
+
+# Edit Schedule offers no keys on a schedule that runs for an expert, so its
+# key problems are fixed with a new schedule.
+_EXPERT_KEY_FIXES: dict[ScheduleProblem, str] = {
+    "key_removed": (
+        "The schedule is kept and skips each run until it has another key: "
+        "schedule the workflow again with one, then delete this schedule."
+    ),
+    "key_unusable": (
+        "The schedule is kept and skips each run until it has a key that works: "
+        "schedule the workflow again with one, then delete this schedule."
     ),
 }
 

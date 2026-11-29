@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -157,7 +157,6 @@ from backend.executor.jobstore import (
 )
 from backend.executor.schedule_index import ScheduleIndex, ScheduleIndexEntry
 from backend.executor.schedule_skip_notice import (
-    NoticeState,
     RunsSkipped,
     SkippedRunsView,
     skipped_runs_view,
@@ -244,10 +243,6 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
-# An edit or delete withdraws its schedule's skipped-runs alert on the way out;
-# the request it answers waits no longer than this for that. The notice it
-# leaves lets the next run finish a withdrawal that timed out.
-_SKIP_ALERT_TIMEOUT_SECONDS = 8
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _NOTICE_WRITE_ATTEMPTS = 3
@@ -2764,7 +2759,7 @@ class GraphExecutionJobArgs(BaseModel):
     paused_by_expert_archive: bool = False
     # The notice of the runs it skips because they fail the workflow's checks,
     # and of the alert about them (``schedule_skips``). Dropped by the next
-    # run that starts; an edit of its inputs or keys starts withdrawing it.
+    # run that starts, and by an edit of its inputs or keys.
     # The scheduler's own state: out of the API's schema, and the schedule
     # routes leave it out of their answers. A client sees ``skipped_runs``.
     runs_skipped: SkipJsonSchema[RunsSkipped | None] = None
@@ -2774,13 +2769,12 @@ class GraphExecutionJobArgs(BaseModel):
     def _a_notice_this_build_cannot_read_is_none(
         cls, value: Any, read: ValidatorFunctionWrapHandler
     ) -> RunsSkipped | None:
-        """A notice this build can't parse at all, such as one with no
-        generation, reads as none: the notice is state about the schedule, not
-        part of it, and the schedule still lists, fires, and can be edited or
-        deleted. A problem or a state a newer build names is no such notice:
-        ``RunsSkipped`` keeps the problem as written and reads an unknown state
-        as ``withdrawing``, so the notice still leads each cleanup to its
-        alerts."""
+        """A notice this build can't parse, such as one with no generation or
+        in a state a newer build names, reads as none: the notice is state
+        about the schedule, not part of it, and the schedule still lists,
+        fires, and can be edited or deleted. Its alert is out of date to this
+        build's alert engine, which finds no notice naming it. A problem a
+        newer build names still parses: ``RunsSkipped`` keeps it as written."""
         try:
             return read(value)
         except ValidationError:
@@ -3041,9 +3035,9 @@ def _updated_graph_job_args(
     (schedule id, owner, graph, tenancy, expert) are never editable.
 
     New inputs or keys may fix what the skipped-runs notice is about, so the
-    notice starts withdrawing: a run of the edited schedule that fails the
-    checks tells its owner again. A new name or time fixes nothing, and the
-    notice stays as it was."""
+    notice is dropped: its alert is out of date from then on, and a run of the
+    edited schedule that fails the checks tells its owner again. A new name or
+    time fixes nothing, and the notice stays as it was."""
     current = info.model_dump(include=set(GraphExecutionJobArgs.model_fields))
     overrides = {
         "agent_name": normalize_schedule_name(name) if name else None,
@@ -3052,9 +3046,8 @@ def _updated_graph_job_args(
         "input_credentials": input_credentials,
     }
     edited = current | {k: v for k, v in overrides.items() if v is not None}
-    notice = info.runs_skipped
-    if notice is not None and _refits(input_data, input_credentials):
-        edited["runs_skipped"] = notice.model_copy(update={"state": "withdrawing"})
+    if _refits(input_data, input_credentials):
+        edited["runs_skipped"] = None
     return GraphExecutionJobArgs.model_validate(edited)
 
 
@@ -4133,17 +4126,13 @@ class Scheduler(AppService):
         ``SchedulerClient.delete_schedule`` and accepts both graph and
         copilot-turn schedules.
         """
-        # Read and removed under the lock a run writes its skipped-runs notice
-        # under, so the notice this read sees is the one the job had.
-        with self._jobstore_locked():
-            job, info = self._authorized_job(schedule_id, user_id, action="delete")
-            logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
-            job.remove()
+        job, info = self._authorized_job(schedule_id, user_id, action="delete")
+        logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
+        job.remove()
         self._delete_schedule_index_row(schedule_id)
         # Invalidate the read cache so the deletion shows up immediately
         # on the next ``get_execution_schedules`` call.
         self._invalidate_jobs_cache()
-        self._withdraw_skip_alert(info)
         return info
 
     @expose
@@ -4172,8 +4161,7 @@ class Scheduler(AppService):
         resume landing in between keeps its next run time and its archive
         mark, and that write is what the size limits are checked against.
         """
-        refits = _refits(input_data, input_credentials)
-        if refits:
+        if _refits(input_data, input_credentials):
             self._validate_schedule_inputs(
                 schedule_id, user_id, name, cron, input_data, input_credentials
             )
@@ -4219,8 +4207,6 @@ class Scheduler(AppService):
                     schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
                 )
             self._invalidate_jobs_cache()
-        if refits:
-            self._withdraw_skip_alert(info)
         logger.info(
             f"Updated job {schedule_id}: cron '{job_args.cron}' in timezone "
             f"{_timezone_from_job(updated)}"
@@ -4427,23 +4413,21 @@ class Scheduler(AppService):
         Written only while what its runs are made of, and its notice, are as
         *fired* read them: one given other inputs or keys since would carry a
         notice about ones it no longer has, one a newer run already wrote is
-        that run's, and one a run started on since dates from before that run.
-        A new name or time since changes neither. Returns whether it was
-        written, and True for a write sent again after its answer was lost, so
-        a retrying client can send it."""
+        that run's, and one a run that started since dropped is over, its
+        problem one that run no longer had. A new name or time since changes
+        neither. Returns whether it was written, and True for a write sent
+        again after its answer was lost, so a retrying client can send it."""
         if fired.schedule_id is None:
             return False
         fired_fields = _as_json(
             fired.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
         )
 
-        def _notice_state(
-            notice: RunsSkipped | None,
-        ) -> tuple[str, str, bool] | None:
+        def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
             """What the write compares the stored notice by."""
             if notice is None:
                 return None
-            return notice.generation, notice.state, notice.run_started
+            return notice.generation, notice.state
 
         def mark(info: GraphExecutionJobInfo) -> _NoticeChange:
             stored = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
@@ -4459,85 +4443,41 @@ class Scheduler(AppService):
 
     @expose
     def confirm_runs_skipped(
-        self,
-        schedule_id: str,
-        user_id: str,
-        generation: str,
-        withdrawn: list[str] | None = None,
+        self, schedule_id: str, user_id: str, generation: str
     ) -> bool:
-        """The notice's alert is raised: mark it ``told``, and drop the replaced
-        generations whose alerts are *withdrawn*. False once a cleanup or a
-        newer run has taken the notice over, or the schedule is gone."""
-        return self._move_runs_skipped(
-            schedule_id,
-            user_id,
-            generation,
-            ("raising", "told"),
-            "told",
-            forget=withdrawn or [],
-        )
+        """The notice's alert is raised: mark it ``told``. False once a newer
+        run has replaced the notice, a run or an edit has dropped it, or the
+        schedule is gone."""
+
+        def confirm(info: GraphExecutionJobInfo) -> _NoticeChange:
+            notice = info.runs_skipped
+            if notice is None or notice.generation != generation:
+                return _NoticeChange(answer=False)
+            if notice.state == "told":
+                return _NoticeChange(answer=True)
+            told = notice.model_copy(update={"state": "told"})
+            return _NoticeChange(answer=True, write=True, notice=told)
+
+        return self._change_runs_skipped(schedule_id, user_id, confirm)
 
     @expose
     def release_runs_skipped(
         self, schedule_id: str, user_id: str, generation: str
     ) -> bool:
-        """A run started: mark the notice ``withdrawing`` before its alert is
-        withdrawn, so it no longer stops a retell if the next step fails, and
-        note the run, so a skip after it starts a new period."""
-        return self._move_runs_skipped(
-            schedule_id,
-            user_id,
-            generation,
-            ("raising", "told", "withdrawing"),
-            "withdrawing",
-            run_started=True,
-        )
+        """A run started: drop the notice of *generation*, so a skip after the
+        run starts a new period and tells the owner again. True once it is
+        gone, for a release sent again after its answer was lost too; False
+        while a newer notice stands."""
 
-    @expose
-    def clear_runs_skipped(
-        self, schedule_id: str, user_id: str, generation: str
-    ) -> bool:
-        """The notice's alert is withdrawn: drop the notice."""
-        return self._move_runs_skipped(
-            schedule_id, user_id, generation, ("raising", "told", "withdrawing"), None
-        )
-
-    def _move_runs_skipped(
-        self,
-        schedule_id: str,
-        user_id: str,
-        generation: str,
-        states: tuple[NoticeState, ...],
-        to: NoticeState | None,
-        forget: Sequence[str] = (),
-        run_started: bool = False,
-    ) -> bool:
-        """Move the notice of *generation* from one of *states* to *to*, less
-        the replaced generations to *forget*, or drop it for None. A notice of
-        another generation is a newer run's."""
-
-        def move(info: GraphExecutionJobInfo) -> _NoticeChange:
+        def release(info: GraphExecutionJobInfo) -> _NoticeChange:
             notice = info.runs_skipped
-            if notice is None or notice.generation != generation:
-                return _NoticeChange(answer=False)
-            if notice.state not in states:
-                return _NoticeChange(answer=False)
-            moved = (
-                notice.model_copy(
-                    update={
-                        "state": to,
-                        "replaced": [g for g in notice.replaced if g not in forget],
-                        "run_started": notice.run_started or run_started,
-                    }
-                )
-                if to
-                else None
-            )
-            if moved == notice:
+            if notice is None:
                 return _NoticeChange(answer=True)
-            return _NoticeChange(answer=True, write=True, notice=moved)
+            if notice.generation != generation:
+                return _NoticeChange(answer=False)
+            return _NoticeChange(answer=True, write=True, notice=None)
 
-        return self._change_runs_skipped(schedule_id, user_id, move)
+        return self._change_runs_skipped(schedule_id, user_id, release)
 
     @expose
     def skipped_runs_alerts_current(
@@ -4545,10 +4485,11 @@ class Scheduler(AppService):
     ) -> list[bool]:
         """Whether each of a user's skipped-runs alerts still tells them
         something true, in order: its schedule's notice names its generation,
-        raising or told, and no run of the schedule started since the alert
-        was raised. The alert engine asks right before it sends or briefs
-        them (``still_current``), so an alert a cleanup couldn't withdraw, or
-        one raised as its schedule changed or went, is resolved, never sent.
+        and no run of the schedule started since the alert was raised. The
+        alert engine asks right before it sends or briefs them
+        (``still_current``), and resolves the rest unsent: an alert a newer
+        problem replaced, one whose notice an edit or a run dropped, and one
+        whose schedule is gone. Nothing else withdraws them.
 
         A run that started since is the schedule working again, even when its
         release of the notice never landed: that notice is released here, so
@@ -4570,17 +4511,13 @@ class Scheduler(AppService):
 
     def _notice_names(self, schedule_id: str, user_id: str, generation: str) -> bool:
         """Whether the schedule, as *user_id* has it, has a notice naming
-        *generation*, raising or told."""
+        *generation*."""
         try:
             _, info = self._authorized_graph_job(schedule_id, user_id)
         except (NotFoundError, NotAuthorizedError):
             return False
         notice = info.runs_skipped
-        return (
-            notice is not None
-            and notice.generation == generation
-            and notice.state in ("raising", "told")
-        )
+        return notice is not None and notice.generation == generation
 
     def _schedules_run_since(
         self, user_id: str, alerts: list[ScheduleSkippedAlertRef]
@@ -4627,9 +4564,8 @@ class Scheduler(AppService):
         run time a tick wrote, is never written back over.
 
         Losing every attempt is no answer, not a refusal: it raises, as a
-        write that waited out ``_NOTICE_WRITE_TIMEOUT_SECONDS`` does, so a
-        caller leaves the alert as it stands rather than withdraw one that
-        may still be current."""
+        write that waited out ``_NOTICE_WRITE_TIMEOUT_SECONDS`` does, and the
+        caller handles it as a call that got no answer."""
         for _ in range(_NOTICE_WRITE_ATTEMPTS):
             with self._jobstore_locked():
                 try:
@@ -4687,34 +4623,6 @@ class Scheduler(AppService):
             SQLAlchemyJobStore,
             self.scheduler._lookup_jobstore(Jobstores.EXECUTION.value),
         )
-
-    def _withdraw_skip_alert(
-        self, info: Union[GraphExecutionJobInfo, CopilotTurnJobInfo]
-    ) -> None:
-        """An edit of the inputs or keys, or a delete, makes the alerts of the
-        schedule's notice out of date. Only a schedule holding a notice can
-        have one, and only the generations that notice names are withdrawn."""
-        if (
-            not isinstance(info, GraphExecutionJobInfo)
-            or info.runs_skipped is None
-            or info.schedule_id is None
-        ):
-            return
-        notice = info.runs_skipped
-        try:
-            run_async(
-                schedule_skips.withdraw_alerts(
-                    info.user_id,
-                    info.schedule_id,
-                    [notice.generation, *notice.replaced],
-                ),
-                timeout=_SKIP_ALERT_TIMEOUT_SECONDS,
-            )
-        except Exception:
-            logger.warning(
-                f"Could not withdraw the skipped-runs alert of schedule {info.id}",
-                exc_info=True,
-            )
 
     @expose
     def update_copilot_turn_cron(
@@ -5967,7 +5875,7 @@ def _check_schedule_size(kwargs: dict[str, Any]) -> None:
 
     The skipped-runs notice isn't counted: it is the scheduler's state, not
     the owner's, so a schedule near the limit still takes the edit that fixes
-    it. The notice keeps itself small (``schedule_skips._REPLACED_KEPT``)."""
+    it. The notice is a few short fields, so it can't grow."""
     kwargs = _without_notice(kwargs)
     size = len(json_dumps(kwargs).encode())
     limit = config.max_schedule_payload_bytes
@@ -6063,7 +5971,6 @@ class SchedulerClient(AppServiceClient):
     mark_runs_skipped = endpoint_to_async(Scheduler.mark_runs_skipped)
     confirm_runs_skipped = endpoint_to_async(Scheduler.confirm_runs_skipped)
     release_runs_skipped = endpoint_to_async(Scheduler.release_runs_skipped)
-    clear_runs_skipped = endpoint_to_async(Scheduler.clear_runs_skipped)
     skipped_runs_alerts_current = endpoint_to_async(
         Scheduler.skipped_runs_alerts_current
     )
