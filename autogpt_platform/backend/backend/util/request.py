@@ -394,7 +394,9 @@ async def validate_url_host(
     point to a private, link-local, or otherwise blocked IP address — unless
     the hostname is explicitly trusted.
 
-    Hosts in `trusted_hostnames` are permitted without checks.
+    Hosts in `trusted_hostnames` are permitted without checks. A caller that
+    passes no list gets the operator's `TRUSTED_ENDPOINTS`, which are empty
+    unless TRUST_ENDPOINTS_FOR_REQUESTS is set.
     All other hosts are resolved and checked against `BLOCKED_IP_NETWORKS`.
 
     Params:
@@ -415,6 +417,29 @@ async def validate_url_host(
         2. Whether the host is trusted (based on the passed `trusted_hostnames`).
         3. List of resolved IP addresses for the host; empty if the host is trusted.
     """
+    parsed, ascii_hostname = _canonical_url(url)
+    if trusted_hostnames is None:
+        trusted_hostnames = list(TRUSTED_ENDPOINTS)
+
+    is_trusted = trusted_hostnames and any(
+        matches_allowed_host(parsed, allowed)
+        for allowed in (
+            # Normalize + parse allowlist entries the same way for consistent matching
+            parse_url(w)
+            for w in trusted_hostnames
+        )
+    )
+
+    if is_trusted:
+        return parsed, True, []
+
+    # If not allowlisted, go ahead with host resolution and IP target check
+    return parsed, False, await resolve_and_check_blocked(ascii_hostname)
+
+
+def _canonical_url(url: str) -> tuple[URL, str]:
+    """*url* parsed, with an allowed scheme and its hostname IDNA-encoded, and
+    that hostname; a ValueError says why the URL check refuses it."""
     parsed = parse_url(url)
 
     if parsed.scheme not in ALLOWED_SCHEMES:
@@ -447,21 +472,7 @@ async def validate_url_host(
         parsed.query,
         parsed.fragment,
     )
-
-    is_trusted = trusted_hostnames and any(
-        matches_allowed_host(parsed, allowed)
-        for allowed in (
-            # Normalize + parse allowlist entries the same way for consistent matching
-            parse_url(w)
-            for w in trusted_hostnames
-        )
-    )
-
-    if is_trusted:
-        return parsed, True, []
-
-    # If not allowlisted, go ahead with host resolution and IP target check
-    return parsed, False, await resolve_and_check_blocked(ascii_hostname)
+    return parsed, ascii_hostname
 
 
 def matches_allowed_host(url: URL, allowed: URL) -> bool:
@@ -502,6 +513,34 @@ def parse_url(url: str) -> URL:
         url = f"http://{url}"
 
     return urlparse(url)
+
+
+def _trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
+    """The operator's TRUST_ENDPOINTS_FOR_REQUESTS as the host[:port] the URL
+    check compares a URL's with. An entry no URL could match (no host, a
+    scheme or host the check refuses, such as one with an underscore, or a
+    port that isn't a number) stops the service at startup: skipped, it would
+    leave the host refused with nothing saying why."""
+    trusted = []
+    for entry in entries:
+        try:
+            canonical, _ = _canonical_url(entry)
+        except ValueError as error:
+            raise ValueError(
+                f"TRUST_ENDPOINTS_FOR_REQUESTS: no URL can match {entry!r}: {error}"
+            ) from error
+        trusted.append(canonical.netloc)
+    return tuple(trusted)
+
+
+# Hosts the operator trusts though they resolve to private or loopback
+# addresses, such as an MCP server on their own network: each a host or
+# host:port (TRUST_ENDPOINTS_FOR_REQUESTS). A URL check, or a `Requests`, that
+# names no trusted hosts of its own trusts these. Empty unless the operator
+# sets it, so by default every host is resolved and checked.
+TRUSTED_ENDPOINTS: tuple[str, ...] = _trusted_endpoints(
+    Config().trust_endpoints_for_requests
+)
 
 
 def pin_url(url: URL, ip_addresses: Optional[list[str]] = None) -> URL:
@@ -830,6 +869,11 @@ class Requests:
     making requests, preventing SSRF by blocking private networks and
     other disallowed address spaces.
 
+    Hosts in ``trusted_origins`` are reached without that check. A client
+    given no list trusts the operator's ``TRUSTED_ENDPOINTS``
+    (TRUST_ENDPOINTS_FOR_REQUESTS), which are empty unless set; one given a
+    list, even an empty one, trusts that list alone.
+
     A response with a status in ``THROTTLE_RETRY_STATUS_CODES`` is retried,
     with jittered exponential backoff of at most ``retry_max_wait`` seconds
     between attempts. How many attempts a request gets, and what the caller
@@ -904,8 +948,9 @@ class Requests:
         # ``SENSITIVE_HEADERS`` nor ``is_credential_header`` knows: a
         # cross-origin redirect drops them too.
         self.sensitive_headers = frozenset(sensitive_headers)
+        # With none of its own, it trusts what the operator does.
         self.trusted_origins = []
-        for url in trusted_origins or []:
+        for url in TRUSTED_ENDPOINTS if trusted_origins is None else trusted_origins:
             hostname = parse_url(url).netloc  # {host}[:{port}]
             if not hostname:
                 raise ValueError(f"Invalid URL: Unable to determine hostname of {url}")
