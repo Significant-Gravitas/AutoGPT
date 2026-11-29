@@ -583,6 +583,82 @@ def test_on_windows_a_grant_is_not_issued_or_restored_for_such_a_folder_with_bac
         _icacls(read_only, "/remove:d", account)
 
 
+@windows_only
+def test_on_windows_the_write_check_leaves_the_backup_rights_out_on_its_own_thread_only(
+    tmp_path: Path,
+) -> None:
+    """How the check for write access asks: on its own thread, as the
+    account without the two privileges, for as long as it asks. The
+    process's own token isn't changed, so every other thread goes on with
+    what the process has, and the thread is itself again afterwards.
+
+    Seen through listing, which the privileges decide for this folder: a
+    thread that can't list it is one judged without them."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    account = _this_account()
+    _icacls(locked, "/deny", f"{account}:(RD)")
+    try:
+        with _backup_rights(on=True):
+            assert fsops.can_open_folder(locked) is True
+            another_thread_could: list[bool] = []
+            with fsops._without_backup_rights() as left_out:
+                assert left_out is True
+                assert fsops.can_open_folder(locked) is False
+                other = threading.Thread(
+                    target=lambda: another_thread_could.append(fsops.can_open_folder(locked))
+                )
+                other.start()
+                other.join(30)
+            assert another_thread_could == [True]
+            assert _backup_rights_switched_on() == _BOTH_ON
+            assert fsops.can_open_folder(locked) is True
+            # However the block ends.
+            with pytest.raises(RuntimeError, match="inside"), fsops._without_backup_rights():
+                raise RuntimeError("inside")
+            assert fsops.can_open_folder(locked) is True
+        with _backup_rights(on=False):
+            # Nothing to leave out: the thread is left as it is.
+            with fsops._without_backup_rights() as left_out:
+                assert left_out is False
+                assert fsops.can_open_folder(locked) is False
+    finally:
+        _icacls(locked, "/remove:d", account)
+
+
+@windows_only
+def test_on_windows_a_check_that_cannot_leave_the_backup_rights_out_says_so_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """If Windows refuses a step of it, the check asks as the process is,
+    which is the answer it gave before, and the shim's log says why a
+    folder no file can be made in may be offered. Here Windows is asked
+    for a privilege it doesn't have."""
+    import logging
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    account = _this_account()
+    _icacls(locked, "/deny", f"{account}:(RD,WD)")
+    monkeypatch.setattr(fsops, "_BACKUP_RIGHTS", ("SeNoSuchPrivilege",))
+    try:
+        with _backup_rights(on=True), caplog.at_level(logging.WARNING, logger=fsops.__name__):
+            with fsops._without_backup_rights() as left_out:
+                assert left_out is False
+                assert fsops.can_open_folder(locked) is True
+            assert "backup and restore privileges" in caplog.text
+            assert fsops.can_write_folder(locked) is True
+    finally:
+        _icacls(locked, "/remove:d", account)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="systems without Windows' privileges")
+def test_off_windows_there_are_no_backup_rights_to_leave_out(tmp_path: Path) -> None:
+    with fsops._without_backup_rights() as left_out:
+        assert left_out is False
+        assert fsops.can_write_folder(tmp_path) is True
+
+
 # ── A folder whose check never returns ───────────────────────────────────────
 
 
