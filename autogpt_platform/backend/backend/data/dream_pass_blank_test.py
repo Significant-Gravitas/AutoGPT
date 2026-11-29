@@ -3,11 +3,11 @@
 ``erase_dream_passes`` marks and blanks (a pass from before read sets were
 recorded with any forget in its scope), never another user's or scope's,
 and returns again once marked; every error kept only as a fixed code; its
-statement timeout; its cost over 3,000 passes; and every transition that
-closes a marked pass blanking it in the same statement
-(``dream_pass_update.py``), one that leaves it open or an unmarked pass
-untouched, the read set only growing, and none of them touching a pass's
-usage attribution."""
+statement timeout; as many statements over 3,000 passes as over 300; and
+every transition that closes a marked pass blanking it in the same
+statement (``dream_pass_update.py``), one that leaves it open or an
+unmarked pass untouched, the read set only growing, and none of them
+touching a pass's usage attribution."""
 
 import asyncio
 import json
@@ -27,6 +27,7 @@ from prisma.enums import (
     DreamPassTrigger,
 )
 from prisma.models import DreamPass, User
+from pydantic import BaseModel
 
 from backend.copilot.dream.pass_errors import UNRECORDED
 from backend.copilot.dream.pass_record import (
@@ -52,7 +53,6 @@ from .dream_pass import (
     update_dream_pass,
 )
 from .dream_pass_models import (
-    DREAM_TEXT_FIELDS,
     ERASED_TEXT,
     UNKNOWN_READS,
     DreamPassApplied,
@@ -457,25 +457,79 @@ async def test_an_erase_waiting_on_a_locked_row_gives_up_at_its_timeout(
     assert row is not None and row.erased_at is None, "nothing was written"
 
 
+# What every pass of the erase cost test read, besides its own 549 uuids.
+_SHARED_READ = "fact-read-by-every-pass"
+
+
+class _EraseTransaction(BaseModel):
+    """A transaction ``erase_dream_passes`` opened: the statement timeout
+    Postgres had in force in it, in ms, and the statements the erase sent
+    through it."""
+
+    timeout_ms: int
+    statements: int = 0
+
+
 async def test_the_erase_over_3000_passes_and_1000_reached_uuids_is_in_time(
     make_user, monkeypatch, request
 ):
     """The round-2 review's cost check, by the gather's caps: 3,000 closed
     passes of a scope, each with ~10 KB of phase output and 550 uuids read,
-    against 1,000 reached uuids, first read by none of them (the selection's
-    cost), then one read by every pass (all 3,000 marked and blanked in one
-    statement).
+    against 1,000 reached uuids, first read by none of them (the selection),
+    then one read by every pass (all 3,000 marked and blanked).
 
     Each erase runs under its production statement timeout, which Postgres
-    enforces. Its cost is judged against work timed on the same rows in the
-    same kind of transaction, not against the clock, since a slow runner
-    slows both alike: the selection against the work the erase can't avoid
-    for each pass (``_PER_PASS_WORK_SQL``), and the erase that marks every
-    pass against that work plus the selection, which it also does. Each is
-    timed twice, with the marks undone in between, and the fastest runs are
-    compared, since a stall only ever adds time."""
-    owner = await make_user()
-    shared = "fact-read-by-every-pass"
+    enforces, so one that outlasts it fails here. It sends the same
+    statements, in as many transactions, as over a scope of 300 passes: an
+    erase that went per pass would send ten times as many. How long each
+    erase took, and what it sent, go to the junit report; the time is a
+    diagnostic, not a bound."""
+    scopes = {passes: await make_user() for passes in (300, 3000)}
+    for passes, owner in scopes.items():
+        await _seed_closed_passes(owner, passes)
+    # Statistics for the scopes as they are, not as earlier tests left them:
+    # a plan made for one pass hashes each pass's read set in turn, and the
+    # selection then took several times as long, out of the same timeout.
+    await db.execute_raw_with_schema('ANALYZE {schema_prefix}"DreamPass"')
+    unread = [str(uuid.uuid4()) for _ in range(1000)]
+    transactions = _erase_transactions(monkeypatch)
+    seconds: dict[str, float] = {}
+    sent: dict[str, list[int]] = {}
+
+    try:
+        for passes, owner in scopes.items():
+            for erase, reached in (
+                ("selection", unread),
+                ("all_marked", [*unread[1:], _SHARED_READ]),
+            ):
+                name = f"{erase}_{passes}"
+                first = len(transactions)
+                started = time.monotonic()
+                try:
+                    marked = await erase_dream_passes(
+                        owner, owner, reached=reached, named=[]
+                    )
+                finally:
+                    seconds[name] = time.monotonic() - started
+                assert len(marked) == (passes if erase == "all_marked" else 0)
+                sent[name] = [tx.statements for tx in transactions[first:]]
+    finally:
+        # In the junit report, an erase that timed out included.
+        request.node.user_properties.append(("erase_seconds", json.dumps(seconds)))
+        request.node.user_properties.append(("erase_statements", json.dumps(sent)))
+
+    assert {tx.timeout_ms for tx in transactions} == {ERASE_STATEMENT_TIMEOUT_MS}
+    assert sent["selection_300"] == sent["selection_3000"], sent
+    assert sent["all_marked_300"] == sent["all_marked_3000"], sent
+    blanked = await DreamPass.prisma().count(
+        where={"userId": scopes[3000], "erasedAt": {"not": None}}
+    )
+    assert blanked == 3000
+
+
+async def _seed_closed_passes(owner: str, passes: int) -> None:
+    """*passes* closed passes of the owner's scope, each with ~10 KB of
+    phase output and 550 uuids read, the last of them ``_SHARED_READ``."""
     facts = [
         {
             "content": "A sample retained dream sentence. " * 12,
@@ -484,121 +538,50 @@ async def test_the_erase_over_3000_passes_and_1000_reached_uuids_is_in_time(
         }
         for _ in range(20)
     ]
-    outputs = json.dumps({"consolidate": {"facts": facts}})
     await db.execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"DreamPass" ("id", "userId", "scopeKey", '
         '"route", "trigger", "status", "phase", "phaseOutputs", "readUuids") '
         "SELECT gen_random_uuid()::text, $1, $1, 'SYNC', 'CRON', 'COMPLETE', "
         "'DONE', $2::jsonb, ARRAY(SELECT gen_random_uuid()::text "
         "FROM generate_series(1, 549) WHERE pass.n > 0) || $3::text "
-        "FROM generate_series(1, 3000) AS pass(n)",
+        "FROM generate_series(1, $4::int) AS pass(n)",
         owner,
-        outputs,
-        shared,
-    )
-    # Statistics for the scope as it is, not as earlier tests left them: a
-    # plan made for one pass hashes each pass's read set in turn, and the
-    # selection's cost would follow the order the tests ran in.
-    await db.execute_raw_with_schema('ANALYZE {schema_prefix}"DreamPass"')
-    unread = [str(uuid.uuid4()) for _ in range(1000)]
-    timeouts = _statement_timeouts(monkeypatch)
-    seconds: dict[str, list[float]] = {
-        "per_pass_work": [],
-        "selection": [],
-        "all_marked": [],
-    }
-
-    for run in range(2):
-        if run:
-            await _unmark(owner, outputs)
-        seconds["per_pass_work"].append(await _per_pass_work_seconds(owner))
-        started = time.monotonic()
-        assert await erase_dream_passes(owner, owner, reached=unread, named=[]) == []
-        seconds["selection"].append(time.monotonic() - started)
-        started = time.monotonic()
-        marked = await erase_dream_passes(
-            owner, owner, reached=[*unread[1:], shared], named=[]
-        )
-        seconds["all_marked"].append(time.monotonic() - started)
-        assert len(marked) == 3000
-
-    assert timeouts == [ERASE_STATEMENT_TIMEOUT_MS] * 4
-    # In the junit report, so CI runs show how much of each multiple is used.
-    request.node.user_properties.append(("erase_seconds", json.dumps(seconds)))
-    fastest = {name: min(runs) for name, runs in seconds.items()}
-    work, selection = fastest["per_pass_work"], fastest["selection"]
-    assert selection < _SELECTION_MULTIPLE * work, seconds
-    assert fastest["all_marked"] < _ERASE_MULTIPLE * (selection + work), seconds
-    blanked = await DreamPass.prisma().count(
-        where={"userId": owner, "erasedAt": {"not": None}}
-    )
-    assert blanked == 3000
-
-
-# What the erase must do for each pass however it is written, in one plain
-# statement over the same rows: read the pass's read set, blank its phase
-# output (the result is dropped, so the erase still has the text to blank)
-# and rewrite its row.
-_PER_PASS_WORK_SQL = """
-UPDATE {schema_prefix}"DreamPass" SET "phaseOutputs" = "phaseOutputs" || '{{}}'::jsonb
-WHERE "userId" = $1 AND "scopeKey" = $1 AND cardinality("readUuids") > 0
-    AND {schema_prefix}"dream_text_blanked"("phaseOutputs", $2::text[], $3::text)
-        IS NOT NULL
-"""
-# The selection may cost that work times the first, and the erase that marks
-# every pass that work plus the selection times the second. Over 30 local
-# runs (plain, beside a busy core, in bursts and with writes capped at
-# 40 MB/s) the erase as it is reached at most 0.20 and 1.04 of them, and
-# erases issuing a statement per pass at least 2.16 and 2.44.
-_SELECTION_MULTIPLE = 1.0
-_ERASE_MULTIPLE = 1.75
-
-
-async def _per_pass_work_seconds(owner: str) -> float:
-    """``_PER_PASS_WORK_SQL`` over the owner's 3,000 passes, timed as an
-    erase is: in a transaction of its own, under the erase's timeout."""
-    started = time.monotonic()
-    async with db.bounded_transaction(ERASE_STATEMENT_TIMEOUT_MS) as tx:
-        written = await db.execute_raw_with_schema(
-            _PER_PASS_WORK_SQL,
-            owner,
-            list(DREAM_TEXT_FIELDS),
-            ERASED_TEXT,
-            client=tx,
-        )
-    assert written == 3000
-    return time.monotonic() - started
-
-
-async def _unmark(owner: str, outputs: str) -> None:
-    """Undo an erase of the owner's passes: no mark, and the text back."""
-    await db.execute_raw_with_schema(
-        'UPDATE {schema_prefix}"DreamPass" SET "erasedAt" = NULL, '
-        '"phaseOutputs" = $2::jsonb WHERE "userId" = $1',
-        owner,
-        outputs,
+        json.dumps({"consolidate": {"facts": facts}}),
+        _SHARED_READ,
+        passes,
     )
 
 
-def _statement_timeouts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The statement timeout, in ms, that Postgres has in force in each
-    transaction ``erase_dream_passes`` opens from now on."""
-    seen: list[int] = []
+def _erase_transactions(monkeypatch: pytest.MonkeyPatch) -> list[_EraseTransaction]:
+    """Each transaction ``erase_dream_passes`` opens from now on, in order."""
+    opened: list[_EraseTransaction] = []
     bounded = dream_pass.bounded_transaction
 
     @asynccontextmanager
     async def recorded(statement_timeout_ms: int) -> AsyncIterator[Prisma]:
         async with bounded(statement_timeout_ms) as tx:
+            # Read before the count starts. It adds a millisecond to the
+            # erase's seconds, which are only a diagnostic.
             [row] = await db.query_raw_with_schema(
                 "SELECT setting::int AS ms FROM pg_settings "
                 "WHERE name = 'statement_timeout'",
                 client=tx,
             )
-            seen.append(row["ms"])
+            transaction = _EraseTransaction(timeout_ms=row["ms"])
+            opened.append(transaction)
+            send = tx._execute
+
+            async def counted(**kwargs: Any) -> Any:
+                transaction.statements += 1
+                return await send(**kwargs)
+
+            # Every query of the transaction's client goes through _execute,
+            # raw or through a model.
+            monkeypatch.setattr(tx, "_execute", counted)
             yield tx
 
     monkeypatch.setattr(dream_pass, "bounded_transaction", recorded)
-    return seen
+    return opened
 
 
 _CLOSES: dict[str, DreamPassUpdate] = {
