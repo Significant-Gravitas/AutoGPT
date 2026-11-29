@@ -36,6 +36,9 @@ STANDALONE = ROOT / "packaging" / "standalone"
 # Licence texts of packages whose wheels ship none (add_licences).
 NOTICES = STANDALONE / "notices"
 NAME = "autogpt-shim"
+# In the --work folder, which is emptied before a build: the sign that an
+# earlier build made it.
+WORK_MARKER = ".autogpt-shim-build"
 
 # The Python inside the build, as uv names it. uv checks the download
 # against a hash built into that uv release (packaging/standalone/tools.txt).
@@ -294,8 +297,16 @@ def main() -> None:
     target = this_target()
     work: Path = args.work.resolve()
     if work.exists():
+        # Emptied only when it is an earlier build's, or holds nothing: a
+        # mistaken `--work .` must not take a folder of the person's with it.
+        if any(work.iterdir()) and not (work / WORK_MARKER).is_file():
+            raise SystemExit(
+                f"{work} holds files this script didn't put there, so it is not emptied. "
+                "Give --work an empty folder, or an earlier build's."
+            )
         shutil.rmtree(work)
     work.mkdir(parents=True)
+    (work / WORK_MARKER).write_text("scripts/build_standalone.py made this folder.\n", "utf-8")
 
     python = make_environment(work, target)
     folder = build(python, work, target)

@@ -211,7 +211,10 @@ def test_the_build_holds_what_the_package_needs() -> None:
     """requirements.txt is resolved from pyproject.toml. A requirement added
     there and not here would be missing from the download, and found by a
     person, since the package is installed into the build without its
-    requirements."""
+    requirements.
+
+    By name only. Which of them a target gets is their markers' business,
+    and each target's build is run (scripts/check_standalone.py)."""
     with (ROOT / "pyproject.toml").open("rb") as file:
         requirements = tomllib.load(file)["project"]["dependencies"]
 

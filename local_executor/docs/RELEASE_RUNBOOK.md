@@ -127,8 +127,9 @@ committed, and never created or exported by a coding agent.
 
 To rehearse, run the workflow by hand. A run by hand never publishes:
 it builds every download, runs each one and lists their hashes, and
-stops there. GitHub offers a run by hand only once the workflow file is
-on the default branch (`master`):
+stops there, before the release job. So the first tag is also that
+job's first run. GitHub offers a run by hand only once the workflow file
+is on the default branch (`master`):
 
 ```bash
 gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT --ref dev

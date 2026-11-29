@@ -246,12 +246,17 @@ def _self_check() -> int:
 
 
 def _inherited_by_children() -> dict[str, Any]:
-    """What the build's loader set that a child process would still get."""
+    """What the build's loader set that a child process would still get:
+    the variables restore_environment_for_children knows of, and any other
+    whose value names the build's folder, which a hook added to the build
+    later might set."""
+    bundle = getattr(sys, "_MEIPASS", None)
     left: dict[str, Any] = {
-        name: os.environ[name]
-        for name in sorted(os.environ)
+        name: value
+        for name, value in sorted(os.environ.items())
         if name in ("LD_LIBRARY_PATH", "LD_LIBRARY_PATH_ORIG", "TCL_LIBRARY", "TK_LIBRARY")
         or name.upper().startswith("_PYI_")
+        or (bundle and bundle in value)
     }
     if sys.platform == "win32":
         import ctypes

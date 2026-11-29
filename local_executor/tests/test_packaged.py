@@ -16,6 +16,7 @@ the commands, on a Python and packaged, and the helper that stands in for
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -431,6 +432,7 @@ async def test_a_packaged_shim_without_the_driver_names_no_package_manager(
     assert driver.COMPUTER_USE_PACKAGED in missing.value.message
     assert "pipx" not in missing.value.message
     assert "cua_driver_path" in missing.value.message
+    assert "COMPUTER_USE.md#turning-it-on" in missing.value.message
 
 
 def test_a_packaged_shims_doctor_names_no_package_manager(
@@ -498,5 +500,5 @@ def test_only_packaged_starts_a_process_with_the_interpreter() -> None:
     }
     for name in ("install.py", "audit.py"):
         text = (package / name).read_text(encoding="utf-8")
-        for option in ('"-m"', '"-c"', '"-I"'):
-            assert option not in text, f"{name} passes {option} to sys.executable"
+        passed = re.findall(r"""["']-[mcI]["']""", text)
+        assert not passed, f"{name} passes {passed} to a program it starts"

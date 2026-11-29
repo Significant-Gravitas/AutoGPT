@@ -81,13 +81,19 @@ def computer_use_install(platform: str | None = None) -> str:
 
 # The hint for the computer this runs on.
 COMPUTER_USE_INSTALL = computer_use_install()
+# Where docs/COMPUTER_USE.md says how to turn computer use on, for a
+# message read on a computer that has the download and not the docs.
+COMPUTER_USE_GUIDE = (
+    "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/docs/"
+    "COMPUTER_USE.md#turning-it-on"
+)
 # For a packaged shim (packaged.py), which has no environment to add
 # packages to: the driver is installed on its own, and found on PATH or by
 # the setting. Worded to follow "not installed" in each place that says it.
 COMPUTER_USE_PACKAGED = (
     f"{DRIVER_NAME} {REVIEWED_DRIVER_VERSION} is not part of this download of the local "
     f"executor: install it so that `{DRIVER_NAME}` is on PATH, or name it with "
-    "`cua_driver_path` in config.toml"
+    f"`cua_driver_path` in config.toml ({COMPUTER_USE_GUIDE})"
 )
 
 
@@ -947,6 +953,7 @@ def _retrieved(task: asyncio.Future[Any]) -> None:
 
 
 __all__ = [
+    "COMPUTER_USE_GUIDE",
     "COMPUTER_USE_INSTALL",
     "COMPUTER_USE_PACKAGED",
     "COMPUTER_USE_PACKAGES",
