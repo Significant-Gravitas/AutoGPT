@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""Prove the one-command install by running it the way a person does.
+
+    python scripts/prove_install_script.py            # this checkout's companion
+    python scripts/prove_install_script.py --pinned   # the companion the script pins
+
+The platform's Local PC setup card shows one command per operating system,
+and the scripts those commands run are in the frontend's public/local-pc/
+folder. This serves that folder on 127.0.0.1 and runs the card's own
+command against it: `curl ... | sh` on macOS and Linux, `irm ... | iex` on
+Windows, in a PowerShell under the Restricted execution policy (the default
+on Windows). Every file is served as application/octet-stream, the type a
+deployment gives a .ps1, which says nothing about the file being text.
+
+Without --pinned it installs this checkout's own package (through
+AUTOGPT_SHIM_INSTALL_SPEC), runs the command again, turns computer use on
+and off, has the companion write its autostart entry, and checks that the
+script refuses what it should.
+
+It installs into the home folder of whoever runs it: CI runs it on a
+throwaway runner. On macOS and Linux, --sandbox DIR keeps a run inside DIR.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import functools
+import http.server
+import os
+import plistlib
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+WINDOWS = sys.platform == "win32"
+REPOSITORY = Path(__file__).resolve().parents[2]
+PUBLIC = REPOSITORY / "autogpt_platform" / "frontend" / "public"
+PACKAGE = REPOSITORY / "local_executor"
+SCRIPT = "local-pc/install.ps1" if WINDOWS else "local-pc/install.sh"
+COMPANION = "autogpt-local-executor"
+FAILED = "AutoGPT Local PC install failed:"
+IN_ACTIONS = bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+# ── What is served, and the command that fetches it ──────────────────────────
+
+
+class _NoTextType(http.server.SimpleHTTPRequestHandler):
+    def guess_type(self, path):
+        return "application/octet-stream"
+
+    def log_message(self, format, *args):
+        pass
+
+
+@contextlib.contextmanager
+def served(folder: Path) -> Iterator[str]:
+    """`folder` over HTTP on this computer; yields the address."""
+    handler = functools.partial(_NoTextType, directory=str(folder))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@contextlib.contextmanager
+def served_changed(change: Callable[[str], str]) -> Iterator[str]:
+    """A copy of the script with `change` made to it, served the same way."""
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder, SCRIPT)
+        copy.parent.mkdir(parents=True)
+        text = (PUBLIC / SCRIPT).read_bytes().decode("ascii")
+        changed = change(text)
+        if changed == text:
+            raise SystemExit("NOT PROVED: the change to the script changed nothing")
+        copy.write_bytes(changed.encode("ascii"))
+        with served(Path(folder)) as address:
+            yield address
+
+
+def card_command(address: str, *options: str) -> str:
+    """The setup card's command for this OS (LocalExecutorSetup/helpers.ts)."""
+    if WINDOWS:
+        return f"irm '{address}/{SCRIPT}' | iex"
+    shell = " ".join(["sh", "-s", "--", *options]) if options else "sh"
+    return f"curl -fsSL '{address}/{SCRIPT}' | {shell}"
+
+
+def run(argv: list[str], env: dict[str, str], *, shown: str = "") -> tuple[int, str]:
+    """Run `argv`, showing what it prints; its exit status and that text."""
+    print(f"  $ {shown or shlex.join(argv)}", flush=True)
+    process = subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    said = []
+    assert process.stdout is not None
+    for line in process.stdout:
+        print(f"  | {line.rstrip()}", flush=True)
+        said.append(line)
+    return process.wait(), "".join(said)
+
+
+def install(
+    address: str,
+    env: dict[str, str],
+    *options: str,
+    host: str = "powershell.exe",
+    then: str = "",
+) -> tuple[int, str]:
+    """Run the card's command, and `then` after it in the same shell."""
+    line = card_command(address, *options) + (f"; {then}" if then else "")
+    if WINDOWS:
+        policy = ["-NoProfile", "-ExecutionPolicy", "Restricted"]
+        return run([host, *policy, "-Command", line], env, shown=f"{host}> {line}")
+    return run(["sh", "-c", line], env, shown=line)
+
+
+# ── Where an install lands ───────────────────────────────────────────────────
+
+
+def expect(holds: object, what: str) -> None:
+    if not holds:
+        raise SystemExit(f"NOT PROVED: {what}")
+    print(f"  ok: {what}", flush=True)
+
+
+@contextlib.contextmanager
+def stage(title: str) -> Iterator[None]:
+    print(f"::group::{title}" if IN_ACTIONS else f"\n== {title}", flush=True)
+    try:
+        yield
+    finally:
+        if IN_ACTIONS:
+            print("::endgroup::", flush=True)
+
+
+def home_of(env: dict[str, str]) -> Path:
+    return Path(env["USERPROFILE"] if WINDOWS else env["HOME"])
+
+
+def data_folder(env: dict[str, str]) -> Path:
+    """The installer's own folder: its copy of uv, and its working folder."""
+    if WINDOWS:
+        return Path(env["LOCALAPPDATA"]) / COMPANION
+    return Path(env.get("XDG_DATA_HOME") or home_of(env) / ".local" / "share") / COMPANION
+
+
+def commands_folder(env: dict[str, str]) -> Path:
+    """Where uv puts `autogpt-shim` unless told otherwise."""
+    named = env.get("UV_TOOL_BIN_DIR") or env.get("XDG_BIN_HOME")
+    return Path(named) if named else home_of(env) / ".local" / "bin"
+
+
+def with_path(env: dict[str, str], folder: Path, *, on: bool) -> dict[str, str]:
+    """`env` as a terminal that has `folder` on its PATH, or one that doesn't."""
+    kept = [
+        entry
+        for entry in env.get("PATH", "").split(os.pathsep)
+        if entry and os.path.normcase(os.path.normpath(entry)) != os.path.normcase(str(folder))
+    ]
+    return {**env, "PATH": os.pathsep.join([str(folder), *kept] if on else kept)}
+
+
+class Installed:
+    """What the script installed with `env`, read back from disk and from uv."""
+
+    def __init__(self, env: dict[str, str]) -> None:
+        self.env = env
+        copies = sorted(data_folder(env).glob("uv/*/uv.exe" if WINDOWS else "uv/*/uv"))
+        expect(len(copies) == 1, f"the installer keeps one copy of uv ({copies})")
+        self.uv = copies[0]
+        self.commands = Path(self.ask("tool", "dir", "--bin"))
+        self.environment = Path(self.ask("tool", "dir")) / COMPANION
+        self.shim = self.commands / ("autogpt-shim.exe" if WINDOWS else "autogpt-shim")
+        self.python = self.environment / ("Scripts/python.exe" if WINDOWS else "bin/python")
+
+    def ask(self, *arguments: str) -> str:
+        answered = subprocess.run(
+            [str(self.uv), *arguments],
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        expect(answered.returncode == 0, f"uv {' '.join(arguments)} answers ({answered.stderr})")
+        return answered.stdout.strip()
+
+    def version(self) -> str:
+        status, said = run([str(self.shim), "--version"], self.env)
+        expect(status == 0 and said.startswith("autogpt-shim "), f"{self.shim} --version answers")
+        return said.strip()
+
+    def has_computer_use(self) -> bool:
+        status, _ = run([str(self.python), "-c", "import cua_driver"], self.env)
+        return status == 0
+
+    def expect_one_install(self) -> None:
+        tools = [line for line in self.ask("tool", "list").splitlines() if not line.startswith("-")]
+        expect(
+            len(tools) == 1 and tools[0].startswith(f"{COMPANION} "),
+            f"uv lists one install of the companion ({tools})",
+        )
+        left = sorted(path.name for path in data_folder(self.env).iterdir())
+        expect(
+            "uv" in left and not [name for name in left if name.startswith(".install.")],
+            f"the installer's folder holds its uv and no working folder ({left})",
+        )
+
+    def expect_a_python_of_uvs_own(self) -> None:
+        """The system's Python is never used, so every install runs the same one."""
+        config = (self.environment / "pyvenv.cfg").read_text(encoding="utf-8")
+        settings = dict(line.split(" = ", 1) for line in config.splitlines() if " = " in line)
+        downloaded = self.ask("python", "dir")
+        home = settings.get("home", "")
+        expect(
+            os.path.normcase(downloaded) in os.path.normcase(home),
+            f"the install's Python is one uv downloaded ({home})",
+        )
+        version = settings.get("version_info", "")
+        expect(version.startswith("3.12."), f"it is Python 3.12 ({version})")
+
+
+# ── The autostart entry ──────────────────────────────────────────────────────
+
+_TASK = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+
+
+def autostart_program(entry: Path) -> str:
+    """The program the autostart entry `entry` starts."""
+    if entry.suffix == ".plist":
+        with open(entry, "rb") as file:
+            return plistlib.load(file)["ProgramArguments"][0]
+    if entry.suffix == ".service":
+        for line in entry.read_text(encoding="utf-8").splitlines():
+            if line.startswith("ExecStart="):
+                # systemd doubles % and $, and quotes words as a shell does.
+                words = line.removeprefix("ExecStart=").replace("%%", "%").replace("$$", "$")
+                return shlex.split(words)[0]
+        raise SystemExit(f"NOT PROVED: {entry} has an ExecStart line")
+    command = ElementTree.parse(entry).getroot().find(f".//{_TASK}Exec/{_TASK}Command")
+    expect(command is not None and command.text, f"{entry} names a command")
+    assert command is not None and command.text is not None
+    return command.text.strip().strip('"')
+
+
+def prove_autostart(installed: Installed) -> None:
+    with stage("The autostart entry names a program that is there"):
+        # As in a new terminal, which has the commands' folder on its PATH.
+        env = with_path(installed.env, installed.commands, on=True)
+        status, said = run([str(installed.shim), "install"], env)
+        expect(status == 0, "autogpt-shim install writes the entry")
+        wrote = re.search(r"^Wrote autostart entry: (.+)$", said, re.MULTILINE)
+        expect(wrote, "it says where it wrote the entry")
+        assert wrote is not None
+        program = Path(autostart_program(Path(wrote.group(1).strip())))
+        expect(program.is_file(), f"the entry starts a file that exists ({program})")
+        status, said = run([str(program), "--version"], installed.env)
+        expect(status == 0 and said.startswith("autogpt-shim "), "that program is the companion")
+
+
+# ── What the script refuses ──────────────────────────────────────────────────
+
+
+def expect_refused(status: int, said: str, sentence: str) -> None:
+    expect(status != 0, "the command fails")
+    expect(FAILED in said and sentence in said, f'it says why: "{sentence}"')
+
+
+def reversed_checksums(script: str) -> str:
+    return re.sub(r"\b[0-9a-f]{64}\b", lambda found: found.group(0)[::-1], script)
+
+
+def unreachable_downloads(script: str) -> str:
+    # Nothing listens on port 1, so the download is refused at once.
+    return script.replace(
+        "https://github.com/astral-sh/uv/releases/download", "https://127.0.0.1:1"
+    )
+
+
+def prove_refusals(address: str, env: dict[str, str], installed: Installed) -> None:
+    before = installed.version()
+
+    with stage("A setting that says neither yes nor no is refused"):
+        status, said = install(address, {**env, "AUTOGPT_SHIM_INSTALL_COMPUTER_USE": "maybe"})
+        expect_refused(status, said, "says neither yes nor no")
+
+    with stage("A requirement for another package is refused"):
+        status, said = install(address, {**env, "AUTOGPT_SHIM_INSTALL_SPEC": "requests"})
+        expect_refused(status, said, "does not start with the package's name")
+
+    if WINDOWS:
+        with stage("A processor with no build is refused"):
+            other = {**env, "PROCESSOR_ARCHITECTURE": "x86"}
+            other.pop("PROCESSOR_ARCHITEW6432", None)
+            status, said = install(address, other)
+            expect_refused(status, said, "has no build for Windows on x86")
+
+    # With no copy of uv yet, so that the script has to download one.
+    variable = "LOCALAPPDATA" if WINDOWS else "XDG_DATA_HOME"
+    for title, change, sentence in (
+        ("A download that fails its checksum", reversed_checksums, "pinned checksum"),
+        ("A download that cannot be reached", unreachable_downloads, "could not download"),
+    ):
+        with stage(f"{title} is refused, and nothing is left behind"):
+            with tempfile.TemporaryDirectory() as empty, served_changed(change) as changed:
+                status, said = install(changed, {**env, variable: empty})
+                expect_refused(status, said, sentence)
+                left = [path for path in Path(empty).rglob("*") if path.is_file()]
+                expect(not left, f"no file is left in the installer's folder ({left})")
+
+    with stage("The install that was there is untouched"):
+        expect(installed.version() == before, f"it is still {before}")
+
+
+# ── The whole proof ──────────────────────────────────────────────────────────
+
+
+def profile_names(env: dict[str, str], folder: Path) -> bool:
+    """Whether a shell profile, or on Windows the account's PATH, has `folder`."""
+    if WINDOWS:
+        import winreg
+
+        machine = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+        entries: list[str] = []
+        for root, name in (
+            (winreg.HKEY_CURRENT_USER, "Environment"),
+            (winreg.HKEY_LOCAL_MACHINE, machine),
+        ):
+            with winreg.OpenKey(root, name) as key:
+                try:
+                    value, _kind = winreg.QueryValueEx(key, "Path")
+                except FileNotFoundError:
+                    continue
+            entries += [os.path.expandvars(entry).rstrip("\\") for entry in value.split(";")]
+        return os.path.normcase(str(folder)) in [os.path.normcase(entry) for entry in entries]
+    home = home_of(env)
+    profiles = [home / name for name in (".bashrc", ".bash_profile", ".profile", ".zshenv")]
+    return any(
+        str(folder) in profile.read_text(encoding="utf-8", errors="replace")
+        for profile in profiles
+        if profile.is_file()
+    )
+
+
+def prove_checkout(address: str, env: dict[str, str]) -> None:
+    env = {**env, "AUTOGPT_SHIM_INSTALL_SPEC": f"{COMPANION} @ {PACKAGE.as_uri()}"}
+    commands = commands_folder(env)
+    new_terminal = with_path(env, commands, on=False)
+
+    with stage("First install, in a terminal that has never seen the companion"):
+        # On Windows the script puts the folder on this window's PATH, so the
+        # next command in the same window finds the companion.
+        then = "autogpt-shim --version" if WINDOWS else ""
+        status, said = install(address, new_terminal, then=then)
+        expect(status == 0, "the command succeeds")
+        installed = Installed(env)
+        expect(
+            str(installed.shim) in said, f"it prints the companion's full path ({installed.shim})"
+        )
+        expect("go back to AutoGPT" in said, "it sends the person back to AutoGPT")
+        if WINDOWS:
+            expect("works in this window now" in said, "it says this window needs no restart")
+            after = said.split("go back to AutoGPT", 1)[1]
+            expect(installed.version() in after, "the next command in that window found it")
+        else:
+            expect("Open a new terminal" in said, "it says a new terminal is needed")
+            installed.version()
+        expect(profile_names(env, installed.commands), "new terminals get the folder on PATH")
+        expect(not installed.has_computer_use(), "computer use is not included by default")
+        installed.expect_one_install()
+        installed.expect_a_python_of_uvs_own()
+
+    with stage("Second run, in a terminal that has the folder on its PATH"):
+        status, said = install(address, with_path(env, commands, on=True), host="pwsh.exe")
+        expect(status == 0, "the command succeeds again")
+        expect("no new" in said, "it says no new terminal is needed")
+        installed = Installed(env)
+        installed.version()
+        installed.expect_one_install()
+
+    with stage("Computer use, asked for"):
+        if WINDOWS:
+            status, said = install(address, {**env, "AUTOGPT_SHIM_INSTALL_COMPUTER_USE": "1"})
+        else:
+            status, said = install(address, env, "--computer-use")
+        expect(status == 0, "the command succeeds")
+        expect(installed.has_computer_use(), "cua-driver can be imported in the install")
+        installed.expect_one_install()
+
+    with stage("An update keeps computer use"):
+        status, said = install(address, env)
+        expect(status == 0, "the plain command succeeds")
+        expect("Keeping computer use" in said, "it says it keeps computer use")
+        expect(installed.has_computer_use(), "cua-driver can still be imported")
+
+    with stage("Computer use, turned off by the variable"):
+        status, said = install(address, {**env, "AUTOGPT_SHIM_INSTALL_COMPUTER_USE": "0"})
+        expect(status == 0, "the command succeeds")
+        expect(not installed.has_computer_use(), "cua-driver is gone from the install")
+        installed.expect_one_install()
+
+    prove_autostart(installed)
+    prove_refusals(address, env, installed)
+
+
+def folder_size(folder: Path) -> int:
+    return sum(path.lstat().st_size for path in folder.rglob("*") if path.is_file())
+
+
+def prove_pinned(address: str, env: dict[str, str]) -> None:
+    with stage("The companion the script pins installs"):
+        started = time.monotonic()
+        status, _said = install(address, with_path(env, commands_folder(env), on=False))
+        expect(status == 0, f"the command succeeds ({time.monotonic() - started:.0f} s)")
+        installed = Installed(env)
+        installed.version()
+        installed.expect_one_install()
+        installed.expect_a_python_of_uvs_own()
+        for name, folder in (
+            ("the installer's uv", data_folder(env)),
+            ("the companion's environment", installed.environment),
+        ):
+            print(f"  {name}: {folder_size(folder) / 1e6:.0f} MB in {folder}")
+
+
+def sandboxed(env: dict[str, str], folder: Path) -> dict[str, str]:
+    if WINDOWS:
+        raise SystemExit("--sandbox is for macOS and Linux: on Windows, PATH is in the registry.")
+    folder = folder.resolve()
+    (folder / "home").mkdir(parents=True, exist_ok=True)
+    return {
+        **env,
+        "HOME": str(folder / "home"),
+        "SHELL": "/bin/bash",
+        "XDG_DATA_HOME": str(folder / "data"),
+        "XDG_CONFIG_HOME": str(folder / "config"),
+        "XDG_STATE_HOME": str(folder / "state"),
+        "XDG_CACHE_HOME": str(folder / "cache"),
+        "UV_TOOL_DIR": str(folder / "tools"),
+        "UV_TOOL_BIN_DIR": str(folder / "bin"),
+        "UV_PYTHON_INSTALL_DIR": str(folder / "python"),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--pinned", action="store_true", help="install what the script pins")
+    parser.add_argument("--sandbox", type=Path, help="keep everything inside this folder")
+    arguments = parser.parse_args()
+
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.upper().startswith("AUTOGPT_SHIM_")
+    }
+    if arguments.sandbox:
+        env = sandboxed(env, arguments.sandbox)
+    elif not WINDOWS:
+        # uv writes the profile of the shell this names.
+        env["SHELL"] = "/bin/bash"
+    with served(PUBLIC) as address:
+        if arguments.pinned:
+            prove_pinned(address, env)
+        else:
+            prove_checkout(address, env)
+    print("\nPROVED", flush=True)
+
+
+if __name__ == "__main__":
+    main()

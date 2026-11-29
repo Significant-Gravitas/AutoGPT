@@ -1,7 +1,8 @@
 name: Local Executor - CI
 
 # The Local PC companion (local_executor/) is a standalone package. It runs on
-# users' machines, so it is tested on every OS it supports.
+# users' machines, so it is tested on every OS it supports. So are the scripts
+# that install it there, which the frontend serves from public/local-pc/.
 
 on:
   push:
@@ -10,11 +11,13 @@ on:
       - ".github/workflows/local-executor-ci.yml"
       - ".pre-commit-config.yaml" # the Ruff version the lint job runs
       - "local_executor/**"
+      - "autogpt_platform/frontend/public/local-pc/**" # the install scripts
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
       - ".pre-commit-config.yaml"
       - "local_executor/**"
+      - "autogpt_platform/frontend/public/local-pc/**"
   workflow_dispatch:
 
 permissions:
@@ -165,3 +168,88 @@ jobs:
         run: |
           coverage run -m pytest tests/ -v
           coverage report -m
+
+  # The setup card's one command, run as a person runs it, against the
+  # scripts served as a deployment serves them. It installs the checkout's
+  # own package, so a change to the package is proved with the scripts too.
+  install-script:
+    name: install script (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # For the proof alone. What the script installs runs on a Python that
+      # uv downloads, which the proof checks.
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install with the setup card's command and check the install
+        run: python scripts/prove_install_script.py
+
+  # The same command with nothing overridden: the companion the scripts pin
+  # can still be fetched and built.
+  install-script-pinned:
+    name: install script (pinned companion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned companion with the setup card's command
+        run: python scripts/prove_install_script.py --pinned
+
+  lint-install-scripts:
+    name: lint (install scripts)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: autogpt_platform/frontend/public/local-pc
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Both linters come with the runner image.
+      - name: shellcheck install.sh
+        shell: bash
+        run: |
+          shellcheck --version
+          shellcheck --shell=sh install.sh
+
+      # People pipe the script to `sh`, whichever shell that is.
+      - name: Parse install.sh with dash and with bash as sh
+        shell: bash
+        run: |
+          dash -n install.sh
+          bash --posix -n install.sh
+
+      # Write-Host is how the script speaks to the person in the window it
+      # runs in. Write-Output would put its text into the output of whatever
+      # ran `iex`.
+      - name: PSScriptAnalyzer install.ps1
+        shell: pwsh
+        run: |
+          Get-Module -ListAvailable PSScriptAnalyzer | Format-Table Name, Version
+          $found = @(Invoke-ScriptAnalyzer -Path install.ps1 -Severity Warning, Error -ExcludeRule PSAvoidUsingWriteHost)
+          $found | Format-List RuleName, Severity, Line, Message
+          if ($found.Count -gt 0) { exit 1 }
