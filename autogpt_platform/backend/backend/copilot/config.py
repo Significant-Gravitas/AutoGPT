@@ -55,6 +55,29 @@ _DEFAULT_SIMULATION_MODEL = "google/gemini-2.5-flash-lite"
 # Ollama's OpenAI shim — no ``anthropic/`` slugs there).
 _DEFAULT_FAST_ADVANCED_MODEL = "anthropic/claude-opus-5-5"
 
+# Vendor prefixes that exist in the OpenRouter catalog (i.e. accepted by the
+# cloud transports and rejected by Ollama's OpenAI shim). Kept as an explicit
+# set rather than detecting any '/' so a custom registry path
+# ('myregistry.io/foo') used as a model name isn't taken for a cloud slug.
+_CLOUD_VENDOR_PREFIXES = (
+    "openai/",
+    "anthropic/",
+    "google/",
+    "meta-llama/",
+    "mistralai/",
+    "deepseek/",
+    "qwen/",
+    "x-ai/",
+    "cohere/",
+)
+
+
+def is_cloud_vendor_slug(model: str) -> bool:
+    """Whether ``model`` names a cloud vendor's model, which a local server
+    doesn't have. Bare tags and custom registry paths don't."""
+    return model.startswith(_CLOUD_VENDOR_PREFIXES)
+
+
 TransportName = Literal["subscription", "openrouter", "direct_anthropic", "local"]
 CopilotLlmAuthProvider = Literal["platform", "codex", "microsoft_365_copilot"]
 
@@ -94,8 +117,10 @@ class TransportProfile(BaseModel):
     api_key_fallback_envs: tuple[str, ...]
     # When True, ``title_model`` / ``simulation_model`` left at their cloud
     # defaults are overridden to ``fast_standard_model`` so operators don't
-    # have to set every CHAT_*_MODEL slug. Cloud transports leave them
-    # alone — operators can mix providers per field if they want.
+    # have to set every CHAT_*_MODEL slug, and ``backend.util.clients.helper_model``
+    # does the same, per call, for platform helpers that name their own model.
+    # Cloud transports leave them alone — operators can mix providers per
+    # field if they want.
     inherit_fast_model_for_aux: bool
     # Free-form provider string persisted to ``PlatformCostLog.provider`` for
     # rows attributable to this transport. Kept on the profile so the
@@ -1296,33 +1321,13 @@ class ChatConfig(BaseSettings):
         if not self.transport.inherit_fast_model_for_aux:
             return self
 
-        # Vendor prefixes that exist in the OpenRouter catalog (i.e.
-        # accepted by the cloud transports and rejected by Ollama's
-        # OpenAI shim). Kept as an explicit set rather than detecting
-        # any '/' so a custom registry path ('myregistry.io/foo') used
-        # as a model name doesn't get silently rewritten.
-        _CLOUD_VENDOR_PREFIXES = (
-            "openai/",
-            "anthropic/",
-            "google/",
-            "meta-llama/",
-            "mistralai/",
-            "deepseek/",
-            "qwen/",
-            "x-ai/",
-            "cohere/",
-        )
-
-        def _is_cloud_default(value: str, default: str) -> bool:
-            return value == default or value.startswith(_CLOUD_VENDOR_PREFIXES)
-
         for field_name, default in (
             ("title_model", _DEFAULT_TITLE_MODEL),
             ("simulation_model", _DEFAULT_SIMULATION_MODEL),
             ("fast_advanced_model", _DEFAULT_FAST_ADVANCED_MODEL),
         ):
             current = getattr(self, field_name)
-            if _is_cloud_default(current, default):
+            if current == default or is_cloud_vendor_slug(current):
                 object.__setattr__(self, field_name, self.fast_standard_model)
             elif "/" in current:
                 logger.warning(

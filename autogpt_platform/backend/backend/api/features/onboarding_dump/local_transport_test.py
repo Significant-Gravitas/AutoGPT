@@ -1,0 +1,163 @@
+"""Self-hosted on a local model server (``CHAT_USE_LOCAL``), the brain dump's
+model calls reach that server's model (#17523).
+
+Their settings default to cloud models the server doesn't have, and it answers
+those with a 404: every short answer came back "We couldn't check what you told
+us just now", and the greeting and recommendations fell back to their defaults.
+Each test runs a real caller over HTTP against a server that has the operator's
+chat model and nothing else, unless the test gives it another.
+"""
+
+import json
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock
+
+import pytest
+from prisma.enums import BrainDumpInputMode
+from pytest_mock import MockerFixture
+
+from backend.api.features.experts.models import Expert
+from backend.api.features.onboarding_dump import (
+    intro,
+    quality,
+    recommend,
+    recommend_experts,
+)
+from backend.util.local_model_test_helpers import (
+    LOCAL_MODEL,
+    LocalModelServer,
+    local_transport,
+)
+
+# Under ``quality.CLEAR_PASS_WORDS``, so only the judge can let it through.
+SHORT_ANSWER = "Automate my Shopify refund emails"
+TRANSCRIPT = "I sell candles on Shopify and answer refund emails in Gmail all day."
+PROVIDERS = {"shopify": "Online store", "gmail": "Email"}
+PICKS = {"providers": [{"provider": "shopify", "reason": "You sell on Shopify."}]}
+GREETING = {
+    "greeting": "You have a refunds problem, and I'm putting a team on it.",
+    "prompts": [
+        {"title": f"Answer refund email {i} for your Shopify store", "prompt": "Do it."}
+        for i in range(5)
+    ],
+}
+SAM = Expert(
+    id="tpl-sam",
+    name="Sam",
+    avatar_url=None,
+    role="Support",
+    tagline="Sam answers your customers.",
+    bio=None,
+    skills=[],
+    identity="",
+    voice_preferences="",
+    boundaries="",
+    protected_soul_rules=[],
+    is_template=True,
+    source_template_id=None,
+    is_archived=False,
+    workflows=[],
+)
+
+
+@pytest.fixture
+async def local_model() -> AsyncIterator[LocalModelServer]:
+    async with local_transport() as server:
+        yield server
+
+
+async def test_a_short_answer_is_judged_by_the_local_model(
+    local_model: LocalModelServer,
+):
+    local_model.replies[LOCAL_MODEL] = '{"usable": true}'
+
+    verdict = await quality.check_transcript_quality(
+        SHORT_ANSWER, input_mode=BrainDumpInputMode.typed
+    )
+
+    assert verdict is None
+    assert local_model.models == [LOCAL_MODEL]
+
+
+async def test_the_greeting_is_written_by_the_local_model(
+    local_model: LocalModelServer, mocker: MockerFixture
+):
+    mocker.patch.object(intro, "known_providers", return_value=PROVIDERS)
+    mocker.patch.object(intro, "_fetch_langfuse_prompt", AsyncMock(return_value=None))
+    local_model.replies[LOCAL_MODEL] = json.dumps(GREETING)
+
+    greeting, prompts = await intro.generate_intro(TRANSCRIPT)
+
+    assert greeting == GREETING["greeting"]
+    assert [p.title for p in prompts] == [p["title"] for p in GREETING["prompts"]]
+    assert local_model.models == [LOCAL_MODEL]
+
+
+async def test_the_greeting_s_backup_asks_the_local_model_too(
+    local_model: LocalModelServer, mocker: MockerFixture
+):
+    # Too few tasks to use, so the backup gets its turn: both name the one
+    # model there is.
+    mocker.patch.object(intro, "known_providers", return_value=PROVIDERS)
+    mocker.patch.object(intro, "_fetch_langfuse_prompt", AsyncMock(return_value=None))
+    short = {**GREETING, "prompts": GREETING["prompts"][:2]}
+    local_model.replies[LOCAL_MODEL] = json.dumps(short)
+
+    greeting, prompts = await intro.generate_intro(TRANSCRIPT)
+
+    assert (greeting, prompts) == (GREETING["greeting"], intro.fallback_prompts())
+    assert local_model.models == [LOCAL_MODEL, LOCAL_MODEL]
+
+
+async def test_integrations_are_picked_by_the_local_model(
+    local_model: LocalModelServer, mocker: MockerFixture
+):
+    mocker.patch.object(recommend, "known_providers", return_value=PROVIDERS)
+    local_model.replies[LOCAL_MODEL] = json.dumps(PICKS)
+
+    picks = await recommend.generate_recommendations(TRANSCRIPT)
+
+    assert [p.provider for p in picks] == ["shopify"]
+    assert local_model.models == [LOCAL_MODEL]
+
+
+async def test_the_team_is_proposed_by_the_local_model(local_model: LocalModelServer):
+    local_model.replies[LOCAL_MODEL] = json.dumps(
+        {
+            "diagnosis": "You have a support problem.",
+            "experts": [{"template_id": SAM.id, "reason": "Refunds eat your day."}],
+            "raise_suggestion": None,
+        }
+    )
+
+    team = await recommend_experts.generate_expert_recommendations(
+        TRANSCRIPT, user_role=None, pain_points=[], templates=[SAM]
+    )
+
+    assert (team.source, team.diagnosis) == ("llm", "You have a support problem.")
+    assert [expert.template_id for expert in team.experts] == [SAM.id]
+    assert local_model.models == [LOCAL_MODEL]
+
+
+@pytest.mark.parametrize(
+    "judge_model", ["judge-pick:3b", "hf.co/acme/judge-GGUF:Q4_K_M"]
+)
+async def test_a_local_model_the_operator_set_is_used_as_set(
+    local_model: LocalModelServer, mocker: MockerFixture, judge_model: str
+):
+    """Only a cloud slug gives way to the chat model: the judge keeps the
+    operator's tag or registry path, while the recommendations, left at their
+    cloud default, get the chat model."""
+    mocker.patch.object(quality, "_MODEL", judge_model)
+    mocker.patch.object(recommend, "known_providers", return_value=PROVIDERS)
+    local_model.replies[judge_model] = '{"usable": true}'
+    local_model.replies[LOCAL_MODEL] = json.dumps(PICKS)
+
+    verdict = await quality.check_transcript_quality(
+        SHORT_ANSWER, input_mode=BrainDumpInputMode.typed
+    )
+    picks = await recommend.generate_recommendations(TRANSCRIPT)
+
+    assert verdict is None
+    assert [p.provider for p in picks] == ["shopify"]
+    assert local_model.models == [judge_model, LOCAL_MODEL]

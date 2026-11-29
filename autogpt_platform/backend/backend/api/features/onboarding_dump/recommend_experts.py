@@ -26,7 +26,7 @@ from backend.api.features.onboarding_dump.models import (
     RecommendedExpert,
 )
 from backend.api.features.onboarding_dump.structured import request_json
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ async def generate_expert_recommendations(
         try:
             reply = await request_json(
                 client,
-                model=_MODEL,
+                model=helper_model(_MODEL),
                 prompt=prompt,
                 temperature=0.2,
                 max_tokens=2000,

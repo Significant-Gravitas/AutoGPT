@@ -24,7 +24,7 @@ from backend.api.features.onboarding_dump.providers import (
     provider_lines,
 )
 from backend.api.features.onboarding_dump.structured import NO_REASONING
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 from backend.util.langfuse_prompts import (
     get_langfuse_prompt_client,
     langfuse_prompts_configured,
@@ -198,8 +198,8 @@ async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
     instructions = await _fetch_langfuse_prompt() or _LOCAL_PROMPT
     content = f"{_integrations_block()}{instructions}{text}"
     reply = await race(
-        Attempt(model=_MODEL, timeout=_TIMEOUT_SECONDS),
-        Attempt(model=_BACKUP_MODEL, timeout=_BACKUP_TIMEOUT_SECONDS),
+        Attempt(model=helper_model(_MODEL), timeout=_TIMEOUT_SECONDS),
+        Attempt(model=helper_model(_BACKUP_MODEL), timeout=_BACKUP_TIMEOUT_SECONDS),
         lambda model, timeout: _generate(client, content, model, timeout),
         hedge_after=_HEDGE_SECONDS,
     )

@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from backend.api.features.onboarding_dump.structured import request_json
 from backend.api.features.onboarding_dump.stt_artifacts import is_stt_artifact
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +242,7 @@ async def _semantic_verdict(
     try:
         reply = await request_json(
             client,
-            model=_MODEL,
+            model=helper_model(_MODEL),
             prompt=template.format(transcript=text),
             temperature=0,
             max_tokens=100,

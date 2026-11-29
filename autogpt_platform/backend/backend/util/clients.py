@@ -333,6 +333,29 @@ def _openai_client(api_key: str, base_url: str | None = None) -> "AsyncOpenAI":
     )
 
 
+def helper_model(model: str) -> str:
+    """The chat model to ask ``get_openai_client()``'s client for, given the
+    one a helper is configured with.
+
+    Under the local transport that client is the self-hosted server, which has
+    none of the cloud vendors' models, so a cloud slug (the helper's default,
+    or one an operator pinned) becomes ``fast_standard_model``: the rule
+    ``ChatConfig._apply_local_aux_models`` applies to copilot's own helper
+    models. A bare tag or a custom registry path is the operator's local pick
+    and passes through. Every other transport gets ``model`` back unchanged.
+
+    Resolved per call, from the config ``get_openai_client`` reads, so the
+    model follows the client it is sent to.
+    """
+    # Lazy-imported for the same cycle as in ``get_openai_client``.
+    from backend.copilot.config import is_cloud_vendor_slug
+    from backend.copilot.sdk.env import config as chat_cfg
+
+    if chat_cfg.transport.inherit_fast_model_for_aux and is_cloud_vendor_slug(model):
+        return chat_cfg.fast_standard_model
+    return model
+
+
 # ============ Anthropic Client ============ #
 
 

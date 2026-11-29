@@ -7,7 +7,7 @@ unclassifiable listing is left uncategorised rather than mislabelled.
 import logging
 import os
 
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 from backend.util.llm.providers import call_provider_openai_compat_sync
 
 from .categories import CATEGORY_DESCRIPTIONS, StoreCategory
@@ -55,7 +55,7 @@ async def classify_category(
     try:
         response = await call_provider_openai_compat_sync(
             client=client,
-            model=_MODEL,
+            model=helper_model(_MODEL),
             messages=[{"role": "user", "content": prompt}],
             temperature=0,
             max_tokens=16,

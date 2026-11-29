@@ -1,15 +1,18 @@
-"""Tests for get_openai_client prefer_openrouter parameter, and for the
-scheduler client repeating a call lost in transit."""
+"""Tests for get_openai_client prefer_openrouter parameter, the model its
+helpers name, and the scheduler client repeating a call lost in transit."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
+from backend.copilot.config import ChatConfig
 from backend.util.clients import (
+    OPENROUTER_BASE_URL,
     _get_local_openai_client,
     get_openai_client,
     get_scheduler_client,
+    helper_model,
     openrouter_helper_cost_provider,
 )
 
@@ -142,6 +145,47 @@ class TestOpenrouterHelperCostProvider:
         )
         self._patch_transport(monkeypatch, cfg)
         assert openrouter_helper_cost_provider() == "open_router"
+
+
+class TestHelperModel:
+    """Outside the local transport a helper names its configured model, cloud
+    slug and all. Under it, see onboarding_dump/local_transport_test.py."""
+
+    @pytest.mark.parametrize(
+        "transport, settings",
+        [
+            (
+                "openrouter",
+                dict(
+                    use_openrouter=True, api_key="or-key", base_url=OPENROUTER_BASE_URL
+                ),
+            ),
+            (
+                "direct_anthropic",
+                dict(
+                    use_openrouter=False,
+                    direct_anthropic_api_key="anthropic-key",
+                    api_key=None,
+                    base_url=None,
+                    aux_api_key="or-aux-key",
+                ),
+            ),
+            (
+                "subscription",
+                dict(use_claude_code_subscription=True, aux_api_key="or-aux-key"),
+            ),
+        ],
+    )
+    def test_a_cloud_transport_keeps_the_configured_model(
+        self, monkeypatch, transport, settings
+    ):
+        cfg = ChatConfig(use_local=False, **settings)
+        monkeypatch.setattr("backend.copilot.sdk.env.config", cfg)
+
+        assert cfg.transport.name == transport
+        assert (
+            helper_model("anthropic/claude-haiku-5.5") == "anthropic/claude-haiku-5.5"
+        )
 
 
 class TestGetSchedulerClientRetry:
