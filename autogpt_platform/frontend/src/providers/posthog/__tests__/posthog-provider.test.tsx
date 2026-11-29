@@ -52,7 +52,7 @@ describe("PostHogProvider", () => {
   beforeEach(() => {
     posthog.init.mockClear();
     posthog.register.mockClear();
-    posthog.get_property.mockClear();
+    posthog.get_property.mockReset();
     credentials.key = "phc_test";
     credentials.host = "https://eu.i.posthog.com";
   });
@@ -93,6 +93,32 @@ describe("PostHogProvider", () => {
     const pageView = { event: "$pageview", properties: {} };
     expect(maskLanding(pageView)).toBe(pageView);
     expect(posthog.get_property).toHaveBeenCalledWith("$initial_person_info");
+  });
+
+  it("masks the stored landing even when a later step drops the event", async () => {
+    const { PostHogProvider } = await import("../posthog-provider");
+    posthog.get_property.mockReturnValueOnce({
+      u: "https://platform.agpt.co/reset-password?token=r-1",
+      r: "$direct",
+    });
+
+    render(<PostHogProvider>app</PostHogProvider>);
+
+    // As posthog-js runs them: in order, until one drops the event, as the
+    // consent step (mocked here) does without analytics consent.
+    let pageView: unknown = { event: "$pageview", properties: {} };
+    for (const step of posthog.init.mock.calls[0][1].before_send) {
+      pageView = step(pageView);
+      if (pageView == null) break;
+    }
+
+    expect(pageView).toBeUndefined();
+    expect(posthog.register).toHaveBeenCalledWith({
+      $initial_person_info: {
+        u: "https://platform.agpt.co/reset-password?token=[REDACTED]",
+        r: "$direct",
+      },
+    });
   });
 
   it("masks the landing PostHog restored before its first flag request", async () => {
