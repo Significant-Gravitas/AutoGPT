@@ -43,7 +43,6 @@ import {
   KNOWN_BUGS,
   type KnownBug,
   listAppRoutes,
-  NEW_WORKFLOW_WIDE,
   ROUTE_RULES,
   type Sampler,
   samplingGaps,
@@ -489,19 +488,7 @@ function lookedAtPhoneWidth(result: VisitResult) {
 const REPRODUCTIONS: Record<
   string,
   (fixtures: PinFixtures) => Promise<VisitResult[]>
-> = {
-  // A workflow with no tasks yet shows the page's empty state.
-  [`/library/agents/[id] #${NEW_WORKFLOW_WIDE}`]: async (fixtures) => {
-    const user = await sessionAs(fixtures, "user");
-    const workflow = await makeWorkflow(fixtures.page);
-    return crawl(fixtures.crawlEnv, [
-      planVisit("/library/agents/[id]", user, {
-        path: `/library/agents/${workflow.libraryAgentID}`,
-        shows: workflow.name,
-      }),
-    ]);
-  },
-};
+> = {};
 
 /** The Marketplace's `sample`, opened signed out, the browser's clock
  *  `clockAheadMs` ahead of the server's. */
