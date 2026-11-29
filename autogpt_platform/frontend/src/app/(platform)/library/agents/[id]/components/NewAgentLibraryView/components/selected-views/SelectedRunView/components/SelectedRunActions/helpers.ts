@@ -17,6 +17,12 @@ export const SDK_KEY_SUFFIX = "-default";
 type RunCredentials = GraphExecution["credential_inputs"];
 type RunCredential = NonNullable<RunCredentials>[string];
 
+/** One of the user's saved keys, the platform's when `is_system` says so. */
+export interface SavedKey {
+  id: string;
+  is_system?: boolean | null;
+}
+
 /** A run's credential field whose key was deleted. */
 export interface DeletedKey {
   field: string;
@@ -46,8 +52,9 @@ export function getDeletedKeys(
   allProviders: CredentialsProvidersContextType | null,
 ): DeletedKey[] {
   if (!allProviders) return [];
+  const savedKeys = savedKeysOf(allProviders);
   return Object.entries(credentials ?? {}).flatMap(([field, credential]) => {
-    if (!credential?.id || isPlatformKey(credential, allProviders)) return [];
+    if (!credential?.id || isPlatformKey(credential, savedKeys)) return [];
     if (!Object.hasOwn(allProviders, credential.provider)) return [];
     const saved = allProviders[credential.provider]?.savedCredentials;
     if (!saved || saved.some(({ id }) => id === credential.id)) return [];
@@ -55,28 +62,45 @@ export function getDeletedKeys(
   });
 }
 
+/** The user's saved keys, of every provider; none while they are loading. */
+export function getSavedKeys(
+  allProviders: CredentialsProvidersContextType | null,
+): SavedKey[] | null {
+  return allProviders ? savedKeysOf(allProviders) : null;
+}
+
+function savedKeysOf(allProviders: CredentialsProvidersContextType) {
+  return Object.values(allProviders).flatMap(
+    (provider) => provider?.savedCredentials ?? [],
+  );
+}
+
 /**
  * The run's own keys the server refused as unknown: deleted since the page
- * read them. None count while the saved keys are loading, as they alone mark
+ * read them. None count without the user's saved keys, as they alone mark
  * which ids are the platform's.
  */
 export function getRefusedKeys(
   error: unknown,
   credentials: RunCredentials,
-  allProviders: CredentialsProvidersContextType | null,
+  savedKeys: SavedKey[] | null,
 ): DeletedKey[] {
-  if (!allProviders) return [];
-  const unknownIDs = new Set(
-    getNodeErrorMessages(error)
-      .filter((message) => message.startsWith(UNKNOWN_KEY_PREFIX))
-      .map((message) => message.slice(UNKNOWN_KEY_PREFIX.length).trim()),
-  );
+  if (!savedKeys) return [];
+  const unknownIDs = getUnknownKeyIDs(error);
   return Object.entries(credentials ?? {}).flatMap(([field, credential]) =>
     credential?.id &&
     unknownIDs.has(credential.id) &&
-    !isPlatformKey(credential, allProviders)
+    !isPlatformKey(credential, savedKeys)
       ? [toDeletedKey(field, credential)]
       : [],
+  );
+}
+
+/** Whether the server refused any of the run's keys as unknown. */
+export function refusesRunKeys(error: unknown, credentials: RunCredentials) {
+  const unknownIDs = getUnknownKeyIDs(error);
+  return Object.values(credentials ?? {}).some(
+    (credential) => credential?.id && unknownIDs.has(credential.id),
   );
 }
 
@@ -164,18 +188,21 @@ function toDeletedKey(field: string, credential: RunCredential): DeletedKey {
 
 // One of the platform's keys, which a user can't delete. A run's stored key
 // doesn't say whose it is, so its id decides, never its title: users name
-// their keys. The saved keys mark the platform's by id, and one the page
-// doesn't list may still be a provider's own SDK key.
-function isPlatformKey(
-  credential: RunCredential,
-  allProviders: CredentialsProvidersContextType | null,
-) {
+// their keys. The saved keys mark the platform's by id, and one they don't
+// list may still be a provider's own SDK key.
+function isPlatformKey(credential: RunCredential, savedKeys: SavedKey[]) {
   if (credential.id.endsWith(SDK_KEY_SUFFIX)) return true;
-  if (!allProviders || !Object.hasOwn(allProviders, credential.provider)) {
-    return false;
-  }
-  return (allProviders[credential.provider]?.savedCredentials ?? []).some(
+  return savedKeys.some(
     (saved) => saved.id === credential.id && saved.is_system === true,
+  );
+}
+
+// The ids of the keys the server refused as unknown
+function getUnknownKeyIDs(error: unknown) {
+  return new Set(
+    getNodeErrorMessages(error)
+      .filter((message) => message.startsWith(UNKNOWN_KEY_PREFIX))
+      .map((message) => message.slice(UNKNOWN_KEY_PREFIX.length).trim()),
   );
 }
 

@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import logging
 import uuid
+from asyncio import sleep
 
 from e2b import AsyncTemplate, Template
 from e2b.api.client.api.templates import (
@@ -357,7 +358,7 @@ async def _wait_until_ready(
             builder_lock is None or not await redis.exists(builder_lock)
         ):
             return state
-        await asyncio.sleep(_BUILD_POLL_SECONDS)
+        await sleep(_BUILD_POLL_SECONDS)
     raise TimeoutError(
         f"E2B template {spec.alias} was not ready within {_BUILD_WAIT_SECONDS}s"
     )
