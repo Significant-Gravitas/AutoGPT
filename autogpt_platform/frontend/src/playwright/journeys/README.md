@@ -225,6 +225,13 @@ Journeys that call the backend directly, such as a webhook delivery, use
 `PLAYWRIGHT_BACKEND_URL` (default `http://localhost:8006`). Set it whenever
 `PLAYWRIGHT_BASE_URL` points at a remote stack.
 
+The external API (`/api/v2`, keys made in Settings) goes through
+`ExternalAPI` in `external-api.ts`, with no cookies, so only the key lets a
+call in. The API lets 5 unauthenticated calls a minute through per client
+address, a revoked key's included, and on a local or CI stack every journey
+shares one address; so on such a stack each call names an address of its own
+in `X-Forwarded-For`, as sign-ups do (`authHeaders`).
+
 The expert roster's workflows are the official marketplace listings
 (`backend/agents`), and `publish_skills` installs the roster when the stack
 starts, skipping any workflow whose listing isn't there yet. CI loads the
