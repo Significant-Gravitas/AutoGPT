@@ -539,8 +539,8 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
 
 ## In CI
 
-Journeys run as two Playwright shards, jobs `end-to-end tests (journeys 1/2)`
-and `end-to-end tests (journeys 2/2)` in
+Journeys run as three Playwright shards, jobs `end-to-end tests (journeys 1/3)`
+to `end-to-end tests (journeys 3/3)` in
 `.github/workflows/platform-fullstack-ci.yml`. Each is a matrix leg beside the
 smoke suite with its own runner and stack, so they add no wall clock. They're
 **advisory** for now (`ADVISORY_CHECK_RUN_PREFIXES` in
@@ -548,13 +548,12 @@ smoke suite with its own runner and stack, so they add no wall clock. They're
 PR but doesn't block merging. They become blocking once they have proven
 stable.
 
-- **Shards:** the two legs are identical except `shard_index`; Playwright
+- **Shards:** the three legs are identical except `shard_index`; Playwright
   gets `--shard=<shard_index>/<shard_total>`. The journeys config inherits
   `fullyParallel: true` from `playwright.config.ts`, so Playwright cuts the
   listed tests, not files, in file order, into slices of equal count: shard 1
-  runs the first half of the list. The slices hold equal counts, not equal
-  times: the long journeys
-  aren't spread evenly through the list.
+  runs the first third of the list. The slices hold equal counts, not equal
+  times: the long journeys aren't spread evenly through the list.
 - **The floor:** `min_tests` on the journeys legs is the pinned inventory of
   the whole suite, the same number on every leg, not a per-shard count. Raise
   it when you add journeys (`.github/scripts/test_e2e_seed_cache_contract.py`
@@ -570,24 +569,25 @@ stable.
   `playwright-report-journeys-<shard_index>` and
   `playwright-test-results-journeys-<shard_index>`. A test's trace and
   `results.json` entry are in the artifact of the shard that ran it; download
-  both with
+  them all with
   `gh run download <run> -p 'playwright-test-results-journeys-*'`.
 - Check a new journey for flakiness before relying on it: dispatch the
   workflow on your branch with `journeys_repeat_each`, e.g.
   `gh workflow run platform-fullstack-ci.yml --ref <branch> -f journeys_repeat_each=10`.
   The repeated list is split the same way, so each journey still runs 10
   times across the shards.
-- **When to add a shard:** keep each shard's Playwright step under ~200 s at
-  4 workers. When the slower one goes past that, add a shard rather than
-  lengthening it: copy a journeys leg with the next `shard_index`, and set
+- **When to add a shard:** no journeys leg should be the run's slowest job.
+  When the slowest one keeps finishing after the smoke leg, add a shard rather
+  than lengthening it: copy a journeys leg with the next `shard_index`, and set
   `shard_total` on every leg to the new count. Every leg's name changes
-  (`journeys 1/2` becomes `journeys 1/3`); the status check treats any
+  (`journeys 1/3` becomes `journeys 1/4`); the status check treats any
   `end-to-end tests (journeys …` check as advisory, so it needs no edit. Then
   update `.github/scripts/test_e2e_seed_cache_contract.py`, which pins the
   shard legs and their arguments (`test_journeys_run_as_identical_shards`)
   and their job and artifact names
-  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a runner that builds its own stack, about
-  10 minutes before the first test.
+  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a
+  runner that builds its own stack, 10 to 15 minutes before the first test,
+  so a shard shortens a leg's Playwright step but never its setup.
 
 ## Hosted vs self-hosted configuration
 
