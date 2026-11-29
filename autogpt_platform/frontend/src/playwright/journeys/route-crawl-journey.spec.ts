@@ -44,6 +44,7 @@ import {
   KNOWN_BUGS,
   type KnownBug,
   listAppRoutes,
+  NEW_WORKFLOW_WIDE,
   ROUTE_RULES,
   type Sampler,
   samplingGaps,
@@ -53,10 +54,12 @@ import {
 // Every page in the app loads cleanly for the person allowed to see it: the
 // server answers it, it ends up where it should, its content shows, no error
 // UI does, and the journey guard sees no failed API call, page error or
-// console.error. The pages come from src/app (route-table.ts), so a new one is
-// crawled as soon as it exists. Each test reports every page that failed and
-// why, and notes each page it ran out of time for. The full-stack legs' check
-// of the Next.js server log then covers every page too.
+// console.error. At phone width it then fits the screen and shows each of its
+// controls whole (phone-layout.ts). The pages come from src/app
+// (route-table.ts), so a new one is crawled as soon as it exists. Each test
+// reports every page that failed and why, and notes each page it ran out of
+// time for. The full-stack legs' check of the Next.js server log then covers
+// every page too.
 
 // Pages per test. Two load at a time, in 3 to 12 s each on a CI runner
 // that four workers share with the stack.
@@ -69,25 +72,26 @@ const ROUTES = listAppRoutes();
 const STATIC_ROUTES = ROUTES.filter((route) => !isDynamic(route));
 const DYNAMIC = ROUTES.filter(isDynamic);
 
-// A page with an open bug is crawled only in a test of its own per bug, as
-// whom the bug shows for: its group would fail on the bug, or now and then.
-function crawledInGroup(route: string) {
-  return !hasKnownBug(route);
+// A page with an open bug for `who` is crawled as them only in a test of its
+// own per bug: their group would fail on the bug, or now and then. Its
+// visits as anyone else stay in their groups.
+function crawledInGroup(route: string, who: Who) {
+  return !hasKnownBug(route, who);
 }
 
 const PUBLIC_SLICES = slices(
   STATIC_ROUTES.filter(
-    (route) => accessOf(route) === "public" && crawledInGroup(route),
+    (route) => accessOf(route) === "public" && crawledInGroup(route, "visitor"),
   ),
 );
 const SIGNED_IN_SLICES = slices(
   STATIC_ROUTES.filter(
-    (route) => accessOf(route) !== "admin" && crawledInGroup(route),
+    (route) => accessOf(route) !== "admin" && crawledInGroup(route, "user"),
   ),
 );
 const ADMIN_SLICES = slices(
   STATIC_ROUTES.filter(
-    (route) => accessOf(route) === "admin" && crawledInGroup(route),
+    (route) => accessOf(route) === "admin" && crawledInGroup(route, "admin"),
   ),
 );
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -398,24 +402,39 @@ test.describe("route crawl journey", () => {
         // again until the bug shows: the pin then fails every run while the
         // bug is there, and passes every run once it is fixed.
         const results: VisitResult[] = [];
+        // Tries that never looked for a phone layout bug: their visit's other
+        // checks left the phone check no time (route-crawl.ts notes each).
+        const unchecked: VisitResult[] = [];
         for (let tries = 0; tries < REPRODUCE_TRIES; tries++) {
           const [result] = reproduce
             ? await reproduce(fixtures)
             : await crawlAs(fixtures, who, [route]);
           // The crawl ran out of time for this try.
           if (!result.reached) break;
+          if (bug.atPhoneWidth && !lookedAtPhoneWidth(result)) {
+            unchecked.push(result);
+            continue;
+          }
           results.push(result);
           if (result.problems.some((problem) => bug.problem.test(problem))) {
             break;
           }
         }
-        await attachPages(results);
+        await attachPages([...results, ...unchecked]);
         if (results.length === 0) {
-          // Noted, as a group notes a page it didn't reach.
-          annotate(
-            "unreached page",
-            `${route} (${who}): the crawl ran out of time before it`,
-          );
+          // Noted, as a group notes a page it didn't reach: a pin that never
+          // looked for its bug mustn't read as the bug fixed.
+          if (unchecked.length > 0) {
+            annotate(
+              "pin not evaluated at phone width",
+              `${route} (${who}): no try ran the phone check, so #${issue} wasn't looked for`,
+            );
+          } else {
+            annotate(
+              "unreached page",
+              `${route} (${who}): the crawl ran out of time before it`,
+            );
+          }
           return;
         }
         const problems = results.flatMap((result) => result.problems);
@@ -459,12 +478,31 @@ function reproductionKey({ route, issue }: KnownBug) {
   return `${route} #${issue}`;
 }
 
+// Whether a visit could have shown a phone layout bug: it ran the phone
+// check, or failed a check before it, which its pin then reports.
+function lookedAtPhoneWidth(result: VisitResult) {
+  return result.phoneMs !== null || result.problems.length > 0;
+}
+
 // A pinned bug that a plain visit doesn't show every time gets the visit
-// that does. Any other is crawled as whom the bug shows for.
+// that does, as does one on a page with a dynamic segment. Any other is
+// crawled as whom the bug shows for.
 const REPRODUCTIONS: Record<
   string,
   (fixtures: PinFixtures) => Promise<VisitResult[]>
-> = {};
+> = {
+  // A workflow with no tasks yet shows the page's empty state.
+  [`/library/agents/[id] #${NEW_WORKFLOW_WIDE}`]: async (fixtures) => {
+    const user = await sessionAs(fixtures, "user");
+    const workflow = await makeWorkflow(fixtures.page);
+    return crawl(fixtures.crawlEnv, [
+      planVisit("/library/agents/[id]", user, {
+        path: `/library/agents/${workflow.libraryAgentID}`,
+        shows: workflow.name,
+      }),
+    ]);
+  },
+};
 
 /** The Marketplace's `sample`, opened signed out, the browser's clock
  *  `clockAheadMs` ahead of the server's. */
@@ -617,8 +655,9 @@ function planSamples(
       annotate("unsampled route", `${sample.route}: ${sample.why}`);
       return [];
     }
-    if (!crawledInGroup(sample.route)) return [];
-    return sessions.map((session) => planVisit(sample.route, session, sample));
+    return sessions
+      .filter((session) => crawledInGroup(sample.route, session.who))
+      .map((session) => planVisit(sample.route, session, sample));
   });
 }
 
@@ -663,12 +702,19 @@ async function expectAllClean(results: VisitResult[]) {
   ).toBe(0);
 }
 
-// Known bugs a group notes on its pages rather than fail on: one that other
-// pages show too, depending on what they list, which its own test pins, and
-// one that shows only now and then, which no test can pin.
+// Known bugs a test notes on its pages rather than fail on: one that other
+// pages show too, depending on what they list, which its own test pins; one
+// on a pinned page that a test opens, as the person it's pinned for, for
+// another reason, such as its clock; and one that shows only now and then,
+// which no test can pin.
 function noteKnownBugs(result: VisitResult): VisitResult {
   const noted = [
-    ...KNOWN_BUGS.filter((bug) => bug.showsElsewhere),
+    ...KNOWN_BUGS.filter(
+      (bug) =>
+        bug.showsElsewhere ||
+        (bug.route === result.visit.route &&
+          bug.who === result.visit.session.who),
+    ),
     ...INTERMITTENT_BUGS,
   ];
   const problems = result.problems.filter((problem) => {
