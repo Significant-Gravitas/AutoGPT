@@ -8,10 +8,12 @@ on:
     paths:
       - .github/workflows/copilot-setup-steps.yml
       - .github/scripts/apt_refresh.py
+      - .github/workflows/scripts/install_poetry.sh
   pull_request:
     paths:
       - .github/workflows/copilot-setup-steps.yml
       - .github/scripts/apt_refresh.py
+      - .github/workflows/scripts/install_poetry.sh
 
 jobs:
   # The job MUST be called `copilot-setup-steps` or it will not be picked up by Copilot.

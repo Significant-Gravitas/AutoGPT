@@ -10,6 +10,7 @@ on:
       # Block display names come from _CAMELCASE_EXCEPTIONS here; editing it renames blocks.
       - "autogpt_platform/backend/backend/util/text.py"
       - ".github/workflows/docs-block-sync.yml"
+      - ".github/workflows/scripts/install_poetry.sh"
       # The generator renders jsonschema(), which inlines every $ref, so a type
       # used in any block's schema materialises into the docs. These are the
       # modules outside blocks/** that supply one.
@@ -33,6 +34,7 @@ on:
       # Block display names come from _CAMELCASE_EXCEPTIONS here; editing it renames blocks.
       - "autogpt_platform/backend/backend/util/text.py"
       - ".github/workflows/docs-block-sync.yml"
+      - ".github/workflows/scripts/install_poetry.sh"
       # The generator renders jsonschema(), which inlines every $ref, so a type
       # used in any block's schema materialises into the docs. These are the
       # modules outside blocks/** that supply one.

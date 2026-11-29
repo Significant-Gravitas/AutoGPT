@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -65,6 +66,8 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
                 continue
             if is_classic_workflow(path):
                 continue
+            if "__pycache__" in path.parts or path.suffix == ".pyc":
+                continue
             try:
                 text = path.read_text()
             except UnicodeDecodeError:
@@ -120,6 +123,30 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
         # Proves the check above ran. If no such job is left, drop this line.
         self.assertGreater(elsewhere, 0, "found no job that checks out another commit")
 
+    def test_a_pull_request_that_changes_the_script_runs_its_workflows(self):
+        """A workflow that runs on pull requests and filters them by path must
+        list the script, or a broken script merges with those workflows unrun.
+        Deploys and publishes don't run on pull requests, and a script change
+        shouldn't start one."""
+        checked = 0
+        for path in platform_workflows():
+            text = path.read_text()
+            if SCRIPT_PATH not in text:
+                continue
+            workflow = yaml.safe_load(text) or {}
+            triggers = workflow.get(True, workflow.get("on")) or {}
+            if not isinstance(triggers, dict) or "pull_request" not in triggers:
+                continue
+            for trigger in ("push", "pull_request"):
+                paths = (triggers.get(trigger) or {}).get("paths")
+                if paths is None:
+                    continue
+                checked += 1
+                with self.subTest(f"{path.name}: {trigger}"):
+                    self.assertIn(SCRIPT_PATH, paths)
+
+        self.assertGreater(checked, 0, "found no path filter to check")
+
 
 class InstallPoetryScriptTests(unittest.TestCase):
     """Runs the script against stand-ins for curl, python3 and sleep."""
@@ -134,8 +161,10 @@ class InstallPoetryScriptTests(unittest.TestCase):
         self.stub(
             "curl",
             r"""
-            # Answers as $FAKE_CURL says: ok, down (no connection) or
-            # http-error (a 503 page, which only --fail turns into an error).
+            # Records its arguments, then answers as $FAKE_CURL says: ok, down
+            # (no connection) or http-error (a 503 page, which only --fail
+            # turns into an error).
+            printf '%s\n' "$@" > "$STUB_LOG/curl.args"
             out=""
             fail=0
             while [ $# -gt 0 ]; do
@@ -160,11 +189,13 @@ class InstallPoetryScriptTests(unittest.TestCase):
         self.stub(
             "python3",
             r"""
-            # Records each run, then fails the first $FAKE_FAILURES of them.
+            # Records each run, then hangs in the first $FAKE_HANGS of them
+            # and fails the first $FAKE_FAILURES.
             n=$(( $(cat "$STUB_LOG/python3.count" 2>/dev/null || echo 0) + 1 ))
             echo "$n" > "$STUB_LOG/python3.count"
             if [ -z "${1:-}" ] || [ "$1" = "-" ]; then body=$(cat); else body=$(cat "$1"); fi
             printf '%s|%s|%s\n' "${POETRY_VERSION:-}" "${1:-}" "$body" >> "$STUB_LOG/python3.runs"
+            if [ "$n" -le "${FAKE_HANGS:-0}" ]; then exec /bin/sleep 40; fi
             [ "$n" -gt "${FAKE_FAILURES:-0}" ]
             """,
         )
@@ -212,9 +243,41 @@ class InstallPoetryScriptTests(unittest.TestCase):
         self.assertEqual(version, "2.1.3")
         self.assertEqual(body, 'print("the installer")')
         self.assertEqual(self.delays(), [])
+        # Python puts the installer's directory first on sys.path, so it gets
+        # a directory of its own, never the shared temp directory.
+        self.assertNotEqual(Path(installer).parent, self.tmp)
         self.assertFalse(
-            Path(installer).exists(), "the downloaded installer was left behind"
+            Path(installer).parent.exists(), "the installer's directory was left behind"
         )
+
+    def test_the_download_retries_and_has_time_limits(self):
+        result = self.run_script("2.1.3")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = (self.log / "curl.args").read_text().splitlines()
+        for flag in (
+            "--fail",
+            "--retry",
+            "--retry-all-errors",
+            "--connect-timeout",
+            "--max-time",
+        ):
+            with self.subTest(flag):
+                self.assertIn(flag, args)
+        self.assertEqual(args[args.index("--proto") + 1], "=https")
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs the timeout command")
+    def test_a_run_that_stalls_is_cut_off_and_tried_again(self):
+        started = time.monotonic()
+        result = self.run_script(
+            "2.1.3", FAKE_HANGS="1", POETRY_INSTALL_ATTEMPT_SECONDS="1"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.runs()), 2)
+        self.assertEqual(self.delays(), ["10"])
+        # The stalled run would hold for 40 s without its 1 s limit.
+        self.assertLess(time.monotonic() - started, 25)
 
     def test_tries_again_after_the_installer_fails(self):
         result = self.run_script("2.1.3", FAKE_FAILURES="2")

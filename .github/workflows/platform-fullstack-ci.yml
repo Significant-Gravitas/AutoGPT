@@ -25,6 +25,7 @@ on:
       - ".github/scripts/install-prisma-cli-with-retry.sh"
       - ".github/workflows/scripts/docker-ci-fix-compose-build-cache.py"
       - ".github/workflows/scripts/get_package_version_from_lockfile.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - "autogpt_platform/**"
   pull_request:
     paths:
@@ -49,6 +50,7 @@ on:
       - ".github/scripts/install-prisma-cli-with-retry.sh"
       - ".github/workflows/scripts/docker-ci-fix-compose-build-cache.py"
       - ".github/workflows/scripts/get_package_version_from_lockfile.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - "autogpt_platform/**"
   merge_group:
   workflow_dispatch:
