@@ -240,9 +240,10 @@ call in. A test revokes every key it makes at teardown, and deletes the
 schedules of its own workflows only, so an account it reuses
 (`PLAYWRIGHT_JOURNEY_EMAIL`) keeps its own; its schedule checks look at its
 own workflow's alone, for the same reason. On such an account it first
-revokes the "Journey …" keys an earlier run left live, the ones over an hour
-old, so a killed run's keys don't pile up and a test running beside it keeps
-its own.
+revokes the keys an earlier run left live, so a killed run's keys don't pile
+up: only those named as the journey names its keys (`Journey <role>
+<stamp>`, `journey-keys.ts`), so none a person made, and only those over an
+hour old, so none of a test running beside it.
 
 The API lets 5 unauthenticated calls a minute through per client address, a
 revoked key's included:

@@ -220,9 +220,17 @@ export async function someoneElsesWork(
   return { workflow, runID, scheduleID, topic };
 }
 
-// Every route that takes an id, with theirs. Each must answer 404: whether
-// something exists elsewhere is not the key's business. The inputs sent are
-// the journey's own, so no answer can echo theirs back.
+// The routes probed with their ids:
+// - a Library entry's read, update, run, fork, credentials and removal;
+// - a graph's read, versions, Library entry, blocks, new version, active
+//   version and settings;
+// - a run's read, stop, share, unshare and deletion;
+// - a schedule made on their graph, and their schedule's deletion.
+// Not probed yet: a graph's credentials, run reviews, a preset or webhook
+// trigger made on their graph, and a graph's marketplace listing.
+// Each must answer 404: whether something exists elsewhere is not the key's
+// business. The inputs sent are the journey's own, so no answer can echo
+// theirs back.
 export function byTheirIDs({ workflow, runID, scheduleID }: TheirWork) {
   const topic = "a probe";
   const agent = `/library/agents/${workflow.libraryAgentID}`;

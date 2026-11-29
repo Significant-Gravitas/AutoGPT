@@ -10,6 +10,11 @@ import {
 import { createUniqueAgentName } from "../pages/build.page";
 import { backendURL } from "./backend";
 import {
+  isJourneyKeyName,
+  leftoverJourneyKeys,
+  type ListedKey,
+} from "./journey-keys";
+import {
   isLoopbackHost,
   randomClientAddress,
   reusesJourneyAccount,
@@ -150,6 +155,8 @@ export async function createKeyInSettings(
   made: MadeKey[],
 ): Promise<APIKey> {
   const name = `${prefix} ${uniqueStamp()}`;
+  // The leftover sweep revokes only keys named this way.
+  expect(isJourneyKeyName(name), `a journey key's name: ${name}`).toBe(true);
   await openAPIKeys(page);
   // The header renders a compact and a full-size button, one per breakpoint.
   await page
@@ -234,10 +241,11 @@ export async function revokeKeys(page: Page, keys: MadeKey[]) {
 const LEFTOVER_KEY_AGE_MS = 60 * 60 * 1000;
 
 /**
- * On an account the journey reuses, revokes the "Journey …" keys an earlier
- * run left live, as one whose runner was killed before its teardown does.
- * Only keys over an hour old: those of tests running beside this one on the
- * same account are newer. Returns what failed.
+ * On an account the journey reuses, revokes the keys an earlier run of it
+ * left live, as one whose runner was killed before its teardown does: only
+ * keys a journey named (`isJourneyKeyName`), so none a person made, and only
+ * those over an hour old, so none of a test running beside this one.
+ * Returns what failed.
  */
 export async function revokeLeftoverKeys(page: Page) {
   if (!reusesJourneyAccount()) return [];
@@ -246,20 +254,14 @@ export async function revokeLeftoverKeys(page: Page) {
     page.request.get("/api/proxy/api/api-keys"),
   );
   if (!listed) return failures;
-  let keys: { id: string; name: string; status: string; created_at: string }[];
+  let keys: ListedKey[];
   try {
     keys = (await listed.json()) as typeof keys;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return [...failures, `reading API keys: ${message.split("\n")[0]}`];
   }
-  const cutoff = Date.now() - LEFTOVER_KEY_AGE_MS;
-  const leftovers = keys.filter(
-    (key) =>
-      key.status === "ACTIVE" &&
-      key.name.startsWith("Journey ") &&
-      Date.parse(key.created_at) < cutoff,
-  );
+  const leftovers = leftoverJourneyKeys(keys, Date.now(), LEFTOVER_KEY_AGE_MS);
   return [...failures, ...(await revokeKeys(page, leftovers))];
 }
 
