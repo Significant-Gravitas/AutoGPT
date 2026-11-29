@@ -371,9 +371,23 @@ async def test_a_cut_back_log_is_not_rotated_away_before_the_record_that_shows_i
     files = [writer.path, *list_rotated_files(writer.path)]
     broken = [path.name for path in files if {"sequence_gap", "chain_break"} <= _kinds(path)]
     assert len(broken) == 1, {path.name: _kinds(path) for path in files}
-    # Rotation goes on as usual once the record is in.
+    # Still the log itself: nothing was rotated before the record went in.
+    assert broken == [writer.path.name]
+    assert [record["request_id"] for record in _records(writer.path)][-2:] == [
+        NAMES[3],
+        "after-the-cut",
+    ]
+    # Rotation goes on as usual once the record is in: the chain with the
+    # gap is put away whole, and the next record starts a new one. A writer
+    # that never rotated again would add "next" to the chain it had.
     await _write(writer, "next")
-    assert _records(writer.path)[-1]["request_id"] == "next"
+    [rotated] = list_rotated_files(writer.path)
+    assert {"sequence_gap", "chain_break"} <= _kinds(rotated)
+    assert [record["request_id"] for record in _records(rotated)] == [*NAMES[:4], "after-the-cut"]
+    assert [(record["request_id"], record["seq"]) for record in _records(writer.path)] == [
+        ("next", 1)
+    ]
+    assert AuditWriter.verify(writer.path, KEY) == []
 
 
 async def test_a_removal_whose_record_could_not_be_written_is_recorded_at_the_next_write(
