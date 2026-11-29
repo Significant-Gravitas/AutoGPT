@@ -1,9 +1,11 @@
 // Hydrates server HTML with Next's vendored React, the copy the App Router
-// runs, and prints the errors React recovered from as JSON. The page's <main>
-// has a child that suspends and resolves in the next microtask: the way an
-// element of the RSC payload is a lazy node while its client component's
-// chunk is still loading, and resolves when the chunk arrives. Run it with
-// NODE_ENV set to the build to check (production or development).
+// runs, and prints the errors React recovered from as JSON once the page has
+// committed. The page's <main> has a child that suspends and resolves in the
+// next microtask: the way an element of the RSC payload is a lazy node while
+// its client component's chunk is still loading, and resolves when the chunk
+// arrives. Run it with NODE_ENV set to the build to check (production or
+// development). It prints nothing until React commits; whoever runs it bounds
+// how long that may take.
 import { Window } from "happy-dom";
 
 // React DOM looks for a DOM when it loads, so React comes in after it.
@@ -76,19 +78,16 @@ window.document.body.appendChild(container);
 
 const recovered = [];
 let reported = false;
-function report(committed) {
+function report() {
   if (reported) return;
   reported = true;
-  clearTimeout(deadline);
-  process.stdout.write(JSON.stringify({ committed, recovered }));
-  window.happyDOM.close();
+  process.stdout.write(JSON.stringify({ recovered }), () => process.exit(0));
 }
 // Refs attach in the commit, and React reports what it recovered from before
 // the next task.
 function onMain(node) {
-  if (node) setTimeout(() => report(true), 0);
+  if (node) setTimeout(report, 0);
 }
-const deadline = setTimeout(() => report(false), 5000);
 
 // The App Router hydrates in a transition, so the render is concurrent.
 React.startTransition(() => {

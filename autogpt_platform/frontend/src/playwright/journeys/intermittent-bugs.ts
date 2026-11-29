@@ -32,8 +32,8 @@ export interface IntermittentBug {
   problem: RegExp;
 }
 
-// None is open. The last, #16925's hydration error #418, was a React bug that
-// patches/next@15.5.28.patch now fixes; its entry is the example the tests use
+// Open bugs only, by the rules above. The tests don't depend on what this list
+// holds: they note an example entry, #16925's former one
 // (__tests__/example-intermittent-bug.ts).
 export const INTERMITTENT_BUGS: IntermittentBug[] = [];
 

@@ -115,10 +115,9 @@ product does what the user expects.
   - A note is not an error, and CI's report validator counts only errors: a
     pinned test that also notes one still fails on its pin alone, and a note
     excuses no other error.
-  - The list is empty. Its last entry, #16925's hydration error #418
-    (`args[]=HTML`), was a bug in the React Next vendors, which
-    `patches/next@15.5.28.patch` now fixes. The tests list it as their
-    example (`__tests__/example-intermittent-bug.ts`).
+  - The list holds open bugs only. The guard's and the crawl's tests don't
+    depend on it: they note an example entry, #16925's former one
+    (`__tests__/example-intermittent-bug.ts`).
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put
   helpers only journeys need (credits, users) in this folder.

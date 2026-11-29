@@ -2,8 +2,8 @@ import { afterEach, beforeEach } from "vitest";
 import { INTERMITTENT_BUGS, type IntermittentBug } from "../intermittent-bugs";
 
 // The entry #16925 had while it was open, kept so the tests can note an
-// intermittent bug with no real one listed. Its error is React's hydration
-// mismatch, as a production build throws it.
+// intermittent bug whatever the real list holds. Its error is React's
+// hydration mismatch, as a production build throws it.
 export const EXAMPLE_BUG: IntermittentBug = {
   issue: 16925,
   what: "a page throws React error #418 (HTML) while it hydrates, now and then",
@@ -18,6 +18,7 @@ export function listExampleBug() {
     INTERMITTENT_BUGS.push(EXAMPLE_BUG);
   });
   afterEach(() => {
-    INTERMITTENT_BUGS.splice(INTERMITTENT_BUGS.indexOf(EXAMPLE_BUG), 1);
+    const listed = INTERMITTENT_BUGS.indexOf(EXAMPLE_BUG);
+    if (listed >= 0) INTERMITTENT_BUGS.splice(listed, 1);
   });
 }
