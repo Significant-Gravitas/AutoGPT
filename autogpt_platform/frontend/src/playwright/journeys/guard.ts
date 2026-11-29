@@ -3,7 +3,12 @@ import type {
   ConsoleMessage,
   Page,
   Response,
+  TestInfo,
 } from "@playwright/test";
+import { intermittentBugIn, knownBugSeen } from "./intermittent-bugs";
+
+/** Where the guard notes the known bugs it sees: the test's annotations. */
+type Notes = TestInfo["annotations"];
 
 /**
  * A response a journey provokes on purpose, e.g. the 401 a signed-out
@@ -26,9 +31,12 @@ interface KnownNoise {
   message?: RegExp;
 }
 
-// Reviewed, app-wide noise that is NOT a bug. Every entry needs a reason a
-// reviewer can check. A real defect never goes here: fix it, or pin the
-// journey to its issue with pinKnownFailure() (known-failure.ts).
+// Reviewed, app-wide noise that is NOT a bug, dropped without a trace. Every
+// entry needs a reason a reviewer can check. A real defect never goes here:
+// fix it, or pin the journey to its issue with pinKnownFailure()
+// (known-failure.ts). One that shows only now and then, which no test can
+// pin, goes in INTERMITTENT_BUGS (intermittent-bugs.ts): the guard notes its
+// errors, naming the issue, instead of failing on them.
 const KNOWN_BENIGN: KnownNoise[] = [
   {
     kind: "console",
@@ -40,19 +48,26 @@ const KNOWN_BENIGN: KnownNoise[] = [
 ];
 
 const BODY_SNIPPET_LENGTH = 300;
+const UNKNOWN_PAGE = "unknown page";
 
 /**
  * Watches every page in a journey's browser context and collects what a user
  * would never want to see: a 4xx/5xx from the API, an uncaught page error, or
  * a console.error. The journey fails at teardown if anything was collected.
+ * A page error or console.error from an open intermittent bug
+ * (INTERMITTENT_BUGS) isn't collected: it is noted in `notes`, the test's
+ * annotations, as a "known bug seen" naming its issue and the page.
  */
 export function watchForUnexpectedErrors(
   context: BrowserContext,
   expected: ExpectedResponse[],
+  notes: Notes,
 ) {
-  const watch = startWatching(expected);
+  const watch = startWatching(expected, notes);
   context.on("response", watch.onResponse);
-  context.on("console", watch.onConsole);
+  context.on("console", (message) =>
+    watch.onConsole(message, message.page()?.url()),
+  );
   context.on("weberror", (webError) =>
     watch.onPageError(webError.error(), webError.page()?.url()),
   );
@@ -66,16 +81,24 @@ export function watchForUnexpectedErrors(
 export function watchPageForUnexpectedErrors(
   page: Page,
   expected: ExpectedResponse[],
+  notes: Notes,
 ) {
-  const watch = startWatching(expected);
+  const watch = startWatching(expected, notes);
   page.on("response", watch.onResponse);
-  page.on("console", watch.onConsole);
+  page.on("console", (message) => watch.onConsole(message, page.url()));
   page.on("pageerror", (error) => watch.onPageError(error, page.url()));
   return { collect: watch.collect };
 }
 
-function startWatching(expected: ExpectedResponse[]) {
+function startWatching(expected: ExpectedResponse[], notes: Notes) {
   const pending: Promise<string | null>[] = [];
+  // `problem` is how the report words the error. An intermittent bug's is
+  // noted with just its page and `message`.
+  function collectOrNote(problem: string, message: string, where: string) {
+    const bug = intermittentBugIn(problem);
+    if (bug) notes.push(knownBugSeen(bug.issue, where, message));
+    else pending.push(Promise.resolve(problem));
+  }
   return {
     onResponse(response: Response) {
       if (!isApiResponse(response) || response.status() < 400) return;
@@ -87,18 +110,20 @@ function startWatching(expected: ExpectedResponse[]) {
         ),
       );
     },
-    onConsole(message: ConsoleMessage) {
+    onConsole(message: ConsoleMessage, url: string | undefined) {
       if (message.type() !== "error") return;
-      if (isKnownNoise({ kind: "console", text: message.text() })) return;
-      pending.push(Promise.resolve(describeConsole(message)));
+      const text = message.text();
+      if (isKnownNoise({ kind: "console", text })) return;
+      collectOrNote(describeConsole(message), text, url ?? UNKNOWN_PAGE);
     },
     onPageError(error: Error, url: string | undefined) {
       if (isKnownNoise({ kind: "pageerror", text: error.message })) return;
-      pending.push(
-        Promise.resolve(
-          `pageerror on ${url ?? "unknown page"}: ` +
-            `${error.message}\n${error.stack ?? ""}`.trim(),
-        ),
+      const where = url ?? UNKNOWN_PAGE;
+      collectOrNote(
+        `pageerror on ${where}: ` +
+          `${error.message}\n${error.stack ?? ""}`.trim(),
+        error.message,
+        where,
       );
     },
     // Until nothing is left pending (an error can arrive while an earlier one

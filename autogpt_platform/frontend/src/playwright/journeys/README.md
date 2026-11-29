@@ -27,7 +27,9 @@ product does what the user expects.
     App-wide noise that is reviewed and harmless goes in `KNOWN_BENIGN` in
     `guard.ts`, with its reason. A real bug never goes there: if the guard
     catches one, that's a finding. Report it, and fix it or pin it (see
-    **Known bugs**).
+    **Known bugs**). The one exception is an open bug that shows only now
+    and then (see **Intermittent bugs**): the guard notes its errors
+    instead of failing on them.
   - **Hosted flags.** The frontend serves the values in `hosted-flags.json`
     (see below). Change single flags per journey with
     `test.use({ flagOverrides: { "<flag>": value } })`; the rest keep their
@@ -85,6 +87,24 @@ product does what the user expects.
   - One pin per test, and a one-line check message.
   - The check must fail as an assertion, not by timing out. Give it a timeout
     well inside the test's.
+- **Intermittent bugs.** An open bug that shows only now and then, on runs
+  where nothing else changed, can't be pinned: CI accepts a pinned test only
+  if it fails every run. It goes in `INTERMITTENT_BUGS`
+  (`intermittent-bugs.ts`) with its issue and a pattern matching its error,
+  if all three hold: its issue is open, it is intermittent, and no visit
+  shows it every time, so no test can pin it with `test.fail`. A bug that
+  shows every time is pinned instead.
+  - The guard then notes a page error or `console.error` that matches,
+    instead of failing, in every browser it watches: the journey's own,
+    each `asAnotherPerson` one, the run-sharing journey's visitor and each
+    page the route crawl opens. The note is an annotation, `known bug seen`,
+    with `#<issue> on <url>: <error>`, so the report still shows each one
+    and you can count them.
+  - A note is not an error, and CI's report validator counts only errors: a
+    pinned test that also notes one still fails on its pin alone, and a note
+    excuses no other error.
+  - #16925, React's hydration error #418 (`args[]=HTML`), is on the list.
+    When the fix lands, drop the entry.
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put
   helpers only journeys need (credits, users) in this folder.
@@ -204,8 +224,10 @@ page it opened and found broken still fails.
   #17310) still open with the browser's clock ahead.
 - **A bug that shows only now and then**, with no visit that shows it every
   time, can't be pinned: CI accepts a pinned test only if it fails every
-  run. Add it to `INTERMITTENT_BUGS` with its issue. The crawl then notes it
-  on any page it shows on, with an annotation, rather than fail.
+  run. Add it to `INTERMITTENT_BUGS` (see **Intermittent bugs** above). The
+  guard notes its errors on any page it shows on, and the crawl does the
+  same for a problem its own checks find, with a `known bug seen`
+  annotation rather than a failure.
 
 ## Run locally
 

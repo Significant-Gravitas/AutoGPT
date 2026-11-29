@@ -267,7 +267,11 @@ async function visitOnce(
       ? await openContext(env, visit.session, visit.clockAheadMs)
       : await sharedContext(visit.session);
     page = await context.newPage();
-    guard = watchPageForUnexpectedErrors(page, visit.expectedResponses);
+    guard = watchPageForUnexpectedErrors(
+      page,
+      visit.expectedResponses,
+      test.info().annotations,
+    );
     const checked = await checkWithinTimeout(page, visit);
     problems.push(...checked.problems);
     phoneMs = checked.phoneMs;

@@ -76,26 +76,8 @@ export interface RouteRule {
   visitTimeoutMs?: number;
 }
 
-/**
- * An open bug that shows now and then on pages that are otherwise fine, with
- * no visit that shows it every time, so no test can pin it: CI accepts a
- * pinned test only if it fails every run. A group notes it on its pages with
- * an annotation, rather than fail on it.
- */
-export interface IntermittentBug {
-  issue: number;
-  what: string;
-  problem: RegExp;
-}
-
-export const INTERMITTENT_BUGS: IntermittentBug[] = [
-  {
-    issue: 16925,
-    what: "a page throws React error #418 (HTML) while it hydrates, now and then",
-    problem:
-      /Minified React error #418; visit https:\/\/react\.dev\/errors\/418\?args\[\]=HTML/,
-  },
-];
+// A bug no visit shows every time can't be pinned here: it goes in
+// INTERMITTENT_BUGS (intermittent-bugs.ts), which is noted, not failed on.
 
 // A problem as the crawl's phone check words it (phone-layout.ts), `rest`
 // following its "at <width> px wide ".

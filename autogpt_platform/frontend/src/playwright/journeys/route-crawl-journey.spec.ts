@@ -6,6 +6,7 @@ import {
 } from "./admin-role";
 import { type Expert, waitForSetup } from "./experts";
 import { expect, test as journeyTest } from "./fixtures";
+import { INTERMITTENT_BUGS, knownBugSeen } from "./intermittent-bugs";
 import {
   isLocalStack,
   type JourneyUser,
@@ -38,7 +39,6 @@ import {
   accessOf,
   DYNAMIC_ROUTES,
   hasKnownBug,
-  INTERMITTENT_BUGS,
   isDynamic,
   KNOWN_BUGS,
   type KnownBug,
@@ -678,7 +678,8 @@ async function expectAllClean(results: VisitResult[]) {
 // pages show too, depending on what they list, which its own test pins; one
 // on a pinned page that a test opens, as the person it's pinned for, for
 // another reason, such as its clock; and one that shows only now and then,
-// which no test can pin.
+// which no test can pin. The guard notes an intermittent bug's page error or
+// console.error itself; the page's other problems are matched here.
 function noteKnownBugs(result: VisitResult): VisitResult {
   const noted = [
     ...KNOWN_BUGS.filter(
@@ -692,10 +693,9 @@ function noteKnownBugs(result: VisitResult): VisitResult {
   const problems = result.problems.filter((problem) => {
     const bug = noted.find((known) => known.problem.test(problem));
     if (!bug) return true;
-    annotate(
-      "known bug seen",
-      `#${bug.issue} on ${result.visit.path}: ${problem}`,
-    );
+    test
+      .info()
+      .annotations.push(knownBugSeen(bug.issue, result.visit.path, problem));
     return false;
   });
   return { ...result, problems };
