@@ -13,6 +13,7 @@ from fastapi.routing import APIRoute
 
 from backend.api.features.schedules.routes import router
 from backend.api.rest_api import app as real_app
+from backend.api.utils import openapi as openapi_utils
 from backend.copilot.scheduled_chats import cadence_service
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.executor import scheduler
@@ -706,6 +707,21 @@ def test_an_edited_schedule_answers_without_the_notice(
     assert response.status_code == 200
     assert "runs_skipped" not in response.json()
     assert response.json()["skipped_runs"]["problem"] == "key_removed"
+
+
+def test_the_published_schema_leaves_out_only_the_notice(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The document drops every schema no route reaches, and for this app
+    that is the notice alone. A model that starts being dropped is one the
+    generated client would lose: it fails here until a route carries it or
+    this list names it."""
+    drop = mocker.spy(openapi_utils, "_drop_unreachable_schemas")
+    real_app.openapi_schema = None
+
+    real_app.openapi()
+
+    assert drop.spy_return == ["RunsSkipped"]
 
 
 def test_the_published_schema_carries_the_view_and_not_the_notice() -> None:

@@ -456,11 +456,13 @@ def test_a_notice_write_that_loses_every_race_has_no_answer(
     assert all(call.kwargs["timeout"] == 5 for call in lost.call_args_list)
 
 
-def test_an_empty_notice_takes_none_of_the_schedule_size_budget(
-    tmp_path, mocker: MockerFixture
+@pytest.mark.parametrize("notice", ["none yet", "a notice"])
+def test_the_notice_takes_none_of_the_schedule_size_budget(
+    tmp_path, alerts, mocker: MockerFixture, notice
 ):
-    """A schedule saved at the size limit before the notice existed still
-    saves an edit, which writes no notice. A notice counts."""
+    """The notice is the scheduler's state, not the owner's: a schedule at
+    the size limit, whether saved before the notice existed or carrying one,
+    still takes the edit that fixes it."""
     full = graph_args().model_dump(mode="json")
     full.pop("runs_skipped")
     mocker.patch.object(
@@ -469,17 +471,39 @@ def test_an_empty_notice_takes_none_of_the_schedule_size_budget(
         scheduler_module._json_value_count(full),
     )
     with sqlite_scheduler(tmp_path) as scheduler:
-        add_graph_job(scheduler)
+        add_graph_job(scheduler, full)
+        if notice == "a notice":
+            _with_notice(scheduler, _notice("told", replaced=["g0"]))
+        mocker.patch.object(scheduler, "_validate_schedule_inputs")
 
-        renamed = scheduler.update_graph_execution_schedule(
-            "job-1", USER, name="Renamed"
+        edited = scheduler.update_graph_execution_schedule("job-1", USER, input_data={})
+
+        assert edited.schedule_id == "job-1"
+    with pytest.raises(ValueError, match="too many items"):
+        scheduler_module._check_schedule_size({**full, "one value more": 1})
+
+
+def test_the_notice_takes_none_of_the_account_storage_budget(
+    tmp_path, mocker: MockerFixture
+):
+    """An owner exactly at the storage limit can still move a schedule saved
+    before the notice existed to another timezone: the edit writes an empty
+    notice, and that isn't theirs to store."""
+    legacy = graph_args().model_dump(mode="json")
+    legacy.pop("runs_skipped")
+    mocker.patch.object(
+        scheduler_module.config,
+        "max_schedule_storage_bytes",
+        scheduler_module._stored_size(legacy),
+    )
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler, legacy)
+
+        moved = scheduler.update_graph_execution_schedule(
+            "job-1", USER, user_timezone="Europe/Berlin"
         )
 
-        assert renamed.name == "Renamed"
-        with pytest.raises(ValueError, match="too many items"):
-            scheduler_module._check_schedule_size(
-                {**full, "runs_skipped": _notice().model_dump(mode="json")}
-            )
+        assert moved.schedule_id == "job-1"
 
 
 @pytest.mark.parametrize("edit", ["new inputs", "another key"])
@@ -591,13 +615,18 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
     serving = threading.Thread(target=loop.run_forever, daemon=True)
     serving.start()
     release, started, ended = threading.Event(), threading.Event(), threading.Event()
+    # Every start, end and answer, in the order they happened, from both
+    # threads (``list.append`` is atomic).
+    events: list[str] = []
 
     async def hangs(user_id: str, cause_key: str) -> bool:
+        events.append("withdrawal started")
         started.set()
         try:
             await asyncio.to_thread(release.wait, 30)
         finally:
-            ended.set()  # Cancelled counts as ended too.
+            events.append("withdrawal ended")  # Cancelled counts as ended too.
+            ended.set()
         return True
 
     async def settle() -> None:
@@ -632,6 +661,7 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
                             "job-1", USER, input_data={"topic": "new"}
                         )
                     answered.append("answered")
+                    events.append("answered")
                 except BaseException as e:
                     answered.append(e)
 
@@ -675,6 +705,10 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
         ) from failure
     if failure is not None:
         raise failure
+    # The request answered before the withdrawal ended: it never waited for
+    # it. Whether the withdrawal had started by then is up to the runner.
+    assert events.index("answered") < events.index("withdrawal ended"), events
+    assert "withdrawal started" in events, events
 
 
 @pytest.mark.parametrize(

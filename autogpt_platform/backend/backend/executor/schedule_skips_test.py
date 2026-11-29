@@ -1052,6 +1052,30 @@ async def test_a_release_owed_that_fails_again_stays_owed(alerts, scheduler):
 
 
 @pytest.mark.asyncio
+async def test_a_notice_keeps_only_its_newest_replaced_generations(alerts, scheduler):
+    """Withdrawals that keep failing would grow the list with every new
+    problem: it keeps the newest, and the engine finds the alerts of those it
+    drops out of date all the same."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    told = _notice(scheduler)
+    assert told is not None
+    full = [f"old-{i}" for i in range(schedule_skips._REPLACED_KEPT)]
+    _store(
+        scheduler,
+        _fired(scheduler).model_copy(
+            update={"runs_skipped": told.model_copy(update={"replaced": full})}
+        ),
+    )
+    alerts.resolve_alert_condition.side_effect = ConnectionError("database out")
+
+    await skip_invalid_run(_fired(scheduler), REQUIRED)
+
+    replacing = _notice(scheduler)
+    assert replacing is not None and replacing.generation != told.generation
+    assert replacing.replaced == [*full[1:], told.generation]
+
+
+@pytest.mark.asyncio
 async def test_a_raise_that_failed_is_raised_again_by_the_next_run(alerts, scheduler):
     """The notice is written and its raise fails. The next run finds the
     notice ``raising`` and raises the same alert, under the same key, so the

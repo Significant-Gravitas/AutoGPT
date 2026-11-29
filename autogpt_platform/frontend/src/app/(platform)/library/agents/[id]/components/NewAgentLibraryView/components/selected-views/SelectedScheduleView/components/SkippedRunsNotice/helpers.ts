@@ -5,10 +5,10 @@ interface SkippedRunsCopy {
   fix: string;
 }
 
-// A schedule's key and inputs can't be changed here yet, so the fix offered
-// is a new schedule. The alert email says the same in the backend's
-// _SKIP_REASONS and _SKIP_FIXES (notifications/alert_causes.py): change both
-// together.
+// A schedule's key and inputs can't be changed here until Edit Schedule can
+// pick a key (#17543), so the fix offered is a new schedule. The alert email
+// says the same in the backend's _SKIP_REASONS and _SKIP_FIXES
+// (notifications/alert_causes.py): change both together.
 const SKIPPED_RUNS_COPY: Record<SkippedRunsViewProblem, SkippedRunsCopy> = {
   key_removed: {
     reason: "The key it used was removed.",

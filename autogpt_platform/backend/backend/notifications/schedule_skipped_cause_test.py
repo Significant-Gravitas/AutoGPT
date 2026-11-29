@@ -73,7 +73,7 @@ def _cause(problem: str, **slots) -> ScheduleSkippedCause:
             "switched off",
             "Its step “Text to Speech” is switched off, so its schedule “Morning "
             "run” can’t start a run.",
-            "Replace the step",
+            "See the step",
         ),
     ],
 )

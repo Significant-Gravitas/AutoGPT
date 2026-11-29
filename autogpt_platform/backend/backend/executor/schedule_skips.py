@@ -62,6 +62,9 @@ logger = logging.getLogger(__name__)
 # but a skip of the same problem stays quiet until a run's release lands.
 _unreleased: dict[str, str] = {}
 _UNRELEASED_KEPT = 10_000
+# A notice keeps this many of the generations it replaced, the newest. One it
+# drops is never sent all the same: the alert engine finds it out of date.
+_REPLACED_KEPT = 20
 
 
 async def skip_invalid_run(
@@ -308,7 +311,8 @@ def _next_notice(seen: RunsSkipped | None, diagnosis: SkipDiagnosis) -> RunsSkip
     elif seen.state == "raising" and seen.fingerprint == diagnosis.fingerprint:
         generation, replaced = seen.generation, seen.replaced
     else:
-        generation, replaced = uuid.uuid4().hex, [*seen.replaced, seen.generation]
+        generation = uuid.uuid4().hex
+        replaced = [*seen.replaced, seen.generation][-_REPLACED_KEPT:]
     return RunsSkipped(
         problem=diagnosis.problem,
         fingerprint=diagnosis.fingerprint,

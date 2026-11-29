@@ -209,8 +209,11 @@ class ScheduleSkippedCause(BaseCause[Literal[AlertCause.SCHEDULE_SKIPPED]]):
 
     @property
     def cta_label(self) -> str:
+        # Switched off by the platform more often than not, so the schedule
+        # comes back on its own: the button shows the step, it doesn't ask for
+        # it to be replaced.
         if self.problem == "step_disabled":
-            return "Replace the step"
+            return "See the step"
         return "See the schedule"
 
     @property

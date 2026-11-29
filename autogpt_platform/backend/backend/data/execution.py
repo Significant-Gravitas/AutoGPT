@@ -814,19 +814,36 @@ async def get_schedules_run_since(
     since its skipped-runs alert was raised
     (``Scheduler.skipped_runs_alerts_current``). A run that fails the
     workflow's checks is skipped before its execution is created, so each one
-    found passed them. One indexed read for each."""
-    ran = []
-    for schedule_id, after in since:
-        run = await AgentGraphExecution.prisma().find_first(
-            where={
-                "userId": user_id,
-                "isDeleted": False,
-                "scheduleId": schedule_id,
-                "createdAt": {"gt": after},
-            }
-        )
-        ran.append(run is not None)
-    return ran
+    found passed them.
+
+    One read for all of them: each schedule's latest run since the earliest
+    time asked, grouped in the database, so only the schedule ids and their
+    times come back. ``scheduleId`` has no index of its own; the read is
+    bounded by ``(userId, isDeleted, createdAt)``, the owner's runs since that
+    earliest time."""
+    if not since:
+        return []
+    rows = await AgentGraphExecution.prisma().group_by(
+        by=["scheduleId"],
+        where={
+            "userId": user_id,
+            "isDeleted": False,
+            "createdAt": {"gt": min(after for _, after in since)},
+            "scheduleId": {"in": sorted({schedule_id for schedule_id, _ in since})},
+        },
+        max={"createdAt": True},
+    )
+    latest: dict[str, datetime] = {}
+    for row in rows:
+        schedule_id = row.get("scheduleId")
+        created = (row.get("_max") or {}).get("createdAt")
+        if schedule_id is not None and created is not None:
+            # Grouped results come back as the engine sends them: times as text.
+            latest[schedule_id] = datetime.fromisoformat(str(created))
+    return [
+        schedule_id in latest and latest[schedule_id] > after
+        for schedule_id, after in since
+    ]
 
 
 class GraphExecutionsPaginated(BaseModel):

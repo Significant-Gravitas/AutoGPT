@@ -9,14 +9,14 @@ queue is stubbed, so what would be sent is what is checked.
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 from prisma.enums import AlertCause, AlertConditionStatus
-from prisma.models import AlertCondition
+from prisma.models import AgentGraphExecution, AlertCondition
 from pydantic import SecretStr
 
 from backend.api.features.library.db import get_library_agent_id_by_graph_id
@@ -25,10 +25,11 @@ from backend.blocks.allquiet.incidents import AllQuietCreateIncidentBlock
 from backend.blocks.branching import ComparisonOperator, ConditionBlock
 from backend.blocks.io import AgentInputBlock
 from backend.data.alerts import raise_alert_condition
-from backend.data.execution import get_graph_executions
+from backend.data.execution import get_graph_executions, get_schedules_run_since
 from backend.data.graph import Graph, GraphModel, Link, Node
 from backend.data.model import APIKeyCredentials, CredentialsMetaInput
 from backend.data.user import get_or_create_user
+from backend.executor import schedule_skips
 from backend.executor.scheduler import (
     GraphExecutionJobArgs,
     GraphExecutionJobInfo,
@@ -42,6 +43,48 @@ from backend.util.exceptions import NotFoundError
 from backend.util.test import SpinTestServer
 
 QUEUE = "backend.notifications.briefing_runner.queue_notification_async"
+
+
+@pytest.fixture(autouse=True)
+def _no_owed_releases():
+    """Releases a run here owes are this test's: none is left for the next."""
+    with patch.dict(schedule_skips._unreleased, clear=True):
+        yield
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_run_lookup_answers_each_schedule_in_one_read(
+    server: SpinTestServer,
+):
+    """Several schedules in one call, each against its own time: a run after
+    the time counts, one before it doesn't, a schedule with no run is no
+    match, and another owner's runs never count."""
+    async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
+        await _fire(owner, graph)
+        [run] = await get_graph_executions(graph_id=graph.id, user_id=owner)
+        row = await AgentGraphExecution.prisma().find_unique(where={"id": run.id})
+        assert row is not None and row.scheduleId == schedule.id
+        started = row.createdAt
+        just_before, just_after = (
+            started - timedelta(seconds=1),
+            started + timedelta(seconds=1),
+        )
+
+        ran = await get_schedules_run_since(
+            owner,
+            [
+                (schedule.id, just_before),
+                (schedule.id, just_after),
+                ("a-schedule-with-no-runs", just_before),
+            ],
+        )
+        elsewhere = await get_schedules_run_since(
+            str(uuid.uuid4()), [(schedule.id, just_before)]
+        )
+
+    assert ran == [True, False, False]
+    assert elsewhere == [False]
+    assert await get_schedules_run_since(owner, []) == []
 
 
 @pytest.mark.asyncio(loop_scope="session")

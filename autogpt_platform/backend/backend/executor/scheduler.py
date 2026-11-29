@@ -3785,8 +3785,12 @@ class Scheduler(AppService):
         organization store in schedules past the storage limit."""
         replaced = {job_args.schedule_id, *(replaces or ())}
         held = self._held_jobs(job_args.user_id, job_args.organization_id or None)
-        total = _stored_size(kwargs) + sum(
-            _stored_size(job.kwargs) for job in held if job.id not in replaced
+        # Without the skipped-runs notices, the scheduler's state: an owner at
+        # the limit can still make the edit that fixes a schedule.
+        total = _stored_size(_without_notice(kwargs)) + sum(
+            _stored_size(_without_notice(job.kwargs))
+            for job in held
+            if job.id not in replaced
         )
         limit = config.max_schedule_storage_bytes
         if total > limit:
@@ -5961,11 +5965,10 @@ class Scheduler(AppService):
 def _check_schedule_size(kwargs: dict[str, Any]) -> None:
     """Refuse a schedule whose stored job would exceed the configured size.
 
-    An empty skipped-runs notice isn't counted, so a schedule saved at the
-    limit before the notice existed still saves. A notice is counted, so its
-    state never lifts the bound on what an owner may store."""
-    if kwargs.get("runs_skipped") is None:
-        kwargs = {key: value for key, value in kwargs.items() if key != "runs_skipped"}
+    The skipped-runs notice isn't counted: it is the scheduler's state, not
+    the owner's, so a schedule near the limit still takes the edit that fixes
+    it. The notice keeps itself small (``schedule_skips._REPLACED_KEPT``)."""
+    kwargs = _without_notice(kwargs)
     size = len(json_dumps(kwargs).encode())
     limit = config.max_schedule_payload_bytes
     if size > limit:
@@ -5980,6 +5983,11 @@ def _check_schedule_size(kwargs: dict[str, Any]) -> None:
             f"This schedule has too many items to save: {values:,}, over the "
             f"limit of {value_limit:,}. Shorten its inputs or message and try again."
         )
+
+
+def _without_notice(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """A schedule's stored kwargs less its skipped-runs notice."""
+    return {key: value for key, value in kwargs.items() if key != "runs_skipped"}
 
 
 def _json_value_count(data: Any) -> int:
