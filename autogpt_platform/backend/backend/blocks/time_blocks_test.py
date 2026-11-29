@@ -69,7 +69,7 @@ async def test_countdown_timer_run_rejects_repeat_over_max_defense_in_depth():
 @pytest.mark.asyncio
 async def test_countdown_timer_allows_duration_at_cap(mocker):
     sleep_mock = mocker.patch(
-        "backend.blocks.time_blocks.asyncio.sleep", new_callable=AsyncMock
+        "backend.blocks.time_blocks.sleep", new_callable=AsyncMock
     )
     block = CountdownTimerBlock()
     outputs = await _run(block, days=7, repeat=1)
@@ -106,7 +106,7 @@ async def test_countdown_timer_rejects_non_numeric_string_duration():
 @pytest.mark.asyncio
 async def test_countdown_timer_emits_one_message_per_repeat(mocker):
     sleep_mock = mocker.patch(
-        "backend.blocks.time_blocks.asyncio.sleep", new_callable=AsyncMock
+        "backend.blocks.time_blocks.sleep", new_callable=AsyncMock
     )
     block = CountdownTimerBlock()
     outputs = await _run(block, seconds=1, repeat=3)

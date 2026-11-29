@@ -16,6 +16,7 @@ export interface DialogCtx {
   isOpen: boolean;
   isForceOpen: boolean;
   isLargeScreen: boolean;
+  setContentMounted: (isMounted: boolean) => void;
   styling: CSSProperties | undefined;
   className?: string;
 }
@@ -26,6 +27,7 @@ export const DialogCtx = createContext<DialogCtx>({
   isOpen: false,
   isForceOpen: false,
   isLargeScreen: true,
+  setContentMounted: () => undefined,
   handleOpen: () => undefined,
   handleClose: () => undefined,
   styling: {},
