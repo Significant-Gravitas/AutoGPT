@@ -29,7 +29,7 @@ const SEEDS = 500;
 const MAX_STEPS = 40;
 
 // A key id by field; a field left out has no key
-type Ids = Record<string, string>;
+type IDs = Record<string, string>;
 // What the user, or a picker, set a field to; null is no key
 type Picks = Record<string, string | null>;
 
@@ -39,9 +39,9 @@ type Picks = Record<string, string | null>;
  * user's and the pickers' changes since.
  */
 interface Model {
-  stored: Ids;
+  stored: IDs;
   // null: to be checked again, as after Try again
-  checked: Ids | null;
+  checked: IDs | null;
   // Keys deleted since the dialog opened, and the fields the last check found
   // on one
   gone: Set<string>;
@@ -57,7 +57,7 @@ interface Model {
 // A save as the test reads it: the keys it sends, or what kind of error
 // holds it, or nothing for a save that leaves the keys alone
 type Expected =
-  | { credentials: Ids }
+  | { credentials: IDs }
   | { error: string }
   | Record<string, never>;
 
@@ -106,7 +106,7 @@ function runSequence(seed: number) {
   const random = mulberry32(seed);
   const log: string[] = [`seed ${seed}`];
   const model: Model = {
-    stored: randomIds(random, {}),
+    stored: randomIDs(random, {}),
     checked: null,
     gone: new Set(),
     deleted: new Set(),
@@ -123,7 +123,7 @@ function runSequence(seed: number) {
   for (let step = 0; step < MAX_STEPS; step += 1) {
     const event = pickEvent(random, model);
     if (event === "refetch") {
-      model.stored = randomIds(random, model.stored);
+      model.stored = randomIDs(random, model.stored);
       schedule = scheduleWith(model.stored);
       log.push(`refetch ${JSON.stringify(model.stored)}`);
     } else if (event === "answer") {
@@ -212,7 +212,7 @@ function runSequence(seed: number) {
 // form shows them and has nothing more to save
 function checkSavedKeysReadBack(
   form: ScheduleKeysForm,
-  saved: Ids,
+  saved: IDs,
   log: string[],
 ) {
   const schedule = scheduleWith(saved);
@@ -229,7 +229,7 @@ function expectedSave(model: Model): Expected {
   if (!changed) return {};
   if (!model.versionRead) return { error: "version" };
   if (model.unread) return { error: "unread" };
-  if (!model.checked || !sameIds(model.checked, model.stored)) {
+  if (!model.checked || !sameIDs(model.checked, model.stored)) {
     return { error: "moved" };
   }
   if (Object.keys(model.pending).length > 0) return { error: "pending" };
@@ -244,13 +244,13 @@ function shown(model: Model) {
 }
 
 // The schedule's keys that still exist
-function liveKeys(model: Model): Ids {
+function liveKeys(model: Model): IDs {
   return Object.fromEntries(
     Object.entries(model.stored).filter(([field]) => !model.deleted.has(field)),
   );
 }
 
-function withPicks(ids: Ids, picks: Picks): Ids {
+function withPicks(ids: IDs, picks: Picks): IDs {
   const next = { ...ids };
   for (const [field, id] of Object.entries(picks)) {
     if (id === null) delete next[field];
@@ -276,7 +276,7 @@ function describeSave(
 }
 
 function pickEvent(random: () => number, model: Model) {
-  const isChecking = !model.checked || !sameIds(model.checked, model.stored);
+  const isChecking = !model.checked || !sameIDs(model.checked, model.stored);
   // The fields show while the keys could be read and the version's fields
   // are; the keys' Try again shows otherwise, and only while no check runs
   const hidden = model.unread || !model.versionRead;
@@ -301,8 +301,8 @@ function pickEvent(random: () => number, model: Model) {
 
 // The schedule's keys after a change elsewhere: each field may move to
 // another key, or to none
-function randomIds(random: () => number, ids: Ids): Ids {
-  const next: Ids = {};
+function randomIDs(random: () => number, ids: IDs): IDs {
+  const next: IDs = {};
   for (const field of FIELDS) {
     const roll = random();
     if (roll < 0.15) continue;
@@ -334,17 +334,17 @@ function deleteKeysElsewhere(random: () => number, model: Model) {
   }
 }
 
-function sameIds(left: Ids, right: Ids) {
+function sameIDs(left: IDs, right: IDs) {
   return JSON.stringify(sorted(left)) === JSON.stringify(sorted(right));
 }
 
-function sorted(ids: Ids) {
+function sorted(ids: IDs) {
   return Object.fromEntries(
     Object.entries(ids).sort(([a], [b]) => a.localeCompare(b)),
   );
 }
 
-function idsOf(keys: Record<string, { id: string }>): Ids {
+function idsOf(keys: Record<string, { id: string }>): IDs {
   return Object.fromEntries(
     Object.entries(keys).map(([field, key]) => [field, key.id]),
   );
@@ -359,7 +359,7 @@ function keyOf(field: string, id: string) {
   };
 }
 
-function scheduleWith(ids: Ids): GraphExecutionJobInfo {
+function scheduleWith(ids: IDs): GraphExecutionJobInfo {
   return {
     id: "schedule-1",
     name: "Morning scrape",

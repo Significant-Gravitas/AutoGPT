@@ -1056,6 +1056,15 @@ test("a schedules refetch that leaves the keys as they were doesn't check them a
         }),
       ),
     ).toBe(SCHEDULE_KEY.id);
+    // Counted once the dialog is done: a check that ran again later, as on a
+    // save's own refetch, would read the keys a third time
+    await rename(dialog);
+    await save(dialog);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Edit Schedule" }),
+      ).toBeNull(),
+    );
     expect(credentialReads()).toBe(2);
   } finally {
     answerRead();
@@ -1208,7 +1217,20 @@ test("the dialog's own save, read back while the dialog closes, leaves its field
     expect(
       await within(await inputCard()).findByText(NEW_KEY.title),
     ).toBeDefined();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    // The dialog's follow-up of that refetch is queued before a second one
+    // starts, so once the second has rendered, the first is followed up
+    page.schedules[0] = {
+      ...page.schedules[0],
+      next_run_time: "2030-01-16T09:00:00Z",
+    };
+    await act(() =>
+      page.queryClient.invalidateQueries({
+        queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-1"),
+      }),
+    );
+    expect(
+      (await screen.findAllByText(/January 16, 2030/)).length,
+    ).toBeGreaterThan(0);
 
     expect(screen.getByRole("dialog", { name: "Edit Schedule" })).toBe(dialog);
     // The same field as before, never swapped for a loading state
