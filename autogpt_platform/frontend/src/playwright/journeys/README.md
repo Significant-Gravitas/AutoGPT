@@ -21,6 +21,9 @@ product does what the user expects.
       expectedResponses: [{ status: 401, url: "/api/proxy/api/auth/user" }],
     });
     ```
+    Give `test.use` one entry, with a RegExp `url` to cover several URLs:
+    Playwright reads a list of two or more as a fixture's `[value, options]`
+    pair, so the guard gets the first entry instead of a list and throws.
     App-wide noise that is reviewed and harmless goes in `KNOWN_BENIGN` in
     `guard.ts`, with its reason. A real bug never goes there: if the guard
     catches one, that's a finding. Report it, and fix it or pin it (see
