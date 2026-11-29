@@ -5,6 +5,7 @@
 
 "use client";
 
+import { redactURLSecrets } from "@/lib/url-secrets";
 import type { GAParams } from "@/types/google";
 import { hasConsentFor } from "@/services/consent/consent";
 import Script from "next/script";
@@ -12,7 +13,6 @@ import { environment } from "../environment";
 import { GoogleConsentModeSync } from "./GoogleConsentModeSync";
 import { DATA_LAYER_NAME, gtag } from "./gtag";
 import { DATAFAST_SCRIPT_SRC } from "./loading-policy";
-import { stripCredentialsFromURL } from "./url-credentials";
 import { useSetupAnalytics } from "./useSetupAnalytics";
 
 type DatafastEvent = [name: string, metadata: Record<string, unknown>];
@@ -121,9 +121,9 @@ function buildGoogleTagInitScript({
 function getStrippedPageFields(): Record<string, string> {
   if (typeof window === "undefined") return {};
   const fields: Record<string, string> = {};
-  const location = stripCredentialsFromURL(window.location.href);
+  const location = redactURLSecrets(window.location.href);
   if (location !== window.location.href) fields.page_location = location;
-  const referrer = stripCredentialsFromURL(document.referrer);
+  const referrer = redactURLSecrets(document.referrer);
   if (referrer !== document.referrer) fields.page_referrer = referrer;
   return fields;
 }

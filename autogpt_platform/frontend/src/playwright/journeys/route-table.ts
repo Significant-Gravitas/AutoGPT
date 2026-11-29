@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import type { ExpectedResponse } from "./guard";
+import { PHONE_VIEWPORT } from "./phone-layout";
 
 // Which pages the route crawl visits, as whom, and what each one must show.
 // The pages come from src/app at test time (listAppRoutes), so a page added
@@ -14,9 +15,11 @@ export type Access = "public" | "signed-in" | "admin";
 export type Who = "visitor" | "user" | "admin";
 
 /**
- * An open bug a page fails on. The page is left out of its group and crawled
- * in a test of its own per bug, pinned to it (its visit is in the spec's
- * REPRODUCTIONS when a plain one doesn't show the bug every time).
+ * An open bug a page fails on, for one of the people it's crawled as. That
+ * visit is left out of its group and crawled in a test of its own per bug,
+ * pinned to it (its visit is in the spec's REPRODUCTIONS when a plain one
+ * doesn't show the bug every time). The page's other visits stay in their
+ * groups: a bug that shows for them too gets a pin for each.
  */
 export interface KnownBug {
   route: string;
@@ -31,6 +34,10 @@ export interface KnownBug {
   /** Other pages can show it too, depending on the data they list. Their
    *  groups don't fail on it: this bug's own test pins it. */
   showsElsewhere?: boolean;
+  /** It shows at phone width, so only a visit that ran the crawl's phone
+   *  check could see it: a try whose other checks left that check no time
+   *  doesn't count. */
+  atPhoneWidth?: boolean;
 }
 
 export interface RouteRule {
@@ -54,60 +61,118 @@ export interface RouteRule {
   ownSession?: boolean;
   /** Only a local stack serves it; anywhere else it is a 404. */
   localOnly?: boolean;
+  /**
+   * Only a stack that takes payments serves it: a hosted one, or a
+   * self-hosted one whose operator turned payments on. On any other
+   * self-hosted stack it is a 404.
+   */
+  hostedOnly?: boolean;
+  /**
+   * A page slow by design gets this long to land, and its visit this long
+   * in all, its phone check included, in place of the crawl's defaults (20 s
+   * and 30 s). The reason says why it needs them.
+   */
+  landingTimeoutMs?: number;
+  visitTimeoutMs?: number;
 }
 
-// What a page shows as "… ago" is worked out on the server and again in the
-// browser; it reads differently when the age crosses a boundary in between.
-const TIME_AGO_MISMATCH =
-  /Minified React error #418; visit https:\/\/react\.dev\/errors\/418\?args\[\]=text/;
+// A bug no visit shows every time can't be pinned here: it goes in
+// INTERMITTENT_BUGS (intermittent-bugs.ts), with the pages it has been seen
+// on, where it is noted rather than failed on.
 
-/**
- * An open bug that shows now and then on pages that are otherwise fine, with
- * no visit that shows it every time, so no test can pin it: CI accepts a
- * pinned test only if it fails every run. A group notes it on its pages with
- * an annotation, rather than fail on it.
- */
-export interface IntermittentBug {
-  issue: number;
-  what: string;
-  problem: RegExp;
+// A problem as the crawl's phone check words it (phone-layout.ts), `rest`
+// following its "at <width> px wide ".
+function phoneProblem(rest: RegExp) {
+  return new RegExp(`^at ${PHONE_VIEWPORT.width} px wide ${rest.source}`);
 }
 
-export const INTERMITTENT_BUGS: IntermittentBug[] = [
-  {
-    issue: 16925,
-    what: "a page throws React error #418 (HTML) while it hydrates, now and then",
-    problem:
-      /Minified React error #418; visit https:\/\/react\.dev\/errors\/418\?args\[\]=HTML/,
-  },
-];
+// What a settings or admin page shows at phone width when it is wider than
+// the screen: its shell's ScrollArea clips sideways, and Radix's table
+// wrapper inside it lets the content grow wider than the screen, so the
+// viewport cuts off the controls on its right, and a person can't scroll to
+// them. Each pin names the controls its page loses that way, so a control
+// cut off any other way, or a new one, still fails.
+function cutOffByTheShell(controls: RegExp) {
+  return phoneProblem(
+    new RegExp(
+      `its (${controls.source}) is cut off on the right, by div\\[data-slot="scroll-area-viewport"\\]: `,
+    ),
+  );
+}
+
+// Issues for the layout bugs the phone check found. Each pattern names its
+// bug's boxes and controls by their text, a test id or a data-slot rather
+// than their classes, so a restyle doesn't break it: `\S*` stands for any
+// selector.
+const SETTINGS_CUT_OFF = 17501;
+const ADMIN_CUT_OFF = 17502;
+const HOME_COMPOSER_WIDE = 17517;
+
+// The admin pages' filters, and their tables' row actions in every state a
+// row can be in, with the pager. Which ones a page loses depends on its data:
+// Platform Costs' filter row wraps to the content's width, so with no cost
+// data yet its Path select is cut off too.
+const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
+  "/admin/diagnostics":
+    /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
+  "/admin/marketplace":
+    /input\S* "Search agents by[^"]*"|button\S* "(Search|All|Preview|Download|Approve|Reject|Revoke|Previous|Next)"|a\S* "Preview"/,
+  "/admin/platform-costs":
+    /(input|select)#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
+  "/admin/spending":
+    /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
+};
 
 export const KNOWN_BUGS: KnownBug[] = [
   {
-    route: "/admin/marketplace",
-    issue: 17309,
-    who: "admin",
-    what: "the review page throws React error #418 when a submission's age reads differently in the browser",
-    problem: TIME_AGO_MISMATCH,
+    route: "/settings/account",
+    issue: SETTINGS_CUT_OFF,
+    who: "user",
+    what: "on a phone, Account is wider than the screen and its right edge is cut off",
+    problem: cutOffByTheShell(
+      /button\S* "Edit email"|a\S* "Reset password"|button#timezone "Timezone"|button\[data-slot="switch"\]|button\S* "(Save changes|Discard)"/,
+    ),
+    atPhoneWidth: true,
   },
   {
-    route: "/marketplace/agent/[creator]/[slug]",
-    issue: 17310,
-    who: "visitor",
-    what: 'the page throws React error #418 when "Last updated" reads differently in the browser',
-    problem: TIME_AGO_MISMATCH,
+    route: "/settings/integrations",
+    issue: SETTINGS_CUT_OFF,
+    who: "user",
+    what: "on a phone, Integrations is wider than the screen and its right edge is cut off",
+    // The list's rows are named by the integrations catalog, so their class
+    // (ProviderRow's) is what marks them.
+    problem: cutOffByTheShell(
+      /button\S* "Microsoft 365 Copilot"|input\S* "Search integrations"|button\.group\.flex\.min-h-20 "[^"]+"|button\S* "Show more services"/,
+    ),
+    atPhoneWidth: true,
   },
+  ...Object.entries(ADMIN_SHELL_CONTROLS).map(
+    ([route, controls]): KnownBug => ({
+      route,
+      issue: ADMIN_CUT_OFF,
+      who: "admin",
+      what: "on a phone, the admin page's filters and tables run off the screen",
+      problem: cutOffByTheShell(controls),
+      atPhoneWidth: true,
+    }),
+  ),
   {
-    route: "/marketplace/skills/[slug]",
-    issue: 17310,
-    who: "visitor",
-    what: 'the page throws React error #418 when "Updated" reads differently in the browser',
-    problem: TIME_AGO_MISMATCH,
+    route: "/home",
+    issue: HOME_COMPOSER_WIDE,
+    who: "user",
+    what: "on a phone, the composer runs past Home's chat pane and its left edge is cut off",
+    // The pane is the box Otto's greeting ("Hey, <name>…") is in.
+    problem: phoneProblem(
+      /its (textarea\S* "Chat message input"|button\S* "Add files and more") is cut off on the left, by div\S* "Hey, [^"]*": it spans /,
+    ),
+    atPhoneWidth: true,
   },
 ];
 
-export function hasKnownBug(route: string) {
-  return KNOWN_BUGS.some((bug) => bug.route === route);
+/** Whether the page has a known bug pinned for `who`: that visit is crawled
+ *  in the bug's own test instead of its group. */
+export function hasKnownBug(route: string, who: Who) {
+  return KNOWN_BUGS.some((bug) => bug.route === route && bug.who === who);
 }
 
 const MISSING_OAUTH_PARAMETERS = {
@@ -122,8 +187,15 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
   "/account-closed": {
     reason:
-      "is for a closed account; an open one goes back to the app, which opens Home",
+      "is for a closed account; an open one goes back to the app, which opens Home. It probes the account for 6 s or more, reloads at /, which sends it on to /home: 34 s in all on a busy runner, past the 20 s every page gets to land",
     landsOn: "/home",
+    landingTimeoutMs: 40_000,
+    visitTimeoutMs: 50_000,
+  },
+  "/copilot/styleguide": {
+    reason:
+      "a developer page, linked from nowhere, that renders every copilot tool sample: on a busy runner its checks run past the 30 s a visit gets",
+    visitTimeoutMs: 50_000,
   },
   "/logout": {
     reason: "signs the user out, then opens the login page",
@@ -155,8 +227,14 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
     landsOn: "/settings/api-keys",
   },
   "/profile/credits": {
-    reason: "an old link: the page moved to Settings",
+    reason: "an old link: the page moved to Settings, to Billing",
     landsOn: "/settings/billing",
+    hostedOnly: true,
+  },
+  "/settings/billing": {
+    reason:
+      "Billing: a self-hosted stack without payments answers it with the not-found page (useBillingStatus)",
+    hostedOnly: true,
   },
   "/profile/dashboard": {
     reason: "an old link: the page moved to Settings",
@@ -250,21 +328,76 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
 };
 
-/** How the crawl samples each page with a dynamic segment, or why it can't. */
-export const DYNAMIC_ROUTES: Record<string, string> = {
-  "/marketplace/agent/[creator]/[slug]":
-    "an approved listing on the stack (CI loads the official ones)",
-  "/marketplace/creator/[creator]": "the creator of that listing",
-  "/marketplace/experts/[expertId]": "an expert on the published roster",
-  "/marketplace/skills/[slug]": "a skill in the Marketplace",
-  "/library/agents/[id]": "a workflow the journey makes",
-  "/team/[expertId]": "an expert the journey hires",
-  "/share/[token]": "a run the journey shares",
-  "/share/chat/[token]": "a chat the journey shares",
-  "/admin/marketplace/preview/[id]": "a listing the journey submits",
-  "/link/[token]":
-    "an unknown setup link, which shows the page's own failure state: only a chat bot makes real ones",
+/** The route crawl's test that samples a page with a dynamic segment. */
+export type Sampler = "marketplace" | "own data" | "shared" | "admin";
+
+export interface DynamicRoute {
+  /** The test that samples it. It fails unless it crawls the page or says
+   *  why it can't, so an entry here always ends up crawled or noted. */
+  sampledIn: Sampler;
+  /** What the page is opened with. */
+  sample: string;
+}
+
+/** How the crawl samples each page with a dynamic segment, and in which test. */
+export const DYNAMIC_ROUTES: Record<string, DynamicRoute> = {
+  "/marketplace/agent/[creator]/[slug]": {
+    sampledIn: "marketplace",
+    sample: "an approved listing on the stack (CI loads the official ones)",
+  },
+  "/marketplace/creator/[creator]": {
+    sampledIn: "marketplace",
+    sample: "the creator of that listing",
+  },
+  "/marketplace/experts/[expertId]": {
+    sampledIn: "marketplace",
+    sample: "an expert on the published roster",
+  },
+  "/marketplace/skills/[slug]": {
+    sampledIn: "marketplace",
+    sample: "a skill in the Marketplace",
+  },
+  "/library/agents/[id]": {
+    sampledIn: "own data",
+    sample: "a workflow the journey makes",
+  },
+  "/team/[expertId]": {
+    sampledIn: "own data",
+    sample: "an expert the journey hires",
+  },
+  "/link/[token]": {
+    sampledIn: "own data",
+    sample:
+      "an unknown setup link, which shows the page's own failure state: only a chat bot makes real ones",
+  },
+  "/share/[token]": { sampledIn: "shared", sample: "a run the journey shares" },
+  "/share/chat/[token]": {
+    sampledIn: "shared",
+    sample: "a chat the journey shares",
+  },
+  "/admin/marketplace/preview/[id]": {
+    sampledIn: "admin",
+    sample: "a listing the journey submits",
+  },
 };
+
+/**
+ * The routes `table` gives `sampler` that a test of it has no sample for
+ * (`missing`), and the ones it samples that `table` gives another test or
+ * none (`misplaced`). `sampled` counts a route it says it can't sample.
+ */
+export function samplingGaps(
+  sampler: Sampler,
+  sampled: string[],
+  table: Record<string, DynamicRoute> = DYNAMIC_ROUTES,
+) {
+  return {
+    missing: Object.keys(table).filter(
+      (route) => table[route].sampledIn === sampler && !sampled.includes(route),
+    ),
+    misplaced: sampled.filter((route) => table[route]?.sampledIn !== sampler),
+  };
+}
 
 const APP_DIR = path.resolve(__dirname, "../../app");
 const PAGE_FILE = /^page\.(tsx|ts|jsx|js|mdx)$/;
