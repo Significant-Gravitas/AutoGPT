@@ -213,6 +213,43 @@ jobs:
         with:
           python-version: "3.12"
 
+      # GitHub serves archive/<commit>.zip for any commit in the repository's
+      # fork network, so a pin could name a commit that only someone's fork
+      # has, and the install below would still pass.
+      - name: Check that dev or master holds the pinned commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          spec=$(sed -n "s/^COMPANION_SPEC='\(.*\)'$/\1/p" ../autogpt_platform/frontend/public/local-pc/install.sh)
+          if [ -z "$spec" ]; then
+            echo "::error::install.sh has no COMPANION_SPEC line to read the pin from."
+            exit 1
+          fi
+          case "$spec" in
+            *"/archive/"*) ;;
+            *)
+              echo "The pinned companion names no commit to check: $spec"
+              exit 0
+              ;;
+          esac
+          commit=$(printf '%s\n' "$spec" | sed -n 's|.*/archive/\([0-9a-f]\{40\}\)\.zip#.*|\1|p')
+          if [ -z "$commit" ]; then
+            echo "::error::install.sh pins an archive that is not one full commit: $spec"
+            exit 1
+          fi
+          for branch in dev master; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$commit?per_page=1" --jq .status) || status="no answer"
+            echo "$branch...$commit: $status"
+            case "$status" in
+              identical | behind)
+                echo "$branch holds the pinned commit."
+                exit 0
+                ;;
+            esac
+          done
+          echo "::error::Neither dev nor master holds the pinned commit $commit. Pin a commit that one of them holds."
+          exit 1
+
       - name: Install the pinned companion with the setup card's command
         run: python scripts/prove_install_script.py --pinned
 
