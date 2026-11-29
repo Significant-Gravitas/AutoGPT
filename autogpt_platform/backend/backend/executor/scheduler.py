@@ -16,6 +16,7 @@ from concurrent.futures import Future
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from time import sleep
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, Protocol, Union
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from zoneinfo import ZoneInfoNotFoundError
@@ -2639,7 +2640,7 @@ def ensure_embeddings_coverage():
                 break
 
             # Small delay between batches to avoid rate limits
-            time.sleep(1)
+            sleep(1)
 
         logger.info(
             f"Embedding backfill completed: {total_success}/{total_processed} succeeded, "
@@ -3477,7 +3478,7 @@ class Scheduler(AppService):
         while not (self.http_server and self.http_server.started):
             if not self.scheduler.running:
                 return
-            time.sleep(0.1)
+            sleep(0.1)
         load_started = time.monotonic()
         try:
             block_count = len(get_blocks())
@@ -4873,7 +4874,7 @@ class Scheduler(AppService):
 
         def _run():
             try:
-                time.sleep(_SCHEDULE_INDEX_SETTLE_S)
+                sleep(_SCHEDULE_INDEX_SETTLE_S)
                 self._reconcile_schedule_index()
             except Exception:
                 logger.exception(
