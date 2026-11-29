@@ -2,8 +2,20 @@
 operator names another origin, such as a relay or the journeys stack's fake,
 which hosted production refuses."""
 
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
+
 import pytest
 from postmarker.core import DEFAULT_API
+from postmarker.exceptions import ClientError
 from pydantic import ValidationError
 
 from backend.notifications import email as delivery
@@ -11,6 +23,10 @@ from backend.util.exceptions import MissingConfigError
 from backend.util.settings import AppEnvironment, BehaveAs, Config
 
 REFUSED = r"POSTMARK_API_URL must be an http\(s\) origin"
+# The journeys stack's fake Postmark lives in autogpt_platform/scripted_model.
+SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[3] / "scripted_model"
+FAKE_TOKEN = "fake-postmark-accepts-any-token"  # pragma: allowlist secret
+FAKE_STARTUP_DEADLINE_S = 30
 
 
 def test_unset_is_the_api_postmarker_sends_to_by_default():
@@ -145,3 +161,109 @@ def test_other_installs_send_both_clients_to_the_configured_url(
     assert sender.postmark is not None and sender.postmark_lookups is not None
     assert sender.postmark.root_api_url == "http://scripted_model:4010/"
     assert sender.postmark_lookups.root_api_url == "http://scripted_model:4010/"
+
+
+def test_both_clients_reach_the_journeys_fake_postmark(
+    fake_postmark: str, monkeypatch: pytest.MonkeyPatch
+):
+    """The fake answers what the platform's own clients send, as Postmark
+    does, so a journey reads the email the real sender managed to send."""
+    monkeypatch.setattr(
+        delivery.settings.secrets, "postmark_server_api_token", FAKE_TOKEN
+    )
+    monkeypatch.setattr(
+        delivery.settings.config, "postmark_api_url", f"{fake_postmark}/"
+    )
+    sender = delivery.EmailSender()
+    assert sender.postmark is not None and sender.postmark_lookups is not None
+    try:
+        sender.send_email_or_raise(
+            "sam@example.com", "Reset your password", "<p>Reset</p>", "Reset"
+        )
+        # is_suppressed answers False on any failure, so its lookup is read too.
+        assert sender.postmark_lookups.call(
+            "GET",
+            "message-streams/outbound/suppressions/dump",
+            EmailAddress="sam@example.com",
+        ) == {"Suppressions": []}
+        assert not sender.is_suppressed("sam@example.com")
+        with pytest.raises(ClientError) as refused:
+            sender.postmark.emails.send_batch(
+                {"From": "a@agpt.co", "To": "sam@example.com", "TextBody": "Hi"}
+            )
+        assert refused.value.error_code == 404
+    finally:
+        sender.postmark.session.close()
+        sender.postmark_lookups.session.close()
+
+    [kept] = _inbox(fake_postmark, "sam@example.com")
+    assert kept["subject"] == "Reset your password"
+    assert kept["tag"] == "auth"
+    assert (kept["track_opens"], kept["track_links"]) == (False, "None")
+
+
+@pytest.fixture
+def fake_postmark(tmp_path: Path) -> Iterator[str]:
+    """The journeys stack's fake Postmark, run as its container runs it
+    (`python -m scripted_model`), at the URL this yields. The backend can't
+    import scripted_model, and needn't: it talks to the fake over HTTP."""
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    log = tmp_path / "scripted_model.log"
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "scripted_model"],
+            cwd=SCRIPTED_MODEL_DIR,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(SCRIPTED_MODEL_DIR),
+                "PYTHONUNBUFFERED": "1",
+                "SCRIPTED_MODEL_PORT": str(port),
+                "SCRIPTED_MODEL_SCRIPTS_DIR": str(tmp_path),
+            },
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            _wait_until_up(url, process, log)
+            yield url
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _wait_until_up(url: str, process: subprocess.Popen[bytes], log: Path) -> None:
+    deadline = time.monotonic() + FAKE_STARTUP_DEADLINE_S
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            pytest.fail(
+                f"the fake Postmark exited ({process.returncode}):\n"
+                f"{log.read_text()[-2000:]}"
+            )
+        try:
+            with urllib.request.urlopen(f"{url}/healthz", timeout=2):
+                return
+        except OSError:
+            time.sleep(0.1)
+    pytest.fail(
+        f"the fake Postmark didn't answer at {url} within "
+        f"{FAKE_STARTUP_DEADLINE_S} s:\n{log.read_text()[-2000:]}"
+    )
+
+
+def _inbox(url: str, address: str) -> list[dict]:
+    query = urllib.parse.urlencode({"to": address})
+    with urllib.request.urlopen(
+        f"{url}/__postmark__/messages?{query}", timeout=10
+    ) as response:
+        return json.loads(response.read())["messages"]
