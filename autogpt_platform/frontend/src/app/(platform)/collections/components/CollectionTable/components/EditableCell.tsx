@@ -15,6 +15,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../helpers";
+import { FileCell } from "./FileCell/FileCell";
 import { LinkCell } from "./LinkCell/LinkCell";
 
 interface Props {
@@ -24,6 +25,8 @@ interface Props {
   readOnly: boolean;
   /** Text edits on several lines, as in the row view. */
   multiline?: boolean;
+  /** Where a file field uploads an added file. */
+  collectionID?: string;
   onSave(value: unknown): Promise<boolean>;
   onAccept(): Promise<boolean>;
 }
@@ -34,6 +37,7 @@ export function EditableCell({
   rowLabel,
   readOnly,
   multiline = false,
+  collectionID,
   onSave,
   onAccept,
 }: Props) {
@@ -47,7 +51,16 @@ export function EditableCell({
       className={cn("flex flex-col gap-1", numeric && "items-end")}
       title={formula ? `= ${formula}` : undefined}
     >
-      {column.type === "link" ? (
+      {column.type === "file" ? (
+        <FileCell
+          value={value}
+          label={label}
+          readOnly={readOnly}
+          collectionID={collectionID}
+          large={multiline}
+          onSave={onSave}
+        />
+      ) : column.type === "link" ? (
         <LinkCell
           column={column}
           row={row}

@@ -257,6 +257,8 @@ class PageCollectionBoard(_CollectionSourced):
     group_by: str
     card_title: PageTableColumn
     card_fields: list[PageTableColumn]
+    # A file field whose first image is each card's picture.
+    image_field: str | None = None
     columns: list[BoardColumn]
     read_only: bool
     buttons: list[PageButton] = Field(default_factory=list)
@@ -267,6 +269,8 @@ class PageCollectionCards(_CollectionSourced):
     title: str | None = None
     card_title: PageTableColumn
     card_fields: list[PageTableColumn]
+    # A file field whose first image is each card's picture.
+    image_field: str | None = None
     rows: list[CollectionRowRecord]
     total: int
     buttons: list[PageButton] = Field(default_factory=list)

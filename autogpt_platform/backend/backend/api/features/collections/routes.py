@@ -5,10 +5,11 @@ import io
 from typing import Annotated, Any, Literal
 
 import autogpt_libs.auth as autogpt_auth_lib
-from fastapi import APIRouter, Depends, Path, Query, Response, Security
+from fastapi import APIRouter, Depends, Path, Query, Response, Security, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.api.features.workspace.service import store_workspace_upload
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.collections import db
 from backend.data.collections.model import (
@@ -22,6 +23,7 @@ from backend.data.collections.model import (
     CollectionInfo,
     CollectionRowRecord,
     Condition,
+    FileRef,
     LinkRef,
     OwnedRowsError,
     RowChange,
@@ -204,6 +206,31 @@ async def export_collection(
         headers={
             "Content-Disposition": f'attachment; filename="{_file_name(owned.name)}.csv"'
         },
+    )
+
+
+@router.post(
+    "/{collection_id}/files",
+    operation_id="upload_collection_file",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def upload_file(
+    collection_id: CollectionID,
+    file: UploadFile,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> FileRef:
+    """A file for a row's file field, stored in the owner's files under a folder
+    named for the collection; the row holds a reference to it."""
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    stored = await store_workspace_upload(
+        user_id, file, folder=f"/Collections/{_file_name(owned.name)}"
+    )
+    return FileRef(
+        file_id=stored.id,
+        name=stored.name,
+        mime=stored.mime_type,
+        size=stored.size_bytes,
     )
 
 
@@ -454,7 +481,10 @@ def _csv_cell(value: Any) -> str:
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, list):
-        text = ", ".join(str(v) for v in value)
+        # A file cell exports its files' names: a CSV can't hold a file.
+        text = ", ".join(
+            str(v.get("name", "")) if isinstance(v, dict) else str(v) for v in value
+        )
     else:
         text = str(value)
     # A spreadsheet runs a cell that starts like a formula; this one is data.

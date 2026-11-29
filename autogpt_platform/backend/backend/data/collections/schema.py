@@ -131,7 +131,12 @@ async def apply_schema_change(
     if change.clear_title:
         title_field = None
     if change.title_field:
-        title_field = fields.require(change.title_field).name
+        titled = fields.require(change.title_field)
+        if titled.type is FieldType.FILE:
+            raise CollectionError(
+                f"'{titled.name}' holds files; rows can't be titled by it"
+            )
+        title_field = titled.name
     if key_field != locked.keyField:
         await _rekey(tx, locked, key_field)
     data: dict[str, Any] = {
@@ -191,9 +196,10 @@ async def _retype(
         )
     if field.type is to:
         return
-    if FieldType.LINK in (field.type, to):
+    if FieldType.LINK in (field.type, to) or FieldType.FILE in (field.type, to):
+        kind = "a link" if FieldType.LINK in (field.type, to) else "files"
         raise CollectionError(
-            f"'{field.name}' can't change to or from a link; add a new field instead"
+            f"'{field.name}' can't change to or from {kind}; add a new field instead"
         )
     target = CollectionField(name=field.name, type=to, unit=field.unit)
     staged = FieldSet([target])

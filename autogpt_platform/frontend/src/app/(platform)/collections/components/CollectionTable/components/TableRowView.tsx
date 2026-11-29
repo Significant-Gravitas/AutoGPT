@@ -15,6 +15,7 @@ import type { useCollectionTable } from "../useCollectionTable";
 import { EditableCell } from "./EditableCell";
 
 export function TableRowView({
+  collectionID,
   row,
   columns,
   readOnly,
@@ -23,6 +24,7 @@ export function TableRowView({
   runs,
   onOpen,
 }: {
+  collectionID: string;
   row: TableRow;
   columns: TableColumn[];
   readOnly: boolean;
@@ -47,6 +49,7 @@ export function TableRowView({
             row={row}
             rowLabel={rowLabel}
             readOnly={readOnly}
+            collectionID={collectionID}
             onSave={(value) => table.saveCell(row, column.field, value)}
             onAccept={() => table.acceptPending(row, column.field)}
           />

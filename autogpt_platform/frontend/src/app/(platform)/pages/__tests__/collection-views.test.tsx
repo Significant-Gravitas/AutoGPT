@@ -336,3 +336,58 @@ test("a section whose collection is recomputing a formula says so", async () => 
     ),
   ).toBe(true);
 });
+
+test("a card's picture is its file field's first image, from the owner's files", async () => {
+  serve();
+  const [board, cards, chart] = page().sections as unknown as Record<
+    string,
+    unknown
+  >[];
+  const covered = idea("i1", "cohort retention chart", 1900, "New");
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({
+        ...page(),
+        sections: [
+          board,
+          {
+            ...cards,
+            image_field: "cover",
+            rows: [
+              {
+                ...covered,
+                values: {
+                  ...covered.values,
+                  cover: [
+                    {
+                      file_id: "f-brief",
+                      name: "brief.pdf",
+                      mime: "application/pdf",
+                      size: 1200,
+                      removed: false,
+                    },
+                    {
+                      file_id: "f-cover",
+                      name: "cover.png",
+                      mime: "image/png",
+                      size: 2400,
+                      removed: false,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          chart,
+        ],
+      }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  const picture = await screen.findByRole("img", { name: "cover.png" });
+  expect(picture.getAttribute("src")).toBe(
+    "/api/proxy/api/workspace/files/f-cover/preview?w=400",
+  );
+  expect(screen.getAllByRole("img")).toHaveLength(1);
+});

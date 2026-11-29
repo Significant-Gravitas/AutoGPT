@@ -73,7 +73,7 @@ export function changeLines(change: RowChange, columns: TableColumn[]) {
 
 function shown(column: TableColumn | undefined, value: unknown) {
   if (value === null || value === undefined || value === "") return "nothing";
-  if (column?.type === "link") {
+  if (column?.type === "link" || column?.type === "file") {
     return Array.isArray(value) ? value.map(String).join(", ") : String(value);
   }
   const text = column ? cellText(column, value) : String(value);

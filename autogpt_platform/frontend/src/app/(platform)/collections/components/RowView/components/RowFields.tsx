@@ -4,13 +4,20 @@ import { EditableCell } from "../../CollectionTable/components/EditableCell";
 import type { useRowWrites } from "../../CollectionTable/useRowWrites";
 
 interface Props {
+  collectionID: string;
   row: TableRow;
   columns: TableColumn[];
   title: string;
   writes: ReturnType<typeof useRowWrites>;
 }
 
-export function RowFields({ row, columns, title, writes }: Props) {
+export function RowFields({
+  collectionID,
+  row,
+  columns,
+  title,
+  writes,
+}: Props) {
   return (
     <dl className="flex flex-col gap-3">
       {columns.map((column) => (
@@ -27,6 +34,7 @@ export function RowFields({ row, columns, title, writes }: Props) {
               rowLabel={title}
               readOnly={false}
               multiline
+              collectionID={collectionID}
               onSave={(value) => writes.saveCell(row, column.field, value)}
               onAccept={() => writes.acceptPending(row, column.field)}
             />
