@@ -22,9 +22,10 @@ type LandingStore = Pick<PostHogInterface, "get_property" | "on" | "register">;
  * token, a one-time code, an address or password a form put in its URL) in
  * every property of the event, its person properties and initial-URL ones
  * included, wherever they appear: `$current_url`, `$referrer`,
- * `$initial_current_url`, an element's `attr__href`. The rest of each URL is
- * kept (url-secrets.ts). A replay's recording is masked as it is recorded
- * (posthog-replay-masking.ts), so it is passed on as it is.
+ * `$initial_current_url`, an element's `attr__href`, and the page URLs that
+ * key a heatmap's data. The rest of each URL is kept (url-secrets.ts). A
+ * replay's recording is masked as it is recorded (posthog-replay-masking.ts),
+ * so it is passed on as it is.
  */
 export function scrubURLSecrets(
   event: CaptureResult | null,
@@ -94,7 +95,10 @@ function scrub(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) return value.map((item) => scrub(item, depth + 1));
   if (!isPlainObject(value)) return value;
   return Object.fromEntries(
-    Object.entries(value).map(([name, item]) => [name, scrub(item, depth + 1)]),
+    Object.entries(value).map(([name, item]) => [
+      redactURLSecrets(name),
+      scrub(item, depth + 1),
+    ]),
   );
 }
 

@@ -181,6 +181,25 @@ test("posthog-js sends a reset link's token nowhere: not in an event, its person
   expect(pathsHolding(sent, TOKEN)).toEqual([]);
 });
 
+test("posthog-js sends a reset link's token in no heatmap, whose data it keys by the page's URL", async () => {
+  const sent = recordRequestsTo(HOST);
+  visit(RESET_PAGE);
+  startPostHog({ persistence: "memory", capture_heatmaps: true });
+
+  document.body.click();
+  window.dispatchEvent(new Event("beforeunload"));
+
+  const heatmapsIn = () =>
+    eventsIn(sent).filter((event) => event.event === "$$heatmap");
+  await vi.waitFor(() => expect(heatmapsIn()).not.toEqual([]), {
+    timeout: 10_000,
+  });
+  expect(Object.keys(heatmapsIn()[0].properties.$heatmap_data)).toEqual([
+    `${window.location.origin}/reset-password?token=${REDACTED}`,
+  ]);
+  expect(pathsHolding(sent, TOKEN)).toEqual([]);
+});
+
 test("posthog-js sends the landing a visitor's earlier visit kept masked, before anything is captured", async () => {
   // An earlier visit, as the app ran before it masked the landing: posthog-js
   // keeps the reset link as it was.
