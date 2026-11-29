@@ -18,6 +18,14 @@ hatchling==1.33.0
 # computer-use extra lists them. A standalone build can't have packages
 # added to it later, so they are part of it. cua-driver itself is not: it
 # is far larger than the shim, and only computer use needs it.
+#
+# Two of the wheels these bring (pyobjc-core and
+# pyobjc-framework-ApplicationServices) ship no licence file, and a build
+# stops for a package without its licence text. Theirs is kept in
+# notices/<name>-<version>/, from the same version's source release on
+# PyPI (its License.txt). When requirements.txt moves to another pyobjc,
+# put that version's file under its own name there and take the old one
+# out; tests/test_release_workflow.py holds the two to each other.
 pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'
 pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'
 pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'

@@ -64,6 +64,13 @@ the three pyobjc packages. Install cua-driver 0.38.0 so that `cua-driver`
 is on `PATH`, or name it with `cua_driver_path` in the config; `doctor` and
 the shim's errors say the same there.
 
+No command fetches the driver for the standalone download yet. Until one
+does, the driver has to come from somewhere else, and the way this page
+knows needs a Python: the `cua-driver==0.38.0` package holds the program,
+at `cua_driver/bin/cua-driver` (`cua-driver.exe` on Windows) inside it. So
+computer use is not yet something the standalone download gives a computer
+that has no Python.
+
 Then turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
 `autogpt-shim doctor`. Doctor reads only those: `--enable-computer-use` is a

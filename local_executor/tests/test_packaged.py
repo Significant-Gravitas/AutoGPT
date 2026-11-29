@@ -226,6 +226,28 @@ def test_a_link_on_path_to_the_packaged_shim_is_kept(
     assert install_mod.resolve_shim_command() == (str(link),)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege there")
+def test_a_link_found_through_a_relative_path_entry_is_made_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service starts in another folder, where `bin/autogpt-shim` names
+    nothing."""
+    shim = _a_program(tmp_path / "builds" / "1.0" / "autogpt-shim")
+    link = tmp_path / "bin" / "autogpt-shim"
+    link.parent.mkdir()
+    link.symlink_to(shim)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(shim))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "bin")
+
+    [found] = install_mod.resolve_shim_command()
+
+    assert os.path.isabs(found)
+    assert Path(found).is_symlink()
+    assert os.path.samefile(found, link)
+
+
 # ── The helper, in place of `python -c` ──────────────────────────────────────
 
 _MAIN = "from autogpt_local_executor import packaged; packaged.main()"
@@ -471,6 +493,14 @@ def test_macos_permissions_are_asked_for_the_program_the_service_runs(
 
     assert "`autogpt-shim` itself" in doctor.macos_grant_holder()
     assert "Python" not in doctor.macos_grant_holder()
+
+
+def test_what_the_builds_self_check_reaches_for_is_there() -> None:
+    """The self-check runs only in a packaged build, on CI's build
+    machines. It asks two modules for names that are theirs alone: renamed,
+    they would fail there and not here."""
+    assert install_mod._TEMPLATES_DIR.is_dir()
+    assert callable(audit._fresh_keychain_look)
 
 
 # ── Nothing else starts a Python ─────────────────────────────────────────────
