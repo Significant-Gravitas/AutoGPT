@@ -13,7 +13,7 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from prisma.enums import AlertCause
@@ -749,10 +749,15 @@ async def test_a_told_notice_is_checked_once_and_then_at_most_hourly(
 
 @pytest.mark.asyncio
 async def test_a_check_that_cannot_be_made_tells_no_one_and_is_made_again(
-    alerts, scheduler
+    alerts, scheduler, mocker: MockerFixture
 ):
     """A database manager on the release before has no such call, or it is
-    out: the run raises nothing, fails nothing, and the next run asks again."""
+    out: the run raises nothing, fails nothing, and the next run asks again.
+    It asks without retrying, which would hold the run on a missing route for
+    minutes."""
+    clients = mocker.patch(
+        f"{_PATH}.get_database_manager_async_client", return_value=alerts
+    )
     await skip_invalid_run(_fired(scheduler), REMOVED)
     alerts.alert_condition_is_live.side_effect = ConnectionError("no such route")
     await skip_invalid_run(_fired(scheduler), REMOVED)
@@ -762,6 +767,7 @@ async def test_a_check_that_cannot_be_made_tells_no_one_and_is_made_again(
 
     assert alerts.alert_condition_is_live.await_count == 2
     alerts.raise_alert_condition.assert_awaited_once()
+    assert call(should_retry=False) in clients.call_args_list
 
 
 @pytest.mark.asyncio
