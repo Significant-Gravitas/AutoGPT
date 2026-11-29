@@ -13,9 +13,11 @@ import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graph
 import type { ScheduleUpdateRequest } from "@/app/api/__generated__/models/scheduleUpdateRequest";
 import { server } from "@/mocks/mock-server";
 import CredentialsProvider, {
+  CredentialsActionsContext,
   CredentialsProvidersContext,
 } from "@/providers/agent-credentials/credentials-provider";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -24,7 +26,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { useContext } from "react";
+import { useContext, useEffect } from "react";
 import { expect, test, vi } from "vitest";
 import { NewAgentLibraryView } from "../components/NewAgentLibraryView/NewAgentLibraryView";
 
@@ -194,8 +196,11 @@ function usedBy(key: Key) {
 }
 
 interface Setup {
-  // The keys /integrations/credentials lists, by how many times it was read
-  savedCredentials?: (read: number) => Array<Record<string, unknown>>;
+  // The keys /integrations/credentials lists, by how many times it was read,
+  // or how it fails
+  savedCredentials?: (
+    read: number,
+  ) => Array<Record<string, unknown>> | Response;
   // The key fields of the version the schedule runs
   fields?: Field[];
   // The keys the schedule runs with, by field
@@ -206,6 +211,8 @@ interface Setup {
   libraryVersion?: number;
   // How the server answers a read of the version the schedule runs
   answerVersionRead?: () => Response;
+  // The expert the schedule runs for
+  expertId?: string;
 }
 
 function setup({
@@ -216,6 +223,7 @@ function setup({
   libraryVersion = SCHEDULE_VERSION,
   answerVersionRead = () =>
     HttpResponse.json(graphAt(SCHEDULE_VERSION, fields)),
+  expertId,
 }: Setup = {}) {
   const schedules: GraphExecutionJobInfo[] = [
     {
@@ -228,6 +236,7 @@ function setup({
       timezone: "UTC",
       next_run_time: "2030-01-15T09:00:00Z",
       input_data: { topic: "news" },
+      expert_id: expertId ?? null,
       input_credentials: Object.fromEntries(
         Object.entries(scheduleKeys).map(([field, key]) => [
           field,
@@ -270,9 +279,10 @@ function setup({
     http.get("*/api/integrations/providers/system", () =>
       HttpResponse.json(systemProviders),
     ),
-    http.get("*/api/integrations/credentials", () =>
-      HttpResponse.json(savedCredentials(++credentialReads)),
-    ),
+    http.get("*/api/integrations/credentials", () => {
+      const answer = savedCredentials(++credentialReads);
+      return answer instanceof Response ? answer : HttpResponse.json(answer);
+    }),
     http.get("*/api/graphs/:graphId", ({ request }) => {
       const version = new URL(request.url).searchParams.get("version");
       graphReads.push(version);
@@ -330,9 +340,17 @@ function setup({
   return { patchBodies, graphReads, credentialReads: () => credentialReads };
 }
 
+// Lets a test read the user's saved keys again, as the page does after a
+// change elsewhere
+const savedKeys: { reload?: () => void } = {};
+
 // Shows once the user's saved keys, which the dialog checks, have loaded
 function SavedKeysLoaded() {
   const providers = useContext(CredentialsProvidersContext);
+  const actions = useContext(CredentialsActionsContext);
+  useEffect(() => {
+    savedKeys.reload = actions?.reload;
+  }, [actions]);
   return providers ? <span>Saved keys loaded</span> : null;
 }
 
@@ -341,8 +359,10 @@ async function inputCard() {
   return (await screen.findByText("Your input")).parentElement as HTMLElement;
 }
 
-async function openEditSchedule() {
-  expect(await screen.findByText("Saved keys loaded")).toBeDefined();
+async function openEditSchedule({ afterSavedKeys = true } = {}) {
+  if (afterSavedKeys) {
+    expect(await screen.findByText("Saved keys loaded")).toBeDefined();
+  }
   const [editButton] = await screen.findAllByRole("button", {
     name: "Edit schedule",
   });
@@ -425,11 +445,12 @@ test("a deleted key shows as missing with nothing picked in its place, and savin
     ),
   ).toBeDefined();
   // Shown outside the collapsed system credentials, on no key: neither the
-  // platform's nor the user's only one
+  // platform's nor the user's only one, and no picker moved it by itself
   const firecrawl = await within(dialog).findByRole("combobox", {
     name: picker("Firecrawl"),
   });
-  expect(pickerValue(firecrawl)).toBe("__none__");
+  await waitFor(() => expect(pickerValue(firecrawl)).toBe("__none__"));
+  expect(within(dialog).queryByText(PENDING_NOTICE)).toBeNull();
   expect(
     within(dialog).queryByRole("button", { name: /^System credentials/ }),
   ).toBeNull();
@@ -476,7 +497,6 @@ test("a key that the page didn't list but the server still has isn't taken for d
     name: picker("Firecrawl"),
   });
   expect(pickerValue(firecrawl)).toBe(SCHEDULE_KEY.id);
-  expect(credentialReads()).toBeGreaterThan(1);
   expect(within(dialog).queryByText(/was deleted/)).toBeNull();
   expect(within(dialog).queryByText(PENDING_NOTICE)).toBeNull();
 
@@ -485,6 +505,9 @@ test("a key that the page didn't list but the server still has isn't taken for d
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+  // The page's read and the dialog's: the key that read found joined the
+  // page's list without another read
+  expect(credentialReads()).toBe(2);
 });
 
 test("a key change goes out with an optional field's deleted key left off", async () => {
@@ -543,9 +566,10 @@ test("a key change waits for a key on every required field, a deleted one's incl
   );
   await save(dialog);
 
-  expect(
-    await within(dialog).findByText("Choose a key for Firecrawl credentials."),
-  ).toBeDefined();
+  const alerts = await within(dialog).findAllByRole("alert");
+  expect(alerts.map(({ textContent }) => textContent)).toContain(
+    "Choose a key for Firecrawl credentials.",
+  );
   expect(patchBodies).toHaveLength(0);
 
   await userEvent.selectOptions(
@@ -703,6 +727,131 @@ test("when the schedule's version can't be read, the dialog says so and a rename
   expect(
     within(dialog).getByRole("button", { name: "Try again" }),
   ).toBeDefined();
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("a key deleted while the dialog is open goes by its own name, not as the platform's key", async () => {
+  // Deleted elsewhere: the page's next read of the user's keys lacks it
+  const { patchBodies } = setup({
+    fields: [TAVILY],
+    scheduleKeys: { [TAVILY.name]: TAVILY_KEY },
+    systemProviders: [],
+    savedCredentials: (read) =>
+      read === 1 ? [TAVILY_KEY, OTHER_TAVILY_KEY] : [OTHER_TAVILY_KEY],
+  });
+
+  const dialog = await openEditSchedule();
+  expect(
+    pickerValue(
+      await within(dialog).findByRole("combobox", { name: picker("Tavily") }),
+    ),
+  ).toBe(TAVILY_KEY.id);
+
+  act(() => savedKeys.reload?.());
+
+  expect(
+    await within(dialog).findByText(
+      `Tavily credentials: no key instead of ${TAVILY_KEY.title}`,
+    ),
+  ).toBeDefined();
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("when the user's saved keys can't be read, the dialog says so and a rename still saves", async () => {
+  const { patchBodies } = setup({
+    savedCredentials: () =>
+      HttpResponse.json({ detail: "Unavailable" }, { status: 500 }),
+  });
+
+  const dialog = await openEditSchedule({ afterSavedKeys: false });
+  expect(
+    await within(dialog).findByText(
+      "Couldn't load your saved keys. Saving keeps this schedule's keys as they are.",
+    ),
+  ).toBeDefined();
+  expect(
+    within(dialog).queryByRole("status", { name: "Loading keys" }),
+  ).toBeNull();
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("Try again reads the user's saved keys again, and the schedule's key shows", async () => {
+  setup({
+    savedCredentials: (read) =>
+      read === 1
+        ? HttpResponse.json({ detail: "Unavailable" }, { status: 500 })
+        : [PLATFORM_KEY, SCHEDULE_KEY, NEW_KEY],
+  });
+
+  const dialog = await openEditSchedule({ afterSavedKeys: false });
+  await userEvent.click(
+    await within(dialog).findByRole("button", { name: "Try again" }),
+  );
+
+  expect(
+    pickerValue(
+      await within(dialog).findByRole("combobox", {
+        name: picker("Firecrawl"),
+      }),
+    ),
+  ).toBe(SCHEDULE_KEY.id);
+  expect(
+    within(dialog).queryByText(/^Couldn't load your saved keys/),
+  ).toBeNull();
+});
+
+test("reopening the dialog starts its keys again from the schedule", async () => {
+  const { patchBodies } = setup();
+
+  const dialog = await openEditSchedule();
+  await userEvent.selectOptions(
+    await within(dialog).findByRole("combobox", { name: picker("Firecrawl") }),
+    NEW_KEY.id,
+  );
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Edit Schedule" })).toBeNull(),
+  );
+
+  const reopened = await openEditSchedule();
+  expect(
+    pickerValue(
+      await within(reopened).findByRole("combobox", {
+        name: picker("Firecrawl"),
+      }),
+    ),
+  ).toBe(SCHEDULE_KEY.id);
+  await rename(reopened);
+  await save(reopened);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("a schedule that runs for an expert keeps its keys: the dialog says why and offers none", async () => {
+  const { patchBodies } = setup({ expertId: "expert-1" });
+
+  const dialog = await openEditSchedule();
+  expect(
+    await within(dialog).findByText(
+      "This schedule runs for an expert, so it can only use keys you've given that expert. Its keys can't be changed here.",
+    ),
+  ).toBeDefined();
+  expect(
+    within(dialog).queryByRole("combobox", { name: picker("Firecrawl") }),
+  ).toBeNull();
   await rename(dialog);
   await save(dialog);
 

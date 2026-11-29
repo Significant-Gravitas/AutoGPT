@@ -36,7 +36,7 @@ export function useEditScheduleModal(
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState(() => formFromSchedule(schedule));
   const [errors, setErrors] = useState<FormErrors>({});
-  const keys = useEditScheduleKeys({ agent, schedule, isOpen });
+  const scheduleKeys = useEditScheduleKeys({ agent, schedule, isOpen });
 
   function update(fields: Partial<EditScheduleForm>) {
     setForm((current) => ({ ...current, ...fields }));
@@ -48,7 +48,7 @@ export function useEditScheduleModal(
     if (open) {
       setForm(formFromSchedule(schedule));
       setErrors({});
-      keys.start();
+      scheduleKeys.start();
     }
     setIsOpen(open);
   }
@@ -89,8 +89,8 @@ export function useEditScheduleModal(
     }
     // Keys go only when the user changed one, so a rename never touches
     // them. Sent, they must leave no required field without a key.
-    const credentials = keys.changedCredentials;
-    if (keys.saveError) errorsNow.keys = keys.saveError;
+    const credentials = scheduleKeys.changedCredentials;
+    if (scheduleKeys.saveError) errorsNow.keys = scheduleKeys.saveError;
     setErrors(errorsNow);
     if (Object.keys(errorsNow).length > 0) return;
     updateSchedule({
@@ -119,7 +119,7 @@ export function useEditScheduleModal(
     errors,
     repeatOptions: REPEAT_OPTIONS,
     dayItems: DAY_ITEMS,
-    keys,
+    scheduleKeys,
     handleSave,
     isPending,
   };

@@ -66,8 +66,9 @@ function selectGraph(response: getV1GetSpecificGraphResponse) {
 /**
  * The library's workflow as it was at a past version: what that version
  * asks for, the keys it takes and the checks it runs, and that version to run.
- * Its trigger fields stay the library's: a rerun runs the task's inputs, as
- * Rerun does for a task whose keys still exist, and never sets up a trigger.
+ * A rerun runs it, and Edit Schedule shows its key fields. Its trigger fields
+ * stay the library's: neither sets up a trigger, and a rerun runs the task's
+ * inputs, as Rerun does for a task whose keys still exist.
  */
 function getAgentAtVersion(
   agent: LibraryAgent,

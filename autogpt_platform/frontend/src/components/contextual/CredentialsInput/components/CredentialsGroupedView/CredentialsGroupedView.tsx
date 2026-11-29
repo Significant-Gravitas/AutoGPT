@@ -28,7 +28,10 @@ type Props = {
   onCredentialChange: (key: string, value?: CredentialsMetaInput) => void;
   /** Called instead of onCredentialChange for a key the view picks itself. */
   onAutoSelect?: (key: string, value: CredentialsMetaInput) => void;
-  /** Called instead of onCredentialChange for a change a field's picker makes by itself, as when it lets go of a key it can't offer. */
+  /**
+   * Called instead of onCredentialChange for a change a field's picker makes
+   * by itself, as when it lets go of a key it can't offer.
+   */
   onPickerChange?: (key: string, value?: CredentialsMetaInput) => void;
   /** The credentials picked on the workflow's steps; a field starts on the user's own key among them. */
   nodeCredentials?: CredentialsMetaInput[];

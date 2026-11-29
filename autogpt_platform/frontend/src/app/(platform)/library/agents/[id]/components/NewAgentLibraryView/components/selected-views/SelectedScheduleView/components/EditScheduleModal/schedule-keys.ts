@@ -1,9 +1,11 @@
 import type { CredentialsMetaInput } from "@/app/api/__generated__/models/credentialsMetaInput";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
-import { isOwnCredential } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
-import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
-import type { DeletedKey } from "../../../shared/deleted-keys";
+import {
+  type DeletedKey,
+  isPlatformKey,
+  type SavedKey,
+} from "../../../shared/deleted-keys";
 
 type Keys = Record<string, CredentialsMetaInput>;
 
@@ -31,7 +33,7 @@ export interface PendingKey {
   text: string;
 }
 
-export const PENDING_KEYS_ERROR =
+const PENDING_KEYS_ERROR =
   "To save a key change, use the keys shown above or pick other keys.";
 
 /** The schedule's keys as the dialog starts: a deleted one is left to pick. */
@@ -117,36 +119,59 @@ export function getClearedFields(form: ScheduleKeysForm, fields: string[]) {
   );
 }
 
-/** The required fields the form shows without a key. */
-export function getUnpickedFields(
+/** Why a save that changes keys can't go yet, if it can't. */
+export function getKeysSaveError(
   form: ScheduleKeysForm,
+  schedule: GraphExecutionJobInfo,
+  fields: Record<string, { credentials_provider?: string[] }>,
   requiredFields: string[],
 ) {
+  if (form.pickerFields.length > 0) return PENDING_KEYS_ERROR;
+  const unpicked = getUnpickedFields(form, requiredFields);
+  if (unpicked.length === 0) return undefined;
+  return getUnpickedFieldsError(
+    unpicked.map((field) =>
+      getFieldLabel(
+        schedule.input_credentials?.[field]?.provider ??
+          form.fieldsToPick[field] ??
+          fields[field]?.credentials_provider?.[0] ??
+          field,
+      ),
+    ),
+  );
+}
+
+/** The required fields the form shows without a key. */
+function getUnpickedFields(form: ScheduleKeysForm, requiredFields: string[]) {
   return requiredFields.filter((field) => !form.credentials[field]);
 }
 
 export function getPendingKeys(
   form: ScheduleKeysForm,
   schedule: GraphExecutionJobInfo,
-  allProviders: CredentialsProvidersContextType | null,
+  savedKeys: SavedKey[],
 ): PendingKey[] {
   return form.pickerFields.map((field) => {
     const shown = form.credentials[field];
     const stored = schedule.input_credentials?.[field];
     const provider = shown?.provider ?? stored?.provider ?? field;
-    const shownName = shown ? shown.title || shown.id : "no key";
-    const storedName = isOwnCredential(stored, allProviders)
-      ? stored?.title || stored?.id
-      : "the platform's key";
     return {
       field,
-      text: `${getFieldLabel(provider)}: ${shownName} instead of ${storedName}`,
+      text: `${getFieldLabel(provider)}: ${nameKey(shown, savedKeys)} instead of ${nameKey(stored, savedKeys)}`,
     };
   });
 }
 
+// The platform's key goes by what it is, any other by its title, which a key
+// the user's list no longer has still keeps
+function nameKey(key: CredentialsMetaInput | undefined, savedKeys: SavedKey[]) {
+  if (!key) return "no key";
+  if (isPlatformKey(key, savedKeys)) return "the platform's key";
+  return key.title || key.id;
+}
+
 /** How a field is named, as its picker titles it. */
-export function getFieldLabel(provider: string) {
+function getFieldLabel(provider: string) {
   return `${toDisplayName(provider)} credentials`;
 }
 
@@ -157,7 +182,7 @@ export function getDeletedKeysNotice(deletedKeys: DeletedKey[]) {
     : `Keys this schedule uses were deleted: ${formatList(names)}. Choose other keys for them below.`;
 }
 
-export function getUnpickedFieldsError(labels: string[]) {
+function getUnpickedFieldsError(labels: string[]) {
   return `Choose a key for ${formatList([...new Set(labels)])}.`;
 }
 

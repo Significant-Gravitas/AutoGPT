@@ -47,7 +47,7 @@ export function EditScheduleModal({
     errors,
     repeatOptions,
     dayItems,
-    keys,
+    scheduleKeys,
     handleSave,
     isPending,
   } = useEditScheduleModal(graphId, schedule, agent);
@@ -101,7 +101,7 @@ export function EditScheduleModal({
                     aria-label="Select days"
                   />
                   {errors.days && (
-                    <Text variant="small" tone="danger">
+                    <Text variant="small" tone="danger" role="alert">
                       {errors.days}
                     </Text>
                   )}
@@ -123,12 +123,19 @@ export function EditScheduleModal({
               changed here, so saving keeps it.
             </Text>
           )}
-          {keys.showsKeys ? (
+          {scheduleKeys.showsKeys ? (
             <EditScheduleKeys
-              keys={keys}
+              scheduleKeys={scheduleKeys}
               inputValues={schedule.input_data}
               error={errors.keys}
             />
+          ) : null}
+          {scheduleKeys.showsExpertNote ? (
+            <Text variant="body" tone="muted">
+              This schedule runs for an expert, so it can only use keys
+              you&apos;ve given that expert. Its keys can&apos;t be changed
+              here.
+            </Text>
           ) : null}
         </div>
         <Dialog.Footer>

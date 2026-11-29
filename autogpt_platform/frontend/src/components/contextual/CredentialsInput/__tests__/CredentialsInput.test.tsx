@@ -1063,8 +1063,8 @@ describe("CredentialsInput – blocks that refuse the platform's keys", () => {
     const picker = (await screen.findByRole("combobox", {
       name: "Select Exa credential",
     })) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("__none__"));
-    expect(onAutoSelect.mock.calls).toEqual([[undefined]]);
+    await waitFor(() => expect(onAutoSelect.mock.calls).toEqual([[undefined]]));
+    expect(picker.value).toBe("__none__");
     expect(onSelectionChange).not.toHaveBeenCalled();
 
     fireEvent.change(picker, { target: { value: otherCredential.id } });

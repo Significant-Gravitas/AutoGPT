@@ -8,10 +8,11 @@ import { okData } from "@/app/api/helpers";
 import type { CredentialFieldSchema } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
 import {
   CredentialsActionsContext,
+  CredentialsLoadFailedContext,
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
-import { type ContextType, useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import {
   checkDeletedKeys,
   getDeletedKeys,
@@ -20,20 +21,15 @@ import {
 import { useVersionAgent } from "../../../shared/useVersionAgent";
 import {
   getClearedFields,
-  getFieldLabel,
+  getKeysSaveError,
   getPendingKeys,
-  getUnpickedFields,
-  getUnpickedFieldsError,
   hasChangedKeys,
-  PENDING_KEYS_ERROR,
   type ScheduleKeysForm,
   setPickerKey,
   setUserKey,
   startScheduleKeysForm,
   takePickerKeys,
 } from "./schedule-keys";
-
-type CredentialsActions = ContextType<typeof CredentialsActionsContext>;
 
 interface Args {
   /** The library's workflow. Without it the dialog leaves the keys alone. */
@@ -51,8 +47,16 @@ interface Args {
 export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
   const allProviders = useContext(CredentialsProvidersContext);
   const credentialsActions = useContext(CredentialsActionsContext);
+  const savedKeysFailed = useContext(CredentialsLoadFailedContext);
   const [form, setForm] = useState<ScheduleKeysForm | null>(null);
-  const version = useVersionAgent({ agent, source: schedule, enabled: isOpen });
+  // An expert's schedule can only run on keys the user gave the expert, which
+  // the pickers don't know, so the dialog leaves its keys alone
+  const keysAgent = schedule.expert_id ? undefined : agent;
+  const version = useVersionAgent({
+    agent: keysAgent,
+    source: schedule,
+    enabled: isOpen,
+  });
   const schema = version.versionAgent?.credentials_input_schema;
   const properties = (schema?.properties ?? {}) as Record<
     string,
@@ -61,21 +65,36 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
   const fields = Object.keys(properties);
   const requiredFields = (schema?.required as string[] | undefined) ?? [];
   const isStarted = form?.scheduleId === schedule.id;
+  // The saved keys couldn't be read, so no field can show its key
+  const hasSavedKeysError =
+    Boolean(keysAgent) && !allProviders && savedKeysFailed;
 
   // A key the page doesn't list is checked with the server before the form
-  // shows it as deleted
+  // shows it as deleted. The keys that read finds and the page didn't list
+  // join it in the same render as the form, so the effect doesn't run again.
   useEffect(() => {
-    if (!agent || !isOpen || isStarted || !allProviders) return;
+    if (!keysAgent || !isOpen || isStarted || !allProviders) return;
     let isLatest = true;
-    void findDeletedKeys(schedule, allProviders, credentialsActions).then(
-      (deletedKeys) => {
-        if (isLatest) setForm(startScheduleKeysForm(schedule, deletedKeys));
+    void findDeletedKeys(schedule, allProviders).then(
+      ({ deletedKeys, unlistedKeys }) => {
+        if (!isLatest) return;
+        for (const key of unlistedKeys) {
+          credentialsActions?.upsert(key.provider, key);
+        }
+        setForm(startScheduleKeysForm(schedule, deletedKeys));
       },
     );
     return () => {
       isLatest = false;
     };
-  }, [agent, allProviders, credentialsActions, isOpen, isStarted, schedule]);
+  }, [
+    allProviders,
+    credentialsActions,
+    isOpen,
+    isStarted,
+    keysAgent,
+    schedule,
+  ]);
 
   // As the dialog opens the keys start again from the schedule, at once when
   // the page lists every one of them
@@ -86,26 +105,27 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
     setForm(missing?.length === 0 ? startScheduleKeysForm(schedule, []) : null);
   }
 
-  function update(change: (keys: ScheduleKeysForm) => ScheduleKeysForm) {
-    setForm((keys) => keys && change(keys));
+  function update(change: (keysForm: ScheduleKeysForm) => ScheduleKeysForm) {
+    setForm((keysForm) => keysForm && change(keysForm));
   }
 
   function handleChange(field: string, key?: CredentialsMetaInput) {
-    update((keys) => setUserKey(keys, field, key));
+    update((keysForm) => setUserKey(keysForm, field, key));
   }
 
   function handlePickerChange(field: string, key?: CredentialsMetaInput) {
-    update((keys) => setPickerKey(keys, field, key, schedule));
+    update((keysForm) => setPickerKey(keysForm, field, key, schedule));
   }
 
   function handleTakePickerKeys() {
     update(takePickerKeys);
   }
 
+  function handleRetrySavedKeys() {
+    credentialsActions?.reload();
+  }
+
   const current = isStarted ? form : null;
-  const pendingKeys = current
-    ? getPendingKeys(current, schedule, allProviders)
-    : [];
   // A save sends every key once the user changed one: the server replaces
   // the schedule's keys as a whole
   const changedCredentials =
@@ -113,69 +133,65 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
       ? current.credentials
       : undefined;
 
-  // Why a save that changes keys can't go yet
-  function getSaveError() {
-    if (!current || !changedCredentials) return undefined;
-    if (pendingKeys.length > 0) return PENDING_KEYS_ERROR;
-    const unpicked = getUnpickedFields(current, requiredFields);
-    if (unpicked.length === 0) return undefined;
-    return getUnpickedFieldsError(
-      unpicked.map((field) =>
-        getFieldLabel(
-          schedule.input_credentials?.[field]?.provider ??
-            current.fieldsToPick[field] ??
-            properties[field]?.credentials_provider?.[0] ??
-            field,
-        ),
-      ),
-    );
-  }
-
   return {
     showsKeys:
-      Boolean(agent) &&
+      Boolean(keysAgent) &&
       (fields.length > 0 || version.isLoading || version.hasError),
-    isLoading: !version.hasError && (version.isLoading || !current),
+    // Said only when the schedule has keys the dialog would otherwise show
+    showsExpertNote:
+      Boolean(agent && schedule.expert_id) &&
+      Object.keys(schedule.input_credentials ?? {}).length > 0,
+    isLoading:
+      !version.hasError &&
+      !hasSavedKeysError &&
+      (version.isLoading || !current),
     hasVersionError: version.hasError,
     isRetryingVersion: version.isRetrying,
     retryVersion: version.retry,
+    hasSavedKeysError,
+    canRetrySavedKeys: credentialsActions !== null,
     credentialFields: Object.entries(properties),
     requiredCredentials: new Set(requiredFields),
     credentials: current?.credentials ?? {},
     deletedKeys: current?.deletedKeys ?? [],
-    pendingKeys,
+    pendingKeys: current
+      ? getPendingKeys(current, schedule, getSavedKeys(allProviders) ?? [])
+      : [],
     fieldsToPick: current?.fieldsToPick ?? {},
     clearedFields: current ? getClearedFields(current, fields) : [],
     changedCredentials,
-    saveError: getSaveError(),
+    // Why a save that changes keys can't go yet
+    saveError:
+      current && changedCredentials
+        ? getKeysSaveError(current, schedule, properties, requiredFields)
+        : undefined,
     handleChange,
     handlePickerChange,
     handleTakePickerKeys,
+    handleRetrySavedKeys,
     start,
   };
 }
 
 // The schedule's keys that are gone. The page read the user's keys when it
 // loaded, so one saved since, in another tab, isn't among them: the keys are
-// read again first. The ones the page didn't have join its list, so the
-// pickers offer them.
+// read again first, and the ones the page doesn't list come back to join it.
 async function findDeletedKeys(
   schedule: GraphExecutionJobInfo,
   allProviders: CredentialsProvidersContextType,
-  credentialsActions: CredentialsActions,
 ) {
   const credentials = schedule.input_credentials ?? null;
   const missing = getDeletedKeys(credentials, allProviders);
-  if (missing.length === 0) return missing;
+  if (missing.length === 0) return { deletedKeys: missing, unlistedKeys: [] };
   const saved = await readSavedKeys();
   // Unconfirmed, a key the page doesn't list still shows as missing: its
   // picker would let go of it
-  if (!saved) return missing;
+  if (!saved) return { deletedKeys: missing, unlistedKeys: [] };
   const listed = new Set(getSavedKeys(allProviders)?.map(({ id }) => id));
-  const unlisted = saved.filter(({ id }) => !listed.has(id));
-  for (const key of unlisted) credentialsActions?.upsert(key.provider, key);
-  if (unlisted.length > 0) credentialsActions?.reload();
-  return checkDeletedKeys(missing, credentials, saved);
+  return {
+    deletedKeys: checkDeletedKeys(missing, credentials, saved),
+    unlistedKeys: saved.filter(({ id }) => !listed.has(id)),
+  };
 }
 
 async function readSavedKeys() {
