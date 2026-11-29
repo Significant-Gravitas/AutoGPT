@@ -7,11 +7,13 @@ schedule (sub-second thresholds) so they run quickly without flakiness.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator
 
 import pytest
 import pytest_asyncio
 
+from backend.copilot import deferred_cancel
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamFinish,
@@ -349,3 +351,77 @@ async def test_a_cancel_during_the_drivers_cleanup_waits_for_it():
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(turn, timeout=5)
     assert cleaned_up
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_that_stalls_after_a_cancel_still_ends_the_turn(monkeypatch):
+    """A held cancel waits for the driver's cleanup only so long: past the
+    limit the cleanup is cancelled and the turn ends cancelled."""
+    monkeypatch.setattr(deferred_cancel, "HELD_CANCEL_LIMIT_SECONDS", 0.2)
+    cleaning = asyncio.Event()
+    stall = asyncio.Event()
+    cleanup_cancelled = asyncio.Event()
+
+    async def _driver() -> AsyncGenerator[StreamBaseResponse, None]:
+        try:
+            while True:
+                yield StreamTextDelta(id="t1", delta="x")
+                await asyncio.sleep(0.01)
+        finally:
+            cleaning.set()
+            try:
+                await stall.wait()
+            except asyncio.CancelledError:
+                cleanup_cancelled.set()
+                raise
+
+    turn = asyncio.create_task(_close_after_first_event(_driver()))
+    try:
+        await asyncio.wait_for(cleaning.wait(), timeout=5)
+        turn.cancel()
+        # wait_for would hang on a turn that holds every cancel; wait does not.
+        done, _ = await asyncio.wait({turn}, timeout=5)
+        assert turn in done, "the turn outlived its driver's stalled cleanup"
+        assert turn.cancelled()
+        await asyncio.wait_for(cleanup_cancelled.wait(), timeout=5)
+    finally:
+        stall.set()
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_error_after_a_held_cancel_is_logged(caplog):
+    cleaning = asyncio.Event()
+    finish_cleanup = asyncio.Event()
+
+    async def _driver() -> AsyncGenerator[StreamBaseResponse, None]:
+        try:
+            while True:
+                yield StreamTextDelta(id="t1", delta="x")
+                await asyncio.sleep(0.01)
+        finally:
+            cleaning.set()
+            await finish_cleanup.wait()
+            raise RuntimeError("the CLI close failed")
+
+    caplog.set_level(logging.WARNING, logger="backend.copilot.stream_heartbeat")
+    turn = asyncio.create_task(_close_after_first_event(_driver()))
+    await asyncio.wait_for(cleaning.wait(), timeout=5)
+    turn.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    finish_cleanup.set()
+
+    done, _ = await asyncio.wait({turn}, timeout=5)
+    assert turn in done and turn.cancelled()
+    logged = [r.exc_info[1] for r in caplog.records if r.exc_info]
+    assert [str(e) for e in logged] == ["the CLI close failed"]
+
+
+async def _close_after_first_event(
+    driver: AsyncGenerator[StreamBaseResponse, None],
+) -> None:
+    stream = wrap_stream_with_heartbeat(
+        driver, schedule=[(60.0, "Working on it…")], tick_s=0.05
+    )
+    await stream.__anext__()
+    await stream.aclose()

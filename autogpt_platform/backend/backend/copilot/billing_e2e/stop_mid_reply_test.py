@@ -10,6 +10,7 @@ holds the turn past the cancel route's confirmation window.
 """
 
 import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -115,14 +116,17 @@ async def test_a_message_sent_right_after_a_stop_mid_reply_is_answered(
             await _send(turns, session, "never mind, just say hi")
         finally:
             for process in _clis_in(cwd):
-                process.kill()
+                with contextlib.suppress(psutil.Error):
+                    process.kill()
 
     assert executor.stopped_mid_reply, "the CLI never started its reply"
     assert executor.left_running == [], "the stopped turn ended with its CLI running"
     # Within the window the cancel route waits, after which it completes the
     # turn itself and admits the next one.
     assert executor.completed_after is not None
-    assert executor.completed_after < _CANCEL_CONFIRM_TIMEOUT_SECONDS
+    assert (
+        executor.completed_after < _CANCEL_CONFIRM_TIMEOUT_SECONDS
+    ), f"the stopped turn ended {executor.completed_after:.2f}s after the Stop"
     # The next turn resumes the CLI session the Stop interrupted, and is answered.
     assert turns.resumed[-1] == (1, session.session_id)
     assert list(executor.outcomes.values()) == [CANCELLED_MESSAGE, None]
