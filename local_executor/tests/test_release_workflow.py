@@ -26,10 +26,10 @@ def _workflow() -> str:
     isn't under this name is the very break these tests are for."""
     if not WORKFLOWS.is_dir():
         pytest.skip("this copy of the package has no repository around it")
-    assert (WORKFLOWS / WORKFLOW_NAME).is_file(), (
-        f"{WORKFLOW_NAME} is gone or renamed: PyPI trusts the workflow under that name"
-    )
-    return (WORKFLOWS / WORKFLOW_NAME).read_text(encoding="utf-8")
+    workflow = WORKFLOWS / WORKFLOW_NAME
+    if not workflow.is_file():
+        pytest.fail(f"{WORKFLOW_NAME} is gone or renamed, and PyPI trusts it by that name")
+    return workflow.read_text(encoding="utf-8")
 
 
 def _job(workflow: str, name: str) -> str:
