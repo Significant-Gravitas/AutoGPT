@@ -18,7 +18,7 @@ const ADMIN_CONSENT_GUIDE_URL =
 
 export default function MicrosoftSetupPage() {
   return (
-    <main className="mx-auto flex max-w-2xl flex-col gap-6 p-6">
+    <main className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-6">
       <Text variant="h2" as="h1">
         Set up Microsoft 365 for your organization
       </Text>
