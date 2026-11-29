@@ -103,11 +103,11 @@ export function EmptyTasks({
   const isUpdated = updatedAt !== createdAt;
 
   return (
-    <div className="my-4 flex min-h-0 flex-1 flex-col gap-2 px-2 lg:flex-row">
+    <div className="my-4 flex min-h-0 min-w-0 flex-1 flex-col gap-2 px-2 lg:flex-row">
       <RunDetailCard className="relative flex min-h-0 flex-1 flex-col overflow-hidden border-none">
         <div className="flex flex-1 flex-col items-center justify-center gap-0">
           <EmptyTasksIllustration className="-mt-20" />
-          <div className="flex flex-col items-center gap-12">
+          <div className="flex w-full flex-col items-center gap-12">
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-col items-center gap-2">
                 <Text
@@ -129,7 +129,7 @@ export function EmptyTasks({
                 <Button
                   variant="primary"
                   size="large"
-                  className="inline-flex w-[19.75rem]"
+                  className="inline-flex w-full max-w-[19.75rem]"
                 >
                   Setup your task
                 </Button>
@@ -181,7 +181,7 @@ export function EmptyTasks({
               </div>
             ) : null}
           </div>
-          <div className="mt-4 flex items-center gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2">
             <Button variant="secondary" size="small" asChild>
               <Link href={getBuilderHref(agent.graph_id)} target="_blank">
                 Edit workflow
