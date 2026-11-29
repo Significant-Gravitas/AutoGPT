@@ -21,6 +21,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from backend.data.model import CredentialsMetaInput
+from backend.executor import schedule_skips
 from backend.executor import scheduler as scheduler_module
 from backend.executor.schedule_skip_notice import NoticeState, RunsSkipped
 from backend.executor.scheduler import GraphExecutionJobArgs, _build_trigger
@@ -36,6 +37,8 @@ from backend.executor.scheduler_jobstore_test_helpers import (
     stored,
 )
 from backend.executor.scheduler_write_race_test import _race
+from backend.notifications.alert_causes import ScheduleSkippedAlertRef
+from backend.util.exceptions import ConflictError
 
 
 def _notice(
@@ -301,6 +304,28 @@ def test_a_release_notes_the_run_on_a_notice_already_withdrawing(tmp_path):
         )
 
 
+_RAISED = datetime(2026, 11, 28, 9, 30, tzinfo=timezone.utc)
+
+
+def _ref(generation: str = "g1", schedule_id: str = "job-1") -> ScheduleSkippedAlertRef:
+    return ScheduleSkippedAlertRef(
+        schedule_id=schedule_id, generation=generation, raised_at=_RAISED
+    )
+
+
+@pytest.fixture
+def runs(alerts, mocker: MockerFixture) -> AsyncMock:
+    """The runs the schedules started, as the database manager answers for
+    them: none, unless a test says so. Reached through ``run_async``."""
+    since = AsyncMock(side_effect=lambda user_id, pairs: [False] * len(pairs))
+    mocker.patch.object(
+        scheduler_module,
+        "get_database_manager_async_client",
+        return_value=SimpleNamespace(get_schedules_run_since=since),
+    )
+    return since
+
+
 @pytest.mark.parametrize(
     "notice, current",
     [
@@ -313,21 +338,21 @@ def test_a_release_notes_the_run_on_a_notice_already_withdrawing(tmp_path):
     ids=["raising", "told", "withdrawing", "replaced", "no notice"],
 )
 def test_an_alert_is_current_while_its_notice_names_it_raising_or_told(
-    tmp_path, notice, current
+    tmp_path, runs, notice, current
 ):
     """What the alert engine asks right before it tells the owner about
-    generation g1."""
+    generation g1, with no run since it was raised."""
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler)
         if notice is not None:
             _with_notice(scheduler, notice)
 
-        assert scheduler.skip_alert_is_current("job-1", USER, "g1") is current
+        assert scheduler.skipped_runs_alerts_current(USER, [_ref()]) == [current]
 
 
 @pytest.mark.parametrize("schedule", ["deleted", "another user's", "a follow-up"])
 def test_an_alert_about_a_schedule_its_owner_does_not_have_is_not_current(
-    tmp_path, schedule
+    tmp_path, runs, schedule
 ):
     with sqlite_scheduler(tmp_path) as scheduler:
         if schedule == "a follow-up":
@@ -339,7 +364,122 @@ def test_an_alert_about_a_schedule_its_owner_does_not_have_is_not_current(
             scheduler.scheduler.remove_job("job-1", jobstore=STORE)
         asker = "someone-else" if schedule == "another user's" else USER
 
-        assert scheduler.skip_alert_is_current("job-1", asker, "g1") is False
+        assert scheduler.skipped_runs_alerts_current(asker, [_ref()]) == [False]
+
+
+def test_an_alert_a_run_has_outlived_is_not_current_and_its_notice_is_released(
+    tmp_path, runs
+):
+    """A run of the schedule started after the alert was raised, and its
+    release of the notice never landed. The alert is no longer current, and
+    the notice is released as that run would have, so a skip after it starts
+    a new period."""
+    runs.side_effect = lambda user_id, pairs: [True] * len(pairs)
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _with_notice(scheduler, _notice("told"))
+
+        assert scheduler.skipped_runs_alerts_current(USER, [_ref()]) == [False]
+
+        assert stored(scheduler).runs_skipped == _notice(
+            "withdrawing", run_started=True
+        )
+    runs.assert_awaited_once_with(USER, [("job-1", _RAISED)])
+
+
+def test_each_alert_is_answered_in_the_order_asked(tmp_path, runs):
+    """One call for a send's alerts, each answered for itself: the current
+    one, a generation the notice replaced, and one of another schedule."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _with_notice(scheduler, _notice("told", generation="g2", replaced=["g1"]))
+
+        answers = scheduler.skipped_runs_alerts_current(
+            USER, [_ref("g1"), _ref("g2"), _ref("g2", schedule_id="gone")]
+        )
+
+    assert answers == [False, True, False]
+
+
+def test_an_alert_check_the_database_cannot_answer_raises(tmp_path, runs):
+    """No alert is called current without asking: the engine leaves them all
+    for the next pass. The notice reads come after it, so none is released."""
+    runs.side_effect = ConnectionError("database manager out")
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _with_notice(scheduler, _notice("told"))
+
+        with pytest.raises(ConnectionError):
+            scheduler.skipped_runs_alerts_current(USER, [_ref()])
+
+        assert stored(scheduler).runs_skipped == _notice("told")
+
+
+def test_a_release_after_a_run_that_fails_is_owed_to_the_next_skip(
+    tmp_path, runs, mocker: MockerFixture
+):
+    runs.side_effect = lambda user_id, pairs: [True] * len(pairs)
+    mocker.patch.dict(schedule_skips._unreleased, clear=True)
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _with_notice(scheduler, _notice("told"))
+        mocker.patch.object(
+            scheduler, "release_runs_skipped", side_effect=ConflictError("lost")
+        )
+
+        assert scheduler.skipped_runs_alerts_current(USER, [_ref()]) == [False]
+
+    assert schedule_skips._unreleased == {"job-1": "g1"}
+
+
+@pytest.mark.parametrize("write", ["mark", "confirm"])
+def test_a_notice_write_that_loses_every_race_has_no_answer(
+    tmp_path, mocker: MockerFixture, write
+):
+    """Each attempt found the row changed since its read. That is no answer,
+    not a refusal: it raises, and the run leaves its alert as it stands."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        if write == "confirm":
+            _with_notice(scheduler, _notice("raising"))
+        lost = mocker.patch.object(
+            scheduler_module, "write_job_if_unchanged", return_value=False
+        )
+
+        with pytest.raises(ConflictError):
+            if write == "mark":
+                scheduler.mark_runs_skipped(USER, graph_args(), _notice())
+            else:
+                scheduler.confirm_runs_skipped("job-1", USER, "g1")
+
+    assert lost.call_count == 3
+    assert all(call.kwargs["timeout"] == 5 for call in lost.call_args_list)
+
+
+def test_an_empty_notice_takes_none_of_the_schedule_size_budget(
+    tmp_path, mocker: MockerFixture
+):
+    """A schedule saved at the size limit before the notice existed still
+    saves an edit, which writes no notice. A notice counts."""
+    full = graph_args().model_dump(mode="json")
+    full.pop("runs_skipped")
+    mocker.patch.object(
+        scheduler_module.config,
+        "max_schedule_payload_values",
+        scheduler_module._json_value_count(full),
+    )
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+
+        renamed = scheduler.update_graph_execution_schedule(
+            "job-1", USER, name="Renamed"
+        )
+
+        assert renamed.name == "Renamed"
+        with pytest.raises(ValueError, match="too many items"):
+            scheduler_module._check_schedule_size(
+                {**full, "runs_skipped": _notice().model_dump(mode="json")}
+            )
 
 
 @pytest.mark.parametrize("edit", ["new inputs", "another key"])
@@ -445,18 +585,19 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
     """The withdrawal waits on the database manager. Past its time limit the
     edit or delete answers while the withdrawal is still held: the job is
     already written, and the next run finishes the withdrawal from the
-    notice."""
+    notice. Checked by what happened, not in what order, so a slow runner
+    can't fail it."""
     loop = asyncio.new_event_loop()
     serving = threading.Thread(target=loop.run_forever, daemon=True)
     serving.start()
-    release = threading.Event()
-    # In the order they happened, from both threads.
-    events: list[str] = []
+    release, started, ended = threading.Event(), threading.Event(), threading.Event()
 
     async def hangs(user_id: str, cause_key: str) -> bool:
-        events.append("withdrawal started")
-        await asyncio.to_thread(release.wait, 30)
-        events.append("withdrawal ended")
+        started.set()
+        try:
+            await asyncio.to_thread(release.wait, 30)
+        finally:
+            ended.set()  # Cancelled counts as ended too.
         return True
 
     async def settle() -> None:
@@ -473,7 +614,9 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
     )
     mocker.patch.object(scheduler_module, "get_event_loop", return_value=loop)
     mocker.patch.object(scheduler_module, "_SKIP_ALERT_TIMEOUT_SECONDS", 0.2)
+    answered: list[object] = []
     left_running: list[str] = []
+    failure: BaseException | None = None
     try:
         with sqlite_scheduler(tmp_path) as scheduler:
             add_graph_job(scheduler)
@@ -488,41 +631,50 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
                         scheduler.update_graph_execution_schedule(
                             "job-1", USER, input_data={"topic": "new"}
                         )
-                    events.append("answered")
+                    answered.append("answered")
                 except BaseException as e:
-                    events.append(f"failed: {e!r}")
+                    answered.append(e)
 
             request = threading.Thread(target=act, daemon=True)
             request.start()
             try:
-                request.join(5)
-
-                # Started before the answer, and still held when it came.
-                assert events == ["withdrawal started", "answered"]
+                # A request held for the withdrawal would wait out its 30 s.
+                request.join(10)
+                assert answered == ["answered"], "it waited on the withdrawal"
+                assert started.wait(10), "it never started withdrawing the alert"
+                assert not ended.is_set(), "the withdrawal ended though held"
                 if change == "inputs edited":
                     # The notice still leads to the alert it could not withdraw.
                     assert stored(scheduler).runs_skipped == _notice("withdrawing")
+            except BaseException as e:
+                failure = e
             finally:
-                # Done with the scheduler only once the request is.
+                # The request stops before the scheduler it calls closes.
                 release.set()
-                request.join(5)
+                request.join(30)
                 if request.is_alive():
                     left_running.append("the edit or delete")
     finally:
         # Each step runs whether or not the one before it timed out.
         release.set()
         try:
-            asyncio.run_coroutine_threadsafe(settle(), loop).result(5)
+            asyncio.run_coroutine_threadsafe(settle(), loop).result(30)
         except TimeoutError:
             left_running.append("the withdrawal")
         finally:
             loop.call_soon_threadsafe(loop.stop)
-            serving.join(5)
+            serving.join(30)
             if serving.is_alive():
                 left_running.append("the event loop")
             else:
                 loop.close()
-    assert not left_running, f"still running after the test: {left_running}"
+    # Reported even when an assertion failed, with that failure as its cause.
+    if left_running:
+        raise AssertionError(
+            f"still running after the test: {left_running}"
+        ) from failure
+    if failure is not None:
+        raise failure
 
 
 @pytest.mark.parametrize(

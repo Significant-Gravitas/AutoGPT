@@ -26,6 +26,7 @@ from backend.data.notifications import AlertData, AlertPrimary, NotificationEven
 from backend.notifications.alert_causes import (
     SEVERITY,
     BaseCause,
+    ScheduleSkippedAlertRef,
     parse_cause,
     parse_schedule_skipped_key,
 )
@@ -41,9 +42,10 @@ MAX_ALERT_EMAILS_PER_DAY = 2
 # How many users one flush tick pulls per page.
 MATURED_PAGE_SIZE = 1000
 
-# How long the engine waits on the scheduler to say whether a skipped-runs
-# alert is current. Past it, the alert waits for the next pass, rather than
-# the pass waiting out the RPC client's own five minutes.
+# How long the engine waits on the scheduler to say which of a send's
+# skipped-runs alerts are current, all of them asked in one call. Past it they
+# wait for the next pass, rather than the pass waiting out the RPC client's
+# own five minutes.
 CURRENT_CHECK_TIMEOUT_SECONDS = 10
 
 
@@ -104,24 +106,30 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
     have already been marked deferred, so the Briefing will carry them, or
     resolved, when no longer current.
     """
-    pending = await still_current(await _db().get_pending_alert_conditions(user_id))
+    pending = await _db().get_pending_alert_conditions(user_id)
     if not pending:
         return None
 
-    condition_ids = [row.id for row in pending]
-
     if not alerts_enabled:
-        await _db().mark_alert_conditions_deferred(condition_ids)
+        await _db().mark_alert_conditions_deferred([row.id for row in pending])
         return None
 
     sent_today = await _db().count_alerts_sent_since(user_id, _start_of_day())
     if sent_today >= MAX_ALERT_EMAILS_PER_DAY:
         logger.info(
             f"User {user_id} hit the {MAX_ALERT_EMAILS_PER_DAY}-alert daily cap; "
-            f"folding {len(condition_ids)} conditions into the next briefing"
+            f"folding {len(pending)} conditions into the next briefing"
         )
-        await _db().mark_alert_conditions_deferred(condition_ids)
+        await _db().mark_alert_conditions_deferred([row.id for row in pending])
         return None
+
+    # Checked last, right before the email is built, so a schedule edited,
+    # started or deleted during the lookups above isn't in it. What those
+    # lookups defer is checked when the Briefing carries it.
+    pending = await still_current(pending)
+    if not pending:
+        return None
+    condition_ids = [row.id for row in pending]
 
     causes = sorted(
         (parse_cause(row.cause, row.data) for row in pending),
@@ -151,44 +159,88 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
 async def still_current(
     conditions: list[AlertConditionDTO],
 ) -> list[AlertConditionDTO]:
-    """The conditions still worth telling their owner; the rest are resolved.
+    """The conditions still worth telling their owner, in order; the rest are
+    resolved.
 
     A schedule's skipped-runs alert is current only while the schedule's
-    notice names its generation, raising or told. One a cleanup couldn't
-    withdraw, or one raised as its schedule changed or went, would tell the
-    owner something no longer true. One the scheduler can't answer for now
-    waits for the next pass, neither sent nor resolved."""
+    notice names its generation, raising or told, and no run of the schedule
+    has started since the alert was raised. One a cleanup couldn't withdraw,
+    one raised as its schedule changed or went, and one a run has outlived
+    would tell the owner something no longer true. The scheduler answers for
+    all of them in one call; with no answer within
+    ``CURRENT_CHECK_TIMEOUT_SECONDS`` they wait for the next pass, neither
+    sent nor resolved. Other causes are kept without asking."""
+    asked = {
+        condition.id: ref
+        for condition in conditions
+        if (ref := _skipped_alert_ref(condition)) is not None
+    }
+    current = await _current_skipped_alerts(conditions, asked) if asked else {}
     kept: list[AlertConditionDTO] = []
     for condition in conditions:
-        current = await _is_current(condition)
-        if current:
+        if condition.id not in asked:
             kept.append(condition)
-        elif current is False:
-            await _db().resolve_alert_condition(condition.user_id, condition.cause_key)
+        elif current is None:
+            continue  # Waits for the next pass.
+        elif current[condition.id]:
+            kept.append(condition)
+        else:
+            await _resolve_stale(condition)
     return kept
 
 
-async def _is_current(condition: AlertConditionDTO) -> bool | None:
+def _skipped_alert_ref(condition: AlertConditionDTO) -> ScheduleSkippedAlertRef | None:
     if condition.cause != AlertCause.SCHEDULE_SKIPPED:
-        return True
+        return None
     named = parse_schedule_skipped_key(condition.cause_key)
     if named is None:
-        return True
+        return None
     schedule_id, generation = named
+    return ScheduleSkippedAlertRef(
+        schedule_id=schedule_id,
+        generation=generation,
+        raised_at=condition.created_at,
+    )
+
+
+async def _current_skipped_alerts(
+    conditions: list[AlertConditionDTO], asked: dict[str, ScheduleSkippedAlertRef]
+) -> dict[str, bool] | None:
+    """Which of the conditions *asked* about are current, by id, from one
+    call per owner within one deadline; None if the scheduler doesn't say."""
+    owners: dict[str, list[str]] = {}
+    for condition in conditions:
+        if condition.id in asked:
+            owners.setdefault(condition.user_id, []).append(condition.id)
+    current: dict[str, bool] = {}
     try:
         async with asyncio.timeout(CURRENT_CHECK_TIMEOUT_SECONDS):
-            return await get_scheduler_client().skip_alert_is_current(
-                schedule_id=schedule_id,
-                user_id=condition.user_id,
-                generation=generation,
-            )
+            for user_id, ids in owners.items():
+                answers = await get_scheduler_client().skipped_runs_alerts_current(
+                    user_id=user_id, alerts=[asked[id_] for id_ in ids]
+                )
+                current.update(zip(ids, answers, strict=True))
     except Exception:
         logger.warning(
-            f"Could not ask whether alert {condition.cause_key} is current; "
-            "it waits for the next pass",
+            f"Could not ask whether {len(asked)} skipped-runs alerts are "
+            "current; they wait for the next pass",
             exc_info=True,
         )
         return None
+    return current
+
+
+async def _resolve_stale(condition: AlertConditionDTO) -> None:
+    """Left out of this send either way; a resolve that fails leaves the row
+    for a later pass to find stale and resolve."""
+    try:
+        await _db().resolve_alert_condition(condition.user_id, condition.cause_key)
+    except Exception:
+        logger.warning(
+            f"Could not resolve the out-of-date alert {condition.cause_key}; "
+            "a later pass resolves it",
+            exc_info=True,
+        )
 
 
 async def mark_alert_sent(condition_ids: list[str]) -> None:

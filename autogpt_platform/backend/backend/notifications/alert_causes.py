@@ -10,6 +10,7 @@ Every sentence is assembled from those slots — there is no hand-written copy
 per condition — and the CTA verb is always the fix, never "View dashboard".
 """
 
+from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeVar, Union
 
 from prisma.enums import AlertCause
@@ -251,9 +252,9 @@ _SKIP_FIXES: dict[ScheduleProblem, str] = {
         "workflow again with inputs that do, then delete this schedule."
     ),
     "step_disabled": (
-        "The schedule is kept and runs again once the step is switched back on. "
-        "To run it before then, replace the step and schedule the workflow again, "
-        "then delete this schedule, or both will run once the step is back on."
+        "The schedule is kept and runs again once its workflow passes its checks. "
+        "To run it sooner, replace the step and schedule the workflow again. "
+        "Then delete this schedule, or both will run once it passes."
     ),
 }
 
@@ -271,6 +272,15 @@ def parse_schedule_skipped_key(key: str) -> tuple[str, str] | None:
     if kind != "schedule_skipped" or not schedule_id or not generation:
         return None
     return schedule_id, generation
+
+
+class ScheduleSkippedAlertRef(BaseModel):
+    """A skipped-runs alert, as the alert engine asks the scheduler about it."""
+
+    schedule_id: str
+    generation: str
+    # When its row was raised: a run of the schedule since then ends it.
+    raised_at: datetime
 
 
 class PausedFailuresCause(BaseCause[Literal[AlertCause.PAUSED_FAILURES]]):

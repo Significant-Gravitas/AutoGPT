@@ -11,31 +11,39 @@ caller (a restart).
 Checked after every step:
 - no alert is sent or briefed unless the schedule's notice names its
   generation, raising or told;
+- no alert is sent or briefed after a run of its schedule started, up to when
+  the engine looked, whether or not that run's release of the notice landed;
 - no withdrawal resolves a generation born after the withdrawer read;
 - no notice carries on the skipping period of one a run started on, once that
   run's first call landed: the next skip after a run starts a new period.
 
-And once nothing is left in flight, and a last run, send and Briefing ran:
+And once nothing is left in flight, and a last run, send and Briefing ran
+twice:
 - a deleted schedule has no alert that can still reach its owner;
 - a schedule whose run passes (fixed, or its key back) has no notice and no
   such alert;
-- a schedule whose run fails has a told notice for its problem, and its alert
-  is the only one live.
+- a schedule whose run fails has a told notice for its problem, its alert the
+  only one live, and not a notice a run started on: the problem's return
+  after a run tells its owner again.
 
 An alert reaches its owner while it is pending, or sent and in no Briefing yet.
-Not checked: whether an alert sent mid-way is about a problem that a run
-firing alongside, which saw no notice and so made no call, had just outlived.
-Nor two scheduler processes at once.
+Every call can fail before it lands, land and lose its answer, stop its
+caller, or fail every time it is sent (an outage).
+
+Not modelled: a restart's loss of the releases a process owes
+(``schedule_skips.owe_release``), which live in its memory; two scheduler
+processes at once.
 
 A failure names its seed. ``SCHEDULE_SKIPS_SEEDS`` runs more of them.
 """
 
 import asyncio
 import contextvars
+import inspect
 import os
 import random
 from collections.abc import Callable, Coroutine
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -45,6 +53,7 @@ from prisma.enums import AlertCause, AlertConditionStatus
 from pytest_mock import MockerFixture
 
 from backend.data.alerts import AlertConditionDTO
+from backend.executor import schedule_skips
 from backend.executor import scheduler as scheduler_module
 from backend.executor.schedule_skip_diagnosis import diagnose_invalid_run
 from backend.executor.schedule_skip_notice import RunsSkipped
@@ -112,6 +121,12 @@ class _Harness:
         self.alerts: dict[str, str] = {}
         self.starting: dict[int, str | None] = {}
         self.run_on: dict[str, datetime] = {}
+        self.run_starts: list[datetime] = []
+        self.raised_at: dict[str, datetime] = {}
+        self.started_on: set[str] = set()
+        self.looked: dict[int, datetime] = {}
+        self.vouched: dict[int, RunsSkipped | None] = {}
+        self.in_call: set[int] = set()
         self.briefed: set[str] = set()
         self.changed = asyncio.Event()
         self.faults = True
@@ -123,6 +138,10 @@ class _Harness:
         self.bridged: list[Any] = []
         mocker.patch(f"{_PATH}.get_scheduler_client", side_effect=self._scheduler)
         mocker.patch(f"{_PATH}.get_database_manager_async_client", side_effect=self._db)
+        mocker.patch.dict(schedule_skips._unreleased, clear=True)
+        mocker.patch.object(
+            scheduler_module, "get_database_manager_async_client", side_effect=self._db
+        )
         mocker.patch.object(scheduler_module, "run_async", side_effect=self._bridge)
         mocker.patch.object(real, "_validate_schedule_inputs")
         mocker.patch.object(alert_engine, "_db", side_effect=lambda: self._db(False))
@@ -154,19 +173,37 @@ class _Harness:
 
     async def call(self, label: str, act: Callable[[], Any], retries: int) -> Any:
         """One caller's call at a time: a caller that sends several side by
-        side (its withdrawals) sends them in turn here."""
+        side (its withdrawals) sends them in turn here. A call made while one
+        of its calls is answered (the scheduler asking the database as it
+        answers) goes straight through."""
         actor = _ACTOR.get()
+        # Down for this whole call, every attempt: an outage, not a blip.
+        down = self.faults and self.rng.random() < 0.06
+        if actor in self.in_call:
+            return await self._attempts(label, act, retries, down)
         async with self.locks.setdefault(actor, asyncio.Lock()):
-            for _ in range(1 + retries):
-                fault = await self.gate(label)
-                if fault == "fail":
-                    continue
+            return await self._attempts(label, act, retries, down)
+
+    async def _attempts(
+        self, label: str, act: Callable[[], Any], retries: int, down: bool
+    ) -> Any:
+        actor = _ACTOR.get()
+        for _ in range(1 + retries):
+            fault = await self.gate(label)
+            if fault == "fail" or (down and fault != "stop"):
+                continue
+            self.in_call.add(actor)
+            try:
                 answer = act()
-                if started_on := self.starting.get(actor):
-                    self.run_on.setdefault(started_on, datetime.now(timezone.utc))
-                if fault == "lose":
-                    continue
-                return answer
+                if inspect.isawaitable(answer):
+                    answer = await answer
+            finally:
+                self.in_call.discard(actor)
+            if started_on := self.starting.get(actor):
+                self.run_on.setdefault(started_on, datetime.now(timezone.utc))
+            if fault == "lose":
+                continue
+            return answer
         raise ConnectionError(f"no answer to {label}")
 
     def _scheduler(self, should_retry: bool = False) -> SimpleNamespace:
@@ -181,7 +218,10 @@ class _Harness:
             confirm_runs_skipped=endpoint("confirm", real.confirm_runs_skipped),
             release_runs_skipped=endpoint("release", real.release_runs_skipped),
             clear_runs_skipped=endpoint("clear", real.clear_runs_skipped),
-            skip_alert_is_current=endpoint("current?", real.skip_alert_is_current),
+            # Answered in a thread, as the service does: it asks the database.
+            skipped_runs_alerts_current=lambda **kw: self.call(
+                "current?", lambda: asyncio.to_thread(self._current, **kw), retries
+            ),
         )
 
     def _db(self, should_retry: bool = True) -> SimpleNamespace:
@@ -193,9 +233,26 @@ class _Harness:
             resolve_alert_condition=lambda user_id, cause_key: self.call(
                 "resolve", lambda: self._resolve(cause_key), retries
             ),
+            get_schedules_run_since=lambda user_id, since: self.call(
+                "runs?", lambda: self._runs_since(since), retries
+            ),
             get_graph_metadata=AsyncMock(return_value=SimpleNamespace(name="Digest")),
             get_library_agent_id_by_graph_id=AsyncMock(return_value="lib-1"),
         )
+
+    def _runs_since(self, since: list[tuple[str, datetime]]) -> list[bool]:
+        """The executions table, as the runs that started created it."""
+        self.looked[_ACTOR.get()] = datetime.now(timezone.utc)
+        return [
+            any(started > after for started in self.run_starts) for _, after in since
+        ]
+
+    def _current(self, **kw: Any) -> list[bool]:
+        """The scheduler's answer, and the notice it answered from: nothing
+        else runs between its last read and its return."""
+        answers = self.real.skipped_runs_alerts_current(**kw)
+        self.vouched[_ACTOR.get()] = self._notice()
+        return answers
 
     def _bridge(self, coro: Coroutine, timeout: Any = None, **_: Any) -> Any:
         """``run_async`` from an edit's or a delete's thread, onto this loop as
@@ -232,6 +289,7 @@ class _Harness:
         return written
 
     def _raise(self, key: str) -> None:
+        self.raised_at.setdefault(key, datetime.now(timezone.utc))
         self.alerts[key] = "sent" if self.alerts.get(key) == "sent" else "pending"
         self.trace.append(f"{_ACTOR.get()} raised {key[-6:]}")
 
@@ -253,7 +311,15 @@ class _Harness:
         return stored(self.real, SCHEDULE).runs_skipped
 
     def _send(self, key: str) -> None:
-        notice = self._notice()
+        self._reaches(key, "sent")
+        self.alerts[key] = "sent"
+        self.trace.append(f"sent {key[-6:]}")
+
+    def _reaches(self, key: str, what: str) -> None:
+        """An alert sent or briefed is one the notice named, raising or told,
+        as of the scheduler's answer: an email built from it can't see a
+        change made after, the window every check leaves before its act."""
+        notice = self.vouched.get(_ACTOR.get())
         generation = key.rsplit(":", 1)[-1]
         if not (
             notice is not None
@@ -261,10 +327,26 @@ class _Harness:
             and notice.state in ("raising", "told")
         ):
             raise self.broken(
-                f"sent {key[-6:]}, which the notice doesn't name: {notice}"
+                f"{what} {key[-6:]}, which the notice doesn't name: {notice}"
             )
-        self.alerts[key] = "sent"
-        self.trace.append(f"sent {key[-6:]}")
+        self._after_a_run(key, what)
+
+    def _after_a_run(self, key: str, what: str) -> None:
+        """No alert reaches its owner after a run of its schedule started: the
+        run is the schedule working again. Up to when the engine looked: one
+        that starts while an email is being built is that send's to miss."""
+        raised = self.raised_at[key]
+        looked = self.looked.get(_ACTOR.get())
+        later = [
+            started
+            for started in self.run_starts
+            if raised < started and (looked is None or started <= looked)
+        ]
+        if later:
+            raise self.broken(
+                f"{what} {key[-6:]}, raised at {raised}, after a run started at "
+                f"{later[0]}"
+            )
 
     # The callers.
 
@@ -282,6 +364,10 @@ class _Harness:
         if problem is None:
             notice = args.runs_skipped
             self.starting[_ACTOR.get()] = notice.generation if notice else None
+            if notice is not None:
+                self.started_on.add(notice.generation)
+            # Its execution exists from here, before the notice hears of it.
+            self.run_starts.append(datetime.now(timezone.utc))
             await note_run_started(args)
         else:
             await skip_invalid_run(args, ERRORS[problem])
@@ -331,8 +417,9 @@ class _Harness:
         straight after checking; that gap isn't modelled."""
         await self.gate("pass")
         pending = [key for key, status in self.alerts.items() if status == "pending"]
-        for key in pending:
-            for row in await alert_engine.still_current([_condition(key)]):
+        if pending:
+            rows = [self._condition(key) for key in pending]
+            for row in await alert_engine.still_current(rows):
                 self._send(row.cause_key)
 
     async def briefing(self) -> None:
@@ -344,9 +431,25 @@ class _Harness:
             for key, status in self.alerts.items()
             if status in ("pending", "sent") and key not in self.briefed
         ]
-        for key in unbriefed:
-            for row in await alert_engine.still_current([_condition(key)]):
+        if unbriefed:
+            rows = [self._condition(key) for key in unbriefed]
+            for row in await alert_engine.still_current(rows):
+                self._reaches(row.cause_key, "briefed")
                 self.briefed.add(row.cause_key)
+
+    def _condition(self, key: str) -> AlertConditionDTO:
+        """The alert's row as the engine reads it: raised when it was."""
+        return AlertConditionDTO(
+            id=key,
+            user_id=USER,
+            cause=AlertCause.SCHEDULE_SKIPPED,
+            cause_key=key,
+            data={},
+            status=AlertConditionStatus.PENDING,
+            created_at=self.raised_at[key],
+            sent_at=None,
+            briefed_at=None,
+        )
 
     async def _endpoint(self, act: Callable[[], Any]) -> None:
         try:
@@ -430,7 +533,9 @@ class _Harness:
             self.faults = False
             while self.parked:
                 await self.release(self.rng.choice(sorted(self.parked)), "ok")
-            for last in (self.fire, self.alert_pass, self.briefing):
+            # Twice: a send that finds a run outlived its alert ends the notice's
+            # period, and the run after it tells again.
+            for last in (self.fire, self.alert_pass, self.briefing) * 2:
                 self.spawn(last())
                 await self.settle(len(self.tasks) - 1)
                 while self.parked:
@@ -480,23 +585,14 @@ class _Harness:
             raise self.broken(f"a schedule failing on {problem} has {notice}")
         if notice.fingerprint != FINGERPRINTS[problem]:
             raise self.broken(f"a schedule failing on {problem} names another problem")
+        if notice.generation in self.started_on:
+            raise self.broken(
+                f"a run started on {notice.generation[:6]}, and its problem's "
+                "return told no one"
+            )
         current = schedule_skipped_key(SCHEDULE, notice.generation)
         if current not in live or reaching - {current}:
             raise self.broken(f"alerts {sorted(reaching)} aren't just the notice's")
-
-
-def _condition(key: str) -> AlertConditionDTO:
-    return AlertConditionDTO(
-        id=key,
-        user_id=USER,
-        cause=AlertCause.SCHEDULE_SKIPPED,
-        cause_key=key,
-        data={},
-        status=AlertConditionStatus.PENDING,
-        created_at=datetime.now(timezone.utc) - timedelta(minutes=11),
-        sent_at=None,
-        briefed_at=None,
-    )
 
 
 @pytest.mark.parametrize("seed", range(SEEDS))

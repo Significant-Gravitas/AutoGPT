@@ -24,7 +24,7 @@ const SKIPPED_RUNS_COPY: Record<SkippedRunsViewProblem, SkippedRunsCopy> = {
   },
   step_disabled: {
     reason: "One of its steps is switched off.",
-    fix: "It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again, then delete this schedule, or both will run once the step is back on.",
+    fix: "It runs again once its workflow passes its checks. To run it sooner, replace the step and schedule the workflow again. Then delete this schedule, or both will run once it passes.",
   },
 };
 

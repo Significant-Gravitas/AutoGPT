@@ -251,6 +251,98 @@ async def test_a_notice_write_whose_answer_is_lost_is_sent_again_by_the_real_cli
         assert email.data.primary.subject.endswith("the key it used was removed")
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_alert_a_run_outlived_is_never_sent_though_its_release_was_lost(
+    server: SpinTestServer,
+):
+    """The key comes back and the next fire starts a run, but its release of
+    the notice is lost, so the notice still says told. The alert pass finds
+    that run in the database, created after the alert: the alert is resolved
+    and never sent, and the notice released, as the run would have."""
+    async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
+        key = schedule.input_credentials[field]
+        stored_key = await store.get_creds_by_id(owner, key.id)
+        assert stored_key is not None
+        await store.delete_creds_by_id(owner, key.id)
+        await _fire(owner, graph)
+        await store.add_creds(owner, stored_key)
+        with patch(
+            "backend.executor.schedule_skips.get_scheduler_client",
+            return_value=_ReleaseLost(get_scheduler_client()),
+        ):
+            await _fire(owner, graph)
+        [run] = await get_graph_executions(graph_id=graph.id, user_id=owner)
+        [told] = await _schedules(owner, graph)
+        assert told.runs_skipped is not None and told.runs_skipped.state == "told"
+
+        assert await _flush_alerts(owner) == []
+
+        assert [row.status for row in await _alerts(owner)] == [
+            AlertConditionStatus.RESOLVED
+        ]
+        [released] = await _schedules(owner, graph)
+        assert released.runs_skipped is not None
+        assert (released.runs_skipped.state, released.runs_skipped.run_started) == (
+            "withdrawing",
+            True,
+        )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_problem_back_after_a_run_that_could_not_release_tells_again(
+    server: SpinTestServer,
+):
+    """The owner is emailed about the removed key. It comes back, a run
+    starts and its release of the notice is lost; then it is removed again.
+    The next skip sends the release that run owes first, so it starts a new
+    period, and the owner is emailed about it."""
+    async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
+        key = schedule.input_credentials[field]
+        stored_key = await store.get_creds_by_id(owner, key.id)
+        assert stored_key is not None
+        await store.delete_creds_by_id(owner, key.id)
+        await _fire(owner, graph)
+        [first] = await _flush_alerts(owner)
+        await store.add_creds(owner, stored_key)
+        with patch(
+            "backend.executor.schedule_skips.get_scheduler_client",
+            return_value=_ReleaseLost(get_scheduler_client()),
+        ):
+            await _fire(owner, graph)
+        await store.delete_creds_by_id(owner, key.id)
+
+        await _fire(owner, graph)
+
+        [again] = await _flush_alerts(owner)
+        assert again.data.primary.subject == first.data.primary.subject
+        [skipping] = await _schedules(owner, graph)
+        assert skipping.runs_skipped is not None
+        assert skipping.runs_skipped.state == "told"
+        assert sorted(row.status for row in await _alerts(owner)) == sorted(
+            [AlertConditionStatus.RESOLVED, AlertConditionStatus.SENT]
+        )
+
+
+class _ReleaseLost:
+    """The scheduler client, but a run's release of its notice never lands,
+    as on a connection lost every time it is sent."""
+
+    def __init__(self, client: SchedulerClient) -> None:
+        self.client = client
+
+    async def mark_runs_skipped(self, **kwargs) -> bool:
+        return await self.client.mark_runs_skipped(**kwargs)
+
+    async def confirm_runs_skipped(self, **kwargs) -> bool:
+        return await self.client.confirm_runs_skipped(**kwargs)
+
+    async def release_runs_skipped(self, **kwargs) -> bool:
+        raise ConnectionError("the release was lost on the way")
+
+    async def clear_runs_skipped(self, **kwargs) -> bool:
+        return await self.client.clear_runs_skipped(**kwargs)
+
+
 class _Stopped(BaseException):
     """The scheduler stopping under the run: nothing after it runs."""
 
@@ -318,6 +410,10 @@ async def _a_schedule_on_a_key(
                 await get_scheduler_client().delete_schedule(schedule.id, user_id=owner)
             except NotFoundError:
                 pass  # A run deleted it already, which these tests fail on.
+            finally:
+                # The owner's rows stay with the owner, which the shared
+                # database keeps: its alerts would outlive the test.
+                await AlertCondition.prisma().delete_many(where={"userId": owner})
 
 
 def _a_gated_key_step() -> Graph:

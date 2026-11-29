@@ -57,7 +57,7 @@ describe("a schedule that skips its runs", () => {
     ],
     [
       "step_disabled",
-      "One of its steps is switched off. It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again, then delete this schedule, or both will run once the step is back on.",
+      "One of its steps is switched off. It runs again once its workflow passes its checks. To run it sooner, replace the step and schedule the workflow again. Then delete this schedule, or both will run once it passes.",
     ],
   ])("says why for %s, and since when", async (problem, text) => {
     showSchedule(view(problem));
@@ -66,8 +66,11 @@ describe("a schedule that skips its runs", () => {
       await screen.findByText("This schedule is skipping its runs"),
     ).toBeDefined();
     expect(screen.getByText(text)).toBeDefined();
+    // In the viewer's zone, named as the Next run section names it.
     expect(
-      await screen.findByText("Skipping since November 28, 2026 at 04:00"),
+      await screen.findByText(
+        /^Skipping since November 28, 2026 at 04:00 • New York \(/,
+      ),
     ).toBeDefined();
   });
 

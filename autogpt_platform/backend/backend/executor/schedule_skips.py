@@ -17,11 +17,15 @@ so the order of the writes keeps them in step whichever write fails:
   owner again, and a cleanup marks its notice ``withdrawing`` before it
   withdraws the alert: a notice whose alert may be gone never stops a retell.
 - Right before it tells the owner, the alert engine asks whether the notice
-  still names the alert's generation, raising or told (``still_current`` in
-  ``notifications.alerts``). An alert a cleanup couldn't withdraw, or one
-  raised as its schedule changed or went, is resolved there and never sent.
-  So a run that gets no answer to its raise or its confirm leaves its alert
-  alone: it stands for as long as its notice names it.
+  still names the alert's generation, raising or told, and whether a run of
+  the schedule started since the alert was raised (``still_current`` in
+  ``notifications.alerts``). An alert a cleanup couldn't withdraw, one raised
+  as its schedule changed or went, and one a run has outlived are resolved
+  there and never sent. So a run that gets no answer to its raise or its
+  confirm leaves its alert alone: it stands for as long as it is current.
+- A run that starts releases the notice first. When that release doesn't
+  land, the next skip of the schedule in this process sends it before it
+  decides (``owe_release``), so it starts a new period and tells again.
 
 A schedule saved before schedules had ids (2025-11, #11374) has nothing to key
 its notice by: it is kept and skipped, and its owner isn't told. The notice
@@ -52,6 +56,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Releases owed by runs that started on a notice and couldn't release it, by
+# schedule, with the generation each read. Kept in this process only: after a
+# restart the alert engine's check still keeps the old alert from its owner,
+# but a skip of the same problem stays quiet until a run's release lands.
+_unreleased: dict[str, str] = {}
+_UNRELEASED_KEPT = 10_000
+
 
 async def skip_invalid_run(
     args: "GraphExecutionJobArgs", error: GraphValidationError
@@ -71,7 +82,8 @@ async def note_run_started(args: "GraphExecutionJobArgs") -> None:
     """A run started, so the notice and its alerts are over. The notice is
     released first, ``withdrawing`` and noting the run, even one an edit left
     ``withdrawing``: a skip after it then starts a new period. Then its alerts
-    are withdrawn, and then it is dropped. Best effort: a failure leaves the
+    are withdrawn, and then it is dropped. Best effort: a release that fails
+    is owed, and the next skip sends it; anything else that fails leaves the
     notice, and the next run that starts tries again."""
     notice = args.runs_skipped
     if notice is None or args.schedule_id is None:
@@ -79,12 +91,23 @@ async def note_run_started(args: "GraphExecutionJobArgs") -> None:
     scheduler = get_scheduler_client(should_retry=True)
     generations = [notice.generation, *notice.replaced]
     try:
-        if not await scheduler.release_runs_skipped(
+        released = await scheduler.release_runs_skipped(
             schedule_id=args.schedule_id,
             user_id=args.user_id,
             generation=notice.generation,
-        ):
-            return  # Replaced since this run read it: a newer run's to clear.
+        )
+    except Exception:
+        owe_release(args.schedule_id, notice.generation)
+        logger.warning(
+            f"Could not release the skipped-runs notice of schedule "
+            f"{args.schedule_id}; its next skip releases it first",
+            exc_info=True,
+        )
+        return
+    _unreleased.pop(args.schedule_id, None)  # Sent, so owed no more.
+    if not released:
+        return  # Replaced since this run read it: a newer run's to clear.
+    try:
         withdrawn = await withdraw_alerts(args.user_id, args.schedule_id, generations)
         if withdrawn != generations:
             return  # Kept, withdrawing, for the next run that starts.
@@ -99,6 +122,14 @@ async def note_run_started(args: "GraphExecutionJobArgs") -> None:
             f"{args.schedule_id}; the next run that starts tries again",
             exc_info=True,
         )
+
+
+def owe_release(schedule_id: str, generation: str) -> None:
+    """A run started on *generation* of the schedule's notice, and the
+    notice's release didn't land: the schedule's next skip sends it."""
+    if schedule_id not in _unreleased and len(_unreleased) >= _UNRELEASED_KEPT:
+        _unreleased.pop(next(iter(_unreleased)))
+    _unreleased[schedule_id] = generation
 
 
 async def withdraw_alerts(
@@ -130,7 +161,6 @@ async def _withdraw(user_id: str, schedule_id: str, generation: str) -> bool:
 
 
 async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None:
-    seen = args.runs_skipped
     schedule_id = args.schedule_id
     if schedule_id is None:
         logger.info(
@@ -138,6 +168,8 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None
             f"{diagnosis.problem}; saved without an id, so its owner isn't told"
         )
         return
+    args = await _release_owed(args, schedule_id)
+    seen = args.runs_skipped
     if (
         seen is not None
         and seen.state == "told"
@@ -162,6 +194,41 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None
         # Taken over since its notice was written (a newer run, a cleanup), or
         # the schedule is gone: the alert is about what the schedule isn't.
         await withdraw_alerts(args.user_id, schedule_id, [notice.generation])
+
+
+async def _release_owed(
+    args: "GraphExecutionJobArgs", schedule_id: str
+) -> "GraphExecutionJobArgs":
+    """Send a release a run that started on the notice this run read still
+    owes, and return the run's args as they stand after it: a notice released
+    so, the skip starts a new period. One the notice has moved on from since
+    is owed no more. Kept owed until a release is answered, so a skip stopped
+    on its way leaves it for the next."""
+    seen = args.runs_skipped
+    owed = _unreleased.get(schedule_id)
+    if owed is None:
+        return args
+    if seen is None or owed != seen.generation:
+        _unreleased.pop(schedule_id, None)
+        return args
+    try:
+        released = await get_scheduler_client(should_retry=True).release_runs_skipped(
+            schedule_id=schedule_id, user_id=args.user_id, generation=owed
+        )
+    except Exception:
+        logger.warning(
+            f"Could not release the skipped-runs notice of schedule "
+            f"{schedule_id} after its run; the next skip tries again",
+            exc_info=True,
+        )
+        return args
+    _unreleased.pop(schedule_id, None)
+    if not released:
+        return args
+    released_notice = seen.model_copy(
+        update={"state": "withdrawing", "run_started": True}
+    )
+    return args.model_copy(update={"runs_skipped": released_notice})
 
 
 async def _mark(args: "GraphExecutionJobArgs", notice: RunsSkipped) -> bool:

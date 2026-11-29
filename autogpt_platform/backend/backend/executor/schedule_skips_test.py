@@ -11,7 +11,7 @@ on the database, in ``schedule_skips_db_test.py``.
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,6 +23,7 @@ from backend.blocks.basic import StoreValueBlock
 from backend.data.alerts import AlertConditionDTO
 from backend.data.graph import Graph, GraphModel, Node
 from backend.data.model import CredentialsMetaInput
+from backend.executor import schedule_skips
 from backend.executor import scheduler as scheduler_module
 from backend.executor.schedule_skip_notice import RunsSkipped
 from backend.executor.schedule_skips import (
@@ -93,9 +94,13 @@ class _Alerts:
     def __init__(self) -> None:
         self.status: dict[str, str] = {}
         self.data: dict[str, dict] = {}
+        self.raised_at: dict[str, datetime] = {}
+        # When the schedule's runs started: the executions they created.
+        self.runs: list[datetime] = []
         self.before_raise: Callable[[], Awaitable[None]] | None = None
         self.raise_alert_condition = AsyncMock(side_effect=self._raise)
         self.resolve_alert_condition = AsyncMock(side_effect=self._resolve)
+        self.get_schedules_run_since = AsyncMock(side_effect=self._run_since)
         self.get_graph_metadata = AsyncMock(return_value=SimpleNamespace(name="Digest"))
         self.get_library_agent_id_by_graph_id = AsyncMock(return_value="lib-1")
 
@@ -108,12 +113,18 @@ class _Alerts:
             await hook()
         self.status[cause_key] = "live"
         self.data[cause_key] = data
+        self.raised_at.setdefault(cause_key, datetime.now(timezone.utc))
 
     async def _resolve(self, user_id: str, cause_key: str) -> bool:
         if self.status.get(cause_key) != "live":
             return False
         self.status[cause_key] = "resolved"
         return True
+
+    async def _run_since(
+        self, user_id: str, since: list[tuple[str, datetime]]
+    ) -> list[bool]:
+        return [any(run > after for run in self.runs) for _, after in since]
 
 
 class _Stopped(BaseException):
@@ -144,8 +155,11 @@ class _InProcessScheduler:
     async def clear_runs_skipped(self, **kwargs) -> bool:
         return self._send("clear", self.scheduler.clear_runs_skipped, kwargs)
 
-    async def skip_alert_is_current(self, **kwargs) -> bool:
-        return self._send("current", self.scheduler.skip_alert_is_current, kwargs)
+    async def skipped_runs_alerts_current(self, **kwargs) -> list[bool]:
+        # In a thread, as the service answers it: it asks the database.
+        return await asyncio.to_thread(
+            self._send, "current", self.scheduler.skipped_runs_alerts_current, kwargs
+        )
 
     def _send(self, call: str, endpoint: Callable[..., bool], kwargs: dict) -> bool:
         self._maybe_fail(call)
@@ -233,11 +247,26 @@ def lossy(scheduler: _InProcessScheduler, mocker: MockerFixture) -> _LossyConnec
     return connection
 
 
+@pytest.fixture(autouse=True)
+def _no_owed_releases(mocker: MockerFixture) -> None:
+    """Releases owed in this process, which no test hands the next."""
+    mocker.patch.dict(schedule_skips._unreleased, clear=True)
+
+
 @pytest.fixture
-def engine(alerts: _Alerts, scheduler: _InProcessScheduler, mocker: MockerFixture):
-    """The alert engine, on this alert store and this scheduler."""
+def engine(
+    alerts: _Alerts,
+    scheduler: _InProcessScheduler,
+    service_calls,
+    mocker: MockerFixture,
+):
+    """The alert engine, on this alert store and this scheduler, which reads
+    the runs its schedules started from the same store."""
     mocker.patch.object(alert_engine, "_db", return_value=alerts)
     mocker.patch.object(alert_engine, "get_scheduler_client", return_value=scheduler)
+    mocker.patch.object(
+        scheduler_module, "get_database_manager_async_client", return_value=alerts
+    )
 
 
 @pytest.fixture
@@ -303,7 +332,7 @@ async def _sent_by_the_engine(alerts: _Alerts) -> list[str]:
             cause_key=key,
             data={},
             status=AlertConditionStatus.PENDING,
-            created_at=datetime.now(timezone.utc),
+            created_at=alerts.raised_at[key],
             sent_at=None,
             briefed_at=None,
         )
@@ -912,6 +941,114 @@ async def test_a_run_that_read_the_notice_before_a_run_started_on_it_tells_nothi
         True,
     )
     assert alerts.raise_alert_condition.await_count == raised
+
+
+def _a_run_starts(alerts: _Alerts) -> None:
+    """A run of the schedule passes the checks: its execution exists, after
+    every alert raised so far."""
+    alerts.runs.append(max(alerts.raised_at.values()) + timedelta(seconds=1))
+
+
+@pytest.mark.asyncio
+async def test_an_alert_a_run_outlived_is_never_sent_though_its_release_failed(
+    alerts, scheduler, engine
+):
+    """The run starts and its release of the notice fails, so the notice
+    still says ``told``. The engine finds the run, which started after the
+    alert was raised: the alert is resolved, not sent, and the notice is
+    released, as that run would have."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    told = _notice(scheduler)
+    _a_run_starts(alerts)
+    scheduler.fail.add("release")
+    await note_run_started(_fired(scheduler))
+    assert _notice(scheduler) == told
+
+    assert await _sent_by_the_engine(alerts) == []
+
+    assert alerts.live() == []
+    left = _notice(scheduler)
+    assert left is not None
+    assert (left.generation, left.state, left.run_started) == (
+        told.generation,
+        "withdrawing",
+        True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_problem_back_after_a_run_whose_release_failed_tells_again(
+    alerts, scheduler
+):
+    """The owner was told on Monday. A run started on Tuesday and couldn't
+    release the notice, so it still says ``told``, and the problem is back
+    on Wednesday. The release the run owes is sent first: Wednesday's skip
+    starts a new period and tells its owner again."""
+    monday = await _skipping_since_monday(scheduler)
+    scheduler.fail.add("release")
+    await note_run_started(_fired(scheduler))
+    assert schedule_skips._unreleased == {SCHEDULE: monday.generation}
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    again = _notice(scheduler)
+    assert again is not None and again.state == "told"
+    assert again.generation != monday.generation and again.since > MONDAY
+    assert alerts.live() == [_key(again)]
+    assert schedule_skips._unreleased == {}
+
+
+@pytest.mark.parametrize("notice_now", ["another generation", "none"])
+@pytest.mark.asyncio
+async def test_a_release_owed_for_a_notice_since_moved_on_is_dropped_unsent(
+    alerts, scheduler, mocker: MockerFixture, notice_now
+):
+    """It was owed for the notice the run read. Once the schedule's notice is
+    another one, or none, the next skip drops it without sending it: nothing
+    that run read is left to release."""
+    if notice_now == "another generation":
+        await skip_invalid_run(_fired(scheduler), REMOVED)
+    schedule_skips.owe_release(SCHEDULE, "a-generation-since-replaced")
+    release = mocker.spy(scheduler, "release_runs_skipped")
+
+    await skip_invalid_run(_fired(scheduler), REQUIRED)
+
+    assert schedule_skips._unreleased == {}
+    assert release.call_count == 0
+    told = _notice(scheduler)
+    assert told is not None and told.state == "told"
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_releases_the_notice_settles_what_was_owed(alerts, scheduler):
+    """A release answered by a run that starts settles one an earlier run
+    owed for the same notice."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    told = _notice(scheduler)
+    assert told is not None
+    schedule_skips.owe_release(SCHEDULE, told.generation)
+
+    await note_run_started(_fired(scheduler))
+
+    assert schedule_skips._unreleased == {}
+    assert _notice(scheduler) is None
+
+
+@pytest.mark.asyncio
+async def test_a_release_owed_that_fails_again_stays_owed(alerts, scheduler):
+    """The skip that sends it gets no answer either: it stays quiet, as the
+    notice still says ``told``, and the next skip sends the release again."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    told = _notice(scheduler)
+    assert told is not None
+    schedule_skips.owe_release(SCHEDULE, told.generation)
+    scheduler.fail.add("release")
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    assert schedule_skips._unreleased == {SCHEDULE: told.generation}
+    assert _notice(scheduler) == told
+    alerts.raise_alert_condition.assert_awaited_once()
 
 
 @pytest.mark.asyncio

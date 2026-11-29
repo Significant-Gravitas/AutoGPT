@@ -51,7 +51,12 @@ def _drop_unreachable_schemas(openapi_schema: dict[str, Any]) -> None:
     """Drop component schemas no path or other component reaches, directly or
     through another schema. A field kept out of the schema (``SkipJsonSchema``)
     still leaves its model's definition, which would publish state no answer
-    carries, and change the generated client whenever that state does."""
+    carries, and change the generated client whenever that state does.
+
+    So the published document, and the client generated from it, carries a
+    model only while some route's request or answer reaches it. A model the
+    frontend needs that no route returns has to be put on one: added to
+    ``components`` some other way, it is dropped here."""
     components = openapi_schema.get("components", {})
     schemas = components.get("schemas", {})
     roots = {k: v for k, v in components.items() if k != "schemas"}

@@ -806,6 +806,29 @@ async def get_graph_executions_count(
     return count
 
 
+async def get_schedules_run_since(
+    user_id: str, since: list[tuple[str, datetime]]
+) -> list[bool]:
+    """For each (schedule, time) in *since*, whether a run of *user_id*'s
+    started from that schedule after that time: a schedule working again
+    since its skipped-runs alert was raised
+    (``Scheduler.skipped_runs_alerts_current``). A run that fails the
+    workflow's checks is skipped before its execution is created, so each one
+    found passed them. One indexed read for each."""
+    ran = []
+    for schedule_id, after in since:
+        run = await AgentGraphExecution.prisma().find_first(
+            where={
+                "userId": user_id,
+                "isDeleted": False,
+                "scheduleId": schedule_id,
+                "createdAt": {"gt": after},
+            }
+        )
+        ran.append(run is not None)
+    return ran
+
+
 class GraphExecutionsPaginated(BaseModel):
     """Response schema for paginated graph executions."""
 

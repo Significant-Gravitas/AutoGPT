@@ -49,6 +49,7 @@ from apscheduler.util import ZoneInfo, obj_to_ref
 from dotenv import load_dotenv
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     ValidationError,
     ValidatorFunctionWrapHandler,
@@ -174,6 +175,7 @@ from backend.monitoring import (
 )
 from backend.monitoring.instrumentation import SCHEDULER_JOBS
 from backend.monitoring.no_plan_activity_monitor import report_no_plan_api_activity
+from backend.notifications.alert_causes import ScheduleSkippedAlertRef
 from backend.util import product_analytics
 from backend.util.clients import (
     get_database_manager_async_client,
@@ -249,6 +251,13 @@ _SKIP_ALERT_TIMEOUT_SECONDS = 8
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _NOTICE_WRITE_ATTEMPTS = 3
+# How long a notice's write may wait for a row another transaction holds, or
+# run, on PostgreSQL. It holds this process's jobstore lock meanwhile, which
+# every pause, resume, edit and tick here waits on.
+_NOTICE_WRITE_TIMEOUT_SECONDS = 5
+# How long the check of skipped-runs alerts waits on the database for the runs
+# their schedules started since: well inside the alert engine's own limit.
+_RUN_LOOKUP_TIMEOUT_SECONDS = 5
 # Dream / nightly / community-rebuild operations call into OpenRouter
 # with 50K-token prompts and FalkorDB-backed Leiden passes that
 # legitimately take >5 min. Match the dream lock's 30 min TTL so the
@@ -2765,10 +2774,13 @@ class GraphExecutionJobArgs(BaseModel):
     def _a_notice_this_build_cannot_read_is_none(
         cls, value: Any, read: ValidatorFunctionWrapHandler
     ) -> RunsSkipped | None:
-        """A newer build can write a notice this one can't read: a problem or
-        a state it has no name for. The notice is state about the schedule,
-        not part of it, so it reads as none, and the schedule still lists,
-        fires, and can be edited or deleted."""
+        """A notice this build can't parse at all, such as one with no
+        generation, reads as none: the notice is state about the schedule, not
+        part of it, and the schedule still lists, fires, and can be edited or
+        deleted. A problem or a state a newer build names is no such notice:
+        ``RunsSkipped`` keeps the problem as written and reads an unknown state
+        as ``withdrawing``, so the notice still leads each cleanup to its
+        alerts."""
         try:
             return read(value)
         except ValidationError:
@@ -3058,6 +3070,8 @@ def _refits(
 class _NoticeChange(BaseModel):
     """What a notice write does with the notice it read: answer without
     writing, or write *notice* (None drops it) and answer True once it lands."""
+
+    model_config = ConfigDict(frozen=True)
 
     answer: bool
     write: bool = False
@@ -4522,14 +4536,37 @@ class Scheduler(AppService):
         return self._change_runs_skipped(schedule_id, user_id, move)
 
     @expose
-    def skip_alert_is_current(
-        self, schedule_id: str, user_id: str, generation: str
-    ) -> bool:
-        """Whether a skipped-runs alert still tells its owner something true:
-        its schedule's notice names its generation, raising or told. The alert
-        engine asks right before it tells the owner (``still_current``), so an
-        alert a cleanup couldn't withdraw, or one raised as its schedule
-        changed or went, is resolved and never sent."""
+    def skipped_runs_alerts_current(
+        self, user_id: str, alerts: list[ScheduleSkippedAlertRef]
+    ) -> list[bool]:
+        """Whether each of a user's skipped-runs alerts still tells them
+        something true, in order: its schedule's notice names its generation,
+        raising or told, and no run of the schedule started since the alert
+        was raised. The alert engine asks right before it sends or briefs
+        them (``still_current``), so an alert a cleanup couldn't withdraw, or
+        one raised as its schedule changed or went, is resolved, never sent.
+
+        A run that started since is the schedule working again, even when its
+        release of the notice never landed: that notice is released here, so
+        a skip after it starts a new period and tells its owner again.
+
+        The notices are read last, after the database, so each answer is as
+        of a moment as close to the send as this call can make it."""
+        ran = self._schedules_run_since(user_id, alerts) if alerts else []
+        answers = []
+        for alert, ran_since in zip(alerts, ran, strict=True):
+            if not self._notice_names(alert.schedule_id, user_id, alert.generation):
+                answers.append(False)
+            elif ran_since:
+                self._release_after_a_run(user_id, alert)
+                answers.append(False)
+            else:
+                answers.append(True)
+        return answers
+
+    def _notice_names(self, schedule_id: str, user_id: str, generation: str) -> bool:
+        """Whether the schedule, as *user_id* has it, has a notice naming
+        *generation*, raising or told."""
         try:
             _, info = self._authorized_graph_job(schedule_id, user_id)
         except (NotFoundError, NotAuthorizedError):
@@ -4540,6 +4577,37 @@ class Scheduler(AppService):
             and notice.generation == generation
             and notice.state in ("raising", "told")
         )
+
+    def _schedules_run_since(
+        self, user_id: str, alerts: list[ScheduleSkippedAlertRef]
+    ) -> list[bool]:
+        """For each alert, whether a run of its schedule started since it was
+        raised, from the executions the runs created. Raises when the database
+        doesn't answer in time, so no alert is called current unasked; it is
+        a read, so it is cancelled there."""
+        return run_async(
+            get_database_manager_async_client().get_schedules_run_since(
+                user_id, [(alert.schedule_id, alert.raised_at) for alert in alerts]
+            ),
+            timeout=_RUN_LOOKUP_TIMEOUT_SECONDS,
+            cancel_on_timeout=True,
+        )
+
+    def _release_after_a_run(
+        self, user_id: str, alert: ScheduleSkippedAlertRef
+    ) -> None:
+        """Release a notice whose period a run ended, as that run would have.
+        Best effort: if this fails too, the next skip in this process sends
+        the release first (``schedule_skips.owe_release``)."""
+        try:
+            self.release_runs_skipped(alert.schedule_id, user_id, alert.generation)
+        except Exception:
+            schedule_skips.owe_release(alert.schedule_id, alert.generation)
+            logger.warning(
+                f"Could not release the skipped-runs notice of schedule "
+                f"{alert.schedule_id} after its run; its next skip tries again",
+                exc_info=True,
+            )
 
     def _change_runs_skipped(
         self,
@@ -4552,7 +4620,12 @@ class Scheduler(AppService):
         its replacement can overlap. So the write lands only while the stored
         row is the one *decide* read; losing that race reads the row again and
         decides again. An edit another process saved meanwhile, or the next
-        run time a tick wrote, is never written back over."""
+        run time a tick wrote, is never written back over.
+
+        Losing every attempt is no answer, not a refusal: it raises, as a
+        write that waited out ``_NOTICE_WRITE_TIMEOUT_SECONDS`` does, so a
+        caller leaves the alert as it stands rather than withdraw one that
+        may still be current."""
         for _ in range(_NOTICE_WRITE_ATTEMPTS):
             with self._jobstore_locked():
                 try:
@@ -4565,19 +4638,32 @@ class Scheduler(AppService):
                 notice = (
                     change.notice.model_dump(mode="json") if change.notice else None
                 )
+                # Private to APScheduler 3.11, like ``_lookup_jobstore`` below:
+                # ``scheduler_shutdown_test`` fails if an upgrade renames it.
                 job._modify(kwargs={**job.kwargs, "runs_skipped": notice})
-                written = write_job_if_unchanged(self._execution_store(), job, read)
+                written = write_job_if_unchanged(
+                    self._execution_store(),
+                    job,
+                    read,
+                    timeout=_NOTICE_WRITE_TIMEOUT_SECONDS,
+                )
             if written:
                 self._invalidate_jobs_cache()
                 return True
-        return False
+        raise ConflictError(
+            f"The skipped-runs notice of schedule #{schedule_id} changed under "
+            f"each of {_NOTICE_WRITE_ATTEMPTS} writes; none landed"
+        )
 
     def _stored_graph_job(
         self, schedule_id: str, user_id: str
     ) -> tuple[JobObj, GraphExecutionJobInfo, bytes]:
         """The graph schedule *user_id* owns, and the stored row it was read
         from. Authorized as every other write is, then read as stored, for a
-        write that must land on that row alone."""
+        write that must land on that row alone. The first read is the one
+        every write's authorization makes (``_authorized_job``), so the write
+        races in ``scheduler_write_race_test`` stop the notice's writes where
+        they stop every other; the second gives the bytes to compare."""
         self._authorized_graph_job(schedule_id, user_id)
         stored = stored_job(self._execution_store(), schedule_id)
         info = _job_to_info(stored[0]) if stored else None
@@ -4590,7 +4676,9 @@ class Scheduler(AppService):
         return stored[0], info, stored[1]
 
     def _execution_store(self) -> SQLAlchemyJobStore:
-        """The schedules' jobstore, SQLAlchemy's wherever the service runs."""
+        """The schedules' jobstore, SQLAlchemy's wherever the service runs.
+        ``_lookup_jobstore`` is private to APScheduler 3.11, and
+        ``scheduler_shutdown_test`` fails if an upgrade renames it."""
         return cast(
             SQLAlchemyJobStore,
             self.scheduler._lookup_jobstore(Jobstores.EXECUTION.value),
@@ -5871,7 +5959,13 @@ class Scheduler(AppService):
 
 
 def _check_schedule_size(kwargs: dict[str, Any]) -> None:
-    """Refuse a schedule whose stored job would exceed the configured size."""
+    """Refuse a schedule whose stored job would exceed the configured size.
+
+    An empty skipped-runs notice isn't counted, so a schedule saved at the
+    limit before the notice existed still saves. A notice is counted, so its
+    state never lifts the bound on what an owner may store."""
+    if kwargs.get("runs_skipped") is None:
+        kwargs = {key: value for key, value in kwargs.items() if key != "runs_skipped"}
     size = len(json_dumps(kwargs).encode())
     limit = config.max_schedule_payload_bytes
     if size > limit:
@@ -5962,7 +6056,9 @@ class SchedulerClient(AppServiceClient):
     confirm_runs_skipped = endpoint_to_async(Scheduler.confirm_runs_skipped)
     release_runs_skipped = endpoint_to_async(Scheduler.release_runs_skipped)
     clear_runs_skipped = endpoint_to_async(Scheduler.clear_runs_skipped)
-    skip_alert_is_current = endpoint_to_async(Scheduler.skip_alert_is_current)
+    skipped_runs_alerts_current = endpoint_to_async(
+        Scheduler.skipped_runs_alerts_current
+    )
     update_copilot_turn_cron = endpoint_to_async(Scheduler.update_copilot_turn_cron)
     # Graph-only typed list — for legacy callers that need GraphExecutionJobInfo.
     get_graph_execution_schedules = endpoint_to_async(

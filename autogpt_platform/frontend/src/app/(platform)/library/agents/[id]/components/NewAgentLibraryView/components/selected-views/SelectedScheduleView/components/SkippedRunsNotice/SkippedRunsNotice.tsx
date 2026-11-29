@@ -5,7 +5,7 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/molecules/Alert/Alert";
-import { formatInTimezone } from "@/lib/timezone-utils";
+import { formatInTimezone, getTimezoneDisplayName } from "@/lib/timezone-utils";
 import { skippedRunsCopy } from "./helpers";
 
 interface Props {
@@ -33,7 +33,7 @@ export function SkippedRunsNotice({ skippedRuns, timezone }: Props) {
             {reason} {fix}
           </Text>
           <Text variant="small" tone="secondary">
-            Skipping since {since}
+            Skipping since {since} • {getTimezoneDisplayName(timezone)}
           </Text>
         </div>
       </AlertDescription>

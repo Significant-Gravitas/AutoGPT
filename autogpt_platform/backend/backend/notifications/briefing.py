@@ -64,14 +64,21 @@ async def build_briefing(
     """Assemble one user's briefing, or None when there is nothing to send."""
     window = period_window(frequency, timezone_name, now)
     agents = await _db().get_agent_period_stats(user_id, window.start, window.end)
-    conditions = await still_current(await _db().get_briefing_alert_conditions(user_id))
+    conditions = await _db().get_briefing_alert_conditions(user_id)
 
     if not agents and not conditions:
         # Never send empty — but a period with no runs can still carry an
         # unresolved condition, and the Briefing is the only place those show.
         return None
-    attention, reported_condition_ids = _attention_block(conditions)
     highlights = await _highlights(user_id, window.start, window.end, agents)
+    active = await _db().count_active_agents(user_id)
+    credits_balance = await _db().get_briefing_credit_balance(user_id)
+    # Checked last, right before the Briefing is built, so a schedule edited,
+    # started or deleted during the lookups above isn't in it.
+    conditions = await still_current(conditions)
+    if not agents and not conditions:
+        return None
+    attention, reported_condition_ids = _attention_block(conditions)
     all_rows = [_ledger_row(agent, attention) for agent in agents]
     ledger, overflow = all_rows[:MAX_LEDGER_ROWS], all_rows[MAX_LEDGER_ROWS:]
 
@@ -84,10 +91,10 @@ async def build_briefing(
         # so the totals are taken before the cap.
         runs=runs,
         agents_active=len(all_rows),
-        agents_idle=max(await _db().count_active_agents(user_id) - len(agents), 0),
+        agents_idle=max(active - len(agents), 0),
         failed=failed,
         credits_used=credits_used,
-        credits_balance=await _db().get_briefing_credit_balance(user_id),
+        credits_balance=credits_balance,
     )
 
     quiet = _is_quiet(totals, attention)

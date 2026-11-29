@@ -280,11 +280,17 @@ def stored_job(store: SQLAlchemyJobStore, job_id: str) -> tuple[Job, bytes] | No
     return store._reconstitute_job(state), state
 
 
-def write_job_if_unchanged(store: SQLAlchemyJobStore, job: Job, read: bytes) -> bool:
+def write_job_if_unchanged(
+    store: SQLAlchemyJobStore, job: Job, read: bytes, timeout: float
+) -> bool:
     """``update_job``, but only while the row still holds *read*, as ``_park``
     writes. APScheduler's jobstore lock is per process, and a pod and its
     replacement can overlap: a write another process made since the read
-    wins, and this one answers False instead of writing back what it read."""
+    wins, and this one answers False instead of writing back what it read.
+
+    On PostgreSQL it waits at most *timeout* seconds for a row another
+    transaction holds, or to run, and then fails: its caller holds the
+    process's jobstore lock meanwhile."""
     update = (
         store.jobs_t.update()
         .where(and_(store.jobs_t.c.id == job.id, store.jobs_t.c.job_state == read))
@@ -294,6 +300,7 @@ def write_job_if_unchanged(store: SQLAlchemyJobStore, job: Job, read: bytes) -> 
         )
     )
     with store.engine.begin() as connection:
+        _limit(connection, timeout, "lock_timeout", "statement_timeout")
         return connection.execute(update).rowcount == 1
 
 

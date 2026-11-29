@@ -98,14 +98,17 @@ def test_a_removed_key_reads_well_without_its_name_or_its_schedules():
 
 
 def test_a_replaced_step_warns_the_old_schedule_would_run_too():
-    """It is kept, so it runs again once the step is back on, beside the
-    schedule that replaced it."""
+    """It is kept, so it runs again once its workflow passes its checks,
+    beside the schedule that replaced it. Not once the step is back on: the
+    check names the first switched-off step, and there can be another."""
     cause = _cause("step_disabled", step="Text to Speech")
 
     assert cause.body.endswith(
-        "replace the step and schedule the workflow again, then delete this "
-        "schedule, or both will run once the step is back on."
+        "The schedule is kept and runs again once its workflow passes its "
+        "checks. To run it sooner, replace the step and schedule the workflow "
+        "again. Then delete this schedule, or both will run once it passes."
     )
+    assert "back on" not in cause.body
 
 
 def _row(cause: ScheduleSkippedCause, generation: str) -> AlertConditionDTO:
@@ -126,8 +129,10 @@ async def _email(rows: list[AlertConditionDTO], current: set[str]):
     """The alert email for *rows*, the schedule's notice naming *current*."""
     client = make_db_client(get_pending_alert_conditions=AsyncMock(return_value=rows))
     scheduler = SimpleNamespace(
-        skip_alert_is_current=AsyncMock(
-            side_effect=lambda **asked: asked["generation"] in current
+        skipped_runs_alerts_current=AsyncMock(
+            side_effect=lambda user_id, alerts: [
+                a.generation in current for a in alerts
+            ]
         )
     )
     with patch("backend.notifications.alerts._db", return_value=client), patch(
