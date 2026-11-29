@@ -1138,7 +1138,7 @@ describe("onboarding interview: the ending screens", () => {
     });
   });
 
-  it("ticks off the topics while a tester types, with Done there once they have answered", async () => {
+  it("counts a tester's topics on the meter on a wide screen, finishing from its I'm done", async () => {
     flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
     localStorage.setItem(PICK_KEY, "06-coverage-ring");
     serverInterview = {
@@ -1155,18 +1155,19 @@ describe("onboarding interview: the ending screens", () => {
     );
 
     render(<OnboardingPage />);
-
-    const done = await screen.findByRole("button", {
-      name: "Done, build my team",
-    });
-    expect(done).toHaveProperty("disabled", true);
     await sendAnswer("I run a bakery with five staff.");
 
+    const meter = await screen.findByRole("group", {
+      name: "2 of 5 topics covered",
+    });
     expect(
-      await screen.findByRole("group", { name: "2 of 5 topics covered" }),
-    ).toBeDefined();
-    await waitFor(() => expect(done).toHaveProperty("disabled", false));
-    await userEvent.setup().click(done);
+      within(
+        screen.getByRole("region", { name: "Interview with Otto" }),
+      ).getByRole("group", { name: "2 of 5 topics covered" }),
+    ).toBe(meter);
+    await userEvent
+      .setup()
+      .click(await within(meter).findByRole("button", { name: "I'm done" }));
     await expectPlanStep();
     expect(finishCalls).toBe(1);
   });
@@ -1805,5 +1806,179 @@ describe("onboarding interview: the screen decides the typed ending", () => {
     expect(localStorage.getItem("autogpt:onboarding-ending-pick:text")).toBe(
       "06-coverage-ring",
     );
+  });
+});
+
+describe("onboarding interview: the meter on a phone", () => {
+  function opensOnAPhone(details: InterviewDetails | null) {
+    setScreenWidth(PHONE_WIDTH);
+    serverInterview = {
+      messages: [KICKOFF_ROW, GREETING_ROW],
+      stage: null,
+      activeTurn: null,
+    };
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(
+      ...interviewHandlers(),
+      getGetOnboardingInterviewDetailsMockHandler200({ details }),
+    );
+  }
+
+  function closesOnAPhone(details: InterviewDetails) {
+    setScreenWidth(PHONE_WIDTH);
+    returnsClosed();
+    server.use(getGetOnboardingInterviewDetailsMockHandler200({ details }));
+  }
+
+  it("sits above the text box with what is left, and offers I'm done only once the person has answered", async () => {
+    opensOnAPhone({ topics: ["work"] });
+
+    render(<OnboardingPage />);
+
+    const chat = await screen.findByRole("region", {
+      name: "Interview with Otto",
+    });
+    const empty = await within(chat).findByRole("group", {
+      name: "0 of 5 topics covered",
+    });
+    expect(empty.textContent).toContain("5 to go, next: your work");
+    expect(within(empty).queryByRole("button")).toBeNull();
+    expect(empty.querySelectorAll('[data-filled="true"]')).toHaveLength(0);
+
+    await sendAnswer("I run a bakery.");
+
+    const meter = await within(chat).findByRole("group", {
+      name: "1 of 5 topics covered",
+    });
+    expect(meter.textContent).toContain("4 to go, next: who you work with");
+    expect(meter.querySelectorAll('[data-filled="true"]')).toHaveLength(1);
+    expect(
+      await within(meter).findByRole("button", { name: "I'm done" }),
+    ).toBeDefined();
+    // The meter's link is the only way to finish while the interview runs.
+    expect(screen.getAllByRole("button", { name: "I'm done" })).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "Done, build my team" }),
+    ).toBeNull();
+  });
+
+  it("hides the step's heading on a phone once the typed chat shows, keeping it for screen readers", async () => {
+    opensOnAPhone(null);
+
+    render(<OnboardingPage />);
+    await screen.findByRole("region", { name: "Interview with Otto" });
+
+    const heading = screen.getByText("Tell Otto about your work");
+    expect(heading.parentElement?.className).toContain("max-lg:sr-only");
+  });
+
+  it("keeps the heading on screen while the interview is starting", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    server.use(
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/interview",
+        () => new Promise(() => {}),
+      ),
+    );
+
+    render(<OnboardingPage />);
+
+    await screen.findByText("Starting your interview…");
+    const heading = screen.getByText("Tell Otto about your work");
+    expect(heading.parentElement?.className).not.toContain("sr-only");
+  });
+
+  it("ends on the meter with Start over at its end and one Done, build my team under it", async () => {
+    closesOnAPhone({ topics: ["work", "team", "week", "first_task", "tools"] });
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+
+    const meter = await screen.findByRole("group", {
+      name: "5 of 5 topics covered",
+    });
+    expect(meter.textContent).toContain("All five covered");
+    expect(
+      within(meter).getByRole("button", { name: "Start over" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+    expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Done, build my team" }),
+    );
+
+    await expectPlanStep();
+    expect(finishBodies).toEqual([""]);
+  });
+
+  it("says how much was covered when the interview ended early", async () => {
+    closesOnAPhone({ topics: ["work", "tools"] });
+
+    render(<OnboardingPage />);
+
+    const meter = await screen.findByRole("group", {
+      name: "2 of 5 topics covered",
+    });
+    await waitFor(() => expect(meter.textContent).toContain("2 of 5 covered"));
+    expect(meter.textContent).not.toContain("to go");
+  });
+
+  it("opens Start over's ways under the meter and closes them on Never mind", async () => {
+    closesOnAPhone({ topics: ["work"] });
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Start over" }));
+    expect(screen.getByRole("group", { name: "Start over" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Done, build my team" }),
+    ).toBeDefined();
+
+    await user.click(screen.getByRole("button", { name: "Never mind" }));
+
+    expect(screen.queryByRole("group", { name: "Start over" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Start over" })).toBeDefined();
+  });
+
+  it("shows a refused start-over's reason in its ways under the meter", async () => {
+    closesOnAPhone({ topics: ["work"] });
+    server.use(
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/interview",
+        async ({ request }) => {
+          const body = await request.text();
+          if (body.includes("start_over")) {
+            return HttpResponse.json(
+              { detail: { message: "later", retry_after_seconds: 600 } },
+              { status: 429 },
+            );
+          }
+          return HttpResponse.json({
+            session_id: SESSION_ID,
+            turn_id: null,
+            stage: "closed",
+          });
+        },
+      ),
+    );
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await user.click(await screen.findByRole("button", { name: "Start over" }));
+    await user.click(screen.getByRole("button", { name: "Type instead" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("try again in 10 minutes");
+    expect(
+      within(screen.getByRole("group", { name: "Start over" })).getByRole(
+        "alert",
+      ),
+    ).toBe(alert);
+    expect(
+      screen.getByRole("button", { name: "Done, build my team" }),
+    ).toBeDefined();
   });
 });

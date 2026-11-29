@@ -9,8 +9,9 @@ import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
+import { CoverageMeter } from "./Endings/components/CoverageMeter";
 import { type EndingData, InterviewEnding } from "./Endings/InterviewEnding";
-import type { EndingArm } from "./Endings/helpers";
+import { type EndingArm, ENDING_NAMES } from "./Endings/helpers";
 
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
@@ -62,13 +63,27 @@ export function InterviewChat({
   onFinish,
   onLeaveWithoutChanges,
 }: Props) {
+  const isMeter = ending.arm === "06-coverage-ring";
+  const covered = ending.data.details?.topics ?? [];
+  const finishButton = canFinishEarly && (
+    <Button
+      variant={isMeter ? "link" : "secondary"}
+      size="small"
+      className={cn(isMeter && "min-h-11 min-w-11 shrink-0 justify-end")}
+      loading={isLeaving}
+      disabled={isLeaving}
+      onClick={() => void onFinish()}
+    >
+      I&apos;m done
+    </Button>
+  );
   return (
     <CopilotChatActionsProvider onSend={onSend}>
       <div
         role="region"
         aria-label="Interview with Otto"
         className={cn(
-          "flex h-[60vh] max-h-[40rem] min-h-[20rem] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface",
+          "flex h-[calc(100dvh-12rem)] max-h-[40rem] min-h-[20rem] w-full flex-col overflow-hidden rounded-xl border border-border-base bg-surface lg:h-[60vh]",
           HIDDEN_FROM_REPLAY,
         )}
       >
@@ -88,7 +103,32 @@ export function InterviewChat({
           />
         </div>
         <div className="flex shrink-0 flex-col gap-2 border-t border-separator px-3 py-3">
-          {isOver ? (
+          {isMeter ? (
+            <CoverageMeter
+              covered={covered}
+              isOver={isOver}
+              action={isOver ? startOver : finishButton}
+            />
+          ) : null}
+          {isOver && isMeter ? (
+            <>
+              <Button
+                variant="primary"
+                size="large"
+                className="w-full"
+                loading={isLeaving}
+                disabled={isLeaving}
+                onClick={() => void onFinish()}
+              >
+                Done, build my team
+              </Button>
+              {ending.isTesterPick && (
+                <Text variant="small" tone="muted" align="center">
+                  Ending: {ENDING_NAMES["06-coverage-ring"]} (tester pick)
+                </Text>
+              )}
+            </>
+          ) : isOver ? (
             <div className="flex justify-center">
               <InterviewEnding
                 arm={ending.arm}
@@ -129,17 +169,7 @@ export function InterviewChat({
                   textOnly
                 />
               </div>
-              {canFinishEarly && (
-                <Button
-                  variant="secondary"
-                  size="small"
-                  loading={isLeaving}
-                  disabled={isLeaving}
-                  onClick={() => void onFinish()}
-                >
-                  I&apos;m done
-                </Button>
-              )}
+              {!isMeter && finishButton}
             </div>
           )}
           {finishFailure && (

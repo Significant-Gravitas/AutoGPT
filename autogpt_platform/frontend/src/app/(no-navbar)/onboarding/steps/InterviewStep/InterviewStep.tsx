@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import { MicBlockedNotice } from "../BrainDumpStep/components/MicBlockedNotice";
 import { SkipButton } from "../BrainDumpStep/components/SkipButton";
 import { InterviewChat } from "./components/InterviewChat";
@@ -14,6 +15,7 @@ import { useInterviewStep } from "./useInterviewStep";
 
 export function InterviewStep() {
   const interview = useInterviewStep();
+  const isMeter = interview.typedEnding.arm === "06-coverage-ring";
 
   return (
     <>
@@ -26,7 +28,14 @@ export function InterviewStep() {
       )}
 
       <div className="flex w-full max-w-2xl flex-col items-center gap-6 px-4">
-        <div className="flex flex-col items-center gap-2 text-center">
+        <div
+          className={cn(
+            "flex flex-col items-center gap-2 text-center",
+            // A phone gives the typed chat the height; screen readers keep
+            // the heading.
+            interview.isChatShowing && "max-lg:sr-only",
+          )}
+        >
           <Text variant="h3">Tell Otto about your work</Text>
           <Text variant="body" tone="muted">
             A few quick questions, so your team starts on what matters to you.
@@ -44,9 +53,6 @@ export function InterviewStep() {
               <LiveEnding
                 arm={interview.liveEnding.arm}
                 details={interview.liveEnding.details}
-                canFinish={interview.canFinishEarly}
-                isLeaving={interview.isLeaving}
-                onFinish={() => void interview.finish()}
               />
             )}
             <MicBlockedNotice
@@ -95,6 +101,7 @@ export function InterviewStep() {
                       interview.typedStartOver.isStartingOver
                     }
                     failure={interview.typedStartOver.failure}
+                    isInline={isMeter}
                     onOpen={interview.typedStartOver.onOpen}
                     onCallAgain={interview.typedStartOver.onCallAgain}
                     onTypeInstead={interview.typedStartOver.onTypeInstead}

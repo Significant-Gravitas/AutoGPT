@@ -169,13 +169,33 @@ export function profileCorrections(rows: ProfileRow[], edited: ProfileRow[]) {
   );
 }
 
-export const TOPIC_NAMES: Record<string, string> = {
-  work: "What you do",
-  team: "Who you work with",
-  week: "Where the week goes",
-  first_task: "First thing to hand off",
-  tools: "Your tools",
-};
+// --- The coverage meter ----------------------------------------------------
+
+// The five things the interview asks about, in the order the meter names
+// them, with the short names it uses.
+export const METER_TOPICS = [
+  ["work", "your work"],
+  ["team", "who you work with"],
+  ["week", "your week"],
+  ["first_task", "a first task"],
+  ["tools", "your tools"],
+] as const;
+
+export function coveredCount(covered: string[]) {
+  return METER_TOPICS.filter(([topic]) => covered.includes(topic)).length;
+}
+
+// What the meter says beside its dots: what is left while the interview
+// runs, and how much was covered once it is over.
+export function meterCopy(covered: string[], isOver: boolean) {
+  const left = METER_TOPICS.filter(([topic]) => !covered.includes(topic)).map(
+    ([, name]) => name,
+  );
+  if (left.length === 0) return "All five covered";
+  if (isOver) return `${METER_TOPICS.length - left.length} of 5 covered`;
+  if (left.length <= 2) return `${left.length} to go: ${left.join(", ")}`;
+  return `${left.length} to go, next: ${left[0]}`;
+}
 
 // --- An ending already settled --------------------------------------------
 

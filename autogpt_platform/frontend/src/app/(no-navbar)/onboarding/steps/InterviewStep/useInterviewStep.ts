@@ -653,6 +653,7 @@ export function useInterviewStep() {
     retryMicrophone,
     sessionId,
     startFailure,
+    isChatShowing: shown === "type" && !!sessionId && !startFailure,
     retryStart: start,
     messages: withoutKickoff(messages),
     status,

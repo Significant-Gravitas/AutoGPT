@@ -4,7 +4,6 @@ import type { InterviewDetails } from "@/app/api/__generated__/models/interviewD
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
-import { CoverageRing } from "./components/CoverageRing";
 import { ProfileCardEnding } from "./components/ProfileCardEnding";
 import { SettledEnding } from "./components/SettledEnding";
 import {
@@ -36,8 +35,8 @@ interface Props {
   startOver?: ReactNode;
 }
 
-// How the interview ends on screen, by the person's arm of the ending
-// experiment; shared by the call and the typed interview.
+// How the interview ends on screen in a profile card: a call's, by its arm of
+// the ending experiment, and the typed interview's.
 export function InterviewEnding({
   arm,
   data,
@@ -112,21 +111,6 @@ function armScreen({
         />
       );
     }
-    case "06-coverage-ring":
-      return (
-        <div className="flex w-full max-w-md flex-col items-center gap-4">
-          <CoverageRing covered={details?.topics ?? []} />
-          <Button
-            variant="primary"
-            size="large"
-            loading={isLeaving}
-            disabled={isLeaving}
-            onClick={() => onConfirm(null)}
-          >
-            Done, build my team
-          </Button>
-        </div>
-      );
     default:
       return null;
   }
