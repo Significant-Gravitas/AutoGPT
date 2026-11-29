@@ -248,6 +248,43 @@ page it opened and found broken still fails.
   page it still fails, until that page is added with the run that showed it
   there.
 
+## What people type, and one-time links' secrets
+
+`url-privacy-journey.spec.ts` keeps both out of URLs and out of analytics.
+
+**Forms before a page is ready.** Until a page hydrates, a form in its server
+HTML has no submit handler: a submit is the browser's own, a GET unless the
+form says POST, which puts every named field in the URL, and from there in
+history, request logs and what analytics record. The journey opens every page
+in `src/app` (`route-table.ts`) with JavaScript off, signed out, signed in
+and as an admin, as the route crawl picks them. Pages rendered in the browser
+are opened at any id; the Marketplace's and the admin preview use real
+samples. In each form it types a value of its own into every field a person
+types in (`forms-before-hydration.ts`), then sends it the two ways it can be
+sent before the page is ready:
+
+- **as a person:** the first enabled submit button, or Enter in the form's
+  only typed field. A disabled button stops both;
+- **as a script:** the form's own `submit()`, as a password manager's
+  auto-submit can call it. No disabled button stops it, so a form whose
+  fields would go in a URL says `method="post"`.
+
+No typed value may reach the page's URL or any URL the browser requested. A
+form whose fields refuse the journey's values fails too: where a person's
+would go is unknown. The report (`forms.json`, attached) lists every form,
+who sent it and where it went.
+
+**A reset link's token and analytics.** The journey points the browser's
+PostHog at a host its context answers (`analytics-capture.ts`): a
+`NEXT_PUBLIC_PW_TEST=true` build reads `autogpt-pw-analytics` from local
+storage and runs PostHog against that host, with analytics allowed
+(`services/analytics/pw-analytics.ts`). A signed-in user opens
+`/reset-password?token=…`, types a new password, sends it, and follows a link
+on. Every page view must carry the link masked (`token=[REDACTED]`), as its
+URL and as the next page's referrer, and so must the person's initial URL in
+their sign-in and their flag requests. No request to analytics may carry the
+token or the password.
+
 ## Run locally
 
 Start a full stack in the journeys configuration, then point Playwright at it.
