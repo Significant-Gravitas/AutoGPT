@@ -260,6 +260,12 @@ flows to every backend helper that needs an LLM, so a single
 - **Onboarding business-understanding extraction** — the post-signup
   Tally form is extracted into structured suggestions via the LLM.
   Uses `ChatConfig.title_model`.
+- **Onboarding brain dump** — the check on a short answer, the greeting,
+  and the suggested integrations and team. `BRAIN_DUMP_QUALITY_MODEL`,
+  `BRAIN_DUMP_GREETING_MODEL`, `BRAIN_DUMP_GREETING_BACKUP_MODEL` and
+  `BRAIN_DUMP_RECOMMEND_MODEL` default to cloud models, so under local
+  they use `fast_standard_model` unless set to a local model name. So
+  does the store's category backfill (`STORE_CATEGORY_MODEL`).
 - **Long-run prompt compression** — the chat / agent loop summarizes
   message history when context grows beyond a threshold.
 - **Marketplace semantic search** — the store generates embeddings for
