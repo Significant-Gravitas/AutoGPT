@@ -435,6 +435,113 @@ async def test_a_removal_is_recorded_once_when_the_write_after_it_fails(
     assert AuditWriter.verify(writer.path, KEY) == []
 
 
+async def _another_chain(tmp_path: Path, name: str, *requests: str) -> Path:
+    """A log the same key signed, somewhere else: what an old rotated file
+    put back in the log's place would be."""
+    elsewhere = tmp_path / name
+    elsewhere.mkdir()
+    other = _writer(elsewhere)
+    await _write(other, *requests)
+    return other.path
+
+
+async def test_a_second_removal_does_not_take_the_place_of_one_still_to_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer kept one removal to record. Its log was replaced by
+    another chain, which it took up, and the disk was full when it went to
+    say so. Then that chain was removed too, before the next write: the
+    second removal took the first one's place, and the log it ended up with
+    said nothing of the records the writer had started with."""
+    writer = _writer(tmp_path)
+    await _write(writer, *NAMES[:3])
+    first_lost = _records(writer.path)[-1]
+    second = await _another_chain(tmp_path, "second", "s1", "s2")
+    second_lost = _records(second)[-1]
+    os.replace(second, writer.path)
+    append = writer._append
+
+    def full(_line: str) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(writer, "_append", full)
+    with pytest.raises(OSError, match="No space left"):
+        await _write(writer, "while-full")
+    monkeypatch.setattr(writer, "_append", append)
+    writer.path.write_bytes(b"")
+
+    await _write(writer, "room-again")
+
+    records = _records(writer.path)
+    assert [record["op"] for record in records] == [
+        "AUDIT_RECORDS_REMOVED",
+        "AUDIT_RECORDS_REMOVED",
+        "EXECUTE_COMMAND",
+    ]
+    # In the order they were found.
+    assert [record["details"] for record in records[:2]] == [
+        {"last_seq": first_lost["seq"], "last_hmac": first_lost["hmac"]},
+        {"last_seq": second_lost["seq"], "last_hmac": second_lost["hmac"]},
+    ]
+    assert first_lost["hmac"] != second_lost["hmac"]
+    assert [record["seq"] for record in records] == [1, 2, 3]
+    assert AuditWriter.verify(writer.path, KEY) == []
+    # Owed no longer.
+    await _write(writer, "and-on")
+    assert sum(map(_removed_record, _records(writer.path))) == 2
+
+
+async def test_each_removal_is_recorded_once_when_a_later_one_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two removals are owed and the disk fills between them: the first is
+    in the log and isn't written again, the second is still owed, and the
+    write after that puts it in before its own record."""
+    writer = _writer(tmp_path)
+    await _write(writer, *NAMES[:3])
+    first_lost = _records(writer.path)[-1]
+    second = await _another_chain(tmp_path, "second", "s1", "s2")
+    second_lost = _records(second)[-1]
+    os.replace(second, writer.path)
+    append = writer._append
+    room = 0
+
+    def full_once_there_is_no_room(line: str) -> None:
+        nonlocal room
+        if room <= 0:
+            raise OSError(28, "No space left on device")
+        room -= 1
+        append(line)
+
+    monkeypatch.setattr(writer, "_append", full_once_there_is_no_room)
+    with pytest.raises(OSError, match="No space left"):
+        await _write(writer, "while-full")
+    writer.path.write_bytes(b"")
+    # Room for one record: the first removal's.
+    room = 1
+    with pytest.raises(OSError, match="No space left"):
+        await _write(writer, "room-for-one")
+    assert [record["details"]["last_hmac"] for record in _records(writer.path)] == [
+        first_lost["hmac"]
+    ]
+    monkeypatch.setattr(writer, "_append", append)
+
+    await _write(writer, "room-again")
+
+    records = _records(writer.path)
+    assert [(record["op"], record["seq"]) for record in records] == [
+        ("AUDIT_RECORDS_REMOVED", 1),
+        ("AUDIT_RECORDS_REMOVED", 2),
+        ("EXECUTE_COMMAND", 3),
+    ]
+    assert [record["details"]["last_hmac"] for record in records[:2]] == [
+        first_lost["hmac"],
+        second_lost["hmac"],
+    ]
+    assert records[2]["request_id"] == "room-again"
+    assert AuditWriter.verify(writer.path, KEY) == []
+
+
 async def test_verify_does_not_vouch_for_a_removal_record_in_a_log_that_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
