@@ -9,6 +9,7 @@ import {
   watchForUnexpectedErrors,
   watchPageForUnexpectedErrors,
 } from "../guard";
+import { listExampleBug } from "./example-intermittent-bug";
 
 const activationURL =
   "http://localhost:3000/api/proxy/api/internal/credits/pro-activation/current";
@@ -139,6 +140,15 @@ function fakePage(url = "http://localhost:3000/library") {
   return { page, emit };
 }
 
+/** A tab in a fake context: all the guard reads of a page is its URL. */
+interface Tab {
+  url: () => string;
+}
+
+function tab(url: string): Tab {
+  return { url: () => url };
+}
+
 function fakeContext() {
   const handlers = new Map<string, Handler>();
   const context = {
@@ -149,20 +159,21 @@ function fakeContext() {
   function emit(event: string, payload: unknown) {
     handlers.get(event)?.(payload as never);
   }
-  // The page an error came from, as the context reports it: none for an
-  // error it can't put down to a page.
-  function pageAt(url: string | undefined) {
-    return () => (url === undefined ? null : { url: () => url });
+  // The page an error came from, as the context reports it: a tab, a tab of
+  // its own at a URL, or none for an error it can't put down to a page.
+  function pageAt(from: Tab | string | undefined) {
+    const page = typeof from === "string" ? tab(from) : from;
+    return () => page ?? null;
   }
-  function pageError(url: string | undefined, message: string) {
-    emit("weberror", { error: () => new Error(message), page: pageAt(url) });
+  function pageError(from: Tab | string | undefined, message: string) {
+    emit("weberror", { error: () => new Error(message), page: pageAt(from) });
   }
-  function consoleError(url: string | undefined, text: string) {
+  function consoleError(from: Tab | string | undefined, text: string) {
     emit("console", {
       type: () => "error",
       text: () => text,
       location: () => ({ url: "app.js", lineNumber: 7 }),
-      page: pageAt(url),
+      page: pageAt(from),
     });
   }
   return { context, pageError, consoleError };
@@ -256,8 +267,10 @@ describe("the guard on one page", () => {
 });
 
 describe("an open intermittent bug's error", () => {
-  // React's hydration mismatch (#16925), as a production build throws it: the
-  // second argument is always there, and empty.
+  listExampleBug();
+
+  // The example bug's error, React's hydration mismatch as a production build
+  // throws it: the second argument is always there, and empty.
   function hydrationError(args: string) {
     return (
       `Minified React error #418; visit https://react.dev/errors/418?${args} ` +
@@ -268,38 +281,76 @@ describe("an open intermittent bug's error", () => {
   const APP = "http://localhost:3000";
   const SHARED_WORKFLOW = `${APP}/build?flowID=0f3b`;
 
-  // The error on `url`, as a page error and as a console.error.
-  async function seenOn(url: string | undefined) {
+  function watching() {
     const { context, pageError, consoleError } = fakeContext();
     const notes: Notes = [];
     const guard = watchForUnexpectedErrors(context, [], notes);
-    pageError(url, HYDRATION_HTML);
-    consoleError(url, HYDRATION_HTML);
+    return { guard, notes, pageError, consoleError };
+  }
+
+  // The error on `url`, reported both ways from one tab: as a page error and
+  // as a console.error.
+  async function seenOn(url: string | undefined) {
+    const { guard, notes, pageError, consoleError } = watching();
+    const page = url === undefined ? undefined : tab(url);
+    pageError(page, HYDRATION_HTML);
+    consoleError(page, HYDRATION_HTML);
     return { problems: await guard.collect(), notes };
   }
 
-  it.each([
-    `${APP}/`,
-    `${APP}/home`,
-    `${APP}/tour`,
-    `${APP}/build`,
-    // A query string or a hash leaves the page what it is.
-    SHARED_WORKFLOW,
-    `${APP}/home?tab=recent#top`,
-  ])("is noted on %s, a page it has been seen on", async (url) => {
-    const { problems, notes } = await seenOn(url);
+  function seen(path: string, message = HYDRATION_HTML) {
+    return {
+      type: "known bug seen",
+      description: `#16925 on ${path}: ${message}`,
+    };
+  }
 
-    expect(problems).toEqual([]);
-    expect(notes).toEqual([
-      {
-        type: "known bug seen",
-        description: `#16925 on ${url}: ${HYDRATION_HTML}`,
-      },
-      {
-        type: "known bug seen",
-        description: `#16925 on ${url}: ${HYDRATION_HTML}`,
-      },
-    ]);
+  it.each([
+    [`${APP}/`, "/"],
+    [`${APP}/home`, "/home"],
+    [`${APP}/tour`, "/tour"],
+    [`${APP}/build`, "/build"],
+    // A query string or a hash leaves the page what it is.
+    [SHARED_WORKFLOW, "/build"],
+    [`${APP}/home?tab=recent#top`, "/home"],
+  ])(
+    "is noted on %s, a page it has been seen on, by its path %s, once per report",
+    async (url, path) => {
+      const { problems, notes } = await seenOn(url);
+
+      expect(problems).toEqual([]);
+      expect(notes).toEqual([seen(path), seen(path)]);
+    },
+  );
+
+  it("notes reports, not occurrences: one error a tab reports both ways is two notes", async () => {
+    const { guard, notes, pageError, consoleError } = watching();
+    const page = tab(SHARED_WORKFLOW);
+    // Chromium logs a thrown error with its name and stack.
+    const logged = `Error: ${HYDRATION_HTML}\n    at hydrateRoot (app.js:1:1)`;
+    pageError(page, HYDRATION_HTML);
+    consoleError(page, logged);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build", logged)]);
+  });
+
+  it("notes each of two tabs on one URL that hit it", async () => {
+    const { guard, notes, pageError } = watching();
+    pageError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+    pageError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build")]);
+  });
+
+  it("notes each of two tabs on one URL, one reporting it as a page error and the other as a console.error", async () => {
+    const { guard, notes, pageError, consoleError } = watching();
+    pageError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+    consoleError(tab(SHARED_WORKFLOW), HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build")]);
   });
 
   it.each([
@@ -347,28 +398,16 @@ describe("an open intermittent bug's error", () => {
       pageError(SHARED_WORKFLOW, message);
 
       expect(await guard.collect()).toEqual([]);
-      expect(notes).toEqual([
-        {
-          type: "known bug seen",
-          description: `#16925 on ${SHARED_WORKFLOW}: ${message}`,
-        },
-      ]);
+      expect(notes).toEqual([seen("/build", message)]);
     },
   );
 
   it("is noted as a console.error too", async () => {
-    const { context, consoleError } = fakeContext();
-    const notes: Notes = [];
-    const guard = watchForUnexpectedErrors(context, [], notes);
+    const { guard, notes, consoleError } = watching();
     consoleError(SHARED_WORKFLOW, HYDRATION_HTML);
 
     expect(await guard.collect()).toEqual([]);
-    expect(notes).toEqual([
-      {
-        type: "known bug seen",
-        description: `#16925 on ${SHARED_WORKFLOW}: ${HYDRATION_HTML}`,
-      },
-    ]);
+    expect(notes).toEqual([seen("/build")]);
   });
 
   it("is noted on the one page the crawl's guard watches", async () => {
@@ -378,12 +417,7 @@ describe("an open intermittent bug's error", () => {
     emit("pageerror", new Error(HYDRATION_HTML));
 
     expect(await guard.collect()).toEqual([]);
-    expect(notes).toEqual([
-      {
-        type: "known bug seen",
-        description: `#16925 on http://localhost:3000/home: ${HYDRATION_HTML}`,
-      },
-    ]);
+    expect(notes).toEqual([seen("/home")]);
   });
 
   it.each([
@@ -412,9 +446,7 @@ describe("an open intermittent bug's error", () => {
   });
 
   it("hides no other error that comes with it", async () => {
-    const { context, pageError } = fakeContext();
-    const notes: Notes = [];
-    const guard = watchForUnexpectedErrors(context, [], notes);
+    const { guard, notes, pageError } = watching();
     pageError(SHARED_WORKFLOW, HYDRATION_HTML);
     pageError(SHARED_WORKFLOW, "TypeError: nodes is undefined");
 
@@ -423,6 +455,6 @@ describe("an open intermittent bug's error", () => {
         `pageerror on ${SHARED_WORKFLOW}: TypeError: nodes is undefined`,
       ),
     ]);
-    expect(notes).toHaveLength(1);
+    expect(notes).toEqual([seen("/build")]);
   });
 });

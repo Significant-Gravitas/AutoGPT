@@ -1,3 +1,5 @@
+import { getPwAnalytics } from "@/services/analytics/pw-analytics";
+
 export enum BehaveAs {
   CLOUD = "CLOUD",
   LOCAL = "LOCAL",
@@ -82,10 +84,12 @@ function getRevision() {
 }
 
 function getPostHogCredentials() {
-  return {
-    key: process.env.NEXT_PUBLIC_POSTHOG_KEY,
-    host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-  };
+  return (
+    getPwAnalytics() ?? {
+      key: process.env.NEXT_PUBLIC_POSTHOG_KEY,
+      host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+    }
+  );
 }
 
 function getGAMeasurementID() {
@@ -185,6 +189,7 @@ function isSentryEnabled() {
 }
 
 function isPostHogEnabled() {
+  if (getPwAnalytics()) return true;
   const inCloud = isCloud();
   const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
   const host = process.env.NEXT_PUBLIC_POSTHOG_HOST;

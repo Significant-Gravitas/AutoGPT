@@ -5,7 +5,7 @@ import type {
   Response,
   TestInfo,
 } from "@playwright/test";
-import { intermittentBugIn, knownBugSeen } from "./intermittent-bugs";
+import { noteIntermittentBug } from "./intermittent-bugs";
 
 /** Where the guard notes the known bugs it sees: the test's annotations. */
 type Notes = TestInfo["annotations"];
@@ -57,8 +57,13 @@ const BODY_SNIPPET_LENGTH = 300;
  * A page error or console.error from an open intermittent bug
  * (INTERMITTENT_BUGS), on a page that bug has been seen on, isn't collected:
  * it is noted in `notes`, the test's annotations, as a "known bug seen"
- * naming its issue and the page. On any other page, or one the guard can't
- * name, it is collected like any error.
+ * naming its issue and the page's path. On any other page, or one the guard
+ * can't name, it is collected like any error.
+ *
+ * The guard notes reports, not occurrences: each page error or console.error
+ * makes its own note, whichever tab it came from. One occurrence that the
+ * browser reported both ways would make two. A hydration error reaches it as
+ * a page error alone, since Next's production build hands it to reportError.
  */
 export function watchForUnexpectedErrors(
   context: BrowserContext,
@@ -95,14 +100,14 @@ export function watchPageForUnexpectedErrors(
 function startWatching(expected: ExpectedResponse[], notes: Notes) {
   const pending: Promise<string | null>[] = [];
   // `problem` is how the report words the error. An intermittent bug's, on a
-  // page it has been seen on, is noted with just its page and `message`.
+  // page it has been seen on, is noted instead, with `message` and the path.
   function collectOrNote(
     problem: string,
     message: string,
     url: string | undefined,
   ) {
-    const bug = url ? intermittentBugIn(problem, url) : undefined;
-    if (url && bug) notes.push(knownBugSeen(bug.issue, url, message));
+    const note = url ? noteIntermittentBug(problem, url, message) : undefined;
+    if (note) notes.push(note);
     else pending.push(Promise.resolve(problem));
   }
   return {

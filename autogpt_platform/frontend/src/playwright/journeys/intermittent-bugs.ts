@@ -1,8 +1,10 @@
 // Open bugs that show now and then, on pages that are otherwise fine. The
 // journey guard (guard.ts) notes an error that matches one instead of failing
 // on it, in every journey and in the route crawl, and the crawl does the same
-// for a problem its own checks find. The note is a "known bug seen"
-// annotation naming the issue, so the report still shows each one.
+// for a problem its own checks find (sortVisitProblems). Each is matched
+// against the page it happened on. The note is a "known bug seen" annotation
+// naming the issue and the page's path, one per report of the error (guard.ts
+// says what that counts), so the report still shows each one.
 //
 // An entry belongs here only when all three hold:
 // - its issue is open;
@@ -30,39 +32,31 @@ export interface IntermittentBug {
   problem: RegExp;
 }
 
-export const INTERMITTENT_BUGS: IntermittentBug[] = [
-  {
-    issue: 16925,
-    what: "a page throws React error #418 (HTML) while it hydrates, now and then",
-    // Where it has been seen, each written up in #16925:
-    // - /home, a new account's first load (job 134776091017);
-    // - /tour, signed in, in the route crawl (run 45175675061);
-    // - /, on a full load from /account-closed, in the route crawl (run
-    //   45193348985);
-    // - /build, a member opening a shared workflow from its link
-    //   (/build?flowID=…): #17546's run 46242563089 and #17545's job
-    //   141294035299.
-    pages: /^(\/|\/home|\/tour|\/build)$/,
-    // A prefix of React's message: a production build adds a second, empty
-    // argument ("418?args[]=HTML&args[]= for the full message").
-    problem:
-      /Minified React error #418; visit https:\/\/react\.dev\/errors\/418\?args\[\]=HTML/,
-  },
-];
+// Open bugs only, by the rules above. The tests don't depend on what this list
+// holds: they note an example entry, #16925's former one
+// (__tests__/example-intermittent-bug.ts).
+export const INTERMITTENT_BUGS: IntermittentBug[] = [];
 
 /** The type of the annotation a test notes a known bug it saw with. */
 export const KNOWN_BUG_SEEN = "known bug seen";
 
 /**
- * The intermittent bug `problem` comes from, if it is one seen on `page`: a
- * URL, or a path such as the crawl's "/build?flowID=…".
+ * The note for `problem`, which happened on `page` (a URL, or a path such as
+ * the crawl's "/build?flowID=…"), if it is an intermittent bug's on a page
+ * that bug has been seen on. The note names `what` went wrong and the page's
+ * path alone, so the notes for one page read alike, whatever its query.
  */
-export function intermittentBugIn(problem: string, page: string) {
+export function noteIntermittentBug(
+  problem: string,
+  page: string,
+  what = problem,
+) {
   const path = pathOf(page);
   if (path === null) return undefined;
-  return INTERMITTENT_BUGS.find(
-    (bug) => bug.pages.test(path) && bug.problem.test(problem),
+  const bug = INTERMITTENT_BUGS.find(
+    (known) => known.pages.test(path) && known.problem.test(problem),
   );
+  return bug && knownBugSeen(bug.issue, path, what);
 }
 
 /** The note for issue `issue`'s bug, seen on `where` as `what`. */
@@ -71,6 +65,40 @@ export function knownBugSeen(issue: number, where: string, what: string) {
     type: KNOWN_BUG_SEEN,
     description: `#${issue} on ${where}: ${what}`,
   };
+}
+
+/** What one route crawl visit found. */
+export interface VisitFindings {
+  /** The page its checks ran on: its tab's URL once they were done, or
+   *  undefined when it got no tab. Not the path it opened, nor the one it
+   *  was to land on: a redirect, or a landing that failed, leaves those. */
+  checkedOn: string | undefined;
+  /** The problems its own checks found. */
+  checks: string[];
+  /** What its guard collected. */
+  collected: string[];
+}
+
+/**
+ * The problems a route crawl visit fails on, and the notes for the rest.
+ * Each problem is matched against the page it happened on:
+ * - one its checks found, against the page they ran on;
+ * - one its guard collected is kept as it is. The guard already noted each
+ *   intermittent bug among its errors against the page that error came
+ *   from, which after a redirect needn't be where the checks ended up.
+ */
+export function sortVisitProblems({
+  checkedOn,
+  checks,
+  collected,
+}: VisitFindings) {
+  const notes: ReturnType<typeof knownBugSeen>[] = [];
+  const kept = checks.filter((problem) => {
+    const note = checkedOn ? noteIntermittentBug(problem, checkedOn) : null;
+    if (note) notes.push(note);
+    return !note;
+  });
+  return { problems: [...kept, ...collected], notes };
 }
 
 // The path of a page of the app, without its query or hash. Null for what
