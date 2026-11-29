@@ -5,7 +5,7 @@ import type {
   Page,
   Request,
 } from "@playwright/test";
-import { randomBytes } from "crypto";
+import { randomBytes, randomInt } from "crypto";
 import { JOURNEY_USER_AGENT } from "./user-agent";
 
 // What can send a page's forms before its JavaScript has run: in the server's
@@ -185,8 +185,15 @@ async function sendAndLand(page: Page, send: () => Promise<void>) {
       request.isNavigationRequest() && request.frame() === page.mainFrame(),
     { timeout: SUBMIT_TIMEOUT_MS },
   );
+  // The page that replaces the form's: "load" alone is already true of the
+  // form's own page, while what it sent is still on its way.
+  const committed = page.waitForEvent("framenavigated", {
+    predicate: (frame) => frame === page.mainFrame(),
+    timeout: SUBMIT_TIMEOUT_MS,
+  });
   await send();
   await navigation;
+  await committed;
   await page.waitForLoadState("load", { timeout: GOTO_TIMEOUT_MS });
 }
 
@@ -274,7 +281,7 @@ async function whyItRefuses(form: Locator) {
 function uniqueMarker(type: string) {
   const digits = type === "number" || type === "tel";
   return digits
-    ? String(100_000_000 + (randomBytes(4).readUInt32BE() % 900_000_000))
+    ? String(randomInt(100_000_000, 1_000_000_000))
     : `typed${randomBytes(6).toString("hex")}`;
 }
 
