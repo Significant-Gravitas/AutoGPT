@@ -31,7 +31,7 @@ from backend.util.local_model_test_helpers import (
     local_transport,
 )
 
-# Under ``quality.CLEAR_PASS_WORDS``, so only the judge can let it through.
+# Short enough to need the hosted judge.
 SHORT_ANSWER = "Automate my Shopify refund emails"
 TRANSCRIPT = "I sell candles on Shopify and answer refund emails in Gmail all day."
 PROVIDERS = {"shopify": "Online store", "gmail": "Email"}
@@ -82,19 +82,17 @@ def logged(caplog: pytest.LogCaptureFixture) -> Logged:
     ]
 
 
-async def test_a_short_answer_is_judged_by_the_local_model(
-    local_model: LocalModelServer, logged: Logged
+@pytest.mark.parametrize("mode", [BrainDumpInputMode.typed, BrainDumpInputMode.voice])
+async def test_default_local_quality_gate_does_not_call_a_judge(
+    local_model: LocalModelServer, mode: BrainDumpInputMode
 ):
-    local_model.replies[LOCAL_MODEL] = '{"usable": true}'
-
-    verdict = await quality.check_transcript_quality(
-        SHORT_ANSWER, input_mode=BrainDumpInputMode.typed
+    assert (
+        await quality.check_transcript_quality("Je suis avocat", input_mode=mode)
+        is None
     )
-
-    assert verdict is None
-    assert local_model.models == [LOCAL_MODEL]
-    # Nobody set the default, so it gives way without a word.
-    assert logged() == []
+    rejected = await quality.check_transcript_quality("", input_mode=mode)
+    assert rejected and rejected.error_code == quality.NO_USABLE_SPEECH
+    assert local_model.models == []
 
 
 async def test_the_greeting_is_written_by_the_local_model(
