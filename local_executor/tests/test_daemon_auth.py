@@ -650,6 +650,7 @@ def _refresh_failure(name: str) -> Exception:
         ("ConnectTimeout", False),
         ("PoolTimeout", False),
         ("ProxyError", False),
+        ("UnsupportedProtocol", False),
         # The request was on its way, or sent: whether the platform took it
         # can't be told from here.
         ("ReadTimeout", True),

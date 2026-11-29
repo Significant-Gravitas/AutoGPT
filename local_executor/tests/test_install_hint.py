@@ -286,7 +286,12 @@ def _pipx() -> str:
     if pipx is None:
         left_out("pipx is not on PATH")
     said = subprocess.run(
-        [pipx, "--version"], capture_output=True, text=True, encoding="utf-8", check=True
+        [pipx, "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
     ).stdout.strip()
     if _pipx_version(said) < PIPX_AT_LEAST:
         wanted = ".".join(map(str, PIPX_AT_LEAST))
