@@ -25,21 +25,33 @@ class LocalModelServer:
     """``replies`` holds the models this server has and what each answers;
     ``models`` is the model each request named, in order, and ``most_at_once``
     the most requests it was answering at the same time. Each answer takes
-    ``delay`` seconds, as a slow local model's does."""
+    ``delay`` seconds, as a slow local model's does. With ``overlap_wait`` set,
+    each answer first waits up to that many seconds for a second request to
+    arrive, so a test can make two requests overlap without guessing a delay."""
 
     def __init__(self) -> None:
         self.replies: dict[str, str] = {}
         self.models: list[str] = []
         self.delay = 0.0
+        self.overlap_wait = 0.0
         self.most_at_once = 0
         self._answering = 0
+        self._overlapped = asyncio.Event()
 
     async def chat_completions(self, request: web.Request) -> web.Response:
         model = (await request.json())["model"]
         self.models.append(model)
         self._answering += 1
         self.most_at_once = max(self.most_at_once, self._answering)
+        if self._answering > 1:
+            self._overlapped.set()
         try:
+            if self.overlap_wait:
+                try:
+                    async with asyncio.timeout(self.overlap_wait):
+                        await self._overlapped.wait()
+                except TimeoutError:
+                    pass  # No second request came: answer, and let the test say so.
             await asyncio.sleep(self.delay)
         finally:
             self._answering -= 1

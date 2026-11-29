@@ -112,14 +112,18 @@ async def test_the_greeting_is_written_by_the_local_model(
 
 
 @pytest.mark.parametrize(
-    "greeting_models, at_once",
+    "greeting_models, delay, overlap_wait, at_once",
     [
         # Both attempts name the chat model: the backup is a second try, so it
         # waits for the first answer instead of racing it on the same server.
-        (None, 1),
+        # The first answer takes a second, time for a backup started at once to
+        # arrive during it.
+        (None, 1.0, 0.0, 1),
         # Two models the operator set: the backup is the faster answer, so the
-        # hedge still starts it alongside a slow first attempt.
-        (("big-local:8b", "small-local:1b"), 2),
+        # hedge still starts it alongside a slow first attempt. The first answer
+        # waits for the backup to arrive, for up to 10 s, so a slow runner can't
+        # finish it first.
+        (("big-local:8b", "small-local:1b"), 0.0, 10.0, 2),
     ],
     ids=["one-model", "two-models"],
 )
@@ -127,6 +131,8 @@ async def test_the_greeting_s_backup_races_only_a_different_model(
     local_model: LocalModelServer,
     mocker: MockerFixture,
     greeting_models: tuple[str, str] | None,
+    delay: float,
+    overlap_wait: float,
     at_once: int,
 ):
     mocker.patch.object(intro, "_HEDGE_SECONDS", 0)
@@ -139,8 +145,8 @@ async def test_the_greeting_s_backup_races_only_a_different_model(
     # Too few tasks to use, so the backup gets its turn.
     short = json.dumps({**GREETING, "prompts": GREETING["prompts"][:2]})
     local_model.replies.update({model: short for model in models})
-    # Long enough for a backup started at once to arrive during the first answer.
-    local_model.delay = 0.5
+    local_model.delay = delay
+    local_model.overlap_wait = overlap_wait
 
     greeting, prompts = await intro.generate_intro(TRANSCRIPT)
 
