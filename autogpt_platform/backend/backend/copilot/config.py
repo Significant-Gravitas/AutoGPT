@@ -117,10 +117,8 @@ class TransportProfile(BaseModel):
     api_key_fallback_envs: tuple[str, ...]
     # When True, ``title_model`` / ``simulation_model`` left at their cloud
     # defaults are overridden to ``fast_standard_model`` so operators don't
-    # have to set every CHAT_*_MODEL slug, and ``backend.util.clients.helper_model``
-    # does the same, per call, for platform helpers that name their own model.
-    # Cloud transports leave them alone — operators can mix providers per
-    # field if they want.
+    # have to set every CHAT_*_MODEL slug. Cloud transports leave them
+    # alone — operators can mix providers per field if they want.
     inherit_fast_model_for_aux: bool
     # Free-form provider string persisted to ``PlatformCostLog.provider`` for
     # rows attributable to this transport. Kept on the profile so the

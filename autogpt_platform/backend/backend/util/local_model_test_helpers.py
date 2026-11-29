@@ -6,6 +6,7 @@ any other model as Ollama does: a 404 naming it. ``local_transport`` points the
 chat config at it, so the code under test reaches it through its real client.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -22,15 +23,26 @@ LOCAL_MODEL = "local-test-model:1b"
 
 class LocalModelServer:
     """``replies`` holds the models this server has and what each answers;
-    ``models`` is the model each request named, in order."""
+    ``models`` is the model each request named, in order, and ``most_at_once``
+    the most requests it was answering at the same time. Each answer takes
+    ``delay`` seconds, as a slow local model's does."""
 
     def __init__(self) -> None:
         self.replies: dict[str, str] = {}
         self.models: list[str] = []
+        self.delay = 0.0
+        self.most_at_once = 0
+        self._answering = 0
 
     async def chat_completions(self, request: web.Request) -> web.Response:
         model = (await request.json())["model"]
         self.models.append(model)
+        self._answering += 1
+        self.most_at_once = max(self.most_at_once, self._answering)
+        try:
+            await asyncio.sleep(self.delay)
+        finally:
+            self._answering -= 1
         if model not in self.replies:
             # Ollama 0.40's answer, word for word.
             return web.json_response(
@@ -88,17 +100,20 @@ async def local_transport() -> AsyncIterator[LocalModelServer]:
                 fast_standard_model=LOCAL_MODEL,
             ),
         )
-        _forget_cached_clients()
+        _reset_clients()
         try:
             yield server
         finally:
             await clients._get_local_openai_client().close()
-            _forget_cached_clients()
+            _reset_clients()
             await runner.cleanup()
 
 
-def _forget_cached_clients() -> None:
+def _reset_clients() -> None:
     """Drop the cached clients, so the next ``get_openai_client()`` reads the
-    chat config as it is now."""
+    chat config as it is now, and what ``helper_model`` logs once per process,
+    so each test sees its own first time."""
     clients.get_openai_client.cache_clear()
     clients._get_local_openai_client.cache_clear()
+    clients._log_replaced_cloud_model.cache_clear()
+    clients._warn_unknown_vendor.cache_clear()

@@ -9,7 +9,8 @@ chat model and nothing else, unless the test gives it another.
 """
 
 import json
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncIterator, Callable
 from unittest.mock import AsyncMock
 
 import pytest
@@ -23,6 +24,7 @@ from backend.api.features.onboarding_dump import (
     recommend,
     recommend_experts,
 )
+from backend.util import clients
 from backend.util.local_model_test_helpers import (
     LOCAL_MODEL,
     LocalModelServer,
@@ -66,8 +68,22 @@ async def local_model() -> AsyncIterator[LocalModelServer]:
         yield server
 
 
+# What ``helper_model`` has logged so far: each record's level and text.
+Logged = Callable[[], list[tuple[int, str]]]
+
+
+@pytest.fixture
+def logged(caplog: pytest.LogCaptureFixture) -> Logged:
+    caplog.set_level(logging.INFO, logger=clients.__name__)
+    return lambda: [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == clients.__name__
+    ]
+
+
 async def test_a_short_answer_is_judged_by_the_local_model(
-    local_model: LocalModelServer,
+    local_model: LocalModelServer, logged: Logged
 ):
     local_model.replies[LOCAL_MODEL] = '{"usable": true}'
 
@@ -77,6 +93,8 @@ async def test_a_short_answer_is_judged_by_the_local_model(
 
     assert verdict is None
     assert local_model.models == [LOCAL_MODEL]
+    # Nobody set the default, so it gives way without a word.
+    assert logged() == []
 
 
 async def test_the_greeting_is_written_by_the_local_model(
@@ -93,20 +111,42 @@ async def test_the_greeting_is_written_by_the_local_model(
     assert local_model.models == [LOCAL_MODEL]
 
 
-async def test_the_greeting_s_backup_asks_the_local_model_too(
-    local_model: LocalModelServer, mocker: MockerFixture
+@pytest.mark.parametrize(
+    "greeting_models, at_once",
+    [
+        # Both attempts name the chat model: the backup is a second try, so it
+        # waits for the first answer instead of racing it on the same server.
+        (None, 1),
+        # Two models the operator set: the backup is the faster answer, so the
+        # hedge still starts it alongside a slow first attempt.
+        (("big-local:8b", "small-local:1b"), 2),
+    ],
+    ids=["one-model", "two-models"],
+)
+async def test_the_greeting_s_backup_races_only_a_different_model(
+    local_model: LocalModelServer,
+    mocker: MockerFixture,
+    greeting_models: tuple[str, str] | None,
+    at_once: int,
 ):
-    # Too few tasks to use, so the backup gets its turn: both name the one
-    # model there is.
+    mocker.patch.object(intro, "_HEDGE_SECONDS", 0)
     mocker.patch.object(intro, "known_providers", return_value=PROVIDERS)
     mocker.patch.object(intro, "_fetch_langfuse_prompt", AsyncMock(return_value=None))
-    short = {**GREETING, "prompts": GREETING["prompts"][:2]}
-    local_model.replies[LOCAL_MODEL] = json.dumps(short)
+    if greeting_models:
+        mocker.patch.object(intro, "_MODEL", greeting_models[0])
+        mocker.patch.object(intro, "_BACKUP_MODEL", greeting_models[1])
+    models = greeting_models or (LOCAL_MODEL, LOCAL_MODEL)
+    # Too few tasks to use, so the backup gets its turn.
+    short = json.dumps({**GREETING, "prompts": GREETING["prompts"][:2]})
+    local_model.replies.update({model: short for model in models})
+    # Long enough for a backup started at once to arrive during the first answer.
+    local_model.delay = 0.5
 
     greeting, prompts = await intro.generate_intro(TRANSCRIPT)
 
     assert (greeting, prompts) == (GREETING["greeting"], intro.fallback_prompts())
-    assert local_model.models == [LOCAL_MODEL, LOCAL_MODEL]
+    assert sorted(local_model.models) == sorted(models)
+    assert local_model.most_at_once == at_once
 
 
 async def test_integrations_are_picked_by_the_local_model(
@@ -140,24 +180,57 @@ async def test_the_team_is_proposed_by_the_local_model(local_model: LocalModelSe
 
 
 @pytest.mark.parametrize(
-    "judge_model", ["judge-pick:3b", "hf.co/acme/judge-GGUF:Q4_K_M"]
+    "judge_model, warnings",
+    [("judge-pick:3b", 0), ("hf.co/acme/judge-GGUF:Q4_K_M", 1)],
 )
 async def test_a_local_model_the_operator_set_is_used_as_set(
-    local_model: LocalModelServer, mocker: MockerFixture, judge_model: str
+    local_model: LocalModelServer,
+    mocker: MockerFixture,
+    logged: Logged,
+    judge_model: str,
+    warnings: int,
 ):
-    """Only a cloud slug gives way to the chat model: the judge keeps the
+    """Only a cloud model gives way to the chat model: the judge keeps the
     operator's tag or registry path, while the recommendations, left at their
-    cloud default, get the chat model."""
+    cloud default, get the chat model. A name with a '/' but no vendor prefix
+    this code knows gets one warning, in case the server lacks it."""
     mocker.patch.object(quality, "_MODEL", judge_model)
     mocker.patch.object(recommend, "known_providers", return_value=PROVIDERS)
     local_model.replies[judge_model] = '{"usable": true}'
     local_model.replies[LOCAL_MODEL] = json.dumps(PICKS)
 
-    verdict = await quality.check_transcript_quality(
-        SHORT_ANSWER, input_mode=BrainDumpInputMode.typed
-    )
+    verdicts = [
+        await quality.check_transcript_quality(
+            SHORT_ANSWER, input_mode=BrainDumpInputMode.typed
+        )
+        for _ in range(2)
+    ]
     picks = await recommend.generate_recommendations(TRANSCRIPT)
 
-    assert verdict is None
+    assert verdicts == [None, None]
     assert [p.provider for p in picks] == ["shopify"]
-    assert local_model.models == [judge_model, LOCAL_MODEL]
+    assert local_model.models == [judge_model, judge_model, LOCAL_MODEL]
+    assert [(level, judge_model in message) for level, message in logged()] == [
+        (logging.WARNING, True)
+    ] * warnings
+
+
+async def test_a_cloud_model_the_operator_set_gives_way_and_says_so_once(
+    local_model: LocalModelServer, mocker: MockerFixture, logged: Logged
+):
+    mocker.patch.object(quality, "_MODEL", "openai/gpt-4o-mini")
+    local_model.replies[LOCAL_MODEL] = '{"usable": true}'
+
+    verdicts = [
+        await quality.check_transcript_quality(
+            SHORT_ANSWER, input_mode=BrainDumpInputMode.typed
+        )
+        for _ in range(2)
+    ]
+
+    assert verdicts == [None, None]
+    assert local_model.models == [LOCAL_MODEL, LOCAL_MODEL]
+    assert [
+        (level, "openai/gpt-4o-mini" in message and LOCAL_MODEL in message)
+        for level, message in logged()
+    ] == [(logging.INFO, True)]
