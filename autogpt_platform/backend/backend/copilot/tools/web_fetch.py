@@ -266,6 +266,17 @@ async def _read_named_page(client: Requests, address: TypedAddress) -> Response:
     raise _LeftNamedPages
 
 
+def _interview_text_and_title(raw_text: str) -> tuple[str, str | None]:
+    """An interview page's readable text and its title; a title that cannot
+    be read is left out."""
+    text = _interview_html_to_text(raw_text)
+    try:
+        title = _extract_title(raw_text)
+    except ValueError:
+        title = None
+    return text, title
+
+
 async def _read_as_text(
     client: Requests, address: TypedAddress
 ) -> tuple[Response, str, str, str | None]:
@@ -280,8 +291,8 @@ async def _read_as_text(
     )
     if "html" not in content_type.lower():
         return response, raw_text, raw_text, None
-    text = await asyncio.to_thread(_interview_html_to_text, raw_text)
-    return response, raw_text, text, _extract_title(raw_text)
+    text, title = await asyncio.to_thread(_interview_text_and_title, raw_text)
+    return response, raw_text, text, title
 
 
 class WebFetchTool(BaseTool):

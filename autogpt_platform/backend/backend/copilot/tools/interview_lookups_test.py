@@ -1025,6 +1025,8 @@ _SCAN_CHARS = 64_000
 # CPU seconds, far above what a linear pass takes and far below a pass that
 # grows with the square of its input.
 _CHEAP_CPU_SECONDS = 5.0
+# The host scan's own bound: it runs on every lookup, over every row.
+_SCAN_CPU_SECONDS = 3.0
 
 
 @pytest.mark.parametrize(
@@ -1035,13 +1037,27 @@ _CHEAP_CPU_SECONDS = 5.0
         ("ab." * _SCAN_CHARS)[:_SCAN_CHARS],
         ("ab-cd9." * _SCAN_CHARS)[:_SCAN_CHARS],
         (("a" * 63 + ".") * _SCAN_CHARS)[: _SCAN_CHARS - 1] + "1",
+        ("1-" * _SCAN_CHARS)[: _SCAN_CHARS - 3] + ".ab",
+        ("a_" * _SCAN_CHARS)[: _SCAN_CHARS - 3] + ".ab",
+        ("ab-cd." * _SCAN_CHARS)[:_SCAN_CHARS],
+        ("a." * _SCAN_CHARS)[: _SCAN_CHARS - 2] + "ab",
     ],
-    ids=["one-word", "dots-and-letters", "short-labels", "labels-no-ending", "long"],
+    ids=[
+        "one-word",
+        "dots-and-letters",
+        "short-labels",
+        "labels-no-ending",
+        "long",
+        "hyphens",
+        "underscores",
+        "hyphenated-labels",
+        "short-labels-then-an-ending",
+    ],
 )
 def test_scanning_a_long_text_for_hosts_takes_linear_time(text):
     started = time.thread_time()
     list(domains_in(text))
-    assert time.thread_time() - started < _CHEAP_CPU_SECONDS
+    assert time.thread_time() - started < _SCAN_CPU_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -1080,7 +1096,37 @@ def test_a_host_in_a_long_reply_is_still_found():
 
     started = time.thread_time()
     assert typed_addresses(session) == []
-    assert time.thread_time() - started < _CHEAP_CPU_SECONDS
+    assert time.thread_time() - started < _SCAN_CPU_SECONDS
+
+
+def test_a_rows_hosts_are_read_once_however_often_the_interview_looks():
+    session = _interview()
+    session.messages.insert(
+        0, ChatMessage(role="assistant", content="See candles.example.com today.")
+    )
+    interview_lookups._hosts_in_text.cache_clear()
+
+    typed_addresses(session)
+    typed_addresses(session)
+    typed_addresses(session)
+
+    read = interview_lookups._hosts_in_text.cache_info()
+    assert read.misses == 1
+    assert read.hits >= 2
+
+
+def test_a_long_interview_of_hyphenated_text_is_scanned_quickly():
+    session = _interview()
+    for _ in range(16):
+        session.messages.insert(
+            0,
+            ChatMessage(role="assistant", content=("1-" * 7_000) + " shop.example.org"),
+        )
+    interview_lookups._hosts_in_text.cache_clear()
+
+    started = time.thread_time()
+    assert typed_addresses(session) != []
+    assert time.thread_time() - started < _SCAN_CPU_SECONDS
 
 
 # ---------- an interview's page as text ----------
@@ -1110,6 +1156,29 @@ def test_an_interviews_page_turns_into_text_in_linear_time(html):
     text = web_fetch._interview_html_to_text(html)
     assert time.thread_time() - started < _CHEAP_CPU_SECONDS
     assert len(text) <= 10 * INTERVIEW_FETCH_MAX_CHARS
+
+
+def test_an_interviews_page_gives_its_text_and_its_title_together():
+    text, title = web_fetch._interview_text_and_title(
+        "<html><title>Studio</title><body><p>Candles.</p></body></html>"
+    )
+
+    assert "Candles." in text
+    assert title == "Studio"
+
+
+def test_a_title_that_cannot_be_read_is_left_out_of_an_interviews_page(monkeypatch):
+    def unreadable(_html: str) -> str | None:
+        raise ValueError("not a title")
+
+    monkeypatch.setattr(web_fetch, "_extract_title", unreadable)
+
+    text, title = web_fetch._interview_text_and_title(
+        "<html><title>Studio</title><body><p>Candles.</p></body></html>"
+    )
+
+    assert "Candles." in text
+    assert title is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

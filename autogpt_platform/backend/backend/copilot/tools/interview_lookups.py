@@ -8,6 +8,7 @@ limit is answered with a short refusal telling Otto to carry on without it.
 Other chats are unaffected.
 """
 
+import functools
 import logging
 import re
 from typing import Iterator
@@ -75,8 +76,10 @@ _TYPED_ADDRESS_RE = re.compile(
     rf"(?:https?://)?{_DOMAIN}(?::\d{{1,5}})?(?:[/?#]\S*)?", re.IGNORECASE
 )
 # Every domain anywhere in a text, however it is surrounded. A match starts
-# only where a label can; the scan reads each run of name characters once.
-_ANY_DOMAIN_RE = re.compile(rf"(?<![^\W_]){_DOMAIN}", re.IGNORECASE)
+# only where a host name can: at the start of a run of name characters or
+# after a dot, with the hyphens and underscores no label starts with cut off.
+_ANY_DOMAIN_RE = re.compile(rf"(?:^|(?<=\.)){_DOMAIN}", re.IGNORECASE)
+_LABEL_LEAD_RE = re.compile(r"(?:^|(?<=\.))[-_]+")
 _NAME_RUN_RE = re.compile(r"[\w.-]+")
 _HAS_ENDING_RE = re.compile(r"\.[^\W\d_]{2}")
 # What a queued message carries after the person's words from its request's
@@ -199,17 +202,28 @@ def _strings(value: object) -> Iterator[str]:
 def domains_in(text: str) -> Iterator[str]:
     """Every domain in *text*, in time linear in its length."""
     for run in _NAME_RUN_RE.findall(text):
-        if _HAS_ENDING_RE.search(run):
-            for match in _ANY_DOMAIN_RE.findall(run):
+        if not _HAS_ENDING_RE.search(run):
+            continue
+        for piece in _LABEL_LEAD_RE.split(run):
+            for match in _ANY_DOMAIN_RE.findall(piece):
                 if len(match) <= _MAX_HOST_CHARS:
                     yield match
+
+
+@functools.lru_cache(maxsize=512)
+def _hosts_in_text(text: str) -> frozenset[str]:
+    """The hosts *text* names, as written and percent-decoded. A row's text
+    never changes, so each is read once however often the interview looks."""
+    return frozenset(
+        _host_key(match) for form in {text, unquote(text)} for match in domains_in(form)
+    )
 
 
 def _hosts_in(message: ChatMessage) -> set[str]:
     hosts: set[str] = set()
     for text in _strings(message.model_dump(mode="json")):
-        for form in {text, unquote(text)}:
-            hosts.update(_host_key(m) for m in domains_in(form))
+        if "." in text or "%" in text:
+            hosts |= _hosts_in_text(text)
     return hosts
 
 
