@@ -35,7 +35,7 @@ from backend.blocks._base import BlockType
 from backend.copilot.db import get_chat_messages_paginated
 from backend.copilot.expert_kickoff import is_hidden_chat_message
 from backend.copilot.hidden_rows import is_hidden_from_model
-from backend.copilot.model import ChatSessionInfo
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSessionInfo
 from backend.copilot.sharing.models import (
     ChatShareState,
     SharedChatLinkedExecution,
@@ -79,6 +79,13 @@ _SCHEDULED_STATUS = "SCHEDULED"
 # ---------- Enable / disable -------------------------------------------------
 
 
+def _is_onboarding_interview(session: PrismaChatSession) -> bool:
+    metadata = session.metadata
+    return isinstance(metadata, dict) and (
+        metadata.get("kind") == ONBOARDING_INTERVIEW_KIND
+    )
+
+
 async def enable_chat_session_share(
     session_id: str,
     user_id: str,
@@ -101,12 +108,13 @@ async def enable_chat_session_share(
 
     Returns the share token.
 
-    Raises ValueError if the session does not belong to *user_id*.
+    Raises ValueError if the session does not belong to *user_id*, or is
+    their onboarding interview, which belongs to sign-up and is never shared.
     """
     session = await PrismaChatSession.prisma().find_first(
         where={"id": session_id, "userId": user_id, "archivedAt": None},
     )
-    if not session:
+    if not session or _is_onboarding_interview(session):
         raise ValueError(f"Chat session {session_id} not found for user")
 
     if auto_share_executions:
