@@ -4,6 +4,7 @@ import {
   type Request,
   type Response,
 } from "@playwright/test";
+import { idsInList } from "./library-list";
 import type { Workflow } from "./library-organization";
 
 // What the Library and the builder read, seen from outside the page.
@@ -115,8 +116,14 @@ async function outcomeOf(page: Page, request: Request): Promise<ListRead> {
   const response = await request.response();
   if (!response) return { kind: "failed", reason: "finished with no answer" };
   try {
-    const body = (await response.json()) as { agents: { id: string }[] };
-    return { kind: "entries", ids: body.agents.map((agent) => agent.id) };
+    const ids = idsInList(await response.json());
+    if (ids === null) {
+      return {
+        kind: "failed",
+        reason: `${response.status()} answer that isn't a list of workflows with ids`,
+      };
+    }
+    return { kind: "entries", ids };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return {
