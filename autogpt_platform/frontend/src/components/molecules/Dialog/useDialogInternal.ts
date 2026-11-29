@@ -41,7 +41,7 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
   const isHeld = open || isContentMounted;
   const isLgScreenUp = isHeld ? (openedAsLarge ?? isLargeNow) : isLargeNow;
 
-  const { handleCloseAutoFocus } = useReturnFocus(open);
+  const { handleCloseAutoFocus } = useReturnFocus(open, isContentMounted);
 
   async function handleOpen() {
     if (controlled) {

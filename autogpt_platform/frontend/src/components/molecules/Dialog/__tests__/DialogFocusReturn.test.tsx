@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   DropdownMenu,
@@ -67,6 +67,29 @@ function NotesFromAButton() {
       <Dialog title="Notes" controlled={{ isOpen, set: setIsOpen }}>
         <Dialog.Content>
           <input aria-label="Note" />
+        </Dialog.Content>
+      </Dialog>
+    </>
+  );
+}
+
+// Opened again from outside while focus is still on its Done button, as a
+// parent that reopens it would
+function NotesClosedFromInside() {
+  const [isOpen, setIsOpen] = useState(false);
+  useEffect(() => {
+    function reopen() {
+      setIsOpen(true);
+    }
+    document.addEventListener("reopen-notes", reopen);
+    return () => document.removeEventListener("reopen-notes", reopen);
+  }, []);
+  return (
+    <>
+      <button onClick={() => setIsOpen(true)}>Edit notes</button>
+      <Dialog title="Notes" controlled={{ isOpen, set: setIsOpen }}>
+        <Dialog.Content>
+          <button onClick={() => setIsOpen(false)}>Done</button>
         </Dialog.Content>
       </Dialog>
     </>
@@ -262,6 +285,34 @@ describe("a dialog gives focus back to what opened it as it closes", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("menuitem", { name: "Edit notes" }),
     );
+  });
+
+  test("a drawer opened again before it has finished closing still gives focus back to the button that first opened it", async () => {
+    setWindowWidth(DRAWER_WIDTH);
+    render(<NotesClosedFromInside />);
+    const user = userEvent.setup();
+    await user.tab();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Notes" });
+    const done = within(dialog).getByRole("button", { name: "Done" });
+    const drawer = document.querySelector<HTMLElement>("[data-vaul-drawer]");
+
+    await user.click(done);
+    await waitFor(() =>
+      expect(drawer?.getAttribute("data-state")).toBe("closed"),
+    );
+    expect(document.activeElement).toBe(done);
+    act(() => {
+      document.dispatchEvent(new Event("reopen-notes"));
+    });
+    await waitFor(() =>
+      expect(drawer?.getAttribute("data-state")).toBe("open"),
+    );
+
+    await user.click(done);
+    await waitUntilClosed("Notes");
+
+    expect(document.activeElement).toBe(getButton("Edit notes"));
   });
 
   test("focus that its onClose moves elsewhere stays there", async () => {
