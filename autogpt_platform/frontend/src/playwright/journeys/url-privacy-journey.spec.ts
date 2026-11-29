@@ -5,7 +5,11 @@ import {
   grantAdminRole,
   revokeAdminRole,
 } from "./admin-role";
-import { captureAnalytics, type CapturedEvent } from "./analytics-capture";
+import {
+  captureAnalytics,
+  type CapturedEvent,
+  type SentToAnalytics,
+} from "./analytics-capture";
 import { expect, test as journeyTest } from "./fixtures";
 import {
   checkFormsOn,
@@ -327,7 +331,7 @@ function pageViews(events: CapturedEvent[]) {
 // their flag request send it.
 function whatTheResetPageSent(
   events: CapturedEvent[],
-  sent: ReturnType<Awaited<ReturnType<typeof captureAnalytics>>["sent"]>,
+  sent: SentToAnalytics[],
 ) {
   const pageView = pageViews(events).some((url) =>
     endsWith(MASKED_RESET_LINK).test(String(url)),

@@ -95,9 +95,9 @@ function ResetPasswordContent() {
   // the browser's own, so their buttons wait for it, and one that comes
   // anyway (a password manager's) posts what was typed instead of putting it
   // in the URL.
-  const { formRef: sendEmailFormRef, isHydrated } =
+  const { formRef: sendEmailFormRef, isHydrated: canSendEmail } =
     useServerRenderedForm(sendEmailForm);
-  const { formRef: changePasswordFormRef } =
+  const { formRef: changePasswordFormRef, isHydrated: canChangePassword } =
     useServerRenderedForm(changePasswordForm);
 
   const onSendEmail = useCallback(
@@ -224,7 +224,7 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
-                disabled={!isHydrated}
+                disabled={!canSendEmail}
                 type="submit"
                 className="mt-6 w-full"
               >
@@ -258,7 +258,7 @@ function ResetPasswordContent() {
               <Button
                 variant="primary"
                 loading={isLoading}
-                disabled={!isHydrated || disabled}
+                disabled={!canChangePassword || disabled}
                 type="submit"
                 className="mt-6 w-full"
               >

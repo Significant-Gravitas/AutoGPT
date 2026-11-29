@@ -3,12 +3,11 @@ import type { Breadcrumb, Event } from "@sentry/nextjs";
 
 type SentrySpan = NonNullable<Event["spans"]>[number];
 
-// The backend's rule (backend/util/url_redaction.py): every query value is
-// masked and its key kept, and so is every credential path segment.
-
 /**
- * Mask the credentials in a URL. A fragment is treated like a query, since in
- * the browser it can hold an `access_token=` too.
+ * Mask the credentials in a URL as the backend does
+ * (backend/util/url_redaction.py): every query value is masked and its key
+ * kept, and so is every credential path segment. A fragment is treated like a
+ * query, since in the browser it can hold an `access_token=` too.
  */
 export function redactURL(url: string): string {
   const start = url.search(/[?#]/);
