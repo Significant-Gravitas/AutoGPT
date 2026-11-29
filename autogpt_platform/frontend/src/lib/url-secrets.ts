@@ -65,7 +65,7 @@ const QUOTED_PAGE_TOKEN = pageTokenAfter(/["']/);
 // and its name is too short to mask anywhere else (a YouTube link's `t` is a
 // time).
 const FOOTER_LINK_QUERY = /\/settings\/account\/?(\?[^#\s"<>]*)/gi;
-const FOOTER_TOKEN = /([?&;]t=)[^&;]+/g;
+const FOOTER_PARAM = /([?&;])([^=&;?]+)=([^&;?]+)/g;
 // Text with none of these holds nothing to mask.
 const MAY_HOLD_SECRET = /=|\/(?:link|share|api)\//i;
 // How deep a value is read: one level for each URL it sits in, and one for
@@ -88,19 +88,19 @@ export function redactURLSecrets(text: string): string {
   return redact(text, 0);
 }
 
-/** Whether `text` holds an email address, raw or percent-encoded. */
+/**
+ * Whether `text` holds an email address, raw or percent-encoded. Each layer
+ * is read before the next is decoded, which turns a "+" (as in
+ * `user+tag@example.com`) into a space.
+ */
 export function holdsEmailAddress(text: string) {
-  const decoded = decodeFully(text);
-  for (
-    let at = decoded.indexOf("@");
-    at > -1;
-    at = decoded.indexOf("@", at + 1)
-  ) {
-    if (at === 0 || !EMAIL_LOCAL_CHARACTER.test(decoded[at - 1])) continue;
-    EMAIL_DOMAIN.lastIndex = at + 1;
-    if (EMAIL_DOMAIN.test(decoded)) return true;
+  let layer = text;
+  for (let decodes = 0; ; decodes++) {
+    if (holdsAddressAsIs(layer)) return true;
+    const next = decode(layer);
+    if (next === layer || decodes > MAX_DEPTH) return false;
+    layer = next;
   }
-  return false;
 }
 
 function redact(text: string, depth: number): string {
@@ -111,7 +111,11 @@ function redact(text: string, depth: number): string {
       FOOTER_LINK_QUERY,
       (link: string, query: string) =>
         link.slice(0, link.length - query.length) +
-        query.replace(FOOTER_TOKEN, `$1${REDACTED}`),
+        query.replace(
+          FOOTER_PARAM,
+          (param: string, start: string, name: string) =>
+            decode(name) === "t" ? `${start}${name}=${REDACTED}` : param,
+        ),
     )
     .replace(
       inURL ? PARAM_IN_URL : PARAM_IN_TEXT,
@@ -159,14 +163,13 @@ function isPlain(value: string) {
   return !MAY_HOLD_SECRET.test(value) && decode(value) === value;
 }
 
-function decodeFully(value: string) {
-  let decoded = value;
-  for (let depth = 0; depth <= MAX_DEPTH; depth++) {
-    const next = decode(decoded);
-    if (next === decoded) break;
-    decoded = next;
+function holdsAddressAsIs(text: string) {
+  for (let at = text.indexOf("@"); at > -1; at = text.indexOf("@", at + 1)) {
+    if (at === 0 || !EMAIL_LOCAL_CHARACTER.test(text[at - 1])) continue;
+    EMAIL_DOMAIN.lastIndex = at + 1;
+    if (EMAIL_DOMAIN.test(text)) return true;
   }
-  return decoded;
+  return false;
 }
 
 // One layer of encoding. A stray "%" or a broken UTF-8 sequence leaves the

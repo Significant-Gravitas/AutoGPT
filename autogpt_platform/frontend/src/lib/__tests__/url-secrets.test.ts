@@ -76,8 +76,11 @@ describe("redactURLSecrets", () => {
       "https://storage.example.com/f.png?X-Amz-Signature=abc&X-Amz-Date=1",
       `https://storage.example.com/f.png?X-Amz-Signature=${REDACTED}&X-Amz-Date=1`,
     ],
-    // An address under any name.
+    // An address under any name, a "+" before its "@" included, raw or
+    // encoded.
     ["/admin/users?user=ops%40example.com", `/admin/users?user=${REDACTED}`],
+    ["/admin/users?user=ops%2B%40example.com", `/admin/users?user=${REDACTED}`],
+    ["/x?to=user+@example.com&tab=1", `/x?to=${REDACTED}&tab=1`],
     // A URL inside another's parameter, as a redirect carries it, encoded
     // or not.
     [
@@ -176,6 +179,10 @@ describe("redactURLSecrets", () => {
     [
       "https://platform.agpt.co/settings/account?f=off&t=dXNlcjpzaWc%3D",
       `https://platform.agpt.co/settings/account?f=off&t=${REDACTED}`,
+    ],
+    [
+      "/settings/account?f=off&%74=abc",
+      `/settings/account?f=off&%74=${REDACTED}`,
     ],
     [
       `/login?next=${encodeURIComponent("/settings/account?f=weekly&t=dXNlcjpzaWc=")}`,

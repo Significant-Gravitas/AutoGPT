@@ -91,6 +91,19 @@ describe("maskRecordedRequest", () => {
     expect(masked.responseBody).toBe(REDACTED);
   });
 
+  it("leaves out a body that holds a plus address, raw or form-encoded", () => {
+    const masked = maskRecordedRequest(
+      request({
+        method: "POST",
+        requestBody: JSON.stringify({ to: "user+@example.com" }),
+        responseBody: "to=ops%2B%40example.com",
+      }),
+    );
+
+    expect(masked.requestBody).toBe(REDACTED);
+    expect(masked.responseBody).toBe(REDACTED);
+  });
+
   it("masks the secrets a body's URLs carry, and keeps the rest of it", () => {
     const masked = maskRecordedRequest(
       request({
