@@ -14,6 +14,8 @@ of date right before it sends or briefs. Checked after every step:
   generation;
 - no alert is sent or briefed after a run of its schedule started, up to when
   the engine looked, whether or not that run's release of the notice landed;
+- no alert raised before an edit of the inputs or keys is sent or briefed
+  after it, up to the scheduler's answer: the edit may have fixed it;
 - no alert is resolved by a caller that read before its generation was born;
 - no notice carries on the skipping period of one a run started on, once that
   run's first call landed: the next skip after a run starts a new period.
@@ -119,6 +121,8 @@ class _Harness:
         self.tasks: dict[int, asyncio.Task] = {}
         self.started: dict[int, int] = {}
         self.born: dict[str, tuple[int, int]] = {}
+        self.born_at: dict[str, datetime] = {}
+        self.edited_at: list[datetime] = []
         self.alerts: dict[str, str] = {}
         self.starting: dict[int, str | None] = {}
         self.run_on: dict[str, datetime] = {}
@@ -127,6 +131,7 @@ class _Harness:
         self.started_on: set[str] = set()
         self.looked: dict[int, datetime] = {}
         self.vouched: dict[int, RunsSkipped | None] = {}
+        self.vouched_at: dict[int, datetime] = {}
         self.in_call: set[int] = set()
         self.briefed: set[str] = set()
         self.changed = asyncio.Event()
@@ -251,6 +256,7 @@ class _Harness:
         else runs between its last read and its return."""
         answers = self.real.skipped_runs_alerts_current(**kw)
         self.vouched[_ACTOR.get()] = self._notice()
+        self.vouched_at[_ACTOR.get()] = datetime.now(timezone.utc)
         return answers
 
     def _bridge(self, coro: Coroutine, timeout: Any = None, **_: Any) -> Any:
@@ -275,6 +281,7 @@ class _Harness:
             return written
         if before is None or after.generation != before.generation:
             self.born.setdefault(after.generation, (self.step, _ACTOR.get()))
+            self.born_at.setdefault(after.generation, datetime.now(timezone.utc))
         seen = kw["fired"].runs_skipped
         if (
             seen is not None
@@ -325,7 +332,21 @@ class _Harness:
             raise self.broken(
                 f"{what} {key[-6:]}, which the notice doesn't name: {notice}"
             )
+        self._after_an_edit(key, what)
         self._after_a_run(key, what)
+
+    def _after_an_edit(self, key: str, what: str) -> None:
+        """No alert reaches its owner after an edit of the schedule's inputs or
+        keys that came after its notice was written, up to the scheduler's
+        answer: the edit may have fixed the problem."""
+        born = self.born_at[key.rsplit(":", 1)[-1]]
+        answered = self.vouched_at[_ACTOR.get()]
+        later = [edited for edited in self.edited_at if born < edited <= answered]
+        if later:
+            raise self.broken(
+                f"{what} {key[-6:]}, whose notice was written before the inputs "
+                f"were edited at {later[0]}"
+            )
 
     def _after_a_run(self, key: str, what: str) -> None:
         """No alert reaches its owner after a run of its schedule started: the
@@ -372,11 +393,14 @@ class _Harness:
         await self.gate("edit")
         version = self.world.new_version(problem)
         self.trace.append(f"{_ACTOR.get()} edits to v{version} ({problem})")
-        await self._endpoint(
-            lambda: self.real.update_graph_execution_schedule(
+
+        def edit_inputs() -> None:
+            self.real.update_graph_execution_schedule(
                 SCHEDULE, USER, input_data={"v": version}
             )
-        )
+            self.edited_at.append(datetime.now(timezone.utc))
+
+        await self._endpoint(edit_inputs)
 
     async def rename(self) -> None:
         await self.gate("rename")
