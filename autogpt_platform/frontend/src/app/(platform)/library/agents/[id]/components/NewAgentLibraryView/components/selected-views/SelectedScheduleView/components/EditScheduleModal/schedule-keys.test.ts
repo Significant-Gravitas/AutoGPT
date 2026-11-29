@@ -11,9 +11,11 @@ import {
   takePickerKeys,
 } from "./schedule-keys";
 import {
+  getDeletedKeysNotice,
   getKeysSave,
   KEYS_MOVED_ERROR,
   KEYS_UNREAD_ERROR,
+  KEYS_VERSION_ERROR,
   PENDING_KEYS_ERROR,
 } from "./schedule-keys-notices";
 
@@ -45,6 +47,9 @@ interface Model {
   gone: Set<string>;
   deleted: Set<string>;
   unread: boolean;
+  // The version's fields are read; not while another version loads, or after
+  // its read failed
+  versionRead: boolean;
   picks: Picks;
   pending: Picks;
 }
@@ -58,6 +63,7 @@ type Expected =
 
 const ERROR_KINDS: Record<string, string> = {
   [KEYS_UNREAD_ERROR]: "unread",
+  [KEYS_VERSION_ERROR]: "version",
   [KEYS_MOVED_ERROR]: "moved",
   [PENDING_KEYS_ERROR]: "pending",
 };
@@ -66,6 +72,34 @@ test("a save sends the schedule's keys as they are now with the user's picks ove
   for (let seed = 1; seed <= SEEDS; seed += 1) {
     runSequence(seed);
   }
+});
+
+test("the deleted-keys notice counts keys by id: one key on several fields is one, and two keys that share a name are two", () => {
+  // Two fields of one provider, as their pickers title them
+  const fields = { primary: "firecrawl", backup: "firecrawl" };
+
+  expect(
+    getDeletedKeysNotice(
+      [
+        { field: "primary", id: "key-1", name: "Personal" },
+        { field: "backup", id: "key-1", name: "Personal" },
+      ],
+      fields,
+    ),
+  ).toBe(
+    "A key this schedule uses was deleted: Personal. Choose another key for Firecrawl credentials below.",
+  );
+  expect(
+    getDeletedKeysNotice(
+      [
+        { field: "primary", id: "key-1", name: "Personal" },
+        { field: "backup", id: "key-2", name: "Personal" },
+      ],
+      fields,
+    ),
+  ).toBe(
+    "Keys this schedule uses were deleted: Personal. Choose other keys for Firecrawl credentials below.",
+  );
 });
 
 function runSequence(seed: number) {
@@ -77,6 +111,7 @@ function runSequence(seed: number) {
     gone: new Set(),
     deleted: new Set(),
     unread: false,
+    versionRead: true,
     picks: {},
     pending: {},
   };
@@ -111,7 +146,11 @@ function runSequence(seed: number) {
       form = followScheduleKeys(
         form,
         schedule,
-        [...model.deleted].map((field) => ({ field, name: field })),
+        [...model.deleted].map((field) => ({
+          field,
+          id: model.stored[field],
+          name: field,
+        })),
         model.unread,
       );
       log.push(
@@ -146,10 +185,20 @@ function runSequence(seed: number) {
       model.checked = null;
       form = checkKeysAgain(form);
       log.push("try again");
+    } else if (event === "version") {
+      model.versionRead = !model.versionRead;
+      log.push(
+        model.versionRead
+          ? "the version's fields show"
+          : "another version loads",
+      );
     } else {
       const expected = expectedSave(model);
       log.push(`save, expecting ${JSON.stringify(expected)}`);
-      expect(describeSave(form, schedule), log.join("\n")).toEqual(expected);
+      expect(
+        describeSave(form, schedule, model.versionRead),
+        log.join("\n"),
+      ).toEqual(expected);
       if ("error" in expected) continue;
       if ("credentials" in expected) {
         checkSavedKeysReadBack(form, expected.credentials, log);
@@ -170,7 +219,7 @@ function checkSavedKeysReadBack(
   const readBack = followScheduleKeys(form, schedule, []);
   log.push("the saved schedule is read back");
   expect(idsOf(readBack.credentials), log.join("\n")).toEqual(saved);
-  expect(describeSave(readBack, schedule), log.join("\n")).toEqual({});
+  expect(describeSave(readBack, schedule, true), log.join("\n")).toEqual({});
 }
 
 function expectedSave(model: Model): Expected {
@@ -178,6 +227,7 @@ function expectedSave(model: Model): Expected {
     ([field, id]) => (id ?? undefined) !== model.stored[field],
   );
   if (!changed) return {};
+  if (!model.versionRead) return { error: "version" };
   if (model.unread) return { error: "unread" };
   if (!model.checked || !sameIds(model.checked, model.stored)) {
     return { error: "moved" };
@@ -212,8 +262,13 @@ function withPicks(ids: Ids, picks: Picks): Ids {
 function describeSave(
   form: ScheduleKeysForm,
   schedule: GraphExecutionJobInfo,
+  versionRead: boolean,
 ): Expected {
-  const { credentials, error } = getKeysSave(form, schedule, SCHEMAS, REQUIRED);
+  const { credentials, error } = getKeysSave(
+    form,
+    schedule,
+    versionRead ? { fields: SCHEMAS, requiredFields: REQUIRED } : null,
+  );
   if (credentials) return { credentials: idsOf(credentials) };
   if (error === undefined) return {};
   if (error.startsWith("Choose a key for ")) return { error: "choose" };
@@ -222,15 +277,17 @@ function describeSave(
 
 function pickEvent(random: () => number, model: Model) {
   const isChecking = !model.checked || !sameIds(model.checked, model.stored);
-  // The fields show while the keys could be read; Try again shows otherwise,
-  // and only while no check runs
+  // The fields show while the keys could be read and the version's fields
+  // are; the keys' Try again shows otherwise, and only while no check runs
+  const hidden = model.unread || !model.versionRead;
   const events = [
     ["refetch", 2],
     ["answer", isChecking ? 3 : 0],
-    ["pick", model.unread ? 0 : 3],
-    ["picker", model.unread ? 0 : 2],
-    ["take", model.unread ? 0 : 1],
-    ["retry", model.unread && !isChecking ? 1 : 0],
+    ["pick", hidden ? 0 : 3],
+    ["picker", hidden ? 0 : 2],
+    ["take", hidden ? 0 : 1],
+    ["retry", model.unread && model.versionRead && !isChecking ? 1 : 0],
+    ["version", 1],
     ["save", 1],
   ] as const;
   const total = events.reduce((sum, [, weight]) => sum + weight, 0);

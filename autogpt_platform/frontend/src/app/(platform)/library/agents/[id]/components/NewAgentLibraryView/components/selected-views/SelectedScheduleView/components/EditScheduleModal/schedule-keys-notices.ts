@@ -2,6 +2,7 @@ import type { CredentialsMetaInput } from "@/app/api/__generated__/models/creden
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
 import {
+  countDeletedKeys,
   type DeletedKey,
   formatNameList,
   getDeletedKeyNames,
@@ -27,6 +28,14 @@ export const KEYS_MOVED_ERROR =
   "This schedule's keys just changed. Check them above, then save again.";
 export const KEYS_UNREAD_ERROR =
   "Try again above to save your key change, or cancel to leave the keys as they are.";
+export const KEYS_VERSION_ERROR =
+  "Your key change can't be saved until this schedule's keys load. Save again once they show, or cancel to leave the keys as they are.";
+
+/** The key fields of the version the schedule runs, once it's read. */
+interface KeysSchema {
+  fields: Record<string, { credentials_provider?: string[] }>;
+  requiredFields: string[];
+}
 
 /**
  * What a save sends as the schedule's keys, or why it can't go. Keys go only
@@ -36,15 +45,21 @@ export const KEYS_UNREAD_ERROR =
 export function getKeysSave(
   form: ScheduleKeysForm | null,
   schedule: GraphExecutionJobInfo,
-  fields: Record<string, { credentials_provider?: string[] }>,
-  requiredFields: string[],
+  schema: KeysSchema | null,
 ): { credentials?: ScheduleKeysForm["credentials"]; error?: string } {
   if (!form || !hasChangedKeys(form, schedule)) return {};
+  // Without the version's fields, a required one could go out without a key
+  if (!schema) return { error: KEYS_VERSION_ERROR };
   // Unread, the keys could leave out one the schedule still holds
   if (form.keysUnread) return { error: KEYS_UNREAD_ERROR };
   // Until the form follows the schedule's new keys, it shows the old ones
   if (!isUpToDate(form, schedule)) return { error: KEYS_MOVED_ERROR };
-  const error = getKeysSaveError(form, schedule, fields, requiredFields);
+  const error = getKeysSaveError(
+    form,
+    schedule,
+    schema.fields,
+    schema.requiredFields,
+  );
   return error ? { error } : { credentials: form.credentials };
 }
 
@@ -104,11 +119,25 @@ function getFieldLabel(provider: string) {
   return `${toDisplayName(provider)} credentials`;
 }
 
-export function getDeletedKeysNotice(deletedKeys: DeletedKey[]) {
-  const names = getDeletedKeyNames(deletedKeys);
-  return names.length === 1
-    ? `A key this schedule uses was deleted: ${formatNameList(names)}. Choose another key for it below.`
-    : `Keys this schedule uses were deleted: ${formatNameList(names)}. Choose other keys for them below.`;
+/**
+ * Names the deleted keys and the fields left to pick a key for. Keys are
+ * counted by id: two can share a name, and several fields one key.
+ */
+export function getDeletedKeysNotice(
+  deletedKeys: DeletedKey[],
+  fieldsToPick: Record<string, string>,
+) {
+  const names = formatNameList(getDeletedKeyNames(deletedKeys));
+  const fields = formatNameList([
+    ...new Set(
+      deletedKeys.map(({ field }) =>
+        getFieldLabel(fieldsToPick[field] ?? field),
+      ),
+    ),
+  ]);
+  return countDeletedKeys(deletedKeys) === 1
+    ? `A key this schedule uses was deleted: ${names}. Choose another key for ${fields} below.`
+    : `Keys this schedule uses were deleted: ${names}. Choose other keys for ${fields} below.`;
 }
 
 function getUnpickedFieldsError(labels: string[]) {

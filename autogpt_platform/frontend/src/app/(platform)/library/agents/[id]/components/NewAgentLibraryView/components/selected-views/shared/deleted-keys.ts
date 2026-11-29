@@ -22,6 +22,8 @@ export interface SavedKey {
 /** A credential field whose key was deleted. */
 export interface DeletedKey {
   field: string;
+  /** The deleted key's id: fields can share a key, and keys a name. */
+  id: string;
   /** The key's saved title, else its provider's name. */
   name: string;
 }
@@ -76,6 +78,11 @@ export function getDeletedKeyNames(deletedKeys: DeletedKey[]) {
   return [...new Set(deletedKeys.map(({ name }) => name))];
 }
 
+/** How many keys were deleted, counted by id, not by name or field. */
+export function countDeletedKeys(deletedKeys: DeletedKey[]) {
+  return new Set(deletedKeys.map(({ id }) => id)).size;
+}
+
 /** Names as a list a sentence can hold: "A, B and C". */
 export function formatNameList(names: string[]) {
   return new Intl.ListFormat("en", { type: "conjunction" }).format(names);
@@ -91,6 +98,7 @@ export function getSavedKeys(
 export function toDeletedKey(field: string, credential: StoredKey): DeletedKey {
   return {
     field,
+    id: credential.id,
     name: getCredentialDisplayName(
       { title: credential.title },
       toDisplayName(credential.provider),

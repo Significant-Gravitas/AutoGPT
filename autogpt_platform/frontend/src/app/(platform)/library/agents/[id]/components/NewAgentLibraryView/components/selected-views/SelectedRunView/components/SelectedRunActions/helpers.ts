@@ -1,6 +1,7 @@
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import {
+  countDeletedKeys,
   type DeletedKey,
   formatNameList,
   getDeletedKeyNames,
@@ -84,9 +85,8 @@ export function getRerunForm(
 
 /** Names the deleted keys, as a sentence. */
 export function describeDeletedKeys(deletedKeys: DeletedKey[]) {
-  const names = getDeletedKeyNames(deletedKeys);
-  const list = formatNameList(names);
-  return names.length === 1
+  const list = formatNameList(getDeletedKeyNames(deletedKeys));
+  return countDeletedKeys(deletedKeys) === 1
     ? `A key this task used was deleted: ${list}.`
     : `Keys this task used were deleted: ${list}.`;
 }
@@ -94,7 +94,7 @@ export function describeDeletedKeys(deletedKeys: DeletedKey[]) {
 /** What the rerun form says above the task's inputs. */
 export function getRerunFormNotice(deletedKeys: DeletedKey[]) {
   const pick =
-    getDeletedKeyNames(deletedKeys).length === 1
+    countDeletedKeys(deletedKeys) === 1
       ? "Choose another key below to run it again."
       : "Choose other keys below to run it again.";
   return `${describeDeletedKeys(deletedKeys)} ${pick}`;

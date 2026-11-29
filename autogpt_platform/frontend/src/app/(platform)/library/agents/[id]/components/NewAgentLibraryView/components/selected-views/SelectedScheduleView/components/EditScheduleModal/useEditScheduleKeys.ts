@@ -177,8 +177,13 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
       : [],
     fieldsToPick: current?.fieldsToPick ?? {},
     clearedFields: current ? getClearedFields(current, fields) : [],
-    // What a save sends as the keys, or why it can't go
-    keysSave: getKeysSave(current, schedule, properties, requiredFields),
+    // What a save sends as the keys, or why it can't go: never without the
+    // version's fields, as while another version loads
+    keysSave: getKeysSave(
+      current,
+      schedule,
+      version.versionAgent ? { fields: properties, requiredFields } : null,
+    ),
     handleChange,
     handlePickerChange,
     handleTakePickerKeys,

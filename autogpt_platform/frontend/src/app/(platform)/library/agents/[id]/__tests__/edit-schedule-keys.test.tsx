@@ -215,7 +215,8 @@ interface Setup {
   systemProviders?: string[];
   // The workflow's version in the library; a later one takes no key
   libraryVersion?: number;
-  // How the server answers a read of the version the schedule runs
+  // How the server answers a read of a version the library isn't on, as the
+  // one the schedule runs
   answerVersionRead?: () => Response;
   // The expert the schedule runs for
   expertId?: string;
@@ -300,9 +301,9 @@ function setup({
     http.get("*/api/graphs/:graphId", ({ request }) => {
       const version = new URL(request.url).searchParams.get("version");
       graphReads.push(version);
-      return version === String(SCHEDULE_VERSION)
-        ? answerVersionRead()
-        : HttpResponse.json(graphAt(libraryVersion, fields));
+      return version === null || version === String(libraryVersion)
+        ? HttpResponse.json(graphAt(libraryVersion, fields))
+        : answerVersionRead();
     }),
     getGetV1ListGraphExecutionsMockHandler(async () => {
       await answerRunsRead?.();
@@ -502,7 +503,7 @@ test("a deleted key shows as missing with nothing picked in its place, and savin
   const dialog = await openEditSchedule();
   expect(
     await within(dialog).findByText(
-      `A key this schedule uses was deleted: ${SCHEDULE_KEY.title}. Choose another key for it below.`,
+      `A key this schedule uses was deleted: ${SCHEDULE_KEY.title}. Choose another key for Firecrawl credentials below.`,
     ),
   ).toBeDefined();
   // Shown outside the collapsed system credentials, on no key: neither the
@@ -1342,5 +1343,79 @@ test("when the dialog can't read the keys a schedule moved to, a key change wait
   expect(page.patchBodies[0].credentials).toEqual({
     [FIRECRAWL.name]: usedBy(NEW_KEY),
     [TAVILY.name]: usedBy(LATE_TAVILY_KEY),
+  });
+});
+
+test("two deleted keys that share a title count as two, and the notice names the fields to fix", async () => {
+  // Both keys were deleted elsewhere; neither read of the user's keys has them
+  setupOnTwoKeys({
+    scheduleKeys: {
+      [FIRECRAWL.name]: savedKey("personal-firecrawl", "firecrawl", "Personal"),
+      [TAVILY.name]: savedKey("personal-tavily", "tavily", "Personal"),
+    },
+  });
+
+  const dialog = await openEditSchedule();
+
+  expect(
+    await within(dialog).findByText(
+      "Keys this schedule uses were deleted: Personal. Choose other keys for Firecrawl credentials and Tavily credentials below.",
+    ),
+  ).toBeDefined();
+});
+
+test("a key change waits while the version the schedule moved to can't be read, and goes once its fields show", async () => {
+  // Another tab moves the schedule to another version of the workflow, which
+  // can't be read until the test says
+  let canReadVersion = false;
+  const page = setupOnTwoKeys({
+    answerVersionRead: () =>
+      canReadVersion
+        ? HttpResponse.json(graphAt(SCHEDULE_VERSION, [FIRECRAWL, TAVILY]))
+        : HttpResponse.json({ detail: "Not found" }, { status: 404 }),
+  });
+
+  const dialog = await openEditSchedule();
+  await userEvent.selectOptions(
+    await within(dialog).findByRole("combobox", { name: picker("Firecrawl") }),
+    NEW_KEY.id,
+  );
+  page.schedules[0] = { ...page.schedules[0], graph_version: 3 };
+  await act(() =>
+    page.queryClient.invalidateQueries({
+      queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-1"),
+    }),
+  );
+
+  expect(
+    await within(dialog).findByText(
+      "Couldn't load this schedule's keys, so your key change can't be saved yet.",
+    ),
+  ).toBeDefined();
+  await save(dialog);
+  expect(
+    await within(dialog).findByText(
+      "Your key change can't be saved until this schedule's keys load. Save again once they show, or cancel to leave the keys as they are.",
+    ),
+  ).toBeDefined();
+  expect(page.patchBodies).toHaveLength(0);
+
+  canReadVersion = true;
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Try again" }),
+  );
+  expect(
+    pickerValue(
+      await within(dialog).findByRole("combobox", {
+        name: picker("Firecrawl"),
+      }),
+    ),
+  ).toBe(NEW_KEY.id);
+  await save(dialog);
+
+  await waitFor(() => expect(page.patchBodies).toHaveLength(1));
+  expect(page.patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(TAVILY_KEY),
   });
 });

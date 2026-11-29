@@ -34,7 +34,11 @@ function KeysContent({
   if (scheduleKeys.hasVersionError) {
     return (
       <KeysErrorNotice
-        text="Couldn't load this schedule's keys. Saving keeps them as they are."
+        text={
+          scheduleKeys.hasKeyChanges
+            ? "Couldn't load this schedule's keys, so your key change can't be saved yet."
+            : "Couldn't load this schedule's keys. Saving keeps them as they are."
+        }
         isRetrying={scheduleKeys.isRetryingVersion}
         onRetry={scheduleKeys.retryVersion}
       />
@@ -75,7 +79,10 @@ function KeysContent({
         <Alert variant="warning">
           <AlertDescription>
             <Text variant="body">
-              {getDeletedKeysNotice(scheduleKeys.deletedKeys)}
+              {getDeletedKeysNotice(
+                scheduleKeys.deletedKeys,
+                scheduleKeys.fieldsToPick,
+              )}
             </Text>
           </AlertDescription>
         </Alert>
