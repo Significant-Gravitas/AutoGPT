@@ -58,7 +58,7 @@ handles PyPI publish, from `local_executor/`
    environment once at https://pypi.org/manage/account/publishing/). It
    makes no GitHub release: one in this repository notifies everyone
    watching it and starts the platform's release workflows.
-4. After release lands, run `scripts/update_packaging.sh v0.0.1` locally
+4. After release lands, run `scripts/update_packaging.sh local-executor-v0.0.1` locally
    to refresh the Homebrew formula + Scoop manifest in this repo with
    real url+sha256+version. The script fetches the published dists from
    PyPI, computes SHAs, and edits both files in place. Running it again

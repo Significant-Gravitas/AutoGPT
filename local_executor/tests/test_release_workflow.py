@@ -60,13 +60,25 @@ def test_the_runbook_gives_pypi_the_names_the_workflow_has() -> None:
     assert re.search(rf"^    environment:\n      name: {re.escape(environment)}$", publish, re.M)
 
 
+def test_the_runbook_protects_the_environment_before_pypi_trusts_the_workflow() -> None:
+    """GitHub makes an environment a workflow names when there is none,
+    with no reviewers. Set up after PyPI's publisher, it left a time in
+    which a pushed tag published with nobody asked."""
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+
+    reviewers = runbook.index("**Required reviewers:**")
+    tag_rule = runbook.index("add a tag ruleset")
+    assert max(reviewers, tag_rule) < runbook.index("Add a new pending\n   publisher")
+
+
 def test_only_the_publish_job_can_prove_itself_to_pypi() -> None:
-    """`id-token: write` is what PyPI trusts. The build job runs the
-    package's build backend, so it must not hold it."""
+    """The `id-token` permission is what PyPI trusts. The build job runs
+    the package's build backend and the smoke test its dependencies, so
+    neither may hold it, however the permission is spelled."""
     workflow = _workflow()
 
-    assert "id-token: write" in _job(workflow, "publish")
-    assert workflow.count("id-token: write") == 1
+    assert re.search(r"^      id-token: write\b", _job(workflow, "publish"), re.MULTILINE)
+    assert len(re.findall(r"^\s*id-token\s*:", workflow, re.MULTILINE)) == 1
     top_level = re.search(r"^permissions:\n((?:  .*\n)+)", workflow, re.MULTILINE)
     assert top_level and top_level.group(1).split() == ["contents:", "read"]
 
@@ -87,9 +99,9 @@ def test_a_release_is_a_tag_and_never_a_github_release() -> None:
 
 
 def test_only_a_pushed_tag_publishes() -> None:
-    """A run started by hand is a rehearsal. It could publish when asked,
-    which skipped the check of the tag: whatever version pyproject.toml had
-    on a branch (a `.dev0`, say) went out with no tag naming it."""
+    """A run started by hand is a rehearsal. Publishing from one would skip
+    the check of the tag: whatever version pyproject.toml has on a branch
+    (a `.dev0`, say) would go out with no tag naming it."""
     workflow = _workflow()
 
     assert re.search(r"^    if: github\.event_name == 'push'$", _job(workflow, "publish"), re.M)
@@ -110,17 +122,19 @@ def test_the_tag_and_the_commit_are_checked_before_anything_is_built() -> None:
     assert "for branch in dev master; do" in build
 
 
-def test_the_build_runs_on_tools_pinned_by_hash() -> None:
+def test_the_build_runs_on_tools_pinned_by_hash_and_nothing_else() -> None:
     """The tools that make the files PyPI gets, the build backend with
     them: each at one version, each file checked against a hash, and the
-    build made with those and not with a newer backend fetched for it."""
+    build made with those and not with a newer backend fetched for it.
+    Nothing else is installed in that job, so nothing unpinned runs beside
+    the files while they are built and hashed."""
     build = _job(_workflow(), "build")
     locked = (ROOT / "release-requirements.txt").read_text(encoding="utf-8")
     asked_for = (ROOT / "release-requirements.in").read_text(encoding="utf-8")
 
     assert "pip install --require-hashes -r release-requirements.txt" in build
     assert "python -m build --no-isolation" in build
-    assert build.count("pip install") == 2  # the tools, and the smoke test's wheel
+    assert build.count("pip install") == 1
     pins = re.findall(r"^([a-z0-9-]+)==\S+$", asked_for, re.MULTILINE)
     assert pins == ["build", "hatchling", "twine"]
     for line in re.findall(r"^[a-z0-9-]+==\S+$", asked_for, re.MULTILINE):
@@ -133,11 +147,20 @@ def test_the_build_runs_on_tools_pinned_by_hash() -> None:
     )
 
 
-def test_what_is_published_is_kept_before_anything_else_is_installed() -> None:
+def test_what_is_published_is_what_the_build_job_hashed() -> None:
     """The smoke test installs the package's dependencies at whatever
-    versions PyPI has. The files are hashed and handed to the publish job
-    before that runs beside them."""
-    build = _job(_workflow(), "build")
+    versions PyPI has, so it has a job of its own, after the build. The
+    publish job waits for both, and holds the files it fetched to the
+    hashes the build job gave before it hands them to PyPI."""
+    workflow = _workflow()
+    build, smoke, publish = (_job(workflow, name) for name in ("build", "smoke", "publish"))
 
-    kept = build.index("actions/upload-artifact@")
-    assert build.index("sha256sum") < kept < build.index('"$RUNNER_TEMP/smoke"')
+    assert "sha256: ${{ steps.hashes.outputs.sha256 }}" in build
+    assert build.index("sha256sum") < build.index("actions/upload-artifact@")
+    assert re.search(r"^    needs: build$", smoke, re.MULTILINE)
+    assert "pip install dist/*.whl" in smoke
+    assert re.search(r"^    needs: \[build, smoke\]$", publish, re.MULTILINE)
+    assert "SHA256: ${{ needs.build.outputs.sha256 }}" in publish
+    checked = publish.index("sha256sum --check --strict -")
+    assert publish.index("actions/download-artifact@") < checked
+    assert checked < publish.index("pypa/gh-action-pypi-publish@")

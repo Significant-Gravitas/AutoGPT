@@ -15,7 +15,36 @@
 
 ## First-time setup (one-time, ~30 min)
 
-### 1. PyPI trusted publisher
+### 1. GitHub: the `pypi` environment and the tag rule (first)
+
+Do this before anything on PyPI. GitHub makes an environment that a
+workflow names and that doesn't exist yet, with no protection at all.
+From the moment PyPI trusts the workflow (section 2), a pushed
+`local-executor-v*` tag would then publish with nobody asked.
+
+1. In the AutoGPT repository's settings → Environments → create a
+   `pypi` environment. It needs no secrets. Set these on it:
+   - **Required reviewers:** the people who may release. The publish
+     job waits for one of them, so a pushed tag alone publishes nothing.
+   - **Prevent self-review:** on, so the person who pushed the tag
+     can't be the one who approves it.
+   - **Allow administrators to bypass configured protection rules:**
+     off.
+   - **Deployment branches and tags:** "Selected branches and tags",
+     with the tag pattern `local-executor-v*` only.
+2. In the repository's settings → Rules → Rulesets, add a tag ruleset
+   for `local-executor-v*` that restricts creating, updating and
+   deleting those tags to the people who may release.
+
+These two are what decides whether a release goes out. A tag's run
+reads the workflow from the tagged commit, so the workflow's own checks
+(that the tag names the version, that the commit is on `dev` or
+`master`) are there for mistakes: someone who may push the tag could
+tag a commit that leaves them out. The reviewer of the `pypi`
+environment is the gate, and checks the commit before approving (step 2
+of a release, below).
+
+### 2. PyPI trusted publisher (after section 1)
 
 Trusted-publisher OIDC means the release workflow can publish without
 a long-lived `PYPI_API_TOKEN` secret in the repo. PyPI trusts one
@@ -39,33 +68,12 @@ up once:
    release is published, anyone can register `autogpt-local-executor`
    on PyPI, and the pending publisher is then void. Publish the first
    release soon after this setup.
-5. In the AutoGPT repository's settings → Environments → create a
-   `pypi` environment. It needs no secrets. Set these on it:
-   - **Required reviewers:** the people who may release. The publish
-     job waits for one of them, so a pushed tag alone publishes nothing.
-   - **Prevent self-review:** on, so the person who pushed the tag
-     can't be the one who approves it.
-   - **Allow administrators to bypass configured protection rules:**
-     off.
-   - **Deployment branches and tags:** "Selected branches and tags",
-     with the tag pattern `local-executor-v*` only.
-6. In the repository's settings → Rules → Rulesets, add a tag ruleset
-   for `local-executor-v*` that restricts creating, updating and
-   deleting those tags to the people who may release.
-
-Steps 5 and 6 are what decides whether a release goes out. A tag's run
-reads the workflow from the tagged commit, so the workflow's own checks
-(that the tag names the version, that the commit is on `dev` or
-`master`) are there for mistakes: someone who may push the tag could
-tag a commit that leaves them out. The reviewer of the `pypi`
-environment is the gate, and checks the commit before approving (step 2
-of a release, below).
 
 Renaming the workflow file or the environment breaks publishing until
 the publisher on PyPI names the new one. `tests/test_release_workflow.py`
 keeps the names in this section and in the workflow the same.
 
-### 2. Homebrew tap
+### 3. Homebrew tap
 
 Operator decision: which repo holds the tap?
 
@@ -79,7 +87,7 @@ Create the tap repo (whichever you pick), drop in an empty
 `brew install Significant-Gravitas/tap/autogpt-local-executor` after
 the first publish.
 
-### 3. Scoop bucket
+### 4. Scoop bucket
 
 Same decision shape:
 
@@ -138,17 +146,20 @@ and starts the platform's release workflows. The workflow makes none.
 
 ### 2. Verify PyPI publish
 
-The workflow does two jobs, one after the other:
+The workflow does three jobs, one after the other:
 
 - `build and check` — checks the tag against `pyproject.toml`'s version
   and the commit against `dev` and `master`, builds sdist + wheel with
   the tools pinned in `release-requirements.txt`, runs `twine check`,
-  lists the files' SHA-256 hashes in the run's summary, and installs
-  the wheel to compare the version it reports.
+  and lists the files' SHA-256 hashes in the run's summary.
+- `smoke test` — installs the wheel and compares the version it
+  reports. It has a job of its own because the install brings the
+  package's dependencies at whatever versions PyPI has.
 - `publish to PyPI` — waits for a reviewer of the `pypi` environment,
-  then uploads via trusted-publisher OIDC. If the "pending publisher"
-  was set up correctly, the first run resolves it to a real publisher
-  in the PyPI dashboard.
+  holds the files to the hashes the build job gave, then uploads via
+  trusted-publisher OIDC. If the "pending publisher" was set up
+  correctly, the first run resolves it to a real publisher in the PyPI
+  dashboard.
 
 Before approving, the reviewer opens the run and confirms two things:
 the commit it runs on is one of `dev`'s (the run's page names the
