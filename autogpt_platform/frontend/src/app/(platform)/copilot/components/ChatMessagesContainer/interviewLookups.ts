@@ -1,4 +1,5 @@
 import type { ToolUIPart } from "ai";
+import { extractClarifyingQuestions } from "../../tools/clarifying-questions";
 import { extractToolName } from "../../tools/GenericTool/helpers";
 import { asObject } from "../ToolChain/resultHelpers";
 import type { MessagePart } from "./helpers";
@@ -32,9 +33,14 @@ function isRefused(tool: ToolUIPart) {
 }
 
 // A question card an interview shows: Otto's question, or the answer to it.
-// A failed one shows nothing.
+// A failed one shows nothing, and neither does an answered call that asked
+// no question.
 export function isInterviewQuestionPart(part: MessagePart) {
-  return part.type === "tool-ask_question" && !isRefused(part as ToolUIPart);
+  if (part.type !== "tool-ask_question") return false;
+  const tool = part as ToolUIPart;
+  if (isRefused(tool)) return false;
+  if (tool.state !== "output-available") return true;
+  return extractClarifyingQuestions(tool).length > 0;
 }
 
 // The one line an interview shows for a lookup, or null for none: a refused

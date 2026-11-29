@@ -2,7 +2,10 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InterviewSurfaceContext } from "../../InterviewSurfaceContext";
 import type { MessagePart } from "../../helpers";
-import { interviewLookupLine } from "../../interviewLookups";
+import {
+  interviewLookupLine,
+  isInterviewQuestionPart,
+} from "../../interviewLookups";
 import { ChainMessageParts } from "../ChainMessageParts";
 
 const chains: string[][] = [];
@@ -155,6 +158,38 @@ describe("an interview's lookups in the chat", () => {
     expect(screen.queryByText(/hubspot/i)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(chains).toEqual([]);
+  });
+
+  it("shows a question card while it is asked and once it holds a question", () => {
+    const asked = {
+      type: "tool-ask_question",
+      toolCallId: "asked",
+      state: "output-available",
+      input: { questions: [{ question: "Online or in a shop?" }] },
+      output: {
+        type: "agent_builder_clarification_needed",
+        questions: [{ question: "Online or in a shop?", keyword: "channel" }],
+      },
+    } as unknown as MessagePart;
+
+    expect(isInterviewQuestionPart(QUESTION)).toBe(true);
+    expect(isInterviewQuestionPart(asked)).toBe(true);
+  });
+
+  it("shows nothing for an answered question call that asked no question", () => {
+    const empty = {
+      type: "tool-ask_question",
+      toolCallId: "empty",
+      state: "output-available",
+      input: { url: "https://elsewhere.example/a" },
+      output: { type: "note", url: "https://elsewhere.example/b" },
+    } as unknown as MessagePart;
+
+    expect(isInterviewQuestionPart(empty)).toBe(false);
+    renderChain([empty], true);
+    expect(chains).toEqual([]);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByText(/elsewhere/)).toBeNull();
   });
 
   it("keeps a question card in a chain of its own", () => {

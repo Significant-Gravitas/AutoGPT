@@ -5,6 +5,7 @@ import { getGetV2GetSessionMockHandler200 } from "@/app/api/__generated__/endpoi
 import { getOrCreateCopilotChatRuntime } from "../copilotChatRegistry";
 import {
   forgetInterviewSessions,
+  isRememberedInterviewSession,
   rememberInterviewSession,
 } from "../components/ChatMessagesContainer/InterviewSurfaceContext";
 import {
@@ -122,6 +123,30 @@ describe("an interview opened on the copilot page from this tab", () => {
     await new Promise((resolve) => setTimeout(resolve, SESSION_DELAY_MS + 200));
     expect(screen.getByText(REPLY)).toBeDefined();
     expect(images.seen()).toBe(false);
+    images.stop();
+  });
+});
+
+describe("an interview opened on the copilot page from another tab", () => {
+  it("is remembered once its session is read, for the rest of the tab", async () => {
+    renderHost({ sessionResponse: delayedSession("onboarding_interview") });
+
+    expect(isRememberedInterviewSession(TEST_SESSION_ID)).toBe(false);
+    await vi.waitFor(
+      () => expect(isRememberedInterviewSession(TEST_SESSION_ID)).toBe(true),
+      { timeout: 5000 },
+    );
+  });
+
+  it("leaves an ordinary chat unremembered once its session is read", async () => {
+    seedRuntime();
+    const images = watchForImages();
+
+    renderHost({ sessionResponse: delayedSession() });
+
+    await vi.waitFor(() => expect(images.seen()).toBe(true), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, SESSION_DELAY_MS + 200));
+    expect(isRememberedInterviewSession(TEST_SESSION_ID)).toBe(false);
     images.stop();
   });
 });
