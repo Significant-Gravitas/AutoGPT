@@ -130,19 +130,26 @@ async def test_publish_reaches_a_subscriber_in_another_event_loop():
                 received.append(event)
                 return
 
+    loop = asyncio.get_running_loop()
     task = asyncio.create_task(consume())
     try:
         # A publish before the subscription is confirmed is dropped, and a
         # None can also follow a failed attempt: publish until it arrives.
-        async with asyncio.timeout(5.0):
-            while not task.done():
-                await publish_creds_changed(_USER, "github")
-                await asyncio.sleep(0.1)
+        # It usually does within a second; the deadline is read off the
+        # clock, as on Python 3.11 redis-py's wait_for can drop the cancel
+        # an asyncio.timeout sends.
+        deadline = loop.time() + 30.0
+        while not task.done() and loop.time() < deadline:
+            await publish_creds_changed(_USER, "github")
+            await asyncio.sleep(0.1)
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        # Bounded, so a listener that reads on after its cancel fails the
+        # test rather than holding it until CI's time limit.
+        stopped, _ = await asyncio.wait({task}, timeout=10)
         await redis_client.disconnect_async()
 
+    assert stopped, "the listener read on after it was cancelled"
     assert received and received[0].user_id == _USER
 
 
