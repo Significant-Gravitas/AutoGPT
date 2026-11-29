@@ -8,6 +8,7 @@ import {
   getRefusedKeys,
   getRerunForm,
   getRerunFormNotice,
+  getSavedKeys,
 } from "../helpers";
 
 type RunCredentials = GraphExecution["credential_inputs"];
@@ -125,10 +126,12 @@ describe("getRefusedKeys", () => {
       getRefusedKeys(
         error,
         credentials,
-        listing({
-          firecrawl: ["gone"],
-          openai: [{ id: "53c25cb8", is_system: true }],
-        }),
+        getSavedKeys(
+          listing({
+            firecrawl: ["gone"],
+            openai: [{ id: "53c25cb8", is_system: true }],
+          }),
+        ),
       ),
     ).toEqual([{ field: "firecrawl", name: "My Firecrawl key" }]);
   });
@@ -142,7 +145,7 @@ describe("getRefusedKeys", () => {
       getRefusedKeys(
         refusal({ "step-1": { credentials: "Unknown credentials #gone" } }),
         credentials,
-        listing({ firecrawl: ["gone"] }),
+        getSavedKeys(listing({ firecrawl: ["gone"] })),
       ),
     ).toEqual([{ field: "firecrawl", name: "Production system key" }]);
   });
@@ -151,7 +154,7 @@ describe("getRefusedKeys", () => {
     const credentials: RunCredentials = {
       firecrawl: key("expired", "firecrawl", "My Firecrawl key"),
     };
-    const saved = listing({ firecrawl: ["expired"] });
+    const saved = getSavedKeys(listing({ firecrawl: ["expired"] }));
 
     expect(
       getRefusedKeys(

@@ -1,6 +1,6 @@
 """Preview and revalidate an owned Pro-to-Max invoice before charging."""
 
-import time
+from time import time
 from uuid import uuid4
 
 import stripe
@@ -28,7 +28,7 @@ PREVIEW_TTL = 15 * 60
 async def preview_subscription_upgrade(
     user_id: str, request: SubscriptionUpgradePreviewRequest
 ) -> SubscriptionUpgradePreview:
-    quote = await _build_preview(user_id, request, int(time.time()), uuid4().hex)
+    quote = await _build_preview(user_id, request, int(time()), uuid4().hex)
     redis = await get_redis_async()
     await redis.setex(
         subscription_upgrade_preview_key(user_id, quote.preview.preview_id),
@@ -54,7 +54,7 @@ async def validate_subscription_upgrade_preview(
         or saved.preview.preview_id != preview_id
         or saved.preview.proration_date != proration_date
         or saved.preview.billing_cycle != request.billing_cycle
-        or saved.preview.expires_at <= int(time.time())
+        or saved.preview.expires_at <= int(time())
     ):
         raise UpgradePreviewUnavailable("This review changed. Review the charge again.")
     current = await _build_preview(user_id, request, proration_date, preview_id)
