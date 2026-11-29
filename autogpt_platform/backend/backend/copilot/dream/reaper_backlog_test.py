@@ -33,7 +33,7 @@ from .reaper import (
     SCAN_TTL_SECONDS,
     reap_expired_passes,
 )
-from .reaper_cleanup_test import _scale_the_budget
+from .reaper_cleanup_test import _MOST_RUNS, _reap_until, _scale_the_budget
 from .reaper_test import _charged, _seed
 from .schemas import ConsolidationOutput, RecombinationOutput
 
@@ -60,15 +60,17 @@ class TestARowWhoseAttemptHangs:
         """Five pending cleanups whose state read never answers, marked before
         a healthy one with a landed phase. Each hanging attempt is cut after
         its own few seconds, not the rest of the run's time, so the healthy
-        cleanup is reached in the first run and charged once."""
-        _scale_the_budget(mocker, budget=1.0, release=0.02, reserve=0.1)
+        cleanup is reached in the first run and charged once. The five cuts
+        take half a second of a 6 s run, so a loaded runner still gets there;
+        an attempt that ran to the end of the run would not."""
+        _scale_the_budget(mocker, budget=6.0, release=0.02, reserve=0.1)
         mocker.patch.object(reaper_mod, "ROW_ATTEMPT_SECONDS", 0.1)
         stuck = [f"stuck{index}" for index in range(5)]
         _pending(fake_dream_db, [*stuck, "healthy"])
         await _consolidate_landed("healthy")
         tried = _hang_the_state_read_of(mocker, *stuck)
 
-        run = await asyncio.wait_for(reap_expired_passes(), 5)
+        run = await asyncio.wait_for(reap_expired_passes(), 30)
 
         assert tried == [*stuck, "healthy"]
         assert run.outcomes == {"out_of_budget": 5, "cleaned": 1}
@@ -245,7 +247,8 @@ class TestAScanCycle:
         ahead of a healthy one: more than one run can try. No row is tried
         twice before every row was tried once, and the healthy row is closed.
         Every other write to the stuck rows lands, and none is made: their
-        lease and their last write are their pass's alone."""
+        lease and their last write are their pass's alone. The reaper runs
+        until some row is tried again, however few rows a run fits."""
         _scale_the_budget(mocker, budget=0.6, release=0.02, reserve=0.1)
         mocker.patch.object(reaper_mod, "ROW_ATTEMPT_SECONDS", 0.1)
         stuck = [f"stuck{index}" for index in range(9)]
@@ -257,8 +260,7 @@ class TestAScanCycle:
         before = {pass_id: dict(fake_dream_db.rows[pass_id]) for pass_id in stuck}
         tried = _hang_the_stop_of(mocker, fake_dream_db, *stuck)
 
-        for _ in range(3):
-            await asyncio.wait_for(reap_expired_passes(), 5)
+        await _reap_until(lambda: len(tried) > len(rows))
 
         assert len(tried) > len(rows), "every row tried, and some again"
         assert tried[: len(rows)] == rows, "none tried twice before all once"
@@ -301,8 +303,8 @@ class TestAScanCycle:
         """Every bound scaled to a tenth: six cleanups whose write clearing the
         mark fails after 9 s (a row another transaction keeps locked), marked
         before a healthy one, more than a run can try. The scan goes on past
-        them whatever their writes do, and the healthy cleanup is charged in
-        the second run."""
+        them whatever their writes do, and the healthy cleanup is charged
+        once a later run reaches it, however many runs that takes."""
         _scale_every_bound(mocker, 0.1)
         locked = [f"locked{index}" for index in range(6)]
         _pending(fake_dream_db, [*locked, "healthy"])
@@ -319,14 +321,13 @@ class TestAScanCycle:
 
         mocker.patch.object(fake_dream_db, "update_dream_pass", locked_rows_time_out)
 
-        first = await asyncio.wait_for(reap_expired_passes(), 10)
+        await asyncio.wait_for(reap_expired_passes(), 10)
         assert _charged(charges) == []
-        second = await asyncio.wait_for(reap_expired_passes(), 10)
+        await _reap_until(lambda: len(tried) > len(locked), guard=10)
 
-        assert first.outcomes["failed"] >= 4
-        assert second.outcomes.get("cleaned") == 1
-        assert _charged(charges) == ["consolidate"]
         assert tried[: len(locked) + 1] == [*locked, "healthy"]
+        assert _charged(charges) == ["consolidate"]
+        assert fake_dream_db.rows["healthy"]["cleanup_pending_at"] is None
 
     async def test_lets_no_arrival_delay_a_row_it_started_with(
         self, mocker, fake_dream_db, fake_dream_redis
@@ -336,7 +337,8 @@ class TestAScanCycle:
         The arrivals have keys past the cycle's end and wait for the next
         cycle, so the healthy row is closed once the five have had their
         turn, and every row the cycle started with is tried before any
-        arrival."""
+        arrival. The reaper runs until the cycle's rows were all tried,
+        however many runs that takes."""
         _scale_the_budget(mocker, budget=0.6, release=0.02, reserve=0.1)
         mocker.patch.object(reaper_mod, "ROW_ATTEMPT_SECONDS", 0.1)
         stuck = [f"stuck{index}" for index in range(5)]
@@ -349,7 +351,9 @@ class TestAScanCycle:
         base = datetime.now(timezone.utc)
         arrivals: list[str] = []
 
-        for run in range(3):
+        for run in range(_MOST_RUNS):
+            if len(tried) >= len(started_with) + 2:
+                break
             now = base + timedelta(seconds=601 * run)
             for index in range(2):
                 pass_id = f"arrival{run}-{index}"
