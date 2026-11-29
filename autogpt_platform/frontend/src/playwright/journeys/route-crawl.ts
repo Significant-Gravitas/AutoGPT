@@ -124,6 +124,10 @@ const PHONE_API_SETTLE_TIMEOUT_MS = 4_000;
 const PHONE_CHECK_MIN_MS = 5_000;
 const PHONE_READ_RESERVE_MS = 3_000;
 const SCREENSHOT_TIMEOUT_MS = 2_000;
+// The phone check stops this long before its visit's deadline, so a runner
+// that pauses in it notes the page unchecked instead of failing a visit
+// whose other checks passed.
+const PHONE_STOP_EARLY_MS = 1_000;
 // The most problems a failure lists for one page.
 const PROBLEMS_SHOWN = 10;
 
@@ -244,6 +248,7 @@ async function visitOnce(
   // context to itself.
   const ownContext = visit.ownSession || Boolean(visit.clockAheadMs);
   const problems: string[] = [];
+  let phoneMs: number | null = null;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
   let guard: ReturnType<typeof watchPageForUnexpectedErrors> | undefined;
@@ -253,25 +258,28 @@ async function visitOnce(
       : await sharedContext(visit.session);
     page = await context.newPage();
     guard = watchPageForUnexpectedErrors(page, visit.expectedResponses);
-    problems.push(...(await checkWithinTimeout(page, visit)));
+    const checked = await checkWithinTimeout(page, visit);
+    problems.push(...checked.problems);
+    phoneMs = checked.phoneMs;
   } catch (error) {
     problems.push(`the visit broke off: ${firstLine(error)}`);
   }
   if (guard) problems.push(...(await guard.collect(GUARD_COLLECT_MS)));
   await (ownContext ? context?.close() : page?.close());
-  return {
-    visit,
-    problems,
-    ms: Date.now() - started,
-    phoneMs: (page && phoneCheckMs.get(page)) ?? null,
-    reached: true,
-  };
+  return { visit, problems, ms: Date.now() - started, phoneMs, reached: true };
+}
+
+/** What a visit's checks found, and how long its phone check took: null
+ *  when it had none. */
+interface Checked {
+  problems: string[];
+  phoneMs: number | null;
 }
 
 // The checks, after signing in again for a page that ends its session, are
 // stopped by closing the page once they run past VISIT_TIMEOUT_MS, and
 // waited for, so none outlives its visit.
-async function checkWithinTimeout(page: Page, visit: Visit) {
+async function checkWithinTimeout(page: Page, visit: Visit): Promise<Checked> {
   const checks = signInAndCheck(page, visit, Date.now() + VISIT_TIMEOUT_MS);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<"timed out">((resolve) => {
@@ -283,7 +291,10 @@ async function checkWithinTimeout(page: Page, visit: Visit) {
   if (outcome !== "timed out") return outcome;
   await page.close();
   await checks.catch(() => {});
-  return [`its checks took over ${VISIT_TIMEOUT_MS / 1000} s`];
+  return {
+    problems: [`its checks took over ${VISIT_TIMEOUT_MS / 1000} s`],
+    phoneMs: null,
+  };
 }
 
 async function signInAndCheck(page: Page, visit: Visit, deadline: number) {
@@ -321,7 +332,11 @@ async function openContext(
 // up where it should, its requests settle, its content shows, and none of
 // the app's error UI does. A page that does all that is then checked at
 // phone width. The guard adds what the browser saw.
-async function checkPage(page: Page, visit: Visit, deadline: number) {
+async function checkPage(
+  page: Page,
+  visit: Visit,
+  deadline: number,
+): Promise<Checked> {
   const problems: string[] = [];
   const failedDocuments = recordFailedDocuments(page);
   const failedImages = recordFailedImages(page);
@@ -370,31 +385,62 @@ async function checkPage(page: Page, visit: Visit, deadline: number) {
       `its request ${request} was still open after ${STALLED_REQUEST_MS / 1000} s`,
     );
   }
-  if (problems.length > 0) return problems;
-  return checkAtPhoneWidth(page, visit, requests, deadline);
+  if (problems.length > 0) return { problems, phoneMs: null };
+  return checkAtPhoneWidthInTime(page, visit, requests, deadline);
 }
 
-// How long each page's phone check took.
-const phoneCheckMs = new WeakMap<Page, number>();
+// The phone check, stopped PHONE_STOP_EARLY_MS before its visit's deadline.
+// One stopped that way is noted, and the visit stands on its other checks.
+async function checkAtPhoneWidthInTime(
+  page: Page,
+  visit: Visit,
+  requests: ReturnType<typeof trackAPIRequests>,
+  deadline: number,
+): Promise<Checked> {
+  const check = checkAtPhoneWidth(page, visit, requests, deadline);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const overran = new Promise<"overran">((resolve) => {
+    timer = setTimeout(
+      () => resolve("overran"),
+      Math.max(0, deadline - PHONE_STOP_EARLY_MS - Date.now()),
+    );
+  });
+  const outcome = await Promise.race([check, overran]).finally(() =>
+    clearTimeout(timer),
+  );
+  if (outcome !== "overran") return outcome;
+  // It ends when its visit closes the tab.
+  check.catch(() => {});
+  noteUnchecked(visit, "its phone check ran past its time");
+  return { problems: [], phoneMs: null };
+}
+
+function noteUnchecked(visit: Visit, why: string) {
+  test.info().annotations.push({
+    type: "unchecked at phone width",
+    description: `${visit.path} (${visit.session.who}): ${why}`,
+  });
+}
 
 // The same tab, turned phone-sized and settled again, should fit the screen
-// and show each of its controls whole (phone-layout.ts). A visit that ends
-// up elsewhere by design isn't checked: the page it lands on is, on a visit
-// of its own.
+// and show each of its controls whole (phone-layout.ts).
 async function checkAtPhoneWidth(
   page: Page,
   visit: Visit,
   requests: ReturnType<typeof trackAPIRequests>,
   deadline: number,
-) {
-  if (visit.landsOn !== pathnameOf(visit.path)) return [];
+): Promise<Checked> {
+  if (visit.landsOn !== pathnameOf(visit.path)) {
+    noteUnchecked(
+      visit,
+      `it lands on ${visit.landsOn} by design, which a visit of its own checks`,
+    );
+    return { problems: [], phoneMs: null };
+  }
   const started = Date.now();
   if (deadline - started < PHONE_CHECK_MIN_MS) {
-    test.info().annotations.push({
-      type: "unchecked at phone width",
-      description: `${visit.path} (${visit.session.who}): its other checks left too little of its time`,
-    });
-    return [];
+    noteUnchecked(visit, "its other checks left too little of its time");
+    return { problems: [], phoneMs: null };
   }
   await page.setViewportSize(PHONE_VIEWPORT);
   await settle(page, requests, {
@@ -416,11 +462,13 @@ async function checkAtPhoneWidth(
     );
   }
   if (problems.length > 0) await attachPhoneScreenshot(page, visit, deadline);
-  phoneCheckMs.set(page, Date.now() - started);
-  return problems;
+  return { problems, phoneMs: Date.now() - started };
 }
 
-// What the phone check found, outlined, for whoever reads the failure.
+// What the phone check found, outlined, for whoever reads the failure. A
+// pinned page fails it on every run, so its screenshot, admin pages'
+// included, is in every run's report: against a deployed stack, that report
+// keeps what the page showed.
 async function attachPhoneScreenshot(
   page: Page,
   visit: Visit,

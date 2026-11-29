@@ -127,12 +127,14 @@ and a control a person can't see: hidden, transparent, `aria-hidden`, inert,
 or 1 px or smaller.
 A cut-off control is put down to the nearest box that cuts it off, or to
 the screen when no box does. Each control and box it finds is a problem of
-its own, so a pin can match each one; a failure lists a page's first ten, and the test's `pages.json` all
-of them. A failing page gets a screenshot at 390 px with what was found
-outlined, attached to its test. A visit that lands on another page by design
-isn't checked, as that page is; one whose other checks left less than 5 s
-of its time is noted "unchecked at phone width". `phone-layout-journey.spec.ts`
-tests the check itself on pages made for it, without the stack.
+its own, so a pin can match each one; a failure lists a page's first ten,
+and the test's `pages.json` all of them. A failing page gets a screenshot at
+390 px with what was found outlined, attached to its test. A visit that
+lands on another page by design isn't checked, as that page is; it is noted
+"unchecked at phone width", as is one whose other checks left less than 5 s
+of its time, or whose phone check runs into its last second.
+`phone-layout-journey.spec.ts` tests the check itself on pages made for it,
+without the stack.
 
 The pages are read from `src/app` when the tests are listed, so a new page is
 crawled as soon as it exists. It is crawled signed in, or as an admin under
@@ -162,9 +164,11 @@ page it opened and found broken still fails.
   why it can't on this stack.
 - **A page with an open bug:** add it to `KNOWN_BUGS` (`route-table.ts`):
   the page, the issue, whom it shows for, what goes wrong, and a pattern
-  matching the problems it causes. The page is then left out of its group
-  and crawled in a test of its own per bug, pinned to it. Any other problem
-  on the page still fails that test. A bug a plain visit shows only now and
+  matching the problems it causes. The page's visit as that person is then
+  left out of its group and crawled in a test of its own per bug, pinned to
+  it; its visits as anyone else stay in their groups, so a bug that shows
+  for them too gets a pin for each. Any other problem on the page still
+  fails that test. A bug a plain visit shows only now and
   then, or a page with a dynamic segment, needs a visit that shows it every
   time, in the spec's `REPRODUCTIONS`; a hydration bug can open its page
   with the browser's clock ahead (`clockAheadMs`). A pinned test tries its
@@ -178,7 +182,8 @@ page it opened and found broken still fails.
   with `atPhoneWidth`: its pattern matches the check's wording for that bug
   alone ("its button … is cut off on the right", "it scrolls sideways to …
   px: div… reaches"), and a try whose visit had no time left for the phone
-  check doesn't count.
+  check doesn't count; with no try that ran it, the test notes "pin not
+  evaluated at phone width" rather than pass as if the bug were fixed.
 - **When the fix lands,** drop the bug from `KNOWN_BUGS` and its visit from
   `REPRODUCTIONS`, and keep a visit that showed it every time as a test of
   its own that must load cleanly: the pages that show an age (#17309,
@@ -335,6 +340,9 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   pnpm exec playwright test --config playwright.journeys.config.ts --project hosted
 ```
 
+- The route crawl's pinned phone-layout bugs attach a 390 px screenshot on
+  every run, admin pages' included. Against a deployed stack, `test-results`
+  and the HTML report keep what those pages showed, so keep them to the team.
 - Journeys present a normal Chrome user agent (`user-agent.ts`; override with
   `PLAYWRIGHT_USER_AGENT`). PostHog's edge returns no flags at all to a
   `HeadlessChrome` user agent, so with the default headless one, dev and

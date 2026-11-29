@@ -1,10 +1,9 @@
 // The route crawl's phone check. Once a page has loaded cleanly, the crawl
 // turns its tab phone-sized and reads, in the page, whether the page still
-// fits the screen and whether every control on it shows whole. Nothing else
-// looks at a phone-sized viewport, so layout bugs there shipped unnoticed
-// (#17490).
+// fits the screen and whether every control on it shows whole.
 //
-// Nothing here imports @playwright/test at run time: route-crawl.ts runs it.
+// Nothing here imports @playwright/test at run time: route-crawl.ts runs it,
+// and route-table.ts, which Vitest loads, reads PHONE_VIEWPORT from it.
 
 /** A phone's screen (an iPhone 12 to 15), in CSS pixels. */
 export const PHONE_VIEWPORT = { width: 390, height: 844 };

@@ -71,25 +71,26 @@ const ROUTES = listAppRoutes();
 const STATIC_ROUTES = ROUTES.filter((route) => !isDynamic(route));
 const DYNAMIC = ROUTES.filter(isDynamic);
 
-// A page with an open bug is crawled only in a test of its own per bug, as
-// whom the bug shows for: its group would fail on the bug, or now and then.
-function crawledInGroup(route: string) {
-  return !hasKnownBug(route);
+// A page with an open bug for `who` is crawled as them only in a test of its
+// own per bug: their group would fail on the bug, or now and then. Its
+// visits as anyone else stay in their groups.
+function crawledInGroup(route: string, who: Who) {
+  return !hasKnownBug(route, who);
 }
 
 const PUBLIC_SLICES = slices(
   STATIC_ROUTES.filter(
-    (route) => accessOf(route) === "public" && crawledInGroup(route),
+    (route) => accessOf(route) === "public" && crawledInGroup(route, "visitor"),
   ),
 );
 const SIGNED_IN_SLICES = slices(
   STATIC_ROUTES.filter(
-    (route) => accessOf(route) !== "admin" && crawledInGroup(route),
+    (route) => accessOf(route) !== "admin" && crawledInGroup(route, "user"),
   ),
 );
 const ADMIN_SLICES = slices(
   STATIC_ROUTES.filter(
-    (route) => accessOf(route) === "admin" && crawledInGroup(route),
+    (route) => accessOf(route) === "admin" && crawledInGroup(route, "admin"),
   ),
 );
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -420,8 +421,14 @@ test.describe("route crawl journey", () => {
         }
         await attachPages([...results, ...unchecked]);
         if (results.length === 0) {
-          // Noted, as a group notes a page it didn't reach.
-          if (unchecked.length === 0) {
+          // Noted, as a group notes a page it didn't reach: a pin that never
+          // looked for its bug mustn't read as the bug fixed.
+          if (unchecked.length > 0) {
+            annotate(
+              "pin not evaluated at phone width",
+              `${route} (${who}): no try ran the phone check, so #${issue} wasn't looked for`,
+            );
+          } else {
             annotate(
               "unreached page",
               `${route} (${who}): the crawl ran out of time before it`,
@@ -633,8 +640,9 @@ function planSamples(
       annotate("unsampled route", `${sample.route}: ${sample.why}`);
       return [];
     }
-    if (!crawledInGroup(sample.route)) return [];
-    return sessions.map((session) => planVisit(sample.route, session, sample));
+    return sessions
+      .filter((session) => crawledInGroup(sample.route, session.who))
+      .map((session) => planVisit(sample.route, session, sample));
   });
 }
 
@@ -681,12 +689,16 @@ async function expectAllClean(results: VisitResult[]) {
 
 // Known bugs a test notes on its pages rather than fail on: one that other
 // pages show too, depending on what they list, which its own test pins; one
-// on a pinned page that a test opens for another reason, such as its clock;
-// and one that shows only now and then, which no test can pin.
+// on a pinned page that a test opens, as the person it's pinned for, for
+// another reason, such as its clock; and one that shows only now and then,
+// which no test can pin.
 function noteKnownBugs(result: VisitResult): VisitResult {
   const noted = [
     ...KNOWN_BUGS.filter(
-      (bug) => bug.showsElsewhere || bug.route === result.visit.route,
+      (bug) =>
+        bug.showsElsewhere ||
+        (bug.route === result.visit.route &&
+          bug.who === result.visit.session.who),
     ),
     ...INTERMITTENT_BUGS,
   ];
