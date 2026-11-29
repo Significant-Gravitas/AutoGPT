@@ -37,6 +37,9 @@ export interface CapturedEmail {
   html_body: string | null;
   text_body: string | null;
   headers: Record<string, string>;
+  /** Postmark's `TrackOpens` and `TrackLinks` the platform sent. */
+  track_opens: boolean | null;
+  track_links: string | null;
 }
 
 /**

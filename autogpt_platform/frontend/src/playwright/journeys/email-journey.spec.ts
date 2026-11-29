@@ -110,12 +110,19 @@ test.describe("email journey", () => {
       cc: [],
       bcc: [],
       tag: "auth",
+      // Its link holds a token, so Postmark must never track or rewrite it.
+      track_opens: false,
+      track_links: "None",
     });
     const link = emailLink(email, RESET_LINK);
 
     const newPassword = `Journey-new-${randomBytes(12).toString("hex")}`;
     await setPasswordThroughLink(page, link, newPassword);
     await logInThroughTheForm(page, user.email, newPassword);
+    expect(
+      await isEmailVerified(page),
+      "the address, once the link mailed to it has set the password",
+    ).toBe(true);
     expect(
       await signInStatus(page, user.email, user.password),
       "signing in with the old password",
@@ -299,14 +306,22 @@ async function verifyAddress(page: Page, email: string) {
   });
   await page.goto(emailLink(message, VERIFY_LINK));
   await expect(page).toHaveURL(/\/home$/);
-  const session = await page.request.get("/api/auth/get-session", {
-    params: { disableCookieCache: "true" },
-  });
   expect(
-    ((await session.json()) as { user?: { emailVerified?: boolean } } | null)
-      ?.user?.emailVerified,
+    await isEmailVerified(page),
     "the address once its verification link is opened",
   ).toBe(true);
+}
+
+// Read past the session cookie cache, which keeps the user as they signed in.
+async function isEmailVerified(page: Page) {
+  const response = await page.request.get("/api/auth/get-session", {
+    params: { disableCookieCache: "true" },
+  });
+  expect(response.ok(), `reading the session: ${response.status()}`).toBe(true);
+  const session = (await response.json()) as {
+    user?: { emailVerified?: boolean };
+  } | null;
+  return session?.user?.emailVerified;
 }
 
 async function submitListing(page: Page) {
