@@ -150,6 +150,11 @@ page it opened and found broken still fails.
 - **A page that sends the user on, needs query parameters, or is public**
   gets an entry in `ROUTE_RULES` (`route-table.ts`), with the reason. Say
   where it lands, what it shows, or which error response it gets by design.
+- **A page slow by design** sets its own time in its entry, with the reason:
+  `landingTimeoutMs` to land and `visitTimeoutMs` for its whole visit, its
+  phone check included. Every other page keeps the defaults, 20 s and 30 s.
+  `/account-closed` (it probes the account, reloads and is sent on) and
+  `/copilot/styleguide` (it renders every tool sample) do.
 - **A page only some stacks serve** is `localOnly` (only a local stack, such
   as the test-data page) or `hostedOnly` (only a stack that takes payments,
   such as Billing, which a self-hosted build without payments answers with

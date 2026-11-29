@@ -67,6 +67,13 @@ export interface RouteRule {
    * self-hosted stack it is a 404.
    */
   hostedOnly?: boolean;
+  /**
+   * A page slow by design gets this long to land, and its visit this long
+   * in all, its phone check included, in place of the crawl's defaults (20 s
+   * and 30 s). The reason says why it needs them.
+   */
+  landingTimeoutMs?: number;
+  visitTimeoutMs?: number;
 }
 
 /**
@@ -248,8 +255,15 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
   "/account-closed": {
     reason:
-      "is for a closed account; an open one goes back to the app, which opens Home",
+      "is for a closed account; an open one goes back to the app, which opens Home. It probes the account for 6 s or more, reloads at /, which sends it on to /home: 34 s in all on a busy runner, past the 20 s every page gets to land",
     landsOn: "/home",
+    landingTimeoutMs: 40_000,
+    visitTimeoutMs: 50_000,
+  },
+  "/copilot/styleguide": {
+    reason:
+      "a developer page, linked from nowhere, that renders every copilot tool sample: on a busy runner its checks run past the 30 s a visit gets",
+    visitTimeoutMs: 50_000,
   },
   "/logout": {
     reason: "signs the user out, then opens the login page",

@@ -64,6 +64,9 @@ export interface Visit {
   expectedResponses: ExpectedResponse[];
   ownSession: boolean;
   clockAheadMs?: number;
+  /** How long it may take to land, and its checks in all. */
+  landingTimeoutMs: number;
+  visitTimeoutMs: number;
 }
 
 export interface VisitResult {
@@ -88,6 +91,8 @@ export interface CrawlEnv {
 // Pages loaded at once. The journeys run four workers on a 4-vCPU runner
 // beside the whole stack, so a crawl keeps to two.
 const TABS = 2;
+// What a visit's checks may take in all, and its landing, unless its route
+// sets its own (route-table.ts).
 const VISIT_TIMEOUT_MS = 30_000;
 const GUARD_COLLECT_MS = 10_000;
 // One batch of the guard's body reads past its deadline: the guard checks
@@ -98,8 +103,11 @@ const GUARD_BATCH_OVERRUN_MS = 2 * BODY_READ_TIMEOUT_MS;
 // The longest a visit runs once it has started: its checks, signing in again
 // included; its guard, which can run one batch over its deadline; and
 // opening and closing its tab.
-const VISIT_MAX_MS =
-  VISIT_TIMEOUT_MS + GUARD_COLLECT_MS + GUARD_BATCH_OVERRUN_MS + 5_000;
+function visitMaxMs(visit: Visit) {
+  return (
+    visit.visitTimeoutMs + GUARD_COLLECT_MS + GUARD_BATCH_OVERRUN_MS + 5_000
+  );
+}
 // What the test does after its last visit: closing the crawl's browser
 // contexts and attaching its report. Fixtures tear down on a timeout of
 // their own.
@@ -155,6 +163,8 @@ export function planVisit(
     ],
     ownSession: rule?.ownSession ?? false,
     clockAheadMs: sample?.clockAheadMs,
+    landingTimeoutMs: rule?.landingTimeoutMs ?? LANDING_TIMEOUT_MS,
+    visitTimeoutMs: rule?.visitTimeoutMs ?? VISIT_TIMEOUT_MS,
   };
 }
 
@@ -174,7 +184,7 @@ export async function crawl(
     contexts.set(session, context);
     return context;
   }
-  const stopStartingAt = visitCutoff(env.startedAt, test.info().timeout);
+  const timeout = test.info().timeout;
   const results: VisitResult[] = new Array(visits.length);
   let next = 0;
   async function tab() {
@@ -182,7 +192,7 @@ export async function crawl(
       const index = next++;
       const visit = visits[index];
       results[index] =
-        Date.now() < stopStartingAt
+        Date.now() < visitCutoff(env.startedAt, timeout, visit)
           ? await visitOnce(env, visit, sharedContext)
           : { visit, problems: [], ms: 0, phoneMs: null, reached: false };
     }
@@ -199,9 +209,9 @@ export async function crawl(
 
 // The last moment a visit may start, for a test that started at `startedAt`
 // and times out after `timeout` (0: never).
-function visitCutoff(startedAt: number, timeout: number) {
+function visitCutoff(startedAt: number, timeout: number, visit: Visit) {
   return timeout > 0
-    ? startedAt + timeout - VISIT_MAX_MS - REPORT_MS
+    ? startedAt + timeout - visitMaxMs(visit) - REPORT_MS
     : Infinity;
 }
 
@@ -277,13 +287,13 @@ interface Checked {
 }
 
 // The checks, after signing in again for a page that ends its session, are
-// stopped by closing the page once they run past VISIT_TIMEOUT_MS, and
+// stopped by closing the page once they run past their visit's time, and
 // waited for, so none outlives its visit.
 async function checkWithinTimeout(page: Page, visit: Visit): Promise<Checked> {
-  const checks = signInAndCheck(page, visit, Date.now() + VISIT_TIMEOUT_MS);
+  const checks = signInAndCheck(page, visit, Date.now() + visit.visitTimeoutMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<"timed out">((resolve) => {
-    timer = setTimeout(() => resolve("timed out"), VISIT_TIMEOUT_MS);
+    timer = setTimeout(() => resolve("timed out"), visit.visitTimeoutMs);
   });
   const outcome = await Promise.race([checks, timedOut]).finally(() =>
     clearTimeout(timer),
@@ -292,7 +302,7 @@ async function checkWithinTimeout(page: Page, visit: Visit): Promise<Checked> {
   await page.close();
   await checks.catch(() => {});
   return {
-    problems: [`its checks took over ${VISIT_TIMEOUT_MS / 1000} s`],
+    problems: [`its checks took over ${visit.visitTimeoutMs / 1000} s`],
     phoneMs: null,
   };
 }
@@ -349,7 +359,7 @@ async function checkPage(
   // Only the URL: an image that never loads would hold back "load".
   const landed = await page
     .waitForURL((url) => url.pathname === visit.landsOn, {
-      timeout: LANDING_TIMEOUT_MS,
+      timeout: visit.landingTimeoutMs,
       waitUntil: "commit",
     })
     .then(
@@ -575,7 +585,7 @@ async function signInAgain(page: Page, visit: Visit) {
   const response = await page.request.post("/api/auth/sign-in/email", {
     headers: authHeaders(),
     data: { email: user.email, password: user.password },
-    timeout: VISIT_TIMEOUT_MS,
+    timeout: visit.visitTimeoutMs,
   });
   if (!response.ok()) {
     throw new Error(`signing in again failed: ${response.status()}`);
