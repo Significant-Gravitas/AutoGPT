@@ -43,13 +43,19 @@ product does what the user expects.
     as a new hosted user does (`subscription-journey.spec.ts`).
     A journey never shares a user with another one and never depends on CI's
     seeded accounts.
+  - **No out-of-credits prompt.** The day's prompt counts as already shown
+    (`coverage-fixture.ts`), so it never opens over the page, for example once
+    a team organization with an empty balance is active. A test about that
+    prompt sets `test.use({ topUpPromptOpens: true })`
+    (`signup-onboarding-first-journey.spec.ts`).
 - **More than one person.** Give each other person (an admin, a second user)
-  a browser context of their own, made in a local `test.extend` fixture so it
-  is closed after the test, with `serveHostedFlags` from `./fixtures` and its
-  own `watchForUnexpectedErrors` guard, and sign them up with
-  `provisionNewJourneyUser`. `grantAdminRole` (`admin-role.ts`) makes one an
-  admin; it writes the stack's database, so skip with `adminGrantUnavailable()`
-  where that can't be reached. `marketplace-journey.spec.ts` does all of this.
+  a fixture of their own in a local `test.extend`, made with `asAnotherPerson`
+  from `./fixtures`: it signs up a new user in a browser context of their own
+  that gets the journey context's user agent, flags and first-visit prompts,
+  with a guard of its own, and closes it after the test. `grantAdminRole`
+  (`admin-role.ts`) makes one an admin; it writes the stack's database, so
+  skip with `adminGrantUnavailable()` where that can't be reached.
+  `marketplace-journey.spec.ts` does all of this.
 - **Undo what you change on the stack in a fixture's teardown,** not in a
   `finally` in the test's body: Playwright abandons the body when the test
   times out, but still tears its fixtures down. Wrap `provide()` in
@@ -358,7 +364,7 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   A context you create with `browser.newContext()` doesn't inherit the
   config, so pass it `userAgent: JOURNEY_USER_AGENT` yourself, and call
   `markChangelogSeen(context)` so its pages get the changelog from the
-  fixture instead of agpt.co.
+  fixture instead of agpt.co (`asAnotherPerson` does both).
 - Users sign up as `journey-<id>@previews.agpt.co`, which the preview
   allowlist accepts. Override the domain with `PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN`.
 - Previews run with `ENABLE_PLATFORM_PAYMENT` on, so a fresh user is

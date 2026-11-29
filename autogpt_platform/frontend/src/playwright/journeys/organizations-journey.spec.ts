@@ -1,5 +1,10 @@
-import type { Page, Request } from "@playwright/test";
-import { expect, test as journeyTest } from "./fixtures";
+import type { Page } from "@playwright/test";
+import {
+  asAnotherPerson,
+  expect,
+  test as journeyTest,
+  type Person,
+} from "./fixtures";
 import type { ExpectedResponse } from "./guard";
 import { pinKnownFailure } from "./known-failure";
 import {
@@ -7,29 +12,36 @@ import {
   expectListed,
   openLibrary,
   uniqueStamp,
+  type Workflow,
 } from "./library-organization";
 import {
-  addMember,
-  asAnotherPerson,
-  closeMenus,
-  createTeamOrg,
-  createWorkflowIn,
-  expectTicked,
-  inOrg,
+  entriesIn,
   isLibraryEntryRead,
   isLibraryListRead,
   isWorkflowRead,
-  openOrgMenu,
-  orgNamedBy,
-  orgRow,
-  personalOrg,
-  removeMember,
+  seenActive,
   shownCards,
-  skipDailyTopUpPrompt,
   staleShowings,
   timesShownIn,
-  watchShownCards,
-  type Person,
+  waitForLibraryList,
+  watchCardsFromFirstPaint,
+  watchCardsNow,
+} from "./library-watch";
+import {
+  closeMenus,
+  expectMarkedActive,
+  openOrgMenu,
+  orgRow,
+} from "./organization-menu";
+import {
+  addMember,
+  createTeamOrg,
+  createWorkflowIn,
+  deleteTeamOrg,
+  inOrg,
+  personalOrg,
+  removeMember,
+  type Org,
 } from "./organizations";
 
 // A person in two organizations: the personal one every user has, and a team
@@ -65,7 +77,32 @@ const REFUSED_WORKFLOW_OR_ENTRY: ExpectedResponse = {
   url: /\/api\/proxy\/api\/(graphs|library\/agents|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
 };
 
-const test = journeyTest.extend<{ member: Person }>({
+interface TeamOrgs {
+  /** A team organization the journey user owns, deleted when the test ends. */
+  create(stamp: string): Promise<Org>;
+}
+
+const test = journeyTest.extend<{ teamOrgs: TeamOrgs; member: Person }>({
+  teamOrgs: async ({ page }, provide) => {
+    const made: Org[] = [];
+    await provide({
+      async create(stamp) {
+        const org = await createTeamOrg(page, stamp);
+        made.push(org);
+        return org;
+      },
+    });
+    // Noted, not failed: a second error would make CI reject a test that is
+    // pinned to a known bug.
+    for (const org of made) {
+      const problem = await deleteTeamOrg(page, org);
+      if (problem) {
+        journeyTest
+          .info()
+          .annotations.push({ type: "cleanup", description: problem });
+      }
+    }
+  },
   // Someone the journey's user invites to their team organization, in a
   // browser of their own.
   member: async (
@@ -74,14 +111,10 @@ const test = journeyTest.extend<{ member: Person }>({
   ) => {
     await asAnotherPerson(
       browser,
-      { baseURL, flagOverrides, expectedResponses },
+      { baseURL, flagOverrides, who: "the member", expectedResponses },
       provide,
     );
   },
-});
-
-test.beforeEach(async ({ context }) => {
-  await skipDailyTopUpPrompt(context);
 });
 
 test.describe("organizations journey: switching", () => {
@@ -90,8 +123,11 @@ test.describe("organizations journey: switching", () => {
     {
       annotation: { type: "issue", description: SWITCH_CHANGES_NOTHING.issue },
     },
-    async ({ page, journeyUser: _user }) => {
-      const { personal, team, mine, teams } = await twoOrganizations(page);
+    async ({ page, journeyUser: _user, teamOrgs }) => {
+      const { personal, team, mine, teams } = await twoOrganizations(
+        page,
+        teamOrgs,
+      );
       const both = [mine, teams];
       await openLibrary(page);
       await expectListed(
@@ -103,12 +139,12 @@ test.describe("organizations journey: switching", () => {
 
       const menu = await openOrgMenu(page);
       await expect(orgRow(menu, personal)).toContainText("Personal");
-      await expectTicked(menu, [personal, team], personal);
+      await expectMarkedActive(menu, [personal, team], personal);
       const reread = page.waitForResponse((response) =>
         isLibraryListRead(response.request()),
       );
       await orgRow(menu, team).click();
-      await expectTicked(menu, [personal, team], team);
+      await expectMarkedActive(menu, [personal, team], team);
       expect(
         (await reread).ok(),
         "the Library should read its list again after the switch",
@@ -129,9 +165,9 @@ test.describe("organizations journey: switching", () => {
         "after a reload, the team organization should still be the active one",
       );
       const again = await openOrgMenu(page);
-      await expectTicked(again, [personal, team], team);
+      await expectMarkedActive(again, [personal, team], team);
       await orgRow(again, personal).click();
-      await expectTicked(again, [personal, team], personal);
+      await expectMarkedActive(again, [personal, team], personal);
       await closeMenus(page);
       await expectListed(
         page,
@@ -143,12 +179,15 @@ test.describe("organizations journey: switching", () => {
   );
 
   test(
-    "while the team organization is active the personal one's workflows never show, not for a moment after the switch nor while a reload paints, and the Library's reads name the team organization",
+    "while the team organization is active the personal one's workflows never show, not for a moment after the switch nor while a reload paints, and every list the Library gets is the team organization's",
     {
       annotation: { type: "issue", description: SWITCH_CHANGES_NOTHING.issue },
     },
-    async ({ page, journeyUser: _user }) => {
-      const { personal, team, mine, teams } = await twoOrganizations(page);
+    async ({ page, journeyUser: _user, teamOrgs }) => {
+      const { personal, team, mine, teams } = await twoOrganizations(
+        page,
+        teamOrgs,
+      );
       const both = [mine, teams];
       await openLibrary(page);
       await expectListed(
@@ -157,28 +196,39 @@ test.describe("organizations journey: switching", () => {
         [mine],
         "the personal organization's Library should list its workflow",
       );
-      await page.evaluate(watchShownCards);
+      await watchCardsNow(page);
 
       const menu = await openOrgMenu(page);
-      // Every read of the list from the click on. The switch resets the
-      // app's cache twice, so the first read may be cut off by a second.
-      const reads: Request[] = [];
-      page.on("request", (request) => {
-        if (isLibraryListRead(request)) reads.push(request);
+      // What each read of the list answered, from the click on. The switch
+      // resets the app's cache twice, so the first read may be cut off by a
+      // second and answer nothing.
+      const answers: Promise<string[] | null>[] = [];
+      page.on("response", (response) => {
+        if (isLibraryListRead(response.request())) {
+          answers.push(entriesIn(response));
+        }
       });
       const answered = page.waitForResponse(
         (response) => isLibraryListRead(response.request()) && response.ok(),
       );
       await orgRow(menu, team).click();
       await answered;
-      await expectTicked(menu, [personal, team], team);
+      await expectMarkedActive(menu, [personal, team], team);
       await closeMenus(page);
+      const switched = await Promise.all(answers);
+      expect(
+        switched.length,
+        "the Library should read its list again after the switch",
+      ).toBeGreaterThan(0);
 
       const pinned = pinKnownFailure(
         SWITCH_CHANGES_NOTHING.bug,
-        "every read of the Library after the switch should name the team organization",
+        "every list the Library got after the switch should be the team organization's",
       );
-      expect(reads.map(orgNamedBy), pinned).toEqual(reads.map(() => team.id));
+      expect(
+        switched.map((ids) => whose(ids, mine, teams)),
+        pinned,
+      ).toEqual(switched.map(() => TEAMS_LIST));
 
       await expectListed(
         page,
@@ -186,14 +236,20 @@ test.describe("organizations journey: switching", () => {
         [teams],
         "the team organization's Library should list only its own workflow",
       );
+      const afterSwitch = await shownCards(page);
       expect(
-        staleShowings(await shownCards(page), team, mine, teams),
+        seenActive(afterSwitch, team),
+        "the watch should have seen the team organization active",
+      ).toBe(true);
+      expect(
+        staleShowings(afterSwitch, team, mine, teams),
         "the Library should clear the personal organization's workflow before the team's shows, and not bring it back",
       ).toEqual([]);
 
       // A reload: the page reads the active organization afresh, and its
       // first paint may come from the server.
-      await page.addInitScript(watchShownCards);
+      await watchCardsFromFirstPaint(page);
+      const beforeReload = answers.length;
       await page.reload();
       await expectListed(
         page,
@@ -201,14 +257,24 @@ test.describe("organizations journey: switching", () => {
         [teams],
         "after a reload, the team organization's Library should list only its workflow",
       );
+      const afterReload = await shownCards(page);
       expect(
-        timesShownIn(await shownCards(page), team, mine),
+        seenActive(afterReload, team),
+        "the watch should have seen the team organization active after the reload",
+      ).toBe(true);
+      expect(
+        timesShownIn(afterReload, team, mine),
         "the personal organization's workflow should never show while the reload paints",
       ).toBe(0);
+      const reloaded = await Promise.all(answers.slice(beforeReload));
       expect(
-        reads.map(orgNamedBy),
-        "every read of the Library, the reload's too, should name the team organization",
-      ).toEqual(reads.map(() => team.id));
+        reloaded.length,
+        "the Library should read its list after the reload",
+      ).toBeGreaterThan(0);
+      expect(
+        reloaded.map((ids) => whose(ids, mine, teams)),
+        "every list the Library got after the reload should be the team organization's",
+      ).toEqual(reloaded.map(() => TEAMS_LIST));
     },
   );
 });
@@ -221,15 +287,15 @@ test.describe("organizations journey: members", () => {
     {
       annotation: { type: "issue", description: SWITCH_CHANGES_NOTHING.issue },
     },
-    async ({ page, journeyUser: _owner, member }) => {
-      const { team, shared } = await sharedWorkflow(page, member);
+    async ({ page, journeyUser: _owner, teamOrgs, member }) => {
+      const { team, shared } = await sharedWorkflow(page, teamOrgs, member);
       const theirs = await personalOrg(member.page);
 
       await openLibrary(member.page);
       const menu = await openOrgMenu(member.page);
-      await expectTicked(menu, [theirs, team], theirs);
+      await expectMarkedActive(menu, [theirs, team], theirs);
       await orgRow(menu, team).click();
-      await expectTicked(menu, [theirs, team], team);
+      await expectMarkedActive(menu, [theirs, team], team);
       await closeMenus(member.page);
 
       const read = member.page.waitForResponse(isWorkflowRead(shared));
@@ -252,21 +318,37 @@ test.describe("organizations journey: members", () => {
     },
   );
 
-  test("a member removed from the organization loses it: it leaves their menu, their app goes back to their personal organization, and the organization's workflow link is refused cleanly", async ({
+  test("a member removed from the organization loses it: the API refuses them its workflow, it leaves their menu, their app goes back to their personal organization, and the workflow's link is refused cleanly", async ({
     page,
     journeyUser: _owner,
+    teamOrgs,
     member,
   }) => {
-    const { team, owner, shared } = await sharedWorkflow(page, member);
+    const { team, owner, shared } = await sharedWorkflow(
+      page,
+      teamOrgs,
+      member,
+    );
     const theirs = await personalOrg(member.page);
+    // Their own access, asked of the backend: the app can't reach the
+    // workflow even before the removal (#17533).
+    const asMember = await inOrg(member.page, team);
+    expect(
+      (await asMember.get(`/graphs/${shared.graphID}`)).status(),
+      "a member should be able to read the organization's shared workflow",
+    ).toBe(200);
 
     await openLibrary(member.page);
     const menu = await openOrgMenu(member.page);
     await orgRow(menu, team).click();
-    await expectTicked(menu, [theirs, team], team);
+    await expectMarkedActive(menu, [theirs, team], team);
     await closeMenus(member.page);
 
     await removeMember(owner, member);
+    expect(
+      (await asMember.get(`/graphs/${shared.graphID}`)).status(),
+      "the backend should refuse the removed member the organization's workflow",
+    ).toBe(403);
     await openLibrary(member.page);
     const after = await openOrgMenu(member.page);
     // The list has loaded once it shows their own organization.
@@ -275,7 +357,7 @@ test.describe("organizations journey: members", () => {
       orgRow(after, team),
       "the organization should leave the removed member's menu",
     ).toHaveCount(0);
-    await expectTicked(after, [theirs, team], theirs);
+    await expectMarkedActive(after, [theirs, team], theirs);
     await closeMenus(member.page);
 
     await member.page.goto(`/build?flowID=${shared.graphID}`);
@@ -284,6 +366,7 @@ test.describe("organizations journey: members", () => {
       "the builder should say the workflow can't be found",
     ).toBeVisible();
     await expect(member.page).toHaveURL(/\/library(\?|$)/);
+    await waitForLibraryList(member.page);
     await expect(member.page.getByText(shared.name)).toHaveCount(0);
   });
 });
@@ -294,9 +377,9 @@ test.describe("organizations journey: links", () => {
   test(
     "with the personal organization active, links to the team organization's workflow are refused cleanly, in the builder and on its Library page",
     { annotation: { type: "issue", description: ENTRY_IGNORES_ORG.issue } },
-    async ({ page, journeyUser: _user }) => {
+    async ({ page, journeyUser: _user, teamOrgs }) => {
       const stamp = uniqueStamp();
-      const team = await createTeamOrg(page, stamp);
+      const team = await teamOrgs.create(stamp);
       const teams = await createWorkflowIn(
         await inOrg(page, team),
         `Org journey ${stamp} Team`,
@@ -308,6 +391,7 @@ test.describe("organizations journey: links", () => {
         "the builder should say the workflow can't be found",
       ).toBeVisible();
       await expect(page).toHaveURL(/\/library(\?|$)/);
+      await waitForLibraryList(page);
       await expect(page.getByText(teams.name)).toHaveCount(0);
 
       const read = page.waitForResponse(isLibraryEntryRead(teams));
@@ -341,21 +425,33 @@ test.describe("organizations journey: making one", () => {
         "Create organization should open a dialog to make one",
       );
       await expect(
-        page.getByRole("dialog", { name: /organization/i }),
+        page.getByRole("dialog", { name: "Create organization", exact: true }),
         pinned,
-      ).toBeVisible({ timeout: 5_000 });
+      ).toBeVisible();
     },
   );
 });
 
-// ── Set-up only this journey does ──────────────────────────────────────
+// ── Set-up and reading only this journey does ──────────────────────────
+
+const TEAMS_LIST = "the team organization's";
+
+/** Whose workflows a list the Library got holds. */
+function whose(ids: string[] | null, personal: Workflow, team: Workflow) {
+  if (ids === null) return "unreadable";
+  if (ids.includes(personal.libraryAgentID)) {
+    return "the personal organization's";
+  }
+  if (ids.includes(team.libraryAgentID)) return TEAMS_LIST;
+  return "neither organization's";
+}
 
 /** The journey user's personal organization and a team one they own, with a
  * workflow made in each. */
-async function twoOrganizations(page: Page) {
+async function twoOrganizations(page: Page, teamOrgs: TeamOrgs) {
   const stamp = uniqueStamp();
   const personal = await personalOrg(page);
-  const team = await createTeamOrg(page, stamp);
+  const team = await teamOrgs.create(stamp);
   const [mine] = await createWorkflows(page, stamp, ["Personal"]);
   const teams = await createWorkflowIn(
     await inOrg(page, team),
@@ -366,9 +462,9 @@ async function twoOrganizations(page: Page) {
 
 /** A team organization the journey user owns, holding a workflow every
  * member may open, and `member` in it. */
-async function sharedWorkflow(page: Page, member: Person) {
+async function sharedWorkflow(page: Page, teamOrgs: TeamOrgs, member: Person) {
   const stamp = uniqueStamp();
-  const team = await createTeamOrg(page, stamp);
+  const team = await teamOrgs.create(stamp);
   const owner = await inOrg(page, team);
   const shared = await createWorkflowIn(owner, `Org journey ${stamp} Shared`);
   await addMember(owner, member);
