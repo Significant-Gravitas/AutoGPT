@@ -474,11 +474,15 @@ def tool_args_as_written(tool_name: str, args: dict[str, Any]) -> Iterator[None]
 
 
 def get_tool_args_as_written(tool_name: str) -> dict[str, Any] | None:
-    """What the model wrote for ``tool_name``'s call; None when the arguments
-    it was dispatched with are what it wrote. The name is checked, so a tool
-    this call dispatches in turn never reads this call's arguments."""
+    """What the model wrote for ``tool_name``'s call. An empty dict where a
+    layer above resolved another call's arguments, since this call's cannot be
+    vouched for either — a tool it dispatched in turn, or a replay. None where
+    nothing in this scope resolved anything, so the dispatched arguments are
+    what the model wrote."""
     written = _tool_args_as_written.get()
-    return written[1] if written and written[0] == tool_name else None
+    if written is None:
+        return None
+    return written[1] if written[0] == tool_name else {}
 
 
 def looks_like_sdk_tool_result_path(text: str) -> bool:

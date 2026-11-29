@@ -687,8 +687,8 @@ class BaseTool:
                 run_kwargs = {**run_kwargs, GATE_DECIDED: True}
 
         # What the model wrote, for the own-words exclusion: the SDK wrapper
-        # inlined any ``@@agptfile:``, and a replay's arguments were bound.
-        written = {} if args_already_bound() else get_tool_args_as_written(self.name)
+        # and a held call's replay each say what they resolved.
+        written = get_tool_args_as_written(self.name)
 
         # After the gates, so a refused call never looks to a turn-scoped gate
         # like the tool having run, and before the await, because the gates ask

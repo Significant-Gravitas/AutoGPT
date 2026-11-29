@@ -17,7 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
-from backend.copilot.context import replaying_bound_args, set_turn_unattended
+from backend.copilot.context import (
+    get_tool_args_as_written,
+    set_turn_unattended,
+    tool_args_as_written,
+)
 from backend.copilot.gate import ALLOW, Decision, held, reads
 from backend.copilot.gate import review as review_store
 from backend.copilot.gate.content import ContentVerdict
@@ -1868,6 +1872,15 @@ def test_a_rows_newer_call_keeps_the_budget_from_its_older_one():
         assert reads.own_words(session, {}) == ("n" * 300,)
 
 
+def test_arguments_too_long_for_the_lookback_are_not_decoded_into_it():
+    """Over-budget arguments stay one string and drop out whole. Decoded, each
+    field would fit and be excluded, and the read would be judged on less."""
+    session = _session()
+    session.messages = [_wrote("write_file", a="x" * 70, b="y" * 70, c="z" * 70)]
+    with patch(f"{_READS}._MAX_OWN_CHARS", 200):
+        assert reads.own_words(session, {"url": "u"}) == ("u",)
+
+
 def test_a_long_chat_still_leaves_out_its_own_words():
     filler = tuple(f"an earlier line the chat wrote, number {n}" for n in range(300))
     left = reads.without_own_words(
@@ -1901,21 +1914,49 @@ async def test_a_file_the_platform_inlined_is_not_the_chats_own_words(rows, tmp_
     assert row.payload["passage"] == _MARKER
 
 
-async def test_a_replayed_held_calls_bound_arguments_are_not_the_chats_own_words(rows):
-    """The card bound the arguments the gate resolved, file content inlined,
-    and the replay runs those rather than what the model wrote."""
+async def test_a_replays_arguments_are_not_the_chats_own_words(rows):
+    """A replay runs what the card bound, file content inlined, and says so
+    with an empty as-written dict."""
     tool = _Fetch(f"inputs: {_MARKER}")
-    tool.has_gate_subject = True
     with (
         patch(f"{_READS}.judge_content", _judge_holding(_MARKER)),
-        _no_action_gate(),
-        replaying_bound_args(True),
+        tool_args_as_written(tool.name, {}),
     ):
         result = await _call(tool, _session(), {"url": "u", "prompt": _MARKER})
 
     assert json.loads(result.output)["type"] == "approval_required"
     (row,) = rows.rows.values()
     assert row.payload["passage"] == _MARKER
+
+
+async def test_every_replay_says_so_whatever_the_card_bound():
+    """A call parked after the platform inlined its arguments is stored with
+    ``args_bound`` false, so the replay cannot read that flag to decide."""
+    seen: list[dict[str, Any] | None] = []
+
+    class _Replayed:
+        name = "web_fetch"
+
+        async def execute(self, *_args, **_kwargs):
+            seen.append(get_tool_args_as_written("web_fetch"))
+            return SimpleNamespace(success=True)
+
+    call = held.HeldCall(
+        review_id="r",
+        tool_name="web_fetch",
+        tool_call_id="c",
+        args={"url": "u"},
+        args_bound=False,
+    )
+
+    async def passthrough(user_id, call, row, invoke):
+        await invoke()
+        return "closed", ""
+
+    with patch.object(held, "_with_pass", passthrough):
+        await held._run("user-1", _session(), call, MagicMock(), _Replayed())
+
+    assert seen == [{}]
 
 
 def _judge_holding(*instructions: str) -> AsyncMock:

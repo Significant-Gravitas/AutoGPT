@@ -41,7 +41,7 @@ from backend.copilot.constants import (
     COPILOT_NODE_EXEC_ID_SEPARATOR,
     COPILOT_STEP_CARD_PREFIX,
 )
-from backend.copilot.context import replaying_bound_args
+from backend.copilot.context import replaying_bound_args, tool_args_as_written
 from backend.copilot.google_data_redaction import (
     is_google_call,
     is_google_output,
@@ -808,7 +808,12 @@ async def _run(
     tool: "BaseTool",
 ) -> tuple[Outcome, str]:
     async def invoke() -> tuple[bool, Callable[[], tuple[Outcome, str]]]:
-        with replaying_bound_args(call.args_bound):
+        # The card bound what runs, file content inlined, so none of its
+        # arguments are the chat's own words, bound flag or not.
+        with (
+            replaying_bound_args(call.args_bound),
+            tool_args_as_written(call.tool_name, {}),
+        ):
             result = await tool.execute(
                 user_id, session, call.tool_call_id, **call.args
             )

@@ -451,9 +451,10 @@ def test_a_turn_is_watched_until_the_executor_says_otherwise():
 
 
 def test_the_arguments_as_written_belong_to_the_tool_they_were_set_for():
-    """A tool a call dispatches in turn resolves its own arguments, so it must
-    not read the outer call's as what the model wrote."""
+    """A tool a call dispatches in turn ran on arguments that call resolved,
+    so it vouches for none of its own: an empty dict, never the outer call's
+    and never None, which would mean nothing had resolved anything."""
     with tool_args_as_written("run_capability", {"input": "@@agptfile:/p"}):
         assert get_tool_args_as_written("run_capability") == {"input": "@@agptfile:/p"}
-        assert get_tool_args_as_written("run_block") is None
+        assert get_tool_args_as_written("run_block") == {}
     assert get_tool_args_as_written("run_capability") is None

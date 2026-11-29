@@ -534,5 +534,6 @@ __all__ = [
     "refusal_message",
     "resolve_mode",
     "rule_on",
+    "typed_words",
     "unified_approvals",
 ]

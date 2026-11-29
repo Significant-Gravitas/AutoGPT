@@ -437,6 +437,8 @@ def without_own_words(text: str, own: tuple[str, ...]) -> str:
             if len(stretch.strip()) >= _MIN_OWN_STRETCH:
                 stretches[stretch.strip()] = None
     # A stretch whose opening window is not in the read is not in it either.
+    # Indexed before the replacements, so a stretch spanning an earlier
+    # replacement's join is missed: the exclusion weakens, never widens.
     windows = _windows(text) if len(stretches) > _INDEX_FROM else None
     # Longest first, so a whole passage goes before its own lines split it.
     for stretch in sorted(stretches, key=len, reverse=True):
