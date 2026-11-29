@@ -74,17 +74,40 @@ def get_environment_variables() -> Tuple[str, str, str, str, str]:
         sys.exit(1)
 
 
+# The check polls for as long as the slowest check runs, often more than half
+# an hour, so it makes a hundred or more requests. GitHub's API now and then
+# answers one with a 5xx or drops it; on 2026-11-29 one 502 failed a merge
+# group whose checks were all passing. Such a request is tried again. A 4xx
+# other than 429 says the request itself is wrong, so it still fails at once.
+RETRY_DELAYS = (5, 10, 20, 40)
+
+
+def is_transient(error: requests.RequestException) -> bool:
+    if isinstance(error, (requests.ConnectionError, requests.Timeout)):
+        return True
+    response = error.response
+    return response is not None and (
+        response.status_code >= 500 or response.status_code == 429
+    )
+
+
 def make_api_request(url: str, headers: Dict[str, str]) -> Tuple[Dict, Optional[str]]:
     """Make an API request and return its JSON and next-page URL."""
-    try:
-        print("Making API request to:", url)
-        response = requests.get(url, headers=headers, timeout=10)
-        response.raise_for_status()
-        next_url = response.links.get("next", {}).get("url")
-        return response.json(), next_url
-    except requests.RequestException as e:
-        print(f"Error: API request failed. {e}")
-        sys.exit(1)
+    retries = iter(RETRY_DELAYS)
+    while True:
+        try:
+            print("Making API request to:", url)
+            response = requests.get(url, headers=headers, timeout=10)
+            response.raise_for_status()
+            next_url = response.links.get("next", {}).get("url")
+            return response.json(), next_url
+        except requests.RequestException as e:
+            delay = next(retries, None) if is_transient(e) else None
+            if delay is None:
+                print(f"Error: API request failed. {e}")
+                sys.exit(1)
+            print(f"API request failed ({e}). Trying again in {delay} seconds...")
+            time.sleep(delay)
 
 
 def get_paginated_items(url: str, headers: Dict[str, str], item_key: str) -> List[Dict]:
@@ -246,9 +269,7 @@ def main():
             workflow_runs = get_paginated_items(
                 workflow_runs_endpoint, headers, "workflow_runs"
             )
-            _, all_others_passed = process_check_runs(
-                check_runs, workflow_runs, now
-            )
+            _, all_others_passed = process_check_runs(check_runs, workflow_runs, now)
             break
 
         print(
