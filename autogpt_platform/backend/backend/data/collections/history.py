@@ -18,13 +18,13 @@ from . import titles
 from .fields import stored_fields
 from .model import (
     DELETED_RECORD_DAYS,
-    MAX_CHANGE_VALUE_CHARS,
     MAX_CHANGES_PER_ROW,
     ChangeKind,
     CollectionField,
     FieldChange,
     FieldType,
     RowChange,
+    StoredChange,
     Writer,
 )
 
@@ -140,7 +140,9 @@ async def _record(
             "userId": row.userId,
             "writer": writer,
             "kind": kind,
-            "changes": SafeJson({k: v.model_dump() for k, v in changes.items()}),
+            "changes": SafeJson(
+                {k: v.model_dump(exclude_none=True) for k, v in changes.items()}
+            ),
             "rowTitle": titles.row_title(collection, row),
         }
     )
@@ -156,30 +158,35 @@ async def _record(
 async def _diff(
     tx: Any, old: dict[str, Any], new: dict[str, Any], collection: Collection
 ) -> dict[str, FieldChange]:
-    """Each field whose value differs, cut to size; a link keeps the titles it
-    named then, since a row it named may be gone by the time anyone reads it."""
+    """Each field whose value differs, whole; a link keeps the titles it named
+    then, since a row it named may be gone by the time anyone reads it."""
     fields = {f.name: f for f in stored_fields(collection.fields)}
     names = [n for n in dict.fromkeys([*old, *new]) if old.get(n) != new.get(n)]
     linked = [n for n in names if _is_link(fields.get(n))]
     ids = {i for n in linked for v in (old.get(n), new.get(n)) for i in _ids(v)}
     named = await titles.titles(tx, collection.userId, list(ids)) if ids else {}
-    return {
-        name: FieldChange(
-            old=_shown(fields.get(name), old.get(name), named),
-            new=_shown(fields.get(name), new.get(name), named),
-        )
-        for name in names
-    }
+    return {name: _change_of(fields.get(name), old, new, name, named) for name in names}
+
+
+def _change_of(
+    field: CollectionField | None,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    name: str,
+    named: dict[str, str],
+) -> FieldChange:
+    was, now = old.get(name), new.get(name)
+    shown_was, shown_now = _shown(field, was, named), _shown(field, now, named)
+    stored = (
+        StoredChange(old=was, new=now) if (shown_was, shown_now) != (was, now) else None
+    )
+    return FieldChange(old=shown_was, new=shown_now, stored=stored)
 
 
 def _shown(field: CollectionField | None, value: Any, named: dict[str, str]) -> Any:
     if _is_link(field) and value is not None:
         shown = [named.get(i, titles.UNTITLED) for i in _ids(value)]
         return shown if isinstance(value, list) else (shown[0] if shown else None)
-    if isinstance(value, str):
-        return value[:MAX_CHANGE_VALUE_CHARS]
-    if isinstance(value, list):
-        return [v[:MAX_CHANGE_VALUE_CHARS] if isinstance(v, str) else v for v in value]
     return value
 
 

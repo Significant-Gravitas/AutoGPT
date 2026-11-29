@@ -650,7 +650,7 @@ async def test_the_row_view_notes_and_history_through_the_routes_the_tool_and_a_
         "user",
     ]
     assert [(c["kind"], c["changes"]) for c in detail["history"]] == [
-        ("changed", {"amount": {"old": 3400, "new": 340}}),
+        ("changed", {"amount": {"old": 3400, "new": 340, "stored": None}}),
         ("created", detail["history"][1]["changes"]),
     ]
     history = (await http.get(f"{base}/rows/{row.id}/history")).json()

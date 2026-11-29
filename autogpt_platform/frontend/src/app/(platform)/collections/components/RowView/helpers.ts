@@ -8,6 +8,9 @@ import {
   type TableRow,
 } from "../CollectionTable/helpers";
 
+// History keeps whole values; a line shows the start of a long one.
+const SHOWN_CHARS = 200;
+
 export function rowHref(collectionID: string, rowID: string) {
   return `/collections/${collectionID}/rows/${rowID}`;
 }
@@ -71,5 +74,6 @@ function shown(column: TableColumn | undefined, value: unknown) {
     return Array.isArray(value) ? value.map(String).join(", ") : String(value);
   }
   const text = column ? cellText(column, value) : String(value);
+  if (text.length > SHOWN_CHARS) return `${text.slice(0, SHOWN_CHARS)}\u2026`;
   return text || "nothing";
 }
