@@ -53,7 +53,10 @@ _EXPECTED_SUBSTRINGS: dict[str, list[str]] = {
     "UNSUPPORTED_ARCH": ["architecture", "x86_64", "arm64"],
     "WRITE_UNCONFIRMED": ["FILE_WRITE", "FILE_STAT"],
     "FILE_TOO_LARGE": ["exceeded", "Chunk", "offset+length"],
-    "DEPENDENCY_MISSING": ["pipx install", "autogpt-local-executor"],
+    "DEPENDENCY_MISSING": [
+        "install the local executor again",
+        "local_executor/README.md#install-alpha",
+    ],
     "RECORDING_NOT_FOUND": ["No recording", "list_recordings"],
     "RECORDING_CHANNEL_UNAVAILABLE": [
         "capture channel isn't available",
@@ -304,18 +307,43 @@ class TestPlaceholderSubstitution:
             _make_shim(),
         )
         assert "pyserial" in out
-        assert "pipx install autogpt-local-executor[hardware]" in out
+        assert "the `hardware` extra" in out
         assert "SERIAL_OPEN" in out
+        assert "local_executor/README.md#install-alpha" in out
 
-    def test_dependency_missing_for_cua_driver_points_at_the_extra(self):
+    def test_dependency_missing_for_cua_driver_says_how_to_add_computer_use(self):
         out = translate_shim_error(
             "DEPENDENCY_MISSING",
             "cua-driver is not installed.",
             {"dependency": "cua-driver"},
             _make_shim(),
         )
-        assert "autogpt-local-executor[computer-use]" in out
+        # For an install made with the setup card's command, and for pipx.
+        assert "that command again with computer use included" in out
+        assert "`pipx inject`" in out
+        assert "local_executor/docs/COMPUTER_USE.md#turning-it-on" in out
         assert "autogpt-shim doctor" in out
+
+    @pytest.mark.parametrize(
+        "details",
+        [
+            {"dependency": "cua-driver"},
+            {"dep": "pyserial", "extra": "hardware", "op": "SERIAL_OPEN"},
+            {"dep": "pyserial"},
+            {},
+        ],
+    )
+    def test_dependency_missing_names_no_install_from_a_package_index(
+        self, details: dict
+    ):
+        """The local executor is on no package index, so `pipx install
+        autogpt-local-executor[...]` fails, and a script install has no pipx."""
+        out = translate_shim_error(
+            "DEPENDENCY_MISSING", "missing some package", details, _make_shim()
+        )
+        assert "pipx install" not in out
+        assert "pip install" not in out
+        assert "autogpt-local-executor[" not in out
 
     def test_dependency_missing_falls_back_to_passthrough_without_dep(self):
         out = translate_shim_error(
@@ -324,9 +352,9 @@ class TestPlaceholderSubstitution:
             {},
             _make_shim(),
         )
-        # No dep → passthrough message, but still mentions the install path.
+        # No dep → passthrough message, but still says where to look.
         assert "missing some package" in out
-        assert "pipx install autogpt-local-executor" in out
+        assert "local_executor/README.md#install-alpha" in out
 
     def test_dependency_missing_without_extra_uses_placeholder(self):
         out = translate_shim_error(
@@ -336,7 +364,7 @@ class TestPlaceholderSubstitution:
             _make_shim(),
         )
         assert "pyserial" in out
-        assert "[<extra>]" in out
+        assert "one of the extras" in out
 
 
 class TestPassthroughForUnknownCodes:

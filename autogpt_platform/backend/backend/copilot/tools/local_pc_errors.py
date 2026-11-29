@@ -282,15 +282,31 @@ def _file_too_large(
     )
 
 
+# Where the local executor's docs give the commands for an install made with
+# the setup card's script and for one made with pipx. The package is on no
+# package index, so a command that installs it by name can't work.
+_INSTALL_GUIDE = (
+    "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/"
+    "README.md#install-alpha"
+)
+_COMPUTER_USE_GUIDE = (
+    "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/"
+    "docs/COMPUTER_USE.md#turning-it-on"
+)
+
+
 def _dependency_missing(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
     if details.get("dependency") == "cua-driver":
         return (
             f"The local executor can't run cua-driver: {message or 'not installed'}. "
-            "Ask the user to reinstall it with "
-            "`pipx install 'autogpt-local-executor[computer-use]'` and run "
-            "`autogpt-shim doctor`."
+            "Computer use needs packages that the standard install leaves out, and "
+            "how the user adds them depends on how they installed the local "
+            "executor. If they used the install command from AutoGPT's Local PC "
+            "setup, they run that command again with computer use included; if "
+            f"they used pipx, they use `pipx inject`. {_COMPUTER_USE_GUIDE} gives "
+            "both commands. Then ask them to run `autogpt-shim doctor`."
         )
     dep = details.get("dep")
     extra = details.get("extra")
@@ -300,15 +316,18 @@ def _dependency_missing(
         # already specific (e.g. "Pillow is required for screenshots").
         return (
             f"The shim host is missing a runtime dependency for this op: "
-            f"{message or '<no detail>'}. Ask the user to install the "
-            "needed extra with `pipx install autogpt-local-executor[<extra>]`."
+            f"{message or '<no detail>'}. Ask the user to install the local "
+            f"executor again with the extra that provides it; {_INSTALL_GUIDE} "
+            "shows how, for the install command and for pipx."
         )
     op_clause = f" for {op}" if op else ""
-    extra_clause = f"[{extra}]" if extra else "[<extra>]"
+    extra_clause = f"the `{extra}` extra" if extra else "one of the extras"
     return (
         f"The shim host needs the '{dep}' Python package installed{op_clause}. "
-        f"Ask the user to run `pipx install autogpt-local-executor{extra_clause}` "
-        "to add it. Common extras: computer-use (cua-driver), hardware "
+        f"It comes with {extra_clause} of the local executor, which the standard "
+        "install leaves out. Ask the user to install the local executor again "
+        f"with that extra; {_INSTALL_GUIDE} shows how, for the install command "
+        "and for pipx. Common extras: computer-use (cua-driver), hardware "
         "(pyserial)."
     )
 
