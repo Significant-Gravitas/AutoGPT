@@ -82,7 +82,7 @@ test.describe("copilot stop journey", () => {
   test.beforeAll(requireScriptedModel);
 
   test(
-    "a reply stopped mid-stream ends at the Stop, with a correction sent right after",
+    "a correction sent right after Stop is answered, after the reply as it stopped",
     {
       annotation: [
         {
@@ -183,12 +183,47 @@ test.describe("copilot stop journey", () => {
         ].join("; "),
       });
 
-      // Whether the correction is answered with no error card is #16673's fix,
-      // asserted once that PR is in.
       expect(
-        replyEnd,
-        "the stopped reply's model stream should have ended",
-      ).toBe("cut");
+        [
+          answered ? null : "the correction was never answered",
+          errorCardsShown === 0 ? null : `${errorCardsShown} error card(s)`,
+          replyEnd === "cut" ? null : `the stopped reply was ${replyEnd}`,
+        ].filter(Boolean),
+        "the correction should be answered with no error card, and the stopped reply's model stream ended",
+      ).toEqual([]);
+      await expect
+        .poll(() => savedConversation(page, sessionID), {
+          message:
+            "the chat should save the stopped reply, the correction and its answer, once each and in order",
+        })
+        .toEqual([
+          ["user", firstMessage],
+          ["assistant", firstWords(ANSWER, wordsSaved)],
+          ["user", correction],
+          ["assistant", CORRECTION_ANSWER],
+        ]);
+      await page.reload();
+      await expect(
+        page
+          .getByRole("log")
+          .getByText(CORRECTION_ANSWER, { exact: true })
+          .first(),
+      ).toBeVisible();
+      await expectOnceEachInOrder(
+        page,
+        [
+          firstWords(ANSWER, wordsSaved),
+          STOPPED_CARD,
+          CORRECTION,
+          CORRECTION_ANSWER,
+        ],
+        "the reloaded chat should show the stopped reply, the correction and its answer",
+      );
+      expect(
+        answerWordsIn(await page.getByRole("log").innerText(), ANSWER),
+        "the reloaded chat should show the reply as it stopped",
+      ).toBe(wordsSaved);
+      expectEachTurnOnce(await readJournal(after.nonce), AFTER_STOP);
     },
   );
 
