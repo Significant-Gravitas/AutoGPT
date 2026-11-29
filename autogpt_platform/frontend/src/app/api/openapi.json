@@ -23365,6 +23365,12 @@
             "title": "Failed Total",
             "default": 0
           },
+          "completed_with_errors_total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Completed With Errors Total",
+            "default": 0
+          },
           "narrative": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Narrative"
@@ -23515,6 +23521,12 @@
           "trigger_source": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Trigger Source"
+          },
+          "failed_step_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed Step Count",
+            "default": 0
           }
         },
         "type": "object",
@@ -30430,6 +30442,11 @@
             "title": "Window Started At"
           },
           "completed_count": { "type": "integer", "title": "Completed Count" },
+          "completed_with_errors_count": {
+            "type": "integer",
+            "title": "Completed With Errors Count",
+            "default": 0
+          },
           "failed_count": { "type": "integer", "title": "Failed Count" },
           "routine_count": { "type": "integer", "title": "Routine Count" },
           "outcomes": {
@@ -30477,8 +30494,13 @@
           "id": { "type": "string", "title": "Id" },
           "status": {
             "type": "string",
-            "enum": ["completed", "failed"],
+            "enum": ["completed", "completed_with_errors", "failed"],
             "title": "Status"
+          },
+          "failed_step_count": {
+            "type": "integer",
+            "title": "Failed Step Count",
+            "default": 0
           },
           "title": { "type": "string", "title": "Title" },
           "summary": { "type": "string", "title": "Summary" },
@@ -30623,6 +30645,11 @@
           "completed_count": {
             "type": "integer",
             "title": "Completed Count",
+            "default": 0
+          },
+          "completed_with_errors_count": {
+            "type": "integer",
+            "title": "Completed With Errors Count",
             "default": 0
           },
           "failed_count": {

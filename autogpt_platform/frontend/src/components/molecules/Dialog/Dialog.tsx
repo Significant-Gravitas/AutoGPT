@@ -64,6 +64,7 @@ function Dialog({
           await config.handleClose();
           onClose?.();
         },
+        handleCloseAutoFocus: config.handleCloseAutoFocus,
       }}
     >
       {config.isLgScreenUp ? (

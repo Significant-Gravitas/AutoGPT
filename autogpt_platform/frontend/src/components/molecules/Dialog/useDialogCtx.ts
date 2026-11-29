@@ -13,6 +13,7 @@ export interface DialogCtx {
   variant: DialogVariant;
   handleOpen: () => void;
   handleClose: () => void;
+  handleCloseAutoFocus: (event: Event) => void;
   isOpen: boolean;
   isForceOpen: boolean;
   isLargeScreen: boolean;
@@ -30,5 +31,6 @@ export const DialogCtx = createContext<DialogCtx>({
   setContentMounted: () => undefined,
   handleOpen: () => undefined,
   handleClose: () => undefined,
+  handleCloseAutoFocus: () => undefined,
   styling: {},
 });
