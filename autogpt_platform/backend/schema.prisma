@@ -257,6 +257,7 @@ model User {
   CollectionRows        CollectionRow[]
   CollectionRowLinks    CollectionRowLink[]
   CollectionRowNotes    CollectionRowNote[]
+  CollectionDeletedRows CollectionDeletedRow[]
   CollectionRules       CollectionRule[]
   CollectionRuleFires   CollectionRuleFire[]
   PendingHumanReviews   PendingHumanReview[]
@@ -1553,10 +1554,14 @@ model Collection {
   recomputing Boolean @default(false)
   // Kept by triggers on CollectionRow, so every insert and delete counts.
   rowCount    Int     @default(0)
+  // Deleted rows still kept, kept by triggers likewise; they count toward the limit.
+  trashCount  Int     @default(0)
 
-  Rows    CollectionRow[]
-  Changes CollectionRowChange[]
-  Rules   CollectionRule[]
+  Rows        CollectionRow[]
+  Changes     CollectionRowChange[]
+  Rules       CollectionRule[]
+  Notes       CollectionRowNote[]
+  DeletedRows CollectionDeletedRow[]
 
   @@unique([userId, nameKey])
 }
@@ -1587,8 +1592,6 @@ model CollectionRow {
 
   LinksFrom CollectionRowLink[]   @relation("LinkFrom")
   LinksTo   CollectionRowLink[]   @relation("LinkTo")
-  Notes     CollectionRowNote[]
-  Changes   CollectionRowChange[]
 
   @@unique([collectionId, key])
   @@unique([collectionId, writeId])
@@ -1622,13 +1625,14 @@ model CollectionRowLink {
 }
 
 // A note on a row by the owner, Otto, an expert or a workflow. Never edited.
+// Not a relation to the row: a deleted row's notes are kept with it.
 model CollectionRowNote {
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
 
   rowId        String
-  Row          CollectionRow @relation(fields: [rowId], references: [id], onDelete: Cascade)
   collectionId String
+  Collection   Collection    @relation(fields: [collectionId], references: [id], onDelete: Cascade)
   userId       String
   User         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   // Same form as CollectionRow.writtenBy.
@@ -1643,9 +1647,9 @@ model CollectionRowChange {
   id String   @id @default(uuid())
   at DateTime @default(now())
 
-  // Null only on the "deleted" record, which outlives the row on its collection.
+  // Not a relation to the row: a deleted row's history is kept with it, and its
+  // "deleted" record outlives it. Null on a deletion recorded before that.
   rowId        String?
-  Row          CollectionRow? @relation(fields: [rowId], references: [id], onDelete: Cascade)
   collectionId String
   Collection   Collection     @relation(fields: [collectionId], references: [id], onDelete: Cascade)
   userId       String
@@ -1668,6 +1672,42 @@ model CollectionRowChange {
   @@index([collectionId, at])
   @@index([ruleCheck, at])
   @@index([runId])
+}
+
+// A deleted row, kept whole for 30 days so a restore brings it back under its
+// own id with the rows that went with it.
+model CollectionDeletedRow {
+  id        String   @id
+  deletedAt DateTime @default(now())
+
+  collectionId String
+  Collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  userId       String
+  User         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The row the delete named; a row that belonged to it and went with it names that row.
+  topId     String
+  top       Boolean
+  deletedBy String
+  runId     String?
+  rowTitle  String
+
+  key          String?
+  writeId      String?
+  data         Json     @default("{}")
+  sourceData   Json     @default("{}")
+  pending      Json     @default("{}")
+  manualFields String[] @default([])
+  writtenBy    String
+  revision     Int
+  createdAt    DateTime
+  updatedAt    DateTime
+  // Cells of rows that stayed that linked here: [{row_id, field, before}].
+  incoming     Json     @default("[]")
+
+  @@index([collectionId, top, deletedAt])
+  @@index([topId])
+  @@index([deletedAt])
 }
 
 // Runs a workflow from the owner's library when a row of the collection changes.

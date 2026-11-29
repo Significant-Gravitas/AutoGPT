@@ -5,12 +5,12 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from prisma.models import CollectionRowChange
+from prisma.models import CollectionDeletedRow, CollectionRowChange
 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, history, notes
+from . import db, history, notes, trash
 from .model import (
     CollectionError,
     CollectionNotFoundError,
@@ -135,9 +135,7 @@ async def test_a_record_keeps_long_text_whole(user_id: str, ledger: str):
     assert latest.changes["memo"].stored is None
 
 
-async def test_a_deleted_row_leaves_one_record_on_its_collection_for_30_days(
-    user_id: str, ledger: str
-):
+async def test_a_deleted_row_keeps_its_history_for_30_days(user_id: str, ledger: str):
     await db.write_rows(
         user_id, "Invoices", [{"invoice": "INV-8", "amount": 90}], writer=SYNC
     )
@@ -145,19 +143,24 @@ async def test_a_deleted_row_leaves_one_record_on_its_collection_for_30_days(
     assert row is not None
     assert await db.delete_rows(user_id, "Invoices", keys=["INV-7"], writer=SYNC) == 1
 
-    assert await CollectionRowChange.prisma().count(where={"rowId": row.id}) == 0
+    kept = await CollectionRowChange.prisma().find_many(where={"rowId": row.id})
+    assert sorted(c.kind for c in kept) == ["created", "deleted"]
     activity = await db.collection_activity(user_id, ledger)
     assert [(c.kind, c.row_title, c.row_id, c.writer) for c in activity][:1] == [
-        ("deleted", "INV-7", None, SYNC)
+        ("deleted", "INV-7", row.id, SYNC)
     ]
     assert {c.row_title for c in activity} == {"INV-7", "INV-8"}
 
-    await CollectionRowChange.prisma().update_many(
-        where={"collectionId": ledger, "rowId": None},
-        data={"at": datetime.now(UTC) - timedelta(days=31)},
+    month_ago = datetime.now(UTC) - timedelta(days=31)
+    await CollectionDeletedRow.prisma().update_many(
+        where={"id": row.id}, data={"deletedAt": month_ago}
     )
+    await CollectionRowChange.prisma().update_many(
+        where={"rowId": row.id}, data={"at": month_ago}
+    )
+    await trash.purge()
     activity = await db.collection_activity(user_id, ledger)
-    assert [c.kind for c in activity] == ["created"]
+    assert [(c.kind, c.row_title) for c in activity] == [("created", "INV-8")]
 
 
 async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):

@@ -15,7 +15,7 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
-from . import computed, history, limits
+from . import computed, history, limits, trash
 from .fields import FieldSet, coerce, key_text, stored_fields
 from .model import (
     CollectionError,
@@ -147,7 +147,8 @@ async def delete_rows(
         )
     doomed = ids | children
     readers = await _readers_of_doomed(tx, user_id, doomed)
-    await _clear_links_to(tx, user_id, doomed, writer, run_id)
+    tops = await _tops(tx, user_id, ids, doomed)
+    incoming = await _clear_links_to(tx, user_id, doomed, writer, run_id)
     going = found + (
         await CollectionRow.prisma(tx).find_many(
             where={"id": {"in": list(children)}, "userId": user_id}
@@ -157,21 +158,29 @@ async def delete_rows(
     )
     owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
     await history.deleted(tx, going, owners, writer, run_id)
+    await trash.keep(
+        tx,
+        going,
+        owners,
+        top_of=tops,
+        incoming=incoming,
+        writer=writer,
+        run_id=run_id,
+    )
     deleted = await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
-    reading = await collections_by_id(user_id, set(readers), tx)
-    for collection_id, stale in readers.items():
-        if collection_id in reading:
-            await computed.refresh_rows(
-                tx,
-                user_id,
-                reading[collection_id],
-                sorted(stale),
-                writer=writer,
-                cause=RuleCause(run_id=run_id),
-            )
+    await _refresh(tx, user_id, readers, writer, RuleCause(run_id=run_id))
     return deleted
+
+
+async def refresh_readers_of(
+    tx: Any, user_id: str, ids: set[str], *, writer: Writer
+) -> None:
+    """The formulas of the rows linked to or from *ids*, worked out again."""
+    await _refresh(
+        tx, user_id, await _readers_of_doomed(tx, user_id, ids), writer, RuleCause()
+    )
 
 
 async def linked_from(tx: Any, user_id: str, collection_id: str) -> list[str]:
@@ -319,7 +328,7 @@ async def _add_by_key(
     current = await Collection.prisma(tx).find_unique(where={"id": target.id})
     limits.refuse_when_full(
         target.name,
-        current.rowCount if current else 0,
+        limits.held(current) if current else 0,
         await limits.user_rows(tx, target.userId),
     )
     data = json.dumps({key_field.name: coerce(key_field, key)})
@@ -406,10 +415,55 @@ async def _readers_of_doomed(
     return readers
 
 
+async def _refresh(
+    tx: Any,
+    user_id: str,
+    readers: dict[str, set[str]],
+    writer: Writer,
+    cause: RuleCause,
+) -> None:
+    reading = await collections_by_id(user_id, set(readers), tx)
+    for collection_id, stale in readers.items():
+        if collection_id in reading:
+            await computed.refresh_rows(
+                tx,
+                user_id,
+                reading[collection_id],
+                sorted(stale),
+                writer=writer,
+                cause=cause,
+            )
+
+
+async def _tops(
+    tx: Any, user_id: str, ids: set[str], doomed: set[str]
+) -> dict[str, str]:
+    """Each row going with a deleted one, by the deleted row it belongs to."""
+    children = doomed - ids
+    if not children:
+        return {}
+    owned = await CollectionRowLink.prisma(tx).find_many(
+        where={"userId": user_id, "owns": True, "fromRowId": {"in": sorted(children)}}
+    )
+    parent: dict[str, str] = {}
+    for link in sorted(owned, key=lambda link: link.toRowId):
+        if link.toRowId in doomed:
+            parent.setdefault(link.fromRowId, link.toRowId)
+    tops: dict[str, str] = {}
+    for child in children:
+        at, seen = child, {child}
+        while at not in ids and parent.get(at) not in (None, *seen):
+            at = parent[at]
+            seen.add(at)
+        tops[child] = at if at in ids else min(ids)
+    return tops
+
+
 async def _clear_links_to(
     tx: Any, user_id: str, doomed: set[str], writer: Writer, run_id: str | None
-) -> None:
-    """Each row that stays drops the deleted rows from its link cells."""
+) -> dict[str, list[dict[str, Any]]]:
+    """Each row that stays drops the deleted rows from its link cells; per
+    deleted row, the cells that linked to it and what each held before."""
     pointing = await CollectionRowLink.prisma(tx).find_many(
         where={"userId": user_id, "toRowId": {"in": list(doomed)}}
     )
@@ -420,10 +474,12 @@ async def _clear_links_to(
     owners = await collections_by_id(
         user_id, {link.fromCollectionId for link in pointing}, tx
     )
+    before: dict[str, dict[str, Any]] = {}
     for row_id, names in gone.items():
         row = await CollectionRow.prisma(tx).find_unique(where={"id": row_id})
         if row is None or row.collectionId not in owners:
             continue
+        before[row_id] = _data(row)
         data, pending = _data(row), (
             dict(row.pending) if isinstance(row.pending, dict) else {}
         )
@@ -442,6 +498,17 @@ async def _clear_links_to(
                 "revision": {"increment": 1},
             },
         )
+    incoming: dict[str, list[dict[str, Any]]] = {}
+    for link in pointing:
+        if link.fromRowId in before:
+            incoming.setdefault(link.toRowId, []).append(
+                {
+                    "row_id": link.fromRowId,
+                    "field": link.field,
+                    "before": before[link.fromRowId].get(link.field),
+                }
+            )
+    return incoming
 
 
 async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:

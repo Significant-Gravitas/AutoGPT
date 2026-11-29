@@ -6191,6 +6191,82 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/collections/runs/{run_id}/rows": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List Run Rows",
+        "description": "The rows one workflow run wrote, and which of them it can still take back.",
+        "operationId": "list_collection_run_rows",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Run Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RunWrites" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/runs/{run_id}/undo": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Undo Run",
+        "description": "Deletes the rows the run added, puts back the values it changed and\nrestores the rows it deleted, for each row nothing else changed since.",
+        "operationId": "undo_collection_run",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Run Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/UndoResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/collections/{collection_id}": {
       "delete": {
         "tags": ["collections"],
@@ -6444,6 +6520,138 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/FileRef" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/history": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List History",
+        "description": "Every change and deletion in the collection, newest first.",
+        "operationId": "list_collection_history",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "writer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 120 },
+                { "type": "null" }
+              ],
+              "description": "One writer, or a kind: user, otto, expert, workflow or rule.",
+              "title": "Writer"
+            },
+            "description": "One writer, or a kind: user, otto, expert, workflow or rule."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 1024 },
+                { "type": "null" }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HistoryPage" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/history/{change_id}/put-back": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Put Back",
+        "description": "The values a change replaced, back in each cell that still holds what it wrote.",
+        "operationId": "put_back_collection_change",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "change_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Change Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PutBackResult" }
               }
             }
           },
@@ -7374,6 +7582,149 @@
                   "items": { "$ref": "#/components/schemas/LinkRef" },
                   "title": "Response Search Collection Titles"
                 }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/trash": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List Trash",
+        "description": "The rows deleted in the last 30 days, newest first.",
+        "operationId": "list_collection_trash",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 1024 },
+                { "type": "null" }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TrashPage" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/trash/{row_id}": {
+      "delete": {
+        "tags": ["collections"],
+        "summary": "Forget",
+        "description": "Deletes a deleted row for good, with the rows that went with it.",
+        "operationId": "forget_collection_row",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/trash/{row_id}/restore": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Restore",
+        "description": "The row back in place, with the rows that went with it.",
+        "operationId": "restore_collection_row",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RestoreResult" }
               }
             }
           },
@@ -25403,6 +25754,11 @@
             "title": "Row Count",
             "default": 0
           },
+          "deleted_rows": {
+            "type": "integer",
+            "title": "Deleted Rows",
+            "default": 0
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time",
@@ -27393,6 +27749,36 @@
         "type": "object",
         "required": ["success"],
         "title": "DeleteLinkResponse"
+      },
+      "DeletedRow": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Deleted At"
+          },
+          "deleted_by": { "type": "string", "title": "Deleted By" },
+          "values": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Values"
+          },
+          "with_rows": {
+            "type": "integer",
+            "title": "With Rows",
+            "default": 0
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": ["id", "title", "deleted_at", "deleted_by", "expires_at"],
+        "title": "DeletedRow"
       },
       "DeletionFeedbackRequest": {
         "properties": {
@@ -31960,6 +32346,27 @@
         "type": "object",
         "required": ["expert"],
         "title": "HireResult"
+      },
+      "HistoryPage": {
+        "properties": {
+          "changes": {
+            "items": { "$ref": "#/components/schemas/RowChange" },
+            "type": "array",
+            "title": "Changes"
+          },
+          "writers": {
+            "items": { "$ref": "#/components/schemas/WriterName" },
+            "type": "array",
+            "title": "Writers"
+          },
+          "next_cursor": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": ["changes"],
+        "title": "HistoryPage"
       },
       "HistoryRow": {
         "properties": {
@@ -38506,6 +38913,24 @@
         "required": ["endpoint"],
         "title": "PushUnsubscribeRequest"
       },
+      "PutBackResult": {
+        "properties": {
+          "row": { "$ref": "#/components/schemas/CollectionRowRecord" },
+          "put_back": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Put Back"
+          },
+          "skipped": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": ["row", "put_back"],
+        "title": "PutBackResult"
+      },
       "QueuePendingMessageRequest": {
         "properties": {
           "message": {
@@ -39429,6 +39854,17 @@
         "title": "ResponseType",
         "description": "Types of tool responses."
       },
+      "RestoreResult": {
+        "properties": {
+          "row_id": { "type": "string", "title": "Row Id" },
+          "title": { "type": "string", "title": "Title" },
+          "restored": { "type": "integer", "title": "Restored" },
+          "relinked": { "type": "integer", "title": "Relinked", "default": 0 }
+        },
+        "type": "object",
+        "required": ["row_id", "title", "restored"],
+        "title": "RestoreResult"
+      },
       "RestoreVersionRequest": {
         "properties": {
           "version_id": {
@@ -39625,7 +40061,10 @@
               "accepted",
               "link_cleared",
               "deleted",
-              "rule_ran"
+              "rule_ran",
+              "restored",
+              "relinked",
+              "put_back"
             ],
             "title": "Kind"
           },
@@ -39649,6 +40088,16 @@
           "library_agent_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Library Agent Id"
+          },
+          "can_put_back": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Can Put Back"
+          },
+          "restorable": {
+            "type": "boolean",
+            "title": "Restorable",
+            "default": false
           }
         },
         "type": "object",
@@ -39851,6 +40300,54 @@
         },
         "type": "object",
         "title": "RuleUpdate"
+      },
+      "RunWrite": {
+        "properties": {
+          "collection_id": { "type": "string", "title": "Collection Id" },
+          "collection_name": { "type": "string", "title": "Collection Name" },
+          "row_id": { "type": "string", "title": "Row Id" },
+          "row_title": { "type": "string", "title": "Row Title" },
+          "did": {
+            "type": "string",
+            "enum": ["added", "changed", "deleted"],
+            "title": "Did"
+          },
+          "fields": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Fields"
+          },
+          "undoable": { "type": "boolean", "title": "Undoable" },
+          "changed_since": {
+            "type": "boolean",
+            "title": "Changed Since",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "collection_id",
+          "collection_name",
+          "row_id",
+          "row_title",
+          "did",
+          "undoable"
+        ],
+        "title": "RunWrite"
+      },
+      "RunWrites": {
+        "properties": {
+          "rows": {
+            "items": { "$ref": "#/components/schemas/RunWrite" },
+            "type": "array",
+            "title": "Rows"
+          },
+          "total": { "type": "integer", "title": "Total" },
+          "undoable": { "type": "integer", "title": "Undoable" }
+        },
+        "type": "object",
+        "required": ["rows", "total", "undoable"],
+        "title": "RunWrites"
       },
       "RunningExecutionDetail": {
         "properties": {
@@ -44008,6 +44505,23 @@
         ],
         "title": "TransferResponse"
       },
+      "TrashPage": {
+        "properties": {
+          "rows": {
+            "items": { "$ref": "#/components/schemas/DeletedRow" },
+            "type": "array",
+            "title": "Rows"
+          },
+          "total": { "type": "integer", "title": "Total" },
+          "next_cursor": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": ["rows", "total"],
+        "title": "TrashPage"
+      },
       "TrialCheckoutRequest": {
         "properties": {
           "offer_token": {
@@ -44282,6 +44796,16 @@
         "required": ["message"],
         "title": "UnderstandingUpdatedResponse",
         "description": "Response for add_understanding tool."
+      },
+      "UndoResult": {
+        "properties": {
+          "deleted": { "type": "integer", "title": "Deleted", "default": 0 },
+          "put_back": { "type": "integer", "title": "Put Back", "default": 0 },
+          "restored": { "type": "integer", "title": "Restored", "default": 0 },
+          "skipped": { "type": "integer", "title": "Skipped", "default": 0 }
+        },
+        "type": "object",
+        "title": "UndoResult"
       },
       "UnifiedSearchResponse": {
         "properties": {
@@ -46424,6 +46948,15 @@
         "required": ["content"],
         "title": "WriteSummary",
         "description": "One line per envelope written by apply.py.\n\nCarries the durable Graphiti edge uuid so the eval / admin UI / the\nfuture inline chat-stream `dream.operations` event (P9 daydreaming)\ncan render or audit individual operations. ``edge_uuid`` is None\nwhen the underlying ``enqueue_episode`` call did not return one\n(FalkorDB unreachable, etc.) — we still record the attempted write."
+      },
+      "WriterName": {
+        "properties": {
+          "writer": { "type": "string", "title": "Writer" },
+          "label": { "type": "string", "title": "Label" }
+        },
+        "type": "object",
+        "required": ["writer", "label"],
+        "title": "WriterName"
       }
     },
     "securitySchemes": {
