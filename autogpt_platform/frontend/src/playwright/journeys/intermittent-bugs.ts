@@ -43,8 +43,15 @@ export const INTERMITTENT_BUGS: IntermittentBug[] = [
     //   45193348985);
     // - /build, a member opening a shared workflow from its link
     //   (/build?flowID=…): #17546's run 46242563089 and #17545's job
-    //   141294035299.
-    pages: /^(\/|\/home|\/tour|\/build)$/,
+    //   141294035299;
+    // - /share/<token>, a signed-out visitor opening a shared run, in the
+    //   run-sharing journey (#16180's run 46268055549), and
+    //   /share/chat/<token>, a shared chat, in the route crawl (run
+    //   46212654849);
+    // - /login, a signed-out visitor, in the route crawl (#17555's job
+    //   141388807685).
+    pages:
+      /^(\/|\/home|\/tour|\/build|\/login|\/share\/[^/]+|\/share\/chat\/[^/]+)$/,
     // A prefix of React's message: a production build adds a second, empty
     // argument ("418?args[]=HTML&args[]= for the full message").
     problem:

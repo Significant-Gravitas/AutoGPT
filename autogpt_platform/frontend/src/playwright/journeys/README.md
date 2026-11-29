@@ -116,7 +116,8 @@ product does what the user expects.
     pinned test that also notes one still fails on its pin alone, and a note
     excuses no other error.
   - #16925, React's hydration error #418 (`args[]=HTML`), is on the list,
-    for `/`, `/home`, `/tour` and `/build`. When the fix lands, drop the
+    for `/`, `/home`, `/tour`, `/build`, `/login` and the two share viewers,
+    `/share/<token>` and `/share/chat/<token>`. When the fix lands, drop the
     entry.
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put

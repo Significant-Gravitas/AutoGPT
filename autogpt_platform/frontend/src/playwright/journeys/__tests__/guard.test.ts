@@ -270,6 +270,7 @@ describe("an open intermittent bug's error", () => {
   const HYDRATION_HTML = hydrationError("args[]=HTML&args[]=");
   const APP = "http://localhost:3000";
   const SHARED_WORKFLOW = `${APP}/build?flowID=0f3b`;
+  const SHARE_TOKEN = "8563a595-6bdc-489b-8b71-be1d2baccf9b";
 
   function watching() {
     const { context, pageError, consoleError } = fakeContext();
@@ -300,9 +301,13 @@ describe("an open intermittent bug's error", () => {
     [`${APP}/home`, "/home"],
     [`${APP}/tour`, "/tour"],
     [`${APP}/build`, "/build"],
+    [`${APP}/login`, "/login"],
+    [`${APP}/share/${SHARE_TOKEN}`, `/share/${SHARE_TOKEN}`],
+    [`${APP}/share/chat/${SHARE_TOKEN}`, `/share/chat/${SHARE_TOKEN}`],
     // A query string or a hash leaves the page what it is.
     [SHARED_WORKFLOW, "/build"],
     [`${APP}/home?tab=recent#top`, "/home"],
+    [`${APP}/login?next=/build`, "/login"],
   ])(
     "is noted on %s, a page it has been seen on, by its path %s, once per report",
     async (url, path) => {
@@ -347,9 +352,12 @@ describe("an open intermittent bug's error", () => {
     // Longer than a listed page, or under one.
     `${APP}/builder`,
     `${APP}/tour/chat`,
+    `${APP}/share/${SHARE_TOKEN}/x`,
+    // The share folder itself, which is no viewer.
+    `${APP}/share`,
     // Any other page, even one whose query names a listed page.
     `${APP}/library`,
-    `${APP}/login?next=/build`,
+    `${APP}/marketplace?next=/build`,
   ])("still fails on %s, where it hasn't been seen", async (url) => {
     const { problems, notes } = await seenOn(url);
 

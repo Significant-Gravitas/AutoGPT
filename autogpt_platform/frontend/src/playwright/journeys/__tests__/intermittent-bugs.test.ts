@@ -24,6 +24,16 @@ describe("the intermittent bugs", () => {
     expect(noteIntermittentBug(HYDRATION_HTML, "")).toBeUndefined();
   });
 
+  it("know a share link by its own path, token and all", () => {
+    const run = "/share/8563a595-6bdc-489b-8b71-be1d2baccf9b";
+    const chat = "/share/chat/1f6e0c1a-4d1b-4e5c-9a43-0d7a9e6c2b17";
+    expect(noteIntermittentBug(HYDRATION_HTML, run)).toEqual(seen(run));
+    expect(noteIntermittentBug(HYDRATION_HTML, chat)).toEqual(seen(chat));
+    // Neither a page under a share link nor the share folder itself is one.
+    expect(noteIntermittentBug(HYDRATION_HTML, `${run}/x`)).toBeUndefined();
+    expect(noteIntermittentBug(HYDRATION_HTML, "/share")).toBeUndefined();
+  });
+
   it("each list pages of the app, matched whole", () => {
     const routes = listAppRoutes();
     for (const bug of INTERMITTENT_BUGS) {
@@ -31,8 +41,10 @@ describe("the intermittent bugs", () => {
       expect(bug.pages.flags + bug.problem.flags).not.toMatch(/[gy]/);
       const pages = routes.filter((route) => bug.pages.test(route));
       expect(pages, `#${bug.issue} lists no page of the app`).not.toEqual([]);
+      // A page whose last segment is a parameter (/share/[token]) has other
+      // values of it, so only a static last segment can be overrun.
       const around = pages.flatMap((page) => [
-        `${page}x`,
+        ...(/\]$/.test(page) ? [] : [`${page}x`]),
         `${page}/x`,
         `/x${page}`,
       ]);
