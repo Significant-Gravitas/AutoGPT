@@ -52,21 +52,28 @@ def sort_openapi(app: FastAPI) -> None:
 
 
 def _drop_unreachable_schemas(openapi_schema: dict[str, Any]) -> list[str]:
-    """Drop component schemas no path or other component reaches, directly or
-    through another schema. A field kept out of the schema (``SkipJsonSchema``)
-    still leaves its model's definition, which would publish state no answer
-    carries, and change the generated client whenever that state does.
+    """Drop component schemas no path, webhook or other component reaches,
+    directly or through another schema. A field kept out of the schema
+    (``SkipJsonSchema``) still leaves its model's definition, which would
+    publish state no answer carries, and change the generated client whenever
+    that state does.
 
     So the published document, and the client generated from it, carries a
     model only while some route's request or answer reaches it. A model the
     frontend needs that no route returns has to be put on one: added to
     ``components`` some other way, it is dropped here. Returns the names
-    dropped, which ``routes_test`` pins for the real app, so a model that
-    starts being dropped fails there before a client loses it."""
+    dropped, which tests pin for each app that publishes a document (the main
+    app in ``routes_test``, the external ones in ``published_documents_test``),
+    so a model that starts being dropped fails there before a client loses
+    it."""
     components = openapi_schema.get("components", {})
     schemas = components.get("schemas", {})
     roots = {k: v for k, v in components.items() if k != "schemas"}
-    pending = [*_schema_refs(openapi_schema.get("paths", {})), *_schema_refs(roots)]
+    pending = [
+        *_schema_refs(openapi_schema.get("paths", {})),
+        *_schema_refs(openapi_schema.get("webhooks", {})),
+        *_schema_refs(roots),
+    ]
     reached: set[str] = set()
     while pending:
         name = pending.pop()

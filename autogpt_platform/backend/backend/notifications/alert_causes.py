@@ -262,7 +262,8 @@ _SKIP_FIXES: dict[ScheduleProblem, str] = {
     "step_disabled": (
         "The schedule is kept and runs again once its workflow passes its checks. "
         "To run it sooner, replace the step and schedule the workflow again. "
-        "Then delete this schedule, or both will run once it passes."
+        "Then delete this schedule, or both schedules will run once its "
+        "workflow passes its checks."
     ),
 }
 

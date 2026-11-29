@@ -246,11 +246,11 @@ config = Config()
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
-_NOTICE_WRITE_ATTEMPTS = 3
+_RUNS_SKIPPED_WRITE_ATTEMPTS = 3
 # How long a notice's write may wait for a row another transaction holds, or
 # run, on PostgreSQL. It holds this process's jobstore lock meanwhile, which
 # every pause, resume, edit and tick here waits on.
-_NOTICE_WRITE_TIMEOUT_SECONDS = 5
+_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS = 5
 # How long the check of skipped-runs alerts waits on the database for the runs
 # their schedules started since: well inside the alert engine's own limit.
 _RUN_LOOKUP_TIMEOUT_SECONDS = 5
@@ -4500,7 +4500,9 @@ class Scheduler(AppService):
 
         A run that started since is the schedule working again, even when its
         release of the notice never landed: that notice is released here, so
-        a skip after it starts a new period and tells its owner again.
+        a skip after it starts a new period and tells its owner again. So
+        this writes as well as reads, the release only: one a run would have
+        sent, which is safe to send again, as is asking again.
 
         The notices are read last, after the database, so each answer is as
         of a moment as close to the send as this call can make it."""
@@ -4585,9 +4587,9 @@ class Scheduler(AppService):
         run time a tick wrote, is never written back over.
 
         Losing every attempt is no answer, not a refusal: it raises, as a
-        write that waited out ``_NOTICE_WRITE_TIMEOUT_SECONDS`` does, and the
-        caller handles it as a call that got no answer."""
-        for _ in range(_NOTICE_WRITE_ATTEMPTS):
+        write that waited out ``_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS`` does, and
+        the caller handles it as a call that got no answer."""
+        for _ in range(_RUNS_SKIPPED_WRITE_ATTEMPTS):
             with self._jobstore_locked():
                 try:
                     job, info, read = self._stored_graph_job(schedule_id, user_id)
@@ -4606,14 +4608,14 @@ class Scheduler(AppService):
                     self._execution_store(),
                     job,
                     read,
-                    timeout=_NOTICE_WRITE_TIMEOUT_SECONDS,
+                    timeout=_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS,
                 )
             if written:
                 self._invalidate_jobs_cache()
                 return True
         raise ConflictError(
             f"The skipped-runs notice of schedule #{schedule_id} changed under "
-            f"each of {_NOTICE_WRITE_ATTEMPTS} writes; none landed"
+            f"each of {_RUNS_SKIPPED_WRITE_ATTEMPTS} writes; none landed"
         )
 
     def _stored_graph_job(

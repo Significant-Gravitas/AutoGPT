@@ -138,7 +138,8 @@ def test_a_replaced_step_warns_the_old_schedule_would_run_too():
     assert cause.body.endswith(
         "The schedule is kept and runs again once its workflow passes its "
         "checks. To run it sooner, replace the step and schedule the workflow "
-        "again. Then delete this schedule, or both will run once it passes."
+        "again. Then delete this schedule, or both schedules will run once its "
+        "workflow passes its checks."
     )
     assert "back on" not in cause.body
 

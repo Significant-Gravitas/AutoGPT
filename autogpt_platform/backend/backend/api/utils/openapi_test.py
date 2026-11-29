@@ -25,3 +25,18 @@ def test_a_schema_nothing_reaches_is_dropped_and_every_reached_one_kept():
     _drop_unreachable_schemas(document)
 
     assert sorted(document["components"]["schemas"]) == ["A", "B", "D", "Err"]
+
+
+def test_a_schema_only_a_webhook_reaches_is_kept():
+    """OpenAPI 3.1 lists webhooks beside the paths, and a webhook's payload is
+    as much a part of the published API as a route's answer."""
+    ref = "#/components/schemas/"
+    payload = {"content": {"application/json": {"schema": {"$ref": f"{ref}Ran"}}}}
+    document = {
+        "paths": {},
+        "webhooks": {"ran": {"post": {"requestBody": payload}}},
+        "components": {"schemas": {"Ran": {"type": "object"}, "Left": {}}},
+    }
+
+    assert _drop_unreachable_schemas(document) == ["Left"]
+    assert list(document["components"]["schemas"]) == ["Ran"]
