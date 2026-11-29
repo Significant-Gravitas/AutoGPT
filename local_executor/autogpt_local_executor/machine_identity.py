@@ -399,9 +399,9 @@ def _entry(file: platform_info.MachineIdentifierFile, machine_id: str, seed: byt
 
 
 def _kept_entries(seed: bytes) -> list[dict[str, Any]]:
-    """The entries kept under `seed`, oldest first. None for no file, one
-    that can't be read, or one that isn't what this writes; an entry made
-    under another stored value, or changed since, is left out."""
+    """The entries kept under `seed`, oldest first. There are none for no
+    file, one that can't be read, or one that isn't what this writes; an
+    entry made under another stored value, or changed since, is left out."""
     try:
         kept = json.loads(kept_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):

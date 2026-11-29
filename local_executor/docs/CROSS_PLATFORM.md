@@ -376,8 +376,10 @@ could never read has nothing kept for it, so it counts as no identifier, as
 before; that also keeps two computers that share a home folder apart, since
 each finds its own file. An entry is bound to the stored value it was made
 under, so deleting `machine-id-seed` for a new ID leaves nothing to take
-the old ID from. A registry value on Windows that the account may no
-longer read is not covered: it still counts as no identifier.
+the old ID from. Two cases are not covered, and still count as no
+identifier: a file whose status the system won't give either (a sandbox
+that hides it altogether), since there is then nothing to tell the file
+by, and a registry value on Windows that the account may no longer read.
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
