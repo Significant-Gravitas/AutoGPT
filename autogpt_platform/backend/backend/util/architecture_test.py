@@ -173,7 +173,6 @@ _GLOBAL_CLOCK_PATCH_TARGETS = frozenset(
 # count below it fails the staleness check, so a fixed site lowers the number.
 _GLOBAL_CLOCK_PATCH_OFFENDERS = {
     "blocks/rss_test.py asyncio.sleep": 2,
-    "notifications/checkout_backfill_test.py asyncio.sleep": 6,
 }
 
 

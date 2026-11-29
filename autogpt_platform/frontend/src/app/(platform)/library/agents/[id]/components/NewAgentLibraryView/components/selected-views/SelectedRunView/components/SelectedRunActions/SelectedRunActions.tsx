@@ -1,17 +1,11 @@
 import { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
-import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { Button } from "@/components/atoms/Button/Button";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
-import { RunAgentModal } from "../../../../modals/RunAgentModal/RunAgentModal";
 import { AgentActionsDropdown } from "../../../AgentActionsDropdown";
 import { SelectedActionsWrap } from "../../../SelectedActionsWrap";
 import { ShareRunButton } from "../../../ShareRunButton/ShareRunButton";
-import { CreateTemplateModal } from "../CreateTemplateModal/CreateTemplateModal";
-import { DeletedKeysNotice } from "./components/DeletedKeysNotice";
-import { RunVersionErrorDialog } from "./components/RunVersionErrorDialog";
-import { RERUN_FORM_TITLE } from "./helpers";
-import { useSelectedRunActions } from "./useSelectedRunActions";
+import type { useSelectedRunActions } from "./useSelectedRunActions";
 import {
   Album01Icon,
   CornerLeftUpIcon,
@@ -24,42 +18,28 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 type Props = {
   agent: LibraryAgent;
   run: GraphExecution | undefined;
-  onSelectRun?: (id: string) => void;
-  onScheduleCreated?: (schedule: GraphExecutionJobInfo) => void;
+  // From the run's view, which renders the dialogs these buttons open
+  actions: ReturnType<typeof useSelectedRunActions>;
   onClearSelectedRun?: () => void;
 };
 
 export function SelectedRunActions({
   agent,
   run,
-  onSelectRun,
-  onScheduleCreated,
+  actions,
   onClearSelectedRun,
 }: Props) {
   const {
     canRunManually,
     handleRunAgain,
-    rerunForm,
-    rerunAgent,
     isOpeningRerunForm,
-    hasRerunVersionError,
-    isRetryingRerunVersion,
-    retryRerunVersion,
-    handleRerunFormOpenChange,
     handleStopRun,
     isRunningAgain,
     canStop,
     isStopping,
     openInBuilderHref,
-    handleCreateTemplate,
-    isCreateTemplateModalOpen,
     setIsCreateTemplateModalOpen,
-  } = useSelectedRunActions({
-    agentGraphId: agent.graph_id,
-    run: run,
-    agent: agent,
-    onSelectRun: onSelectRun,
-  });
+  } = actions;
 
   const isRunning = run?.status === "RUNNING";
   const isRerunBusy = isRunningAgain || isOpeningRerunForm;
@@ -94,29 +74,6 @@ export function SelectedRunActions({
           )}
         </Button>
       ) : null}
-      {rerunForm && rerunAgent ? (
-        <RunAgentModal
-          agent={rerunAgent}
-          title={RERUN_FORM_TITLE}
-          controlled={{ isOpen: true, set: handleRerunFormOpenChange }}
-          notice={<DeletedKeysNotice deletedKeys={rerunForm.deletedKeys} />}
-          initialInputValues={rerunForm.inputs}
-          initialInputCredentials={rerunForm.credentials}
-          fieldsToPick={rerunForm.fieldsToPick}
-          keepsSkippedCredentials
-          onRunCreated={(execution) => onSelectRun?.(execution.id)}
-          onScheduleCreated={onScheduleCreated}
-        />
-      ) : null}
-      {rerunForm && hasRerunVersionError ? (
-        <RunVersionErrorDialog
-          version={run.graph_version}
-          deletedKeys={rerunForm.deletedKeys}
-          isRetrying={isRetryingRerunVersion}
-          onRetry={retryRerunVersion}
-          onOpenChange={handleRerunFormOpenChange}
-        />
-      ) : null}
       {canStop ? (
         <Button
           variant="destructive"
@@ -147,23 +104,15 @@ export function SelectedRunActions({
         shareToken={run.share_token}
       />
       {canRunManually && (
-        <>
-          <Button
-            variant="icon"
-            size="icon"
-            aria-label="Save task as template"
-            onClick={() => setIsCreateTemplateModalOpen(true)}
-            title="Create template"
-          >
-            <Icon icon={Album01Icon} size={18} />
-          </Button>
-          <CreateTemplateModal
-            isOpen={isCreateTemplateModalOpen}
-            onClose={() => setIsCreateTemplateModalOpen(false)}
-            onCreate={handleCreateTemplate}
-            run={run}
-          />
-        </>
+        <Button
+          variant="icon"
+          size="icon"
+          aria-label="Save task as template"
+          onClick={() => setIsCreateTemplateModalOpen(true)}
+          title="Create template"
+        >
+          <Icon icon={Album01Icon} size={18} />
+        </Button>
       )}
       <AgentActionsDropdown
         agent={agent}

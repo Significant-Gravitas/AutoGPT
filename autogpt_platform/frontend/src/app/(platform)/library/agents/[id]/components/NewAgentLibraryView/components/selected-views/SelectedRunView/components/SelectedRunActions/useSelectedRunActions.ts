@@ -57,15 +57,22 @@ export function useSelectedRunActions({
   });
 
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [isCreateTemplateModalOpen, setIsCreateTemplateModalOpen] =
-    useState(false);
+  // The run Create Template was opened for
+  const [templateRunId, setTemplateRunId] = useState<string | null>(null);
   // The run form a rerun opens to replace the run's deleted keys
   const [rerunForm, setRerunForm] = useState<RerunForm | null>(null);
   // The user's keys are being read again, to confirm one is gone
   const [isConfirmingDeletedKeys, setIsConfirmingDeletedKeys] = useState(false);
   // A refusal can come back after the user moved to another run. Its form is
-  // dropped: it would hold one run's inputs on the other's version.
+  // dropped: it would hold one run's inputs on the other's version. A
+  // template being saved from one run closes too.
   if (rerunForm && rerunForm.runId !== run?.id) setRerunForm(null);
+  if (templateRunId && templateRunId !== run?.id) setTemplateRunId(null);
+  const isCreateTemplateModalOpen = templateRunId !== null;
+
+  function setIsCreateTemplateModalOpen(open: boolean) {
+    setTemplateRunId(open && run ? run.id : null);
+  }
   // It reruns the workflow version the run ran, read when it isn't the current one
   const runVersion = useRunVersionAgent({
     agent,
