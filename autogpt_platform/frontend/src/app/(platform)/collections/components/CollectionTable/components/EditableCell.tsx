@@ -41,8 +41,12 @@ export function EditableCell({
   const label = `${column.field} of ${rowLabel}`;
   const pending = row.pending?.[column.field];
   const numeric = column.type === "number";
+  const formula = column.formula;
   return (
-    <div className={cn("flex flex-col gap-1", numeric && "items-end")}>
+    <div
+      className={cn("flex flex-col gap-1", numeric && "items-end")}
+      title={formula ? `= ${formula}` : undefined}
+    >
       {column.type === "link" ? (
         <LinkCell
           column={column}
@@ -56,7 +60,7 @@ export function EditableCell({
           column={column}
           value={value}
           label={label}
-          readOnly={readOnly}
+          readOnly={readOnly || Boolean(formula)}
           multiline={multiline && column.type === "text"}
           onSave={onSave}
         />

@@ -11,11 +11,13 @@ from pydantic import BaseModel, Field
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
 
-from . import links
+from . import computed, links
 from .fields import FieldSet, check_field_name, check_key_field, key_text, stored_fields
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
+    MAX_FORMULA_CHARS,
+    MAX_FORMULAS,
     MAX_NAME_CHARS,
     CollectionError,
     CollectionField,
@@ -36,6 +38,11 @@ class TypeChange(BaseModel):
     type: FieldType
 
 
+class FormulaChange(BaseModel):
+    field: FieldName
+    formula: str = Field(min_length=1, max_length=MAX_FORMULA_CHARS)
+
+
 class SchemaChange(BaseModel):
     rename: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_CHARS)
     add_fields: list[FieldSpec] = Field(default_factory=list, max_length=MAX_FIELDS)
@@ -48,12 +55,23 @@ class SchemaChange(BaseModel):
         default_factory=list, max_length=MAX_FIELDS
     )
     change_types: list[TypeChange] = Field(default_factory=list, max_length=MAX_FIELDS)
+    change_formulas: list[FormulaChange] = Field(
+        default_factory=list, max_length=MAX_FORMULAS
+    )
     title_field: str | None = Field(
         default=None,
         max_length=MAX_FIELD_NAME_CHARS,
         description="The field a row is shown by where it is linked.",
     )
     clear_title: bool = False
+
+    def recomputes(self) -> bool:
+        """Whether the change can move a formula's value in rows already there."""
+        return bool(
+            self.change_formulas
+            or self.change_types
+            or any(spec.formula for spec in self.add_fields)
+        )
 
 
 async def apply_schema_change(
@@ -96,10 +114,20 @@ async def apply_schema_change(
                 tx, user_id, spec, self_id=locked.id, self_name=locked.name
             )
         )
+    for edit in change.change_formulas:
+        field = fields.require(edit.field)
+        if not field.formula:
+            raise CollectionError(
+                f"'{field.name}' isn't a formula field; add a formula field instead"
+            )
+        field.formula = edit.formula.strip()
+        fields.changed = True
     if change.clear_key:
         key_field = None
     if change.key_field:
         key_field = check_key_field(fields, change.key_field)
+    name = " ".join(change.rename.split()) if change.rename else locked.name
+    await computed.check_change(tx, user_id, locked.id, name, fields)
     if change.clear_title:
         title_field = None
     if change.title_field:
@@ -157,6 +185,10 @@ async def _retype(
     to: FieldType,
 ) -> None:
     """Every row's value converted to *to*, refused while any would lose data."""
+    if field.formula:
+        raise CollectionError(
+            f"'{field.name}' takes its type from its formula; change the formula instead"
+        )
     if field.type is to:
         return
     if FieldType.LINK in (field.type, to):

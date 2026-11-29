@@ -69,6 +69,7 @@ async def resolve_collection(
         "collection_id": source.id,
         "collection_name": source.name,
         "paused_rules": await source.paused_rules(user_id),
+        "recomputing": source.recomputing,
     }
     if isinstance(section, CollectionTableSection):
         return await _table(
@@ -323,6 +324,7 @@ def _column(field: CollectionField) -> PageTableColumn:
         unit=field.unit,
         target=field.target,
         many=field.many,
+        formula=field.formula,
     )
 
 

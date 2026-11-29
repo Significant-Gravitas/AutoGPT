@@ -7,10 +7,13 @@ from pydantic import BaseModel, Field, ValidationError
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
 from backend.copilot.model import ChatSession
+from backend.data.collections.formula import ALLOWED as FORMULA_ALLOWED
 from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_CONDITIONS,
     MAX_FIELDS,
+    MAX_FORMULA_CHARS,
+    MAX_FORMULAS,
     MAX_ROW_BYTES,
     MAX_ROWS,
     OTTO,
@@ -439,7 +442,7 @@ def catalogue() -> dict[str, Any]:
             "list": "Your collections, their fields and row counts.",
             "describe": "One collection's fields and its newest rows.",
             "create": "collection, fields [{name, type, options?, unit?, target?, "
-            "many?, owns?}], key_field?",
+            "many?, owns?, formula?}], key_field?",
             "add": "collection, rows, match_on_key?, create_missing_links?; makes "
             "the collection and any new field on first use",
             "update": "collection, key or row_id, values",
@@ -452,8 +455,8 @@ def catalogue() -> dict[str, Any]:
             "belong to them go too",
             "change_schema": "collection, change {rename?, add_fields?, "
             "remove_fields?, rename_fields [{field, to}]?, change_types "
-            "[{field, type}]?, key_field?, clear_key?, title_field?}; asks the user "
-            "first",
+            "[{field, type}]?, change_formulas [{field, formula}]?, key_field?, "
+            "clear_key?, title_field?}; asks the user first",
             "delete_collection": "collection; asks the user first",
             "rules": "collection; its rules, and why any is paused",
             "set_rule": "collection, rule {name, event: row_added | field_changed "
@@ -486,12 +489,17 @@ def catalogue() -> dict[str, Any]:
             "fields": MAX_FIELDS,
             "row_bytes": MAX_ROW_BYTES,
             "rows_per_call": MAX_ROWS_PER_CALL,
+            "formulas": MAX_FORMULAS,
+            "formula_chars": MAX_FORMULA_CHARS,
         },
         "notes": [
             "Dates are 2026-11-22 or 2026-11-22T14:00:00Z; last_days and "
             "next_days take a number of days as value.",
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
+            "A field with a formula is worked out on every write and stored, so it "
+            "filters, sorts and sums like its type; nothing writes it. "
+            + FORMULA_ALLOWED,
             "A link field points at rows of another collection (target, by name): "
             "write the other row's key or id, a list when many; a row reads back "
             "with links {field: [{id, title}]}. With owns, its rows belong to the "

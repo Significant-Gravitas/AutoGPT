@@ -43,7 +43,16 @@ export function FieldsPanel({ collectionID, fields }: Props) {
         {fields.map((field) => (
           <li key={field.name} className="flex items-center gap-2">
             <FieldName field={field} onRename={panel.rename} />
-            {field.type === "link" ? (
+            {field.formula ? (
+              <Text
+                variant="small"
+                tone="secondary"
+                className="min-w-0 flex-1 truncate"
+                title={`= ${field.formula}`}
+              >
+                {TYPE_LABELS[field.type]} = {field.formula}
+              </Text>
+            ) : field.type === "link" ? (
               <Text variant="small" tone="secondary" className="w-36 shrink-0">
                 {TYPE_LABELS.link}
               </Text>
