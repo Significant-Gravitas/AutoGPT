@@ -45,7 +45,9 @@ already has as it is, at whatever version, and still reports success: a
 cua-driver of another version, which the shim refuses, would still be
 there afterwards. With it, that driver is replaced by the pinned one. A
 package that was already as named is installed once more, which takes a
-moment and changes nothing.
+moment. The driver is named by its exact version, so it comes back the
+same. The macOS packages are named by their least version (`>=10.0`), so
+running the command again can bring a newer release of them.
 
 Two ways that look simpler change what is installed, now or later:
 

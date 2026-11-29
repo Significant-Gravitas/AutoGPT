@@ -74,9 +74,10 @@ def computer_use_install(platform: str | None = None) -> str:
     refuses, was still there after the hint. With it pipx has each named
     package installed whatever is there (pip's --force-reinstall), so one
     that was already as named is fetched and installed once more, which
-    takes a moment and changes nothing. docs/COMPUTER_USE.md says the
-    same, and tests/test_install_hint.py holds the hint to it, with pipx
-    itself.
+    takes a moment. The driver, named by its exact version, comes back the
+    same; the macOS packages, named by their least version, can come back
+    as a newer release. docs/COMPUTER_USE.md says the same, and
+    tests/test_install_hint.py holds the hint to it, with pipx itself.
 
     Double quotes, which cmd.exe, PowerShell and POSIX shells all take
     (the text has no $, backtick or !, and `>` and `=` inside them are
