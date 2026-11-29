@@ -289,6 +289,9 @@ class PageCollectionNumbers(_CollectionSourced):
 
 class PageCollectionActivity(_CollectionSourced):
     kind: Literal["collection_activity"]
+    columns: list[PageTableColumn] = Field(
+        description="Every field, so a change reads as it does in the row's history."
+    )
     changes: list[RowChange]
 
 
