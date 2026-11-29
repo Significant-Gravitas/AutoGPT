@@ -65,9 +65,7 @@ class TypedPostmarkClient(PostmarkClient):
 class EmailSender:
     def __init__(self):
         if settings.secrets.postmark_server_api_token:
-            api_url = settings.config.postmark_api_url
-            if api_url != POSTMARK_DEFAULT_API_URL:
-                logger.warning(f"Postmark API requests go to {api_url}, not Postmark")
+            api_url = _postmark_api_url()
             self.postmark = TypedPostmarkClient(
                 server_token=settings.secrets.postmark_server_api_token,
                 # postmarker defaults to no timeout, which hands `requests` an
@@ -258,6 +256,24 @@ def _is_hosted_production() -> bool:
         settings.config.app_env == AppEnvironment.PRODUCTION
         and settings.config.behave_as == BehaveAs.CLOUD
     )
+
+
+def _postmark_api_url() -> str:
+    """Where both Postmark clients send. Hosted production sends only to
+    Postmark itself: any other root, https or not, would be handed the server
+    token and every reset and verification link, so the notification service
+    refuses to start. Other installs may name a relay or a fake."""
+    api_url = settings.config.postmark_api_url
+    if api_url == POSTMARK_DEFAULT_API_URL:
+        return api_url
+    if _is_hosted_production():
+        raise MissingConfigError(
+            f"POSTMARK_API_URL must be Postmark's own API ({POSTMARK_DEFAULT_API_URL})"
+            " in production (APP_ENV=prod, BEHAVE_AS=cloud): any other root would"
+            " be sent the server token and every auth email. Unset it."
+        )
+    logger.warning("Postmark API requests go to %s, not Postmark", api_url)
+    return api_url
 
 
 def _suppress_preview_email(user_email: str) -> bool:

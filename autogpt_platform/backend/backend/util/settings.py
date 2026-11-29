@@ -1,11 +1,11 @@
 import functools
+import ipaddress
 import json
 import logging
 import os
 import re
 from enum import Enum
 from typing import Any, Dict, Generic, List, Literal, Self, Set, Tuple, Type, TypeVar
-from urllib.parse import urlparse
 
 from pydantic import (
     AliasChoices,
@@ -44,6 +44,31 @@ _SERVICE_NAME = "MainProcess"
 
 # The Postmark REST API, the same root postmarker defaults to.
 POSTMARK_DEFAULT_API_URL = "https://api.postmarkapp.com/"
+# A POSTMARK_API_URL as written: a host of letters, digits, ".", "-" and "_"
+# (a compose service name, such as the journeys stack's scripted_model) or a
+# bracketed IPv6 address, an optional port and an optional "/". ASCII only:
+# without re.ASCII, IGNORECASE lets the long s (U+017F) and the Kelvin sign
+# (U+212A) match [a-z].
+_POSTMARK_ROOT = re.compile(
+    r"(?P<scheme>https?)://(?P<host>[a-z0-9._-]+|\[[0-9a-f:.]+\])"
+    r"(?::(?P<port>[0-9]{1,5}))?/?",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+def _is_plain_host(host: str) -> bool:
+    """A host name with no empty label, or a bracketed IPv6 address."""
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return False
+        return True
+    return all(host.removesuffix(".").split("."))
+
+
+def _is_port(port: str | None) -> bool:
+    return port is None or 0 < int(port) <= 65535
 
 
 def get_service_name():
@@ -996,36 +1021,31 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description=(
             "Where Postmark API requests go: Postmark's own, or a relay or a "
             "test stack's fake Postmark. A scheme, host and optional port; "
-            "blank is Postmark's own."
+            "blank is Postmark's own, the only one hosted production accepts."
         ),
     )
 
     @field_validator("postmark_api_url")
     @classmethod
     def validate_postmark_api_url(cls, v: str) -> str:
-        """An origin ending in a slash. postmarker joins its endpoints onto
-        it, and `/email` replaces any path, so a URL with one would send mail
-        somewhere else than where it says: that is refused at startup, as is
-        a port that isn't one."""
+        """An http(s) origin exactly as written, ending in a slash. postmarker
+        joins its endpoints onto it and `/email` replaces any path, and URL
+        parsers disagree on a host with a backslash, an `@` or a character no
+        host name has, so such a URL would be logged as one host and sent to
+        another. Anything but a plain host, an optional port and an optional
+        `/` is refused at startup."""
         url = v.strip()
         if not url:
             return POSTMARK_DEFAULT_API_URL
-        parsed = urlparse(url)
-        if (
-            parsed.scheme not in ("http", "https")
-            or not parsed.hostname
-            or "@" in parsed.netloc
-            or parsed.port == 0
-            or parsed.path not in ("", "/")
-            or parsed.params
-            or parsed.query
-            or parsed.fragment
-        ):
+        root = _POSTMARK_ROOT.fullmatch(url)
+        if not root or not _is_plain_host(root["host"]) or not _is_port(root["port"]):
             raise ValueError(
-                "POSTMARK_API_URL must be an http(s) origin with no path, query "
-                "or credentials, e.g. https://api.postmarkapp.com/"
+                "POSTMARK_API_URL must be an http(s) origin: a host name or a "
+                "bracketed IPv6 address, an optional port and nothing else, "
+                "e.g. https://api.postmarkapp.com/"
             )
-        return f"{parsed.scheme}://{parsed.netloc}/"
+        port = f":{root['port']}" if root["port"] else ""
+        return f"{root['scheme'].lower()}://{root['host'].lower()}{port}/"
 
     postmark_transactional_stream: str = Field(
         default="outbound",
