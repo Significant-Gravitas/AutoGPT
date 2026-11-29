@@ -14,10 +14,11 @@ the type a deployment gives a .ps1, which says nothing about the file being
 text.
 
 Without --pinned it installs this checkout's own package (through
-AUTOGPT_SHIM_INSTALL_SPEC), runs the command again, turns computer use on
-and off, has the companion write its autostart entry, checks that the
-script refuses what it should, and removes the install with the README's
-commands.
+AUTOGPT_SHIM_INSTALL_SPEC), runs the command again beside the working
+folders of other runs and under settings of the person's own uv, turns
+computer use on and off, has the companion write its autostart entry,
+checks that the script refuses what it should, and removes the install
+with the README's commands.
 
 It installs into the home folder of whoever runs it: CI runs it on a
 throwaway runner. On macOS and Linux, --sandbox DIR makes DIR the home
@@ -34,6 +35,7 @@ import os
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -309,9 +311,12 @@ def prove_refusals(address: str, env: dict[str, str], installed: Installed) -> N
         status, said = install(address, {**env, "AUTOGPT_SHIM_INSTALL_COMPUTER_USE": "maybe"})
         expect_refused(status, said, "says neither yes nor no")
 
-    with stage("A requirement for another package is refused"):
-        status, said = install(address, {**env, "AUTOGPT_SHIM_INSTALL_SPEC": "requests"})
-        expect_refused(status, said, "does not start with the package's name")
+    # From a package index, where the companion's name is anyone's to
+    # register until it has a release there, or not the companion at all.
+    for spec in (COMPANION, f"{COMPANION}==1.0", "requests"):
+        with stage(f"A build that does not say where it comes from is refused: {spec}"):
+            status, said = install(address, {**env, "AUTOGPT_SHIM_INSTALL_SPEC": spec})
+            expect_refused(status, said, "where the package comes from")
 
     if WINDOWS:
         with stage("A processor with no build is refused"):
@@ -367,6 +372,19 @@ def profile_names(env: dict[str, str], folder: Path) -> bool:
     )
 
 
+def working_folders_of_other_runs(env: dict[str, str]) -> tuple[Path, Path]:
+    """Two working folders in the installer's own folder: one a run in another
+    terminal is using now, and one a run that was killed left two hours ago."""
+    another = data_folder(env) / ".install.another-run"
+    killed = data_folder(env) / ".install.killed-run"
+    for folder in (another, killed):
+        folder.mkdir()
+        (folder / "download").write_text("a download", encoding="utf-8")
+    then = time.time() - 2 * 60 * 60
+    os.utime(killed, (then, then))
+    return another, killed
+
+
 def prove_checkout(address: str, env: dict[str, str]) -> None:
     env = {**env, "AUTOGPT_SHIM_INSTALL_SPEC": f"{COMPANION} @ {PACKAGE.as_uri()}"}
     commands = commands_folder(env)
@@ -396,12 +414,39 @@ def prove_checkout(address: str, env: dict[str, str]) -> None:
         installed.expect_a_python_of_uvs_own()
 
     with stage("Second run, in a terminal that has the folder on its PATH"):
+        another, killed = working_folders_of_other_runs(env)
         status, said = install(address, with_path(env, commands, on=True), host="pwsh.exe")
         expect(status == 0, "the command succeeds again")
         expect("no new" in said, "it says no new terminal is needed")
+        expect(
+            (another / "download").is_file(), "a run at work in another terminal keeps its folder"
+        )
+        expect(not killed.exists(), "what a run killed two hours ago left is removed")
+        shutil.rmtree(another)
         installed = Installed(env)
         installed.version()
         installed.expect_one_install()
+
+    with stage("Under settings of the person's own uv"):
+        theirs = {
+            # Links into uv's cache, which the script removes when it ends.
+            "UV_LINK_MODE": "symlink",
+            # Pre-releases: httpx's has none of the names the companion uses.
+            "UV_PRERELEASE": "allow",
+            # uv refuses --managed-python beside this one.
+            "UV_PYTHON_PREFERENCE": "only-system",
+        }
+        status, said = install(address, {**env, **theirs})
+        expect(status == 0, "the command succeeds")
+        # After the script has ended, and its cache with it.
+        installed.version()
+        uses = "import httpx, autogpt_local_executor.cli; httpx.AsyncClient"
+        status, _said = run([str(installed.python), "-c", uses], installed.env)
+        expect(status == 0, "the install imports, with a released httpx")
+        links = [str(path) for path in installed.environment.rglob("*.py") if path.is_symlink()]
+        expect(not links, f"none of the install's files is a link ({links[:3]})")
+        installed.expect_one_install()
+        installed.expect_a_python_of_uvs_own()
 
     with stage("Computer use, asked for"):
         if WINDOWS:

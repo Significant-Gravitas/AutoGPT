@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -209,6 +210,7 @@ case "$1 ${2:-}" in
     "tool dir") echo "$STAND_IN_COMMANDS" ;;
     "tool install")
         printf '%s\n' "${UV_CACHE_DIR:-}" > "$STAND_IN_LOG.cache"
+        printf '%s\n' "${UV_PYTHON_PREFERENCE-not set}" > "$STAND_IN_LOG.preference"
         mkdir -p "$STAND_IN_COMMANDS"
         printf '#!/bin/sh\necho "autogpt-shim 9.9.9"\n' > "$STAND_IN_COMMANDS/autogpt-shim"
         chmod +x "$STAND_IN_COMMANDS/autogpt-shim"
@@ -335,7 +337,8 @@ def test_it_installs_the_pinned_companion_on_a_python_of_uvs_own(computer: Compu
     assert run.returncode == 0, run.stdout + run.stderr
     assert computer.installs() == [
         ["tool", "install", "--python", "3.12", "--managed-python", "--force", "--reinstall"]
-        + [COMPANION_SPEC]
+        + ["--link-mode", "copy", "--resolution", "highest"]
+        + ["--prerelease", "if-necessary-or-explicit", COMPANION_SPEC]
     ]
     assert f"{computer.commands}/autogpt-shim" in run.stdout
     assert "autogpt-shim 9.9.9" in run.stdout
@@ -360,6 +363,64 @@ def test_what_it_downloads_goes_to_a_cache_of_its_own_that_it_removes(
     assert cache.parent.parent == computer.base
     assert cache.parent.name.startswith(".install.")
     assert not cache.parent.exists()
+
+
+@posix
+def test_a_setting_of_the_persons_own_uv_does_not_stop_the_install(computer: Computer) -> None:
+    """uv refuses --managed-python beside UV_PYTHON_PREFERENCE ("the argument
+    `--managed-python` cannot be used with `--python-preference`"), which
+    someone who keeps their own uv on the system's Python has set."""
+    computer.has_uv()
+
+    run = computer.install(UV_PYTHON_PREFERENCE="only-system")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "--managed-python" in computer.installs()[0]
+    seen = Path(f"{computer.log}.preference").read_text(encoding="utf-8").strip()
+    assert seen == "not set"
+
+
+def _aged(folder: Path, minutes: float) -> Path:
+    """`folder`, holding a file, last changed `minutes` ago."""
+    folder.mkdir(parents=True)
+    (folder / "uv.tar.gz").write_text("a download", encoding="utf-8")
+    then = time.time() - minutes * 60
+    os.utime(folder, (then, then))
+    return folder
+
+
+@posix
+@pytest.mark.parametrize("minutes", [0, 5, 45])
+def test_a_working_folder_another_run_may_be_using_is_left_alone(
+    computer: Computer, minutes: int
+) -> None:
+    """Each run began by removing every working folder, so a second run in
+    another terminal removed the first one's download, or its uv's cache,
+    and the first failed."""
+    computer.has_uv()
+    theirs = _aged(computer.base / ".install.AbCdEf", minutes)
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (theirs / "uv.tar.gz").read_text(encoding="utf-8") == "a download"
+    # Its own it still removes.
+    assert computer.left_behind() == [".install.AbCdEf", ".install.AbCdEf/uv.tar.gz"]
+
+
+@posix
+@pytest.mark.parametrize("minutes", [90, 60 * 24 * 3])
+def test_a_working_folder_a_killed_run_left_is_removed_once_it_is_old(
+    computer: Computer, minutes: int
+) -> None:
+    computer.has_uv()
+    _aged(computer.base / ".install.AbCdEf", minutes)
+    _aged(computer.base / ".install.GhIjKl", minutes)
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert computer.left_behind() == []
 
 
 @posix
@@ -447,28 +508,79 @@ def test_computer_use_is_not_added_to_an_install_without_it(
     assert computer.requirement() == COMPANION_SPEC
 
 
+_ARCHIVE = "https://example.com/build.zip#subdirectory=local_executor"
+
+
 @posix
 @pytest.mark.parametrize(
     ("spec", "with_computer_use"),
     [
-        (f"{COMPANION}==1.2.3", f"{COMPANION}[computer-use]==1.2.3"),
-        (f"{COMPANION} @ file:///src/local_executor", None),
+        (
+            f"{COMPANION} @ file:///src/local_executor",
+            f"{COMPANION}[computer-use] @ file:///src/local_executor",
+        ),
+        (f"{COMPANION} @ {_ARCHIVE}", f"{COMPANION}[computer-use] @ {_ARCHIVE}"),
         (f"{COMPANION}[hardware] @ /src", f"{COMPANION}[computer-use,hardware] @ /src"),
-        (COMPANION, f"{COMPANION}[computer-use]"),
+        (
+            f"{COMPANION}[hardware,local-llm] @ /src",
+            f"{COMPANION}[computer-use,hardware,local-llm] @ /src",
+        ),
+        # Named already: not named twice.
+        (f"{COMPANION}[computer-use] @ /src", f"{COMPANION}[computer-use] @ /src"),
+        (
+            f"{COMPANION}[hardware,computer-use] @ /src",
+            f"{COMPANION}[hardware,computer-use] @ /src",
+        ),
     ],
 )
-def test_another_build_can_be_named(
-    computer: Computer, spec: str, with_computer_use: str | None
+def test_another_build_can_be_named_by_where_it_comes_from(
+    computer: Computer, spec: str, with_computer_use: str
 ) -> None:
     computer.has_uv()
 
     assert computer.install(AUTOGPT_SHIM_INSTALL_SPEC=spec).returncode == 0
     assert computer.requirement() == spec
 
-    if with_computer_use:
-        computer.log.unlink()
-        assert computer.install("--computer-use", AUTOGPT_SHIM_INSTALL_SPEC=spec).returncode == 0
-        assert computer.requirement() == with_computer_use
+    computer.log.unlink()
+    assert computer.install("--computer-use", AUTOGPT_SHIM_INSTALL_SPEC=spec).returncode == 0
+    assert computer.requirement() == with_computer_use
+
+
+@posix
+@pytest.mark.parametrize(
+    "spec",
+    [
+        # From a package index, where the name is not registered: whoever
+        # registers it would be what these install.
+        COMPANION,
+        f"{COMPANION}==1.0",
+        f"{COMPANION}>=1.0",
+        f"{COMPANION}[computer-use]",
+        f"{COMPANION}[computer-use]==1.0",
+        # Not this package.
+        "requests",
+        f"{COMPANION}-of-someone-elses @ {_ARCHIVE}",
+        f"some-other-package @ {_ARCHIVE}",
+        # Not the form the scripts read.
+        f"{COMPANION} @ ",
+        f"{COMPANION}@{_ARCHIVE}",
+        f"{COMPANION}[] @ {_ARCHIVE}",
+        f"{COMPANION}[hardware; x] @ {_ARCHIVE}",
+        f" @ {_ARCHIVE}",
+    ],
+)
+def test_a_build_that_does_not_say_where_it_comes_from_is_refused(
+    computer: Computer, spec: str
+) -> None:
+    computer.has_uv()
+
+    run = computer.install(AUTOGPT_SHIM_INSTALL_SPEC=spec)
+
+    _refused(run, 'the package\'s name, then " @ " and where the package comes from')
+    assert f'AUTOGPT_SHIM_INSTALL_SPEC is "{spec}"' in run.stderr
+    assert f'"{COMPANION} @ <address or folder>"' in run.stderr
+    assert computer.uv_calls() == []
+    assert computer.left_behind() == []
 
 
 @posix
@@ -477,12 +589,6 @@ def test_another_build_can_be_named(
     [
         (["--bogus"], {}, '"--bogus" is not an option of this installer'),
         ([], {"AUTOGPT_SHIM_INSTALL_COMPUTER_USE": "maybe"}, "says neither yes nor no"),
-        ([], {"AUTOGPT_SHIM_INSTALL_SPEC": "requests"}, "does not start with the package's name"),
-        (
-            [],
-            {"AUTOGPT_SHIM_INSTALL_SPEC": f"{COMPANION}-of-someone-elses==1.0"},
-            "does not start with the package's name",
-        ),
         ([], {"HOME": None}, "HOME is not set"),
     ],
 )
@@ -562,7 +668,7 @@ def test_it_downloads_the_uv_built_for_the_computer(
     assert asked.read_text(encoding="utf-8").strip() == (
         f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/{archive}"
     )
-    assert "github.com is reachable" in run.stderr or "reach github.com" in run.stderr
+    assert "Check that this computer can reach github.com" in run.stderr
     assert computer.left_behind() == []
 
 
@@ -656,7 +762,7 @@ def test_a_download_that_matches_is_unpacked_and_used(computer: Computer, tmp_pa
     archive = _archive(tmp_path / "release", "x86_64-unknown-linux-gnu", _STAND_IN_UV)
     (computer.base / "uv" / "0.1.0").mkdir(parents=True)
     (computer.base / "uv" / "0.1.0" / "uv").write_text("an earlier pin's", encoding="utf-8")
-    (computer.base / ".install.killed").mkdir()
+    _aged(computer.base / ".install.AbCdEf", minutes=120)
 
     run = computer.install(script=_script_pinning(computer, [archive]))
 

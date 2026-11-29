@@ -90,16 +90,20 @@ command. [COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on) has the rest
 of the setup.
 
 `AUTOGPT_SHIM_INSTALL_SPEC` installs another build of the shim in place of
-the pinned one. It takes any requirement uv accepts that starts with the
-package's name, such as
+the pinned one. It has to say where the build comes from: the package's
+name, then ` @ ` and an address or a folder, such as
 `autogpt-local-executor @ file:///path/to/AutoGPT/local_executor` for a
-checkout. Neither variable is a setting of the shim itself.
+checkout. A bare name or a version is refused. Either would be fetched from
+PyPI, and until the package has a release there its name is anyone's to
+register. Neither variable is a setting of the shim itself.
 
 The package's other extras (`hardware`, `local-llm`) have no option of
 their own. With the script, name the extra in `AUTOGPT_SHIM_INSTALL_SPEC`:
 the script's `COMPANION_SPEC` line with the extra after the package's name,
-as in `autogpt-local-executor[hardware] @ https://...`. With pipx, add the
-extra's packages with `pipx inject autogpt-local-executor <package>`.
+as in `autogpt-local-executor[hardware] @ https://...`. An update keeps
+computer use and no other extra, so name the others again each time you run
+the script. With pipx, add the extra's packages with
+`pipx inject autogpt-local-executor <package>`.
 
 ### With pipx
 

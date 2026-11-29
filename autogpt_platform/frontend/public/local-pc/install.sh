@@ -16,7 +16,7 @@
 #
 # An update keeps them. --no-computer-use, or the variable set to 0, leaves
 # them out again. AUTOGPT_SHIM_INSTALL_SPEC installs another build of the
-# executor: any requirement uv takes that starts with the package's name.
+# executor: the package's name, then " @ " and where the build comes from.
 #
 # install.ps1 beside this file does the same on Windows. The two pin the
 # same uv, the same checksums and the same executor, which
@@ -78,9 +78,25 @@ read_options() {
         esac
     done
     spec=${AUTOGPT_SHIM_INSTALL_SPEC:-$COMPANION_SPEC}
+    # No release is on PyPI yet, so a bare name there could be anyone's package: relax this when one is.
     case "$spec" in
-        "$COMPANION" | "$COMPANION"[!A-Za-z0-9._-]*) ;;
-        *) fail "AUTOGPT_SHIM_INSTALL_SPEC is \"$spec\", which does not start with the package's name. Start it with $COMPANION and run the command again." ;;
+        "$COMPANION"*) from=${spec#"$COMPANION"} ;;
+        *) from='' ;;
+    esac
+    spec_extras=''
+    case "$from" in
+        "["?*"] @ "?*)
+            spec_extras=${from#"["}
+            spec_extras=${spec_extras%%"]"*}
+            from=${from#*"]"}
+            ;;
+    esac
+    case "$spec_extras" in
+        *[!A-Za-z0-9._,-]*) from='' ;;
+    esac
+    case "$from" in
+        " @ "?*) ;;
+        *) fail "AUTOGPT_SHIM_INSTALL_SPEC is \"$spec\", but it has to be the package's name, then \" @ \" and where the package comes from, as in \"$COMPANION @ <address or folder>\". Correct it and run the command again." ;;
     esac
 }
 
@@ -206,9 +222,10 @@ ensure_uv() {
 }
 
 with_computer_use() {
-    case "$spec" in
-        "${COMPANION}["*) printf '%s\n' "${COMPANION}[computer-use,${spec#"${COMPANION}["}" ;;
-        *) printf '%s\n' "${COMPANION}[computer-use]${spec#"$COMPANION"}" ;;
+    case ",$spec_extras," in
+        *,computer-use,*) printf '%s\n' "$spec" ;;
+        ,,) printf '%s\n' "${COMPANION}[computer-use]${spec#"$COMPANION"}" ;;
+        *) printf '%s\n' "${COMPANION}[computer-use,${spec#"${COMPANION}["}" ;;
     esac
 }
 
@@ -272,14 +289,17 @@ main() {
     trap 'exit 143' TERM
     mkdir -p "$uv_root" ||
         fail "could not create $uv_root. Check its permissions and run the command again."
-    # What a run that was killed left behind.
-    rm -rf "$base"/.install.* 2>/dev/null || true
+    # What a run that was killed left behind. A folder changed within the
+    # hour may be another run's, still at work in another terminal.
+    find "$base"/.install.* -prune -mmin +60 -exec rm -rf {} \; 2>/dev/null || true
     work=$(mktemp -d "$base/.install.XXXXXX") ||
         fail "could not create a working folder in $base. Check its permissions and that the disk is not full, then run the command again."
     # A cache of this run's own, removed with the working folder: uv's shared
     # one would keep everything downloaded here.
     UV_CACHE_DIR=$work/cache
     export UV_CACHE_DIR
+    # A setting of the person's own uv, beside which uv refuses --managed-python.
+    unset UV_PYTHON_PREFERENCE
 
     ensure_uv
     for other in "$uv_root"/*; do
@@ -308,9 +328,15 @@ main() {
         fail "uv could not say where it installs commands; its own message is above. Run the command again, or install with pipx instead: $MANUAL_INSTALL"
 
     say "Installing the Local PC executor. This downloads it, its packages and a Python for it, and can take a few minutes."
+    # Copied out of the cache, which goes with the working folder, and resolved
+    # as uv does by default. The person's own uv may be set to link into its
+    # cache, which would leave an install of dangling links, or to take
+    # pre-releases, which the executor's packages have not been run with.
     # With the commands' folder on PATH, uv has no advice to give about it.
     PATH="$bin_dir:$PATH" "$uv" tool install \
-        --python "$COMPANION_PYTHON" --managed-python --force --reinstall "$requirement" ||
+        --python "$COMPANION_PYTHON" --managed-python --force --reinstall \
+        --link-mode copy --resolution highest --prerelease if-necessary-or-explicit \
+        "$requirement" ||
         fail "uv could not install the Local PC executor; its own message is above. Check your internet connection and run the command again, or install with pipx instead: $MANUAL_INSTALL"
 
     shim=$bin_dir/autogpt-shim

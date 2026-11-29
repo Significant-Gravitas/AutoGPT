@@ -13,8 +13,8 @@
 #     $env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE = '1'; irm '<address>/local-pc/install.ps1' | iex
 #
 # An update keeps them. The variable set to 0 leaves them out again.
-# $env:AUTOGPT_SHIM_INSTALL_SPEC installs another build of the executor: any
-# requirement uv takes that starts with the package's name.
+# $env:AUTOGPT_SHIM_INSTALL_SPEC installs another build of the executor: the
+# package's name, then " @ " and where the build comes from.
 #
 # install.sh beside this file does the same on macOS and Linux. The two pin
 # the same uv, the same checksums and the same executor, which
@@ -32,7 +32,7 @@
 #   with -ErrorAction Stop where one can happen.
 
 & {
-    # Whatever this window's own preferences are.
+    # Set here, so that the preferences of the window this runs in don't apply.
     $ErrorActionPreference = 'Continue'
     $ProgressPreference = 'SilentlyContinue'
 
@@ -151,9 +151,11 @@
         $spec = $env:AUTOGPT_SHIM_INSTALL_SPEC
     }
     $named = '^' + [regex]::Escape($Companion)
-    if ($spec -cne $Companion -and $spec -cnotmatch ($named + '[^A-Za-z0-9._-]')) {
-        throw "$Failed AUTOGPT_SHIM_INSTALL_SPEC is `"$spec`", which does not start with the package's name. Start it with $Companion and run the command again."
+    # No release is on PyPI yet, so a bare name there could be anyone's package: relax this when one is.
+    if (-not ($spec -cmatch ($named + '(?:\[(?<extras>[A-Za-z0-9._,-]+)\])? @ .'))) {
+        throw "$Failed AUTOGPT_SHIM_INSTALL_SPEC is `"$spec`", but it has to be the package's name, then `" @ `" and where the package comes from, as in `"$Companion @ <address or folder>`". Correct it and run the command again."
     }
+    $specExtras = "$($Matches['extras'])"
 
     $cpu = $env:PROCESSOR_ARCHITEW6432
     if (-not $cpu) {
@@ -184,8 +186,11 @@
 
     try {
         New-Item -ItemType Directory -Force -Path $uvRoot -ErrorAction Stop | Out-Null
-        # What a run that was killed left behind.
+        # What a run that was killed left behind. A folder changed within the
+        # hour may be another run's, still at work in another window.
+        $old = [DateTime]::UtcNow.AddHours(-1)
         Get-ChildItem -LiteralPath $base -Force -Filter '.install.*' |
+            Where-Object { $_.LastWriteTimeUtc -lt $old } |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
     }
@@ -194,10 +199,13 @@
     }
 
     # A cache of this run's own, removed with the working folder: uv's shared
-    # one would keep everything downloaded here. The variable is this
-    # window's, so it gets its earlier value back.
+    # one would keep everything downloaded here. And without a setting of the
+    # person's own uv, beside which uv refuses --managed-python. The variables
+    # are this window's, so they get their earlier values back.
     $cacheBefore = $env:UV_CACHE_DIR
+    $preferenceBefore = $env:UV_PYTHON_PREFERENCE
     $env:UV_CACHE_DIR = Join-Path $work 'cache'
+    $env:UV_PYTHON_PREFERENCE = $null
     try {
         if (-not (Test-Uv)) {
             Get-Uv
@@ -220,9 +228,9 @@
             }
         }
         $requirement = $spec
-        if ($computerUse -eq 'yes') {
+        if ($computerUse -eq 'yes' -and ($specExtras -split ',') -cnotcontains 'computer-use') {
             $rest = $spec.Substring($Companion.Length)
-            if ($rest.StartsWith('[')) {
+            if ($specExtras) {
                 $requirement = $Companion + '[computer-use,' + $rest.Substring(1)
             }
             else {
@@ -241,7 +249,12 @@
         }
 
         Write-Host 'Installing the Local PC executor. This downloads it, its packages and a Python for it, and can take a few minutes.'
-        & $uv tool install --python $CompanionPython --managed-python --force --reinstall $requirement
+        # Copied out of the cache, which goes with the working folder, and
+        # resolved as uv does by default. The person's own uv may be set to
+        # link into its cache, which would leave an install of dangling links,
+        # or to take pre-releases, which the executor's packages have not been
+        # run with.
+        & $uv tool install --python $CompanionPython --managed-python --force --reinstall --link-mode copy --resolution highest --prerelease if-necessary-or-explicit $requirement
         if ($LASTEXITCODE -ne 0) {
             throw "$Failed uv could not install the Local PC executor; its own message is above. If the executor is running, stop it first. Check your internet connection and run the command again, or install with pipx instead: $ManualInstall"
         }
@@ -298,6 +311,7 @@
     }
     finally {
         $env:UV_CACHE_DIR = $cacheBefore
+        $env:UV_PYTHON_PREFERENCE = $preferenceBefore
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
