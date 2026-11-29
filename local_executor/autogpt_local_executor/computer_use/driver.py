@@ -71,10 +71,12 @@ def computer_use_install(platform: str | None = None) -> str:
     is given and never the shim, and the hint gives it. Without it pipx
     leaves a package the environment already has as it is, whatever its
     version, and exits 0: a driver of another version, which the shim
-    refuses, was still there after the hint. With it the packages are
-    installed as named; ones already there at those versions stay as they
-    are. docs/COMPUTER_USE.md says the same, and
-    tests/test_install_hint.py holds the hint to it, with pipx itself.
+    refuses, was still there after the hint. With it pipx has each named
+    package installed whatever is there (pip's --force-reinstall), so one
+    that was already as named is fetched and installed once more, which
+    takes a moment and changes nothing. docs/COMPUTER_USE.md says the
+    same, and tests/test_install_hint.py holds the hint to it, with pipx
+    itself.
 
     Double quotes, which cmd.exe, PowerShell and POSIX shells all take
     (the text has no $, backtick or !, and `>` and `=` inside them are

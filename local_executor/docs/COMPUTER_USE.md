@@ -43,7 +43,9 @@ The `--force` is `pipx inject`'s, and is about the packages the command
 names, not the shim. Without it pipx leaves a package the environment
 already has as it is, at whatever version, and still reports success: a
 cua-driver of another version, which the shim refuses, would still be
-there afterwards. With it, that driver is replaced by the pinned one.
+there afterwards. With it, that driver is replaced by the pinned one. A
+package that was already as named is installed once more, which takes a
+moment and changes nothing.
 
 Two ways that look simpler change what is installed, now or later:
 
