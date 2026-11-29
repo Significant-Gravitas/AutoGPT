@@ -2,7 +2,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
-import { getDeletedKeysNotice } from "../schedule-keys";
+import { getDeletedKeysNotice } from "../schedule-keys-notices";
 import type { useEditScheduleKeys } from "../useEditScheduleKeys";
 import { KeysErrorNotice } from "./KeysErrorNotice";
 import { PendingKeysNotice } from "./PendingKeysNotice";
@@ -68,6 +68,8 @@ export function EditScheduleKeys({ scheduleKeys, inputValues, error }: Props) {
         inputCredentials={scheduleKeys.credentials}
         inputValues={inputValues}
         onCredentialChange={scheduleKeys.handleChange}
+        // Neither the view's own pick nor a picker's is the user's: both wait,
+        // pending, for the user to take them
         onAutoSelect={scheduleKeys.handlePickerChange}
         onPickerChange={scheduleKeys.handlePickerChange}
         clearedFields={scheduleKeys.clearedFields}

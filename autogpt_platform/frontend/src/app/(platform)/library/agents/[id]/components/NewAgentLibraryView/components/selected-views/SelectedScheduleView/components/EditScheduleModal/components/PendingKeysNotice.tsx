@@ -1,7 +1,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
-import type { PendingKey } from "../schedule-keys";
+import type { PendingKey } from "../schedule-keys-notices";
 
 interface Props {
   pendingKeys: PendingKey[];

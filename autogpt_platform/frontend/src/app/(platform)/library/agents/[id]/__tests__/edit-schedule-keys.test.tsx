@@ -1,9 +1,11 @@
+import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { getGetV1ListGraphExecutionsMockHandler } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import {
   getGetV2GetLibraryAgentMockHandler,
   getGetV2GetLibraryAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { getGetV2ListPresetsMockHandler } from "@/app/api/__generated__/endpoints/presets/presets.msw";
+import { getGetV1ListExecutionSchedulesForAGraphQueryKey } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import {
   getGetV1ListExecutionSchedulesForAGraphMockHandler,
   getPatchV1UpdateExecutionScheduleMockHandler,
@@ -23,6 +25,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -197,10 +200,13 @@ function usedBy(key: Key) {
 
 interface Setup {
   // The keys /integrations/credentials lists, by how many times it was read,
-  // or how it fails
+  // or how it fails, once it answers
   savedCredentials?: (
     read: number,
-  ) => Array<Record<string, unknown>> | Response;
+  ) =>
+    | Array<Record<string, unknown>>
+    | Response
+    | Promise<Array<Record<string, unknown>> | Response>;
   // The key fields of the version the schedule runs
   fields?: Field[];
   // The keys the schedule runs with, by field
@@ -249,9 +255,14 @@ function setup({
   // The version each read of the workflow asked for
   const graphReads: Array<string | null> = [];
   let credentialReads = 0;
+  let scheduleReads = 0;
+  // The provider's reload, for a test to read the user's keys again
+  let reloadSavedKeys: (() => void) | undefined;
   const providers = [...new Set(fields.map(({ provider }) => provider))];
 
   server.use(
+    // Next runs read in UTC
+    getGetV1GetUserTimezoneMockHandler({ timezone: "UTC" }),
     getGetV2GetLibraryAgentMockHandler(
       getGetV2GetLibraryAgentResponseMock({
         id: "library-agent",
@@ -279,8 +290,8 @@ function setup({
     http.get("*/api/integrations/providers/system", () =>
       HttpResponse.json(systemProviders),
     ),
-    http.get("*/api/integrations/credentials", () => {
-      const answer = savedCredentials(++credentialReads);
+    http.get("*/api/integrations/credentials", async () => {
+      const answer = await savedCredentials(++credentialReads);
       return answer instanceof Response ? answer : HttpResponse.json(answer);
     }),
     http.get("*/api/graphs/:graphId", ({ request }) => {
@@ -308,7 +319,10 @@ function setup({
         page_size: 100,
       },
     }),
-    getGetV1ListExecutionSchedulesForAGraphMockHandler(() => schedules),
+    getGetV1ListExecutionSchedulesForAGraphMockHandler(() => {
+      scheduleReads += 1;
+      return schedules;
+    }),
     // Saves the edit the way the server does: a field left out keeps its
     // value, and sent keys replace the schedule's keys as a whole
     getPatchV1UpdateExecutionScheduleMockHandler(async ({ request }) => {
@@ -325,9 +339,16 @@ function setup({
     }),
   );
 
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <CredentialsProvider>
-      <SavedKeysLoaded />
+      <SavedKeysLoaded
+        onReload={(reload) => {
+          reloadSavedKeys = reload;
+        }}
+      />
       <NuqsTestingAdapter
         hasMemory
         searchParams={`activeTab=scheduled&activeItem=${SCHEDULE_ID}`}
@@ -335,22 +356,33 @@ function setup({
         <NewAgentLibraryView />
       </NuqsTestingAdapter>
     </CredentialsProvider>,
+    { queryClient },
   );
 
-  return { patchBodies, graphReads, credentialReads: () => credentialReads };
+  return {
+    patchBodies,
+    graphReads,
+    schedules,
+    queryClient,
+    credentialReads: () => credentialReads,
+    scheduleReads: () => scheduleReads,
+    // Reads the user's keys again, as the page does after a change elsewhere
+    reloadSavedKeys: () => act(() => reloadSavedKeys?.()),
+  };
 }
 
-// Lets a test read the user's saved keys again, as the page does after a
-// change elsewhere
-const savedKeys: { reload?: () => void } = {};
-
-// Shows once the user's saved keys, which the dialog checks, have loaded
-function SavedKeysLoaded() {
+// Shows once the user's saved keys, which the dialog checks, have loaded, and
+// hands the test the provider's reload
+function SavedKeysLoaded({
+  onReload,
+}: {
+  onReload: (reload: (() => void) | undefined) => void;
+}) {
   const providers = useContext(CredentialsProvidersContext);
   const actions = useContext(CredentialsActionsContext);
   useEffect(() => {
-    savedKeys.reload = actions?.reload;
-  }, [actions]);
+    onReload(actions?.reload);
+  }, [actions, onReload]);
   return providers ? <span>Saved keys loaded</span> : null;
 }
 
@@ -736,7 +768,7 @@ test("when the schedule's version can't be read, the dialog says so and a rename
 
 test("a key deleted while the dialog is open goes by its own name, not as the platform's key", async () => {
   // Deleted elsewhere: the page's next read of the user's keys lacks it
-  const { patchBodies } = setup({
+  const { patchBodies, reloadSavedKeys } = setup({
     fields: [TAVILY],
     scheduleKeys: { [TAVILY.name]: TAVILY_KEY },
     systemProviders: [],
@@ -751,7 +783,7 @@ test("a key deleted while the dialog is open goes by its own name, not as the pl
     ),
   ).toBe(TAVILY_KEY.id);
 
-  act(() => savedKeys.reload?.());
+  reloadSavedKeys();
 
   expect(
     await within(dialog).findByText(
@@ -857,4 +889,145 @@ test("a schedule that runs for an expert keeps its keys: the dialog says why and
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("when the dialog can't read the user's keys again, it changes none, and a rename keeps them all", async () => {
+  // The page's list lacks the schedule's Firecrawl key, which the server may
+  // still hold, and reading the keys again fails
+  const { patchBodies } = setup({
+    fields: [{ ...FIRECRAWL, required: false }, TAVILY],
+    scheduleKeys: { [FIRECRAWL.name]: SCHEDULE_KEY, [TAVILY.name]: TAVILY_KEY },
+    savedCredentials: (read) =>
+      read === 1
+        ? [PLATFORM_KEY, NEW_KEY, TAVILY_KEY, OTHER_TAVILY_KEY]
+        : HttpResponse.json({ detail: "Unavailable" }, { status: 500 }),
+  });
+
+  const dialog = await openEditSchedule();
+  expect(
+    await within(dialog).findByText(
+      "Couldn't load your saved keys. Saving keeps this schedule's keys as they are.",
+    ),
+  ).toBeDefined();
+  // Another key can't change either, so no save can send a map without the
+  // key the page didn't list
+  expect(
+    within(dialog).queryByRole("combobox", { name: picker("Tavily") }),
+  ).toBeNull();
+  expect(within(dialog).queryByText(/was deleted/)).toBeNull();
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("Try again reads the user's keys again after the dialog's own read failed", async () => {
+  setup({
+    savedCredentials: (read) => {
+      if (read === 1) return [PLATFORM_KEY, NEW_KEY];
+      if (read === 2) {
+        return HttpResponse.json({ detail: "Unavailable" }, { status: 500 });
+      }
+      return [PLATFORM_KEY, SCHEDULE_KEY, NEW_KEY];
+    },
+  });
+
+  const dialog = await openEditSchedule();
+  await userEvent.click(
+    await within(dialog).findByRole("button", { name: "Try again" }),
+  );
+
+  expect(
+    pickerValue(
+      await within(dialog).findByRole("combobox", {
+        name: picker("Firecrawl"),
+      }),
+    ),
+  ).toBe(SCHEDULE_KEY.id);
+  expect(within(dialog).queryByText(/was deleted/)).toBeNull();
+});
+
+test("a key change waits while a picker's own change on another field is pending", async () => {
+  // The picker moves the Exa field off the platform's key by itself (#17381)
+  const { patchBodies } = setup({
+    fields: [EXA, FIRECRAWL],
+    scheduleKeys: {
+      [EXA.name]: EXA_PLATFORM_KEY,
+      [FIRECRAWL.name]: SCHEDULE_KEY,
+    },
+    systemProviders: ["exa", "firecrawl"],
+    savedCredentials: () => [
+      EXA_PLATFORM_KEY,
+      MY_EXA_KEY,
+      PLATFORM_KEY,
+      SCHEDULE_KEY,
+      NEW_KEY,
+    ],
+  });
+
+  const dialog = await openEditSchedule();
+  expect(
+    await within(dialog).findByText(
+      "Exa credentials: My Exa key instead of the platform's key",
+    ),
+  ).toBeDefined();
+  await userEvent.selectOptions(
+    within(dialog).getByRole("combobox", { name: picker("Firecrawl") }),
+    NEW_KEY.id,
+  );
+  await save(dialog);
+
+  const alerts = await within(dialog).findAllByRole("alert");
+  expect(alerts.map(({ textContent }) => textContent)).toContain(
+    "To save a key change, use the keys shown above or pick other keys.",
+  );
+  expect(patchBodies).toHaveLength(0);
+});
+
+test("a schedules refetch that leaves the keys as they were doesn't check them again", async () => {
+  // The dialog's read of the user's keys waits until the test lets it answer
+  let answerRead: () => void = () => {};
+  const readHeld = new Promise<void>((resolve) => {
+    answerRead = resolve;
+  });
+  const { schedules, queryClient, credentialReads, scheduleReads } = setup({
+    savedCredentials: async (read) => {
+      if (read === 1) return [PLATFORM_KEY, NEW_KEY];
+      await readHeld;
+      return [PLATFORM_KEY, SCHEDULE_KEY, NEW_KEY];
+    },
+  });
+
+  try {
+    const dialog = await openEditSchedule();
+    await waitFor(() => expect(credentialReads()).toBe(2));
+
+    // The schedule's next run moves while the keys are checked
+    const readsBefore = scheduleReads();
+    schedules[0] = { ...schedules[0], next_run_time: "2030-01-16T09:00:00Z" };
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-1"),
+      }),
+    );
+    expect(scheduleReads()).toBeGreaterThan(readsBefore);
+    // The refetched schedule reaches the page, and the dialog, before the
+    // read answers
+    expect(
+      (await screen.findAllByText(/January 16, 2030/)).length,
+    ).toBeGreaterThan(0);
+    answerRead();
+
+    expect(
+      pickerValue(
+        await within(dialog).findByRole("combobox", {
+          name: picker("Firecrawl"),
+        }),
+      ),
+    ).toBe(SCHEDULE_KEY.id);
+    expect(credentialReads()).toBe(2);
+  } finally {
+    answerRead();
+  }
 });

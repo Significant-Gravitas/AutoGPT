@@ -600,6 +600,9 @@ export default function CredentialsProvider({
     if (!isLoggedIn) {
       setProviderNames([]);
       setSystemProviders(new Set());
+      // A failure belongs to the account that saw it
+      providerNamesFailedRef.current = false;
+      setLoadFailed(false);
       return;
     }
 

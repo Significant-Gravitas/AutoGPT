@@ -424,6 +424,30 @@ describe("CredentialsProvider when the saved keys can't be read", () => {
     expect(screen.getByTestId("load-failed").textContent).toBe("ok");
   });
 
+  it("forgets a failed read once the user signs out", async () => {
+    apiMock.listCredentials.mockRejectedValueOnce(new Error("down"));
+    const view = render(
+      <CredentialsProvider>
+        <LoadFailedState />
+      </CredentialsProvider>,
+      { wrapper: TestWrapper },
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("load-failed").textContent).toBe("failed"),
+    );
+
+    isLoggedIn.value = false;
+    view.rerender(
+      <CredentialsProvider>
+        <LoadFailedState />
+      </CredentialsProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("load-failed").textContent).toBe("ok"),
+    );
+  });
+
   it("says so when the providers can't be read, and a reload reads them again", async () => {
     apiMock.listProviders.mockRejectedValueOnce(new Error("down"));
     renderProvider();

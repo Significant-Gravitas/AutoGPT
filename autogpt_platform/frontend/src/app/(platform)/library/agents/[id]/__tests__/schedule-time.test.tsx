@@ -208,8 +208,8 @@ test("the edit dialog says which timezone its time is in", async () => {
 
   render(<SelectedScheduleView agent={agent} scheduleId="schedule-id" />);
 
-  const [editButton] = await screen.findAllByRole("button", {
-    name: /edit schedule/i,
+  const editButton = await screen.findByRole("button", {
+    name: /^edit schedule$/i,
   });
   await userEvent.setup().click(editButton);
 
@@ -254,8 +254,8 @@ test("the edit dialog announces a weekly schedule left with no day", async () =>
   render(<SelectedScheduleView agent={agent} scheduleId="schedule-id" />);
 
   const user = userEvent.setup();
-  const [editButton] = await screen.findAllByRole("button", {
-    name: /edit schedule/i,
+  const editButton = await screen.findByRole("button", {
+    name: /^edit schedule$/i,
   });
   await user.click(editButton);
   const dialog = await screen.findByRole("dialog");

@@ -1,4 +1,6 @@
+import { getV1ListCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
+import { okData } from "@/app/api/helpers";
 import { getCredentialDisplayName } from "@/components/contextual/CredentialsInput/helpers";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
@@ -58,6 +60,25 @@ export function checkDeletedKeys(
     const id = credentials?.[field]?.id;
     return id === undefined || !savedIDs.has(id);
   });
+}
+
+/** The user's keys as the server has them now; none when the read fails. */
+export async function readSavedKeys() {
+  try {
+    return okData(await getV1ListCredentials()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The deleted keys' names, each once. */
+export function getDeletedKeyNames(deletedKeys: DeletedKey[]) {
+  return [...new Set(deletedKeys.map(({ name }) => name))];
+}
+
+/** Names as a list a sentence can hold: "A, B and C". */
+export function formatNameList(names: string[]) {
+  return new Intl.ListFormat("en", { type: "conjunction" }).format(names);
 }
 
 /** The user's saved keys, of every provider; none while they are loading. */

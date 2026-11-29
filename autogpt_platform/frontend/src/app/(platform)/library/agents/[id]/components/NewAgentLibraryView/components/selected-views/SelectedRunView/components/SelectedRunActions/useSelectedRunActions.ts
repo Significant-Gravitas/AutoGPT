@@ -5,7 +5,6 @@ import {
   usePostV1ExecuteGraphAgent,
   usePostV1StopGraphExecution,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import { getV1ListCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import {
   getGetV2ListPresetsQueryKey,
   usePostV2CreateANewPreset,
@@ -25,6 +24,7 @@ import {
   checkDeletedKeys,
   getDeletedKeys,
   getSavedKeys,
+  readSavedKeys,
 } from "../../../shared/deleted-keys";
 import { useVersionAgent } from "../../../shared/useVersionAgent";
 import {
@@ -168,7 +168,7 @@ export function useSelectedRunActions({
   async function confirmDeletedKeys(checkedRun: GraphExecution) {
     const missing = getDeletedKeys(checkedRun.credential_inputs, allProviders);
     if (missing.length === 0) return missing;
-    const saved = await readSavedKeys();
+    const saved = await readKeysAgain();
     if (!saved) return [];
     const deleted = checkDeletedKeys(
       missing,
@@ -189,17 +189,15 @@ export function useSelectedRunActions({
     const savedKeys = getSavedKeys(latestProviders.current);
     if (savedKeys) return getRefusedKeys(error, credentials, savedKeys);
     if (!refusesRunKeys(error, credentials)) return [];
-    return getRefusedKeys(error, credentials, await readSavedKeys());
+    return getRefusedKeys(error, credentials, await readKeysAgain());
   }
 
   // The user's keys as the server has them now, with Rerun busy meanwhile;
   // none when the read fails
-  async function readSavedKeys() {
+  async function readKeysAgain() {
     setIsConfirmingDeletedKeys(true);
     try {
-      return okData(await getV1ListCredentials()) ?? null;
-    } catch {
-      return null;
+      return await readSavedKeys();
     } finally {
       setIsConfirmingDeletedKeys(false);
     }

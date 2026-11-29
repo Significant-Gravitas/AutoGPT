@@ -2,6 +2,8 @@ import type { GraphExecution } from "@/app/api/__generated__/models/graphExecuti
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import {
   type DeletedKey,
+  formatNameList,
+  getDeletedKeyNames,
   isPlatformKey,
   type SavedKey,
   type StoredKeys,
@@ -82,8 +84,8 @@ export function getRerunForm(
 
 /** Names the deleted keys, as a sentence. */
 export function describeDeletedKeys(deletedKeys: DeletedKey[]) {
-  const names = getNames(deletedKeys);
-  const list = new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+  const names = getDeletedKeyNames(deletedKeys);
+  const list = formatNameList(names);
   return names.length === 1
     ? `A key this task used was deleted: ${list}.`
     : `Keys this task used were deleted: ${list}.`;
@@ -92,7 +94,7 @@ export function describeDeletedKeys(deletedKeys: DeletedKey[]) {
 /** What the rerun form says above the task's inputs. */
 export function getRerunFormNotice(deletedKeys: DeletedKey[]) {
   const pick =
-    getNames(deletedKeys).length === 1
+    getDeletedKeyNames(deletedKeys).length === 1
       ? "Choose another key below to run it again."
       : "Choose other keys below to run it again.";
   return `${describeDeletedKeys(deletedKeys)} ${pick}`;
@@ -101,10 +103,6 @@ export function getRerunFormNotice(deletedKeys: DeletedKey[]) {
 /** What shows in place of the rerun form when the task's version can't be read. */
 export function getRunVersionErrorNotice(version: number) {
   return `This task ran version ${version} of the workflow, which couldn't be loaded. Try again, or run the current version with New workflow task.`;
-}
-
-function getNames(deletedKeys: DeletedKey[]) {
-  return [...new Set(deletedKeys.map(({ name }) => name))];
 }
 
 // The ids of the keys the server refused as unknown

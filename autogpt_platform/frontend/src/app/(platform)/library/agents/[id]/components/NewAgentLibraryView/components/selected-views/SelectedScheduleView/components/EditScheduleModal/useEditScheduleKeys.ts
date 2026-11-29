@@ -1,10 +1,8 @@
 "use client";
 
-import { getV1ListCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import type { CredentialsMetaInput } from "@/app/api/__generated__/models/credentialsMetaInput";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { okData } from "@/app/api/helpers";
 import type { CredentialFieldSchema } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
 import {
   CredentialsActionsContext,
@@ -12,17 +10,17 @@ import {
   CredentialsProvidersContext,
   type CredentialsProvidersContextType,
 } from "@/providers/agent-credentials/credentials-provider";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import {
   checkDeletedKeys,
   getDeletedKeys,
   getSavedKeys,
+  readSavedKeys,
 } from "../../../shared/deleted-keys";
 import { useVersionAgent } from "../../../shared/useVersionAgent";
 import {
   getClearedFields,
-  getKeysSaveError,
-  getPendingKeys,
+  getKeysFingerprint,
   hasChangedKeys,
   type ScheduleKeysForm,
   setPickerKey,
@@ -30,6 +28,7 @@ import {
   startScheduleKeysForm,
   takePickerKeys,
 } from "./schedule-keys";
+import { getKeysSaveError, getPendingKeys } from "./schedule-keys-notices";
 
 interface Args {
   /** The library's workflow. Without it the dialog leaves the keys alone. */
@@ -65,23 +64,36 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
   const fields = Object.keys(properties);
   const requiredFields = (schema?.required as string[] | undefined) ?? [];
   const isStarted = form?.scheduleId === schedule.id;
-  // The saved keys couldn't be read, so no field can show its key
+  const current = isStarted ? form : null;
+  // The saved keys couldn't be read: by the page, so no field can show its
+  // key, or again by the dialog, so it can't tell a deleted key from one the
+  // page hasn't seen. Either way no key may change.
   const hasSavedKeysError =
-    Boolean(keysAgent) && !allProviders && savedKeysFailed;
+    Boolean(keysAgent) &&
+    ((!allProviders && savedKeysFailed) || Boolean(current?.keysUnread));
+
+  // The check reads the schedule from here, so a refetch that leaves its keys
+  // as they were doesn't start it again
+  const latestSchedule = useRef(schedule);
+  useEffect(() => {
+    latestSchedule.current = schedule;
+  });
+  const keysFingerprint = getKeysFingerprint(schedule);
 
   // A key the page doesn't list is checked with the server before the form
   // shows it as deleted. The keys that read finds and the page didn't list
   // join it in the same render as the form, so the effect doesn't run again.
   useEffect(() => {
     if (!keysAgent || !isOpen || isStarted || !allProviders) return;
+    const checked = latestSchedule.current;
     let isLatest = true;
-    void findDeletedKeys(schedule, allProviders).then(
-      ({ deletedKeys, unlistedKeys }) => {
+    void findDeletedKeys(checked, allProviders).then(
+      ({ deletedKeys, unlistedKeys, keysUnread }) => {
         if (!isLatest) return;
         for (const key of unlistedKeys) {
           credentialsActions?.upsert(key.provider, key);
         }
-        setForm(startScheduleKeysForm(schedule, deletedKeys));
+        setForm(startScheduleKeysForm(checked, deletedKeys, keysUnread));
       },
     );
     return () => {
@@ -93,7 +105,8 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
     isOpen,
     isStarted,
     keysAgent,
-    schedule,
+    keysFingerprint,
+    schedule.id,
   ]);
 
   // As the dialog opens the keys start again from the schedule, at once when
@@ -121,15 +134,18 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
     update(takePickerKeys);
   }
 
+  // The page's own read is the provider's to repeat; the dialog's starts again
+  // with the form
   function handleRetrySavedKeys() {
-    credentialsActions?.reload();
+    if (allProviders) setForm(null);
+    else credentialsActions?.reload();
   }
 
-  const current = isStarted ? form : null;
   // A save sends every key once the user changed one: the server replaces
-  // the schedule's keys as a whole
+  // the schedule's keys as a whole. Never while the keys couldn't be read
+  // again: the map could drop a key the schedule still holds.
   const changedCredentials =
-    current && hasChangedKeys(current, schedule)
+    current && !current.keysUnread && hasChangedKeys(current, schedule)
       ? current.credentials
       : undefined;
 
@@ -149,7 +165,7 @@ export function useEditScheduleKeys({ agent, schedule, isOpen }: Args) {
     isRetryingVersion: version.isRetrying,
     retryVersion: version.retry,
     hasSavedKeysError,
-    canRetrySavedKeys: credentialsActions !== null,
+    canRetrySavedKeys: Boolean(allProviders) || credentialsActions !== null,
     credentialFields: Object.entries(properties),
     requiredCredentials: new Set(requiredFields),
     credentials: current?.credentials ?? {},
@@ -182,22 +198,17 @@ async function findDeletedKeys(
 ) {
   const credentials = schedule.input_credentials ?? null;
   const missing = getDeletedKeys(credentials, allProviders);
-  if (missing.length === 0) return { deletedKeys: missing, unlistedKeys: [] };
+  if (missing.length === 0) {
+    return { deletedKeys: missing, unlistedKeys: [], keysUnread: false };
+  }
   const saved = await readSavedKeys();
-  // Unconfirmed, a key the page doesn't list still shows as missing: its
-  // picker would let go of it
-  if (!saved) return { deletedKeys: missing, unlistedKeys: [] };
+  // Unread, a key the page doesn't list may still exist: the form keeps every
+  // key and lets none change, rather than call one deleted
+  if (!saved) return { deletedKeys: [], unlistedKeys: [], keysUnread: true };
   const listed = new Set(getSavedKeys(allProviders)?.map(({ id }) => id));
   return {
     deletedKeys: checkDeletedKeys(missing, credentials, saved),
     unlistedKeys: saved.filter(({ id }) => !listed.has(id)),
+    keysUnread: false,
   };
-}
-
-async function readSavedKeys() {
-  try {
-    return okData(await getV1ListCredentials()) ?? null;
-  } catch {
-    return null;
-  }
 }
