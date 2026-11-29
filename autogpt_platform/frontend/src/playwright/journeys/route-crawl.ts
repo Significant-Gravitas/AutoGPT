@@ -13,6 +13,7 @@ import {
   type ExpectedResponse,
   watchPageForUnexpectedErrors,
 } from "./guard";
+import { sortVisitProblems } from "./intermittent-bugs";
 import { authHeaders, type JourneyUser } from "./journey-user";
 import {
   markPhoneFindings,
@@ -257,7 +258,7 @@ async function visitOnce(
   // A page that ends its session, or runs on a clock of its own, gets a
   // context to itself.
   const ownContext = visit.ownSession || Boolean(visit.clockAheadMs);
-  const problems: string[] = [];
+  const checks: string[] = [];
   let phoneMs: number | null = null;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
@@ -273,13 +274,16 @@ async function visitOnce(
       test.info().annotations,
     );
     const checked = await checkWithinTimeout(page, visit);
-    problems.push(...checked.problems);
+    checks.push(...checked.problems);
     phoneMs = checked.phoneMs;
   } catch (error) {
-    problems.push(`the visit broke off: ${firstLine(error)}`);
+    checks.push(`the visit broke off: ${firstLine(error)}`);
   }
-  if (guard) problems.push(...(await guard.collect(GUARD_COLLECT_MS)));
+  const collected = guard ? await guard.collect(GUARD_COLLECT_MS) : [];
   await (ownContext ? context?.close() : page?.close());
+  // Intermittent bugs are noted against the page each problem happened on.
+  const { problems, notes } = sortVisitProblems({ visit, checks, collected });
+  test.info().annotations.push(...notes);
   return { visit, problems, ms: Date.now() - started, phoneMs, reached: true };
 }
 

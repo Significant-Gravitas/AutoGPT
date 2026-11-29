@@ -70,14 +70,13 @@ def failure(check: str) -> str:
 
 
 # What the journey guard notes, instead of failing, when a page throws an open
-# intermittent bug's error (knownBugSeen() in
-# src/playwright/journeys/intermittent-bugs.ts).
+# intermittent bug's error (noteIntermittentBug() in
+# src/playwright/journeys/intermittent-bugs.ts): the page by its path.
 KNOWN_BUG_SEEN = {
     "type": "known bug seen",
     "description": (
-        "#16925 on http://localhost:3000/build?flowID=0f3b: Minified React "
-        "error #418; visit https://react.dev/errors/418?args[]=HTML&args[]= "
-        "for the full message"
+        "#16925 on /build: Minified React error #418; visit "
+        "https://react.dev/errors/418?args[]=HTML&args[]= for the full message"
     ),
 }
 # The first line of the guard's failure in asAnotherPerson() (fixtures.ts).

@@ -6,7 +6,7 @@ import {
 } from "./admin-role";
 import { type Expert, waitForSetup } from "./experts";
 import { expect, test as journeyTest } from "./fixtures";
-import { intermittentBugIn, knownBugSeen } from "./intermittent-bugs";
+import { knownBugSeen } from "./intermittent-bugs";
 import {
   isLocalStack,
   type JourneyUser,
@@ -436,18 +436,15 @@ test.describe("route crawl journey", () => {
           return;
         }
         const problems = results.flatMap((result) => result.problems);
-        // The page's other known bugs have pins of their own, or none can:
-        // an intermittent one, where it has been seen.
+        // The page's other known bugs have pins of their own. An intermittent
+        // one was noted with its visit, where it happened (sortVisitProblems).
         const others = KNOWN_BUGS.filter(
           (other) => other.route === route && other !== bug,
         );
-        const unrelated = results.flatMap((result) =>
-          result.problems.filter(
-            (problem) =>
-              !bug.problem.test(problem) &&
-              !others.some((other) => other.problem.test(problem)) &&
-              !intermittentBugIn(problem, result.visit.path),
-          ),
+        const unrelated = problems.filter(
+          (problem) =>
+            !bug.problem.test(problem) &&
+            !others.some((other) => other.problem.test(problem)),
         );
         expect(
           unrelated,
@@ -676,12 +673,11 @@ async function expectAllClean(results: VisitResult[]) {
 }
 
 // Known bugs a test notes on its pages rather than fail on: one that other
-// pages show too, depending on what they list, which its own test pins; one
-// on a pinned page that a test opens, as the person it's pinned for, for
-// another reason, such as its clock; and one that shows only now and then,
-// which no test can pin, on a page it has been seen on. The guard notes an
-// intermittent bug's page error or console.error itself; the page's other
-// problems are matched here.
+// pages show too, depending on what they list, which its own test pins; and
+// one on a pinned page that a test opens, as the person it's pinned for, for
+// another reason, such as its clock. One that shows only now and then, which
+// no test can pin, was noted with its visit, against the page it happened on
+// (sortVisitProblems).
 function noteKnownBugs(result: VisitResult): VisitResult {
   const noted = KNOWN_BUGS.filter(
     (bug) =>
@@ -690,9 +686,7 @@ function noteKnownBugs(result: VisitResult): VisitResult {
         bug.who === result.visit.session.who),
   );
   const problems = result.problems.filter((problem) => {
-    const bug =
-      noted.find((known) => known.problem.test(problem)) ??
-      intermittentBugIn(problem, result.visit.path);
+    const bug = noted.find((known) => known.problem.test(problem));
     if (!bug) return true;
     test
       .info()

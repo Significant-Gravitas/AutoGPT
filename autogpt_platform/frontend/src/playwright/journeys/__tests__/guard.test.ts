@@ -261,38 +261,75 @@ describe("an open intermittent bug's error", () => {
   const APP = "http://localhost:3000";
   const SHARED_WORKFLOW = `${APP}/build?flowID=0f3b`;
 
-  // The error on `url`, as a page error and as a console.error.
-  async function seenOn(url: string | undefined) {
+  function watching() {
     const { context, pageError, consoleError } = fakeContext();
     const notes: Notes = [];
     const guard = watchForUnexpectedErrors(context, [], notes);
+    return { guard, notes, pageError, consoleError };
+  }
+
+  // One occurrence of the error on `url`, as a page error and a console.error.
+  async function seenOn(url: string | undefined) {
+    const { guard, notes, pageError, consoleError } = watching();
     pageError(url, HYDRATION_HTML);
     consoleError(url, HYDRATION_HTML);
     return { problems: await guard.collect(), notes };
   }
 
-  it.each([
-    `${APP}/`,
-    `${APP}/home`,
-    `${APP}/tour`,
-    `${APP}/build`,
-    // A query string or a hash leaves the page what it is.
-    SHARED_WORKFLOW,
-    `${APP}/home?tab=recent#top`,
-  ])("is noted on %s, a page it has been seen on", async (url) => {
-    const { problems, notes } = await seenOn(url);
+  function seen(path: string, message = HYDRATION_HTML) {
+    return {
+      type: "known bug seen",
+      description: `#16925 on ${path}: ${message}`,
+    };
+  }
 
-    expect(problems).toEqual([]);
-    expect(notes).toEqual([
-      {
-        type: "known bug seen",
-        description: `#16925 on ${url}: ${HYDRATION_HTML}`,
-      },
-      {
-        type: "known bug seen",
-        description: `#16925 on ${url}: ${HYDRATION_HTML}`,
-      },
-    ]);
+  it.each([
+    [`${APP}/`, "/"],
+    [`${APP}/home`, "/home"],
+    [`${APP}/tour`, "/tour"],
+    [`${APP}/build`, "/build"],
+    // A query string or a hash leaves the page what it is.
+    [SHARED_WORKFLOW, "/build"],
+    [`${APP}/home?tab=recent#top`, "/home"],
+  ])(
+    "is noted once on %s, a page it has been seen on, by its path %s",
+    async (url, path) => {
+      const { problems, notes } = await seenOn(url);
+
+      expect(problems).toEqual([]);
+      expect(notes).toEqual([seen(path)]);
+    },
+  );
+
+  it("is noted once when its console.error comes before its page error", async () => {
+    const { guard, notes, pageError, consoleError } = watching();
+    consoleError(SHARED_WORKFLOW, HYDRATION_HTML);
+    pageError(SHARED_WORKFLOW, HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build")]);
+  });
+
+  it("is noted again each time it happens again on the page", async () => {
+    const { guard, notes, pageError, consoleError } = watching();
+    // Twice as both, then once more as a page error alone.
+    for (let time = 0; time < 2; time++) {
+      pageError(SHARED_WORKFLOW, HYDRATION_HTML);
+      consoleError(SHARED_WORKFLOW, HYDRATION_HTML);
+    }
+    pageError(SHARED_WORKFLOW, HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build"), seen("/build")]);
+  });
+
+  it("tells two loads of a page apart by their whole URL, though both notes name its path", async () => {
+    const { guard, notes, pageError, consoleError } = watching();
+    pageError(`${APP}/build?flowID=a`, HYDRATION_HTML);
+    consoleError(`${APP}/build?flowID=b`, HYDRATION_HTML);
+
+    expect(await guard.collect()).toEqual([]);
+    expect(notes).toEqual([seen("/build"), seen("/build")]);
   });
 
   it.each([
@@ -340,28 +377,16 @@ describe("an open intermittent bug's error", () => {
       pageError(SHARED_WORKFLOW, message);
 
       expect(await guard.collect()).toEqual([]);
-      expect(notes).toEqual([
-        {
-          type: "known bug seen",
-          description: `#16925 on ${SHARED_WORKFLOW}: ${message}`,
-        },
-      ]);
+      expect(notes).toEqual([seen("/build", message)]);
     },
   );
 
   it("is noted as a console.error too", async () => {
-    const { context, consoleError } = fakeContext();
-    const notes: Notes = [];
-    const guard = watchForUnexpectedErrors(context, [], notes);
+    const { guard, notes, consoleError } = watching();
     consoleError(SHARED_WORKFLOW, HYDRATION_HTML);
 
     expect(await guard.collect()).toEqual([]);
-    expect(notes).toEqual([
-      {
-        type: "known bug seen",
-        description: `#16925 on ${SHARED_WORKFLOW}: ${HYDRATION_HTML}`,
-      },
-    ]);
+    expect(notes).toEqual([seen("/build")]);
   });
 
   it("is noted on the one page the crawl's guard watches", async () => {
@@ -369,14 +394,14 @@ describe("an open intermittent bug's error", () => {
     const notes: Notes = [];
     const guard = watchPageForUnexpectedErrors(page, [], notes);
     emit("pageerror", new Error(HYDRATION_HTML));
+    emit("console", {
+      type: () => "error",
+      text: () => HYDRATION_HTML,
+      location: () => ({ url: "app.js", lineNumber: 7 }),
+    });
 
     expect(await guard.collect()).toEqual([]);
-    expect(notes).toEqual([
-      {
-        type: "known bug seen",
-        description: `#16925 on http://localhost:3000/home: ${HYDRATION_HTML}`,
-      },
-    ]);
+    expect(notes).toEqual([seen("/home")]);
   });
 
   it.each([
@@ -405,9 +430,7 @@ describe("an open intermittent bug's error", () => {
   });
 
   it("hides no other error that comes with it", async () => {
-    const { context, pageError } = fakeContext();
-    const notes: Notes = [];
-    const guard = watchForUnexpectedErrors(context, [], notes);
+    const { guard, notes, pageError } = watching();
     pageError(SHARED_WORKFLOW, HYDRATION_HTML);
     pageError(SHARED_WORKFLOW, "TypeError: nodes is undefined");
 
@@ -416,6 +439,6 @@ describe("an open intermittent bug's error", () => {
         `pageerror on ${SHARED_WORKFLOW}: TypeError: nodes is undefined`,
       ),
     ]);
-    expect(notes).toHaveLength(1);
+    expect(notes).toEqual([seen("/build")]);
   });
 });

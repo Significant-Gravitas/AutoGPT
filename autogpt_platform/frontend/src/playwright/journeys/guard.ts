@@ -5,10 +5,13 @@ import type {
   Response,
   TestInfo,
 } from "@playwright/test";
-import { intermittentBugIn, knownBugSeen } from "./intermittent-bugs";
+import { noteIntermittentBug } from "./intermittent-bugs";
 
 /** Where the guard notes the known bugs it sees: the test's annotations. */
 type Notes = TestInfo["annotations"];
+
+/** The two ways the browser reports an error the guard can note. */
+type ErrorKind = "pageerror" | "console";
 
 /**
  * A response a journey provokes on purpose, e.g. the 401 a signed-out
@@ -57,8 +60,8 @@ const BODY_SNIPPET_LENGTH = 300;
  * A page error or console.error from an open intermittent bug
  * (INTERMITTENT_BUGS), on a page that bug has been seen on, isn't collected:
  * it is noted in `notes`, the test's annotations, as a "known bug seen"
- * naming its issue and the page. On any other page, or one the guard can't
- * name, it is collected like any error.
+ * naming its issue and the page's path, once per occurrence. On any other
+ * page, or one the guard can't name, it is collected like any error.
  */
 export function watchForUnexpectedErrors(
   context: BrowserContext,
@@ -94,16 +97,29 @@ export function watchPageForUnexpectedErrors(
 
 function startWatching(expected: ExpectedResponse[], notes: Notes) {
   const pending: Promise<string | null>[] = [];
+  // How often each noted error showed, per page and kind. One occurrence can
+  // show as a page error and as a console.error, so the larger of its two
+  // counts is how many times it happened, and each rise in it is a note.
+  const shown = new Map<string, Record<ErrorKind, number>>();
   // `problem` is how the report words the error. An intermittent bug's, on a
-  // page it has been seen on, is noted with just its page and `message`.
+  // page it has been seen on, is noted instead, with `message` and the path.
   function collectOrNote(
+    kind: ErrorKind,
     problem: string,
     message: string,
     url: string | undefined,
   ) {
-    const bug = url ? intermittentBugIn(problem, url) : undefined;
-    if (url && bug) notes.push(knownBugSeen(bug.issue, url, message));
-    else pending.push(Promise.resolve(problem));
+    const note = url ? noteIntermittentBug(problem, url, message) : undefined;
+    if (!url || !note) {
+      pending.push(Promise.resolve(problem));
+      return;
+    }
+    const key = `${url}\n${note.description}`;
+    const counts = shown.get(key) ?? { pageerror: 0, console: 0 };
+    shown.set(key, counts);
+    const occurrences = Math.max(counts.pageerror, counts.console);
+    counts[kind] += 1;
+    if (counts[kind] > occurrences) notes.push(note);
   }
   return {
     onResponse(response: Response) {
@@ -120,11 +136,12 @@ function startWatching(expected: ExpectedResponse[], notes: Notes) {
       if (message.type() !== "error") return;
       const text = message.text();
       if (isKnownNoise({ kind: "console", text })) return;
-      collectOrNote(describeConsole(message), text, url);
+      collectOrNote("console", describeConsole(message), text, url);
     },
     onPageError(error: Error, url: string | undefined) {
       if (isKnownNoise({ kind: "pageerror", text: error.message })) return;
       collectOrNote(
+        "pageerror",
         `pageerror on ${url ?? "unknown page"}: ` +
           `${error.message}\n${error.stack ?? ""}`.trim(),
         error.message,

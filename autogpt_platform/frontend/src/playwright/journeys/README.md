@@ -106,8 +106,10 @@ product does what the user expects.
     one of those pages, instead of failing, in every browser it watches:
     the journey's own, each `asAnotherPerson` one, the run-sharing
     journey's visitor and each page the route crawl opens. The note is an
-    annotation, `known bug seen`, with `#<issue> on <url>: <error>`, so the
-    report still shows each one and you can count them.
+    annotation, `known bug seen`, with `#<issue> on <path>: <error>`, so the
+    report still shows each one. There is one note per occurrence: an error
+    that shows as a page error and as a `console.error` is noted once, so
+    counting the notes counts the occurrences.
   - A note is not an error, and CI's report validator counts only errors: a
     pinned test that also notes one still fails on its pin alone, and a note
     excuses no other error.
@@ -236,8 +238,12 @@ page it opened and found broken still fails.
   run. Add it to `INTERMITTENT_BUGS` (see **Intermittent bugs** above), with
   the pages it has been seen on. On those pages the guard notes its errors,
   and the crawl does the same for a problem its own checks find, with a
-  `known bug seen` annotation rather than a failure. On any other page it
-  still fails, until that page is added with the run that showed it there.
+  `known bug seen` annotation rather than a failure. Each is matched against
+  the page it happened on, never the path the visit opened: what the checks
+  found, against the page the visit lands on; what the guard collected, as
+  the guard decided it, against the page each error came from. On any other
+  page it still fails, until that page is added with the run that showed it
+  there.
 
 ## Run locally
 

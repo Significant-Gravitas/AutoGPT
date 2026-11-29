@@ -1,8 +1,10 @@
 // Open bugs that show now and then, on pages that are otherwise fine. The
 // journey guard (guard.ts) notes an error that matches one instead of failing
 // on it, in every journey and in the route crawl, and the crawl does the same
-// for a problem its own checks find. The note is a "known bug seen"
-// annotation naming the issue, so the report still shows each one.
+// for a problem its own checks find (sortVisitProblems). Each is matched
+// against the page it happened on. The note is a "known bug seen" annotation
+// naming the issue and the page's path, one per occurrence, so the report
+// still shows each one and counting the notes counts the occurrences.
 //
 // An entry belongs here only when all three hold:
 // - its issue is open;
@@ -54,15 +56,22 @@ export const INTERMITTENT_BUGS: IntermittentBug[] = [
 export const KNOWN_BUG_SEEN = "known bug seen";
 
 /**
- * The intermittent bug `problem` comes from, if it is one seen on `page`: a
- * URL, or a path such as the crawl's "/build?flowID=…".
+ * The note for `problem`, which happened on `page` (a URL, or a path such as
+ * the crawl's "/build?flowID=…"), if it is an intermittent bug's on a page
+ * that bug has been seen on. The note names `what` went wrong and the page's
+ * path alone, so the notes for one page read alike, whatever its query.
  */
-export function intermittentBugIn(problem: string, page: string) {
+export function noteIntermittentBug(
+  problem: string,
+  page: string,
+  what = problem,
+) {
   const path = pathOf(page);
   if (path === null) return undefined;
-  return INTERMITTENT_BUGS.find(
-    (bug) => bug.pages.test(path) && bug.problem.test(problem),
+  const bug = INTERMITTENT_BUGS.find(
+    (known) => known.pages.test(path) && known.problem.test(problem),
   );
+  return bug && knownBugSeen(bug.issue, path, what);
 }
 
 /** The note for issue `issue`'s bug, seen on `where` as `what`. */
@@ -71,6 +80,36 @@ export function knownBugSeen(issue: number, where: string, what: string) {
     type: KNOWN_BUG_SEEN,
     description: `#${issue} on ${where}: ${what}`,
   };
+}
+
+/** What one route crawl visit found. */
+export interface VisitFindings {
+  /** The path it opened, and the one it lands on, where its checks run. */
+  visit: { path: string; landsOn: string };
+  /** The problems its own checks found. */
+  checks: string[];
+  /** What its guard collected. */
+  collected: string[];
+}
+
+/**
+ * The problems a route crawl visit fails on, and the notes for the rest.
+ * Each problem is matched against the page it happened on, never the path
+ * the visit opened, which a redirect can take it away from:
+ * - one its checks found happened on the page they ran on, the one the
+ *   visit lands on;
+ * - one its guard collected is kept as it is. The guard already noted each
+ *   intermittent bug among its errors against the page that error came
+ *   from, which after a redirect can be neither of those.
+ */
+export function sortVisitProblems({ visit, checks, collected }: VisitFindings) {
+  const notes: ReturnType<typeof knownBugSeen>[] = [];
+  const kept = checks.filter((problem) => {
+    const note = noteIntermittentBug(problem, visit.landsOn);
+    if (note) notes.push(note);
+    return !note;
+  });
+  return { problems: [...kept, ...collected], notes };
 }
 
 // The path of a page of the app, without its query or hash. Null for what
