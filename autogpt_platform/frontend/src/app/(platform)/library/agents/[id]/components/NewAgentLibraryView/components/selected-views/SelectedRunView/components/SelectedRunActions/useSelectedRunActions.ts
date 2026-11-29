@@ -22,15 +22,18 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useRef, useState } from "react";
 import { formatValidationError } from "../../../../modals/RunAgentModal/errorHelpers";
 import {
-  describeDeletedKeys,
+  checkDeletedKeys,
   getDeletedKeys,
+  getSavedKeys,
+} from "../../../shared/deleted-keys";
+import { useVersionAgent } from "../../../shared/useVersionAgent";
+import {
+  describeDeletedKeys,
   getRefusedKeys,
   getRerunForm,
-  getSavedKeys,
   RerunForm,
   refusesRunKeys,
 } from "./helpers";
-import { useRunVersionAgent } from "./useRunVersionAgent";
 
 interface Params {
   agentGraphId: string;
@@ -74,9 +77,9 @@ export function useSelectedRunActions({
     setTemplateRunId(open && run ? run.id : null);
   }
   // It reruns the workflow version the run ran, read when it isn't the current one
-  const runVersion = useRunVersionAgent({
+  const runVersion = useVersionAgent({
     agent,
-    run,
+    source: run,
     enabled: rerunForm !== null,
   });
 
@@ -167,11 +170,11 @@ export function useSelectedRunActions({
     if (missing.length === 0) return missing;
     const saved = await readSavedKeys();
     if (!saved) return [];
-    const savedIDs = new Set(saved.map(({ id }) => id));
-    const deleted = missing.filter(({ field }) => {
-      const id = checkedRun.credential_inputs?.[field]?.id;
-      return id === undefined || !savedIDs.has(id);
-    });
+    const deleted = checkDeletedKeys(
+      missing,
+      checkedRun.credential_inputs,
+      saved,
+    );
     // The page's own list catches up with what the read found, keys saved
     // since included, so the form's pickers offer them
     credentialsActions?.reload();
@@ -303,7 +306,7 @@ export function useSelectedRunActions({
     handleRunAgain,
     rerunForm,
     // The workflow at the run's version, once it's known
-    rerunAgent: rerunForm ? runVersion.runAgent : undefined,
+    rerunAgent: rerunForm ? runVersion.versionAgent : undefined,
     isOpeningRerunForm:
       isConfirmingDeletedKeys || (rerunForm !== null && runVersion.isLoading),
     hasRerunVersionError: rerunForm !== null && runVersion.hasError,

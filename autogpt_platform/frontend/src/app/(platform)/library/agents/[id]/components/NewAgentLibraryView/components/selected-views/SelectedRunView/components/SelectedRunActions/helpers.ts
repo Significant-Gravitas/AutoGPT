@@ -1,34 +1,19 @@
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
-import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
-import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { getCredentialDisplayName } from "@/components/contextual/CredentialsInput/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
-import { toDisplayName } from "@/providers/agent-credentials/helper";
+import {
+  type DeletedKey,
+  isPlatformKey,
+  type SavedKey,
+  type StoredKeys,
+  toDeletedKey,
+} from "../../../shared/deleted-keys";
 
 export const RERUN_FORM_TITLE = "Rerun task";
 
 // How the server refuses a key it doesn't hold for the user
 export const UNKNOWN_KEY_PREFIX = "Unknown credentials #";
-// A provider's own key on the platform, such as "firecrawl-default": the
-// server never gives a user's key an id like it
-export const SDK_KEY_SUFFIX = "-default";
 
-type RunCredentials = GraphExecution["credential_inputs"];
-type RunCredential = NonNullable<RunCredentials>[string];
-
-/** One of the user's saved keys, the platform's when `is_system` says so. */
-export interface SavedKey {
-  id: string;
-  is_system?: boolean | null;
-}
-
-/** A run's credential field whose key was deleted. */
-export interface DeletedKey {
-  field: string;
-  /** The key's saved title, else its provider's name. */
-  name: string;
-}
+type RunCredential = NonNullable<StoredKeys>[string];
 
 /** The run form a rerun opens when it can't run on the run's keys. */
 export interface RerunForm {
@@ -43,46 +28,13 @@ export interface RerunForm {
 }
 
 /**
- * The run's keys that are no longer among the user's saved ones. The
- * platform's keys are left to the server: a user can't delete them. None
- * count while the saved keys are loading, or for a provider not listed.
- */
-export function getDeletedKeys(
-  credentials: RunCredentials,
-  allProviders: CredentialsProvidersContextType | null,
-): DeletedKey[] {
-  if (!allProviders) return [];
-  const savedKeys = savedKeysOf(allProviders);
-  return Object.entries(credentials ?? {}).flatMap(([field, credential]) => {
-    if (!credential?.id || isPlatformKey(credential, savedKeys)) return [];
-    if (!Object.hasOwn(allProviders, credential.provider)) return [];
-    const saved = allProviders[credential.provider]?.savedCredentials;
-    if (!saved || saved.some(({ id }) => id === credential.id)) return [];
-    return [toDeletedKey(field, credential)];
-  });
-}
-
-/** The user's saved keys, of every provider; none while they are loading. */
-export function getSavedKeys(
-  allProviders: CredentialsProvidersContextType | null,
-): SavedKey[] | null {
-  return allProviders ? savedKeysOf(allProviders) : null;
-}
-
-function savedKeysOf(allProviders: CredentialsProvidersContextType) {
-  return Object.values(allProviders).flatMap(
-    (provider) => provider?.savedCredentials ?? [],
-  );
-}
-
-/**
  * The run's own keys the server refused as unknown: deleted since the page
  * read them. None count without the user's saved keys, as they alone mark
  * which ids are the platform's.
  */
 export function getRefusedKeys(
   error: unknown,
-  credentials: RunCredentials,
+  credentials: StoredKeys,
   savedKeys: SavedKey[] | null,
 ): DeletedKey[] {
   if (!savedKeys) return [];
@@ -97,7 +49,7 @@ export function getRefusedKeys(
 }
 
 /** Whether the server refused any of the run's keys as unknown. */
-export function refusesRunKeys(error: unknown, credentials: RunCredentials) {
+export function refusesRunKeys(error: unknown, credentials: StoredKeys) {
   const unknownIDs = getUnknownKeyIDs(error);
   return Object.values(credentials ?? {}).some(
     (credential) => credential?.id && unknownIDs.has(credential.id),
@@ -128,27 +80,6 @@ export function getRerunForm(
   };
 }
 
-/**
- * The library's workflow as it was at a past version: what that version
- * asks for, the keys it takes and the checks it runs, and that version to run.
- * Its trigger fields stay the library's: a rerun runs the task's inputs, as
- * Rerun does for a task whose keys still exist, and never sets up a trigger.
- */
-export function getAgentAtVersion(
-  agent: LibraryAgent,
-  graph: GraphModel,
-  version: number,
-): LibraryAgent {
-  return {
-    ...agent,
-    graph_version: version,
-    input_schema: graph.input_schema,
-    credentials_input_schema: graph.credentials_input_schema,
-    has_human_in_the_loop: graph.has_human_in_the_loop,
-    has_sensitive_action: graph.has_sensitive_action,
-  };
-}
-
 /** Names the deleted keys, as a sentence. */
 export function describeDeletedKeys(deletedKeys: DeletedKey[]) {
   const names = getNames(deletedKeys);
@@ -174,27 +105,6 @@ export function getRunVersionErrorNotice(version: number) {
 
 function getNames(deletedKeys: DeletedKey[]) {
   return [...new Set(deletedKeys.map(({ name }) => name))];
-}
-
-function toDeletedKey(field: string, credential: RunCredential): DeletedKey {
-  return {
-    field,
-    name: getCredentialDisplayName(
-      { title: credential.title },
-      toDisplayName(credential.provider),
-    ),
-  };
-}
-
-// One of the platform's keys, which a user can't delete. A run's stored key
-// doesn't say whose it is, so its id decides, never its title: users name
-// their keys. The saved keys mark the platform's by id, and one they don't
-// list may still be a provider's own SDK key.
-function isPlatformKey(credential: RunCredential, savedKeys: SavedKey[]) {
-  if (credential.id.endsWith(SDK_KEY_SUFFIX)) return true;
-  return savedKeys.some(
-    (saved) => saved.id === credential.id && saved.is_system === true,
-  );
 }
 
 // The ids of the keys the server refused as unknown

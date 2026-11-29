@@ -15,7 +15,6 @@ import {
   DAY_ITEMS,
   type EditScheduleForm,
   formFromSchedule,
-  getUnpickedKeysError,
   REPEAT_OPTIONS,
 } from "./helpers";
 import { useEditScheduleKeys } from "./useEditScheduleKeys";
@@ -88,12 +87,10 @@ export function useEditScheduleModal(
     ) {
       errorsNow.days = "Pick at least one day";
     }
-    // Keys go only when one changed, so a rename leaves a deleted key for
-    // later. Sent, they must replace every required key that was deleted.
+    // Keys go only when the user changed one, so a rename never touches
+    // them. Sent, they must leave no required field without a key.
     const credentials = keys.changedCredentials;
-    if (credentials && keys.unpickedKeys.length > 0) {
-      errorsNow.keys = getUnpickedKeysError(keys.unpickedKeys);
-    }
+    if (keys.saveError) errorsNow.keys = keys.saveError;
     setErrors(errorsNow);
     if (Object.keys(errorsNow).length > 0) return;
     updateSchedule({

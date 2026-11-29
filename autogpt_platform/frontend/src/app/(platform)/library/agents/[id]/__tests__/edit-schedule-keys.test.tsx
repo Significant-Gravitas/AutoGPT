@@ -53,72 +53,106 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   useFlagStatus: () => ({ enabled: false, ready: true }),
 }));
 
-const FIELD = "firecrawl_api_key_credentials";
-const PICKER = "Select Firecrawl credential";
 const SCHEDULE_ID = "schedule-1";
 const SCHEDULE_NAME = "Morning scrape";
 const SCHEDULE_CRON = "0 9 * * *";
 // The workflow version the schedule runs
 const SCHEDULE_VERSION = 1;
+const RENAMED = "Evening scrape";
+const PENDING_NOTICE =
+  "Some fields below show a different key from the one this schedule runs with:";
 
 type Key = { id: string; provider: string; title: string };
 
+function savedKey(
+  id: string,
+  provider: string,
+  title: string,
+  isSystem = false,
+) {
+  return { id, provider, type: "api_key", title, is_system: isSystem };
+}
+
 // The platform's own Firecrawl key, as /integrations/credentials lists it.
-const PLATFORM_KEY = {
-  id: "firecrawl-default",
-  provider: "firecrawl",
-  type: "api_key",
-  title: "Firecrawl API Key",
-  is_system: true,
-};
+const PLATFORM_KEY = savedKey(
+  "firecrawl-default",
+  "firecrawl",
+  "Firecrawl API Key",
+  true,
+);
 // The key the schedule runs with
-const SCHEDULE_KEY = {
-  id: "user-firecrawl-key",
+const SCHEDULE_KEY = savedKey(
+  "user-firecrawl-key",
+  "firecrawl",
+  "My Firecrawl key",
+);
+const NEW_KEY = savedKey("new-firecrawl-key", "firecrawl", "New Firecrawl key");
+const TAVILY_KEY = savedKey("user-tavily-key", "tavily", "My Tavily key");
+const OTHER_TAVILY_KEY = savedKey(
+  "other-tavily-key",
+  "tavily",
+  "Other Tavily key",
+);
+const EXA_PLATFORM_KEY = savedKey("exa-default", "exa", "Exa API Key", true);
+const MY_EXA_KEY = savedKey("user-exa-key", "exa", "My Exa key");
+
+interface Field {
+  name: string;
+  provider: string;
+  required?: boolean;
+  // Its steps keep what they create in the vendor's account (#17381)
+  refusesPlatformKeys?: boolean;
+}
+
+const FIRECRAWL: Field = {
+  name: "firecrawl_api_key_credentials",
   provider: "firecrawl",
-  type: "api_key",
-  title: "My Firecrawl key",
-  is_system: false,
 };
-const NEW_KEY = {
-  id: "new-firecrawl-key",
-  provider: "firecrawl",
-  type: "api_key",
-  title: "New Firecrawl key",
-  is_system: false,
+const TAVILY: Field = {
+  name: "tavily_api_key_credentials",
+  provider: "tavily",
+};
+const EXA: Field = {
+  name: "exa_api_key_credentials",
+  provider: "exa",
+  refusesPlatformKeys: true,
 };
 
-// A second field, of a provider with no platform key
-const TAVILY_FIELD = "tavily_api_key_credentials";
-const TAVILY_PICKER = "Select Tavily credential";
-const TAVILY_KEY = {
-  id: "user-tavily-key",
-  provider: "tavily",
-  type: "api_key",
-  title: "My Tavily key",
-  is_system: false,
-};
-const OTHER_TAVILY_KEY = {
-  id: "other-tavily-key",
-  provider: "tavily",
-  type: "api_key",
-  title: "Other Tavily key",
-  is_system: false,
-};
+function picker(provider: string) {
+  return `Select ${provider} credential`;
+}
 
-function apiKeyFieldSchema(provider: string) {
+function fieldSchema(field: Field) {
   return {
-    credentials_provider: [provider],
+    credentials_provider: [field.provider],
     credentials_types: ["api_key"],
+    ...(field.refusesPlatformKeys
+      ? { refuses_platform_credentials: true }
+      : {}),
     title: "Credentials",
     type: "object",
     properties: {
       id: { title: "Id", type: "string" },
-      provider: { const: provider, type: "string" },
+      provider: { const: field.provider, type: "string" },
       type: { const: "api_key", type: "string" },
     },
     required: ["id", "provider", "type"],
   };
 }
+
+function credentialsSchema(fields: Field[]) {
+  return {
+    type: "object",
+    properties: Object.fromEntries(
+      fields.map((field) => [field.name, fieldSchema(field)]),
+    ),
+    required: fields
+      .filter(({ required }) => required !== false)
+      .map(({ name }) => name),
+  };
+}
+
+const NO_FIELDS = { type: "object", properties: {}, required: [] };
 
 const INPUTS_SCHEMA = {
   type: "object",
@@ -126,27 +160,8 @@ const INPUTS_SCHEMA = {
   required: ["topic"],
 };
 
-// The schedule's version takes a Firecrawl key, and a Tavily one in the
-// workflow that has both. A later version may take none.
-function credentialsSchemaAt(version: number, withTavily = false) {
-  if (version !== SCHEDULE_VERSION) {
-    return { type: "object", properties: {}, required: [] };
-  }
-  const fields = withTavily ? [FIELD, TAVILY_FIELD] : [FIELD];
-  return {
-    type: "object",
-    properties: Object.fromEntries(
-      fields.map((field) => [
-        field,
-        apiKeyFieldSchema(field === FIELD ? "firecrawl" : "tavily"),
-      ]),
-    ),
-    required: fields,
-  };
-}
-
 // The workflow at a version, as GET /graphs/{id}?version= answers
-function graphAt(version: number) {
+function graphAt(version: number, fields: Field[]) {
   return {
     id: "graph-1",
     version,
@@ -159,7 +174,8 @@ function graphAt(version: number) {
     sub_graphs: [],
     input_schema: INPUTS_SCHEMA,
     output_schema: { type: "object", properties: {} },
-    credentials_input_schema: credentialsSchemaAt(version),
+    credentials_input_schema:
+      version === SCHEDULE_VERSION ? credentialsSchema(fields) : NO_FIELDS,
     has_external_trigger: false,
     has_human_in_the_loop: false,
     has_sensitive_action: false,
@@ -178,18 +194,28 @@ function usedBy(key: Key) {
 }
 
 interface Setup {
-  // The keys /integrations/credentials lists, read again on every request
-  savedCredentials?: () => Array<Record<string, unknown>>;
-  // The workflow's version in the library
+  // The keys /integrations/credentials lists, by how many times it was read
+  savedCredentials?: (read: number) => Array<Record<string, unknown>>;
+  // The key fields of the version the schedule runs
+  fields?: Field[];
+  // The keys the schedule runs with, by field
+  scheduleKeys?: Record<string, Key>;
+  // The providers the platform has a key of its own for
+  systemProviders?: string[];
+  // The workflow's version in the library; a later one takes no key
   libraryVersion?: number;
-  // The workflow also takes a Tavily key, which the schedule runs with
-  withTavily?: boolean;
+  // How the server answers a read of the version the schedule runs
+  answerVersionRead?: () => Response;
 }
 
 function setup({
   savedCredentials = () => [PLATFORM_KEY, SCHEDULE_KEY, NEW_KEY],
+  fields = [FIRECRAWL],
+  scheduleKeys = { [FIRECRAWL.name]: SCHEDULE_KEY },
+  systemProviders = ["firecrawl"],
   libraryVersion = SCHEDULE_VERSION,
-  withTavily = false,
+  answerVersionRead = () =>
+    HttpResponse.json(graphAt(SCHEDULE_VERSION, fields)),
 }: Setup = {}) {
   const schedules: GraphExecutionJobInfo[] = [
     {
@@ -202,15 +228,19 @@ function setup({
       timezone: "UTC",
       next_run_time: "2030-01-15T09:00:00Z",
       input_data: { topic: "news" },
-      input_credentials: {
-        [FIELD]: usedBy(SCHEDULE_KEY),
-        ...(withTavily ? { [TAVILY_FIELD]: usedBy(TAVILY_KEY) } : {}),
-      },
+      input_credentials: Object.fromEntries(
+        Object.entries(scheduleKeys).map(([field, key]) => [
+          field,
+          usedBy(key),
+        ]),
+      ),
     },
   ];
   const patchBodies: ScheduleUpdateRequest[] = [];
   // The version each read of the workflow asked for
   const graphReads: Array<string | null> = [];
+  let credentialReads = 0;
+  const providers = [...new Set(fields.map(({ provider }) => provider))];
 
   server.use(
     getGetV2GetLibraryAgentMockHandler(
@@ -221,10 +251,10 @@ function setup({
         name: "Scrape agent",
         can_access_graph: true,
         input_schema: INPUTS_SCHEMA,
-        credentials_input_schema: credentialsSchemaAt(
-          libraryVersion,
-          withTavily,
-        ),
+        credentials_input_schema:
+          libraryVersion === SCHEDULE_VERSION
+            ? credentialsSchema(fields)
+            : NO_FIELDS,
         has_external_trigger: false,
         trigger_setup_info: null,
         has_sensitive_action: false,
@@ -233,21 +263,22 @@ function setup({
       }),
     ),
     http.get("*/api/integrations/providers", () =>
-      HttpResponse.json([
-        { name: "firecrawl", description: "firecrawl provider" },
-        { name: "tavily", description: "tavily provider" },
-      ]),
+      HttpResponse.json(
+        providers.map((name) => ({ name, description: `${name} provider` })),
+      ),
     ),
     http.get("*/api/integrations/providers/system", () =>
-      HttpResponse.json(["firecrawl"]),
+      HttpResponse.json(systemProviders),
     ),
     http.get("*/api/integrations/credentials", () =>
-      HttpResponse.json(savedCredentials()),
+      HttpResponse.json(savedCredentials(++credentialReads)),
     ),
     http.get("*/api/graphs/:graphId", ({ request }) => {
       const version = new URL(request.url).searchParams.get("version");
       graphReads.push(version);
-      return HttpResponse.json(graphAt(Number(version ?? libraryVersion)));
+      return version === String(SCHEDULE_VERSION)
+        ? answerVersionRead()
+        : HttpResponse.json(graphAt(libraryVersion, fields));
     }),
     getGetV1ListGraphExecutionsMockHandler({
       executions: [],
@@ -296,7 +327,7 @@ function setup({
     </CredentialsProvider>,
   );
 
-  return { patchBodies, graphReads };
+  return { patchBodies, graphReads, credentialReads: () => credentialReads };
 }
 
 // Shows once the user's saved keys, which the dialog checks, have loaded
@@ -319,8 +350,18 @@ async function openEditSchedule() {
   return screen.findByRole("dialog", { name: "Edit Schedule" });
 }
 
-function pickerValue(picker: HTMLElement) {
-  return (picker as HTMLSelectElement).value;
+function pickerValue(element: HTMLElement) {
+  return (element as HTMLSelectElement).value;
+}
+
+async function rename(dialog: HTMLElement) {
+  const name = within(dialog).getByLabelText("Name");
+  await userEvent.clear(name);
+  await userEvent.type(name, RENAMED);
+}
+
+async function save(dialog: HTMLElement) {
+  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
 }
 
 test("switching a schedule's key saves the new key with the schedule, which then shows it", async () => {
@@ -330,17 +371,19 @@ test("switching a schedule's key saves the new key with the schedule, which then
   ).toBeDefined();
 
   const dialog = await openEditSchedule();
-  const picker = await within(dialog).findByRole("combobox", { name: PICKER });
-  expect(pickerValue(picker)).toBe(SCHEDULE_KEY.id);
+  const firecrawl = await within(dialog).findByRole("combobox", {
+    name: picker("Firecrawl"),
+  });
+  expect(pickerValue(firecrawl)).toBe(SCHEDULE_KEY.id);
 
-  await userEvent.selectOptions(picker, NEW_KEY.id);
-  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await userEvent.selectOptions(firecrawl, NEW_KEY.id);
+  await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({
     name: SCHEDULE_NAME,
     cron: SCHEDULE_CRON,
-    credentials: { [FIELD]: usedBy(NEW_KEY) },
+    credentials: { [FIRECRAWL.name]: usedBy(NEW_KEY) },
   });
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Edit Schedule" })).toBeNull(),
@@ -355,18 +398,17 @@ test("saving without touching the keys sends none", async () => {
 
   const dialog = await openEditSchedule();
   expect(
-    pickerValue(await within(dialog).findByRole("combobox", { name: PICKER })),
+    pickerValue(
+      await within(dialog).findByRole("combobox", {
+        name: picker("Firecrawl"),
+      }),
+    ),
   ).toBe(SCHEDULE_KEY.id);
-  const name = within(dialog).getByLabelText("Name");
-  await userEvent.clear(name);
-  await userEvent.type(name, "Evening scrape");
-  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await rename(dialog);
+  await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0]).toEqual({
-    name: "Evening scrape",
-    cron: SCHEDULE_CRON,
-  });
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
 });
 
 test("a deleted key shows as missing with nothing picked in its place, and saving another key fixes the schedule", async () => {
@@ -384,20 +426,22 @@ test("a deleted key shows as missing with nothing picked in its place, and savin
   ).toBeDefined();
   // Shown outside the collapsed system credentials, on no key: neither the
   // platform's nor the user's only one
-  const picker = await within(dialog).findByRole("combobox", { name: PICKER });
-  expect(pickerValue(picker)).toBe("__none__");
+  const firecrawl = await within(dialog).findByRole("combobox", {
+    name: picker("Firecrawl"),
+  });
+  expect(pickerValue(firecrawl)).toBe("__none__");
   expect(
     within(dialog).queryByRole("button", { name: /^System credentials/ }),
   ).toBeNull();
 
-  await userEvent.selectOptions(picker, NEW_KEY.id);
-  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await userEvent.selectOptions(firecrawl, NEW_KEY.id);
+  await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({
     name: SCHEDULE_NAME,
     cron: SCHEDULE_CRON,
-    credentials: { [FIELD]: usedBy(NEW_KEY) },
+    credentials: { [FIRECRAWL.name]: usedBy(NEW_KEY) },
   });
   expect(
     await within(await inputCard()).findByText(NEW_KEY.title),
@@ -410,22 +454,80 @@ test("renaming a schedule whose key was deleted leaves its keys alone", async ()
   });
 
   const dialog = await openEditSchedule();
-  await within(dialog).findByRole("combobox", { name: PICKER });
-  const name = within(dialog).getByLabelText("Name");
-  await userEvent.clear(name);
-  await userEvent.type(name, "Evening scrape");
-  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await within(dialog).findByRole("combobox", { name: picker("Firecrawl") });
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("a key that the page didn't list but the server still has isn't taken for deleted", async () => {
+  // The schedule's key was saved after the page loaded its list
+  const { patchBodies, credentialReads } = setup({
+    savedCredentials: (read) =>
+      read === 1
+        ? [PLATFORM_KEY, NEW_KEY]
+        : [PLATFORM_KEY, SCHEDULE_KEY, NEW_KEY],
+  });
+
+  const dialog = await openEditSchedule();
+  const firecrawl = await within(dialog).findByRole("combobox", {
+    name: picker("Firecrawl"),
+  });
+  expect(pickerValue(firecrawl)).toBe(SCHEDULE_KEY.id);
+  expect(credentialReads()).toBeGreaterThan(1);
+  expect(within(dialog).queryByText(/was deleted/)).toBeNull();
+  expect(within(dialog).queryByText(PENDING_NOTICE)).toBeNull();
+
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("a key change goes out with an optional field's deleted key left off", async () => {
+  const { patchBodies } = setup({
+    fields: [{ ...FIRECRAWL, required: false }, TAVILY],
+    scheduleKeys: { [FIRECRAWL.name]: SCHEDULE_KEY, [TAVILY.name]: TAVILY_KEY },
+    savedCredentials: () => [
+      PLATFORM_KEY,
+      NEW_KEY,
+      TAVILY_KEY,
+      OTHER_TAVILY_KEY,
+    ],
+  });
+
+  const dialog = await openEditSchedule();
+  expect(
+    await within(dialog).findByText(/^A key this schedule uses was deleted/),
+  ).toBeDefined();
+  expect(
+    pickerValue(
+      await within(dialog).findByRole("combobox", {
+        name: picker("Firecrawl"),
+      }),
+    ),
+  ).toBe("__none__");
+  await userEvent.selectOptions(
+    within(dialog).getByRole("combobox", { name: picker("Tavily") }),
+    OTHER_TAVILY_KEY.id,
+  );
+  await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0]).toEqual({
-    name: "Evening scrape",
+    name: SCHEDULE_NAME,
     cron: SCHEDULE_CRON,
+    credentials: { [TAVILY.name]: usedBy(OTHER_TAVILY_KEY) },
   });
 });
 
-test("a key change saves only once every required deleted key has a replacement, and then sends all the keys", async () => {
+test("a key change waits for a key on every required field, a deleted one's included, then sends all the keys", async () => {
   const { patchBodies } = setup({
-    withTavily: true,
+    fields: [FIRECRAWL, TAVILY],
+    scheduleKeys: { [FIRECRAWL.name]: SCHEDULE_KEY, [TAVILY.name]: TAVILY_KEY },
     savedCredentials: () => [
       PLATFORM_KEY,
       NEW_KEY,
@@ -436,29 +538,133 @@ test("a key change saves only once every required deleted key has a replacement,
 
   const dialog = await openEditSchedule();
   await userEvent.selectOptions(
-    await within(dialog).findByRole("combobox", { name: TAVILY_PICKER }),
+    await within(dialog).findByRole("combobox", { name: picker("Tavily") }),
     OTHER_TAVILY_KEY.id,
   );
-  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await save(dialog);
 
   expect(
-    await within(dialog).findByText(
-      `Choose a key in place of ${SCHEDULE_KEY.title}.`,
-    ),
+    await within(dialog).findByText("Choose a key for Firecrawl credentials."),
   ).toBeDefined();
   expect(patchBodies).toHaveLength(0);
 
   await userEvent.selectOptions(
-    within(dialog).getByRole("combobox", { name: PICKER }),
+    within(dialog).getByRole("combobox", { name: picker("Firecrawl") }),
     NEW_KEY.id,
   );
-  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
   expect(patchBodies[0].credentials).toEqual({
-    [FIELD]: usedBy(NEW_KEY),
-    [TAVILY_FIELD]: usedBy(OTHER_TAVILY_KEY),
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(OTHER_TAVILY_KEY),
   });
+});
+
+test("a key change waits for a key on a required field the schedule never had one for", async () => {
+  const { patchBodies } = setup({
+    fields: [FIRECRAWL, TAVILY],
+    scheduleKeys: { [FIRECRAWL.name]: SCHEDULE_KEY },
+    savedCredentials: () => [
+      PLATFORM_KEY,
+      SCHEDULE_KEY,
+      NEW_KEY,
+      TAVILY_KEY,
+      OTHER_TAVILY_KEY,
+    ],
+  });
+
+  const dialog = await openEditSchedule();
+  const tavily = await within(dialog).findByRole("combobox", {
+    name: picker("Tavily"),
+  });
+  expect(pickerValue(tavily)).toBe("__none__");
+  await userEvent.selectOptions(
+    within(dialog).getByRole("combobox", { name: picker("Firecrawl") }),
+    NEW_KEY.id,
+  );
+  await save(dialog);
+
+  expect(
+    await within(dialog).findByText("Choose a key for Tavily credentials."),
+  ).toBeDefined();
+  expect(patchBodies).toHaveLength(0);
+
+  await userEvent.selectOptions(tavily, TAVILY_KEY.id);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+    [TAVILY.name]: usedBy(TAVILY_KEY),
+  });
+});
+
+test("renaming a schedule on the platform's key, for steps that refuse it, sends no keys", async () => {
+  // The picker moves such a field to the user's only key by itself (#17381)
+  const { patchBodies } = setup({
+    fields: [EXA],
+    scheduleKeys: { [EXA.name]: EXA_PLATFORM_KEY },
+    systemProviders: ["exa"],
+    savedCredentials: () => [EXA_PLATFORM_KEY, MY_EXA_KEY],
+  });
+
+  const dialog = await openEditSchedule();
+  expect(await within(dialog).findByText(PENDING_NOTICE)).toBeDefined();
+  expect(
+    within(dialog).getByText(
+      "Exa credentials: My Exa key instead of the platform's key",
+    ),
+  ).toBeDefined();
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
+});
+
+test("the key a picker moved to by itself is saved once the user takes it", async () => {
+  const { patchBodies } = setup({
+    fields: [EXA],
+    scheduleKeys: { [EXA.name]: EXA_PLATFORM_KEY },
+    systemProviders: ["exa"],
+    savedCredentials: () => [EXA_PLATFORM_KEY, MY_EXA_KEY],
+  });
+
+  const dialog = await openEditSchedule();
+  await userEvent.click(
+    await within(dialog).findByRole("button", { name: "Use the keys shown" }),
+  );
+  expect(within(dialog).queryByText(PENDING_NOTICE)).toBeNull();
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({
+    name: SCHEDULE_NAME,
+    cron: SCHEDULE_CRON,
+    credentials: { [EXA.name]: usedBy(MY_EXA_KEY) },
+  });
+});
+
+test("renaming a schedule on a platform key the user's list doesn't have sends no keys", async () => {
+  // The platform has no Firecrawl key now, so its picker lets go of it
+  const { patchBodies } = setup({
+    scheduleKeys: { [FIRECRAWL.name]: PLATFORM_KEY },
+    systemProviders: [],
+    savedCredentials: () => [SCHEDULE_KEY, NEW_KEY],
+  });
+
+  const dialog = await openEditSchedule();
+  expect(
+    await within(dialog).findByText(
+      "Firecrawl credentials: no key instead of the platform's key",
+    ),
+  ).toBeDefined();
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
 });
 
 test("the dialog shows the key fields of the version the schedule runs, not the library's", async () => {
@@ -466,13 +672,40 @@ test("the dialog shows the key fields of the version the schedule runs, not the 
   const { patchBodies, graphReads } = setup({ libraryVersion: 2 });
 
   const dialog = await openEditSchedule();
-  const picker = await within(dialog).findByRole("combobox", { name: PICKER });
-  expect(pickerValue(picker)).toBe(SCHEDULE_KEY.id);
+  const firecrawl = await within(dialog).findByRole("combobox", {
+    name: picker("Firecrawl"),
+  });
+  expect(pickerValue(firecrawl)).toBe(SCHEDULE_KEY.id);
   expect(graphReads).toContain(String(SCHEDULE_VERSION));
 
-  await userEvent.selectOptions(picker, NEW_KEY.id);
-  await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await userEvent.selectOptions(firecrawl, NEW_KEY.id);
+  await save(dialog);
 
   await waitFor(() => expect(patchBodies).toHaveLength(1));
-  expect(patchBodies[0].credentials).toEqual({ [FIELD]: usedBy(NEW_KEY) });
+  expect(patchBodies[0].credentials).toEqual({
+    [FIRECRAWL.name]: usedBy(NEW_KEY),
+  });
+});
+
+test("when the schedule's version can't be read, the dialog says so and a rename keeps the keys", async () => {
+  const { patchBodies } = setup({
+    libraryVersion: 2,
+    answerVersionRead: () =>
+      HttpResponse.json({ detail: "Not found" }, { status: 404 }),
+  });
+
+  const dialog = await openEditSchedule();
+  expect(
+    await within(dialog).findByText(
+      "Couldn't load this schedule's keys. Saving keeps them as they are.",
+    ),
+  ).toBeDefined();
+  expect(
+    within(dialog).getByRole("button", { name: "Try again" }),
+  ).toBeDefined();
+  await rename(dialog);
+  await save(dialog);
+
+  await waitFor(() => expect(patchBodies).toHaveLength(1));
+  expect(patchBodies[0]).toEqual({ name: RENAMED, cron: SCHEDULE_CRON });
 });

@@ -561,6 +561,7 @@ describe("CredentialsInput – device auth", () => {
 function StatefulCredentialsInput({
   initial,
   onSelectionChange,
+  onAutoSelect,
   variant,
   schema = baseSchema,
   isOptional,
@@ -568,6 +569,8 @@ function StatefulCredentialsInput({
 }: {
   initial?: CredentialsMetaInput;
   onSelectionChange?: (credential?: CredentialsMetaInput) => void;
+  // Given, the input's own changes come here instead
+  onAutoSelect?: (credential?: CredentialsMetaInput) => void;
   variant?: "default" | "node";
   schema?: BlockIOCredentialsSubSchema;
   isOptional?: boolean;
@@ -582,11 +585,17 @@ function StatefulCredentialsInput({
     onSelectionChange?.(credential);
   }
 
+  function handleAutoSelect(credential?: CredentialsMetaInput) {
+    setSelected(credential);
+    onAutoSelect?.(credential);
+  }
+
   return (
     <CredentialsInput
       schema={schema}
       selectedCredentials={selected}
       onSelectCredentials={handleSelectionChange}
+      onAutoSelectCredentials={onAutoSelect ? handleAutoSelect : undefined}
       showTitle={false}
       variant={variant}
       isOptional={isOptional}
@@ -1025,6 +1034,51 @@ describe("CredentialsInput – blocks that refuse the platform's keys", () => {
     })) as HTMLSelectElement;
     await waitFor(() => expect(picker.value).toBe("__none__"));
     expect(onSelectionChange.mock.calls).toEqual([[undefined]]);
+  });
+
+  it("reports a change it makes by itself apart from the user's pick, to a form that asks", async () => {
+    const onSelectionChange = vi.fn();
+    const onAutoSelect = vi.fn();
+    const otherCredential = {
+      ...ownCredential,
+      id: "other-exa",
+      title: "Other Exa key",
+    };
+    mockExa([systemCredential, ownCredential, otherCredential]);
+
+    render(
+      <StatefulCredentialsInput
+        schema={{ ...exaSchema, refuses_platform_credentials: true }}
+        initial={{
+          id: systemCredential.id,
+          provider: "exa",
+          type: "api_key",
+          title: systemCredential.title,
+        }}
+        onSelectionChange={onSelectionChange}
+        onAutoSelect={onAutoSelect}
+      />,
+    );
+
+    const picker = (await screen.findByRole("combobox", {
+      name: "Select Exa credential",
+    })) as HTMLSelectElement;
+    await waitFor(() => expect(picker.value).toBe("__none__"));
+    expect(onAutoSelect.mock.calls).toEqual([[undefined]]);
+    expect(onSelectionChange).not.toHaveBeenCalled();
+
+    fireEvent.change(picker, { target: { value: otherCredential.id } });
+    expect(onSelectionChange.mock.calls).toEqual([
+      [
+        {
+          id: otherCredential.id,
+          provider: "exa",
+          title: otherCredential.title,
+          type: otherCredential.type,
+        },
+      ],
+    ]);
+    expect(onAutoSelect).toHaveBeenCalledTimes(1);
   });
 
   it("stops saying so once the form around it holds another key", async () => {

@@ -3,13 +3,8 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import { describe, expect, it } from "vitest";
 
-import {
-  getDeletedKeys,
-  getRefusedKeys,
-  getRerunForm,
-  getRerunFormNotice,
-  getSavedKeys,
-} from "../helpers";
+import { getDeletedKeys, getSavedKeys } from "../../../../shared/deleted-keys";
+import { getRefusedKeys, getRerunForm, getRerunFormNotice } from "../helpers";
 
 type RunCredentials = GraphExecution["credential_inputs"];
 

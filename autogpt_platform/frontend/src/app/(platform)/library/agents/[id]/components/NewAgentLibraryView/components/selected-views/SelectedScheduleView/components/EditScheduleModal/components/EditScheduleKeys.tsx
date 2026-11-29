@@ -3,8 +3,9 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
-import { getDeletedKeysNotice } from "../helpers";
+import { getDeletedKeysNotice } from "../schedule-keys";
 import type { useEditScheduleKeys } from "../useEditScheduleKeys";
+import { PendingKeysNotice } from "./PendingKeysNotice";
 
 interface Props {
   keys: ReturnType<typeof useEditScheduleKeys>;
@@ -56,12 +57,18 @@ export function EditScheduleKeys({ keys, inputValues, error }: Props) {
           </AlertDescription>
         </Alert>
       ) : null}
+      <PendingKeysNotice
+        pendingKeys={keys.pendingKeys}
+        onUseKeysShown={keys.handleTakePickerKeys}
+      />
       <CredentialsGroupedView
         credentialFields={keys.credentialFields}
         requiredCredentials={keys.requiredCredentials}
         inputCredentials={keys.credentials}
         inputValues={inputValues}
         onCredentialChange={keys.handleChange}
+        onAutoSelect={keys.handlePickerChange}
+        onPickerChange={keys.handlePickerChange}
         clearedFields={keys.clearedFields}
         fieldsToPick={keys.fieldsToPick}
       />
