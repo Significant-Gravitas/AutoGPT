@@ -2,6 +2,7 @@
 interview, and what each returns there. Other chats are unchanged."""
 
 import asyncio
+import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -742,18 +743,25 @@ async def test_a_redirect_is_joined_against_the_responses_own_address():
 async def test_the_deadline_covers_turning_the_page_into_text(monkeypatch):
     monkeypatch.setattr(web_fetch, "INTERVIEW_FETCH_TIMEOUT_S", 0.2)
 
-    def slow_conversion(html: str) -> str:
-        time.sleep(0.6)
+    release = threading.Event()
+    converted = threading.Event()
+
+    def held_conversion(html: str) -> str:
+        release.wait(10)
+        converted.set()
         return html
 
-    monkeypatch.setattr(web_fetch, "_interview_html_to_text", slow_conversion)
-    started = time.monotonic()
+    monkeypatch.setattr(web_fetch, "_interview_html_to_text", held_conversion)
 
-    result = await _fetch(_interview(), _page())
+    try:
+        result = await _fetch(_interview(), _page())
+        # The read answered at its deadline, with the conversion still held.
+        assert not converted.is_set()
+    finally:
+        release.set()
 
     assert isinstance(result, ErrorResponse)
     assert result.message == "That page couldn't be read. Carry on without it."
-    assert time.monotonic() - started < 0.5
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1014,6 +1022,9 @@ def test_a_page_context_after_the_persons_words_names_no_page():
 # ---------- the scan for hosts Otto produced ----------
 
 _SCAN_CHARS = 64_000
+# CPU seconds, far above what a linear pass takes and far below a pass that
+# grows with the square of its input.
+_CHEAP_CPU_SECONDS = 5.0
 
 
 @pytest.mark.parametrize(
@@ -1028,9 +1039,9 @@ _SCAN_CHARS = 64_000
     ids=["one-word", "dots-and-letters", "short-labels", "labels-no-ending", "long"],
 )
 def test_scanning_a_long_text_for_hosts_takes_linear_time(text):
-    started = time.perf_counter()
+    started = time.thread_time()
     list(domains_in(text))
-    assert time.perf_counter() - started < 0.5
+    assert time.thread_time() - started < _CHEAP_CPU_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -1067,9 +1078,9 @@ def test_a_host_in_a_long_reply_is_still_found():
         ),
     )
 
-    started = time.perf_counter()
+    started = time.thread_time()
     assert typed_addresses(session) == []
-    assert time.perf_counter() - started < 0.5
+    assert time.thread_time() - started < _CHEAP_CPU_SECONDS
 
 
 # ---------- an interview's page as text ----------
@@ -1095,34 +1106,30 @@ _LAID_OUT_PAGE = (
     ids=["blank-lines", "blank-text-nodes", "blank-lines-in-nodes", "refs", "word"],
 )
 def test_an_interviews_page_turns_into_text_in_linear_time(html):
-    started = time.perf_counter()
+    started = time.thread_time()
     text = web_fetch._interview_html_to_text(html)
-    assert time.perf_counter() - started < 4.0
+    assert time.thread_time() - started < _CHEAP_CPU_SECONDS
     assert len(text) <= 10 * INTERVIEW_FETCH_MAX_CHARS
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_reading_a_page_of_blank_lines_leaves_the_event_loop_free():
-    gaps: list[float] = []
+async def test_reading_a_page_of_blank_lines_leaves_the_event_loop_free(monkeypatch):
+    convert = web_fetch._interview_html_to_text
+    converted_on: list[int] = []
 
-    async def tick():
-        last = time.perf_counter()
-        while True:
-            await asyncio.sleep(0.005)
-            now = time.perf_counter()
-            gaps.append(now - last)
-            last = now
+    def recording(html: str) -> str:
+        converted_on.append(threading.get_ident())
+        return convert(html)
 
-    ticker = asyncio.create_task(tick())
-    try:
-        page = "<p>Candles." + "\n" * (_MB - 20) + "</p>"
-        result = await _fetch(_interview(), _page(html=page))
-    finally:
-        ticker.cancel()
+    monkeypatch.setattr(web_fetch, "_interview_html_to_text", recording)
+    page = "<p>Candles." + "\n" * (_MB - 20) + "</p>"
+
+    result = await _fetch(_interview(), _page(html=page))
 
     assert isinstance(result, WebFetchResponse)
     assert result.content == "Candles."
-    assert max(gaps, default=0) < 0.5
+    # The page was turned into text on another thread than the event loop's.
+    assert converted_on and threading.get_ident() not in converted_on
 
 
 def test_an_interviews_page_reads_as_prose():
