@@ -419,6 +419,10 @@ await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
   when more than `count` have arrived. A copy can still arrive after it
   returns, so read `capturedEmails(address)` again once the journey's steps
   are done, to check the email went once.
+- The default deadline (15 s) suits auth email, which is sent while the
+  request that asked for it is answered. A notification email waits in
+  RabbitMQ for the notification service, so give it
+  `timeout: QUEUED_EMAIL_TIMEOUT_MS`.
 - Each email has `to`, `cc`, `bcc`, `subject`, `tag` (the notification type,
   `auth` or `owner_email`), `text_body`, `html_body` and `headers`.
 - `emailLink(email, pattern)` returns the one link `pattern` matches. It must

@@ -15,6 +15,7 @@ import {
   type CapturedEmail,
   capturedEmails,
   emailLink,
+  QUEUED_EMAIL_TIMEOUT_MS,
   requireCapturedEmail,
   waitForEmails,
 } from "./fake-postmark";
@@ -159,6 +160,9 @@ test.describe("email journey", () => {
       admin,
       otherCreator,
     }) => {
+      // Two queued emails, each allowed QUEUED_EMAIL_TIMEOUT_MS, on top of
+      // three listings and two addresses verified by email.
+      test.setTimeout(180_000);
       const creator = await provisionNewJourneyUser(page, {
         emailDomain: CAPTURED_EMAIL_DOMAIN,
       });
@@ -169,6 +173,7 @@ test.describe("email journey", () => {
       await approveDirectly(admin.page, first.submission);
       const [verdict] = await waitForEmails(creator.email, 1, {
         matching: isVerdict,
+        timeout: QUEUED_EMAIL_TIMEOUT_MS,
       });
       expect(verdict, "the review's email").toMatchObject({
         subject: `${first.listing.title} is live in the AutoGPT Marketplace`,
@@ -204,7 +209,10 @@ test.describe("email journey", () => {
       await verifyAddress(otherCreator.page, otherCreator.user.email);
       const third = await submitListing(otherCreator.page);
       await approveDirectly(admin.page, third.submission);
-      await waitForEmails(otherCreator.user.email, 1, { matching: isVerdict });
+      await waitForEmails(otherCreator.user.email, 1, {
+        matching: isVerdict,
+        timeout: QUEUED_EMAIL_TIMEOUT_MS,
+      });
 
       expect(
         (await capturedEmails(creator.email)).filter(isVerdict).map(subjectOf),

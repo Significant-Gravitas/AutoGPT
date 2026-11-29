@@ -20,8 +20,15 @@ const FAKE_POSTMARK_URL =
  */
 export const CAPTURED_EMAIL_DOMAIN = "example.com";
 
-// The default deadline for an email to arrive.
+// The default deadline for an email to arrive. Auth email, such as a reset
+// link, is sent while the request that asked for it is answered.
 const EMAIL_TIMEOUT_MS = 15_000;
+/**
+ * The deadline for a notification email, such as a Marketplace review's. It
+ * waits in RabbitMQ for the notification service, which a slow runner can hold
+ * up past the default.
+ */
+export const QUEUED_EMAIL_TIMEOUT_MS = 45_000;
 // One read of the fake's inbox, which answers from memory at once; a fake
 // that took the connection and never answered would otherwise wait out the test.
 const FAKE_READ_TIMEOUT_MS = 5_000;
