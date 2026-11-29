@@ -25,7 +25,7 @@ export function SlotRow({
     <div
       data-changed={isChanged}
       className={cn(
-        "-ml-3 flex flex-col gap-1 border-l-2 pl-[10px] motion-safe:transition-colors",
+        "-ml-3 flex flex-col gap-1 border-l-2 pl-2.5 motion-safe:transition-colors",
         isChanged ? "border-brand" : "border-transparent",
       )}
     >
