@@ -156,18 +156,18 @@ class FolderChecks:
         if remaining <= 0:
             raise FolderCheckTimeout("The folder didn't answer in time; try again later.")
 
-        done: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        outcome: concurrent.futures.Future[Any] = concurrent.futures.Future()
         # Running from here on, so that a caller that stops waiting can't
         # cancel it under another's feet.
-        done.set_running_or_notify_cancel()
+        outcome.set_running_or_notify_cancel()
 
         def work() -> None:
             try:
                 result = look()
             except BaseException as exc:
-                done.set_exception(exc)
+                outcome.set_exception(exc)
             else:
-                done.set_result(result)
+                outcome.set_result(result)
 
         try:
             threading.Thread(target=work, name="autogpt-shim-folder-check", daemon=True).start()
@@ -175,7 +175,7 @@ class FolderChecks:
             raise FolderCheckTimeout("The folder couldn't be looked at; try again later.") from exc
         # Wrapped once, here, as the look is put where other requests find
         # it. The wrapper takes the look's failure, whoever watched it.
-        mine = _Look(done, asyncio.wrap_future(done), loop.create_future())
+        mine = _Look(outcome, asyncio.wrap_future(outcome), loop.create_future())
         mine.waiting.add_done_callback(_retrieved)
         self._looks[key] = mine
         try:
