@@ -7,7 +7,12 @@ import uuid
 from typing import Any
 
 import pytest
-from prisma.models import Collection, CollectionRowChange
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    Collection,
+    CollectionRowChange,
+)
 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -213,6 +218,23 @@ async def test_moving_or_deleting_a_child_updates_both_parents(
     assert await _totals(user_id) == (0, 250)
 
 
+async def test_a_runs_delete_names_the_run_on_the_parents_new_total(
+    user_id: str, crm: dict[str, str]
+):
+    await db.write_rows(user_id, "Deals", [{"deal": "Annual"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Lines", [{"line": "L1", "amount": 100, "deal": "Annual"}], writer=SYNC
+    )
+    run = await _run(user_id)
+
+    await db.delete_rows(user_id, "Lines", keys=["L1"], writer=SYNC, run=run)
+
+    annual = await db.get_row(user_id, "Deals", key="Annual")
+    assert annual is not None
+    (latest, *_) = await db.row_history(user_id, crm["deals"], annual.id)
+    assert (latest.changes["total"].new, latest.run_id) == (0, run)
+
+
 async def test_a_value_read_through_a_link_follows_the_linked_row(
     user_id: str, crm: dict[str, str]
 ):
@@ -341,6 +363,16 @@ async def test_a_formula_declared_with_a_new_collection_takes_its_type(user_id: 
     assert next(f for f in info.fields if f.name == "long").type is FieldType.CHECKBOX
     with pytest.raises(CollectionError, match="Formula 'bad': There's no field"):
         await db.create_collection(user_id, "Broken", [_formula("bad", "nope + 1")])
+
+
+async def _run(user_id: str) -> str:
+    graph = await AgentGraph.prisma().create(
+        data={"id": str(uuid.uuid4()), "version": 1, "userId": user_id, "name": "Prune"}
+    )
+    run = await AgentGraphExecution.prisma().create(
+        data={"agentGraphId": graph.id, "agentGraphVersion": 1, "userId": user_id}
+    )
+    return run.id
 
 
 def _formula(name: str, expression: str) -> FieldSpec:

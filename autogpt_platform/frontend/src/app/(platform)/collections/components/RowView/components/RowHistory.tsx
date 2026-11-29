@@ -3,7 +3,7 @@ import { Link } from "@/components/atoms/Link/Link";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Text } from "@/components/atoms/Text/Text";
 import type { TableColumn } from "../../CollectionTable/helpers";
-import { changeLines } from "../helpers";
+import { changeLines, runHref } from "../helpers";
 
 interface Props {
   changes: RowChange[];
@@ -28,12 +28,8 @@ export function RowHistory({ changes, columns }: Props) {
               <Text variant="small" tone="secondary">
                 <RelativeTime date={change.at} />
               </Text>
-              {change.ran ? (
-                <Link
-                  href={`/library/agents/${change.ran.library_agent_id}?activeTab=runs&activeItem=${change.ran.run_id}`}
-                >
-                  See the run
-                </Link>
+              {runHref(change) ? (
+                <Link href={runHref(change) ?? ""}>See the run</Link>
               ) : null}
             </li>
           ))}
