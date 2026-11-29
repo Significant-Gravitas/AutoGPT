@@ -90,10 +90,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urlparse(self.path)
-        if self._for_postmark(url.path):
-            self._serve_postmark()
+        headers = self._lower_headers()
+        if postmark_serves(url.path, headers):
+            self._serve_postmark(headers)
         elif stripe_serves(url.path):
-            self._serve_stripe()
+            self._serve_stripe(headers)
         elif url.path == "/healthz":
             self._send_json(HTTPStatus.OK, {"ok": True})
         elif url.path == JOURNAL_PATH:
@@ -112,10 +113,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         url = urlparse(self.path)
         path = url.path
-        if self._for_postmark(path):
-            self._serve_postmark()
+        headers = self._lower_headers()
+        if postmark_serves(path, headers):
+            self._serve_postmark(headers)
         elif stripe_serves(path):
-            self._serve_stripe()
+            self._serve_stripe(headers)
         elif path == RELEASE_PATH:
             self._read_body()
             self._release(parse_qs(url.query).get("nonce", [""])[-1])
@@ -136,34 +138,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         path = urlparse(self.path).path
-        if self._for_postmark(path):
-            self._serve_postmark()
+        headers = self._lower_headers()
+        if postmark_serves(path, headers):
+            self._serve_postmark(headers)
         elif stripe_serves(path):
-            self._serve_stripe()
+            self._serve_stripe(headers)
         else:
             self._unexpected()
 
-    def _for_postmark(self, path: str) -> bool:
-        return postmark_serves(path, self._lower_headers())
+    def _lower_headers(self) -> dict[str, str]:
+        """The request's headers by lower-cased name, read once per request."""
+        return {name.lower(): value for name, value in self.headers.items()}
 
-    def _serve_postmark(self) -> None:
+    def _serve_postmark(self, headers: dict[str, str]) -> None:
         """The fake Postmark's API and the journeys' inbox."""
         url = urlparse(self.path)
         body = self._read_body() if self.command in ("POST", "DELETE") else b""
         status, payload = self.model_server.postmark.handle(
-            self.command, url.path, url.query, body, self._lower_headers()
+            self.command, url.path, url.query, body, headers
         )
         self._send_json(status, payload)
 
-    def _lower_headers(self) -> dict[str, str]:
-        return {name.lower(): value for name, value in self.headers.items()}
-
-    def _serve_stripe(self) -> None:
+    def _serve_stripe(self, headers: dict[str, str]) -> None:
         """The fake Stripe's API, checkout pages and journey controls."""
         url = urlparse(self.path)
         body = self._read_body() if self.command in ("POST", "DELETE") else b""
         response = self.model_server.stripe.handle(
-            self.command, url.path, url.query, body, self._lower_headers()
+            self.command, url.path, url.query, body, headers
         )
         self.send_response(response.status)
         self.send_header("Content-Type", response.content_type)

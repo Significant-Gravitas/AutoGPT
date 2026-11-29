@@ -4,10 +4,12 @@ The platform's Postmark clients (postmarker) call it instead of
 api.postmarkapp.com: ``POSTMARK_API_URL=http://scripted_model:4010``. They
 join their endpoints onto that root, and ``/email`` replaces any path, so the
 fake answers at the server's root. It takes only requests that carry a
-Postmark token, which nothing else the scripted model serves does.
+Postmark token, which nothing else the scripted model serves does: one with
+no token goes on to the scripted model.
 
 - ``POST /email``: sends one email, after the checks Postmark makes first (a
-  token, a sender, a recipient, a body), and answers in Postmark's shape.
+  server token, a sender, a recipient, a body), and answers in Postmark's
+  shape.
 - ``GET /message-streams/<stream>/suppressions/dump``: no address is
   suppressed.
 - ``/__postmark__/messages?to=<address>``: the journeys' inbox. ``GET`` lists

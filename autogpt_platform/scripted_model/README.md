@@ -307,11 +307,14 @@ and only requests that carry a Postmark token: nothing else sends one.
 | `emails.send` (`POST /email`) | keeps the message and answers as Postmark does, with a `MessageID` |
 | The suppression lookup (`GET /message-streams/<stream>/suppressions/dump`) | no address is suppressed |
 
-Before it keeps a message, it refuses what Postmark refuses first, in
-Postmark's error shape: no `X-Postmark-Server-Token` (401, `ErrorCode` 10), no
-sender, no recipient or no body (422, `ErrorCode` 300). Any other call with a
-token gets a 404 that names it, which the platform's client raises as a
-`ClientError`, and a warning in the container log.
+A request with no Postmark token at all isn't the fake's: it goes on to the
+scripted model, which answers 404 for a path it doesn't serve. Before the fake
+keeps a message, it refuses what Postmark refuses first, in Postmark's error
+shape: a request carrying only `X-Postmark-Account-Token` (401, `ErrorCode`
+10), a body that isn't a JSON object (422, `ErrorCode` 402), and no sender, no
+recipient or no body (422, `ErrorCode` 300). Any other call with a token gets a
+404 that names it, which the platform's client raises as a `ClientError`, and a
+warning in the container log.
 
 **The inbox** (`frontend/src/playwright/journeys/fake-postmark.ts` wraps it):
 
