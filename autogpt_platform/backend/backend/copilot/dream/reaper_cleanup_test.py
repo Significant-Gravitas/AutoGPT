@@ -19,6 +19,8 @@ from unittest.mock import AsyncMock
 import pytest
 from prisma.enums import DreamPassRoute, DreamPassStatus
 
+from backend.util.testing import run_on_a_controlled_clock
+
 from . import cleanup as cleanup_mod
 from . import provider_batch as provider_batch_mod
 from . import reaper as reaper_mod
@@ -351,13 +353,14 @@ class TestTheListing:
             for index in range(3)
         )
 
-    async def test_slow_calls_within_their_deadlines_leave_both_kinds_their_share(
+    def test_slow_calls_within_their_deadlines_leave_both_kinds_their_share(
         self, mocker, fake_dream_db, provider_cancel, batch_status
     ):
         """Scaled to a hundredth: every listing, close, clear of a mark,
         provider cancel and status read takes 9 s of a 10 s deadline. Each
         run's lapsed pass spends its own half of the budget; the pending
-        cleanup is still reached."""
+        cleanup is still reached. On a controlled clock, so a runner that
+        holds the loop cannot push a call past its deadline."""
         _scale_the_budget(mocker, budget=0.6, release=0.02, reserve=0.15)
         mocker.patch.object(store_mod, "RECORD_WRITE_TIMEOUT_SECONDS", 0.1)
         mocker.patch.object(provider_batch_mod, "PROVIDER_CANCEL_TIMEOUT_SECONDS", 0.1)
@@ -395,7 +398,7 @@ class TestTheListing:
                 status=DreamPassStatus.SUBMITTED,
                 provider_batch_id=f"b-{index}",
             )
-            await asyncio.wait_for(reap_expired_passes(), 5)
+            run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 5))
 
         assert fake_dream_db.rows["waiting"]["cleanup_pending_at"] is None
         assert fake_dream_db.rows["lapsed0"]["status"] is DreamPassStatus.EXPIRED

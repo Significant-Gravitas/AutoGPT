@@ -19,6 +19,7 @@ import pytest
 from prisma.enums import DreamPassRoute, DreamPassStatus
 
 from backend.util.llm.providers import BatchResultRow
+from backend.util.testing import run_on_a_controlled_clock
 
 from . import batch_costs as batch_costs_mod
 from . import cleanup as cleanup_mod
@@ -112,13 +113,15 @@ class TestASlowCleanup:
         assert state_key("slow") not in fake_dream_redis.hashes
         assert fake_dream_db.rows["slow"]["cleanup_pending_at"] is None
 
-    async def test_whose_provider_answers_slowly_finishes_over_two_runs(
+    def test_whose_provider_answers_slowly_finishes_over_two_runs(
         self, mocker, fake_dream_db, fake_dream_redis
     ):
         """Every bound scaled to a tenth: Anthropic refuses the cancel in 8 s
         of its 10 (the batch has ended) and answers the status read in 8 s
         too. Both do not fit one 12 s attempt; the cancel is noted as sent,
-        so the next run only reads the status, and the cleanup finishes."""
+        so the next run only reads the status, and the cleanup finishes. On a
+        controlled clock, so a runner that holds the loop cannot push the
+        status read past the next run's attempt."""
         _scale_every_bound(mocker, 0.1)
         mocker.patch.object(provider_batch_mod, "anthropic_api_key", return_value="k")
         _pending(fake_dream_db, ["slow-provider"], provider_batch_id="b-ended")
@@ -137,8 +140,8 @@ class TestASlowCleanup:
         mocker.patch.object(provider_batch_mod, "cancel_batch", refused)
         mocker.patch.object(provider_batch_mod, "poll_batch", ended)
 
-        first = await asyncio.wait_for(reap_expired_passes(), 10)
-        second = await asyncio.wait_for(reap_expired_passes(), 10)
+        first = run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 10))
+        second = run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 10))
 
         assert (first.outcomes, second.outcomes) == (
             {"out_of_budget": 1},
@@ -195,7 +198,7 @@ class TestASlowCleanup:
         assert _charged(charges) == ["consolidate"]
         assert fake_dream_db.rows["gated"]["cleanup_pending_at"] is not None
 
-    async def test_of_one_kind_leaves_the_other_its_share(
+    def test_of_one_kind_leaves_the_other_its_share(
         self, mocker, fake_dream_db, fake_dream_redis, charges
     ):
         """Every bound scaled to a tenth, and every listing, and every write
@@ -204,10 +207,11 @@ class TestASlowCleanup:
         write clearing its mark both end with the open rows' share, the write
         cut short there (the next run clears the mark), so the pending
         cleanup still starts within its own, and is charged in the first
-        run."""
+        run. On a controlled clock, so a runner that holds the loop cannot
+        push a call past its bound."""
         _scale_every_bound(mocker, 0.1)
         _pending(fake_dream_db, ["healthy"])
-        await _consolidate_landed("healthy")
+        run_on_a_controlled_clock(_consolidate_landed("healthy"))
         _seed(fake_dream_db, "new", route=DreamPassRoute.SYNC)
         ended = datetime.now(timezone.utc) - timedelta(days=1)
         fake_dream_redis.hashes[_OPEN_SCAN] = {"end": ended.isoformat(), "last": ""}
@@ -232,7 +236,7 @@ class TestASlowCleanup:
         mocker.patch.object(fake_dream_db, "list_dream_pass_cleanups", slow_pending)
         mocker.patch.object(fake_dream_db, "update_dream_pass", slow_for_the_new_row)
 
-        run = await asyncio.wait_for(reap_expired_passes(), 10)
+        run = run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 10))
 
         assert run.outcomes.get("cleaned") == 1
         assert _charged(charges) == ["consolidate"]
