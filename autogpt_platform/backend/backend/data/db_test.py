@@ -232,14 +232,25 @@ def test_session_mode_logs_the_url_change_without_credentials(port, level, says)
     assert "pooler.example.com" not in printed.stderr
 
 
-@pytest.mark.parametrize("separator", ["/", "?", "#"])
-def test_session_mode_rejects_malformed_urls_without_exposing_passwords(separator):
+@pytest.mark.parametrize(
+    ("pool_mode", "separator"),
+    [
+        ("session", "/"),
+        ("session", "?"),
+        ("session", "#"),
+        ("session", "／"),
+        ("", "／"),
+    ],
+)
+def test_pool_mode_rejects_malformed_urls_without_exposing_passwords(
+    pool_mode, separator
+):
     env = {
         **os.environ,
         "DATABASE_URL": f"postgresql://user:private-password{separator}suffix"
         "@pooler.example.com:6543/postgres?pgbouncer=true",
-        "DB_POOL_MODE": "session",
-        "DB_CONNECTION_LIMIT": "",
+        "DB_POOL_MODE": pool_mode,
+        "DB_CONNECTION_LIMIT": "4",
         "DB_CONNECT_TIMEOUT": "",
         "DB_POOL_TIMEOUT": "",
         "DB_STATEMENT_CACHE_SIZE": "",

@@ -18,13 +18,26 @@ load_dotenv()
 PRISMA_SCHEMA = os.getenv("PRISMA_SCHEMA", "schema.prisma")
 os.environ["PRISMA_SCHEMA_PATH"] = PRISMA_SCHEMA
 
+_NUMERIC_QUERY_PARAMS = {
+    "connection_limit",
+    "connect_timeout",
+    "pool_timeout",
+    "statement_cache_size",
+}
+
 
 def add_param(url: str, key: str, value: str) -> str:
-    p = urlparse(url)
+    try:
+        p = urlparse(url)
+    except ValueError:
+        raise ValueError(
+            "Invalid database URL; verify the host and "
+            "percent-encode special characters in the password."
+        ) from None
     qs = [
         (name, item)
         for name, item in parse_qsl(p.query, keep_blank_values=True)
-        if name != key
+        if name != key and (item or name not in _NUMERIC_QUERY_PARAMS)
     ]
     qs.append((key, value))
     return urlunparse(p._replace(query=urlencode(qs)))
@@ -149,7 +162,8 @@ async def connect():
         else:
             logger.warning(
                 "DB_POOL_MODE=session: database port was not %s; kept the configured "
-                "endpoint and removed pgbouncer. Verify it supports session pooling.",
+                "endpoint and removed pgbouncer. Verify it supports session pooling. "
+                "A transaction-mode endpoint can cause prepared-statement errors.",
                 TRANSACTION_POOLER_PORT,
             )
     elif DB_POOL_MODE:
