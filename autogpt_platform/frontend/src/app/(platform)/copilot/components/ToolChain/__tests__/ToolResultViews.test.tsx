@@ -232,6 +232,17 @@ describe("KeyValueList", () => {
     expect(screen.getByText("raw output")).toBeDefined();
   });
 
+  // An MCP tool can answer with a number, a flag or a list as well as text.
+  it.each([
+    [42, "42"],
+    [false, "false"],
+    [["alpha", 2], '[ "alpha", 2 ]'],
+  ])("renders the answer %j", (value, expected) => {
+    const { container } = render(<KeyValueList value={value} />);
+
+    expect(container.textContent?.replace(/\s+/g, " ").trim()).toBe(expected);
+  });
+
   // An opened result is never a blank panel.
   it.each([["   "], [{}], [[]], [null]])(
     "says nothing was found for a blank %j",

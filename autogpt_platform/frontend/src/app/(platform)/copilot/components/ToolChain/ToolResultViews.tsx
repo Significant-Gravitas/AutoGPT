@@ -283,13 +283,19 @@ export function KeyValueList({ value }: ValueProps) {
   if (isBlankOutput(value)) return <KeyValueList value={NOTHING_FOUND} />;
   const obj = asObject(value);
   if (!obj || Object.keys(obj).length === 0) {
-    if (typeof value !== "string" || !value.trim()) return null;
-    const truncated = parseTruncatedOutput(value);
+    // An answer can be a number, a flag or a list as well as text, such as
+    // an MCP tool's 42.
+    const text =
+      typeof value === "string"
+        ? value
+        : (JSON.stringify(value, null, 2) ?? "");
+    if (!text.trim()) return null;
+    const truncated = parseTruncatedOutput(text);
     return (
       <div className={`${CARD} w-full rounded-2xl p-3`}>
         <div className="relative">
           <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
-            {truncated?.preview ?? value}
+            {truncated?.preview ?? text}
           </p>
           {truncated && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
