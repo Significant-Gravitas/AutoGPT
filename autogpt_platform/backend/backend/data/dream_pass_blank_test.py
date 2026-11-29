@@ -506,7 +506,7 @@ async def test_the_erase_over_3000_passes_and_1000_reached_uuids_is_one_statemen
     # Statistics for the scopes as they are, not as earlier tests left them:
     # a plan made for one pass hashes each pass's read set in turn, and the
     # selection then took several times as long.
-    await _analyze_dream_passes()
+    await _analyze_dream_passes(scopes[3000])
     unread = [str(uuid.uuid4()) for _ in range(1000)]
     watch = _EraseWatch(monkeypatch)
     erases: dict[str, _Erase] = {}
@@ -654,17 +654,19 @@ async def _seed_closed_passes(owner: str, passes: int) -> None:
     )
 
 
-async def _analyze_dream_passes() -> None:
-    """ANALYZE the table, and check that it ran: for a role that doesn't own
-    the table, Postgres only warns and skips it."""
-    runs = (
-        "SELECT analyze_count::int AS runs FROM pg_stat_user_tables "
-        "WHERE relid = '{schema_prefix}\"DreamPass\"'::regclass"
-    )
-    [before] = await db.query_raw_with_schema(runs)
+async def _analyze_dream_passes(owner: str) -> None:
+    """ANALYZE the table, and check that its statistics now name *owner*,
+    whose passes were just seeded: for a role that doesn't own the table,
+    Postgres only warns and skips it. ANALYZE writes ``pg_statistic`` before
+    it returns; the counters in ``pg_stat_user_tables`` lag behind."""
     await db.execute_raw_with_schema('ANALYZE {schema_prefix}"DreamPass"')
-    [after] = await db.query_raw_with_schema(runs)
-    assert after["runs"] == before["runs"] + 1
+    [stats] = await db.query_raw_with_schema(
+        "SELECT coalesce(bool_or($1 = ANY(most_common_vals::text::text[])), "
+        "false) AS named FROM pg_stats WHERE schemaname = '{schema}' "
+        "AND tablename = 'DreamPass' AND attname = 'userId'",
+        owner,
+    )
+    assert stats["named"], "the table's statistics predate the seeded passes"
 
 
 async def _writers(owner: str) -> dict[str, int]:
