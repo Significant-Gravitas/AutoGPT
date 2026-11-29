@@ -19,6 +19,25 @@ describe("localExecutorDeployment", () => {
     );
   });
 
+  it("installs with the scripts this frontend serves, whatever the backend", () => {
+    const deployment = localExecutorDeployment(
+      "https://api.example.com/api",
+      "https://app.example.com",
+    );
+    expect(deployment.installCommand).toBe(
+      "curl -fsSL 'https://app.example.com/local-pc/install.sh' | sh",
+    );
+    expect(deployment.installPowerShellCommand).toBe(
+      "irm 'https://app.example.com/local-pc/install.ps1' | iex",
+    );
+  });
+
+  it("keeps the port of a self-hosted frontend in the install commands", () => {
+    expect(
+      localExecutorDeployment("/api", "http://localhost:3000").installCommand,
+    ).toBe("curl -fsSL 'http://localhost:3000/local-pc/install.sh' | sh");
+  });
+
   it("preserves a self-hosted backend path prefix", () => {
     expect(
       localExecutorDeployment("/backend/api/", "https://my-autogpt.example")

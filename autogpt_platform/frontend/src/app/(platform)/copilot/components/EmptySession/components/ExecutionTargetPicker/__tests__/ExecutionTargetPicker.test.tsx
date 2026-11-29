@@ -355,11 +355,24 @@ describe("ExecutionTargetPicker", () => {
     await chooseLocalPC(user);
 
     expect(await screen.findByText("Connect a Computer")).toBeDefined();
+    const origin = window.location.origin;
+    expect(screen.getByText("macOS or Linux")).toBeDefined();
     expect(
-      screen.getByText(
-        /^pipx install git\+https:\/\/github\.com\/Significant-Gravitas\/autogpt-local-executor\.git@[a-f0-9]{40}$/,
-      ),
+      screen.getByText(`curl -fsSL '${origin}/local-pc/install.sh' | sh`),
     ).toBeDefined();
+    expect(screen.getByText("Windows (PowerShell)")).toBeDefined();
+    expect(
+      screen.getByText(`irm '${origin}/local-pc/install.ps1' | iex`),
+    ).toBeDefined();
+    // Nothing has to be installed first, so the card names nothing to install.
+    expect(screen.queryByText(/Python|Git required|pipx install/)).toBeNull();
+    expect(
+      screen
+        .getByRole("link", { name: "Install with pipx instead" })
+        .getAttribute("href"),
+    ).toBe(
+      "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha",
+    );
     expect(
       screen.getByText(
         /autogpt-shim --platform-url .* --platform-oauth-url .* auth/,
