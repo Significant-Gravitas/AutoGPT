@@ -1,8 +1,10 @@
 """The fake Postmark: what it keeps, whose inbox it shows, and what it refuses.
 
-Most of these call ``FakePostmark.handle`` directly. The last one drives the
-platform's own ``EmailSender`` (postmarker underneath) through the running
-server, since a journey can only read an email the real client managed to send.
+Most of these call ``FakePostmark.handle`` directly. The last one sends
+through the running server with postmarker, the client the platform's
+``EmailSender`` uses, making the calls it makes: a journey can only read an
+email the real client managed to send. Like the fake, these import nothing from
+the backend, which needs a generated Prisma client.
 """
 
 import json
@@ -12,9 +14,9 @@ from http import HTTPStatus
 from typing import Any
 
 import pytest
+from postmarker.core import PostmarkClient
+from postmarker.exceptions import ClientError
 from scripted_model.fake_postmark import FakePostmark, serves
-
-from backend.notifications import email as delivery
 
 TOKEN = "fake-postmark-accepts-any-token"  # pragma: allowlist secret
 SERVER = {"x-postmark-server-token": TOKEN}
@@ -217,20 +219,28 @@ def test_only_requests_for_postmark_reach_the_fake(
     assert serves(path, headers) is fakes
 
 
-def test_the_platforms_sender_reaches_the_fake(
-    scripted_model, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(delivery.settings.secrets, "postmark_server_api_token", TOKEN)
-    monkeypatch.setattr(
-        delivery.settings.config, "postmark_api_url", f"{scripted_model.url}/"
-    )
-    sender = delivery.EmailSender()
+def test_the_platforms_client_sends_through_the_fake(scripted_model):
+    client = PostmarkClient(server_token=TOKEN, root_api_url=f"{scripted_model.url}/")
 
-    sender.send_email_or_raise(
-        "sam@example.com", "Reset your password", "<p>Reset</p>", "Reset"
+    # What EmailSender.send_email_or_raise sends for an auth email.
+    client.emails.send(
+        From="invalid@invalid.com",
+        To="sam@example.com",
+        Subject="Reset your password",
+        HtmlBody="<p>Reset</p>",
+        TextBody="Reset",
+        MessageStream="outbound",
+        Tag="auth",
+        TrackOpens=False,
+        TrackLinks="None",
     )
 
-    assert not sender.is_suppressed("sam@example.com")
+    # EmailSender.is_suppressed's lookup.
+    assert client.call(
+        "GET",
+        "message-streams/outbound/suppressions/dump",
+        EmailAddress="sam@example.com",
+    ) == {"Suppressions": []}
     query = urllib.parse.urlencode({"to": "sam@example.com"})
     with urllib.request.urlopen(
         f"{scripted_model.url}/__postmark__/messages?{query}", timeout=10
@@ -239,3 +249,8 @@ def test_the_platforms_sender_reaches_the_fake(
     assert kept["subject"] == "Reset your password"
     assert kept["tag"] == "auth"
     assert (kept["track_opens"], kept["track_links"]) == (False, "None")
+    with pytest.raises(ClientError) as refused:
+        client.emails.send_batch(
+            {"From": "a@agpt.co", "To": "sam@example.com", "TextBody": "Hi"}
+        )
+    assert refused.value.error_code == 404
