@@ -129,19 +129,18 @@ def test_a_key_is_chosen_in_edit_schedule_unless_the_schedule_runs_for_an_expert
     assert _cause(problem, for_expert=for_expert).body.endswith(fix)
 
 
-def test_a_replaced_step_warns_the_old_schedule_would_run_too():
-    """It is kept, so it runs again once its workflow passes its checks,
-    beside the schedule that replaced it. Not once the step is back on: the
-    check names the first switched-off step, and there can be another."""
+def test_a_switched_off_step_waits_for_every_step_and_asks_for_a_new_schedule():
+    """It runs again once every switched-off step is back on, not just the
+    one the check names first, so the copy speaks of the steps. Replacing
+    them makes a new version, which Edit Schedule can't move a schedule to,
+    so the fix is a new schedule and deleting this one."""
     cause = _cause("step_disabled", step="Text to Speech")
 
     assert cause.body.endswith(
-        "The schedule is kept and runs again once its workflow passes its "
-        "checks. To run it sooner, replace the step and schedule the workflow "
-        "again. Then delete this schedule, or both schedules will run once its "
-        "workflow passes its checks."
+        "The schedule is kept and runs again once its switched-off steps are "
+        "back on. To run it sooner, replace them and make a new schedule, then "
+        "delete this one."
     )
-    assert "back on" not in cause.body
 
 
 def _row(cause: ScheduleSkippedCause, generation: str) -> AlertConditionDTO:

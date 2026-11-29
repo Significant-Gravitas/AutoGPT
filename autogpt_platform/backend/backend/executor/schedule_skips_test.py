@@ -1411,6 +1411,21 @@ async def test_a_key_store_that_cannot_be_read_skips_nothing_and_tells_no_one(
         assert errors == []
 
 
+def test_a_release_owed_again_waits_behind_the_others_for_eviction(
+    mocker: MockerFixture,
+):
+    """When the owed releases are full, the one owed longest makes room. A
+    release owed again moves to the back, so the bound evicts the stalest."""
+    mocker.patch.object(schedule_skips, "_UNRELEASED_KEPT", 2)
+    schedule_skips.owe_release("a", "1")
+    schedule_skips.owe_release("b", "1")
+    schedule_skips.owe_release("a", "2")
+
+    schedule_skips.owe_release("c", "1")
+
+    assert schedule_skips._unreleased == {"a": "2", "c": "1"}
+
+
 def test_a_skip_that_gets_no_answer_at_all_still_ends_inside_a_minute():
     """A skip makes at most five calls about its notice (an owed release, a
     run lookup, the mark, the raise and the confirm), and a minute is a

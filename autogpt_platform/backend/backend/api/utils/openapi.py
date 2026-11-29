@@ -9,12 +9,18 @@ logger = logging.getLogger(__name__)
 _SCHEMA_REF = "#/components/schemas/"
 
 
-def sort_openapi(app: FastAPI) -> None:
+def sort_openapi(app: FastAPI, *, drops_expected: bool = False) -> None:
     """
     Patch a FastAPI instance's `openapi()` method to sort the endpoints,
     schemas, and responses.
+
+    The schemas it leaves out are logged, at warning level unless
+    *drops_expected*: only the main app means to leave any out (state kept
+    out of its answers), so one an external app's public document loses is
+    one an outside client loses.
     """
     wrapped_openapi = app.openapi
+    log = logger.info if drops_expected else logger.warning
 
     def custom_openapi():
         if app.openapi_schema:
@@ -22,7 +28,7 @@ def sort_openapi(app: FastAPI) -> None:
 
         openapi_schema = wrapped_openapi()
         if dropped := _drop_unreachable_schemas(openapi_schema):
-            logger.info(f"Left out schemas no route reaches: {', '.join(dropped)}")
+            log(f"Left out schemas no route reaches: {', '.join(dropped)}")
 
         # Sort endpoints
         openapi_schema["paths"] = dict(sorted(openapi_schema["paths"].items()))

@@ -58,7 +58,7 @@ describe("a schedule that skips its runs", () => {
     ],
     [
       "step_disabled",
-      "One of its steps is switched off. It runs again once its workflow passes its checks. To run it sooner, replace the step and schedule the workflow again. Then delete this schedule, or both schedules will run once its workflow passes its checks.",
+      "One of its steps is switched off. It runs again once its switched-off steps are back on. To run it sooner, replace them and make a new schedule, then delete this one.",
     ],
   ])("says why for %s, and since when", async (problem, text) => {
     showSchedule(view(problem));

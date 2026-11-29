@@ -29,7 +29,9 @@ and the notice is the one that decides:
 - Each call the job makes about the notice has a deadline
   (``_NOTICE_CALL_TIMEOUT_S``) and counts as unanswered past it, so a
   scheduler or database that doesn't answer can't hold a schedule's job past
-  its next tick.
+  its next tick. The alert's raise is one such call, though it is three
+  database calls (the workflow's name, its Library entry, and the raise
+  itself) under one deadline.
 
 A schedule saved before schedules had ids (2025-11, #11374) has nothing to key
 its notice by: it is kept and skipped, and its owner isn't told. The notice
@@ -66,20 +68,22 @@ logger = logging.getLogger(__name__)
 # but a skip of the same problem stays quiet until a run's release lands.
 _unreleased: dict[str, str] = {}
 # A bound, so a process that keeps failing to release can't grow it without
-# end. Far more schedules than one process holds release-owing at once; the
-# oldest evicted costs what a restart does: that schedule's next skip stays
-# quiet until a run's release lands.
+# end. Far more schedules than one process holds release-owing at once. The
+# one owed longest is evicted first (a release owed again moves to the back),
+# which costs what a restart does: that schedule's next skip stays quiet
+# until a run's release lands.
 _UNRELEASED_KEPT = 10_000
 # The jobs change it on the scheduler's event loop, and the alert engine's
 # check owes releases into it from the thread the service answers it on.
 _unreleased_lock = threading.Lock()
 # How long the job waits for each call it makes about the notice: a release, a
-# mark, a confirm, the alert's raise, and an unfinished notice's run lookup. A
-# call with no answer by then counts as unanswered, as a lost answer does: a
-# run's release is owed, and a skip's notice or alert is finished by a later
-# skip. A skip makes at most five such calls, so a scheduler that answers none
-# holds the job for about 25 s: inside a minute, a schedule's shortest tick. A
-# job still running at its next tick misses it, since only one runs at a time.
+# mark, a confirm, the alert's raise (its three database calls together), and
+# an unfinished notice's run lookup. A call with no answer by then counts as
+# unanswered, as a lost answer does: a run's release is owed, and a skip's
+# notice or alert is finished by a later skip. A skip makes at most five such
+# calls, so a scheduler that answers none holds the job for about 25 s: inside
+# a minute, a schedule's shortest tick. A job still running at its next tick
+# misses it, since only one runs at a time.
 _NOTICE_CALL_TIMEOUT_S = 5.0
 
 
@@ -131,7 +135,10 @@ def owe_release(schedule_id: str, generation: str) -> None:
     """A run started on *generation* of the schedule's notice, and the
     notice's release didn't land: the schedule's next skip sends it."""
     with _unreleased_lock:
-        if schedule_id not in _unreleased and len(_unreleased) >= _UNRELEASED_KEPT:
+        # Taken out first, so it goes back in at the end: the one at the front
+        # is always the one owed longest.
+        _unreleased.pop(schedule_id, None)
+        if len(_unreleased) >= _UNRELEASED_KEPT:
             _unreleased.pop(next(iter(_unreleased)))
         _unreleased[schedule_id] = generation
 
