@@ -5,10 +5,10 @@ import {
   expect,
   type Page,
   type Response,
+  test,
 } from "@playwright/test";
 import { createUniqueAgentName } from "../pages/build.page";
 import { backendURL } from "./backend";
-import { isLocalStack } from "./journey-user";
 
 // The external API as an integrator calls it: v2, on the backend itself, with
 // a key made in Settings and no session.
@@ -19,9 +19,21 @@ const AGENT_OUTPUT_BLOCK_ID = "363ae599-353e-4804-937e-b2ee3cef3da4";
 
 export const OUTPUT_NAME = "report";
 const RUN_ENDED = /^(COMPLETED|FAILED|TERMINATED)$/;
-// A year away: nothing a journey schedules fires while it runs.
-export const YEARLY = "0 3 1 1 *";
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+
+/** What a REST call with a revoked key answers, in the v2 error shape. */
+export const INVALID_KEY = {
+  error: { code: "unauthorized", message: "Invalid API key", details: null },
+};
+
+/**
+ * A yearly cron at 03:00 UTC on the 1st of the month half a year on, to
+ * schedule in UTC: its next run is months away whenever the journey runs, so
+ * nothing it schedules fires while it does.
+ */
+export function farOffCron(now = new Date()) {
+  return `0 3 1 ${((now.getUTCMonth() + 6) % 12) + 1} *`;
+}
 
 /** The permissions the journey picks, and what the Settings form calls them. */
 const LABELS = {
@@ -51,6 +63,13 @@ export interface APIKey {
   scopes: Scope[];
 }
 
+/** A key the app made, recorded as soon as it answered, to revoke at
+ * teardown. */
+export interface MadeKey {
+  id: string;
+  name: string;
+}
+
 export interface Workflow {
   name: string;
   graphID: string;
@@ -62,8 +81,16 @@ export interface Run {
   id: string;
   graph_id: string;
   status: string;
+  is_shared: boolean;
   inputs: Record<string, unknown> | null;
   outputs?: Record<string, unknown[]> | null;
+}
+
+/** What a call answered: enough to judge it and to pace the next one. */
+export interface Answer {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
 }
 
 interface ListPage<T> {
@@ -101,12 +128,15 @@ export function uniqueStamp() {
 
 /**
  * Makes a key in Settings as a person does, with exactly `scopes` checked,
- * and returns it with the secret the dialog shows once.
+ * and returns it with the secret the dialog shows once. The key goes into
+ * `made` as soon as the app has made it, so teardown can revoke it even when
+ * a later step fails.
  */
 export async function createKeyInSettings(
   page: Page,
   prefix: string,
   scopes: Scope[],
+  made: MadeKey[],
 ): Promise<APIKey> {
   const name = `${prefix} ${uniqueStamp()}`;
   await openAPIKeys(page);
@@ -138,6 +168,7 @@ export async function createKeyInSettings(
   const created = (await response.json()) as {
     api_key: { id: string; scopes: string[] };
   };
+  made.push({ id: created.api_key.id, name });
   expect(
     [...created.api_key.scopes].sort(),
     "the key should hold exactly the permissions picked",
@@ -146,10 +177,10 @@ export async function createKeyInSettings(
   const shown = page.getByRole("dialog", { name: "Your new API key" });
   const secret = ((await shown.locator("code").textContent()) ?? "").trim();
   expect(secret, "the dialog should show the new key").not.toBe("");
-  // The header's X and the footer button are both "Close".
+  // The footer's Close: the header's X is called Close too.
   await shown
     .getByRole("button", { name: "Close", exact: true })
-    .first()
+    .and(page.locator(':not([data-slot="dialog-close"])'))
     .click();
   await expect(shown).toBeHidden();
   await expect(deleteButton(page, name)).toBeVisible();
@@ -174,6 +205,21 @@ export async function revokeKeyInSettings(page: Page, key: APIKey) {
     confirm.getByRole("button", { name: "Revoke key", exact: true }).click(),
   ]);
   expect(response.status(), `revoking ${key.name}`).toBe(200);
+}
+
+/** Revokes each key through the app, and returns what failed. Revoking a key
+ * that is revoked already is fine. */
+export async function revokeKeys(page: Page, keys: MadeKey[]) {
+  const failures: string[] = [];
+  for (const key of keys) {
+    const response = await page.request.delete(
+      `/api/proxy/api/api-keys/${key.id}`,
+    );
+    if (!response.ok()) {
+      failures.push(`revoking ${key.name}: ${response.status()}`);
+    }
+  }
+  return failures;
 }
 
 export async function openAPIKeys(page: Page) {
@@ -259,14 +305,51 @@ export class ExternalAPI {
       },
       data: { jsonrpc: "2.0", id: 1, method, params },
     });
-    return {
-      status: response.status(),
-      reply: readMCPReply(await response.text()),
-    };
+    const answer = await answerOf(response);
+    return { ...answer, reply: readMCPReply(answer.body) };
   }
 
   private withKey() {
     return { "X-API-Key": this.key.secret, ...ownClientAddress() };
+  }
+}
+
+export async function answerOf(response: APIResponse): Promise<Answer> {
+  return {
+    status: response.status(),
+    headers: response.headers(),
+    body: await response.text(),
+  };
+}
+
+/**
+ * Paces calls the API answers as unauthenticated, a revoked key's included.
+ * v2 lets 5 a minute through per client address, and says where the caller
+ * stands in X-RateLimit-Remaining and X-RateLimit-Reset. Once an answer leaves
+ * none, the next call waits for the window to roll over: the back-off the API
+ * asks of an integrator. That never happens where each call claims an address
+ * of its own (`spreadsClientAddresses`). A 429 is never taken as a refusal.
+ */
+export class UnauthenticatedPace {
+  private remaining = Number.POSITIVE_INFINITY;
+  private resetAt = 0;
+
+  /** Records where an answer left the caller's window. */
+  note(answer: Answer) {
+    const remaining = Number(answer.headers["x-ratelimit-remaining"]);
+    const resetSeconds = Number(answer.headers["x-ratelimit-reset"]);
+    if (!Number.isFinite(remaining) || !Number.isFinite(resetSeconds)) return;
+    this.remaining = remaining;
+    this.resetAt = Date.now() + resetSeconds * 1_000;
+  }
+
+  /** Waits for the window to roll over when the last answer left no calls. */
+  async beforeNextCall() {
+    if (this.remaining > 0) return;
+    const wait = Math.max(0, this.resetAt - Date.now()) + 1_000;
+    test.info().setTimeout(test.info().timeout + wait);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    this.remaining = Number.POSITIVE_INFINITY;
   }
 }
 
@@ -396,12 +479,20 @@ export async function createReportWorkflow(
   };
 }
 
-/** Deletes every schedule the signed-in user has, and returns what failed. */
-export async function deleteEverySchedule(page: Page) {
+/**
+ * Deletes the signed-in user's schedules of these workflows, and returns what
+ * failed. Only theirs: an account the journey reuses (PLAYWRIGHT_JOURNEY_EMAIL)
+ * keeps its own schedules, as do journeys running beside this one.
+ */
+export async function deleteSchedulesOf(page: Page, workflows: Workflow[]) {
+  const graphIDs = new Set(workflows.map((workflow) => workflow.graphID));
+  if (graphIDs.size === 0) return [];
   const listed = await page.request.get("/api/proxy/api/schedules");
   if (!listed.ok()) return [`listing schedules: ${listed.status()}`];
+  const schedules = (await listed.json()) as { id: string; graph_id: string }[];
   const failures: string[] = [];
-  for (const schedule of (await listed.json()) as { id: string }[]) {
+  for (const schedule of schedules) {
+    if (!graphIDs.has(schedule.graph_id)) continue;
     const response = await page.request.delete(
       `/api/proxy/api/schedules/${schedule.id}`,
     );
@@ -513,14 +604,23 @@ function v2(path: string) {
   return `${backendURL()}/api/v2${path}`;
 }
 
-// The external API lets 5 unauthenticated calls a minute through per client
-// address, and a revoked key's calls are unauthenticated. On a local or CI
-// stack every journey comes from one address, and the backend reads the
-// client from X-Forwarded-For (TRUSTED_PROXY_COUNT, 3 by default), so each
-// call claims its own, as sign-ups do (authHeaders). A deployed stack's
-// proxies append the real address, and the cap applies as usual.
+/**
+ * Whether each call can claim a client address of its own: only against a
+ * backend on this machine. There every journey comes from one address, and
+ * a stack without TRUSTED_PROXIES reads the client from X-Forwarded-For
+ * (TRUSTED_PROXY_COUNT, 3 by default), as CI's does. A deployed stack's
+ * proxies append the real address.
+ */
+export function spreadsClientAddresses() {
+  const { hostname } = new URL(backendURL());
+  return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+
+// v2 lets 5 unauthenticated calls a minute through per client address, a
+// revoked key's included; where it can, each call claims its own, as sign-ups
+// do (authHeaders). Elsewhere `UnauthenticatedPace` keeps within the limit.
 function ownClientAddress(): Record<string, string> {
-  if (!isLocalStack()) return {};
+  if (!spreadsClientAddresses()) return {};
   const client = `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
   return { "X-Forwarded-For": `${client}, 10.0.0.1, 10.0.0.2` };
 }
@@ -546,7 +646,8 @@ function isReply(message: unknown): message is MCPReply {
   );
 }
 
-function parseJSON(text: string): unknown {
+/** The body as JSON, or the text itself when it isn't JSON. */
+export function parseJSON(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {

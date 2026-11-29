@@ -6,28 +6,33 @@ import {
 import {
   beyondItsPermissions,
   byTheirIDs,
+  expectRefusedAsRevoked,
   expectUntouched,
   routesRead,
   runningIt,
   someoneElsesWork,
 } from "./api-key-probes";
 import {
+  type APIKey,
   comingUpOnHome,
   createKeyInSettings,
   createReportWorkflow,
   deleteButton,
-  deleteEverySchedule,
+  deleteSchedulesOf,
   expectRefusal,
   ExternalAPI,
+  farOffCron,
   homeSays,
   keyDetailsInSettings,
   labelOf,
   listedTools,
+  type MadeKey,
   openAPIKeys,
   openNowAndNext,
   OUTPUT_NAME,
   readRun,
   report,
+  revokeKeys,
   revokeKeyInSettings,
   type Run,
   type Scope,
@@ -35,10 +40,10 @@ import {
   startRun,
   toolFailed,
   toolText,
+  UnauthenticatedPace,
   uniqueStamp,
   waitForRunToEnd,
   type Workflow,
-  YEARLY,
 } from "./external-api";
 import {
   asAnotherPerson,
@@ -76,10 +81,16 @@ const EVERYTHING: Scope[] = [
   "READ_INTEGRATIONS",
 ];
 
+interface OtherUser extends Person {
+  /** Their workflows, whose schedules their teardown deletes. */
+  workflows: Workflow[];
+}
+
 const test = journeyTest.extend<{
   integrator: APIRequestContext;
-  someoneElse: Person;
-  noScheduleLeft: void;
+  newKey: (prefix: string, scopes: Scope[]) => Promise<APIKey>;
+  ownSchedules: Workflow[];
+  someoneElse: OtherUser;
 }>({
   // The integrator's HTTP client: no cookies, so only the key can let it in.
   integrator: async ({ playwright }, provide) => {
@@ -89,6 +100,34 @@ const test = journeyTest.extend<{
     await provide(request);
     await request.dispose();
   },
+  // Makes a key in Settings. Every key a test makes is revoked at teardown,
+  // so none stays live on an account the journey reuses.
+  newKey: async ({ page }, provide) => {
+    const made: MadeKey[] = [];
+    await provide((prefix, scopes) =>
+      createKeyInSettings(page, prefix, scopes, made),
+    );
+    // Soft, as every teardown check here: it mustn't hide why a test failed.
+    expect
+      .soft(
+        await revokeKeys(page, made),
+        "teardown should revoke every key the test made",
+      )
+      .toEqual([]);
+  },
+  // The journey user's workflows. Their schedules are deleted at teardown,
+  // even when the test stops first, as one left behind fires on a long-lived
+  // stack; only theirs, so a reused account keeps its own.
+  ownSchedules: async ({ page }, provide) => {
+    const workflows: Workflow[] = [];
+    await provide(workflows);
+    expect
+      .soft(
+        await deleteSchedulesOf(page, workflows),
+        "teardown should delete the test's schedules",
+      )
+      .toEqual([]);
+  },
   // Another user, in a browser of their own, whose work no key of the
   // journey user's may reach.
   someoneElse: async ({ browser, baseURL, flagOverrides }, provide) => {
@@ -96,28 +135,19 @@ const test = journeyTest.extend<{
       browser,
       { baseURL, flagOverrides, who: "the other user" },
       async (person) => {
+        const workflows: Workflow[] = [];
         try {
-          await provide(person);
+          await provide({ ...person, workflows });
         } finally {
-          // Soft: a failed cleanup mustn't hide why the test failed.
           expect
             .soft(
-              await deleteEverySchedule(person.page),
+              await deleteSchedulesOf(person.page, workflows),
               "teardown should delete the other user's schedules",
             )
             .toEqual([]);
         }
       },
     );
-  },
-  // A schedule left behind fires on a long-lived stack: the journey user's
-  // are deleted even when the test stops before it deletes them itself.
-  noScheduleLeft: async ({ page }, provide) => {
-    await provide();
-    expect(
-      await deleteEverySchedule(page),
-      "teardown should delete every schedule",
-    ).toEqual([]);
   },
 });
 
@@ -126,9 +156,13 @@ test.describe("API key journey", () => {
     page,
     journeyUser: _user,
     integrator,
+    newKey,
+    ownSchedules,
   }) => {
     const workflow = await createReportWorkflow(page, "Journey API key");
-    const key = await createKeyInSettings(page, "Journey reader", READER);
+    // A schedule the key was wrongly let make would be the test's to delete.
+    ownSchedules.push(workflow);
+    const key = await newKey("Journey reader", READER);
     const api = new ExternalAPI(integrator, key);
 
     const listed = await api.list<{ id: string; graph_id: string }>(
@@ -163,6 +197,7 @@ test.describe("API key journey", () => {
     expect(after.status, "the run should be neither stopped nor deleted").toBe(
       "COMPLETED",
     );
+    expect(after.is_shared, "the run should not have been shared").toBe(false);
     expect(
       await schedulesInApp(page, workflow),
       "no schedule should have been made",
@@ -195,20 +230,23 @@ test.describe("API key journey", () => {
     page,
     journeyUser: _user,
     integrator,
-    noScheduleLeft: _cleanup,
+    newKey,
+    ownSchedules,
   }) => {
     // Until the user has chatted once, Home shows Otto's greeting instead.
     await finishOttosGreeting(page);
     const workflow = await createReportWorkflow(page, "Journey API schedule");
-    const key = await createKeyInSettings(page, "Journey scheduler", SCHEDULER);
+    ownSchedules.push(workflow);
+    const key = await newKey("Journey scheduler", SCHEDULER);
     const api = new ExternalAPI(integrator, key);
 
     const name = `Journey schedule ${uniqueStamp()}`;
+    const cron = farOffCron();
     const topic = `topic ${uniqueStamp()}`;
     const created = await api.post("/schedules", {
       graph_id: workflow.graphID,
       name,
-      cron: YEARLY,
+      cron,
       inputs: { topic },
       timezone: "UTC",
     });
@@ -224,7 +262,7 @@ test.describe("API key journey", () => {
       name,
       graph_id: workflow.graphID,
       graph_version: workflow.version,
-      cron: YEARLY,
+      cron,
       timezone: "UTC",
       inputs: { topic },
     });
@@ -302,10 +340,11 @@ test.describe("API key journey", () => {
     page,
     journeyUser: _user,
     integrator,
+    newKey,
   }) => {
     const workflow = await createReportWorkflow(page, "Journey revoked key");
-    const revoked = await createKeyInSettings(page, "Journey revoked", READER);
-    const kept = await createKeyInSettings(page, "Journey kept", READER);
+    const revoked = await newKey("Journey revoked", READER);
+    const kept = await newKey("Journey kept", READER);
     const before = new ExternalAPI(integrator, revoked);
 
     const run = await waitForRunToEnd(
@@ -316,25 +355,22 @@ test.describe("API key journey", () => {
     const reads = routesRead(workflow, run.id);
     for (const call of reads) {
       expect(
-        await call.send(before),
+        (await call.send(before)).status,
         `${call.what} should work before the key is revoked`,
       ).toBe(200);
     }
 
     await revokeKeyInSettings(page, revoked);
-    // At once, with no grace period: each route's next call is refused, the
-    // run it started first included.
-    for (const call of [runningIt(workflow), ...reads]) {
-      expect(
-        await call.send(before),
-        `${call.what} should be refused once the key is revoked`,
-      ).toBe(401);
+    // Each route's next call is refused, starting with a run. The first goes
+    // at once, as revoking has no grace period; the rest keep within the
+    // limit the API sets on unauthenticated calls, as a revoked key's are.
+    const pace = new UnauthenticatedPace();
+    for (const [index, call] of [runningIt(workflow), ...reads].entries()) {
+      if (index > 0) await pace.beforeNextCall();
+      const answer = await call.send(before);
+      pace.note(answer);
+      expectRefusedAsRevoked(call, answer);
     }
-    await expectRefusal(
-      await before.get("/library/agents"),
-      { status: 401, code: "unauthorized", says: "Invalid API key" },
-      "a revoked key",
-    );
     await expect(
       deleteButton(page, revoked.name),
       "Settings should drop the revoked key",
@@ -362,15 +398,19 @@ test.describe("API key journey", () => {
     page,
     journeyUser: _user,
     integrator,
+    newKey,
+    ownSchedules,
     someoneElse,
   }) => {
-    const theirs = await someoneElsesWork(someoneElse.page);
-    const own = await createReportWorkflow(page, "Journey own workflow");
-    const key = await createKeyInSettings(
-      page,
-      "Journey neighbour",
-      EVERYTHING,
+    const theirs = await someoneElsesWork(
+      someoneElse.page,
+      someoneElse.workflows,
     );
+    const own = await createReportWorkflow(page, "Journey own workflow");
+    // A schedule a probe was wrongly let make on their workflow would be on
+    // the journey user's account, the test's to delete.
+    ownSchedules.push(own, theirs.workflow);
+    const key = await newKey("Journey neighbour", EVERYTHING);
     const api = new ExternalAPI(integrator, key);
 
     const answers: string[] = [];
@@ -446,9 +486,10 @@ test.describe("API key journey", () => {
     page,
     journeyUser: _user,
     integrator,
+    newKey,
   }) => {
     const workflow = await createReportWorkflow(page, "Journey MCP");
-    const key = await createKeyInSettings(page, "Journey MCP client", READER);
+    const key = await newKey("Journey MCP client", READER);
     const api = new ExternalAPI(integrator, key);
     const topic = `topic ${uniqueStamp()}`;
     const run = await waitForRunToEnd(
@@ -466,10 +507,14 @@ test.describe("API key journey", () => {
       "each tool should say what it needs",
     ).toEqual(["READ_RUN"]);
     for (const tool of tools) {
+      // Required: a tool that didn't say would pass for one needing nothing.
+      const needs = tool._meta?.required_scopes;
       expect(
-        (tool._meta?.required_scopes ?? []).filter(
-          (scope) => !READER.includes(scope as Scope),
-        ),
+        Array.isArray(needs),
+        `${tool.name} should say what it needs`,
+      ).toBe(true);
+      expect(
+        (needs ?? []).filter((scope) => !READER.includes(scope as Scope)),
         `${tool.name} should be listed only if the key covers it`,
       ).toEqual([]);
     }

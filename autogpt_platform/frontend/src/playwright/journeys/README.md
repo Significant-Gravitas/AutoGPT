@@ -236,10 +236,23 @@ Journeys that call the backend directly, such as a webhook delivery, use
 
 The external API (`/api/v2`, keys made in Settings) goes through
 `ExternalAPI` in `external-api.ts`, with no cookies, so only the key lets a
-call in. The API lets 5 unauthenticated calls a minute through per client
-address, a revoked key's included, and on a local or CI stack every journey
-shares one address; so on such a stack each call names an address of its own
-in `X-Forwarded-For`, as sign-ups do (`authHeaders`).
+call in. A test revokes every key it makes at teardown, and deletes the
+schedules of its own workflows only, so an account it reuses
+(`PLAYWRIGHT_JOURNEY_EMAIL`) keeps its own.
+
+The API lets 5 unauthenticated calls a minute through per client address, a
+revoked key's included:
+
+- Against a backend on this machine, where every journey shares one address,
+  each call names an address of its own in `X-Forwarded-For`, as sign-ups do
+  (`authHeaders`). That works only while the stack leaves `TRUSTED_PROXIES`
+  unset, as CI's does.
+- Elsewhere (a deployed preview, or a stack with `TRUSTED_PROXIES` set),
+  `UnauthenticatedPace` keeps within the limit by the API's
+  `X-RateLimit-Remaining` and `X-RateLimit-Reset`. The revoked-key test's
+  first call still goes at once; a later one can wait up to a minute for the
+  window to roll over. Other unauthenticated calls from that address share the
+  window, so run that test on one worker there.
 
 The expert roster's workflows are the official marketplace listings
 (`backend/agents`), and `publish_skills` installs the roster when the stack

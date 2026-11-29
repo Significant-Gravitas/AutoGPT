@@ -1,11 +1,15 @@
 import { expect, type Page } from "@playwright/test";
 import {
+  type Answer,
+  answerOf,
   createReportWorkflow,
   type ExternalAPI,
+  farOffCron,
+  INVALID_KEY,
+  parseJSON,
   schedulesInApp,
   uniqueStamp,
   type Workflow,
-  YEARLY,
 } from "./external-api";
 
 // The requests the API key journey sends: what a key without the permission
@@ -34,7 +38,7 @@ export function beyondItsPermissions(
         api.post("/schedules", {
           graph_id: workflow.graphID,
           name: "Not allowed",
-          cron: YEARLY,
+          cron: farOffCron(),
           inputs: { topic: "not allowed" },
         }),
     },
@@ -103,20 +107,35 @@ export function beyondItsPermissions(
   ];
 }
 
-interface Call {
+export interface Call {
   what: string;
-  send: (api: ExternalAPI) => Promise<number>;
+  /** MCP answers a refused credential in its own shape, not v2's. */
+  mcp?: boolean;
+  send: (api: ExternalAPI) => Promise<Answer>;
 }
 
-function status(response: { status: () => number }) {
-  return response.status();
+/**
+ * Checks a call with a revoked key was refused as one: a 401, in v2's error
+ * shape for REST, as MCP answers in its own. A 429 from the limit on
+ * unauthenticated calls is no refusal of the key, so it fails here too.
+ */
+export function expectRefusedAsRevoked(call: Call, answer: Answer) {
+  expect(
+    answer.status,
+    `${call.what} should be refused once the key is revoked: ${answer.body.slice(0, 200)}`,
+  ).toBe(401);
+  if (call.mcp) return;
+  expect(
+    parseJSON(answer.body),
+    `${call.what} should answer in the API's error shape`,
+  ).toEqual(INVALID_KEY);
 }
 
 export function runningIt(workflow: Workflow): Call {
   return {
     what: "running the workflow",
     send: async (api) =>
-      status(
+      answerOf(
         await api.post(`/library/agents/${workflow.libraryAgentID}/runs`, {
           inputs: { topic: "after the revoke" },
         }),
@@ -129,25 +148,26 @@ export function routesRead(workflow: Workflow, runID: string): Call[] {
   return [
     {
       what: "listing workflows",
-      send: async (api) => status(await api.get("/library/agents")),
+      send: async (api) => answerOf(await api.get("/library/agents")),
     },
     {
       what: "reading the workflow",
       send: async (api) =>
-        status(await api.get(`/library/agents/${workflow.libraryAgentID}`)),
+        answerOf(await api.get(`/library/agents/${workflow.libraryAgentID}`)),
     },
     {
       what: "listing runs",
       send: async (api) =>
-        status(await api.get("/runs", { graph_id: workflow.graphID })),
+        answerOf(await api.get("/runs", { graph_id: workflow.graphID })),
     },
     {
       what: "reading the run",
-      send: async (api) => status(await api.get(`/runs/${runID}`)),
+      send: async (api) => answerOf(await api.get(`/runs/${runID}`)),
     },
     {
       what: "listing MCP tools",
-      send: async (api) => (await api.mcp("tools/list")).status,
+      mcp: true,
+      send: (api) => api.mcp("tools/list"),
     },
   ];
 }
@@ -160,9 +180,14 @@ export interface TheirWork {
 }
 
 // Another user's workflow, a finished run of it and a schedule, made in their
-// own session.
-export async function someoneElsesWork(page: Page): Promise<TheirWork> {
+// own session. The workflow goes into `theirWorkflows`, whose schedules their
+// teardown deletes.
+export async function someoneElsesWork(
+  page: Page,
+  theirWorkflows: Workflow[],
+): Promise<TheirWork> {
   const workflow = await createReportWorkflow(page, "Journey their workflow");
+  theirWorkflows.push(workflow);
   const topic = `their topic ${uniqueStamp()}`;
   const started = await page.request.post(
     `/api/proxy/api/graphs/${workflow.graphID}/execute/${workflow.version}`,
@@ -181,7 +206,7 @@ export async function someoneElsesWork(page: Page): Promise<TheirWork> {
     {
       data: {
         name: `Their schedule ${uniqueStamp()}`,
-        cron: YEARLY,
+        cron: farOffCron(),
         inputs: { topic },
         timezone: "UTC",
       },
@@ -276,7 +301,7 @@ export function byTheirIDs({ workflow, runID, scheduleID }: TheirWork) {
         api.post("/schedules", {
           graph_id: workflow.graphID,
           name: "Not theirs to schedule",
-          cron: YEARLY,
+          cron: farOffCron(),
           inputs: { topic },
         }),
     },
