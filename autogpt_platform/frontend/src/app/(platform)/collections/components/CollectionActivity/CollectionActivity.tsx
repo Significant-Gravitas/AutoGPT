@@ -45,7 +45,7 @@ export function CollectionActivity({ section, canOpen }: Props) {
                   {change.row_title}
                 </Text>
               )}
-              {changeLines(change, []).map((line) => (
+              {changeLines(change, section.columns).map((line) => (
                 <Text key={line} variant="small" className="break-words">
                   {line}
                 </Text>

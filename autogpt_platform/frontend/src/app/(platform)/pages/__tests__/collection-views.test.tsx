@@ -33,6 +33,12 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 }));
 
 const IDEAS = { collection_id: "ideas", collection_name: "Content ideas" };
+const IDEA_COLUMNS = [
+  { field: "keyword", type: "text" },
+  { field: "status", type: "select", options: ["New", "Drafted"] },
+  { field: "published", type: "checkbox" },
+  { field: "budget", type: "number", unit: "$" },
+];
 const KEYWORD = { field: "keyword", type: "text" };
 const VOLUME = { field: "volume", type: "number" };
 const DRAFT = {
@@ -208,12 +214,50 @@ test("cards show their fields and a chart with nothing to show says so", async (
   expect(screen.getByText("Nothing to chart yet.")).toBeDefined();
 });
 
+test("the activity section words a change as the row's history does", async () => {
+  serve();
+  const activity = {
+    kind: "collection_activity",
+    index: 0,
+    ...IDEAS,
+    columns: IDEA_COLUMNS,
+    changes: [
+      {
+        id: "h3",
+        at: "2026-11-21T15:00:00Z",
+        row_id: "i1",
+        row_title: "cohort retention chart",
+        writer: "workflow:w1",
+        kind: "changed",
+        changes: {
+          published: { old: null, new: true },
+          budget: { old: 1900, new: 2400 },
+        },
+      },
+    ],
+  };
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({ ...page(), sections: [activity] }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  expect(
+    await screen.findByText("A workflow changed published from nothing to Yes"),
+  ).toBeDefined();
+  expect(
+    screen.getByText("A workflow changed budget from $1,900 to $2,400"),
+  ).toBeDefined();
+});
+
 test("the activity section lists who changed what and opens a changed row", async () => {
   serve();
   const activity = {
     kind: "collection_activity",
     index: 0,
     ...IDEAS,
+    columns: IDEA_COLUMNS,
     changes: [
       {
         id: "h2",
