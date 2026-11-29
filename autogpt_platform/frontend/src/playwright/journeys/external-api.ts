@@ -95,8 +95,12 @@ export interface Answer {
 
 interface ListPage<T> {
   items: T[];
+  next_cursor: string | null;
   total_count: number | null;
 }
+
+// 2,000 items at most: the API allows 200 calls a minute per user.
+const LIST_PAGES = 20;
 
 interface MCPContent {
   type: string;
@@ -212,14 +216,31 @@ export async function revokeKeyInSettings(page: Page, key: APIKey) {
 export async function revokeKeys(page: Page, keys: MadeKey[]) {
   const failures: string[] = [];
   for (const key of keys) {
-    const response = await page.request.delete(
-      `/api/proxy/api/api-keys/${key.id}`,
+    await attempt(failures, `revoking ${key.name}`, () =>
+      page.request.delete(`/api/proxy/api/api-keys/${key.id}`),
     );
-    if (!response.ok()) {
-      failures.push(`revoking ${key.name}: ${response.status()}`);
-    }
   }
   return failures;
+}
+
+/**
+ * Sends one teardown request and records a refusal or an error in
+ * `failures` instead of throwing, so the requests after it still go.
+ */
+async function attempt(
+  failures: string[],
+  what: string,
+  send: () => Promise<APIResponse>,
+) {
+  try {
+    const response = await send();
+    if (!response.ok()) failures.push(`${what}: ${response.status()}`);
+    return response.ok() ? response : null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    failures.push(`${what}: ${message.split("\n")[0]}`);
+    return null;
+  }
 }
 
 export async function openAPIKeys(page: Page) {
@@ -282,16 +303,31 @@ export class ExternalAPI {
     return this.request.delete(v2(path), { headers: this.withKey() });
   }
 
-  /** The items of a list endpoint's first page. */
+  /**
+   * The items of a list endpoint, following `next_cursor` for up to
+   * `LIST_PAGES` pages: an account the journey reuses can hold more than one.
+   */
   async list<T extends { id: string }>(
     path: string,
     params?: Record<string, string>,
   ): Promise<T[]> {
-    const response = await this.get(path, { limit: "100", ...params });
-    expect(response.status(), `GET ${path}: ${await response.text()}`).toBe(
-      200,
-    );
-    return ((await response.json()) as ListPage<T>).items;
+    const items: T[] = [];
+    let cursor: string | null = null;
+    for (let fetched = 0; fetched < LIST_PAGES; fetched += 1) {
+      const response = await this.get(path, {
+        limit: "100",
+        ...params,
+        ...(cursor ? { cursor } : {}),
+      });
+      expect(response.status(), `GET ${path}: ${await response.text()}`).toBe(
+        200,
+      );
+      const listed = (await response.json()) as ListPage<T>;
+      items.push(...listed.items);
+      cursor = listed.next_cursor;
+      if (!cursor) break;
+    }
+    return items;
   }
 
   /** One JSON-RPC call to the MCP server (stateless Streamable HTTP). */
@@ -487,18 +523,23 @@ export async function createReportWorkflow(
 export async function deleteSchedulesOf(page: Page, workflows: Workflow[]) {
   const graphIDs = new Set(workflows.map((workflow) => workflow.graphID));
   if (graphIDs.size === 0) return [];
-  const listed = await page.request.get("/api/proxy/api/schedules");
-  if (!listed.ok()) return [`listing schedules: ${listed.status()}`];
-  const schedules = (await listed.json()) as { id: string; graph_id: string }[];
   const failures: string[] = [];
+  const listed = await attempt(failures, "listing schedules", () =>
+    page.request.get("/api/proxy/api/schedules"),
+  );
+  if (!listed) return failures;
+  let schedules: { id: string; graph_id: string }[];
+  try {
+    schedules = (await listed.json()) as typeof schedules;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return [...failures, `reading schedules: ${message.split("\n")[0]}`];
+  }
   for (const schedule of schedules) {
     if (!graphIDs.has(schedule.graph_id)) continue;
-    const response = await page.request.delete(
-      `/api/proxy/api/schedules/${schedule.id}`,
+    await attempt(failures, `deleting schedule ${schedule.id}`, () =>
+      page.request.delete(`/api/proxy/api/schedules/${schedule.id}`),
     );
-    if (!response.ok()) {
-      failures.push(`deleting schedule ${schedule.id}: ${response.status()}`);
-    }
   }
   return failures;
 }
@@ -513,9 +554,19 @@ export async function schedulesInApp(page: Page, workflow: Workflow) {
 }
 
 interface HomeDashboard {
-  upcoming_tasks: { id: string }[];
+  upcoming_tasks: { id: string; next_run_time: string }[];
   schedules_unavailable?: boolean;
 }
+
+/** A schedule as the API made it: Home is asked about this one alone. */
+export interface MadeSchedule {
+  id: string;
+  next_run_time: string | null;
+}
+
+// Home lists only this many schedules coming up, the soonest first
+// (`_MAX_UPCOMING` in backend/api/features/home/activity.py).
+const HOME_UPCOMING_LIMIT = 4;
 
 // Home gives the scheduler 5 s, then says its schedules are unavailable
 // rather than listing none: no answer about them either way.
@@ -523,9 +574,11 @@ const NO_ANSWER = /^Home (couldn't|answered|failed)/;
 
 /**
  * Whether Home's dashboard lists the schedule as coming up: "listed", "not
- * listed", or why it gave no answer. Never throws, so it can be polled.
+ * listed", "crowded out" (the account's own sooner schedules fill Home's
+ * list, as on an account the journey reuses), or why it gave no answer.
+ * Never throws, so it can be polled.
  */
-export async function comingUpOnHome(page: Page, scheduleID: string) {
+export async function comingUpOnHome(page: Page, schedule: MadeSchedule) {
   try {
     const response = await page.request.get("/api/proxy/api/home", {
       timeout: 15_000,
@@ -533,9 +586,13 @@ export async function comingUpOnHome(page: Page, scheduleID: string) {
     if (!response.ok()) return `Home answered ${response.status()}`;
     const home = (await response.json()) as HomeDashboard;
     if (home.schedules_unavailable) return "Home couldn't reach the scheduler";
-    return home.upcoming_tasks.some((task) => task.id === scheduleID)
-      ? "listed"
-      : "not listed";
+    const upcoming = home.upcoming_tasks;
+    if (upcoming.some((task) => task.id === schedule.id)) return "listed";
+    const ours = Date.parse(schedule.next_run_time ?? "");
+    const full =
+      upcoming.length >= HOME_UPCOMING_LIMIT &&
+      upcoming.every((task) => Date.parse(task.next_run_time) <= ours);
+    return full ? "crowded out" : "not listed";
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return `Home failed: ${message.split("\n")[0]}`;
@@ -544,10 +601,10 @@ export async function comingUpOnHome(page: Page, scheduleID: string) {
 
 /** Polls past any read of Home that gave no answer, and returns the first
  * that did. */
-export async function homeSays(page: Page, scheduleID: string) {
+export async function homeSays(page: Page, schedule: MadeSchedule) {
   let answer = "";
   await expect
-    .poll(async () => (answer = await comingUpOnHome(page, scheduleID)), {
+    .poll(async () => (answer = await comingUpOnHome(page, schedule)), {
       message: "Home's dashboard should answer about its schedules",
       timeout: 30_000,
     })

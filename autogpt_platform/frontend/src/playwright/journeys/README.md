@@ -238,7 +238,8 @@ The external API (`/api/v2`, keys made in Settings) goes through
 `ExternalAPI` in `external-api.ts`, with no cookies, so only the key lets a
 call in. A test revokes every key it makes at teardown, and deletes the
 schedules of its own workflows only, so an account it reuses
-(`PLAYWRIGHT_JOURNEY_EMAIL`) keeps its own.
+(`PLAYWRIGHT_JOURNEY_EMAIL`) keeps its own; its schedule checks look at its
+own workflow's alone, for the same reason.
 
 The API lets 5 unauthenticated calls a minute through per client address, a
 revoked key's included:

@@ -267,8 +267,10 @@ test.describe("API key journey", () => {
       inputs: { topic },
     });
     expect(schedule.next_run_time, "it should have a next run").toBeTruthy();
+    // Only this workflow's: an account the journey reuses has its own.
+    const ofTheWorkflow = { graph_id: workflow.graphID };
     expect(
-      (await api.list("/schedules")).map((listed) => listed.id),
+      (await api.list("/schedules", ofTheWorkflow)).map((listed) => listed.id),
       "the key should list it",
     ).toEqual([schedule.id]);
     expect(
@@ -289,17 +291,28 @@ test.describe("API key journey", () => {
         .getByText(name, { exact: true }),
       "the workflow's Library page should list the schedule",
     ).toBeVisible();
+    // Home lists the soonest few schedules, so a reused account's own can
+    // crowd this one out, half a year away; there is nothing to check then.
+    let onHome = "";
     await expect
-      .poll(() => comingUpOnHome(page, schedule.id), {
+      .poll(async () => (onHome = await comingUpOnHome(page, schedule)), {
         message: "Home's dashboard should list the schedule as coming up",
         timeout: 30_000,
       })
-      .toBe("listed");
-    const comingUp = await openNowAndNext(page);
-    await expect(
-      comingUp.getByText(name, { exact: true }),
-      "Home should show the schedule coming up",
-    ).toBeVisible();
+      .toMatch(/^(listed|crowded out)$/);
+    if (onHome === "listed") {
+      const comingUp = await openNowAndNext(page);
+      await expect(
+        comingUp.getByText(name, { exact: true }),
+        "Home should show the schedule coming up",
+      ).toBeVisible();
+    } else {
+      test.info().annotations.push({
+        type: "unchecked",
+        description:
+          "Home's Now & next: the account's own sooner schedules fill its list",
+      });
+    }
 
     const deleted = await api.delete(`/schedules/${schedule.id}`);
     expect(
@@ -307,7 +320,7 @@ test.describe("API key journey", () => {
       `deleting the schedule: ${await deleted.text()}`,
     ).toBe(204);
     expect(
-      await api.list("/schedules"),
+      await api.list("/schedules", ofTheWorkflow),
       "the key should no longer list it",
     ).toEqual([]);
     expect(
@@ -323,17 +336,22 @@ test.describe("API key journey", () => {
       "the Library page should show nothing scheduled",
     ).toBeVisible();
     await expect(page.getByText(name, { exact: true })).toHaveCount(0);
-    // Home reads the scheduler on every visit: its first answer should drop it.
+    if (onHome !== "listed") return;
+    // Home reads the scheduler on every visit: its first answer should drop
+    // it. Other schedules of a reused account may stay.
     expect(
-      await homeSays(page, schedule.id),
+      await homeSays(page, schedule),
       "Home's dashboard should drop the deleted schedule",
-    ).toBe("not listed");
+    ).not.toBe("listed");
     const afterwards = await openNowAndNext(page);
     await expect(
-      afterwards.getByText("Nothing is scheduled", { exact: true }),
-      "Home should show nothing coming up",
+      afterwards.getByText("Coming up", { exact: true }),
+      "Home should show what is coming up",
     ).toBeVisible();
-    await expect(afterwards.getByText(name, { exact: true })).toHaveCount(0);
+    await expect(
+      afterwards.getByText(name, { exact: true }),
+      "Home should no longer show the deleted schedule",
+    ).toHaveCount(0);
   });
 
   test("revoking a key in Settings refuses its very next call on every route it used, while the user's other key keeps working", async ({
