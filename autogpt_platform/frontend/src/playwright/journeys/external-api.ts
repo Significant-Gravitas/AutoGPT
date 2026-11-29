@@ -306,6 +306,8 @@ export class ExternalAPI {
   /**
    * The items of a list endpoint, following `next_cursor` for up to
    * `LIST_PAGES` pages: an account the journey reuses can hold more than one.
+   * More pages than that fail, as a partial list could hide what a check
+   * looks for.
    */
   async list<T extends { id: string }>(
     path: string,
@@ -327,6 +329,10 @@ export class ExternalAPI {
       cursor = listed.next_cursor;
       if (!cursor) break;
     }
+    expect(
+      cursor,
+      `GET ${path} has more than ${LIST_PAGES} pages of results, which the journey doesn't read`,
+    ).toBeNull();
     return items;
   }
 
