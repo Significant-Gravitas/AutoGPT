@@ -330,10 +330,9 @@ async def disable_chat_session_share(session_id: str, user_id: str) -> None:
 # ---------- Public read path -------------------------------------------------
 
 
-async def get_chat_session_by_share_token(
-    share_token: str,
-) -> SharedChatSession | None:
-    """Look up a shared session header (no messages, no auth)."""
+async def _shared_session(share_token: str) -> PrismaChatSession | None:
+    """The session *share_token* shares; None when none does, and for an
+    onboarding interview, which is never read by token."""
     session = await PrismaChatSession.prisma().find_first(
         where={
             "shareToken": share_token,
@@ -342,6 +341,16 @@ async def get_chat_session_by_share_token(
             "archivedAt": None,
         },
     )
+    if session is None or _is_onboarding_interview(session):
+        return None
+    return session
+
+
+async def get_chat_session_by_share_token(
+    share_token: str,
+) -> SharedChatSession | None:
+    """Look up a shared session header (no messages, no auth)."""
+    session = await _shared_session(share_token)
     if not session:
         return None
 
@@ -364,14 +373,7 @@ async def get_shared_chat_messages_paginated(
     Returns ``None`` when the token is unknown or sharing has been
     disabled (uniform with :func:`get_chat_session_by_share_token`).
     """
-    session = await PrismaChatSession.prisma().find_first(
-        where={
-            "shareToken": share_token,
-            "isShared": True,
-            # A reset expert's archived chats are no longer readable.
-            "archivedAt": None,
-        },
-    )
+    session = await _shared_session(share_token)
     if not session:
         return None
 
@@ -432,22 +434,17 @@ async def get_shared_chat_file(share_token: str, file_id: str) -> str | None:
                 }
             },
         },
-        include={"File": True},
+        include={"File": True, "Session": True},
     )
     if record is not None:
+        if record.Session is None or _is_onboarding_interview(record.Session):
+            return None
         return record.sessionId if _is_shareable(record.File) else None
 
     # Slow path: chat-share allowlists are built once at enable time,
     # but the chat keeps accumulating messages.  Re-derive ownership
     # from the live messages for this token before giving up.
-    session = await PrismaChatSession.prisma().find_first(
-        where={
-            "shareToken": share_token,
-            "isShared": True,
-            # A reset expert's archived chats are no longer readable.
-            "archivedAt": None,
-        },
-    )
+    session = await _shared_session(share_token)
     if session is None:
         return None
     if not await _file_referenced_in_session(session_id=session.id, file_id=file_id):
