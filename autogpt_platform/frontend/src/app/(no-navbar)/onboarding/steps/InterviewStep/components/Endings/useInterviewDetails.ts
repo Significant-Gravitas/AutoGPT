@@ -7,6 +7,9 @@ import type { UIDataTypes, UIMessage, UITools } from "ai";
 // The arms whose screens show what the interview heard.
 const DETAILS_ARMS = new Set(["02-profile-card", "06-coverage-ring"]);
 
+// Where a details query's key names its interview.
+const SESSION_AT = getGetOnboardingInterviewDetailsQueryKey().length;
+
 interface Args {
   sessionId: string | null;
   arm: string | null;
@@ -24,7 +27,11 @@ export function useInterviewDetails({
 }: Args) {
   const query = useGetOnboardingInterviewDetails({
     query: {
-      queryKey: [...getGetOnboardingInterviewDetailsQueryKey(), turns],
+      queryKey: [
+        ...getGetOnboardingInterviewDetailsQueryKey(),
+        sessionId,
+        turns,
+      ],
       enabled:
         !!sessionId &&
         !!arm &&
@@ -33,7 +40,12 @@ export function useInterviewDetails({
         !isTurnRunning,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
-      placeholderData: (previous) => previous,
+      // The last read stands in while the next loads, within one interview:
+      // a fresh interview after a start-over begins with none.
+      placeholderData: (previous, previousQuery) =>
+        previousQuery?.queryKey[SESSION_AT] === sessionId
+          ? previous
+          : undefined,
     },
   });
   return {

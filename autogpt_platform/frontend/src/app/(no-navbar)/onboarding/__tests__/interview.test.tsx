@@ -1489,6 +1489,40 @@ describe("onboarding interview: starting over", () => {
     expect(finishCalls).toBe(0);
   });
 
+  it("reads a started-over interview's own details, never the earlier interview's", async () => {
+    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
+    localStorage.setItem(
+      "autogpt:onboarding-ending-pick:text",
+      "02-profile-card",
+    );
+    returnsClosed();
+    serverInterview = { ...serverInterview, ending: "02-profile-card" };
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: { business: "Fernbrook Gardens" },
+      }),
+    );
+    startsOverInto([]);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await screen.findByText("Fernbrook Gardens");
+    await user.click(await screen.findByRole("button", { name: "Start over" }));
+    await user.click(screen.getByRole("button", { name: "Type instead" }));
+    await screen.findByPlaceholderText("Type your answer…");
+    expect(screen.queryByText("Fernbrook Gardens")).toBeNull();
+
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: { business: "Maple Street Bakery" },
+      }),
+    );
+    await sendAnswer("I run Maple Street Bakery.");
+
+    expect(await screen.findByText("Maple Street Bakery")).toBeDefined();
+    expect(screen.queryByText("Fernbrook Gardens")).toBeNull();
+  });
+
   it.each([
     [
       429,
