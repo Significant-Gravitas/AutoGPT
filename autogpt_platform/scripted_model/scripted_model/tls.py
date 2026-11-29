@@ -64,6 +64,7 @@ def make_certificates(ca_dir: Path, names: Sequence[str]) -> ssl.SSLContext:
             older.unlink()
         (ca_dir / f"{subject_hash.strip()}.0").write_bytes(ca_cert.read_bytes())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
     return context
 
