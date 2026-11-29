@@ -21,6 +21,7 @@ from pytest_mock import MockerFixture
 from backend.api.features.experts.models import Expert
 from backend.api.features.onboarding_dump import (
     db,
+    interview,
     intro,
     prompts,
     quality,
@@ -28,6 +29,7 @@ from backend.api.features.onboarding_dump import (
     transcription,
 )
 from backend.api.features.onboarding_dump.models import (
+    INTERVIEW_RECORDING_PREFIX,
     ExpertRecommendations,
     RecommendedExpert,
     SuggestedPrompt,
@@ -2360,3 +2362,122 @@ async def test_giving_up_a_take_leaves_another_take_on_the_row_alone(
         "rec-newer",
         BrainDumpStatus.transcribed,
     )
+
+
+INTERVIEW_TAKE = f"{INTERVIEW_RECORDING_PREFIX}session-1"
+
+
+async def _transcribed_take(dumps: DumpStore, recording_id: str) -> None:
+    await dumps.start_dump(USER_ID, recording_id, BrainDumpInputMode.typed)
+    await dumps.update_dump(
+        USER_ID,
+        recording_id,
+        status=BrainDumpStatus.transcribed,
+        transcript=TRANSCRIPT,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_interview_take_hands_its_words_to_memory_once(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+
+    await service._run_background_jobs(
+        USER_ID, INTERVIEW_TAKE, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_awaited_once_with(USER_ID, INTERVIEW_TAKE, TRANSCRIPT)
+
+
+@pytest.mark.asyncio
+async def test_a_brain_dump_take_writes_nothing_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, RECORDING_ID)
+
+    await service._run_background_jobs(
+        USER_ID, RECORDING_ID, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_interview_take_that_lost_the_claim_writes_nothing_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.extracting)
+
+    await service._run_background_jobs(
+        USER_ID, INTERVIEW_TAKE, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_memory_write_does_not_fail_the_take(
+    dumps: DumpStore, memory: AsyncMock, extraction: dict[str, AsyncMock]
+):
+    memory.side_effect = RuntimeError("graph unavailable")
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+
+    await service._run_background_jobs(
+        USER_ID, INTERVIEW_TAKE, TRANSCRIPT, BrainDumpInputMode.typed
+    )
+
+    memory.assert_awaited_once()
+    extraction["upsert_business_understanding"].assert_awaited_once()
+    assert dumps.row is not None
+    assert BrainDumpStatus.failed not in dumps.statuses
+    assert dumps.row.errorCode is None
+
+
+@pytest.mark.asyncio
+async def test_a_corrected_interview_take_hands_only_the_edits_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+
+    response = await interview.correct_the_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        TRANSCRIPT,
+        "  Your customers: wholesale cafes  ",
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+
+    assert response is not None
+    assert dumps.row is not None
+    assert dumps.row.transcript == f"{TRANSCRIPT}\nYour customers: wholesale cafes"
+    memory.assert_awaited_once_with(
+        USER_ID, INTERVIEW_TAKE, "Your customers: wholesale cafes"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_given_no_edits_writes_nothing_to_memory(
+    dumps: DumpStore, memory: AsyncMock
+):
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+
+    await service.rerun_corrected_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        f"{TRANSCRIPT} More words.",
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+
+    memory.assert_not_awaited()

@@ -2368,8 +2368,10 @@ async def stream_chat_completion_baseline(
 
         message_id = str(uuid.uuid4())
 
-        # Append tool documentation, technical notes, and Graphiti memory instructions
-        graphiti_enabled = bool(user_id)
+        # Append tool documentation, technical notes, and Graphiti memory instructions.
+        # An onboarding interview neither reads nor writes memory: its words
+        # reach the memory graph once, when the take is handed off.
+        graphiti_enabled = bool(user_id) and not interview
 
         graphiti_supplement = get_graphiti_supplement() if graphiti_enabled else ""
         auto_mode_supplement = approval_mode_supplement(

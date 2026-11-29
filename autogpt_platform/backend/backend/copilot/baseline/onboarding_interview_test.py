@@ -38,6 +38,7 @@ from backend.copilot.onboarding_interview import (
     user_has_spoken,
 )
 from backend.copilot.pending_messages import PendingMessage
+from backend.copilot.prompting import get_graphiti_supplement
 from backend.copilot.response_model import (
     StreamError,
     StreamPendingDrained,
@@ -838,3 +839,75 @@ async def test_a_message_queued_during_the_closing_turn_is_kept_as_the_person_s_
     # And handed off with the rest of their words.
     words = interview_transcript(saved).splitlines()
     assert words[-2:] == ["Yes, that's the one.", queued.content]
+
+
+class _MemoryCalls(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    first_turn_recall: AsyncMock
+    follow_up_gate: list[bool]
+    ingest: AsyncMock
+
+
+def _watch_memory(monkeypatch: pytest.MonkeyPatch) -> _MemoryCalls:
+    """The turn's memory reads and writes, stubbed and recorded."""
+    calls = _MemoryCalls(
+        first_turn_recall=AsyncMock(return_value=""),
+        follow_up_gate=[],
+        ingest=AsyncMock(),
+    )
+
+    async def follow_up(warm_ctx, *, graphiti_enabled, **_kwargs):
+        calls.follow_up_gate.append(graphiti_enabled)
+        return warm_ctx
+
+    monkeypatch.setattr(service, "_fetch_graphiti_context", calls.first_turn_recall)
+    monkeypatch.setattr(service, "_refresh_follow_up_warm_context", follow_up)
+    monkeypatch.setattr(service, "_enqueue_graphiti_turn", calls.ingest)
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "memory_on"), [(ONBOARDING_INTERVIEW_KIND, False), ("normal", True)]
+)
+async def test_an_interview_follow_up_turn_reads_and_writes_no_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    baseline_io: list[ChatSession],
+    kind: str,
+    memory_on: bool,
+) -> None:
+    """An interview's words reach memory once, at hand-off: its turns get no
+    memory instructions, recall nothing and queue nothing. Any other chat is
+    unchanged."""
+    calls = _watch_memory(monkeypatch)
+
+    sent = await _run_turn(monkeypatch, _session(kind))
+
+    assert (get_graphiti_supplement().strip() in sent.system) is memory_on
+    assert calls.follow_up_gate == [memory_on]
+    assert calls.ingest.called is memory_on
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "memory_on"), [(ONBOARDING_INTERVIEW_KIND, False), ("normal", True)]
+)
+async def test_an_interview_first_turn_recalls_no_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    baseline_io: list[ChatSession],
+    kind: str,
+    memory_on: bool,
+) -> None:
+    for name in ("build_budget_ctx", "build_session_context", "build_skills_context"):
+        monkeypatch.setattr(service, name, AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        service, "inject_user_context", AsyncMock(return_value="I run a bakery.")
+    )
+    calls = _watch_memory(monkeypatch)
+    session = _session(kind)
+    session.messages = []
+
+    await _run_turn(monkeypatch, session)
+
+    assert calls.first_turn_recall.called is memory_on

@@ -33,7 +33,9 @@ BUILDER_BLOCKED_TOOLS: tuple[str, ...] = (
 # - ``add_understanding``: the profile is written once the interview is over,
 #   from what the user said (``onboarding_dump.interview``), not from fields
 #   the model composes mid-call, before the user has confirmed anything.
-# - ``memory_store``: both engines already ingest every turn into memory.
+# - ``memory_store``: an interview's words reach memory once, when the take
+#   is handed off (``onboarding_dump.service``); the turns themselves neither
+#   read nor write memory.
 # Both are deferred tools as well, so allowing either would also hand the
 # model ``run_capability`` (``permissions._with_implied_grants``).
 ONBOARDING_INTERVIEW_ALLOWED_TOOLS: tuple[str, ...] = ("ask_question", "end_interview")

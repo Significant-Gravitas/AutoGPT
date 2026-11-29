@@ -39,3 +39,17 @@ def no_jev_key(mocker: MockerFixture) -> None:
     """
     mocker.patch.object(plan, "_api_key", "")
     mocker.patch.object(otto_reply, "_api_key", "")
+
+
+@pytest.fixture(autouse=True)
+def memory(mocker: MockerFixture) -> AsyncMock:
+    """An interview take's memory job, stubbed for every test in the package.
+
+    Its real write resolves the user's name and queues the words for the
+    memory graph, both outside the process; a test that asserts on it takes
+    this fixture by name.
+    """
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.service.enqueue_conversation_turn",
+        new=AsyncMock(),
+    )

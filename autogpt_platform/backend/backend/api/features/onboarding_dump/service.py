@@ -34,6 +34,7 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.models import (
     AUDIO_FILE_EXTENSIONS,
+    INTERVIEW_RECORDING_PREFIX,
     RECORDING_FILENAME_PREFIX,
     ExpertRecommendations,
     FinalizeResponse,
@@ -48,6 +49,7 @@ from backend.api.features.onboarding_dump.rate_limit import (
 )
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.db import user_has_any_session
+from backend.copilot.graphiti.ingest import enqueue_conversation_turn
 from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 from backend.data.onboarding import (
     format_brain_dump_for_extraction,
@@ -435,12 +437,14 @@ async def rerun_corrected_take(
     *,
     input_mode: BrainDumpInputMode,
     mark_corrected: Callable[[], Awaitable[bool]],
+    corrections: str | None = None,
 ) -> FinalizeResponse | None:
     """Run the pipeline again on a finished take's corrected words *text*:
     the take keeps its id, its words are replaced and its plan cleared
     (``db.reopen_for_correction``), and its jobs are queued on
     *background_tasks*. The words were judged already, so the quality gate
-    does not judge them again.
+    does not judge them again. The memory graph holds the take's words from
+    its first hand-off, so only *corrections*, the person's edits, go to it.
 
     The spend is admitted against the personalization budget before
     anything is written, so a refusal changes nothing; then
@@ -462,7 +466,12 @@ async def rerun_corrected_take(
         f"Brain dump take for user {user_id} corrected; the pipeline runs again"
     )
     background_tasks.add_task(
-        _run_background_jobs, user_id, recording_id, words, input_mode
+        _run_background_jobs,
+        user_id,
+        recording_id,
+        words,
+        input_mode,
+        memory_words=corrections or "",
     )
     return _pipeline_response(BrainDumpStatus.transcribed, words, input_mode)
 
@@ -556,8 +565,11 @@ async def _run_background_jobs(
     recording_id: str,
     transcript: str,
     input_mode: BrainDumpInputMode,
+    *,
+    memory_words: str | None = None,
 ) -> None:
-    """Run the plan's jobs, the understanding and the provider picks side by side.
+    """Run the plan's jobs, the understanding, the provider picks and, for an
+    interview's take, its memory job side by side.
 
     Snapshot the signup context before extraction updates it; recommendations
     read the current transcript directly.
@@ -571,6 +583,9 @@ async def _run_background_jobs(
     Only the plan's jobs end the plan step's wait (``_run_plan_jobs``). The
     understanding and the provider picks each write their own column, read
     after the trial, so the step does not wait on either.
+
+    *memory_words* is what the memory job writes: the transcript when
+    omitted, the person's edits alone on a corrected re-run.
     """
     try:
         claimed = await db.claim_transition(
@@ -596,8 +611,30 @@ async def _run_background_jobs(
         _run_plan_jobs(user_id, recording_id, transcript, wizard_context),
         _run_understanding(user_id, recording_id, transcript, input_mode),
         _run_provider_recommendations(user_id, recording_id, transcript),
+        _run_memory(
+            user_id,
+            recording_id,
+            transcript if memory_words is None else memory_words,
+        ),
         return_exceptions=True,
     )
+
+
+async def _run_memory(user_id: str, recording_id: str, words: str) -> None:
+    """An interview's words, queued once for the memory graph: the person's
+    own, never Otto's side of the conversation. The interview's chat turns
+    write nothing to it, so this is the one place they reach it. A brain-dump
+    take writes nothing.
+
+    Never raises and never touches the dump: a failure costs the memory, not
+    the take.
+    """
+    if not recording_id.startswith(INTERVIEW_RECORDING_PREFIX) or not words.strip():
+        return
+    try:
+        await enqueue_conversation_turn(user_id, recording_id, words)
+    except Exception as e:  # background task, nowhere to raise
+        logger.warning("Brain dump memory not queued for user %s: %s", user_id, e)
 
 
 async def _run_plan_jobs(

@@ -28,10 +28,13 @@ from backend.copilot.onboarding_interview import (
     get_onboarding_interview_supplement,
     onboarding_interview_kickoff_metadata,
 )
+from backend.copilot.prompting import get_graphiti_supplement
 from backend.copilot.sdk import retry_scenarios_test as scenarios
 from backend.copilot.sdk.conftest import build_test_transcript
 from backend.copilot.sdk.service import (
     _apply_building_mode_restart,
+    _fetch_graphiti_context,
+    _graphiti_ingest_allowed,
     stream_chat_completion_sdk,
 )
 from backend.copilot.sdk.tool_adapter import (
@@ -371,3 +374,57 @@ async def test_a_building_mode_restart_rebuilds_the_same_prompt(kind: str) -> No
 
     rebuilt = _prompt_text(state.options.system_prompt)
     assert (_SUPPLEMENT in rebuilt) is (kind == ONBOARDING_INTERVIEW_KIND)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "memory_on"), [(ONBOARDING_INTERVIEW_KIND, False), ("normal", True)]
+)
+async def test_an_interview_turn_reads_and_writes_no_memory(
+    kind: str, memory_on: bool
+) -> None:
+    """An interview's words reach memory once, at hand-off: its turns get no
+    memory instructions, recall nothing and queue nothing. Any other chat is
+    unchanged."""
+    follow_up_gate: list[bool] = []
+    ingest_allowed: list[bool] = []
+
+    def start_follow_up(*, graphiti_enabled: bool, **_kwargs: Any) -> None:
+        follow_up_gate.append(graphiti_enabled)
+
+    def ingest_gate(**kwargs: Any) -> bool:
+        allowed = _graphiti_ingest_allowed(**kwargs)
+        ingest_allowed.append(allowed)
+        return allowed
+
+    with (
+        patch(f"{_SVC}._start_follow_up_warm_context", new=start_follow_up),
+        patch(f"{_SVC}._graphiti_ingest_allowed", new=ingest_gate),
+    ):
+        sent = await _run_turn(_session(kind))
+
+    system = _prompt_text(sent["options"].system_prompt)
+    assert (get_graphiti_supplement().strip() in system) is memory_on
+    assert follow_up_gate == [memory_on]
+    assert ingest_allowed == [memory_on]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "memory_on"), [(ONBOARDING_INTERVIEW_KIND, False), ("normal", True)]
+)
+async def test_an_interview_first_turn_recalls_no_memory(
+    kind: str, memory_on: bool
+) -> None:
+    session = _session(kind)
+    session.messages = [ChatMessage(role="user", content="I run a bakery.")]
+    recall = AsyncMock(return_value="<memories/>")
+
+    with patch(f"{_SVC}.fetch_warm_context", new=recall):
+        enabled, block = await _fetch_graphiti_context(
+            "test-user", session, "I run a bakery."
+        )
+
+    assert enabled is memory_on
+    assert recall.called is memory_on
+    assert block == ("<memories/>" if memory_on else "")

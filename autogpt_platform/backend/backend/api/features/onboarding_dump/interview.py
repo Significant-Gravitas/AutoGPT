@@ -1817,7 +1817,8 @@ async def correct_the_take(
             pipeline; 429 and 503 as the personalization budget refuses the
             re-run, which changes nothing.
     """
-    if not _own_corrections(corrections) or not transcript.strip():
+    edits = _own_corrections(corrections)
+    if not edits or not transcript.strip():
         return None
     words = with_corrections(transcript, corrections).strip()[:MAX_TYPED_CHARS]
     words = words.strip()
@@ -1835,6 +1836,7 @@ async def correct_the_take(
         background_tasks,
         input_mode=input_mode,
         mark_corrected=mark_corrected,
+        corrections=edits,
     )
 
 
