@@ -1800,11 +1800,17 @@ async def test_a_file_written_earlier_in_the_same_turn_is_not_held(rows):
     assert result.output == _plain_output(content) and rows.rows == {}
 
 
-def test_the_chats_own_words_stop_at_the_budget():
+def test_the_chats_own_words_keep_the_newest_within_the_budget():
     session = _session()
     session.messages = [ChatMessage(role="user", content=c * 30) for c in "abc"]
-    with patch(f"{_READS}._MAX_OWN_CHARS", 70):
-        assert reads.own_words(session, {"url": "u"}) == ("u", "c" * 30, "b" * 30)
+    for tool, words in (("write_file", "d"), ("bash_exec", "e"), ("write_file", "f")):
+        session.announce_inflight_tool_call(tool, {"text": words * 30})
+    with patch(f"{_READS}._MAX_OWN_CHARS", 125):
+        assert reads.own_words(session, {"url": "u"}) == (
+            "u",
+            *(words * 30 for words in "fed"),
+            "c" * 30,
+        )
 
 
 def _judge_holding(*instructions: str) -> AsyncMock:

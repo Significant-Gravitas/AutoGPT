@@ -634,6 +634,8 @@ class ChatSession(ChatSessionInfo):
     # :meth:`announce_inflight_tool_call`; mapping from tool name to a
     # list of argument dicts (one entry per dispatched call).
     _inflight_tool_call_args: dict[str, list[dict]] = PrivateAttr(default_factory=dict)
+    # The same snapshots in dispatch order, across tools.
+    _inflight_tool_call_order: list[dict] = PrivateAttr(default_factory=list)
 
     guide_in_system_prompt: bool = Field(default=False, exclude=True)
     """Per-turn runtime flag: True when this turn's system prompt includes the
@@ -768,11 +770,13 @@ class ChatSession(ChatSessionInfo):
         self._inflight_tool_calls.add(tool_name)
         if isinstance(arguments, dict):
             self._inflight_tool_call_args.setdefault(tool_name, []).append(arguments)
+            self._inflight_tool_call_order.append(arguments)
 
     def clear_inflight_tool_calls(self) -> None:
         """Reset the in-flight tool-call announcement buffer."""
         self._inflight_tool_calls.clear()
         self._inflight_tool_call_args.clear()
+        self._inflight_tool_call_order.clear()
 
     def get_inflight_tool_call_args(self, tool_name: str) -> list[dict]:
         """Return arg snapshots captured for *tool_name* in this turn.
@@ -783,10 +787,8 @@ class ChatSession(ChatSessionInfo):
         return list(self._inflight_tool_call_args.get(tool_name, ()))
 
     def all_inflight_tool_call_args(self) -> list[dict]:
-        """Every arg snapshot captured in this turn, whichever tool it was for."""
-        return [
-            args for calls in self._inflight_tool_call_args.values() for args in calls
-        ]
+        """Every arg snapshot captured in this turn, newest first."""
+        return self._inflight_tool_call_order[::-1]
 
     def has_tool_been_called(self, tool_name: str) -> bool:
         """True when *tool_name* has been called in this session.
