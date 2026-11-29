@@ -26,7 +26,6 @@ DATACIRCLE_API_URL = "https://api.datacircle.dev/v1"
 # answer's Retry-After gives (at most MAX_WAIT; 1, then 2 without one).
 RETRIES = 2
 MAX_WAIT = 60
-RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 _TEST_ANSWER: dict[str, Any] = {
     "api": "Employee email",
@@ -46,6 +45,11 @@ class DatacircleUnknownSlugError(DatacircleError):
     """No API on Datacircle has the slug asked for."""
 
 
+def is_retried(status: int) -> bool:
+    """A 429 or any 5xx is sent again; any other 4xx is not."""
+    return status == 429 or 500 <= status < 600
+
+
 def retry_wait(retry_after: str | None, retry: int) -> float:
     """The seconds to wait before retry number `retry` (from 0)."""
     try:
@@ -62,7 +66,7 @@ async def get_best(slug: str, limit: int) -> dict[str, Any]:
             f"{DATACIRCLE_API_URL}/apis/{quote(slug, safe='')}/best",
             params={"limit": limit},
         )
-        if response.status not in RETRY_STATUSES or retry == RETRIES:
+        if not is_retried(response.status) or retry == RETRIES:
             break
         await sleep(retry_wait(response.headers.get("Retry-After"), retry))
         retry += 1
@@ -71,8 +75,9 @@ async def get_best(slug: str, limit: int) -> dict[str, Any]:
     body = response.json(fallback={}) if response.content else {}
     if not isinstance(body, dict):
         body = {}
-    if response.status == 404:
-        slugs = ", ".join(body.get("slugs") or [])
+    # Only an unknown slug's 404 lists the slugs; any other 404 is an error.
+    if response.status == 404 and body.get("slugs"):
+        slugs = ", ".join(body["slugs"])
         raise DatacircleUnknownSlugError(
             f"Datacircle has no API with the slug '{slug}'. The slugs are: {slugs}"
         )
@@ -109,7 +114,8 @@ class DatacircleBestAPIBlock(Block):
         plans: list[dict[str, Any]] = SchemaField(
             description=(
                 "The best plans, the best first, each with its provider, its "
-                "score out of 100 and what 1,000 calls cost"
+                "score out of 100 and what 1,000 items cost (calls or results, "
+                "by plan)"
             )
         )
         best_page: str = SchemaField(
@@ -140,6 +146,15 @@ class DatacircleBestAPIBlock(Block):
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         slug = input_data.slug.strip()
+        if not slug:
+            raise BlockInputError(
+                message=(
+                    "Give a slug, such as email-finder. Every slug is listed at "
+                    "https://api.datacircle.dev/v1/apis"
+                ),
+                block_name=self.name,
+                block_id=self.id,
+            )
         try:
             answer = await self._fetch_best(slug, input_data.limit)
         except DatacircleUnknownSlugError as e:

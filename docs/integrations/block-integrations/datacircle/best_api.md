@@ -10,9 +10,9 @@ Find the best GTM API for a kind of data, such as an email finder or a scraper, 
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls `GET /apis/{slug}/best` on https://api.datacircle.dev/v1 and returns that API's plans, the best score first. Each plan has its provider, its name, its score out of 100, what 1,000 calls cost and the provider's website. A slug Datacircle doesn't know fails with the list of every slug.
+Calls `GET /apis/{slug}/best` on https://api.datacircle.dev/v1 and returns that API's plans, the best score first. Each plan has its provider, its name, its score out of 100, what 1,000 items cost (calls or results, by plan) and the provider's website. A blank slug fails at once, and a slug Datacircle doesn't know fails with the list of every slug.
 
-The API takes 60 calls a minute from one address. On a 429 the block waits the seconds `Retry-After` gives (at most 60) and tries again, twice at most, then says how many seconds to wait. A 5xx is tried again too.
+The API takes 60 calls a minute from one address. On a 429 the block waits the seconds `Retry-After` gives (at most 60) and tries again, twice at most, then says how many seconds to wait. Any 5xx is tried again too.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -28,7 +28,7 @@ The API takes 60 calls a minute from one address. On a 429 the block waits the s
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | api | The API's name, such as Employee email | str |
-| plans | The best plans, the best first, each with its provider, its score out of 100 and what 1,000 calls cost | List[Dict[str, Any]] |
+| plans | The best plans, the best first, each with its provider, its score out of 100 and what 1,000 items cost (calls or results, by plan) | List[Dict[str, Any]] |
 | best_page | Link to the API's ranking on datacircle.dev | str |
 
 ### Possible use case

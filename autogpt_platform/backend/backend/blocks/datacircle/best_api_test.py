@@ -14,6 +14,7 @@ from backend.blocks.datacircle.best_api import (
     DatacircleError,
     DatacircleUnknownSlugError,
     get_best,
+    is_retried,
     retry_wait,
 )
 from backend.util.exceptions import BlockExecutionError, BlockInputError
@@ -92,6 +93,17 @@ async def test_unknown_slug_lists_the_slugs(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
+async def test_other_404_is_not_an_unknown_slug(monkeypatch: pytest.MonkeyPatch):
+    fake_requests(
+        monkeypatch,
+        FakeResponse(404, {"error": "no such endpoint: /v1/apis//best"}),
+    )
+    with pytest.raises(DatacircleError, match=r"HTTP 404\): no such endpoint") as e:
+        await get_best("", 1)
+    assert not isinstance(e.value, DatacircleUnknownSlugError)
+
+
+@pytest.mark.asyncio
 async def test_rate_limit_waits_retry_after(monkeypatch: pytest.MonkeyPatch):
     asked, waits = fake_requests(
         monkeypatch,
@@ -122,6 +134,14 @@ async def test_server_error_is_retried(monkeypatch: pytest.MonkeyPatch):
     )
     assert await get_best("email-finder", 1) == {"plans": []}
     assert waits == [1.0]
+
+
+@pytest.mark.parametrize(
+    "status, retried",
+    [(429, True), (500, True), (507, True), (599, True), (400, False), (404, False)],
+)
+def test_is_retried(status: int, retried: bool):
+    assert is_retried(status) is retried
 
 
 @pytest.mark.parametrize(
@@ -172,6 +192,22 @@ async def test_block_outputs(monkeypatch: pytest.MonkeyPatch):
         ("plans", [{"provider": "A"}]),
         ("best_page", "https://datacircle.dev/tech-stack-api-pricing"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_blank_slug_is_an_input_error(monkeypatch: pytest.MonkeyPatch):
+    block = DatacircleBestAPIBlock()
+    asked: list[str] = []
+
+    async def fake_fetch(slug: str, limit: int) -> dict[str, Any]:
+        asked.append(slug)
+        return {}
+
+    monkeypatch.setattr(block, "_fetch_best", fake_fetch)
+    with pytest.raises(BlockInputError, match="Give a slug"):
+        async for _ in block.run(block.Input.model_validate({"slug": "  "})):
+            pass
+    assert asked == []
 
 
 @pytest.mark.asyncio
