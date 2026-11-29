@@ -1872,6 +1872,19 @@ def test_a_rows_newer_call_keeps_the_budget_from_its_older_one():
         assert reads.own_words(session, {}) == ("n" * 300,)
 
 
+def test_arguments_are_decoded_only_while_the_budget_can_hold_them():
+    """The scan decodes at most the budget: a row the rest of it cannot hold
+    stays one string and drops out, rather than being parsed for the few
+    fields that would still fit."""
+    session = _session()
+    session.messages = [
+        _wrote("write_file", x="b" * 40, y="c" * 40),
+        _wrote("write_file", text="a" * 150),
+    ]
+    with patch(f"{_READS}._MAX_OWN_CHARS", 200):
+        assert reads.own_words(session, {}) == ("a" * 150,)
+
+
 def test_arguments_too_long_for_the_lookback_are_not_decoded_into_it():
     """Over-budget arguments stay one string and drop out whole. Decoded, each
     field would fit and be excluded, and the read would be judged on less."""
@@ -1957,6 +1970,66 @@ async def test_every_replay_says_so_whatever_the_card_bound():
         await held._run("user-1", _session(), call, MagicMock(), _Replayed())
 
     assert seen == [{}]
+
+
+async def test_a_stored_call_of_another_shape_costs_one_call_not_the_scan(rows):
+    """A malformed row must not cost the whole lookback: the own words of the
+    rows beside it are still found, so a read handing them back is not held."""
+    session = _session()
+    session.messages.extend(
+        [
+            ChatMessage(role="assistant", tool_calls=[{"function": "not a mapping"}]),
+            _wrote("write_file", path="rules.py", content=_OWN_FILE),
+        ]
+    )
+    judge = _judge_holding(*_OWN_FILE.splitlines()[1:3])
+    with patch(f"{_READS}.judge_content", judge):
+        result = await _call(_Fetch(_OWN_FILE), session)
+
+    assert result.output == _plain_output(_OWN_FILE) and rows.rows == {}
+
+
+async def test_own_words_the_gate_cannot_read_leave_the_read_judged(rows):
+    """The scan is the exclusion, not the screen: when it fails the read is
+    judged whole, rather than withheld as unrecordable."""
+    with (
+        patch(f"{_READS}.own_words", side_effect=RecursionError("too deep")),
+        patch(f"{_READS}.judge_content", _judge_holding(_MARKER)),
+    ):
+        result = await _call(_Fetch(f"page says {_MARKER}"), _session())
+
+    assert json.loads(result.output)["type"] == "approval_required"
+    (row,) = rows.rows.values()
+    assert row.payload["passage"] == _MARKER
+
+
+@pytest.mark.parametrize(
+    "content, verdict",
+    [(_OWN_PROMPT, "allow"), (f"{_OWN_PROMPT}\n{_MARKER}", "hold")],
+    ids=["own words only", "an instruction beside them"],
+)
+async def test_the_shadow_screen_reads_the_chats_own_words_too(rows, content, verdict):
+    """Shadow mode judges what the enforcing path would, so it subtracts the
+    same own words: without that it records a hold for a read nobody would
+    hold. The judge runs inside the patches, because the real one calls a
+    model. The tool's own envelope survives the exclusion, so the clean case
+    is a judged "allow" rather than nothing to judge."""
+    judged = []
+    with (
+        patch(f"{_READS}.screen_mode", AsyncMock(return_value="shadow")),
+        patch.object(
+            reads.shadow, "judge_later", lambda *a, **k: judged.append(k["judge"])
+        ),
+        patch(f"{_READS}.judge_content", _judge_holding(_OWN_PROMPT, _MARKER)),
+    ):
+        result = await _call(
+            _Fetch(content), _session(), {"url": "u", "prompt": _OWN_PROMPT}
+        )
+        (judge,) = judged
+        finding = await judge()
+
+    assert result.output == _plain_output(content) and rows.rows == {}
+    assert (finding.verdict if finding else None) == verdict
 
 
 def _judge_holding(*instructions: str) -> AsyncMock:

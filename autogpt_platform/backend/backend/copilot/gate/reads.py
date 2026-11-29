@@ -290,7 +290,15 @@ async def screen_read(
         if screening == "off" or resolve_mode(session) == "unsupervised":
             return None
         assert user_id is not None
-        own = own_words(session, args if as_written is None else as_written)
+        try:
+            # Not in a thread: ``typed_words`` imports ``copilot.service``
+            # lazily, and that import deadlocks against one in flight on the
+            # loop. The budget bounds the work instead.
+            own = own_words(session, args if as_written is None else as_written)
+        except Exception:
+            # A stored call this cannot read costs the exclusion, not the read.
+            logger.warning(f"Own words unread for {tool_name}", exc_info=True)
+            own = ()
         if screening == "shadow":
             shadow.judge_later(
                 user_id,
@@ -393,7 +401,7 @@ def own_words(session: ChatSession, args: dict[str, Any]) -> tuple[str, ...]:
     file content the platform inlined is not among them."""
     kept: dict[str, None] = {}
     budget = _MAX_OWN_CHARS
-    for words in _chat_words(session, args):
+    for words in _chat_words(session, args, lambda: budget):
         if len(words) > budget:
             if budget < _MIN_OWN_STRETCH:
                 break
@@ -405,7 +413,9 @@ def own_words(session: ChatSession, args: dict[str, Any]) -> tuple[str, ...]:
     return tuple(kept)
 
 
-def _chat_words(session: ChatSession, args: dict[str, Any]) -> Iterator[str]:
+def _chat_words(
+    session: ChatSession, args: dict[str, Any], budget_left: Callable[[], int]
+) -> Iterator[str]:
     """This call's arguments, this turn's other calls', then each earlier row's
     calls and what the user typed in it, newest first."""
     yield from _strings(args)
@@ -417,9 +427,15 @@ def _chat_words(session: ChatSession, args: dict[str, Any]) -> Iterator[str]:
         # A row's own calls newest first too, so an older one does not take the
         # budget from a newer one.
         for call in reversed(message.tool_calls or ()):
-            arguments = (call.get("function") or {}).get("arguments")
-            # Arguments too long to keep whole are left as one string, undecoded.
-            if isinstance(arguments, str) and len(arguments) <= _MAX_OWN_CHARS:
+            # A row of another shape costs one call, as ``_call_name_and_args``
+            # has it, never the scan.
+            function = call.get("function") if isinstance(call, Mapping) else None
+            arguments = (
+                function.get("arguments") if isinstance(function, Mapping) else None
+            )
+            # Too long for what is left of the budget: kept as one string,
+            # undecoded, so the scan never decodes more than the budget.
+            if isinstance(arguments, str) and len(arguments) <= budget_left():
                 try:
                     arguments = json.loads(arguments)
                 except ValueError:
