@@ -542,8 +542,14 @@ def machine_identifier_files() -> Iterator[MachineIdentifierFile]:
         content: str | None
         try:
             with open(candidate, encoding="utf-8") as f:
+                # What stat says, on either side of the read. A file written
+                # again in between has no answer: what was read and what
+                # stat says after it would be of two different writes.
+                before = _as_written(lambda: os.fstat(f.fileno()))
                 content = f.read().strip()
                 written = _as_written(lambda: os.fstat(f.fileno()))
+                if written != before:
+                    written = None
         except PermissionError:
             content, written = None, _as_written(lambda: os.stat(candidate))
         except (*_NOT_THERE, UnicodeDecodeError):

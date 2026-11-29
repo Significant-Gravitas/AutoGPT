@@ -370,7 +370,9 @@ start that reads the identifier from a file keeps, in
 `stat` says of that file: its inode, when it was last written, and its
 size. Changing a file's permissions leaves those as they were; writing it
 again or replacing it doesn't. A later start that finds the very same file
-shut to it goes on under the kept ID, and says so in its log. Nothing
+shut to it goes on under the kept ID, and says so in its log. That holds
+where the two files Linux keeps the identifier in hold different ones, too:
+with the first shut, the second's identifier doesn't take its place. Nothing
 stops, and the identifier itself is still never stored. A file the account
 could never read has nothing kept for it, so it counts as no identifier, as
 before; that also keeps two computers that share a home folder apart, since

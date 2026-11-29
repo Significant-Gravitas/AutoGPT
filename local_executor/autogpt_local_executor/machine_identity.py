@@ -72,6 +72,9 @@ SEED_FILE_NAME = "machine-id-seed"
 # and a few more for files that were written again since.
 KEPT_FILE_NAME = "machine-id-kept"
 _KEPT_FILES = 8
+# More than that many entries take, many times over. A file past it is not
+# one this wrote, and isn't read to its end to find that out.
+_KEPT_BYTES = 64 * 1024
 _KEPT = b"autogpt-local-executor machine_id kept v1"
 _SEED_BYTES = 32
 _HEX_DIGITS = frozenset("0123456789abcdef")
@@ -336,7 +339,9 @@ def own_machine_id() -> str:
 
     A start that reads the identifier from a file keeps its ID for that
     file, and one that has no identifier because the file is now shut to
-    this account goes on under the ID kept for it (kept_path)."""
+    this account goes on under the ID kept for it (kept_path). So does one
+    that reads an identifier from a file looked in later, because the one
+    it read before is now shut."""
     try:
         identifier = platform_info.os_machine_identifier()
     except platform_info.MachineIdentifierUnreadable as exc:
@@ -347,6 +352,12 @@ def own_machine_id() -> str:
     canonical = canonical_os_identifier(identifier)
     if canonical is None:
         return _kept_for_a_file_shut_since(seed) or derive_machine_id(None, seed)
+    # Linux keeps the identifier in more than one file, and they can hold
+    # two. The ID is from the first one read, so a later file's identifier
+    # doesn't take its place while that first file is only shut.
+    kept = _kept_for_a_file_shut_since(seed, looked_in_first=True)
+    if kept is not None:
+        return kept
     machine_id = derive_machine_id(canonical, seed)
     _keep_for_its_file(canonical, machine_id, seed)
     return machine_id
@@ -382,7 +393,9 @@ def kept_path() -> Path:
     return seed_path().with_name(KEPT_FILE_NAME)
 
 
-def _entry(file: platform_info.MachineIdentifierFile, machine_id: str, seed: bytes) -> dict:
+def _entry(
+    file: platform_info.MachineIdentifierFile, machine_id: str, seed: bytes
+) -> dict[str, Any]:
     """What is kept for `file`, which must have what stat says of it."""
     assert file.written is not None
     inode, written_ns, size = file.written
@@ -401,10 +414,18 @@ def _entry(file: platform_info.MachineIdentifierFile, machine_id: str, seed: byt
 def _kept_entries(seed: bytes) -> list[dict[str, Any]]:
     """The entries kept under `seed`, oldest first. There are none for no
     file, one that can't be read, or one that isn't what this writes; an
-    entry made under another stored value, or changed since, is left out."""
+    entry made under another stored value, or changed since, is left out.
+
+    Whatever the file holds, a start goes on without it: brackets nested
+    past what the parser will follow are a RecursionError, not a
+    ValueError, and stopped every start until the file was deleted."""
     try:
-        kept = json.loads(kept_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        with open(kept_path(), "rb") as handle:
+            data = handle.read(_KEPT_BYTES + 1)
+        if len(data) > _KEPT_BYTES:
+            return []
+        kept = json.loads(data)
+    except (OSError, ValueError, RecursionError):
         return []
     entries = kept.get("files") if isinstance(kept, dict) else None
     if not isinstance(entries, list):
@@ -478,18 +499,23 @@ def _keep_for_its_file(canonical: str, machine_id: str, seed: bytes) -> None:
         logger.debug("The machine ID couldn't be kept for its identifier's file: %s", exc)
 
 
-def _kept_for_a_file_shut_since(seed: bytes) -> str | None:
+def _kept_for_a_file_shut_since(seed: bytes, *, looked_in_first: bool = False) -> str | None:
     """The ID kept for an identifier file that is there, that this account
     may not read, and that is as it was when an earlier start read it. None
     when there is no such file, which is every start on macOS and Windows,
     and on Linux every start whose identifier files are absent, readable,
-    or were never read."""
+    or were never read.
+
+    With `looked_in_first`, only for a file looked in before the one this
+    start's identifier is from: a shut file that comes after it never was
+    where the identifier came from."""
     try:
-        shut = [
-            file
-            for file in platform_info.machine_identifier_files()
-            if file.content is None and file.written is not None
-        ]
+        shut = []
+        for file in platform_info.machine_identifier_files():
+            if looked_in_first and file.content:
+                break
+            if file.content is None and file.written is not None:
+                shut.append(file)
     except OSError:
         return None
     if not shut:
