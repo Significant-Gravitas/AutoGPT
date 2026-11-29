@@ -90,29 +90,37 @@ async function answer(route: Route, sent: SentToAnalytics[]) {
   if (request.method() === "POST") {
     sent.push({ path: url.pathname, body: decode(request, url) });
   }
-  // PostHog's remote config script and lazy-loaded extensions: none, so it
-  // runs on what the app configures. Flags: none set.
-  if (url.pathname.endsWith(".js")) {
-    return route.fulfill({ contentType: "text/javascript", body: "" });
-  }
-  if (url.pathname.startsWith("/flags")) {
-    return route.fulfill({
-      json: { flags: {}, errorsWhileComputingFlags: false },
-    });
-  }
-  return route.fulfill({ json: { status: 1 } });
+  // A request its page abandoned, leaving, can't be answered; it was kept.
+  await route.fulfill(reply(url)).catch(() => undefined);
 }
 
-// Events go gzipped; a flag request goes base64, maybe in a form field.
+// PostHog's remote config script and lazy-loaded extensions: none, so it runs
+// on what the app configures. Flags: none set.
+function reply(url: URL) {
+  if (url.pathname.endsWith(".js")) {
+    return { contentType: "text/javascript", body: "" };
+  }
+  if (url.pathname.startsWith("/flags")) {
+    return { json: { flags: {}, errorsWhileComputingFlags: false } };
+  }
+  return { json: { status: 1 } };
+}
+
+// Events go gzipped; a flag request goes base64, maybe in a form field. A
+// body that doesn't decode is kept as it came.
 function decode(request: Request, url: URL) {
   const bytes = request.postDataBuffer() ?? Buffer.alloc(0);
-  const gzipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
-  const text = (gzipped ? gunzipSync(bytes) : bytes).toString("utf8");
-  if (url.searchParams.get("compression") !== "base64") return text;
-  const encoded = text.startsWith("data=")
-    ? decodeURIComponent(text.slice(5))
-    : text;
-  return Buffer.from(encoded, "base64").toString("utf8");
+  try {
+    const gzipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
+    const text = (gzipped ? gunzipSync(bytes) : bytes).toString("utf8");
+    if (url.searchParams.get("compression") !== "base64") return text;
+    const encoded = text.startsWith("data=")
+      ? decodeURIComponent(text.slice(5))
+      : text;
+    return Buffer.from(encoded, "base64").toString("utf8");
+  } catch {
+    return bytes.toString("utf8");
+  }
 }
 
 // Events as sent: one, an array, or a batch. A body that doesn't parse holds

@@ -49,6 +49,8 @@ const BROWSER_RENDERED = new Set([
   "/team/[expertId]",
 ]);
 const ANY_ID = "url-privacy-journey";
+// A reset link, as analytics should get it.
+const MASKED_RESET_LINK = "/reset-password?token=[REDACTED]";
 
 /**
  * Fields a page keeps in its own URL once it is ready, so a GET before then
@@ -153,7 +155,6 @@ test.describe("url privacy journey", () => {
     const analytics = await captureAnalytics(context);
     const token = `token${randomBytes(12).toString("hex")}`;
     const typed = `Typed-${randomBytes(8).toString("hex")}-1`;
-    const masked = "/reset-password?token=[REDACTED]";
 
     await page.goto(`/reset-password?token=${token}`);
     const update = page.getByRole("button", {
@@ -165,31 +166,29 @@ test.describe("url privacy journey", () => {
     await page.getByLabel("Confirm Password", { exact: true }).fill(typed);
     await update.click();
     // The server refuses the made-up token.
-    await expect(page.getByText("Invalid token", { exact: true })).toBeVisible();
-    // Leaving it sends what analytics holds back until a page is left.
-    await page.goto("/marketplace");
-
+    await expect(
+      page.getByText("Invalid token", { exact: true }),
+    ).toBeVisible();
+    // posthog-js sends in batches, and one still queued when a page is left
+    // can be lost, so the page is left only once its own have arrived.
     await expect
-      .poll(() => pageViews(analytics.events()), {
-        message: "analytics should get both page views, the link masked",
-        timeout: 45_000,
-      })
-      .toEqual(
-        expect.arrayContaining([
-          expect.stringMatching(endsWith(masked)),
-          expect.stringMatching(endsWith("/marketplace")),
-        ]),
-      );
-    await expect
-      .poll(() => firstPageAsSent(analytics.events(), analytics.sent()), {
+      .poll(() => whatTheResetPageSent(analytics.events(), analytics.sent()), {
         message:
-          "the person's first page, as their sign-in and flag request send it, should be the masked link",
+          "analytics should get the page view, and the person's first page as their sign-in and flag request send it, all with the link masked",
         timeout: 45_000,
       })
       .toEqual({
-        signIn: expect.stringMatching(endsWith(masked)),
-        flags: expect.stringMatching(endsWith(masked)),
+        pageView: true,
+        signIn: expect.stringMatching(endsWith(MASKED_RESET_LINK)),
+        flags: expect.stringMatching(endsWith(MASKED_RESET_LINK)),
       });
+    await page.goto("/marketplace");
+    await expect
+      .poll(() => pageViews(analytics.events()), {
+        message: "analytics should get the next page's view",
+        timeout: 45_000,
+      })
+      .toContainEqual(expect.stringMatching(endsWith("/marketplace")));
     expect(
       analytics
         .sent()
@@ -324,16 +323,21 @@ function pageViews(events: CapturedEvent[]) {
     .map((event) => event.properties.$current_url);
 }
 
-function firstPageAsSent(
+// The reset page's view, and the person's first page as their sign-in and
+// their flag request send it.
+function whatTheResetPageSent(
   events: CapturedEvent[],
   sent: ReturnType<Awaited<ReturnType<typeof captureAnalytics>>["sent"]>,
 ) {
+  const pageView = pageViews(events).some((url) =>
+    endsWith(MASKED_RESET_LINK).test(String(url)),
+  );
   const signIn = events.find((event) => event.event === "$identify");
   const flags = sent
     .filter(({ path }) => path.startsWith("/flags"))
     .map(({ body }) => initialURLIn(body))
     .findLast(Boolean);
-  return { signIn: signIn?.$set_once?.$initial_current_url, flags };
+  return { pageView, signIn: signIn?.$set_once?.$initial_current_url, flags };
 }
 
 // A poll stops at the first throw, so a body that isn't JSON reads as none.
