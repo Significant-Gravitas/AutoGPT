@@ -7,11 +7,28 @@ export const REDACTED = "[REDACTED]";
 // Also Better Auth's reset link, /api/auth/reset-password/<token>, which only
 // this server answers.
 const API_CREDENTIAL_SEGMENT =
-  /(?=(\/api\/(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$))|auth\/reset-password)\/)([^/?\s]+))/g;
-// Pages whose own path is the token, at the start of a URL or after a space.
-// /link/slack is static, and a route name like /link/[token] holds no token.
-const PAGE_CREDENTIAL_SEGMENT =
-  /(^|\s)((?:[a-z][a-z\d+.-]*:)?\/\/[^/?#\s]*)?(\/(?:link\/(?!slack(?:[/?#\s]|$))|share\/(?!chat\/\[)(?:chat\/)?))(?!\[)[^/?\s]+/gi;
+  /(?=(\/api\/(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$))|auth\/reset-password)\/)([^/?\s]+))/gi;
+// The pages whose own path is the token: a setup link, /link/<token> (not
+// /link/slack, which is static), and a share, /share/<token> or
+// /share/chat/<token>. A route name like /link/[token] holds no token.
+const PAGE_TOKEN_ROUTE =
+  /\/(?:link\/(?!slack(?:[/?#\s"']|$))|share\/(?!chat\/\[)(?:chat\/)?)(?![[\]"'])/;
+const PAGE_TOKEN = /[^/?#\s"']+/;
+const SCHEME = /(?:[a-z][a-z\d+.-]*:)?\/\//;
+
+/**
+ * A page's token in a URL that starts where `start` matches (the text's
+ * start, a space, a quote), with or without an origin. Its groups are what
+ * comes before the token, so `$1$2$3` keeps them.
+ */
+export function pageTokenAfter(start: RegExp) {
+  return new RegExp(
+    `(${start.source})(${SCHEME.source}[^/?#\\s"']*)?(${PAGE_TOKEN_ROUTE.source})${PAGE_TOKEN.source}`,
+    "gi",
+  );
+}
+
+const PAGE_CREDENTIAL_SEGMENT = pageTokenAfter(/^|\s/);
 
 /**
  * Mask the path segments that are credentials themselves: a setup link's or a

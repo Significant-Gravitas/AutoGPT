@@ -1,26 +1,64 @@
-import { REDACTED, redactCredentialPaths } from "@/lib/credential-paths";
+import {
+  REDACTED,
+  pageTokenAfter,
+  redactCredentialPaths,
+} from "@/lib/credential-paths";
 
 // A parameter whose value is a credential, a one-time link token or code, an
-// OAuth state or nonce, or what a person typed into a sign-in form. Names are
-// matched whatever their case: newPassword, access_token, client_assertion,
-// X-Amz-Signature, and Telegram's login `hash`.
-const SECRET_NAME =
-  /pass(?:word|wd)|secret|token|signature|assertion|^(?:code|code_verifier|state|nonce|email|otp|pwd|key|api[-_]?key|auth|sig|hash|jwt|ticket)$/i;
+// OAuth state or nonce, or what a person typed into a sign-in form: a name
+// holding one of these anywhere (newPassword, access_token, X-Amz-Signature)…
+const SECRET_IN_NAME =
+  /pass(?:word|wd)|secret|token|signature|assertion|credential/i;
+// …or one of these as a word of it (auth_code, otpCode, access_key,
+// session_id, oauth_verifier, Telegram's login `hash`), whatever its case.
+const SECRET_WORDS = new Set([
+  "apikey",
+  "auth",
+  "code",
+  "hash",
+  "jwt",
+  "key",
+  "nonce",
+  "otp",
+  "pwd",
+  "session",
+  "sig",
+  "state",
+  "ticket",
+  "verifier",
+]);
+// An address is masked wherever it is, so only an exact `email` names one.
+const EXACT_SECRET_NAMES = new Set(["email"]);
+// Named like a secret, but public: a PKCE challenge, an error's code.
+const PUBLIC_NAMES = new Set([
+  "code_challenge",
+  "code_challenge_method",
+  "error_code",
+]);
 // An address's domain, read from just after its "@". Bounded, so checking a
 // value costs one pass over it however it was crafted.
 const EMAIL_DOMAIN = /[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.[a-z]{2,24}/iy;
 const EMAIL_LOCAL_CHARACTER = /[\w.+-]/;
 
 // A parameter after "?", "&", "#" or ";" (which also ends an HTML-escaped
-// "&amp;"). Its value runs to the next of those, whitespace or a quote.
-const PARAM = /([?&#;])([^=&#?;\s"'<>]+)=([^?&#;\s"'<>]*)/g;
+// "&amp;"). In text (a page's URL, an element chain, a message), its value
+// runs to the next of those, a space, a double quote or "<>": a URL a browser
+// writes out has none of them in a value, and an element chain quotes its
+// attributes, escaping a quote inside one as \". In a URL decoded from a
+// parameter, only "?&#;" end a value: anything else was encoded in it.
+const PARAM_IN_TEXT = /([?&#;])([^=&#?;\s"<>\\]+)=((?:\\.|[^?&#;\s"<>\\])*)/g;
+const PARAM_IN_URL = /([?&#;])([^=&#?;]+)=([^?&#;]*)/g;
 // A masked value, and the rest of it past a ";" or "?", which some servers
 // read as part of it.
-const MASKED_VALUE_REST = /=\[REDACTED\][^&#\s"'<>]+/g;
+const MASKED = REDACTED.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const MASKED_REST_IN_TEXT = new RegExp(
+  `=${MASKED}(?:\\\\.|[^&#\\s"<>\\\\])+`,
+  "g",
+);
+const MASKED_REST_IN_URL = new RegExp(`=${MASKED}[^&#]+`, "g");
 // A page whose own path is the token, inside quotes, as autocapture records a
 // link's href; redactCredentialPaths finds one only where a URL starts.
-const QUOTED_PAGE_TOKEN =
-  /(["'])((?:[a-z][a-z\d+.-]*:)?\/\/[^/?#\s"']*)?(\/(?:link\/(?!slack(?:[/?#\s"']|$))|share\/(?:chat\/)?))(?![[\]"'])[^/?#\s"']+/gi;
+const QUOTED_PAGE_TOKEN = pageTokenAfter(/["']/);
 // Text with none of these holds nothing to mask.
 const MAY_HOLD_SECRET = /=|\/(?:link|share|api)\//i;
 // How deep a value is read: one level for each URL it sits in, and one for
@@ -43,15 +81,31 @@ export function redactURLSecrets(text: string): string {
   return redact(text, 0);
 }
 
+/** Whether `text` holds an email address, raw or percent-encoded. */
+export function holdsEmailAddress(text: string) {
+  const decoded = decodeFully(text);
+  for (
+    let at = decoded.indexOf("@");
+    at > -1;
+    at = decoded.indexOf("@", at + 1)
+  ) {
+    if (at === 0 || !EMAIL_LOCAL_CHARACTER.test(decoded[at - 1])) continue;
+    EMAIL_DOMAIN.lastIndex = at + 1;
+    if (EMAIL_DOMAIN.test(decoded)) return true;
+  }
+  return false;
+}
+
 function redact(text: string, depth: number): string {
   if (!MAY_HOLD_SECRET.test(text)) return text;
+  const inURL = depth > 0;
   const masked = text
     .replace(
-      PARAM,
+      inURL ? PARAM_IN_URL : PARAM_IN_TEXT,
       (_, start: string, name: string, value: string) =>
         `${start}${name}=${redactValue(name, value, depth)}`,
     )
-    .replace(MASKED_VALUE_REST, `=${REDACTED}`)
+    .replace(inURL ? MASKED_REST_IN_URL : MASKED_REST_IN_TEXT, `=${REDACTED}`)
     .replace(QUOTED_PAGE_TOKEN, `$1$2$3${REDACTED}`);
   return redactCredentialPaths(masked);
 }
@@ -60,24 +114,37 @@ function redact(text: string, depth: number): string {
 // nothing in it was masked, it goes whole when it holds an address.
 function redactValue(name: string, value: string, depth: number) {
   if (!value || value === REDACTED) return value;
-  if (SECRET_NAME.test(decode(name))) return REDACTED;
+  if (isSecretName(name)) return REDACTED;
   const nested = redactNested(value, depth + 1);
   if (nested !== value) return nested;
-  return holdsEmailAddress(decodeFully(value)) ? REDACTED : value;
+  return holdsEmailAddress(value) ? REDACTED : value;
 }
 
-// A value is decoded until it shows a parameter or a path, masked there, and
-// encoded again, only when something in it was masked.
+function isSecretName(name: string) {
+  const decoded = decode(name);
+  if (SECRET_IN_NAME.test(decoded)) return true;
+  const words = decoded.replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase();
+  if (EXACT_SECRET_NAMES.has(words)) return true;
+  if (PUBLIC_NAMES.has(words)) return false;
+  return words.split(/[^a-z\d]+/).some((word) => SECRET_WORDS.has(word));
+}
+
+// A value is masked where it shows a parameter or a path, and decoded once
+// more as long as that masked nothing and it still decodes to something new.
+// It is encoded again only when something in it was masked.
 function redactNested(value: string, depth: number): string {
-  if (MAY_HOLD_SECRET.test(value)) {
-    return depth > MAX_DEPTH ? REDACTED : redact(value, depth);
-  }
+  if (depth > MAX_DEPTH) return isPlain(value) ? value : REDACTED;
+  const masked = MAY_HOLD_SECRET.test(value) ? redact(value, depth) : value;
+  if (masked !== value) return masked;
   const decoded = decode(value);
   if (decoded === value) return value;
-  if (depth > MAX_DEPTH) return REDACTED;
   const inner = redactNested(decoded, depth + 1);
   if (inner === decoded) return value;
   return inner === REDACTED ? REDACTED : encodeURIComponent(inner);
+}
+
+function isPlain(value: string) {
+  return !MAY_HOLD_SECRET.test(value) && decode(value) === value;
 }
 
 function decodeFully(value: string) {
@@ -90,18 +157,10 @@ function decodeFully(value: string) {
   return decoded;
 }
 
-function holdsEmailAddress(text: string) {
-  for (let at = text.indexOf("@"); at > -1; at = text.indexOf("@", at + 1)) {
-    if (at === 0 || !EMAIL_LOCAL_CHARACTER.test(text[at - 1])) continue;
-    EMAIL_DOMAIN.lastIndex = at + 1;
-    if (EMAIL_DOMAIN.test(text)) return true;
-  }
-  return false;
-}
-
 // One layer of encoding. A stray "%" or a broken UTF-8 sequence leaves the
 // escapes around it to be decoded, so it can't keep a "?" or "=" hidden.
 function decode(text: string) {
+  if (!text.includes("%") && !text.includes("+")) return text;
   return text.replace(/\+/g, " ").replace(ESCAPES, (run) => {
     try {
       return decodeURIComponent(run);

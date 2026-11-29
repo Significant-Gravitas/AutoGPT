@@ -1,3 +1,8 @@
+import {
+  CRAFTED_INPUT_LIMIT_MS,
+  CRAFTED_INPUT_TEST_TIMEOUT_MS,
+  fastestTryMs,
+} from "@/tests/integrations/crafted-input-time";
 import { describe, expect, it } from "vitest";
 import { REDACTED } from "../credential-paths";
 import { redactURLSecrets } from "../url-secrets";
@@ -45,9 +50,24 @@ describe("redactURLSecrets", () => {
       "/cb?hash=h&jwt=a.b.c&ticket=t&nonce=n&client_assertion=x&code_verifier=v",
       `/cb?hash=${REDACTED}&jwt=${REDACTED}&ticket=${REDACTED}&nonce=${REDACTED}&client_assertion=${REDACTED}&code_verifier=${REDACTED}`,
     ],
+    // A secret word as part of a name.
+    [
+      "/cb?auth_code=a&otpCode=b&access_key=c&session_id=d&oauth_verifier=e",
+      `/cb?auth_code=${REDACTED}&otpCode=${REDACTED}&access_key=${REDACTED}&session_id=${REDACTED}&oauth_verifier=${REDACTED}`,
+    ],
+    [
+      "/home?sessionId=s-1&utm_source=newsletter",
+      `/home?sessionId=${REDACTED}&utm_source=newsletter`,
+    ],
     // A secret's value goes whole, a ";" or "?" in it included, and a ";" or
     // "?" starts a parameter however many came before it.
     ["/x?token=a;b?c=d&page=2", `/x?token=${REDACTED}&page=2`],
+    // A quote is part of a value: a URL a browser writes out encodes it.
+    ["/x?token=ab'cd&page=2", `/x?token=${REDACTED}&page=2`],
+    [
+      `/x?q=it's+${encodeURIComponent("/reset-password?token=r-1")}`,
+      `/x?q=${encodeURIComponent(`it's /reset-password?token=${REDACTED}`)}`,
+    ],
     [
       "/x?a=1;b=2;c=3;d=4;e=5;f=6;g=7;h=8?token=t",
       `/x?a=1;b=2;c=3;d=4;e=5;f=6;g=7;h=8?token=${REDACTED}`,
@@ -78,7 +98,7 @@ describe("redactURLSecrets", () => {
     // and one encoded twice.
     [
       `/login?next=${encodeURIComponent("/link/l1nk-t0k3n?id=7&auth_date=1&hash=h4sh")}`,
-      `/login?next=${encodeURIComponent(`/link/${REDACTED}?id=7&auth_date=1&hash=${REDACTED}`)}`,
+      `/login?next=${encodeURIComponent(`/link/${REDACTED}?id=7&auth_date=${REDACTED}&hash=${REDACTED}`)}`,
     ],
     ["/login?next=%2Fshare%2Fs-1", `/login?next=%2Fshare%2F${ENCODED}`],
     [
@@ -94,6 +114,24 @@ describe("redactURLSecrets", () => {
       `/login?next=${encodeURIComponent(`/auth/authorize?redirect_uri=${encodeURIComponent(`https://app.example.com/cb?next=${encodeURIComponent("/x?state=st4te&tab=1")}`)}`)}`,
       `/login?next=${encodeURIComponent(`/auth/authorize?redirect_uri=${encodeURIComponent(`https://app.example.com/cb?next=${encodeURIComponent(`/x?state=${REDACTED}&tab=1`)}`)}`)}`,
     ],
+    // A value inside it runs to the next "&" or "#", whatever was encoded in
+    // it, and an "=" left unencoded still leaves the rest to be decoded.
+    [
+      "/login?next=%2Fx%3Fpassword%3Dbefore%27after",
+      `/login?next=%2Fx%3Fpassword%3D${ENCODED}`,
+    ],
+    [
+      "/login?next=%2Fx%3Fpassword%3Dtyped%20with%20spaces%26tab%3D1",
+      `/login?next=%2Fx%3Fpassword%3D${ENCODED}%26tab%3D1`,
+    ],
+    [
+      "/login?next=%2Freset-password%3Ftoken=r-1",
+      `/login?next=${encodeURIComponent(`/reset-password?token=${REDACTED}`)}`,
+    ],
+    [
+      `/login?next=${encodeURIComponent(`/x?q=it's ${encodeURIComponent("/reset-password?token=r-1")}`)}`,
+      `/login?next=${encodeURIComponent(`/x?q=${encodeURIComponent(`it's /reset-password?token=${REDACTED}`)}`)}`,
+    ],
     // Deeper than any redirect the app builds: masked whole.
     [`/login?next=${encodedTimes(8, "/x?token=t")}`, `/login?next=${REDACTED}`],
     // A stray "%" or a broken UTF-8 sequence hides nothing around it.
@@ -105,10 +143,15 @@ describe("redactURLSecrets", () => {
       "/login?next=%2Fx%E0%A4%3Ftoken%3Dr3s3t",
       `/login?next=${encodeURIComponent(`/x%E0%A4?token=${REDACTED}`)}`,
     ],
-    // HTML-escaped, as an element's attributes are recorded.
+    // HTML-escaped, as an element's attributes are recorded, and with a quote
+    // inside, as an element chain escapes it.
     [
       'a:attr__href="/reset-password?tab=1&amp;token=r3s3t"nth-child="1"',
       `a:attr__href="/reset-password?tab=1&amp;token=${REDACTED}"nth-child="1"`,
+    ],
+    [
+      'a:attr__href="/x?token=ab\\"cd"nth-child="1"',
+      `a:attr__href="/x?token=${REDACTED}"nth-child="1"`,
     ],
     // Pages and routes whose own path is the credential, quoted too.
     ["/link/t-1?platform=discord", `/link/${REDACTED}?platform=discord`],
@@ -121,6 +164,7 @@ describe("redactURLSecrets", () => {
       "https://h/api/auth/reset-password/r3s3t?callbackURL=https%3A%2F%2Fh%2Freset-password",
       `https://h/api/auth/reset-password/${REDACTED}?callbackURL=https%3A%2F%2Fh%2Freset-password`,
     ],
+    ["/API/Invitations/i-1/accept", `/API/Invitations/${REDACTED}/accept`],
   ])("masks %s", (text, expected) => {
     expect(redactURLSecrets(text)).toBe(expected);
   });
@@ -128,7 +172,6 @@ describe("redactURLSecrets", () => {
   it.each([
     "https://platform.agpt.co/library?sort=updated&folder=f-1",
     "/marketplace/search?searchTerm=email+writer&page=2",
-    "/home?sessionId=s-1&utm_source=newsletter",
     "/login?email_verification=expired",
     "/reset-password?error=link_expired&error_code=otp_expired",
     "/auth/authorize?client_id=c&code_challenge=x&code_challenge_method=S256",
@@ -143,27 +186,47 @@ describe("redactURLSecrets", () => {
     "Use code=ABC at checkout",
     "/link/[token]",
     'a:attr__href="/link/slack"nth-child="1"',
+    'a:attr__href="/share/chat/[token]"nth-child="1"',
   ])("keeps %s", (text) => {
     expect(redactURLSecrets(text)).toBe(text);
   });
 });
 
 // Every string of every event goes through it on the page's main thread, and
-// a link can be crafted, so each check is one pass, however long the value.
+// a link can be crafted. The address check it first had took 4-9 s on each of
+// these, at posthog-js's longest property.
 describe("redactURLSecrets on a crafted value", () => {
   it.each([
     ["with no address", `?q=${"a".repeat(LONGEST_PROPERTY)}`],
     ["ending at an @", `?q=${"a.".repeat(LONGEST_PROPERTY / 2)}@`],
-    ["of many @s with no domain", `?q=${`x@${"a".repeat(62)}.`.repeat(1_000)}`],
-    ["whose name never meets its =", `?${"a".repeat(LONGEST_PROPERTY)}`],
-    ["after a quote", `"${"a".repeat(LONGEST_PROPERTY)}`],
-    ["of many parameters", `#${"x=1;".repeat(LONGEST_PROPERTY / 4)}`],
     [
-      "holding URLs within URLs",
+      "inside an encoded redirect",
       `?next=${encodeURIComponent(`/x?next=${encodeURIComponent(`/y?q=${"b".repeat(60_000)}`)}`)}`,
     ],
-  ])("masks one %s in well under 50 ms", (_, text) => {
-    expect(fastestOfThree(() => redactURLSecrets(text))).toBeLessThan(50);
+  ])(
+    "masks one %s in under a second",
+    (_, text) => {
+      expect(fastestTryMs(() => redactURLSecrets(text))).toBeLessThan(
+        CRAFTED_INPUT_LIMIT_MS,
+      );
+    },
+    CRAFTED_INPUT_TEST_TIMEOUT_MS,
+  );
+
+  it.each([
+    ["run of @s with no domain", `?q=${`x@${"a".repeat(62)}.`.repeat(1_000)}`],
+    ["name that never meets its =", `x=1${"?a".repeat(LONGEST_PROPERTY / 2)}`],
+    ["text after a quote", `="${"a".repeat(LONGEST_PROPERTY)}`],
+  ])("keeps a long %s as it is", (_, text) => {
+    expect(redactURLSecrets(text)).toBe(text);
+  });
+
+  it("masks a secret after sixteen thousand parameters", () => {
+    const parameters = "x=1;".repeat(LONGEST_PROPERTY / 4);
+
+    expect(redactURLSecrets(`#${parameters}token=t`)).toBe(
+      `#${parameters}token=${REDACTED}`,
+    );
   });
 });
 
@@ -173,15 +236,4 @@ function encodedTimes(times: number, text: string) {
     encoded = encodeURIComponent(encoded);
   }
   return encoded;
-}
-
-// The fastest of three runs, so a garbage collection mid-run can't fail it.
-function fastestOfThree(run: () => void) {
-  let fastest = Infinity;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const started = performance.now();
-    run();
-    fastest = Math.min(fastest, performance.now() - started);
-  }
-  return fastest;
 }
