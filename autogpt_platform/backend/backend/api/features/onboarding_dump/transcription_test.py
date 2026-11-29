@@ -73,7 +73,7 @@ def test_stitch_does_not_collapse_a_repeat_longer_than_the_overlap_window():
 async def test_transcribe_falls_back_to_whisper_after_the_primary_exhausts_retries(
     mocker: MockerFixture,
 ):
-    mocker.patch.object(transcription.asyncio, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "sleep", new=AsyncMock())
     attempted_models: list[str] = []
 
     async def create(*, model: str, file: tuple[str, bytes]):
@@ -101,7 +101,7 @@ async def test_transcribe_falls_back_to_whisper_after_the_primary_exhausts_retri
 async def test_transcribe_raises_once_every_model_and_retry_is_exhausted(
     mocker: MockerFixture,
 ):
-    mocker.patch.object(transcription.asyncio, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "sleep", new=AsyncMock())
     create = AsyncMock(side_effect=RuntimeError("everything is down"))
     stt = MagicMock()
     stt.audio.transcriptions.create = create
