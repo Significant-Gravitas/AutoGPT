@@ -91,7 +91,7 @@ export function alsoCorrection(item: string) {
 // --- What the interview heard ---------------------------------------------
 
 export interface ProfileRow {
-  key: "work" | "team" | "time" | "tools";
+  key: "work" | "customers" | "team" | "time" | "tools";
   label: string;
   value: string;
 }
@@ -109,7 +109,12 @@ export function profileRowsOf(details: InterviewDetails | null): ProfileRow[] {
       label: "Your work",
       value: joined([details.business, details.role]),
     },
-    { key: "team", label: "Your team", value: details.team ?? "" },
+    {
+      key: "customers",
+      label: "Your customers",
+      value: details.customers ?? "",
+    },
+    { key: "team", label: "Who you work with", value: details.team ?? "" },
     {
       key: "time",
       label: "What eats your time",
@@ -135,7 +140,7 @@ export function profileCorrections(rows: ProfileRow[], edited: ProfileRow[]) {
 
 export const TOPIC_NAMES: Record<string, string> = {
   work: "What you do",
-  team: "Your team",
+  team: "Who you work with",
   week: "Where the week goes",
   first_task: "First thing to hand off",
   tools: "Your tools",

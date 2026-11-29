@@ -335,10 +335,11 @@ async def get_onboarding_interview_details(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> InterviewDetailsResponse:
     """What the person's typed interview has heard so far, for its ending
-    screen: their business, team, where their week goes, their tools, facts
-    in their own words, the topics covered and the first task. Read once per
-    turn of theirs and kept; ``details`` is null before they have said
-    anything and while it cannot be read. 404 when they have no interview.
+    screen: their business, who they work with and who their work is for,
+    where their week goes, their tools, facts in their own words, the topics
+    covered and the first task. Read once per turn of theirs and kept;
+    ``details`` is null before they have said anything and while it cannot
+    be read. 404 when they have no interview.
     """
     opened = await find_onboarding_interview_session(user_id)
     if opened is None:

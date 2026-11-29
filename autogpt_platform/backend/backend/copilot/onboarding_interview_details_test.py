@@ -9,6 +9,7 @@ import pytest
 
 from backend.copilot.onboarding_interview_details import (
     SCHEMA,
+    InterviewDetails,
     conversation_text,
     extract_details,
     parse_details,
@@ -47,6 +48,26 @@ def test_quoted_facts_in_an_answer_are_not_kept():
     assert details is not None
     assert "facts" not in details.model_dump()
     assert "words" not in details.model_dump()
+
+
+def test_customers_are_read_apart_from_the_people_they_work_with():
+    details = parse_details(
+        _answer(team=" two  bakers ", customers="  wholesale\n cafes ")
+    )
+
+    assert details is not None
+    assert details.team == "two bakers"
+    assert details.customers == "wholesale cafes"
+    assert SCHEMA["properties"]["customers"] == {"type": "string"}
+
+
+def test_details_stored_without_customers_still_read():
+    stored = {"business": "Bakery", "team": "two bakers", "time_sinks": []}
+
+    details = InterviewDetails.model_validate(stored)
+
+    assert details.team == "two bakers"
+    assert details.customers is None
 
 
 @pytest.mark.parametrize("text", [None, "", "not json", "[1, 2]"])

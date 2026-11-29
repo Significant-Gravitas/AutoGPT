@@ -3648,10 +3648,10 @@ describe("onboarding interview by voice: the ending screens", () => {
     endCall(socket, "finished");
 
     await user.click(
-      await screen.findByRole("button", { name: "Edit your team" }),
+      await screen.findByRole("button", { name: "Edit who you work with" }),
     );
     expectHiddenFromReplay("Your profile");
-    const team = screen.getByRole("textbox", { name: "Your team" });
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
     await user.clear(team);
     await user.type(team, "just me");
     await user.click(screen.getByRole("button", { name: "That's me" }));
@@ -3659,7 +3659,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     await expectPlanStep();
     expect(JSON.parse(finishBodies[0])).toEqual({
       corrections:
-        "Not right: Your team: a crew of six\nAlso: Your team: just me",
+        "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
     });
   });
 
@@ -3680,7 +3680,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     expect(screen.getByText("Is this you?")).toBeDefined();
     expect(screen.queryByText("Here's what Otto has")).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Edit your team" }),
+      screen.getByRole("button", { name: "Edit who you work with" }),
     ).toBeDefined();
 
     await userEvent.setup().click(confirm);
@@ -3718,9 +3718,9 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     endCall(socket, "finished");
     await user.click(
-      await screen.findByRole("button", { name: "Edit your team" }),
+      await screen.findByRole("button", { name: "Edit who you work with" }),
     );
-    const team = screen.getByRole("textbox", { name: "Your team" });
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
     await user.clear(team);
     await user.type(team, "just me");
     await user.click(screen.getByRole("button", { name: "That's me" }));
@@ -3730,7 +3730,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     expect(screen.getByText("just me")).toBeDefined();
     await expectPlanStep();
     const corrections =
-      "Not right: Your team: a crew of six\nAlso: Your team: just me";
+      "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me";
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
       { corrections },
       { corrections },
@@ -3762,9 +3762,9 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     endCall(socket, "finished");
     await user.click(
-      await screen.findByRole("button", { name: "Edit your team" }),
+      await screen.findByRole("button", { name: "Edit who you work with" }),
     );
-    const team = screen.getByRole("textbox", { name: "Your team" });
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
     await user.clear(team);
     await user.type(team, "just me");
     await user.click(screen.getByRole("button", { name: "That's me" }));
@@ -3838,20 +3838,22 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     endCall(socket, "finished");
     await user.click(
-      await screen.findByRole("button", { name: "Edit your team" }),
+      await screen.findByRole("button", { name: "Edit who you work with" }),
     );
-    const team = screen.getByRole("textbox", { name: "Your team" });
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
     await user.clear(team);
     await user.type(team, "just me{Enter}");
 
-    expect(screen.queryByRole("textbox", { name: "Your team" })).toBeNull();
+    expect(
+      screen.queryByRole("textbox", { name: "Who you work with" }),
+    ).toBeNull();
     expect(screen.getByText("just me")).toBeDefined();
     await user.click(screen.getByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
     expect(JSON.parse(finishBodies[0])).toEqual({
       corrections:
-        "Not right: Your team: a crew of six\nAlso: Your team: just me",
+        "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
     });
   });
 
@@ -3863,13 +3865,15 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     endCall(socket, "finished");
     await user.click(
-      await screen.findByRole("button", { name: "Edit your team" }),
+      await screen.findByRole("button", { name: "Edit who you work with" }),
     );
-    const team = screen.getByRole("textbox", { name: "Your team" });
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
     await user.clear(team);
     await user.type(team, "just me{Escape}");
 
-    expect(screen.queryByRole("textbox", { name: "Your team" })).toBeNull();
+    expect(
+      screen.queryByRole("textbox", { name: "Who you work with" }),
+    ).toBeNull();
     expect(screen.getByText("a crew of six")).toBeDefined();
     expect(screen.queryByText("just me")).toBeNull();
     await user.click(screen.getByRole("button", { name: "That's me" }));

@@ -4,7 +4,7 @@ the captions, and after the call, from the transcript of record) and the
 REST API (the typed interview).
 
 A cheap model reads the conversation and returns the person's business, role,
-team, where their week goes, the tools they use, which of the five interview
+who they work with, who their work is for, where their week goes, the tools they use, which of the five interview
 topics they have covered, and the first task they would hand off.
 
 This module imports neither the relay's stack nor the onboarding pipeline:
@@ -39,6 +39,7 @@ class InterviewDetails(BaseModel):
     business: str | None = None
     role: str | None = None
     team: str | None = None
+    customers: str | None = None
     time_sinks: list[str] = []
     tools: list[str] = []
     topics: list[Topic] = []
@@ -51,6 +52,7 @@ SCHEMA = {
         "business": {"type": "string"},
         "role": {"type": "string"},
         "team": {"type": "string"},
+        "customers": {"type": "string"},
         "time_sinks": {"type": "array", "items": {"type": "string"}},
         "tools": {"type": "array", "items": {"type": "string"}},
         "topics": {"type": "array", "items": {"type": "string", "enum": list(TOPICS)}},
@@ -65,10 +67,11 @@ You read an onboarding interview between Otto, an AI, and a USER who is telling 
 Return JSON:
 - "business": what their business or work is, in a few words. Omit if not said.
 - "role": their role, in a few words. Omit if not said.
-- "team": who they work with, in a few words. Omit if not said.
+- "team": the people they work with, such as colleagues, partners or contractors, in a few words. Not their customers. Omit if not said.
+- "customers": who their work is for, such as customers, clients or an audience, in a few words. Omit if not said.
 - "time_sinks": up to six things that take up their week, a few words each.
 - "tools": up to six tools, apps or services they named, as they named them.
-- "topics": which of these the USER has spoken to: "work" (what they do), "team" (who they work with), "week" (where their time goes), "first_task" (the first thing they would hand off), "tools" (the tools they use).
+- "topics": which of these the USER has spoken to: "work" (what they do), "team" (who they work with or for), "week" (where their time goes), "first_task" (the first thing they would hand off), "tools" (the tools they use).
 - "first_task": the first thing the USER wants their team to take on, in a short phrase, if the USER said or agreed to one. Omit otherwise.
 
 Use the USER's own names for businesses, products and tools. Leave a field out rather than guess.
@@ -123,6 +126,7 @@ def parse_details(text: str | None) -> InterviewDetails | None:
             business=_clean(answer.get("business")),
             role=_clean(answer.get("role")),
             team=_clean(answer.get("team")),
+            customers=_clean(answer.get("customers")),
             time_sinks=_clean_list(answer.get("time_sinks")),
             tools=_clean_list(answer.get("tools")),
             topics=topics,

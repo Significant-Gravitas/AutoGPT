@@ -294,6 +294,20 @@ async def test_a_stored_transcript_moves_the_call_to_transcribed_with_its_time(r
     assert (record.status, record.transcribed_at) == ("transcribed", 1234.5)
 
 
+async def test_a_calls_details_stored_without_customers_still_read(redis):
+    await locks.write_call_record(
+        redis,
+        "call-a",
+        {"uid": USER, "details": {"business": "Bakery", "team": "two bakers"}},
+    )
+
+    record = await locks.read_call(redis, "call-a")
+
+    assert record is not None and record.details is not None
+    assert record.details.team == "two bakers"
+    assert record.details.customers is None
+
+
 async def test_a_transcript_never_lands_on_a_call_whose_hand_off_answered(redis):
     await locks.write_call_record(
         redis,

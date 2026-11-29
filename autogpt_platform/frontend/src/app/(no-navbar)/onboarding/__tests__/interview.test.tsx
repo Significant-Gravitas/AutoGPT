@@ -27,6 +27,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
@@ -1196,13 +1197,13 @@ describe("onboarding interview: the ending screens", () => {
     expect(finishBodies).toEqual([""]);
   });
 
-  const CARD_DETAILS = {
+  const CARD_DETAILS: InterviewDetails = {
     business: "Fernbrook Gardens",
     team: "a crew of six",
   };
 
   // An interview open on screen that Otto's goodbye closes, on the card.
-  function closesOnTheCard() {
+  function closesOnTheCard(details: InterviewDetails = CARD_DETAILS) {
     serverInterview = {
       messages: [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW, SUMMARY_ROW],
       stage: null,
@@ -1216,17 +1217,15 @@ describe("onboarding interview: the ending screens", () => {
         // Closed and handed off as the goodbye turn ends.
         stageAfterReply: "handed_off",
       }),
-      getGetOnboardingInterviewDetailsMockHandler200({
-        details: CARD_DETAILS,
-      }),
+      getGetOnboardingInterviewDetailsMockHandler200({ details }),
     );
   }
 
   async function editTheTeam(user: ReturnType<typeof userEvent.setup>) {
     await user.click(
-      await screen.findByRole("button", { name: "Edit your team" }),
+      await screen.findByRole("button", { name: "Edit who you work with" }),
     );
-    const team = screen.getByRole("textbox", { name: "Your team" });
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
     await user.clear(team);
     await user.type(team, "just me");
   }
@@ -1246,7 +1245,7 @@ describe("onboarding interview: the ending screens", () => {
 
     await expectPlanStep();
     const corrections =
-      "Not right: Your team: a crew of six\nAlso: Your team: just me";
+      "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me";
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
       { corrections },
       { corrections },
@@ -1264,6 +1263,60 @@ describe("onboarding interview: the ending screens", () => {
 
     await expectPlanStep();
     expect(finishBodies).toEqual([""]);
+  });
+
+  it("shows who the work is for apart from who they work with", async () => {
+    closesOnTheCard({ ...CARD_DETAILS, customers: "local homeowners" });
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+
+    const card = await screen.findByRole("region", { name: "Your profile" });
+    await within(card).findByText("local homeowners");
+    const labels = within(card)
+      .getAllByRole("term")
+      .map((term) => term.textContent);
+    expect(labels).toEqual([
+      "Your work",
+      "Your customers",
+      "Who you work with",
+    ]);
+    expect(within(card).getByText("a crew of six")).toBeDefined();
+  });
+
+  it("shows no customers row when the interview heard none", async () => {
+    closesOnTheCard();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+
+    const card = await screen.findByRole("region", { name: "Your profile" });
+    await within(card).findByText("a crew of six");
+    expect(within(card).queryByText("Your customers")).toBeNull();
+    expect(within(card).getByText("Who you work with")).toBeDefined();
+  });
+
+  it("sends an edit of the customers row as a correction under its label", async () => {
+    closesOnTheCard({ ...CARD_DETAILS, customers: "local homeowners" });
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Edit your customers" }),
+    );
+    const customers = screen.getByRole("textbox", { name: "Your customers" });
+    await user.clear(customers);
+    await user.type(customers, "garden centres");
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
+      {
+        corrections:
+          "Not right: Your customers: local homeowners\nAlso: Your customers: garden centres",
+      },
+    ]);
   });
 
   it("offers going on without the edits when their correction is refused, and does", async () => {
