@@ -6,6 +6,7 @@ merges into every request it makes.
 """
 
 import json
+import logging
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +20,7 @@ from backend.copilot.sdk.env import build_sdk_env
 
 def _config(**overrides) -> ChatConfig:
     fields = {
+        "_env_file": None,
         "use_claude_code_subscription": False,
         "use_openrouter": True,
         "api_key": "sk-or-test-key",
@@ -26,6 +28,7 @@ def _config(**overrides) -> ChatConfig:
         "thinking_standard_model": "anthropic/claude-sonnet-4-6",
         "thinking_advanced_model": "anthropic/claude-opus-4-7",
         "aux_api_key": "or-aux-key",
+        "claude_agent_fallback_model": "",
     }
     fields.update(overrides)
     return ChatConfig(**fields)
@@ -106,12 +109,17 @@ def test_a_claude_call_asks_for_the_configured_providers_first(model: str):
 
 
 @pytest.mark.parametrize("model", ["moonshotai/kimi-k2.6", "google/gemini-3-pro", None])
-def test_another_vendors_model_keeps_openrouters_routing(model: str | None):
+def test_another_vendors_model_keeps_openrouters_routing(
+    model: str | None, caplog: pytest.LogCaptureFixture
+):
     cfg = _config(openrouter_provider_order=ORDER)
 
-    body = _extra_body(cfg, session_id="sess-1", user_id="user-1", model=model)
+    with caplog.at_level(logging.INFO, logger="backend.copilot.sdk.env"):
+        body = _extra_body(cfg, session_id="sess-1", user_id="user-1", model=model)
 
     assert "provider" not in body
+    assert "Skipping CHAT_OPENROUTER_PROVIDER_ORDER" in caplog.text
+    assert f"model={model!r}" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -119,21 +127,30 @@ def test_another_vendors_model_keeps_openrouters_routing(model: str | None):
     [
         ("", True),
         ("anthropic/claude-opus-4-7", True),
+        (" anthropic/claude-opus-4-7\n", True),
         ("claude-haiku-4-5", True),
+        ("\tclaude-haiku-4-5 ", True),
         ("moonshotai/kimi-k2.6", False),
+        (" moonshotai/kimi-k2.6\n", False),
         ("qwen/qwen3-coder", False),
     ],
 )
 def test_mixed_vendor_fallback_keeps_openrouters_routing(
-    fallback_model: str, routes_claude: bool
+    fallback_model: str, routes_claude: bool, caplog: pytest.LogCaptureFixture
 ):
     cfg = _config(
         openrouter_provider_order=ORDER, claude_agent_fallback_model=fallback_model
     )
 
-    body = _extra_body(cfg, model=SONNET)
+    with caplog.at_level(logging.INFO, logger="backend.copilot.sdk.env"):
+        body = _extra_body(cfg, model=SONNET)
 
     assert ("provider" in body) is routes_claude
+    assert ("Skipping CHAT_OPENROUTER_PROVIDER_ORDER" in caplog.text) is (
+        not routes_claude
+    )
+    if not routes_claude:
+        assert f"fallback={fallback_model!r}" in caplog.text
 
 
 @pytest.mark.parametrize(

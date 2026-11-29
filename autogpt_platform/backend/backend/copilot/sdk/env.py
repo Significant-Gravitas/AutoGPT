@@ -9,6 +9,7 @@ circular import through ``executor`` → ``credit`` → ``block_cost_config``).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -24,6 +25,7 @@ from backend.copilot.sdk.subscription import host_login_env, validate_subscripti
 # A singleton would require importing service.py which causes the circular dep
 # this module was created to avoid.
 config = ChatConfig()
+logger = logging.getLogger(__name__)
 
 # Both launch paths check the CLI binary themselves (``cli_version``), from the
 # allowlisted environment. The SDK's own check takes no environment, so before
@@ -433,10 +435,19 @@ def _broadcast_extra_body(
             "only": list(config.openrouter_provider_order),
             "allow_fallbacks": False,
         }
+    elif config.openrouter_provider_order:
+        logger.info(
+            "Skipping CHAT_OPENROUTER_PROVIDER_ORDER: requires Claude-only "
+            "primary and fallback models (model=%r, fallback=%r)",
+            model,
+            config.claude_agent_fallback_model,
+        )
     return json.dumps(body)
 
 
 def _is_claude_model(model: str | None) -> bool:
     """Whether *model* is an Anthropic slug, routed (``anthropic/…``) or
     bare (``claude-…``)."""
-    return model is not None and model.lower().startswith(("anthropic/", "claude-"))
+    return model is not None and model.strip().lower().startswith(
+        ("anthropic/", "claude-")
+    )
