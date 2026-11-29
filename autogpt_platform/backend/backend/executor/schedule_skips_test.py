@@ -996,6 +996,69 @@ async def test_a_raise_that_failed_is_raised_again_by_the_next_run(alerts, sched
     assert alerts.live() == [_key(told)]
 
 
+async def _raising_since_monday(scheduler: _InProcessScheduler) -> RunsSkipped:
+    """A notice whose confirm got no answer, so its raise is unfinished, and
+    whose period began on Monday."""
+    scheduler.fail.add("confirm")
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    raising = _notice(scheduler)
+    assert raising is not None and raising.state == "raising"
+    monday = raising.model_copy(update={"since": MONDAY})
+    _store(scheduler, _fired(scheduler).model_copy(update={"runs_skipped": monday}))
+    return monday
+
+
+@pytest.mark.asyncio
+async def test_a_raise_unfinished_when_a_run_lost_its_release_starts_a_new_period(
+    alerts, scheduler, engine
+):
+    """A run started on Tuesday, and its release was lost with its process:
+    none landed and none is owed here, so the notice still says ``raising``.
+    Wednesday's skip finds that run since the skipping began and starts a new
+    period, under a new key, which the engine sends. Raised again under the
+    old key, the alert would keep the time it was first raised, and the
+    engine would resolve it unsent for Tuesday's run, Wednesday's skip and
+    all."""
+    monday = await _raising_since_monday(scheduler)
+    alerts.runs.append(MONDAY + timedelta(days=1))
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    again = _notice(scheduler)
+    assert again is not None and again.state == "told"
+    assert again.generation != monday.generation and again.since > MONDAY
+    assert await _sent_by_the_engine(alerts) == [_key(again)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_lookup_with_no_answer_raises_the_unfinished_notice_again(
+    alerts, scheduler
+):
+    """No answer counts as no run: the skip raises the same alert again, as
+    it would with no run to ask about."""
+    monday = await _raising_since_monday(scheduler)
+    alerts.get_schedules_run_since.side_effect = ConnectionError("database out")
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    told = _notice(scheduler)
+    assert told is not None and told.state == "told"
+    assert told.generation == monday.generation and told.since == MONDAY
+
+
+@pytest.mark.asyncio
+async def test_a_skip_whose_owner_was_told_asks_nothing_about_runs(alerts, scheduler):
+    """Only an unfinished notice asks whether a run started since. A told one
+    stays quiet with no call at all: a schedule that fires every minute would
+    otherwise ask every minute."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    told = _notice(scheduler)
+    assert told is not None and told.state == "told"
+    alerts.get_schedules_run_since.assert_not_awaited()
+
+
 # The run's scheduler client retries, as each notice write is safe to send
 # twice.
 
@@ -1215,3 +1278,104 @@ async def test_the_job_clears_the_notice_once_a_run_starts(mocker: MockerFixture
     await _execute_graph(**args.model_dump(mode="json"))
 
     started.assert_awaited_once_with(args)
+
+
+async def _never_answers(*_: object, **__: object) -> None:
+    """A call to a scheduler or database that is up and answers nothing."""
+    await asyncio.Event().wait()
+
+
+@pytest.fixture
+def short_deadline(mocker: MockerFixture) -> None:
+    """Each notice call's deadline, short enough for a test to wait out. The
+    in-process scheduler and alert store answer without yielding, so it cuts
+    only a call that never answers."""
+    mocker.patch.object(schedule_skips, "_NOTICE_CALL_TIMEOUT_S", 0.2)
+
+
+def _the_jobs_run(
+    mocker: MockerFixture, *, fails: Exception | None = None
+) -> tuple[AsyncMock, MagicMock]:
+    """The job's own calls: the run it creates, which fails the checks with
+    *fails*, and the onboarding count a started run adds to."""
+    add = mocker.patch(
+        f"{_SCHEDULER}.execution_utils.add_graph_execution",
+        new=AsyncMock(side_effect=fails, return_value=MagicMock(id="exec-1")),
+    )
+    db = MagicMock(increment_onboarding_runs=AsyncMock())
+    mocker.patch(f"{_SCHEDULER}.get_database_manager_async_client", return_value=db)
+    return add, db
+
+
+@pytest.mark.asyncio
+async def test_a_release_that_never_answers_neither_delays_the_run_nor_holds_the_job(
+    alerts, scheduler, short_deadline, mocker: MockerFixture
+):
+    """The run is created before its release is sent, and the job ends at the
+    release's deadline, owing it. So a scheduler that doesn't answer holds the
+    job no longer than that, and the schedule's next tick finds it done: only
+    one of a schedule's jobs runs at a time, and a tick that finds one still
+    running is missed."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    told = _notice(scheduler)
+    assert told is not None
+    mocker.patch.object(scheduler, "release_runs_skipped", new=_never_answers)
+    add, db = _the_jobs_run(mocker)
+
+    async with asyncio.timeout(10):
+        await _execute_graph(**_fired(scheduler).model_dump(mode="json"))
+
+    add.assert_awaited_once()
+    db.increment_onboarding_runs.assert_awaited_once()
+    assert schedule_skips._unreleased == {SCHEDULE: told.generation}
+
+
+@pytest.mark.parametrize(
+    "call", ["owed release", "run lookup", "mark", "raise", "confirm"]
+)
+@pytest.mark.asyncio
+async def test_a_skip_whose_call_never_answers_ends_at_its_deadline(
+    alerts, scheduler, short_deadline, mocker: MockerFixture, call: str
+):
+    """Each call a skip makes about its notice gives up at its deadline and
+    counts as unanswered, so the job ends before the schedule's next tick.
+    It leaves what a lost answer leaves: a release still owed, an unfinished
+    notice raised again, no notice and no alert, or a notice still raising,
+    with or without its alert."""
+    if call in ("owed release", "run lookup"):
+        monday = await _raising_since_monday(scheduler)
+        if call == "owed release":
+            schedule_skips.owe_release(SCHEDULE, monday.generation)
+    target, name = {
+        "owed release": (scheduler, "release_runs_skipped"),
+        "run lookup": (alerts, "get_schedules_run_since"),
+        "mark": (scheduler, "mark_runs_skipped"),
+        "raise": (alerts, "raise_alert_condition"),
+        "confirm": (scheduler, "confirm_runs_skipped"),
+    }[call]
+    mocker.patch.object(target, name, new=_never_answers)
+    raised_before = alerts.live()
+    _the_jobs_run(mocker, fails=REMOVED)
+
+    async with asyncio.timeout(10):
+        await _execute_graph(**_fired(scheduler).model_dump(mode="json"))
+
+    notice = _notice(scheduler)
+    if call in ("owed release", "run lookup"):
+        assert notice is not None and notice.state == "told"
+        assert notice.since == MONDAY
+        owed = {SCHEDULE: notice.generation} if call == "owed release" else {}
+        assert schedule_skips._unreleased == owed
+    elif call == "mark":
+        assert notice is None and alerts.live() == []
+    else:
+        assert notice is not None and notice.state == "raising"
+        raised = [_key(notice)] if call == "confirm" else raised_before
+        assert alerts.live() == raised
+
+
+def test_a_skip_that_gets_no_answer_at_all_still_ends_inside_a_minute():
+    """A skip makes at most five calls about its notice (an owed release, a
+    run lookup, the mark, the raise and the confirm), and a minute is a
+    schedule's shortest tick."""
+    assert 5 * schedule_skips._NOTICE_CALL_TIMEOUT_S < 60

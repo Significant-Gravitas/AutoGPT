@@ -152,6 +152,11 @@ class _Harness:
         mocker.patch(f"{_PATH}.get_scheduler_client", side_effect=self._scheduler)
         mocker.patch(f"{_PATH}.get_database_manager_async_client", side_effect=self._db)
         mocker.patch.dict(schedule_skips._unreleased, clear=True)
+        # A seed holds a call for as long as it decides, and a call it never
+        # answers is a fault it chooses. A deadline in real time would make a
+        # seed's run depend on how fast the machine is, so this one never ends
+        # a call; schedule_skips_test checks the deadlines themselves.
+        mocker.patch.object(schedule_skips, "_NOTICE_CALL_TIMEOUT_S", None)
         mocker.patch.object(
             scheduler_module, "get_database_manager_async_client", side_effect=self._db
         )

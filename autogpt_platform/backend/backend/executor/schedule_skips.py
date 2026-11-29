@@ -23,7 +23,13 @@ and the notice is the one that decides:
   back. An edit of the schedule's inputs or keys drops it. A skip after either
   starts a new period and tells again. When a run's release doesn't land, the
   next skip of the schedule in this process sends it before it decides
-  (``owe_release``).
+  (``owe_release``). A notice whose raise is unfinished, which is what a
+  release lost with its process leaves, is checked for a run since its
+  skipping began before it is raised again.
+- Each call the job makes about the notice has a deadline
+  (``_NOTICE_CALL_TIMEOUT_S``) and counts as unanswered past it, so a
+  scheduler or database that doesn't answer can't hold a schedule's job past
+  its next tick.
 
 A schedule saved before schedules had ids (2025-11, #11374) has nothing to key
 its notice by: it is kept and skipped, and its owner isn't told. The notice
@@ -31,7 +37,9 @@ itself is ``schedule_skip_notice``; which problem a run has, and what the alert
 says, is ``schedule_skip_diagnosis``.
 """
 
+import asyncio
 import logging
+import threading
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -62,6 +70,17 @@ _unreleased: dict[str, str] = {}
 # oldest evicted costs what a restart does: that schedule's next skip stays
 # quiet until a run's release lands.
 _UNRELEASED_KEPT = 10_000
+# The jobs change it on the scheduler's event loop, and the alert engine's
+# check owes releases into it from the thread the service answers it on.
+_unreleased_lock = threading.Lock()
+# How long the job waits for each call it makes about the notice: a release, a
+# mark, a confirm, the alert's raise, and an unfinished notice's run lookup. A
+# call with no answer by then counts as unanswered, as a lost answer does: a
+# run's release is owed, and a skip's notice or alert is finished by a later
+# skip. A skip makes at most five such calls, so a scheduler that answers none
+# holds the job for about 25 s: inside a minute, a schedule's shortest tick. A
+# job still running at its next tick misses it, since only one runs at a time.
+_NOTICE_CALL_TIMEOUT_S = 5.0
 
 
 async def skip_invalid_run(
@@ -88,14 +107,15 @@ async def note_run_started(args: "GraphExecutionJobArgs") -> None:
     if notice is None or args.schedule_id is None:
         return
     if notice.state == "released":
-        _unreleased.pop(args.schedule_id, None)  # Released already: owed no more.
+        _owed_no_more(args.schedule_id)  # Released already.
         return
     try:
-        await get_scheduler_client(should_retry=True).release_runs_skipped(
-            schedule_id=args.schedule_id,
-            user_id=args.user_id,
-            generation=notice.generation,
-        )
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            await get_scheduler_client(should_retry=True).release_runs_skipped(
+                schedule_id=args.schedule_id,
+                user_id=args.user_id,
+                generation=notice.generation,
+            )
     except Exception:
         owe_release(args.schedule_id, notice.generation)
         logger.warning(
@@ -104,15 +124,21 @@ async def note_run_started(args: "GraphExecutionJobArgs") -> None:
             exc_info=True,
         )
         return
-    _unreleased.pop(args.schedule_id, None)  # Sent, so owed no more.
+    _owed_no_more(args.schedule_id)  # Sent.
 
 
 def owe_release(schedule_id: str, generation: str) -> None:
     """A run started on *generation* of the schedule's notice, and the
     notice's release didn't land: the schedule's next skip sends it."""
-    if schedule_id not in _unreleased and len(_unreleased) >= _UNRELEASED_KEPT:
-        _unreleased.pop(next(iter(_unreleased)))
-    _unreleased[schedule_id] = generation
+    with _unreleased_lock:
+        if schedule_id not in _unreleased and len(_unreleased) >= _UNRELEASED_KEPT:
+            _unreleased.pop(next(iter(_unreleased)))
+        _unreleased[schedule_id] = generation
+
+
+def _owed_no_more(schedule_id: str) -> None:
+    with _unreleased_lock:
+        _unreleased.pop(schedule_id, None)
 
 
 async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None:
@@ -139,6 +165,12 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None
         f"Skipped a scheduled run of graph #{args.graph_id} (schedule "
         f"{schedule_id}): {diagnosis.problem}; the schedule is kept"
     )
+    if (
+        seen is not None
+        and _unfinished(seen, diagnosis)
+        and await _ran_since(args, schedule_id, seen)
+    ):
+        seen = seen.model_copy(update={"state": "released"})
     notice = _next_notice(seen, diagnosis)
     if not await _mark(args, notice):
         return  # No notice, so no alert: a run of what it is now tells.
@@ -154,16 +186,20 @@ async def _release_owed(
     is owed no more. Kept owed until a release is answered, so a skip stopped
     on its way leaves it for the next."""
     seen = args.runs_skipped
-    owed = _unreleased.get(schedule_id)
+    with _unreleased_lock:
+        owed = _unreleased.get(schedule_id)
     if owed is None:
         return args
     if seen is None or owed != seen.generation:
-        _unreleased.pop(schedule_id, None)
+        _owed_no_more(schedule_id)
         return args
     try:
-        released = await get_scheduler_client(should_retry=True).release_runs_skipped(
-            schedule_id=schedule_id, user_id=args.user_id, generation=owed
-        )
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            released = await get_scheduler_client(
+                should_retry=True
+            ).release_runs_skipped(
+                schedule_id=schedule_id, user_id=args.user_id, generation=owed
+            )
     except Exception:
         logger.warning(
             f"Could not release the skipped-runs notice of schedule "
@@ -171,7 +207,7 @@ async def _release_owed(
             exc_info=True,
         )
         return args
-    _unreleased.pop(schedule_id, None)
+    _owed_no_more(schedule_id)
     if not released:
         return args
     released_notice = seen.model_copy(update={"state": "released"})
@@ -181,9 +217,10 @@ async def _release_owed(
 async def _mark(args: "GraphExecutionJobArgs", notice: RunsSkipped) -> bool:
     """Write the notice, while the schedule is as this run read it."""
     try:
-        return await get_scheduler_client(should_retry=True).mark_runs_skipped(
-            user_id=args.user_id, fired=args, runs_skipped=notice
-        )
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            return await get_scheduler_client(should_retry=True).mark_runs_skipped(
+                user_id=args.user_id, fired=args, runs_skipped=notice
+            )
     except Exception:
         logger.warning(
             f"Could not tell the owner of schedule {args.schedule_id} why its "
@@ -205,18 +242,52 @@ async def _raise_and_confirm(
     resolves it otherwise, and a notice still ``raising`` is raised again by
     the next run that fails the same way."""
     try:
-        await _raise_alert(args, schedule_id, notice, diagnosis)
-        await get_scheduler_client(should_retry=True).confirm_runs_skipped(
-            schedule_id=schedule_id,
-            user_id=args.user_id,
-            generation=notice.generation,
-        )
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            await _raise_alert(args, schedule_id, notice, diagnosis)
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            await get_scheduler_client(should_retry=True).confirm_runs_skipped(
+                schedule_id=schedule_id,
+                user_id=args.user_id,
+                generation=notice.generation,
+            )
     except Exception:
         logger.warning(
             f"Could not tell the owner of schedule {schedule_id} why its run "
             "was skipped; the next run tries again",
             exc_info=True,
         )
+
+
+async def _ran_since(
+    args: "GraphExecutionJobArgs", schedule_id: str, seen: RunsSkipped
+) -> bool:
+    """Whether a run of the schedule started since *seen* began skipping.
+
+    An unfinished notice keeps its generation, and its alert the time it was
+    first raised. A run whose release neither landed nor stayed owed (lost
+    with its process, or failed again on this skip's way) leaves the notice
+    so, and raised again, its alert is one the engine finds that run outlived
+    and resolves unsent. So a run since makes this skip the first of a new
+    period, as its release would have. Only an unfinished notice asks, so a
+    told one stays quiet with no extra call; no answer counts as no run."""
+    try:
+        async with asyncio.timeout(_NOTICE_CALL_TIMEOUT_S):
+            ran = await get_database_manager_async_client().get_schedules_run_since(
+                args.user_id, [(schedule_id, seen.since)]
+            )
+    except Exception:
+        logger.warning(
+            f"Could not ask whether schedule {schedule_id} ran since its "
+            "skipping began; its notice keeps its alert",
+            exc_info=True,
+        )
+        return False
+    return ran == [True]
+
+
+def _unfinished(seen: RunsSkipped, diagnosis: SkipDiagnosis) -> bool:
+    """The notice's raise is unfinished, for the same problem."""
+    return seen.state == "raising" and seen.fingerprint == diagnosis.fingerprint
 
 
 def _next_notice(seen: RunsSkipped | None, diagnosis: SkipDiagnosis) -> RunsSkipped:
@@ -226,11 +297,7 @@ def _next_notice(seen: RunsSkipped | None, diagnosis: SkipDiagnosis) -> RunsSkip
     generation, and the alert of the notice it replaces is out of date from
     then on. Skipping dates from the notice it replaces, unless a run
     released that notice."""
-    if (
-        seen is not None
-        and seen.state == "raising"
-        and seen.fingerprint == diagnosis.fingerprint
-    ):
+    if seen is not None and _unfinished(seen, diagnosis):
         generation = seen.generation
     else:
         generation = uuid.uuid4().hex
