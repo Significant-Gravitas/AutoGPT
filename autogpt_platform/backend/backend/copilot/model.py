@@ -782,6 +782,12 @@ class ChatSession(ChatSessionInfo):
         """
         return list(self._inflight_tool_call_args.get(tool_name, ()))
 
+    def all_inflight_tool_call_args(self) -> list[dict]:
+        """Every arg snapshot captured in this turn, whichever tool it was for."""
+        return [
+            args for calls in self._inflight_tool_call_args.values() for args in calls
+        ]
+
     def has_tool_been_called(self, tool_name: str) -> bool:
         """True when *tool_name* has been called in this session.
 

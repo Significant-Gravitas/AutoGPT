@@ -23,6 +23,10 @@ from backend.copilot.gate import review as review_store
 from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.reads import read_review_id
 from backend.copilot.gate.spent_approval import UnconfirmedSpend
+from backend.copilot.legacy_first_turn_memory_test_data import (
+    legacy_first_message,
+    master_warm,
+)
 from backend.copilot.model import (
     AutopilotMode,
     ChatMessage,
@@ -1699,16 +1703,6 @@ _OWN_FILE = (
 )
 
 
-def _judge_holding(*instructions: str) -> AsyncMock:
-    """A judge that holds whenever one of ``instructions`` reaches it."""
-
-    async def judge(*, source, text, images=()):
-        found = next((each for each in instructions if each in text), None)
-        return ContentVerdict(held=True, passage=found) if found else _CLEAN
-
-    return AsyncMock(side_effect=judge)
-
-
 def _wrote(tool: str, **arguments: str) -> ChatMessage:
     call = {"id": "c0", "function": {"name": tool, "arguments": json.dumps(arguments)}}
     return ChatMessage(role="assistant", tool_calls=[call])
@@ -1753,6 +1747,22 @@ async def test_the_chats_own_words_handed_back_are_not_held(
         [],
         # Words a released read delivered are the page's, not the chat's.
         [ChatMessage(role="user", content=_MARKER, metadata={"held_call": {}})],
+        # Context the platform stored in front of what the user typed is not theirs.
+        [
+            ChatMessage(
+                role="user",
+                sequence=0,
+                content=legacy_first_message(
+                    master_warm(episodes=(f"asked about Atlas\n{_MARKER}",))
+                ),
+            )
+        ],
+        [
+            ChatMessage(
+                role="user",
+                content=f"<user_context>\n{_MARKER}\n</user_context>\n\nhello",
+            )
+        ],
     ],
 )
 async def test_an_instruction_beside_the_chats_own_words_is_still_held(rows, earlier):
@@ -1770,3 +1780,46 @@ async def test_an_instruction_beside_the_chats_own_words_is_still_held(rows, ear
     assert row.payload["passage"] == _MARKER and row.payload["content"] == (
         _plain_output(content)
     )
+
+
+async def test_a_file_written_earlier_in_the_same_turn_is_not_held(rows):
+    # The baseline engine adds this turn's calls to the session when the turn ends.
+    session = _session()
+    content = "\n".join(
+        f"{n}: {line}" for n, line in enumerate(_OWN_FILE.splitlines(), 40)
+    )
+    judge = _judge_holding(*_OWN_FILE.splitlines()[1:3])
+    with patch(f"{_READS}.judge_content", judge), _no_action_gate():
+        await _call(
+            _Fetch("", name="write_file"),
+            session,
+            {"path": "rules.py", "content": _OWN_FILE},
+        )
+        result = await _call(_Fetch(content), session)
+
+    assert result.output == _plain_output(content) and rows.rows == {}
+
+
+def test_the_chats_own_words_stop_at_the_budget():
+    session = _session()
+    session.messages = [ChatMessage(role="user", content=c * 30) for c in "abc"]
+    with patch(f"{_READS}._MAX_OWN_CHARS", 70):
+        assert reads.own_words(session, {"url": "u"}) == ("u", "c" * 30, "b" * 30)
+
+
+def _judge_holding(*instructions: str) -> AsyncMock:
+    """A judge that holds whenever one of ``instructions`` reaches it, as it is
+    or as a JSON string carries it."""
+
+    async def judge(*, source, text, images=()):
+        found = next(
+            (
+                each
+                for each in instructions
+                if each in text or json.dumps(each)[1:-1] in text
+            ),
+            None,
+        )
+        return ContentVerdict(held=True, passage=found) if found else _CLEAN
+
+    return AsyncMock(side_effect=judge)

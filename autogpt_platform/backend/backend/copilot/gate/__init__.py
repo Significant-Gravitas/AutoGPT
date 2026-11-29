@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.context import get_current_envelope
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
-from backend.copilot.model import ChatSession, chat_of_origin
+from backend.copilot.model import ChatMessage, ChatSession, chat_of_origin
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
 from backend.copilot.trial_cost_context import capture_cost_context
 from backend.platform_linking.models import Platform
@@ -503,17 +503,22 @@ def _typed_messages(session: ChatSession, upto: int | None = None) -> list[str]:
     """What the user typed, oldest first, among the first ``upto`` messages when
     given; an answered card's rows and a row of nothing but the server's context
     are not the user's words."""
+    typed = [
+        _typed_words(message)
+        for message in without_stored_first_turn_memory(session.messages[:upto])
+    ]
+    return [message for message in typed if message.strip()]
+
+
+def _typed_words(message: ChatMessage) -> str:
+    """What the user typed in ``message``, read after
+    ``without_stored_first_turn_memory``: "" for any other row."""
     # Deferred: copilot.service imports the tool registry, which imports this gate.
     from backend.copilot.service import strip_injected_context_for_display
 
-    typed = [
-        strip_injected_context_for_display(message.content)
-        for message in without_stored_first_turn_memory(session.messages[:upto])
-        if message.role == "user"
-        and message.content
-        and not held.is_answer_row(message)
-    ]
-    return [message for message in typed if message.strip()]
+    if message.role != "user" or not message.content or held.is_answer_row(message):
+        return ""
+    return strip_injected_context_for_display(message.content)
 
 
 __all__ = [

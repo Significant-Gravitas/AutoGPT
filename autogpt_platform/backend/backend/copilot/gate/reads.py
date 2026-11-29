@@ -17,7 +17,7 @@ import json
 import logging
 import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_NODE_PREFIX
 from backend.copilot.context import get_current_envelope
+from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatSession
 from backend.copilot.tool_image import parse_held_image
 from backend.copilot.tools.models import ApprovalRequiredResponse, ResponseType
@@ -40,7 +41,7 @@ from backend.data.db_accessors import experts_db
 from backend.data.workspace_scope import is_skill_package_path
 from backend.util.feature_flag import Flag, get_flag_variant
 
-from . import answered_from_chat_of_origin, held, resolve_mode
+from . import _typed_words, answered_from_chat_of_origin, held, resolve_mode
 from . import review as review_store
 from . import shadow
 from .content import ContentVerdict, Image, judge_content
@@ -384,14 +385,26 @@ async def _shadow_finding(
 
 
 def own_words(session: ChatSession, args: dict[str, Any]) -> tuple[str, ...]:
-    """What this chat already wrote, newest first: this call's arguments, its
-    earlier calls' and what the user typed."""
-    words: list[str] = []
-    _strings(args, words)
-    for message in reversed(session.messages):
-        if message.role == "user" and message.content:
-            if not held.is_answer_row(message):
-                words.append(message.content)
+    """What this chat already wrote, newest first, up to ``_MAX_OWN_CHARS``."""
+    kept: list[str] = []
+    budget = _MAX_OWN_CHARS
+    for words in _chat_words(session, args):
+        budget -= len(words)
+        if budget < 0:
+            break
+        kept.append(words)
+    return tuple(kept)
+
+
+def _chat_words(session: ChatSession, args: dict[str, Any]) -> Iterator[str]:
+    """This call's arguments, this turn's other calls', then each earlier row's
+    calls and what the user typed in it, newest first."""
+    yield from _strings(args)
+    for earlier in session.all_inflight_tool_call_args():
+        yield from _strings(earlier)
+    for message in reversed(without_stored_first_turn_memory(session.messages)):
+        if typed := _typed_words(message):
+            yield typed
         for call in message.tool_calls or ():
             arguments = (call.get("function") or {}).get("arguments")
             if isinstance(arguments, str):
@@ -399,10 +412,7 @@ def own_words(session: ChatSession, args: dict[str, Any]) -> tuple[str, ...]:
                     arguments = json.loads(arguments)
                 except ValueError:
                     pass
-            _strings(arguments, words)
-        if sum(map(len, words)) > _MAX_OWN_CHARS:
-            break
-    return tuple(words)
+            yield from _strings(arguments)
 
 
 def without_own_words(text: str, own: tuple[str, ...]) -> str:
@@ -430,15 +440,15 @@ _MIN_OWN_STRETCH = 20
 _MAX_OWN_CHARS = 400_000
 
 
-def _strings(value: Any, found: list[str]) -> None:
+def _strings(value: Any) -> Iterator[str]:
     if isinstance(value, str):
-        found.append(value)
+        yield value
     elif isinstance(value, Mapping):
         for child in value.values():
-            _strings(child, found)
+            yield from _strings(child)
     elif isinstance(value, (list, tuple)):
         for child in value:
-            _strings(child, found)
+            yield from _strings(child)
 
 
 def _source_kind(tool_name: str, args: dict[str, Any]) -> str:
