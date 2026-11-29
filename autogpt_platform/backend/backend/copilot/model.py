@@ -634,7 +634,8 @@ class ChatSession(ChatSessionInfo):
     # :meth:`announce_inflight_tool_call`; mapping from tool name to a
     # list of argument dicts (one entry per dispatched call).
     _inflight_tool_call_args: dict[str, list[dict]] = PrivateAttr(default_factory=dict)
-    # The same snapshots in dispatch order, across tools.
+    # The same calls in dispatch order, across tools, each as the model wrote
+    # it (see ``as_written`` on :meth:`announce_inflight_tool_call`).
     _inflight_tool_call_order: list[dict] = PrivateAttr(default_factory=list)
 
     guide_in_system_prompt: bool = Field(default=False, exclude=True)
@@ -737,7 +738,10 @@ class ChatSession(ChatSessionInfo):
         )
 
     def announce_inflight_tool_call(
-        self, tool_name: str, arguments: Any = None
+        self,
+        tool_name: str,
+        arguments: Any = None,
+        as_written: dict[str, Any] | None = None,
     ) -> None:
         """Record that *tool_name* is being dispatched in the current turn.
 
@@ -766,11 +770,20 @@ class ChatSession(ChatSessionInfo):
         with ``.get(...)``.  Guards look these up via
         :meth:`get_inflight_tool_call_args`; gates that only care
         about tool names ignore the dict.
+
+        *as_written* — the same arguments as the MODEL wrote them, which
+        differ once the platform has inlined ``@@agptfile:`` content or bound
+        a held call's arguments. Only
+        :meth:`all_inflight_tool_call_args_as_written` reads these, so an
+        empty dict means none of this call's arguments are the chat's own
+        words. Defaults to *arguments*.
         """
         self._inflight_tool_calls.add(tool_name)
         if isinstance(arguments, dict):
             self._inflight_tool_call_args.setdefault(tool_name, []).append(arguments)
-            self._inflight_tool_call_order.append(arguments)
+        written = arguments if as_written is None else as_written
+        if isinstance(written, dict):
+            self._inflight_tool_call_order.append(written)
 
     def clear_inflight_tool_calls(self) -> None:
         """Reset the in-flight tool-call announcement buffer."""
@@ -786,8 +799,9 @@ class ChatSession(ChatSessionInfo):
         """
         return list(self._inflight_tool_call_args.get(tool_name, ()))
 
-    def all_inflight_tool_call_args(self) -> list[dict]:
-        """Every arg snapshot captured in this turn, newest first."""
+    def all_inflight_tool_call_args_as_written(self) -> list[dict]:
+        """Every call announced in this turn as the model wrote it, newest
+        first: what the chat itself said, never what the platform inlined."""
         return self._inflight_tool_call_order[::-1]
 
     def has_tool_been_called(self, tool_name: str) -> bool:

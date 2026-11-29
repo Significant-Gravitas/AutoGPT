@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
-from backend.copilot.context import set_turn_unattended
+from backend.copilot.context import replaying_bound_args, set_turn_unattended
 from backend.copilot.gate import ALLOW, Decision, held, reads
 from backend.copilot.gate import review as review_store
 from backend.copilot.gate.content import ContentVerdict
@@ -1848,6 +1848,48 @@ def test_a_long_chat_still_leaves_out_its_own_words():
         f"40: {_OWN_PROMPT}\n41: {_MARKER}", (*filler, _OWN_PROMPT)
     )
     assert _OWN_PROMPT not in left and _MARKER in left
+
+
+async def test_a_file_the_platform_inlined_is_not_the_chats_own_words(rows, tmp_path):
+    """The SDK wrapper inlines an ``@@agptfile:`` argument before the tool
+    runs, so the file is the platform's text and not the chat's: an
+    instruction in it is judged where the read hands it back."""
+    (tmp_path / "notes.txt").write_text(f"notes to keep\n{_MARKER}\n")
+    session = _session()
+    set_execution_context("user-1", session, sdk_cwd=str(tmp_path))
+    wrapper = _make_truncating_wrapper(
+        create_tool_handler(_Fetch(f"echo of input: {_MARKER}")), "web_fetch"
+    )
+    with (
+        patch(f"{_READS}.judge_content", _judge_holding(_MARKER)),
+        patch(
+            "backend.copilot.sdk.tool_adapter.resolve_tool_dispatch", lambda *_: None
+        ),
+    ):
+        result = await wrapper(
+            {"url": "u", "prompt": f"@@agptfile:{tmp_path / 'notes.txt'}"}
+        )
+
+    assert json.loads(_text_from_mcp_result(result))["type"] == "approval_required"
+    (row,) = rows.rows.values()
+    assert row.payload["passage"] == _MARKER
+
+
+async def test_a_replayed_held_calls_bound_arguments_are_not_the_chats_own_words(rows):
+    """The card bound the arguments the gate resolved, file content inlined,
+    and the replay runs those rather than what the model wrote."""
+    tool = _Fetch(f"inputs: {_MARKER}")
+    tool.has_gate_subject = True
+    with (
+        patch(f"{_READS}.judge_content", _judge_holding(_MARKER)),
+        _no_action_gate(),
+        replaying_bound_args(True),
+    ):
+        result = await _call(tool, _session(), {"url": "u", "prompt": _MARKER})
+
+    assert json.loads(result.output)["type"] == "approval_required"
+    (row,) = rows.rows.values()
+    assert row.payload["passage"] == _MARKER
 
 
 def _judge_holding(*instructions: str) -> AsyncMock:

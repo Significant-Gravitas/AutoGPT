@@ -270,13 +270,17 @@ async def screen_read(
     tool_call_id: str = "",
     outside: tuple[Any, ...] | None = None,
     full: str = "",
+    as_written: dict[str, Any] | None = None,
 ) -> str | None:
     """A stub to hand the model in place of ``output``, or None to hand it over.
 
     ``output`` is what the model would receive; ``text`` and ``images`` are
     what of it can be read. ``outside`` is what the producer declared came from
     outside AutoGPT, placed in ``full``, the result before any cap; None judges
-    ``text`` whole. Any failure in here withholds the read.
+    ``text`` whole. ``as_written`` is ``args`` as the model wrote them, where
+    the platform resolved them since (an empty dict: none of them are the
+    chat's words); None says ``args`` are what it wrote. Any failure in here
+    withholds the read.
     """
     if tool_name not in JUDGED_READS or trusted_read(tool_name, args, output):
         return None
@@ -286,6 +290,7 @@ async def screen_read(
         if screening == "off" or resolve_mode(session) == "unsupervised":
             return None
         assert user_id is not None
+        own = own_words(session, args if as_written is None else as_written)
         if screening == "shadow":
             shadow.judge_later(
                 user_id,
@@ -301,13 +306,11 @@ async def screen_read(
                     images,
                     outside,
                     full,
-                    own_words(session, args),
+                    own,
                 ),
             )
             return None
-        judged = await _judge(
-            tool_name, args, text, images, outside, full, own_words(session, args)
-        )
+        judged = await _judge(tool_name, args, text, images, outside, full, own)
         if judged is None or not judged[0].held:
             return None
         verdict, text = judged
@@ -386,7 +389,8 @@ async def _shadow_finding(
 
 def own_words(session: ChatSession, args: dict[str, Any]) -> tuple[str, ...]:
     """What this chat already wrote, each string once and newest first, up to
-    ``_MAX_OWN_CHARS``."""
+    ``_MAX_OWN_CHARS``. ``args`` are this call's as the model wrote them, so
+    file content the platform inlined is not among them."""
     kept: dict[str, None] = {}
     budget = _MAX_OWN_CHARS
     for words in _chat_words(session, args):
@@ -405,7 +409,7 @@ def _chat_words(session: ChatSession, args: dict[str, Any]) -> Iterator[str]:
     """This call's arguments, this turn's other calls', then each earlier row's
     calls and what the user typed in it, newest first."""
     yield from _strings(args)
-    for earlier in session.all_inflight_tool_call_args():
+    for earlier in session.all_inflight_tool_call_args_as_written():
         yield from _strings(earlier)
     for message in reversed(without_stored_first_turn_memory(session.messages)):
         if typed := typed_words(message):
