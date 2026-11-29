@@ -97,6 +97,8 @@ from backend.copilot.model_router import (
 )
 from backend.copilot.moonshot import is_moonshot_model
 from backend.copilot.onboarding_interview import (
+    INTERVIEW_LAST_ROUND_HINT,
+    INTERVIEW_MAX_TOOL_ROUNDS,
     build_interview_state_block,
     get_onboarding_interview_supplement,
     interview_is_closed,
@@ -290,6 +292,16 @@ _LAST_ITERATION_HINT = (
     "more tools — produce a final text response summarizing what you did, "
     "what remains, and how the user can continue the work in the next turn."
 )
+
+
+def tool_round_budget(interview: bool) -> tuple[int, str]:
+    """The model calls a turn may make, and what its last one, offered no
+    tools, is told: an onboarding interview's are a few per reply
+    (``onboarding_interview.INTERVIEW_MAX_TOOL_ROUNDS``)."""
+    if interview:
+        return INTERVIEW_MAX_TOOL_ROUNDS, INTERVIEW_LAST_ROUND_HINT
+    return config.agent_max_turns, _LAST_ITERATION_HINT
+
 
 # Fallback surfaced when the tool-round budget is exhausted *and* the forced-
 # text last round left the user with zero visible response.
@@ -3103,7 +3115,7 @@ async def stream_chat_completion_baseline(
         # but the holder is typed non-optional after the preflight guard
         # above.
         try:
-            max_tool_rounds = config.agent_max_turns
+            max_tool_rounds, last_round_hint = tool_round_budget(interview)
             async for loop_result in tool_call_loop(
                 messages=openai_messages,
                 tools=tools,
@@ -3111,7 +3123,7 @@ async def stream_chat_completion_baseline(
                 execute_tool=_bound_tool_executor,
                 update_conversation=_bound_conversation_updater,
                 max_iterations=max_tool_rounds,
-                last_iteration_message=_LAST_ITERATION_HINT,
+                last_iteration_message=last_round_hint,
                 runs_alone=writes_files,
             ):
                 loop_result_holder[0] = loop_result
@@ -3320,7 +3332,7 @@ async def stream_chat_completion_baseline(
         # empty one means the user got no explanation and we need to emit
         # the fallback notice.
         budget_reached = bool(
-            loop_result and loop_result.iterations >= config.agent_max_turns
+            loop_result and loop_result.iterations >= tool_round_budget(interview)[0]
         )
         if budget_reached:
             if loop_result and not loop_result.finished_naturally:

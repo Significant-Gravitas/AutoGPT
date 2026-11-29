@@ -237,9 +237,11 @@ async def test_an_interview_turn_carries_the_supplement_and_its_reply_count(
     assert sent.last_user.startswith(f"<{INTERVIEW_STATE_TAG}>\nReply 2 of 16: 1 used,")
     assert sent.last_user.endswith("I run a bakery.")
     # The allowlist reaches the model as the whole tool list.
-    assert [tool["function"]["name"] for tool in sent.request["tools"]] == [
+    assert sorted(tool["function"]["name"] for tool in sent.request["tools"]) == [
         "ask_question",
         "end_interview",
+        "find_capability",
+        "web_fetch",
     ]
 
 

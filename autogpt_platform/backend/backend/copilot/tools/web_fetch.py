@@ -15,6 +15,13 @@ from backend.util.html_to_text import BoundedHTML2Text
 from backend.util.request import Requests
 
 from .base import BaseTool
+from .interview_lookups import (
+    INTERVIEW_FETCH_MAX_CHARS,
+    INTERVIEW_FETCH_TIMEOUT_S,
+    is_interview,
+    lookup_refused,
+    take_interview_lookup,
+)
 from .models import ErrorResponse, ToolResponseBase, WebFetchResponse
 from .refused_pages import refused_page_notice
 
@@ -221,11 +228,22 @@ class WebFetchTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
+        # An onboarding interview reads a few pages, briefly and in short.
+        interview = is_interview(session)
+        if interview and not await take_interview_lookup(session, self.name):
+            return lookup_refused(session)
+        timeout = (
+            aiohttp.ClientTimeout(total=INTERVIEW_FETCH_TIMEOUT_S)
+            if interview
+            else _REQUEST_TIMEOUT
+        )
+        max_text_chars = INTERVIEW_FETCH_MAX_CHARS if interview else _MAX_TEXT_CHARS
+
         try:
             client = Requests(raise_for_status=False, retry_max_attempts=1)
             # Read no more than the cap: the whole body was buffered first.
             response = await client.get(
-                url, timeout=_REQUEST_TIMEOUT, max_body_bytes=_MAX_DOWNLOAD_BYTES
+                url, timeout=timeout, max_body_bytes=_MAX_DOWNLOAD_BYTES
             )
         except ValueError as e:
             # validate_url raises ValueError for SSRF / blocked IPs
@@ -268,8 +286,8 @@ class WebFetchTool(BaseTool):
             text = raw_text
 
         # Enforce character budget on the extracted text
-        if len(text) > _MAX_TEXT_CHARS:
-            text = text[:_MAX_TEXT_CHARS]
+        if len(text) > max_text_chars:
+            text = text[:max_text_chars]
             text_truncated = True
 
         notice = refused_page_notice(
@@ -293,6 +311,18 @@ class WebFetchTool(BaseTool):
         message = f"Fetched {url}"
 
         # Detect JavaScript-rendered SPA shells and surface an actionable hint
+        if (
+            interview
+            and is_html
+            and extract_text
+            and _is_client_rendered_shell(raw_text, text)
+        ):
+            return ErrorResponse(
+                message="This page shows its content only in a browser. "
+                "Carry on without it.",
+                error="page_not_rendered",
+                session_id=session_id,
+            ).from_outside(response.url)
         if is_html and extract_text and _is_client_rendered_shell(raw_text, text):
             hint = (
                 "[Notice: Content not rendered. This page appears to require JavaScript "
@@ -301,15 +331,20 @@ class WebFetchTool(BaseTool):
             text = f"{hint}\n\n{text}".strip()
             message = f"Fetched {url} — warning: content not rendered (use tool:browser_navigate)"
 
-        if text_truncated and raw_truncated:
-            message += f" (download capped at {_MAX_DOWNLOAD_BYTES:,} bytes, text truncated to {_MAX_TEXT_CHARS:,} chars)"
+        if interview:
+            # The interview's text stays within its cap; the message says it
+            # was cut.
+            if truncated:
+                message += f" (first {max_text_chars:,} chars)"
+        elif text_truncated and raw_truncated:
+            message += f" (download capped at {_MAX_DOWNLOAD_BYTES:,} bytes, text truncated to {max_text_chars:,} chars)"
             text += (
                 f"\n\n[Content truncated — response exceeded {_MAX_DOWNLOAD_BYTES:,} bytes "
-                f"and text was capped at {_MAX_TEXT_CHARS:,} characters]"
+                f"and text was capped at {max_text_chars:,} characters]"
             )
         elif text_truncated:
-            message += f" (truncated to {_MAX_TEXT_CHARS:,} chars)"
-            text += f"\n\n[Content truncated — limit of {_MAX_TEXT_CHARS:,} characters reached]"
+            message += f" (truncated to {max_text_chars:,} chars)"
+            text += f"\n\n[Content truncated — limit of {max_text_chars:,} characters reached]"
         elif raw_truncated:
             message += f" (raw content truncated at {_MAX_DOWNLOAD_BYTES:,} bytes)"
             text += f"\n\n[Content truncated — response body exceeded network cap of {_MAX_DOWNLOAD_BYTES:,} bytes]"

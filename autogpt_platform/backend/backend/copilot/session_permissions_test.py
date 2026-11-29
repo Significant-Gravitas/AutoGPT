@@ -44,14 +44,21 @@ def test_a_builder_session_keeps_its_blacklist() -> None:
     assert sorted(permissions.tools) == sorted(BUILDER_BLOCKED_TOOLS)
 
 
-def test_an_interview_may_call_only_ask_question_and_its_end_signal() -> None:
+def test_an_interview_may_call_only_its_card_end_signal_and_two_lookups() -> None:
     permissions = _interview_permissions()
 
     assert permissions.tools_exclude is False
-    assert permissions.tools == ["ask_question", "end_interview"]
+    assert permissions.tools == [
+        "ask_question",
+        "end_interview",
+        "web_fetch",
+        "find_capability",
+    ]
     assert permissions.effective_allowed_tools(all_known_tool_names()) == {
         "ask_question",
         "end_interview",
+        "web_fetch",
+        "find_capability",
     }
 
 
@@ -84,10 +91,24 @@ def test_the_baseline_engine_declares_only_the_allowed_tools() -> None:
         get_available_tools(), _interview_permissions()
     )
 
-    assert [tool["function"]["name"] for tool in tools] == [
+    assert sorted(tool["function"]["name"] for tool in tools) == [
         "ask_question",
         "end_interview",
+        "find_capability",
+        "web_fetch",
     ]
+
+
+def test_the_interviews_lookups_hand_the_model_no_dispatcher() -> None:
+    """Both lookups are in the eager core, so allowing them grants exactly
+    the four tools, and never ``run_capability``."""
+    from backend.copilot.tools import TOOL_REGISTRY
+
+    allowed = _interview_permissions().effective_allowed_tools(frozenset(TOOL_REGISTRY))
+
+    assert allowed == {"ask_question", "end_interview", "web_fetch", "find_capability"}
+    assert "run_capability" not in allowed
+    assert "describe_capability" not in allowed
 
 
 def test_the_sdk_engine_registers_only_the_allowed_tools() -> None:
@@ -100,6 +121,8 @@ def test_the_sdk_engine_registers_only_the_allowed_tools() -> None:
     assert set(allowed) == {
         f"{MCP_TOOL_PREFIX}ask_question",
         f"{MCP_TOOL_PREFIX}end_interview",
+        f"{MCP_TOOL_PREFIX}web_fetch",
+        f"{MCP_TOOL_PREFIX}find_capability",
         f"{MCP_TOOL_PREFIX}read_tool_result",
     }
     # The CLI's own built-ins go too: no sub-agents, files or shell.
@@ -108,7 +131,8 @@ def test_the_sdk_engine_registers_only_the_allowed_tools() -> None:
     assert "Task" in disallowed
     # And the MCP server never registers the rest of the registry.
     assert denied_tool_names(_interview_permissions()) == (
-        all_known_tool_names() - {"ask_question", "end_interview"}
+        all_known_tool_names()
+        - {"ask_question", "end_interview", "web_fetch", "find_capability"}
     )
 
 

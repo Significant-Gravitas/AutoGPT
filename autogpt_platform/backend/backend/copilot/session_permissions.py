@@ -28,7 +28,11 @@ BUILDER_BLOCKED_TOOLS: tuple[str, ...] = (
 # first token. ``ask_question`` puts tappable choices in front of someone
 # giving one-word answers, and ``end_interview`` is Otto's end signal, which
 # closes the interview on the first task the person agreed their team starts
-# on. Both are in the eager core, so neither needs ``run_capability``.
+# on. Two read-only lookups cost nothing per call: ``web_fetch`` reads a
+# public page the person names as their own, and ``find_capability`` checks
+# that the platform connects to a tool they named before Otto names it; each
+# is bounded per interview in code (``tools.interview_lookups``). All four
+# are in the eager core, so none needs ``run_capability``.
 # Two tools are left out on purpose:
 # - ``add_understanding``: the profile is written once the interview is over,
 #   from what the user said (``onboarding_dump.interview``), not from fields
@@ -38,7 +42,12 @@ BUILDER_BLOCKED_TOOLS: tuple[str, ...] = (
 #   read nor write memory.
 # Both are deferred tools as well, so allowing either would also hand the
 # model ``run_capability`` (``permissions._with_implied_grants``).
-ONBOARDING_INTERVIEW_ALLOWED_TOOLS: tuple[str, ...] = ("ask_question", "end_interview")
+ONBOARDING_INTERVIEW_ALLOWED_TOOLS: tuple[str, ...] = (
+    "ask_question",
+    "end_interview",
+    "web_fetch",
+    "find_capability",
+)
 
 
 def resolve_session_permissions(
