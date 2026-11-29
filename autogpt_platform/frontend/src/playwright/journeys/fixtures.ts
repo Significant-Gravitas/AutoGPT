@@ -107,6 +107,8 @@ export async function asAnotherPerson(
     who: string;
     /** API responses of 400 or more their browser gets on purpose. */
     expectedResponses?: ExpectedResponse[];
+    /** The domain their address is at (`ProvisionOptions.emailDomain`). */
+    emailDomain?: string;
   },
   body: (person: Person) => Promise<void>,
 ) {
@@ -126,7 +128,10 @@ export async function asAnotherPerson(
     await markTopUpPromptSeen(context);
     await serveHostedFlags(context, options.flagOverrides);
     const page = await context.newPage();
-    await body({ page, user: await provisionNewJourneyUser(page) });
+    const user = await provisionNewJourneyUser(page, {
+      emailDomain: options.emailDomain,
+    });
+    await body({ page, user });
   } catch (error) {
     failure = error;
   }

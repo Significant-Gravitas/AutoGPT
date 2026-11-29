@@ -1,11 +1,5 @@
 import { randomBytes } from "crypto";
-import type {
-  APIRequest,
-  Browser,
-  BrowserContext,
-  Page,
-} from "@playwright/test";
-import { markChangelogSeen } from "../utils/changelog";
+import type { APIRequest, BrowserContext, Page } from "@playwright/test";
 import {
   adminGrantUnavailable,
   grantAdminRole,
@@ -19,13 +13,13 @@ import {
   requireCapturedEmail,
   waitForEmails,
 } from "./fake-postmark";
-import { expect, serveHostedFlags, test as journeyTest } from "./fixtures";
-import { watchForUnexpectedErrors } from "./guard";
 import {
-  authHeaders,
-  type JourneyUser,
-  provisionNewJourneyUser,
-} from "./journey-user";
+  asAnotherPerson,
+  expect,
+  test as journeyTest,
+  type Person,
+} from "./fixtures";
+import { authHeaders, provisionNewJourneyUser } from "./journey-user";
 import {
   ADD_34,
   approveDirectly,
@@ -34,7 +28,6 @@ import {
   readProfile,
   submitDirectly,
 } from "./marketplace";
-import { JOURNEY_USER_AGENT } from "./user-agent";
 
 // The email the platform sends lands in the stack's fake Postmark, where these
 // read it (fake-postmark.ts). The subjects are backend/notifications/auth.py's
@@ -47,18 +40,13 @@ const RESET_LINK = /\/api\/auth\/reset-password\/[^/?]+\?/;
 const VERIFY_LINK = /\/api\/auth\/verify-email\?/;
 const LISTING_LINK = /\/marketplace\/agent\//;
 
-interface Person {
-  page: Page;
-  user: JourneyUser;
-}
-
 type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 
 const test = journeyTest.extend<{ admin: Person; otherCreator: Person }>({
   // A platform admin, who reviews Marketplace submissions, in a browser of
   // their own.
   admin: async ({ browser, baseURL, flagOverrides }, provide) => {
-    await asSomeoneElse(
+    await asAnotherPerson(
       browser,
       { baseURL, flagOverrides, who: "the admin" },
       async (person) => {
@@ -73,9 +61,14 @@ const test = journeyTest.extend<{ admin: Person; otherCreator: Person }>({
   },
   // Another creator, whose email the journey reads too.
   otherCreator: async ({ browser, baseURL, flagOverrides }, provide) => {
-    await asSomeoneElse(
+    await asAnotherPerson(
       browser,
-      { baseURL, flagOverrides, who: "the other creator" },
+      {
+        baseURL,
+        flagOverrides,
+        who: "the other creator",
+        emailDomain: CAPTURED_EMAIL_DOMAIN,
+      },
       provide,
     );
   },
@@ -182,6 +175,12 @@ test.describe("email journey", () => {
         verdict.headers["List-Unsubscribe-Post"],
         "a product email unsubscribes in one click",
       ).toBe("List-Unsubscribe=One-Click");
+
+      await turnOffMarketplaceReviews(page);
+      const second = await submitListing(page);
+      await approveDirectly(admin.page, second.submission);
+
+      // Meanwhile, the first email's link opens the listing.
       const { username } = await readProfile(page);
       const link = emailLink(verdict, LISTING_LINK);
       expect(new URL(link).pathname, "the email's link to the listing").toBe(
@@ -192,12 +191,11 @@ test.describe("email journey", () => {
         first.listing.title,
       );
 
-      await turnOffMarketplaceReviews(page);
-      const second = await submitListing(page);
-      await approveDirectly(admin.page, second.submission);
-
-      // Another creator's review, approved after that one, reaches its
-      // inbox: the notification service has worked past the first creator's.
+      // Nothing shows that a skipped email's handler has finished, and the
+      // queue's handlers run concurrently, so no later email strictly
+      // follows it. Another creator's review, approved after all of that,
+      // reaching its inbox is the closest sign: a broken switch shows unless
+      // that one handler is held up for longer than this whole round trip.
       await verifyAddress(otherCreator.page, otherCreator.user.email);
       const third = await submitListing(otherCreator.page);
       await approveDirectly(admin.page, third.submission);
@@ -354,46 +352,4 @@ function isVerdict(email: CapturedEmail) {
 
 function subjectOf(email: CapturedEmail) {
   return email.subject;
-}
-
-// A brand-new user at the captured domain, signed in, in a browser context of
-// their own that gets what the journey's context gets: its user agent and
-// flags, the changelog marked seen, and the guard, whose findings fail the
-// journey.
-async function asSomeoneElse(
-  browser: Browser,
-  {
-    baseURL,
-    flagOverrides,
-    who,
-  }: {
-    baseURL: string | undefined;
-    flagOverrides: Record<string, unknown>;
-    who: string;
-  },
-  body: (person: Person) => Promise<void>,
-) {
-  const context = await browser.newContext({
-    baseURL,
-    bypassCSP: true,
-    userAgent: JOURNEY_USER_AGENT,
-  });
-  const guard = watchForUnexpectedErrors(context, []);
-  try {
-    await markChangelogSeen(context);
-    await serveHostedFlags(context, flagOverrides);
-    const page = await context.newPage();
-    const user = await provisionNewJourneyUser(page, {
-      emailDomain: CAPTURED_EMAIL_DOMAIN,
-    });
-    await body({ page, user });
-    const problems = await guard.collect();
-    expect(
-      problems,
-      `${who} hit ${problems.length} unexpected error(s):\n\n` +
-        problems.join("\n\n"),
-    ).toEqual([]);
-  } finally {
-    await context.close();
-  }
 }

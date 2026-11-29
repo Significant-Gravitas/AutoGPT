@@ -372,8 +372,12 @@ await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
   address its owner has verified, on a plan: journey users have one; verify
   the address the way `verifyAddress` in `email-journey.spec.ts` does.
 - An absence ("no email once it's switched off") needs a sign that the
-  sender has worked past it: `email-journey.spec.ts` waits for another
-  user's email, sent after it, through the same queue.
+  sender has worked past it, and none is exact: a skipped notification
+  leaves no trace, and the notification queue runs ten handlers at once, so
+  a later email doesn't strictly follow it. `email-journey.spec.ts` waits
+  for another user's email, sent after a few more steps, and says so in a
+  comment. Such a check can miss a regression in a rare run; it never fails
+  a working one.
 
 They skip against a deployed app, whose email is real.
 `email-journey.spec.ts` checks a password reset and a Marketplace review's
