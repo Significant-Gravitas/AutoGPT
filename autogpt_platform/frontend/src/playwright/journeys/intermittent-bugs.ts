@@ -3,8 +3,8 @@
 // on it, in every journey and in the route crawl, and the crawl does the same
 // for a problem its own checks find (sortVisitProblems). Each is matched
 // against the page it happened on. The note is a "known bug seen" annotation
-// naming the issue and the page's path, one per occurrence, so the report
-// still shows each one and counting the notes counts the occurrences.
+// naming the issue and the page's path, one per report of the error (guard.ts
+// says what that counts), so the report still shows each one.
 //
 // An entry belongs here only when all three hold:
 // - its issue is open;
@@ -84,8 +84,10 @@ export function knownBugSeen(issue: number, where: string, what: string) {
 
 /** What one route crawl visit found. */
 export interface VisitFindings {
-  /** The path it opened, and the one it lands on, where its checks run. */
-  visit: { path: string; landsOn: string };
+  /** The page its checks ran on: its tab's URL once they were done, or
+   *  undefined when it got no tab. Not the path it opened, nor the one it
+   *  was to land on: a redirect, or a landing that failed, leaves those. */
+  checkedOn: string | undefined;
   /** The problems its own checks found. */
   checks: string[];
   /** What its guard collected. */
@@ -94,18 +96,20 @@ export interface VisitFindings {
 
 /**
  * The problems a route crawl visit fails on, and the notes for the rest.
- * Each problem is matched against the page it happened on, never the path
- * the visit opened, which a redirect can take it away from:
- * - one its checks found happened on the page they ran on, the one the
- *   visit lands on;
+ * Each problem is matched against the page it happened on:
+ * - one its checks found, against the page they ran on;
  * - one its guard collected is kept as it is. The guard already noted each
  *   intermittent bug among its errors against the page that error came
- *   from, which after a redirect can be neither of those.
+ *   from, which after a redirect needn't be where the checks ended up.
  */
-export function sortVisitProblems({ visit, checks, collected }: VisitFindings) {
+export function sortVisitProblems({
+  checkedOn,
+  checks,
+  collected,
+}: VisitFindings) {
   const notes: ReturnType<typeof knownBugSeen>[] = [];
   const kept = checks.filter((problem) => {
-    const note = noteIntermittentBug(problem, visit.landsOn);
+    const note = checkedOn ? noteIntermittentBug(problem, checkedOn) : null;
     if (note) notes.push(note);
     return !note;
   });

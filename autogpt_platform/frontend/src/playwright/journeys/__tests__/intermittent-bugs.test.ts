@@ -54,41 +54,52 @@ describe("a route crawl visit's problems", () => {
     const other = "its content never showed: an empty page";
     expect(
       sortVisitProblems({
-        visit: { path: "/home", landsOn: "/home" },
+        checkedOn: "http://localhost:3000/home",
         checks: [HYDRATION_HTML, other],
         collected: [],
       }),
     ).toEqual({ problems: [other], notes: [seen("/home")] });
     expect(
       sortVisitProblems({
-        visit: { path: "/library", landsOn: "/library" },
+        checkedOn: "http://localhost:3000/library",
         checks: [HYDRATION_HTML],
         collected: [],
       }),
     ).toEqual({ problems: [HYDRATION_HTML], notes: [] });
   });
 
-  it("go by the page a visit lands on, not the one it opens: / landing on /library still fails on #418 there", () => {
+  it("go by the page its checks ran on: a visit to / that ends up on /library still fails on #418 there", () => {
+    // Sent on there by a redirect, or left there by a landing that failed.
     const collected = [collectedOn("http://localhost:3000/library")];
     expect(
       sortVisitProblems({
-        visit: { path: "/", landsOn: "/library" },
+        checkedOn: "http://localhost:3000/library",
         checks: [HYDRATION_HTML],
         collected,
       }),
     ).toEqual({ problems: [HYDRATION_HTML, ...collected], notes: [] });
   });
 
-  it("keep what the guard collected as it is, even on a visit that lands on a page the bug has been seen on", () => {
+  it("keep what the guard collected as it is, even where the checks ran on a page the bug has been seen on", () => {
     // /account-closed sends an open account on to /home. The guard decided
     // this error against /account-closed, where it happened.
     const collected = [collectedOn("http://localhost:3000/account-closed")];
     expect(
       sortVisitProblems({
-        visit: { path: "/account-closed", landsOn: "/home" },
+        checkedOn: "http://localhost:3000/home",
         checks: [],
         collected,
       }),
     ).toEqual({ problems: collected, notes: [] });
+  });
+
+  it("note nothing for a visit that got no tab", () => {
+    expect(
+      sortVisitProblems({
+        checkedOn: undefined,
+        checks: [HYDRATION_HTML],
+        collected: [],
+      }),
+    ).toEqual({ problems: [HYDRATION_HTML], notes: [] });
   });
 });

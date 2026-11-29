@@ -279,10 +279,17 @@ async function visitOnce(
   } catch (error) {
     checks.push(`the visit broke off: ${firstLine(error)}`);
   }
+  // Where the checks ended up: a tab closed when they ran out of time still
+  // has its URL.
+  const checkedOn = page?.url();
   const collected = guard ? await guard.collect(GUARD_COLLECT_MS) : [];
   await (ownContext ? context?.close() : page?.close());
   // Intermittent bugs are noted against the page each problem happened on.
-  const { problems, notes } = sortVisitProblems({ visit, checks, collected });
+  const { problems, notes } = sortVisitProblems({
+    checkedOn,
+    checks,
+    collected,
+  });
   test.info().annotations.push(...notes);
   return { visit, problems, ms: Date.now() - started, phoneMs, reached: true };
 }
