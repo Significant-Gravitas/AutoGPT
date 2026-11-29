@@ -44,8 +44,10 @@ INTERVIEW_FETCH_TITLE_CHARS = 200
 INTERVIEW_FETCH_URL_CHARS = 300
 INTERVIEW_FETCH_CONTENT_TYPE_CHARS = 100
 
-# ``find_capability`` in an interview: the matches it names.
+# ``find_capability`` in an interview: the matches it names, and the query
+# it takes, cut to this length.
 INTERVIEW_CAPABILITY_MATCHES = 5
+INTERVIEW_CAPABILITY_QUERY_CHARS = 200
 
 _COUNT_KEY = "copilot:interview_lookups:{session_id}:{tool}"
 # Longer than any interview stays open.
@@ -62,15 +64,24 @@ PAGE_FAILED_MESSAGE = "That page couldn't be read. Carry on without it."
 # it quotes Otto's questions and option labels around the person's picks.
 _CARD_ANSWER_HEADER = "**Here are my answers:**"
 
-_LABEL = r"[^\W_](?:[\w-]*[^\W_])?"
-_DOMAIN = rf"(?:{_LABEL}\.)+[^\W\d_]{{2,}}"
+# A host name as DNS bounds it: labels of at most 63 characters, at most 127
+# of them and 253 characters in all.
+_LABEL = r"[^\W_](?:[\w-]{0,61}[^\W_])?"
+_DOMAIN = rf"(?:{_LABEL}\.){{1,126}}[^\W\d_]{{2,63}}"
+_MAX_HOST_CHARS = 253
 # An address as someone types it: a domain, with or without a scheme, then
 # any port, path and query.
 _TYPED_ADDRESS_RE = re.compile(
     rf"(?:https?://)?{_DOMAIN}(?::\d{{1,5}})?(?:[/?#]\S*)?", re.IGNORECASE
 )
-# Every domain anywhere in a text, however it is surrounded.
-_ANY_DOMAIN_RE = re.compile(_DOMAIN, re.IGNORECASE)
+# Every domain anywhere in a text, however it is surrounded. A match starts
+# only where a label can; the scan reads each run of name characters once.
+_ANY_DOMAIN_RE = re.compile(rf"(?<![^\W_]){_DOMAIN}", re.IGNORECASE)
+_NAME_RUN_RE = re.compile(r"[\w.-]+")
+_HAS_ENDING_RE = re.compile(r"\.[^\W\d_]{2}")
+# What a queued message carries after the person's words from its request's
+# page context (``pending_messages.pending_message_text``).
+_PAGE_CONTEXT_TAIL_RE = re.compile(r"\n\n\[(?:Page URL: |Page content\]\n)")
 _LEADING_PUNCTUATION = "([{<\"'"
 _TRAILING_PUNCTUATION = ".,;:!?)]}>\"'"
 
@@ -185,18 +196,28 @@ def _strings(value: object) -> Iterator[str]:
             yield from _strings(item)
 
 
+def domains_in(text: str) -> Iterator[str]:
+    """Every domain in *text*, in time linear in its length."""
+    for run in _NAME_RUN_RE.findall(text):
+        if _HAS_ENDING_RE.search(run):
+            for match in _ANY_DOMAIN_RE.findall(run):
+                if len(match) <= _MAX_HOST_CHARS:
+                    yield match
+
+
 def _hosts_in(message: ChatMessage) -> set[str]:
     hosts: set[str] = set()
     for text in _strings(message.model_dump(mode="json")):
         for form in {text, unquote(text)}:
-            hosts.update(_host_key(m) for m in _ANY_DOMAIN_RE.findall(form))
+            hosts.update(_host_key(m) for m in domains_in(form))
     return hosts
 
 
 def _typed_words(session: ChatSession, message: ChatMessage) -> str | None:
     """The words the person typed in *message*; None when it is not a
-    message they typed: Otto's, a tool's, the hidden kickoff, or a question
-    card's answer. Blocks the server put in front of their words are cut."""
+    message they typed: Otto's, a tool's, the hidden kickoff, one sent from
+    another session, or a question card's answer. Blocks the server put in
+    front of their words are cut, and so is a page's context after them."""
     if message.role != "user":
         return None
     kickoff_id = onboarding_interview_kickoff_message_id(
@@ -206,12 +227,13 @@ def _typed_words(session: ChatSession, message: ChatMessage) -> str | None:
         not message.content
         or message.id == kickoff_id
         or is_hidden_chat_message(message.metadata)
+        or (message.metadata or {}).get("from_session_id")
     ):
         return ""
     words = split_leading_server_blocks(message.content)[1]
     if words.lstrip().startswith(_CARD_ANSWER_HEADER):
         return ""
-    return words
+    return _PAGE_CONTEXT_TAIL_RE.split(words, maxsplit=1)[0]
 
 
 def typed_addresses(session: ChatSession) -> list[TypedAddress]:

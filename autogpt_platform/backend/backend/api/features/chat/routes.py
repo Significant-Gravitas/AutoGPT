@@ -2543,9 +2543,15 @@ async def stream_chat_post(
             )
             # The interview runs on its own fast route and in its own typed
             # style, before anyone has a plan: the request's model tier, voice
-            # mode and approval mode are not the interview's to change.
+            # mode and approval mode are not the interview's to change, and
+            # its turns carry no page context.
             request = request.model_copy(
-                update={"model": None, "voice": False, "autopilot_mode": None}
+                update={
+                    "model": None,
+                    "voice": False,
+                    "autopilot_mode": None,
+                    "context": None,
+                }
             )
         await _apply_autopilot_mode(session, user_id, request.autopilot_mode)
 
@@ -3089,6 +3095,8 @@ async def queue_pending_message(
             user_id,
             has_attachments=bool(request.file_ids or request.folder_ids),
         )
+        # An interview's turns carry no page context.
+        request = request.model_copy(update={"context": None})
     elif session.metadata.llm_auth_provider == "platform":
         await enforce_payment_paywall(user_id)
     elif session.metadata.llm_auth_provider == "codex":

@@ -20,6 +20,7 @@ from .base import BaseTool
 from .chat_platform_hint import POST_TOOL, ChatPlatformLinks, chat_platform_links
 from .interview_lookups import (
     INTERVIEW_CAPABILITY_MATCHES,
+    INTERVIEW_CAPABILITY_QUERY_CHARS,
     is_interview,
     lookup_refused,
     take_interview_lookup,
@@ -116,6 +117,9 @@ class FindCapabilityTool(BaseTool):
     ) -> ToolResponseBase:
         """Search the session's catalog, skills, and stored custom MCP endpoints."""
         query = (query or "").strip()
+        interview = is_interview(session)
+        if interview:
+            query = query[:INTERVIEW_CAPABILITY_QUERY_CHARS].strip()
         session_id = session.session_id
         if not query:
             return ErrorResponse(
@@ -132,7 +136,6 @@ class FindCapabilityTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required", session_id=session_id
             )
-        interview = is_interview(session)
         if interview and not await take_interview_lookup(session, self.name):
             return lookup_refused(session)
 

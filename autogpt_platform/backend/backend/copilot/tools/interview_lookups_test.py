@@ -22,6 +22,7 @@ from . import interview_lookups, web_fetch
 from ._test_data import make_session
 from .find_capability import FindCapabilityTool
 from .interview_lookups import (
+    INTERVIEW_CAPABILITY_QUERY_CHARS,
     INTERVIEW_FETCH_CONTENT_TYPE_CHARS,
     INTERVIEW_FETCH_MAX_BYTES,
     INTERVIEW_FETCH_MAX_CHARS,
@@ -32,7 +33,9 @@ from .interview_lookups import (
     PAGE_NOT_NAMED,
     PAGE_NOT_NAMED_MESSAGE,
     PAGE_UNREADABLE_MESSAGE,
+    domains_in,
     select_typed_address,
+    typed_addresses,
 )
 from .models import (
     CapabilityListResponse,
@@ -743,7 +746,7 @@ async def test_the_deadline_covers_turning_the_page_into_text(monkeypatch):
         time.sleep(0.6)
         return html
 
-    monkeypatch.setattr(web_fetch, "_html_to_text", slow_conversion)
+    monkeypatch.setattr(web_fetch, "_interview_html_to_text", slow_conversion)
     started = time.monotonic()
 
     result = await _fetch(_interview(), _page())
@@ -942,3 +945,210 @@ async def test_another_chat_searches_capabilities_as_before(counts):
     assert isinstance(result, CapabilityListResponse)
     assert "id" in result.capabilities[0]
     assert await counts.keys("*") == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_interview_cuts_a_long_query_to_two_hundred_characters(
+    interview_context,
+):
+    query = "github " + "x" * 400
+    with patch(
+        "backend.copilot.capabilities.index.CapabilityIndex.search",
+        return_value=MagicMock(hits=[], fallback=[], other_kinds=[], service=None),
+    ) as search:
+        result = await _find(interview_context, query)
+
+    assert INTERVIEW_CAPABILITY_QUERY_CHARS == 200
+    searched = search.call_args.args[0]
+    assert searched == query[:INTERVIEW_CAPABILITY_QUERY_CHARS]
+    assert isinstance(result, NoResultsResponse)
+    assert f"'{searched}'" in result.message
+    assert query not in result.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_another_chat_keeps_a_long_query_whole(counts):
+    session = make_session(USER)
+    query = "github " + "x" * 400
+    set_execution_context(USER, session)
+    try:
+        with patch(
+            "backend.copilot.capabilities.index.CapabilityIndex.search",
+            return_value=MagicMock(hits=[], fallback=[], other_kinds=[], service=None),
+        ) as search:
+            await _find(session, query)
+    finally:
+        set_execution_context(None, None)
+
+    assert search.call_args.args[0] == query
+
+
+# ---------- the person's own words ----------
+
+
+def test_a_message_sent_from_another_session_names_no_page():
+    session = _interview("Hi, we sell candles.")
+    session.messages.append(
+        ChatMessage(
+            role="user",
+            content="Read relay.example.com",
+            metadata={"from_session_id": "another-session"},
+        )
+    )
+
+    assert select_typed_address(session, "relay.example.com") is None
+
+
+def test_a_page_context_after_the_persons_words_names_no_page():
+    session = _interview(
+        "My shop is shop.example.com\n\n[Page URL: https://context.example.com/a]"
+        "\n\n[Page content]\nSee also content.example.org",
+        "And the blog.\n\n[Page content]\nnotes.example.net",
+    )
+
+    assert [address.host for address in typed_addresses(session)] == [
+        "shop.example.com"
+    ]
+
+
+# ---------- the scan for hosts Otto produced ----------
+
+_SCAN_CHARS = 64_000
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * _SCAN_CHARS,
+        ("a." * _SCAN_CHARS)[:_SCAN_CHARS],
+        ("ab." * _SCAN_CHARS)[:_SCAN_CHARS],
+        ("ab-cd9." * _SCAN_CHARS)[:_SCAN_CHARS],
+        (("a" * 63 + ".") * _SCAN_CHARS)[: _SCAN_CHARS - 1] + "1",
+    ],
+    ids=["one-word", "dots-and-letters", "short-labels", "labels-no-ending", "long"],
+)
+def test_scanning_a_long_text_for_hosts_takes_linear_time(text):
+    started = time.perf_counter()
+    list(domains_in(text))
+    assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize(
+    "sentence, hosts",
+    [
+        ("Visit www.example.com today.", ["www.example.com"]),
+        ("My shop is at shop.example.co.uk/about?x=1", ["shop.example.co.uk"]),
+        ("email me at a@b.example", ["b.example"]),
+        (
+            "foo_bar.example.com and x-bar.example.org",
+            ["foo_bar.example.com", "x-bar.example.org"],
+        ),
+        ("https://sub.domain.example:8080/path", ["sub.domain.example"]),
+        ("Tráiler.example.es ok", ["Tráiler.example.es"]),
+        ("no domains here.", []),
+        ("a.b c.de 1.2.3.4 ex.-ample.com", ["c.de", "ample.com"]),
+        ("a1.b2.cd", ["a1.b2.cd"]),
+        ("π.example.com ü.de", ["π.example.com", "ü.de"]),
+        ("trailing dot www.example.com. next", ["www.example.com"]),
+        ("--x.example.com", ["x.example.com"]),
+    ],
+)
+def test_the_hosts_found_in_ordinary_sentences(sentence, hosts):
+    assert list(domains_in(sentence)) == hosts
+
+
+def test_a_host_in_a_long_reply_is_still_found():
+    session = _interview()
+    session.messages.insert(
+        0,
+        ChatMessage(
+            role="assistant",
+            content=("a." * 16_000) + " Is it candles.example.com?",
+        ),
+    )
+
+    started = time.perf_counter()
+    assert typed_addresses(session) == []
+    assert time.perf_counter() - started < 0.5
+
+
+# ---------- an interview's page as text ----------
+
+_MB = 1_048_576
+_LAID_OUT_PAGE = (
+    "<html><body><h1>Candle   Studio</h1>\n\n<p>Hand-poured\n   candles &amp; "
+    "<b>wax</b>\n\n\n\nmelts.</p><pre>a\n  b\n</pre><span> </span><br><br><br>"
+    "<ul><li>Soy</li><li>Beeswax</li></ul>"
+    '<p><a href="https://shop.example.com/a">Shop</a></p></body></html>'
+)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p>" + "\n" * _MB + "</p>",
+        "<span> </span>" * (_MB // 14),
+        "<b>\n\n</b>" * (_MB // 10),
+        "<p>" + "&#10;" * (_MB // 5) + "</p>",
+        "<p>" + "a" * _MB + "</p>",
+    ],
+    ids=["blank-lines", "blank-text-nodes", "blank-lines-in-nodes", "refs", "word"],
+)
+def test_an_interviews_page_turns_into_text_in_linear_time(html):
+    started = time.perf_counter()
+    text = web_fetch._interview_html_to_text(html)
+    assert time.perf_counter() - started < 4.0
+    assert len(text) <= 10 * INTERVIEW_FETCH_MAX_CHARS
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_reading_a_page_of_blank_lines_leaves_the_event_loop_free():
+    gaps: list[float] = []
+
+    async def tick():
+        last = time.perf_counter()
+        while True:
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    ticker = asyncio.create_task(tick())
+    try:
+        page = "<p>Candles." + "\n" * (_MB - 20) + "</p>"
+        result = await _fetch(_interview(), _page(html=page))
+    finally:
+        ticker.cancel()
+
+    assert isinstance(result, WebFetchResponse)
+    assert result.content == "Candles."
+    assert max(gaps, default=0) < 0.5
+
+
+def test_an_interviews_page_reads_as_prose():
+    assert web_fetch._interview_html_to_text(_LAID_OUT_PAGE) == (
+        "# Candle Studio\n\nHand-poured candles & **wax** melts.\n    \n    \n"
+        "    a b \n\n  \n  \n\n\n  * Soy\n  * Beeswax\n\n\n\n"
+        "[Shop](https://shop.example.com/a)"
+    )
+
+
+def test_another_callers_page_text_keeps_its_layout():
+    assert web_fetch._html_to_text(_LAID_OUT_PAGE) == (
+        "# Candle Studio\n\nHand-poured candles & **wax** melts.\n    \n    \n"
+        "    a\n      b\n    \n\n  \n  \n  \n\n\n  * Soy\n  * Beeswax\n\n\n\n"
+        "[Shop](https://shop.example.com/a)"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_interview_reads_an_ordinary_page_as_its_words():
+    html = (
+        "<html><title>Studio</title><body><nav>\n  <a href='/'>Home</a>\n</nav>"
+        "<p>Hand-poured\n\n   candles,   made in small batches.</p></body></html>"
+    )
+    result = await _fetch(_interview(), _page(html=html))
+
+    assert isinstance(result, WebFetchResponse)
+    assert "Hand-poured candles, made in small batches." in result.content
+    assert "[Home](/)" in result.content

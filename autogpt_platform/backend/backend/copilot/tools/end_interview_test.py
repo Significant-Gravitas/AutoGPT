@@ -214,3 +214,23 @@ def test_the_end_signal_is_never_held_for_approval() -> None:
     """It reaches nothing outside the chat, so no approval mode asks about it
     or sends it to the supervisor."""
     assert effect_for("end_interview") is Effect.UNGATED
+
+
+@pytest.mark.asyncio
+async def test_the_end_signal_reads_only_the_first_task_it_defines(
+    close: AsyncMock,
+) -> None:
+    session = _interview()
+
+    result = await EndInterviewTool()._execute(
+        USER_ID,
+        session,
+        first_task="Answer order emails",
+        url="https://elsewhere.example/page",
+        server_url="https://mcp.elsewhere.example",
+    )
+
+    close.assert_awaited_once_with(session.session_id, USER_ID, "Answer order emails")
+    assert isinstance(result, InterviewEndedResponse)
+    dumped = result.model_dump_json()
+    assert "elsewhere.example" not in dumped

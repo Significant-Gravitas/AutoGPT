@@ -7777,6 +7777,68 @@ def test_an_interview_turn_ignores_the_request_s_model_voice_and_approval_mode(
     assert sent["message"] == "We use Gmail."
 
 
+def test_an_interview_turn_takes_no_page_context(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    mocker.patch(
+        f"{_ROUTES}.record_onboarding_interview_turn_started",
+        new_callable=AsyncMock,
+    )
+    _interview_charge(mocker)
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={
+            "message": "We use Gmail.",
+            "context": {"url": "https://page.example.com", "content": "Page text"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert mocks.enqueue.await_args.kwargs["context"] is None
+
+
+def test_a_follow_up_queued_in_an_interview_takes_no_page_context(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _mock_stream_queue_internals(mocker)
+    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+    session.metadata.llm_auth_provider = "platform"
+    mocker.patch(
+        f"{_ROUTES}.admit_onboarding_interview_turn",
+        new_callable=AsyncMock,
+        return_value=InterviewTurnPlan(reply=3),
+    )
+    _interview_charge(mocker)
+    queue = mocker.patch(
+        f"{_ROUTES}.queue_pending_for_http",
+        new_callable=AsyncMock,
+        return_value={
+            "buffer_length": 1,
+            "max_buffer_length": 10,
+            "turn_in_flight": True,
+        },
+    )
+
+    response = client.post(
+        "/sessions/sess-1/messages/pending",
+        json={
+            "message": "And weddings.",
+            "context": {"url": "https://page.example.com", "content": "Page text"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert queue.await_args.kwargs["context"] is None
+
+
 def test_an_ordinary_chat_still_takes_the_request_s_switches(
     mocker: pytest_mock.MockerFixture, test_user_id: str
 ) -> None:

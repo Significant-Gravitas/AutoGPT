@@ -84,10 +84,15 @@ class _HTMLCleaner(HTMLParser):
 
     _DROP_TAGS = frozenset({"script", "style", "noscript", "svg"})
 
-    def __init__(self) -> None:
+    def __init__(self, collapse_whitespace: bool = False) -> None:
         super().__init__(convert_charrefs=False)
         self._skip_depth = 0
         self._pieces: list[str] = []
+        # Every run of whitespace in the text, across tags and character
+        # references, becomes one space: the text keeps its words, not its
+        # layout, and converts in time linear in its size.
+        self._collapse = collapse_whitespace
+        self._after_space = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() in self._DROP_TAGS:
@@ -120,19 +125,45 @@ class _HTMLCleaner(HTMLParser):
             self._pieces.append(f"<{tag}{attr_str} />")
 
     def handle_data(self, data: str) -> None:
-        if self._skip_depth == 0:
+        if self._skip_depth != 0:
+            return
+        if self._collapse:
+            self._append_collapsed(escape(data, quote=False))
+        else:
             self._pieces.append(data)
 
     def handle_entityref(self, name: str) -> None:
         if self._skip_depth == 0:
-            self._pieces.append(f"&{name};")
+            self._append_reference(f"&{name};")
 
     def handle_charref(self, name: str) -> None:
         if self._skip_depth == 0:
-            self._pieces.append(f"&#{name};")
+            self._append_reference(f"&#{name};")
+
+    def _append_reference(self, reference: str) -> None:
+        if self._collapse and not unescape(reference).strip():
+            self._append_collapsed(" ")
+        else:
+            self._after_space = False
+            self._pieces.append(reference)
+
+    def _append_collapsed(self, text: str) -> None:
+        text = _WHITESPACE_RUN_RE.sub(" ", text)
+        if self._after_space:
+            text = text.lstrip(" ")
+        if text:
+            self._pieces.append(text)
+            self._after_space = text.endswith(" ")
 
     def get_cleaned_html(self) -> str:
         return "".join(self._pieces)
+
+
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+# An element with nothing but whitespace in it, and a run of line breaks.
+_EMPTY_ELEMENT_RE = re.compile(r"<([a-zA-Z][\w-]*)(?:\s[^<>]*)?>\s*</\1\s*>")
+_LINE_BREAKS_RE = re.compile(r"(?:<br\b[^<>]*>\s*){3,}", re.IGNORECASE)
+_EMPTY_ELEMENT_PASSES = 4
 
 
 def _is_text_content(content_type: str) -> bool:
@@ -140,8 +171,12 @@ def _is_text_content(content_type: str) -> bool:
     return base in _TEXT_CONTENT_TYPES or base.startswith("text/")
 
 
-def _html_to_text(html: str) -> str:
-    cleaner = _HTMLCleaner()
+def _html_to_text(
+    html: str,
+    collapse_whitespace: bool = False,
+    max_chars: int = _MAX_CONVERTED_CHARS,
+) -> str:
+    cleaner = _HTMLCleaner(collapse_whitespace)
     try:
         cleaner.feed(html)
         cleaned_html = cleaner.get_cleaned_html()
@@ -149,12 +184,29 @@ def _html_to_text(html: str) -> str:
         logger.debug(
             "HTML cleaner encountered an error, falling back to raw html: %s", err
         )
-        cleaned_html = html
-    h = BoundedHTML2Text(_MAX_CONVERTED_CHARS)
+        cleaned_html = (
+            _WHITESPACE_RUN_RE.sub(" ", html) if collapse_whitespace else html
+        )
+    h = BoundedHTML2Text(max_chars)
     h.ignore_links = False
     h.ignore_images = True
     h.body_width = 0
     return h.handle(cleaned_html).strip()
+
+
+def _interview_html_to_text(html: str) -> str:
+    """An interview's page as prose, in time linear in the page's size: its
+    whitespace is collapsed and its empty elements dropped before it is
+    converted, and the conversion stops a little past what the interview
+    returns."""
+    for _ in range(_EMPTY_ELEMENT_PASSES):
+        html, dropped = _EMPTY_ELEMENT_RE.subn("", html)
+        if not dropped:
+            break
+    html = _LINE_BREAKS_RE.sub("<br><br>", html)
+    return _html_to_text(
+        html, collapse_whitespace=True, max_chars=10 * INTERVIEW_FETCH_MAX_CHARS
+    )
 
 
 _TITLE_OPEN_RE = re.compile(r"<title", re.IGNORECASE)
@@ -228,7 +280,7 @@ async def _read_as_text(
     )
     if "html" not in content_type.lower():
         return response, raw_text, raw_text, None
-    text = await asyncio.to_thread(_html_to_text, raw_text)
+    text = await asyncio.to_thread(_interview_html_to_text, raw_text)
     return response, raw_text, text, _extract_title(raw_text)
 
 
