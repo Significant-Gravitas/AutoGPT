@@ -3882,13 +3882,14 @@ describe("onboarding interview by voice: the ending screens", () => {
     expect(finishBodies).toEqual([""]);
   });
 
-  it("ignores a details message of another shape", async () => {
+  it.each([
+    { tools: "QuickBooks" },
+    { business: "Fernbrook Gardens", customers: ["garden centres"] },
+  ])("ignores a details message of another shape", async (details) => {
     render(<OnboardingPage />);
     const socket = await liveCall();
 
-    act(() =>
-      socket.relay({ type: "details", details: { tools: "QuickBooks" } }),
-    );
+    act(() => socket.relay({ type: "details", details }));
 
     act(() => socket.relay({ type: "agent_text", text: "Tell me more." }));
     expect(await screen.findByText("Tell me more.")).toBeDefined();

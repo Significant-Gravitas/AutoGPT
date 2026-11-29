@@ -211,6 +211,7 @@ export function isDetails(value: unknown): value is InterviewDetails {
     isText(details.business) &&
     isText(details.role) &&
     isText(details.team) &&
+    isText(details.customers) &&
     isText(details.first_task) &&
     isStrings(details.time_sinks) &&
     isStrings(details.tools) &&
