@@ -142,19 +142,20 @@ function fakeContext() {
   function emit(event: string, payload: unknown) {
     handlers.get(event)?.(payload as never);
   }
-  // A page error, as the context reports one from the page at `url`.
-  function pageError(url: string, message: string) {
-    emit("weberror", {
-      error: () => new Error(message),
-      page: () => ({ url: () => url }),
-    });
+  // The page an error came from, as the context reports it: none for an
+  // error it can't put down to a page.
+  function pageAt(url: string | undefined) {
+    return () => (url === undefined ? null : { url: () => url });
   }
-  function consoleError(url: string, text: string) {
+  function pageError(url: string | undefined, message: string) {
+    emit("weberror", { error: () => new Error(message), page: pageAt(url) });
+  }
+  function consoleError(url: string | undefined, text: string) {
     emit("console", {
       type: () => "error",
       text: () => text,
       location: () => ({ url: "app.js", lineNumber: 7 }),
-      page: () => ({ url: () => url }),
+      page: pageAt(url),
     });
   }
   return { context, pageError, consoleError };
@@ -257,7 +258,75 @@ describe("an open intermittent bug's error", () => {
     );
   }
   const HYDRATION_HTML = hydrationError("args[]=HTML&args[]=");
-  const SHARED_WORKFLOW = "http://localhost:3000/build?flowID=0f3b";
+  const APP = "http://localhost:3000";
+  const SHARED_WORKFLOW = `${APP}/build?flowID=0f3b`;
+
+  // The error on `url`, as a page error and as a console.error.
+  async function seenOn(url: string | undefined) {
+    const { context, pageError, consoleError } = fakeContext();
+    const notes: Notes = [];
+    const guard = watchForUnexpectedErrors(context, [], notes);
+    pageError(url, HYDRATION_HTML);
+    consoleError(url, HYDRATION_HTML);
+    return { problems: await guard.collect(), notes };
+  }
+
+  it.each([
+    `${APP}/`,
+    `${APP}/home`,
+    `${APP}/tour`,
+    `${APP}/build`,
+    // A query string or a hash leaves the page what it is.
+    SHARED_WORKFLOW,
+    `${APP}/home?tab=recent#top`,
+  ])("is noted on %s, a page it has been seen on", async (url) => {
+    const { problems, notes } = await seenOn(url);
+
+    expect(problems).toEqual([]);
+    expect(notes).toEqual([
+      {
+        type: "known bug seen",
+        description: `#16925 on ${url}: ${HYDRATION_HTML}`,
+      },
+      {
+        type: "known bug seen",
+        description: `#16925 on ${url}: ${HYDRATION_HTML}`,
+      },
+    ]);
+  });
+
+  it.each([
+    // Longer than a listed page, or under one.
+    `${APP}/builder`,
+    `${APP}/tour/chat`,
+    // Any other page, even one whose query names a listed page.
+    `${APP}/library`,
+    `${APP}/login?next=/build`,
+  ])("still fails on %s, where it hasn't been seen", async (url) => {
+    const { problems, notes } = await seenOn(url);
+
+    expect(problems).toEqual([
+      expect.stringContaining(`pageerror on ${url}: ${HYDRATION_HTML}`),
+      `console.error at app.js:7: ${HYDRATION_HTML}`,
+    ]);
+    expect(notes).toEqual([]);
+  });
+
+  it.each([
+    ["no page at all", undefined],
+    // Its path is /, but it isn't a page of the app.
+    ["the browser's own error page", "chrome-error://chromewebdata/"],
+  ])("still fails on a page the guard can't name: %s", async (_, url) => {
+    const { problems, notes } = await seenOn(url);
+
+    expect(problems).toEqual([
+      expect.stringContaining(
+        `pageerror on ${url ?? "unknown page"}: ${HYDRATION_HTML}`,
+      ),
+      `console.error at app.js:7: ${HYDRATION_HTML}`,
+    ]);
+    expect(notes).toEqual([]);
+  });
 
   it.each([
     ["with React's empty second argument", HYDRATION_HTML],

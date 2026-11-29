@@ -35,8 +35,9 @@ interface KnownNoise {
 // entry needs a reason a reviewer can check. A real defect never goes here:
 // fix it, or pin the journey to its issue with pinKnownFailure()
 // (known-failure.ts). One that shows only now and then, which no test can
-// pin, goes in INTERMITTENT_BUGS (intermittent-bugs.ts): the guard notes its
-// errors, naming the issue, instead of failing on them.
+// pin, goes in INTERMITTENT_BUGS (intermittent-bugs.ts): on the pages it has
+// been seen on, the guard notes its errors, naming the issue, instead of
+// failing on them.
 const KNOWN_BENIGN: KnownNoise[] = [
   {
     kind: "console",
@@ -48,15 +49,16 @@ const KNOWN_BENIGN: KnownNoise[] = [
 ];
 
 const BODY_SNIPPET_LENGTH = 300;
-const UNKNOWN_PAGE = "unknown page";
 
 /**
  * Watches every page in a journey's browser context and collects what a user
  * would never want to see: a 4xx/5xx from the API, an uncaught page error, or
  * a console.error. The journey fails at teardown if anything was collected.
  * A page error or console.error from an open intermittent bug
- * (INTERMITTENT_BUGS) isn't collected: it is noted in `notes`, the test's
- * annotations, as a "known bug seen" naming its issue and the page.
+ * (INTERMITTENT_BUGS), on a page that bug has been seen on, isn't collected:
+ * it is noted in `notes`, the test's annotations, as a "known bug seen"
+ * naming its issue and the page. On any other page, or one the guard can't
+ * name, it is collected like any error.
  */
 export function watchForUnexpectedErrors(
   context: BrowserContext,
@@ -92,11 +94,15 @@ export function watchPageForUnexpectedErrors(
 
 function startWatching(expected: ExpectedResponse[], notes: Notes) {
   const pending: Promise<string | null>[] = [];
-  // `problem` is how the report words the error. An intermittent bug's is
-  // noted with just its page and `message`.
-  function collectOrNote(problem: string, message: string, where: string) {
-    const bug = intermittentBugIn(problem);
-    if (bug) notes.push(knownBugSeen(bug.issue, where, message));
+  // `problem` is how the report words the error. An intermittent bug's, on a
+  // page it has been seen on, is noted with just its page and `message`.
+  function collectOrNote(
+    problem: string,
+    message: string,
+    url: string | undefined,
+  ) {
+    const bug = url ? intermittentBugIn(problem, url) : undefined;
+    if (url && bug) notes.push(knownBugSeen(bug.issue, url, message));
     else pending.push(Promise.resolve(problem));
   }
   return {
@@ -114,16 +120,15 @@ function startWatching(expected: ExpectedResponse[], notes: Notes) {
       if (message.type() !== "error") return;
       const text = message.text();
       if (isKnownNoise({ kind: "console", text })) return;
-      collectOrNote(describeConsole(message), text, url ?? UNKNOWN_PAGE);
+      collectOrNote(describeConsole(message), text, url);
     },
     onPageError(error: Error, url: string | undefined) {
       if (isKnownNoise({ kind: "pageerror", text: error.message })) return;
-      const where = url ?? UNKNOWN_PAGE;
       collectOrNote(
-        `pageerror on ${where}: ` +
+        `pageerror on ${url ?? "unknown page"}: ` +
           `${error.message}\n${error.stack ?? ""}`.trim(),
         error.message,
-        where,
+        url,
       );
     },
     // Until nothing is left pending (an error can arrive while an earlier one

@@ -77,7 +77,8 @@ export interface RouteRule {
 }
 
 // A bug no visit shows every time can't be pinned here: it goes in
-// INTERMITTENT_BUGS (intermittent-bugs.ts), which is noted, not failed on.
+// INTERMITTENT_BUGS (intermittent-bugs.ts), with the pages it has been seen
+// on, where it is noted rather than failed on.
 
 // A problem as the crawl's phone check words it (phone-layout.ts), `rest`
 // following its "at <width> px wide ".
