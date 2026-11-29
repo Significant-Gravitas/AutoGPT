@@ -13,13 +13,14 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from prisma.enums import AlertCause
+from prisma.enums import AlertCause, AlertConditionStatus
 from pytest_mock import MockerFixture
 
 from backend.blocks.basic import StoreValueBlock
+from backend.data.alerts import AlertConditionDTO
 from backend.data.graph import Graph, GraphModel, Node
 from backend.data.model import CredentialsMetaInput
 from backend.executor import scheduler as scheduler_module
@@ -37,12 +38,14 @@ from backend.executor.scheduler_jobstore_test_helpers import (
     stored,
 )
 from backend.integrations.credentials_store import openai_credentials
+from backend.notifications import alerts as alert_engine
 from backend.util.exceptions import BlockDisabledError, GraphValidationError
 
 _PATH = "backend.executor.schedule_skips"
 _SCHEDULER = "backend.executor.scheduler"
 SCHEDULE = "sched-1"
 USER = "user-1"
+MONDAY = datetime(2026, 11, 23, 9, tzinfo=timezone.utc)
 
 REMOVED = GraphValidationError(
     "Workflow validation failed: 1 issues on 1 nodes",
@@ -93,7 +96,6 @@ class _Alerts:
         self.before_raise: Callable[[], Awaitable[None]] | None = None
         self.raise_alert_condition = AsyncMock(side_effect=self._raise)
         self.resolve_alert_condition = AsyncMock(side_effect=self._resolve)
-        self.alert_condition_is_live = AsyncMock(side_effect=self._is_live)
         self.get_graph_metadata = AsyncMock(return_value=SimpleNamespace(name="Digest"))
         self.get_library_agent_id_by_graph_id = AsyncMock(return_value="lib-1")
 
@@ -112,9 +114,6 @@ class _Alerts:
             return False
         self.status[cause_key] = "resolved"
         return True
-
-    async def _is_live(self, user_id: str, cause_key: str) -> bool:
-        return self.status.get(cause_key) == "live"
 
 
 class _Stopped(BaseException):
@@ -144,6 +143,9 @@ class _InProcessScheduler:
 
     async def clear_runs_skipped(self, **kwargs) -> bool:
         return self._send("clear", self.scheduler.clear_runs_skipped, kwargs)
+
+    async def skip_alert_is_current(self, **kwargs) -> bool:
+        return self._send("current", self.scheduler.skip_alert_is_current, kwargs)
 
     def _send(self, call: str, endpoint: Callable[..., bool], kwargs: dict) -> bool:
         self._maybe_fail(call)
@@ -232,6 +234,13 @@ def lossy(scheduler: _InProcessScheduler, mocker: MockerFixture) -> _LossyConnec
 
 
 @pytest.fixture
+def engine(alerts: _Alerts, scheduler: _InProcessScheduler, mocker: MockerFixture):
+    """The alert engine, on this alert store and this scheduler."""
+    mocker.patch.object(alert_engine, "_db", return_value=alerts)
+    mocker.patch.object(alert_engine, "get_scheduler_client", return_value=scheduler)
+
+
+@pytest.fixture
 async def service_calls(scheduler, mocker: MockerFixture) -> None:
     """The scheduler's own requests reach the event loop as ``run_async``
     sends them, and edits skip their database check of the inputs."""
@@ -281,6 +290,45 @@ def _fail_next_withdrawal(alerts: _Alerts, error: BaseException) -> None:
         raise error
 
     alerts.resolve_alert_condition.side_effect = fails_once
+
+
+async def _sent_by_the_engine(alerts: _Alerts) -> list[str]:
+    """The live alerts the engine's next send tells their owner about: the
+    ones still current. It resolves the rest."""
+    live = [
+        AlertConditionDTO(
+            id=key,
+            user_id=USER,
+            cause=AlertCause.SCHEDULE_SKIPPED,
+            cause_key=key,
+            data={},
+            status=AlertConditionStatus.PENDING,
+            created_at=datetime.now(timezone.utc),
+            sent_at=None,
+            briefed_at=None,
+        )
+        for key in alerts.live()
+    ]
+    return [row.cause_key for row in await alert_engine.still_current(live)]
+
+
+async def _skipping_since_monday(scheduler: _InProcessScheduler) -> RunsSkipped:
+    """A told notice whose period began on Monday, its alert raised."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    told = _notice(scheduler)
+    assert told is not None
+    monday = told.model_copy(update={"since": MONDAY})
+    _store(scheduler, _fired(scheduler).model_copy(update={"runs_skipped": monday}))
+    return monday
+
+
+async def _edit_inputs(scheduler: _InProcessScheduler) -> None:
+    await asyncio.to_thread(
+        scheduler.scheduler.update_graph_execution_schedule,
+        SCHEDULE,
+        USER,
+        input_data={"x": 1},
+    )
 
 
 async def _clean_up(scheduler: _InProcessScheduler, cleanup: str) -> None:
@@ -641,13 +689,15 @@ async def test_an_alert_whose_notice_was_never_confirmed_is_still_withdrawn(
 
 @pytest.mark.parametrize("confirm", ["answers", "fails"])
 @pytest.mark.asyncio
-async def test_a_schedule_deleted_while_its_alert_is_raised_keeps_no_alert(
-    alerts, scheduler, service_calls, confirm
+async def test_a_schedule_deleted_while_its_alert_is_raised_never_tells_its_owner(
+    alerts, scheduler, service_calls, engine, confirm
 ):
     """The schedule is deleted after the run wrote its notice and before it
     raised the alert, so the delete withdraws an alert that isn't there yet.
-    Whether the run's confirm answers (the schedule is gone) or fails, the run
-    withdraws the alert it raised: none is left about a deleted schedule."""
+    A confirm that answers (the schedule is gone) has the run withdraw the
+    alert itself. One with no answer leaves it, and the alert engine resolves
+    it before it tells anyone: no alert reaches the owner about a deleted
+    schedule."""
     real = scheduler.scheduler
 
     async def delete_the_schedule() -> None:
@@ -661,19 +711,26 @@ async def test_a_schedule_deleted_while_its_alert_is_raised_keeps_no_alert(
 
     assert real.scheduler.get_job(SCHEDULE, jobstore=STORE) is None
     alerts.raise_alert_condition.assert_awaited_once()
+    assert len(alerts.live()) == (0 if confirm == "answers" else 1)
+    assert await _sent_by_the_engine(alerts) == []
     assert alerts.live() == []
 
 
-@pytest.mark.parametrize("lost", ["the confirm", "the raise's answer"])
+@pytest.mark.parametrize(
+    "lost", ["the confirm", "the confirm's answer", "the raise's answer"]
+)
 @pytest.mark.asyncio
-async def test_a_run_that_cannot_confirm_its_alert_withdraws_it_for_the_next_run(
-    alerts, scheduler, lost
+async def test_a_run_with_no_answer_leaves_its_alert_for_the_engine_to_send(
+    alerts, scheduler, engine, lost
 ):
-    """Its schedule may have been deleted under it, so the run withdraws its
-    alert. The schedule is still there, its notice ``raising``, so the next
-    run raises the same alert again, and the owner is told."""
+    """A raise or a confirm with no answer leaves the alert raised, and the
+    engine sends it while the notice names it, so the owner is told though no
+    run comes after. The next run that fails the same way finishes the notice
+    without raising a second alert."""
     if lost == "the confirm":
         scheduler.fail.add("confirm")
+    elif lost == "the confirm's answer":
+        scheduler.lose.add("confirm")
     else:
         record = alerts.raise_alert_condition.side_effect
         answered: list[str] = []
@@ -687,87 +744,17 @@ async def test_a_run_that_cannot_confirm_its_alert_withdraws_it_for_the_next_run
         alerts.raise_alert_condition.side_effect = lands_then_fails
 
     await skip_invalid_run(_fired(scheduler), REMOVED)
-    pending = _notice(scheduler)
-    assert pending is not None and pending.state == "raising"
-    assert alerts.live() == []
+    first = _notice(scheduler)
+    assert first is not None
+    assert first.state == ("told" if lost == "the confirm's answer" else "raising")
+    assert await _sent_by_the_engine(alerts) == [_key(first)]
 
     await skip_invalid_run(_fired(scheduler), REMOVED)
 
     told = _notice(scheduler)
     assert told is not None and told.state == "told"
-    assert told.generation == pending.generation
+    assert told.generation == first.generation
     assert alerts.live() == [_key(told)]
-
-
-@pytest.mark.parametrize("gone", ["withdrawn", "deleted"])
-@pytest.mark.asyncio
-async def test_a_told_notice_whose_alert_is_gone_is_raised_again(
-    alerts, scheduler, gone
-):
-    """The confirm marked the notice told and every answer to it was lost, so
-    the run withdrew its alert, as the schedule could have been deleted under
-    it. Or the alert's row went (a rollback's clean-up). Either way the next
-    run that fails the same way finds the notice told with no live alert, and
-    raises it again under its generation: an extra alert beats runs skipped
-    with no one told."""
-    if gone == "withdrawn":
-        scheduler.lose.add("confirm")
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    if gone == "deleted":
-        alerts.status.clear()
-    told = _notice(scheduler)
-    assert told is not None and told.state == "told"
-    assert alerts.live() == []
-
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-
-    assert _notice(scheduler) == told
-    assert alerts.live() == [_key(told)]
-    raised = alerts.raise_alert_condition.await_args_list
-    assert [call.kwargs["cause_key"] for call in raised] == [_key(told)] * 2
-
-
-@pytest.mark.asyncio
-async def test_a_told_notice_is_checked_once_and_then_at_most_hourly(
-    alerts, scheduler, mocker: MockerFixture
-):
-    """Its first skip in this process asks whether the alert is live, and no
-    more than once an hour after it, so a schedule that fires every minute
-    costs one read an hour."""
-    clock = mocker.patch(f"{_PATH}.monotonic", return_value=1000.0)
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    for _ in range(3):
-        await skip_invalid_run(_fired(scheduler), REMOVED)
-    assert alerts.alert_condition_is_live.await_count == 1
-
-    clock.return_value += 3600
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-
-    assert alerts.alert_condition_is_live.await_count == 2
-    alerts.raise_alert_condition.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_a_check_that_cannot_be_made_tells_no_one_and_is_made_again(
-    alerts, scheduler, mocker: MockerFixture
-):
-    """A database manager on the release before has no such call, or it is
-    out: the run raises nothing, fails nothing, and the next run asks again.
-    It asks without retrying, which would hold the run on a missing route for
-    minutes."""
-    clients = mocker.patch(
-        f"{_PATH}.get_database_manager_async_client", return_value=alerts
-    )
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    alerts.alert_condition_is_live.side_effect = ConnectionError("no such route")
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-    alerts.alert_condition_is_live.side_effect = alerts._is_live
-
-    await skip_invalid_run(_fired(scheduler), REMOVED)
-
-    assert alerts.alert_condition_is_live.await_count == 2
-    alerts.raise_alert_condition.assert_awaited_once()
-    assert call(should_retry=False) in clients.call_args_list
 
 
 @pytest.mark.asyncio
@@ -853,6 +840,78 @@ async def test_a_cleanup_cut_short_never_keeps_the_owner_from_being_told_again(
     again = _notice(scheduler)
     assert again is not None and again.state == "told"
     assert alerts.live() == [_key(again)]
+
+
+@pytest.mark.parametrize("notice", ["told", "withdrawing, after an edit"])
+@pytest.mark.asyncio
+async def test_a_skip_after_a_run_started_starts_a_new_period(
+    alerts, scheduler, service_calls, notice
+):
+    """A run starts and withdraws Monday's alert, and then its notice can't
+    be dropped. The run's release noted it, so the next skip is skipping
+    since itself, not since Monday, whose period that run ended. A notice an
+    edit had already marked ``withdrawing`` is released all the same."""
+    monday = await _skipping_since_monday(scheduler)
+    if notice != "told":
+        await _edit_inputs(scheduler)
+    scheduler.fail.add("clear")
+    await note_run_started(_fired(scheduler))
+    left = _notice(scheduler)
+    assert left is not None
+    assert (left.generation, left.state, left.run_started) == (
+        monday.generation,
+        "withdrawing",
+        True,
+    )
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    again = _notice(scheduler)
+    assert again is not None and again.state == "told"
+    assert again.since > MONDAY and not again.run_started
+
+
+@pytest.mark.asyncio
+async def test_a_skip_after_an_edit_alone_keeps_when_skipping_began(
+    alerts, scheduler, service_calls
+):
+    """New inputs withdraw the alert, but no run started: runs were skipped
+    all along, so the next skip still dates from Monday."""
+    monday = await _skipping_since_monday(scheduler)
+    await _edit_inputs(scheduler)
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    again = _notice(scheduler)
+    assert again is not None and again.state == "told"
+    assert again.generation != monday.generation and again.since == MONDAY
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_read_the_notice_before_a_run_started_on_it_tells_nothing(
+    alerts, scheduler, service_calls
+):
+    """It read Monday's notice, which an edit had marked ``withdrawing``, and
+    a run started on that notice before its write arrived. Written, its
+    notice would carry on Monday's period past that run, so it isn't: the
+    next run that fails tells from the notice as it is now."""
+    monday = await _skipping_since_monday(scheduler)
+    await _edit_inputs(scheduler)
+    read_before_the_run = _fired(scheduler)
+    scheduler.fail.add("clear")
+    await note_run_started(_fired(scheduler))
+    raised = alerts.raise_alert_condition.await_count
+
+    await skip_invalid_run(read_before_the_run, REMOVED)
+
+    left = _notice(scheduler)
+    assert left is not None
+    assert (left.generation, left.state, left.run_started) == (
+        monday.generation,
+        "withdrawing",
+        True,
+    )
+    assert alerts.raise_alert_condition.await_count == raised
 
 
 @pytest.mark.asyncio

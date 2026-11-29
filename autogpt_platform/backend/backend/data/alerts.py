@@ -164,21 +164,6 @@ async def resolve_alert_condition(user_id: str, cause_key: str) -> bool:
         ) from e
 
 
-async def alert_condition_is_live(user_id: str, cause_key: str) -> bool:
-    """Whether the user's condition is raised and not resolved: pending, sent
-    or deferred. A caller that keeps its own record of having raised one asks
-    this to find a condition withdrawn or deleted since."""
-    try:
-        condition = await AlertCondition.prisma().find_unique(
-            where={"userId_causeKey": {"userId": user_id, "causeKey": cause_key}}
-        )
-    except Exception as e:
-        raise DatabaseError(
-            f"Failed to read alert condition {cause_key} for user {user_id}: {e}"
-        ) from e
-    return condition is not None and condition.status in LIVE_STATUSES
-
-
 class MaturedAlertPage(BaseModel):
     """One keyset page of users with matured alerts.
 

@@ -1,8 +1,9 @@
 import { getGetV1GetUserTimezoneMockHandler } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getGetV1ListExecutionSchedulesForAGraphMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
+import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { server } from "@/mocks/mock-server";
 import { render, screen } from "@/tests/integrations/test-utils";
-import { http, HttpResponse } from "msw";
 import { describe, expect, test } from "vitest";
 import { SelectedScheduleView } from "../components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/SelectedScheduleView";
 
@@ -20,23 +21,22 @@ function showSchedule(skippedRuns: unknown) {
   });
   server.use(
     getGetV1GetUserTimezoneMockHandler({ timezone: "America/New_York" }),
-    http.get("/api/proxy/api/graphs/:graphId/schedules", ({ params }) =>
-      HttpResponse.json([
-        {
-          id: "schedule-id",
-          name: "Morning run",
-          user_id: "user-id",
-          graph_id: params.graphId,
-          graph_version: 1,
-          cron: "0 9 * * *",
-          timezone: "UTC",
-          next_run_time: "2026-11-29T09:00:00Z",
-          input_data: {},
-          input_credentials: {},
-          skipped_runs: skippedRuns,
-        },
-      ]),
-    ),
+    getGetV1ListExecutionSchedulesForAGraphMockHandler([
+      {
+        id: "schedule-id",
+        name: "Morning run",
+        user_id: "user-id",
+        graph_id: "graph-id",
+        graph_version: 1,
+        cron: "0 9 * * *",
+        timezone: "UTC",
+        next_run_time: "2026-11-29T09:00:00Z",
+        input_data: {},
+        input_credentials: {},
+        // As the backend sent it, which may name a problem this page doesn't.
+        skipped_runs: skippedRuns as GraphExecutionJobInfo["skipped_runs"],
+      },
+    ]),
   );
   render(<SelectedScheduleView agent={agent} scheduleId="schedule-id" />);
 }

@@ -258,6 +258,21 @@ _SKIP_FIXES: dict[ScheduleProblem, str] = {
 }
 
 
+def schedule_skipped_key(schedule_id: str, generation: str) -> str:
+    """The cause key of a schedule's skipped-runs alert: one per generation of
+    the schedule's notice."""
+    return f"schedule_skipped:{schedule_id}:{generation}"
+
+
+def parse_schedule_skipped_key(key: str) -> tuple[str, str] | None:
+    """The schedule and the notice generation a skipped-runs cause key names."""
+    kind, _, rest = key.partition(":")
+    schedule_id, _, generation = rest.rpartition(":")
+    if kind != "schedule_skipped" or not schedule_id or not generation:
+        return None
+    return schedule_id, generation
+
+
 class PausedFailuresCause(BaseCause[Literal[AlertCause.PAUSED_FAILURES]]):
     cause: Literal[AlertCause.PAUSED_FAILURES] = AlertCause.PAUSED_FAILURES
     agent: str

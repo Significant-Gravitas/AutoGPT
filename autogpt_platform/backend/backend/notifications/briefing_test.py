@@ -6,6 +6,7 @@ email instead of padding it.
 """
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,7 +14,7 @@ from prisma.enums import AlertCause, AlertConditionStatus, BriefingFrequency
 
 from backend.data.alerts import AlertConditionDTO
 from backend.data.briefing_data import AgentPeriodStats, ScoredRun
-from backend.notifications.alert_causes import AuthExpiredCause
+from backend.notifications.alert_causes import AuthExpiredCause, ScheduleSkippedCause
 from backend.notifications.briefing import (
     MAX_ATTENTION_ITEMS,
     MAX_HIGHLIGHTS,
@@ -86,6 +87,52 @@ async def _built(agents, **kwargs):
 async def _build(agents, **kwargs):
     built = await _built(agents, **kwargs)
     return built.data if built else None
+
+
+def _skipped_condition(generation: str) -> AlertConditionDTO:
+    cause = ScheduleSkippedCause(
+        cta_path="/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1",
+        agent=f"Digest {generation}",
+        problem="key_removed",
+        schedule="Morning run",
+    )
+    return AlertConditionDTO(
+        id=f"c-{generation}",
+        user_id=USER,
+        cause=AlertCause.SCHEDULE_SKIPPED,
+        cause_key=f"schedule_skipped:sched-1:{generation}",
+        data=cause.model_dump(mode="json"),
+        status=AlertConditionStatus.SENT,
+        created_at=NOW,
+        sent_at=NOW,
+        briefed_at=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_attention_leaves_out_a_skipped_runs_alert_no_longer_current():
+    """Checked as the alert email is: a schedule edited, started or deleted
+    since its alert went out isn't put in front of its owner again, and its
+    condition is resolved."""
+    stale, current = _skipped_condition("g1"), _skipped_condition("g2")
+    resolve = AsyncMock(return_value=True)
+    scheduler = SimpleNamespace(
+        skip_alert_is_current=AsyncMock(
+            side_effect=lambda **asked: asked["generation"] == "g2"
+        )
+    )
+    with patch(
+        "backend.notifications.alerts._db",
+        return_value=make_db_client(resolve_alert_condition=resolve),
+    ), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ):
+        built = await _built([], conditions=[stale, current])
+
+    assert built is not None
+    assert [item.agent for item in built.data.attention] == ["Digest g2"]
+    assert built.attention_condition_ids == ["c-g2"]
+    resolve.assert_awaited_once_with(USER, stale.cause_key)
 
 
 @pytest.mark.asyncio

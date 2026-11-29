@@ -10,19 +10,25 @@ keep them worth reading live here:
 * **Two per day, hard cap.** Overflow folds into the Briefing. An alert channel
   that can flood is an alert channel people mute.
 * **Cancel solved problems.** A condition that clears during the debounce
-  window cancels the send.
+  window cancels the send. A schedule's skipped-runs alert is also checked
+  against its schedule right before it is sent or briefed (``still_current``).
 """
 
 import logging
 from datetime import datetime, timedelta, timezone
 
-from prisma.enums import NotificationType
+from prisma.enums import AlertCause, NotificationType
 from pydantic import BaseModel
 
-from backend.data.alerts import MaturedAlertPage
+from backend.data.alerts import AlertConditionDTO, MaturedAlertPage
 from backend.data.notifications import AlertData, AlertPrimary, NotificationEventModel
-from backend.notifications.alert_causes import SEVERITY, BaseCause, parse_cause
-from backend.util.clients import get_database_manager_async_client
+from backend.notifications.alert_causes import (
+    SEVERITY,
+    BaseCause,
+    parse_cause,
+    parse_schedule_skipped_key,
+)
+from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.logging import TruncatedLogger
 from backend.util.settings import Settings
 
@@ -89,9 +95,10 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
     Briefing when the cap is hit or alerts are switched off.
 
     Returns None when nothing should be emailed; in that case the conditions
-    have already been marked deferred, so the Briefing will carry them.
+    have already been marked deferred, so the Briefing will carry them, or
+    resolved, when no longer current.
     """
-    pending = await _db().get_pending_alert_conditions(user_id)
+    pending = await still_current(await _db().get_pending_alert_conditions(user_id))
     if not pending:
         return None
 
@@ -133,6 +140,46 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
         also_label="Also waiting" if rest else None,
     )
     return BuiltAlert(data=data, condition_ids=condition_ids)
+
+
+async def still_current(
+    conditions: list[AlertConditionDTO],
+) -> list[AlertConditionDTO]:
+    """The conditions still worth telling their owner; the rest are resolved.
+
+    A schedule's skipped-runs alert is current only while the schedule's
+    notice names its generation, raising or told. One a cleanup couldn't
+    withdraw, or one raised as its schedule changed or went, would tell the
+    owner something no longer true. One the scheduler can't answer for now
+    waits for the next pass, neither sent nor resolved."""
+    kept: list[AlertConditionDTO] = []
+    for condition in conditions:
+        current = await _is_current(condition)
+        if current:
+            kept.append(condition)
+        elif current is False:
+            await _db().resolve_alert_condition(condition.user_id, condition.cause_key)
+    return kept
+
+
+async def _is_current(condition: AlertConditionDTO) -> bool | None:
+    if condition.cause != AlertCause.SCHEDULE_SKIPPED:
+        return True
+    named = parse_schedule_skipped_key(condition.cause_key)
+    if named is None:
+        return True
+    schedule_id, generation = named
+    try:
+        return await get_scheduler_client().skip_alert_is_current(
+            schedule_id=schedule_id, user_id=condition.user_id, generation=generation
+        )
+    except Exception:
+        logger.warning(
+            f"Could not ask whether alert {condition.cause_key} is current; "
+            "it waits for the next pass",
+            exc_info=True,
+        )
+        return None
 
 
 async def mark_alert_sent(condition_ids: list[str]) -> None:

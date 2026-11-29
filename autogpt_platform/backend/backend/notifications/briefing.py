@@ -23,6 +23,7 @@ from backend.data.notifications import (
     NotificationEventModel,
 )
 from backend.notifications.alert_causes import SEVERITY, parse_cause
+from backend.notifications.alerts import still_current
 from backend.notifications.briefing_period import period_window
 from backend.notifications.gist import build_gist, fallback_gist
 from backend.util.clients import get_database_manager_async_client
@@ -63,7 +64,7 @@ async def build_briefing(
     """Assemble one user's briefing, or None when there is nothing to send."""
     window = period_window(frequency, timezone_name, now)
     agents = await _db().get_agent_period_stats(user_id, window.start, window.end)
-    conditions = await _db().get_briefing_alert_conditions(user_id)
+    conditions = await still_current(await _db().get_briefing_alert_conditions(user_id))
 
     if not agents and not conditions:
         # Never send empty — but a period with no runs can still carry an

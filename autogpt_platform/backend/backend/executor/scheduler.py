@@ -4408,19 +4408,24 @@ class Scheduler(AppService):
 
         Written only while what its runs are made of, and its notice, are as
         *fired* read them: one given other inputs or keys since would carry a
-        notice about ones it no longer has, and one a newer run already wrote
-        is that run's. A new name or time since changes neither. Returns
-        whether it was written, and True for a write sent again after its
-        answer was lost, so a retrying client can send it."""
+        notice about ones it no longer has, one a newer run already wrote is
+        that run's, and one a run started on since dates from before that run.
+        A new name or time since changes neither. Returns whether it was
+        written, and True for a write sent again after its answer was lost, so
+        a retrying client can send it."""
         if fired.schedule_id is None:
             return False
         fired_fields = _as_json(
             fired.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
         )
 
-        def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
+        def _notice_state(
+            notice: RunsSkipped | None,
+        ) -> tuple[str, str, bool] | None:
             """What the write compares the stored notice by."""
-            return (notice.generation, notice.state) if notice else None
+            if notice is None:
+                return None
+            return notice.generation, notice.state, notice.run_started
 
         def mark(info: GraphExecutionJobInfo) -> _NoticeChange:
             stored = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
@@ -4459,13 +4464,15 @@ class Scheduler(AppService):
         self, schedule_id: str, user_id: str, generation: str
     ) -> bool:
         """A run started: mark the notice ``withdrawing`` before its alert is
-        withdrawn, so it no longer stops a retell if the next step fails."""
+        withdrawn, so it no longer stops a retell if the next step fails, and
+        note the run, so a skip after it starts a new period."""
         return self._move_runs_skipped(
             schedule_id,
             user_id,
             generation,
             ("raising", "told", "withdrawing"),
             "withdrawing",
+            run_started=True,
         )
 
     @expose
@@ -4485,6 +4492,7 @@ class Scheduler(AppService):
         states: tuple[NoticeState, ...],
         to: NoticeState | None,
         forget: Sequence[str] = (),
+        run_started: bool = False,
     ) -> bool:
         """Move the notice of *generation* from one of *states* to *to*, less
         the replaced generations to *forget*, or drop it for None. A notice of
@@ -4501,6 +4509,7 @@ class Scheduler(AppService):
                     update={
                         "state": to,
                         "replaced": [g for g in notice.replaced if g not in forget],
+                        "run_started": notice.run_started or run_started,
                     }
                 )
                 if to
@@ -4511,6 +4520,26 @@ class Scheduler(AppService):
             return _NoticeChange(answer=True, write=True, notice=moved)
 
         return self._change_runs_skipped(schedule_id, user_id, move)
+
+    @expose
+    def skip_alert_is_current(
+        self, schedule_id: str, user_id: str, generation: str
+    ) -> bool:
+        """Whether a skipped-runs alert still tells its owner something true:
+        its schedule's notice names its generation, raising or told. The alert
+        engine asks right before it tells the owner (``still_current``), so an
+        alert a cleanup couldn't withdraw, or one raised as its schedule
+        changed or went, is resolved and never sent."""
+        try:
+            _, info = self._authorized_graph_job(schedule_id, user_id)
+        except (NotFoundError, NotAuthorizedError):
+            return False
+        notice = info.runs_skipped
+        return (
+            notice is not None
+            and notice.generation == generation
+            and notice.state in ("raising", "told")
+        )
 
     def _change_runs_skipped(
         self,
@@ -5933,6 +5962,7 @@ class SchedulerClient(AppServiceClient):
     confirm_runs_skipped = endpoint_to_async(Scheduler.confirm_runs_skipped)
     release_runs_skipped = endpoint_to_async(Scheduler.release_runs_skipped)
     clear_runs_skipped = endpoint_to_async(Scheduler.clear_runs_skipped)
+    skip_alert_is_current = endpoint_to_async(Scheduler.skip_alert_is_current)
     update_copilot_turn_cron = endpoint_to_async(Scheduler.update_copilot_turn_cron)
     # Graph-only typed list — for legacy callers that need GraphExecutionJobInfo.
     get_graph_execution_schedules = endpoint_to_async(

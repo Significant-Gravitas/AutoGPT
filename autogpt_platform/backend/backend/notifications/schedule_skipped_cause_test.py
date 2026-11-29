@@ -6,6 +6,7 @@ Library yet, so the fix is a new schedule.
 """
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -107,29 +108,61 @@ def test_a_replaced_step_warns_the_old_schedule_would_run_too():
     )
 
 
-@pytest.mark.asyncio
-async def test_the_alert_engine_sends_it_like_any_other_cause():
-    cause = _cause("key_removed", provider="Unreal Speech")
-    row = AlertConditionDTO(
-        id="c-1",
+def _row(cause: ScheduleSkippedCause, generation: str) -> AlertConditionDTO:
+    return AlertConditionDTO(
+        id=f"c-{generation}",
         user_id="user-1",
         cause=AlertCause.SCHEDULE_SKIPPED,
-        cause_key="schedule_skipped:sched-1",
+        cause_key=f"schedule_skipped:sched-1:{generation}",
         data=cause.model_dump(mode="json"),
         status=AlertConditionStatus.PENDING,
         created_at=datetime.now(tz=timezone.utc) - ALERT_DEBOUNCE - timedelta(1),
         sent_at=None,
         briefed_at=None,
     )
-    client = make_db_client(get_pending_alert_conditions=AsyncMock(return_value=[row]))
 
-    with patch("backend.notifications.alerts._db", return_value=client):
-        built = await build_alert_email("user-1", alerts_enabled=True)
+
+async def _email(rows: list[AlertConditionDTO], current: set[str]):
+    """The alert email for *rows*, the schedule's notice naming *current*."""
+    client = make_db_client(get_pending_alert_conditions=AsyncMock(return_value=rows))
+    scheduler = SimpleNamespace(
+        skip_alert_is_current=AsyncMock(
+            side_effect=lambda **asked: asked["generation"] in current
+        )
+    )
+    with patch("backend.notifications.alerts._db", return_value=client), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ):
+        return await build_alert_email("user-1", alerts_enabled=True), client
+
+
+@pytest.mark.asyncio
+async def test_the_alert_engine_sends_it_like_any_other_cause():
+    cause = _cause("key_removed", provider="Unreal Speech")
+    row = _row(cause, "g1")
+
+    built, _ = await _email([row], current={"g1"})
 
     assert built is not None
     assert built.data.primary.subject == cause.subject_line
     assert built.data.primary.cta_url.endswith(CTA)
     assert parse_cause(row.cause, row.data) == cause
+
+
+@pytest.mark.asyncio
+async def test_an_alert_its_schedule_no_longer_names_is_resolved_and_never_sent():
+    """A cleanup couldn't withdraw it, or it was raised as its schedule
+    changed or went: the email carries only the alert still current."""
+    replaced = _row(_cause("key_removed", provider="Unreal Speech"), "g1")
+    current = _row(_cause("inputs_invalid"), "g2")
+
+    built, client = await _email([replaced, current], current={"g2"})
+
+    assert built is not None and built.condition_ids == [current.id]
+    assert built.data.also == []
+    client.resolve_alert_condition.assert_awaited_once_with(
+        "user-1", replaced.cause_key
+    )
 
 
 def test_every_cause_has_a_model_and_a_severity():

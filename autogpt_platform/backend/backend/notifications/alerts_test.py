@@ -6,6 +6,7 @@ the Briefing rather than dropped.
 """
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,6 +24,7 @@ from backend.notifications.alerts import (
     build_alert_email,
     raise_alert,
     resolve_alert,
+    still_current,
 )
 from backend.notifications.conftest import make_db_client
 
@@ -62,6 +64,70 @@ LOW = LowBalanceCause(
     runs_out_label="9 Aug",
     scheduled_agents=4,
 )
+
+
+def _skipped(generation: str) -> AlertConditionDTO:
+    return AlertConditionDTO(
+        id=f"c-{generation}",
+        user_id=USER,
+        cause=AlertCause.SCHEDULE_SKIPPED,
+        cause_key=f"schedule_skipped:sched-1:{generation}",
+        data={},
+        status=AlertConditionStatus.PENDING,
+        created_at=datetime.now(tz=timezone.utc) - ALERT_DEBOUNCE,
+        sent_at=None,
+        briefed_at=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_runs_alert_its_schedule_no_longer_names_is_resolved():
+    """Asked of the scheduler right before the send: only the generation the
+    schedule's notice names, raising or told, still tells the owner
+    something true. No other cause is asked about."""
+    scheduler = SimpleNamespace(
+        skip_alert_is_current=AsyncMock(
+            side_effect=lambda **asked: asked["generation"] == "now"
+        )
+    )
+    client = make_db_client()
+    auth, current, stale = (
+        _condition(AlertCause.AUTH_EXPIRED, AUTH),
+        _skipped("now"),
+        _skipped("before"),
+    )
+    with patch("backend.notifications.alerts._db", return_value=client), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ):
+        kept = await still_current([auth, current, stale])
+
+    assert kept == [auth, current]
+    client.resolve_alert_condition.assert_awaited_once_with(USER, stale.cause_key)
+    assert [
+        call.kwargs for call in scheduler.skip_alert_is_current.await_args_list
+    ] == [
+        {"schedule_id": "sched-1", "user_id": USER, "generation": "now"},
+        {"schedule_id": "sched-1", "user_id": USER, "generation": "before"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_runs_alert_the_scheduler_cannot_answer_for_waits():
+    """Neither sent nor resolved: the next pass asks again."""
+    scheduler = SimpleNamespace(
+        skip_alert_is_current=AsyncMock(side_effect=ConnectionError("scheduler out"))
+    )
+    client = make_db_client(
+        get_pending_alert_conditions=AsyncMock(return_value=[_skipped("now")])
+    )
+    with patch("backend.notifications.alerts._db", return_value=client), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ):
+        built = await build_alert_email(USER, alerts_enabled=True)
+
+    assert built is None
+    client.resolve_alert_condition.assert_not_awaited()
+    client.mark_alert_conditions_deferred.assert_not_awaited()
 
 
 @pytest.mark.asyncio

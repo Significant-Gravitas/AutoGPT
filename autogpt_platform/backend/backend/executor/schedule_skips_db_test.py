@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from prisma.enums import AlertConditionStatus
+from prisma.enums import AlertCause, AlertConditionStatus
 from prisma.models import AlertCondition
 from pydantic import SecretStr
 
@@ -24,6 +24,7 @@ from backend.api.model import CreateGraph
 from backend.blocks.allquiet.incidents import AllQuietCreateIncidentBlock
 from backend.blocks.branching import ComparisonOperator, ConditionBlock
 from backend.blocks.io import AgentInputBlock
+from backend.data.alerts import raise_alert_condition
 from backend.data.execution import get_graph_executions
 from backend.data.graph import Graph, GraphModel, Link, Node
 from backend.data.model import APIKeyCredentials, CredentialsMetaInput
@@ -104,10 +105,9 @@ async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
 ):
     """The key comes back (a store that couldn't be read, say), and the next
     run starts: the alert still waiting out its debounce is withdrawn and
-    never sent. A skipped run whose confirm fails withdraws its alert itself,
-    as its schedule could have been deleted. One the scheduler stopped under
-    before its confirm leaves the alert, and the notice, written first, still
-    leads the next run to it."""
+    never sent. A skipped run whose confirm fails, or that the scheduler
+    stopped under before its confirm, leaves the alert, and the notice,
+    written first, still leads the next run to it."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         key = schedule.input_credentials[field]
         stored_key = await store.get_creds_by_id(owner, key.id)
@@ -134,11 +134,7 @@ async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
             "told" if confirm == "answers" else "raising"
         )
         assert [row.status for row in await _alerts(owner)] == [
-            (
-                AlertConditionStatus.RESOLVED
-                if confirm == "fails"
-                else AlertConditionStatus.PENDING
-            )
+            AlertConditionStatus.PENDING
         ]
 
         await store.add_creds(owner, stored_key)
@@ -158,10 +154,9 @@ async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
 async def test_a_confirm_whose_answers_were_all_lost_still_tells_the_owner(
     server: SpinTestServer,
 ):
-    """The confirm marks the notice told and every answer to it is lost, so
-    the run withdraws its alert, as its schedule could have been deleted
-    under it. The next run, failing the same way, finds the notice told with
-    no live alert, raises it again, and its owner is emailed once."""
+    """The confirm marks the notice told and every answer to it is lost. The
+    run leaves its alert, which the notice names, so its owner is emailed
+    once, and the next run, failing the same way, tells them nothing more."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         await store.delete_creds_by_id(owner, schedule.input_credentials[field].id)
         with patch(
@@ -173,16 +168,54 @@ async def test_a_confirm_whose_answers_were_all_lost_still_tells_the_owner(
         assert skipped.runs_skipped is not None
         assert skipped.runs_skipped.state == "told"
         assert [row.status for row in await _alerts(owner)] == [
-            AlertConditionStatus.RESOLVED
-        ]
-
-        await _fire(owner, graph)
-
-        assert [row.status for row in await _alerts(owner)] == [
             AlertConditionStatus.PENDING
         ]
+
         [email] = await _flush_alerts(owner)
         assert email.data.primary.subject.endswith("the key it used was removed")
+        await _fire(owner, graph)
+
+        assert await _flush_alerts(owner) == []
+        assert [row.status for row in await _alerts(owner)] == [
+            AlertConditionStatus.SENT
+        ]
+
+
+@pytest.mark.parametrize(
+    "out_of_date", ["for a generation the notice doesn't name", "after a delete"]
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_alert_raised_out_of_step_with_its_notice_is_never_sent(
+    server: SpinTestServer, out_of_date: str
+):
+    """A raise that lands after a cleanup withdrew its generation, or after
+    the schedule was deleted: the alert pass asks the scheduler first,
+    resolves the alert, and sends nothing about it."""
+    async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
+        await store.delete_creds_by_id(owner, schedule.input_credentials[field].id)
+        await _fire(owner, graph)
+        [told] = await _alerts(owner)
+        if out_of_date == "after a delete":
+            await get_scheduler_client().delete_schedule(
+                schedule_id=schedule.id, user_id=owner
+            )
+            late_key = told.causeKey
+        else:
+            late_key = f"schedule_skipped:{schedule.id}:{uuid.uuid4().hex}"
+        await raise_alert_condition(
+            owner, AlertCause.SCHEDULE_SKIPPED, late_key, dict(told.data)
+        )
+
+        emails = await _flush_alerts(owner)
+
+        statuses = {row.causeKey: row.status for row in await _alerts(owner)}
+        assert statuses[late_key] == AlertConditionStatus.RESOLVED
+        if out_of_date == "after a delete":
+            assert emails == []
+        else:
+            [email] = emails
+            assert email.data.also == []
+            assert statuses[told.causeKey] == AlertConditionStatus.SENT
 
 
 @pytest.mark.parametrize("lost", ["mark_runs_skipped", "confirm_runs_skipped"])

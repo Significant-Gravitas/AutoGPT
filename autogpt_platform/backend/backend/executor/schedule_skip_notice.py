@@ -33,6 +33,8 @@ class RunsSkipped(BaseModel):
     state: NoticeState
     # The generations it replaced whose alerts aren't withdrawn yet.
     replaced: list[str] = []
+    # A run started since it was written, so the next skip starts a new period.
+    run_started: bool = False
 
     @field_validator("state", mode="before")
     @classmethod
@@ -61,7 +63,3 @@ def skipped_runs_view(notice: RunsSkipped | None) -> SkippedRunsView | None:
         )
     except ValidationError:
         return None
-
-
-def alert_key(schedule_id: str, generation: str) -> str:
-    return f"schedule_skipped:{schedule_id}:{generation}"
