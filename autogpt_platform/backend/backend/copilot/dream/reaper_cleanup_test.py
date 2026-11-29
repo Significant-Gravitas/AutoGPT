@@ -643,13 +643,15 @@ def _scale_the_budget(
 
 async def _reap_until(done: Callable[[], bool], *, guard: float = 5) -> None:
     """Run the reaper until *done*, ``_MOST_RUNS`` times at most, each run
-    under a *guard* only a hang would reach. A loaded runner fits fewer rows
-    in a run, so a test that scales the budget down checks the order the
-    rows are tried in, not how many runs that took."""
+    under a *guard* only a hang would reach, and fail if *done* still isn't.
+    A loaded runner fits fewer rows in a run, so a test that scales the
+    budget down checks the order the rows are tried in, not how many runs
+    that took."""
     for _ in range(_MOST_RUNS):
         if done():
             return
         await asyncio.wait_for(reap_expired_passes(), guard)
+    assert done(), f"condition not reached in {_MOST_RUNS} runs"
 
 
 def _hang_the_release_of_the_hold(mocker) -> None:

@@ -9,7 +9,7 @@ from asyncio import open_connection
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import cache
-from typing import Any, Self, TypeVar
+from typing import Any, NoReturn, Self, TypeVar
 from unittest.mock import patch
 
 from backend.data import redis_client
@@ -108,10 +108,13 @@ def run_on_a_controlled_clock(coro: Coroutine[Any, Any, T]) -> T:
     count fake seconds. A sleep of 0.95 s under a 1 s timeout then ends first
     however long the runner holds the thread, where on the real clock both
     can come due while it is held, and the timeout cuts a call that was in
-    time; and a hang reaches its test's cap at once. Only for code that waits
-    on its own timers and in-memory fakes: a wait under a timeout for a
-    thread or a socket is cut at once, the clock jumping to the timeout while
-    they work.
+    time; and a hang reaches its test's cap at once.
+
+    Only for code that waits on its own timers and in-memory fakes, since the
+    clock jumps past work it cannot see. So the loop refuses
+    ``run_in_executor`` (``asyncio.to_thread`` and DNS lookups with it), and
+    raises rather than blocks when nothing is scheduled to wake it: give every
+    wait a cap. A socket waited on under a timeout is still cut at once.
 
     What *coro* leaves running is cancelled and the loop closed, as
     ``asyncio.run`` does, but the thread's event loop stays set, so the async
@@ -122,7 +125,8 @@ def run_on_a_controlled_clock(coro: Coroutine[Any, Any, T]) -> T:
 
 
 class _ControlledClockLoop(asyncio.SelectorEventLoop):
-    """An event loop that tells the time by its ``_SkipAheadSelector``."""
+    """An event loop that tells the time by its ``_SkipAheadSelector``, and
+    runs nothing on a thread, whose work its clock would jump past."""
 
     def __init__(self) -> None:
         self._skipping = _SkipAheadSelector()
@@ -130,6 +134,14 @@ class _ControlledClockLoop(asyncio.SelectorEventLoop):
 
     def time(self) -> float:
         return self._skipping.now
+
+    def run_in_executor(
+        self, executor: object, func: object, *args: object
+    ) -> NoReturn:
+        raise RuntimeError(
+            "No threads on a controlled clock: it jumps to its next timer while "
+            "they work, so a timeout around one fires at once"
+        )
 
 
 class _SkipAheadSelector(selectors.DefaultSelector):
@@ -145,8 +157,12 @@ class _SkipAheadSelector(selectors.DefaultSelector):
         self, timeout: float | None = None
     ) -> list[tuple[selectors.SelectorKey, int]]:
         if timeout is None:
-            # No timer to move to: only another thread can wake the loop.
-            return super().select(None)
+            # No timer to move to, and no thread to wake the loop: it would
+            # block for good.
+            raise RuntimeError(
+                "Nothing is scheduled to wake the controlled clock's loop: the "
+                "coroutine waits for something no timer ends; give it a cap"
+            )
         events = super().select(0)
         if not events:
             self.now += timeout

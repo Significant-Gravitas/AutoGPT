@@ -32,6 +32,7 @@ from .reaper import (
     REAP_GRACE_SECONDS,
     REAPER_ROW_LIMIT,
     SCAN_TTL_SECONDS,
+    ReaperRun,
     reap_expired_passes,
 )
 from .reaper_cleanup_test import _MOST_RUNS, _reap_until, _scale_the_budget
@@ -55,23 +56,23 @@ def charges(mocker) -> AsyncMock:
 
 
 class TestARowWhoseAttemptHangs:
-    async def test_leaves_the_rows_behind_it_their_turn_in_the_same_run(
+    def test_leaves_the_rows_behind_it_their_turn_in_the_same_run(
         self, mocker, fake_dream_db, fake_dream_redis, charges
     ):
         """Five pending cleanups whose state read never answers, marked before
         a healthy one with a landed phase. Each hanging attempt is cut after
         its own few seconds, not the rest of the run's time, so the healthy
-        cleanup is reached in the first run and charged once. The five cuts
-        take half a second of a 6 s run, so a loaded runner still gets there;
-        an attempt that ran to the end of the run would not."""
-        _scale_the_budget(mocker, budget=6.0, release=0.02, reserve=0.1)
+        cleanup is reached in the first run and charged once. On a controlled
+        clock, so a runner too slow to do the healthy row's work within its
+        0.1 s attempt cannot cut it."""
+        _scale_the_budget(mocker, budget=1.0, release=0.02, reserve=0.1)
         mocker.patch.object(reaper_mod, "ROW_ATTEMPT_SECONDS", 0.1)
         stuck = [f"stuck{index}" for index in range(5)]
         _pending(fake_dream_db, [*stuck, "healthy"])
-        await _consolidate_landed("healthy")
+        run_on_a_controlled_clock(_consolidate_landed("healthy"))
         tried = _hang_the_state_read_of(mocker, *stuck)
 
-        run = await asyncio.wait_for(reap_expired_passes(), 30)
+        run = run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 5))
 
         assert tried == [*stuck, "healthy"]
         assert run.outcomes == {"out_of_budget": 5, "cleaned": 1}
@@ -82,16 +83,18 @@ class TestARowWhoseAttemptHangs:
 
 
 class TestASlowCleanup:
-    async def test_reaches_its_charge_and_clears_its_mark(
+    def test_reaches_its_charge_and_clears_its_mark(
         self, mocker, fake_dream_db, fake_dream_redis, charges
     ):
         """Every bound scaled to a tenth: the state read takes 4 s of its 5,
         and the write that clears the mark 9 s of its 10. Neither runs over,
         and the write comes after the 12 s attempt, on a bound of its own: one
-        charge, the state gone, the mark cleared, in the first run."""
+        charge, the state gone, the mark cleared, in the first run. On a
+        controlled clock, so a runner that holds the loop cannot push a call
+        past its bound."""
         _scale_every_bound(mocker, 0.1)
         _pending(fake_dream_db, ["slow"])
-        await _consolidate_landed("slow")
+        run_on_a_controlled_clock(_consolidate_landed("slow"))
         write = fake_dream_db.update_dream_pass
         read = cleanup_mod.read_state
 
@@ -106,7 +109,7 @@ class TestASlowCleanup:
         mocker.patch.object(fake_dream_db, "update_dream_pass", slow_write)
         mocker.patch.object(cleanup_mod, "read_state", slow_read)
 
-        run = await asyncio.wait_for(reap_expired_passes(), 10)
+        run = run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 10))
 
         assert run.outcomes == {"cleaned": 1}
         assert _charged(charges) == ["consolidate"]
@@ -150,49 +153,60 @@ class TestASlowCleanup:
         assert calls == ["cancel", "status"]
         assert fake_dream_db.rows["slow-provider"]["cleanup_pending_at"] is None
 
-    async def test_whose_billing_gate_answers_slowly_charges_once_and_finishes(
+    def test_whose_billing_gate_answers_slowly_charges_once_and_finishes(
         self, mocker, fake_dream_db, fake_dream_redis, charges
     ):
         """Codex's probe, every bound scaled to a tenth: an earlier cleanup
         set the pass's billing gate and stopped before its phase's claim; the
         state read takes 4 s, and each Redis command on the gate 4.5 s. Read
         before it is set, the gate costs the retry one command, not two: one
-        charge and the mark cleared in the first run, nothing left after."""
+        charge and the mark cleared in the first run, nothing left after. On a
+        controlled clock, so a runner that holds the loop cannot push the state
+        read past its bound."""
         _scale_every_bound(mocker, 0.1)
         _pending(fake_dream_db, ["gated"])
-        await _consolidate_landed("gated")
-        assert await claim_per_phase_charging("gated")
+        run_on_a_controlled_clock(_consolidate_landed("gated"))
+        assert run_on_a_controlled_clock(claim_per_phase_charging("gated"))
         _slow_the_gate(mocker, fake_dream_redis, "gated", seconds=0.45)
         _slow_the_state_read(mocker, seconds=0.4)
 
-        runs = [await asyncio.wait_for(reap_expired_passes(), 10) for _ in range(3)]
+        runs = [
+            run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(), 10))
+            for _ in range(3)
+        ]
 
         assert [run.outcomes for run in runs] == [{"cleaned": 1}, {}, {}]
         assert _charged(charges) == ["consolidate"]
         assert fake_dream_db.rows["gated"]["cleanup_pending_at"] is None
 
-    async def test_whose_billing_gate_outlasts_the_attempt_is_charged_anyway(
+    def test_whose_billing_gate_outlasts_the_attempt_is_charged_anyway(
         self, mocker, fake_dream_db, fake_dream_redis, charges
     ):
         """Every bound scaled to a tenth: the state read takes 4 s and the
         gate's read 9 s, past the 12 s attempt. The charge runs on after the
         cut and charges the phase; the next run, cut the same way, charges
-        nothing again, and the mark waits for a run the gate answers in."""
+        nothing again, and the mark waits for a run the gate answers in. On a
+        controlled clock, so a runner that holds the loop cannot push the state
+        read past its bound; each run's charge is waited for on its loop."""
         _scale_every_bound(mocker, 0.1)
         _pending(fake_dream_db, ["gated"])
-        await _consolidate_landed("gated")
-        assert await claim_per_phase_charging("gated")
+        run_on_a_controlled_clock(_consolidate_landed("gated"))
+        assert run_on_a_controlled_clock(claim_per_phase_charging("gated"))
         _slow_the_gate(mocker, fake_dream_redis, "gated", seconds=0.9)
         _slow_the_state_read(mocker, seconds=0.4)
 
-        first = await asyncio.wait_for(reap_expired_passes(), 10)
-        await asyncio.wait_for(asyncio.gather(*batch_costs_mod._CHARGES_IN_FLIGHT), 5)
+        async def a_run_and_its_charge() -> ReaperRun:
+            run = await asyncio.wait_for(reap_expired_passes(), 10)
+            charging = asyncio.gather(*batch_costs_mod._CHARGES_IN_FLIGHT)
+            await asyncio.wait_for(charging, 5)
+            return run
+
+        first = run_on_a_controlled_clock(a_run_and_its_charge())
 
         assert first.outcomes == {"out_of_budget": 1}
         assert _charged(charges) == ["consolidate"]
 
-        second = await asyncio.wait_for(reap_expired_passes(), 10)
-        await asyncio.wait_for(asyncio.gather(*batch_costs_mod._CHARGES_IN_FLIGHT), 5)
+        second = run_on_a_controlled_clock(a_run_and_its_charge())
 
         assert second.outcomes == {"out_of_budget": 1}
         assert _charged(charges) == ["consolidate"]
@@ -244,7 +258,7 @@ class TestASlowCleanup:
 
 
 class TestAScanCycle:
-    async def test_tries_every_open_row_once_before_any_twice(
+    def test_tries_every_open_row_once_before_any_twice(
         self, mocker, fake_dream_db, fake_dream_redis
     ):
         """Nine open rows whose stop write never answers, the oldest lapses,
@@ -252,7 +266,9 @@ class TestAScanCycle:
         twice before every row was tried once, and the healthy row is closed.
         Every other write to the stuck rows lands, and none is made: their
         lease and their last write are their pass's alone. The reaper runs
-        until some row is tried again, however few rows a run fits."""
+        until some row is tried again, however few rows a run fits, on a
+        controlled clock, so a runner too slow to close the healthy row
+        within its 0.1 s attempt cannot cut it."""
         _scale_the_budget(mocker, budget=0.6, release=0.02, reserve=0.1)
         mocker.patch.object(reaper_mod, "ROW_ATTEMPT_SECONDS", 0.1)
         stuck = [f"stuck{index}" for index in range(9)]
@@ -264,7 +280,7 @@ class TestAScanCycle:
         before = {pass_id: dict(fake_dream_db.rows[pass_id]) for pass_id in stuck}
         tried = _hang_the_stop_of(mocker, fake_dream_db, *stuck)
 
-        await _reap_until(lambda: len(tried) > len(rows))
+        run_on_a_controlled_clock(_reap_until(lambda: len(tried) > len(rows)))
 
         assert len(tried) > len(rows), "every row tried, and some again"
         assert tried[: len(rows)] == rows, "none tried twice before all once"
@@ -327,13 +343,16 @@ class TestAScanCycle:
 
         await asyncio.wait_for(reap_expired_passes(), 10)
         assert _charged(charges) == []
-        await _reap_until(lambda: len(tried) > len(locked), guard=10)
+        await _reap_until(
+            lambda: fake_dream_db.rows["healthy"]["cleanup_pending_at"] is None,
+            guard=10,
+        )
 
         assert tried[: len(locked) + 1] == [*locked, "healthy"]
         assert _charged(charges) == ["consolidate"]
         assert fake_dream_db.rows["healthy"]["cleanup_pending_at"] is None
 
-    async def test_lets_no_arrival_delay_a_row_it_started_with(
+    def test_lets_no_arrival_delay_a_row_it_started_with(
         self, mocker, fake_dream_db, fake_dream_redis
     ):
         """Five open rows whose stop write never answers and a healthy one are
@@ -342,7 +361,9 @@ class TestAScanCycle:
         cycle, so the healthy row is closed once the five have had their
         turn, and every row the cycle started with is tried before any
         arrival. The reaper runs until the cycle's rows were all tried,
-        however many runs that takes."""
+        however many runs that takes, on a controlled clock, so a runner too
+        slow to close the healthy row within its 0.1 s attempt cannot cut
+        it."""
         _scale_the_budget(mocker, budget=0.6, release=0.02, reserve=0.1)
         mocker.patch.object(reaper_mod, "ROW_ATTEMPT_SECONDS", 0.1)
         stuck = [f"stuck{index}" for index in range(5)]
@@ -366,8 +387,11 @@ class TestAScanCycle:
                     seconds=REAP_GRACE_SECONDS + 2 - index
                 )
                 arrivals.append(pass_id)
-            await asyncio.wait_for(reap_expired_passes(now=now), 5)
+            run_on_a_controlled_clock(asyncio.wait_for(reap_expired_passes(now=now), 5))
 
+        assert (
+            len(tried) >= len(started_with) + 2
+        ), f"the cycle's rows not all tried in {_MOST_RUNS} runs"
         assert fake_dream_db.rows["healthy"]["status"] is DreamPassStatus.EXPIRED
         first_cycle = started_with + arrivals[:2]
         assert tried[: len(first_cycle)] == first_cycle
