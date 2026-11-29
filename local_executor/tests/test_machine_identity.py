@@ -1310,9 +1310,10 @@ def test_a_first_file_that_could_never_be_read_leaves_the_second_files_id(
     seed = machine_identity.stored_seed()
     assert first == machine_identity.derive_machine_id(OTHER_LINUX_MACHINE_ID, seed)
     assert _start(tmp_path, "second.log") == first
-    # And it is the second file the ID is kept for.
-    assert str(second_file) in _kept().read_text(encoding="utf-8")
-    assert str(first_file) not in _kept().read_text(encoding="utf-8")
+    # And it is the second file the ID is kept for. (Read as JSON: a
+    # Windows path's backslashes are written doubled in the file.)
+    kept_for = [entry["path"] for entry in json.loads(_kept().read_text(encoding="utf-8"))["files"]]
+    assert kept_for == [str(second_file)]
 
 
 def test_a_shut_second_file_is_not_asked_while_the_first_can_be_read(
@@ -1334,6 +1335,28 @@ def test_a_shut_second_file_is_not_asked_while_the_first_can_be_read(
     assert _start(tmp_path, "second.log") == machine_identity.derive_machine_id(
         LINUX_MACHINE_ID, seed
     )
+
+
+def test_a_shut_second_file_is_not_asked_while_the_first_holds_no_identifier(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The read stops at the first file that holds anything, an identifier
+    or not: systemd's `uninitialized`, say, which is no identifier. The
+    computer's ID is then the one it has without one. Shutting the second
+    file, which that read never got to, brought back the ID once kept for
+    it: a file the answer didn't come from changed the computer's ID."""
+    first_file, second_file = _two_identifier_files(monkeypatch, tmp_path)
+    first_file.unlink()
+    from_the_second = _start(tmp_path, "first.log")
+    seed = machine_identity.stored_seed()
+    assert from_the_second == machine_identity.derive_machine_id(OTHER_LINUX_MACHINE_ID, seed)
+
+    first_file.write_text("uninitialized\n", encoding="utf-8")
+    without_one = _start(tmp_path, "second.log")
+    assert without_one == machine_identity.derive_machine_id(None, seed)
+
+    _may_no_longer_be_read(monkeypatch, second_file)
+    assert _start(tmp_path, "third.log") == without_one
 
 
 def test_a_file_written_again_while_it_is_read_has_no_id_kept_for_it(

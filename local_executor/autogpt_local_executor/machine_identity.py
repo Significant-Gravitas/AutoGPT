@@ -350,14 +350,14 @@ def own_machine_id() -> str:
         ) from exc
     seed = stored_seed()
     canonical = canonical_os_identifier(identifier)
-    if canonical is None:
-        return _kept_for_a_file_shut_since(seed) or derive_machine_id(None, seed)
     # Linux keeps the identifier in more than one file, and they can hold
     # two. The ID is from the first one read, so a later file's identifier
     # doesn't take its place while that first file is only shut.
-    kept = _kept_for_a_file_shut_since(seed, looked_in_first=True)
+    kept = _kept_for_a_file_shut_since(seed)
     if kept is not None:
         return kept
+    if canonical is None:
+        return derive_machine_id(None, seed)
     machine_id = derive_machine_id(canonical, seed)
     _keep_for_its_file(canonical, machine_id, seed)
     return machine_id
@@ -499,20 +499,22 @@ def _keep_for_its_file(canonical: str, machine_id: str, seed: bytes) -> None:
         logger.debug("The machine ID couldn't be kept for its identifier's file: %s", exc)
 
 
-def _kept_for_a_file_shut_since(seed: bytes, *, looked_in_first: bool = False) -> str | None:
+def _kept_for_a_file_shut_since(seed: bytes) -> str | None:
     """The ID kept for an identifier file that is there, that this account
     may not read, and that is as it was when an earlier start read it. None
     when there is no such file, which is every start on macOS and Windows,
     and on Linux every start whose identifier files are absent, readable,
     or were never read.
 
-    With `looked_in_first`, only for a file looked in before the one this
-    start's identifier is from: a shut file that comes after it never was
-    where the identifier came from."""
+    Only for a file looked in before the one this start's read stopped at:
+    the first that can be read and holds anything, an identifier or not
+    (systemd's `uninitialized`). A shut file that comes after that one is
+    not where this start's answer came from, so what becomes of it changes
+    nothing."""
     try:
         shut = []
         for file in platform_info.machine_identifier_files():
-            if looked_in_first and file.content:
+            if file.content:
                 break
             if file.content is None and file.written is not None:
                 shut.append(file)
