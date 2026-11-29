@@ -239,6 +239,48 @@ def test_the_download_does_not_carry_computer_uses_driver() -> None:
     assert "cua_driver" not in (PINS / "autogpt-shim.spec").read_text(encoding="utf-8")
 
 
+def test_a_package_with_no_licence_text_stops_the_build(tmp_path: Path) -> None:
+    """The download hands every package on, and their licences ask for
+    their notice to go with them. A wheel that ships none (two of pyobjc's)
+    has its text kept beside the pins; a package with neither must not go
+    out with only its name."""
+    build = _build_script()
+    if not (ROOT.parent / "LICENSE").is_file():
+        pytest.skip("this copy of the package has no repository around it")
+    shipped = tmp_path / "LICENSE-of-a-wheel.txt"
+    shipped.write_text("a wheel's own licence\n", encoding="utf-8")
+    folder = tmp_path / "autogpt-shim"
+    folder.mkdir()
+
+    build.add_licences(folder, {"some-wheel-1.0": [str(shipped)], "pyobjc-core-13.1": []})
+
+    assert (folder / "LICENSE").is_file()
+    assert (folder / "licenses" / "some-wheel-1.0" / shipped.name).is_file()
+    kept = (folder / "licenses" / "pyobjc-core-13.1" / "License.txt").read_text(encoding="utf-8")
+    assert "Permission is hereby granted" in kept
+    assert "Ronald Oussoren" in kept
+    another = tmp_path / "another"
+    another.mkdir()
+    with pytest.raises(SystemExit, match="No licence text for unknown-wheel-2.0"):
+        build.add_licences(another, {"unknown-wheel-2.0": []})
+
+
+def test_each_kept_licence_text_is_for_a_version_the_build_pins() -> None:
+    """Kept by name and version, so that a new version of the package has
+    its licence looked at again and an old text isn't handed on with it."""
+    locked = (PINS / "requirements.txt").read_text(encoding="utf-8")
+    pinned = {
+        f"{name.lower()}-{version}"
+        for name, version in re.findall(r"^([A-Za-z0-9._-]+)==(\S+)", locked, re.MULTILINE)
+    }
+    kept = sorted(path.name for path in (PINS / "notices").iterdir())
+
+    assert kept
+    for package in kept:
+        assert package in pinned, f"{package} is not a version requirements.txt pins"
+        assert any((PINS / "notices" / package).iterdir()), package
+
+
 def test_a_linux_build_is_run_where_there_is_no_python() -> None:
     """In images pinned by digest, the oldest C library the build supports
     among them."""

@@ -8,7 +8,7 @@ This file guides coding agents working in `local_executor/`. It holds `autogpt-s
 - Set up: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 - Test: `.venv/bin/python -m pytest tests/`. CI (`.github/workflows/local-executor-ci.yml`) runs the tests on Linux, macOS and Windows with Python 3.11 and 3.12.
 - Lint and format with Ruff: `ruff check .` and `ruff format .`. Black does not run here. Types: `mypy autogpt_local_executor`.
-- Releases are standalone downloads that run with no Python on the computer (`docs/RELEASE_RUNBOOK.md`). With uv on `PATH`, `python scripts/build_standalone.py --out dist` builds one for this machine and `python scripts/check_standalone.py dist/autogpt-shim-*.tar.gz` runs it. CI builds and runs all five on every change.
+- Releases are standalone downloads that run with no Python on the computer (`docs/RELEASE_RUNBOOK.md`). With uv on `PATH`, `python scripts/build_standalone.py --out dist` builds one for this machine and `python scripts/check_standalone.py dist/autogpt-shim-*.tar.gz` runs it (the archive is a `.zip` on Windows). CI builds and runs all five on every change.
 
 ## How it fits with the platform
 

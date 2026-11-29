@@ -88,7 +88,8 @@ see; without it a capture shows only the wallpaper and menu bar).
 
 The shim runs its own cua-driver, so both permissions belong to the app that
 runs the shim: the terminal you start it from, or, for the autostart service,
-the Python that runs it. It doesn't use a CuaDriver.app you may have
+the Python that runs it (`autogpt-shim` itself, for the standalone download,
+which has no Python). It doesn't use a CuaDriver.app you may have
 installed for other tools (see [CUA_DRIVER.md](CUA_DRIVER.md#how-the-driver-runs)).
 
 `autogpt-shim doctor` reports both permissions and asks macOS to show the

@@ -28,7 +28,7 @@ archive's SHA-256:
 Each archive holds one folder, `autogpt-shim/`: the program
 (`autogpt-shim`, `autogpt-shim.exe` on Windows), an `_internal` folder
 with the packages it needs and a Python to run them, and the licences of
-everything inside. A download is 20 to 25 MB.
+everything inside. A download is 18 to 23 MB.
 
 What is not inside:
 
@@ -87,8 +87,9 @@ before approving (step 2 of a release, below).
 ### Signing (not set up yet)
 
 The builds carry no publisher's signature. Until they do, the downloads
-are for the setup card's install command, which fetches them with `curl`
-or PowerShell, and not for a download button in a browser.
+are for fetching with a script (`curl`, PowerShell), as the setup card's
+install command is to do once it installs them (step 4 of a release), and
+not for a download button in a browser.
 
 - **macOS:** an Apple Developer Program membership covers it. Its
   account holder makes a "Developer ID Application" certificate; the
@@ -170,8 +171,9 @@ The workflow does three things, one after the other:
   then makes the pre-release with the archives and `SHA256SUMS`.
 
 Before approving, the reviewer opens the run and confirms two things:
-the commit it runs on is one of `dev`'s (the run's page names the
-commit; `git branch -r --contains <commit>` lists `origin/dev`), and
+the commit it runs on is one of `dev`'s or `master`'s (the run's page
+names the commit; `git branch -r --contains <commit>` lists `origin/dev`
+or `origin/master`), and
 the `check` and `build` jobs are this repository's own and green.
 Approving is what publishes.
 
@@ -201,8 +203,12 @@ compare `Get-FileHash` with `SHA256SUMS`, `Expand-Archive` it, and run
 ### 4. Point the platform's install at the release
 
 The platform's Local PC setup names what it installs: the build whose
-protocol that deployment speaks. Change it to this release's archives,
-each with its SHA-256 from `SHA256SUMS`, in a pull request, with the
+protocol that deployment speaks. It does not install these downloads
+yet. It installs the package from its source, which needs a Python or a
+tool that fetches one. Having it fetch a release's archive for the
+computer, checked against its SHA-256 from `SHA256SUMS`, is a change
+still to be made (SECRT-3815); after it, a release is put in front of
+people by moving those names and hashes in a pull request, with the
 README's install section. Until that merges and deploys, people still
 install what the setup card named before.
 

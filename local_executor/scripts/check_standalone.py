@@ -31,8 +31,8 @@ from pathlib import Path
 
 from build_standalone import NAME, PYTHON, ROOT, TARGETS
 
-# The download's size, which the setup card's one command fetches. The
-# builds are 20 to 25 MB; computer use's driver, which is larger than that
+# The download's size, which the setup card's command is to fetch. The
+# builds are 18 to 23 MB; computer use's driver, which is larger than that
 # on its own, is not part of them.
 MAX_MEGABYTES = 32.0
 
@@ -152,7 +152,33 @@ def hostile_environment(scratch: Path) -> tuple[dict[str, str], dict[str, str], 
         APPDATA=str(home / "AppData" / "Roaming"),
         LOCALAPPDATA=str(home / "AppData" / "Local"),
     )
+    if sys.platform != "win32":
+        at_home["PATH"] = str(_no_service_manager(scratch)) + os.pathsep + env.get("PATH", "")
     return env, at_home, work, marker
+
+
+def _no_service_manager(scratch: Path) -> Path:
+    """A folder to put first on PATH, with a `launchctl` and a `systemctl`
+    that say no service is there and write down what they were asked.
+
+    A home folder of its own doesn't keep `install` from this account's
+    services: on macOS it asks launchd, by the account's own ID, about a
+    service under the shim's earlier label, and unloads one it finds. On a
+    developer's Mac that would stop a shim they run."""
+    folder = scratch / "no-service-manager"
+    folder.mkdir()
+    asked = scratch / "service-manager-asked"
+    for name in ("launchctl", "systemctl"):
+        stand_in = folder / name
+        stand_in.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"{name} $*\" >> '{asked}'\n"
+            "echo 'Could not find service' >&2\n"
+            "exit 113\n",
+            encoding="utf-8",
+        )
+        stand_in.chmod(0o755)
+    return folder
 
 
 def run(command: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -247,6 +273,17 @@ def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path
             " -m autogpt_local_executor" not in entry,
             f"{where}: the autostart entry has no `-m autogpt_local_executor`",
         )
+    asked = scratch / "service-manager-asked"
+    asked_for = asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
+    if system == "macos":
+        # It asks launchd about its earlier label, and is told there is none.
+        expect(
+            bool(asked_for) and all(line.startswith("launchctl print ") for line in asked_for),
+            f"{where}: install asked only the stand-in for launchd, and unloaded nothing "
+            f"({asked_for})",
+        )
+    else:
+        expect(not asked_for, f"{where}: install ran no service manager ({asked_for})")
 
     unnamed = run([shim, "--packaged-helper", "no-such-helper"], env=env, cwd=work)
     expect(unnamed.returncode == 2, f"{where}: a helper it doesn't have is refused")
@@ -347,7 +384,7 @@ def main() -> None:
             f"{NAME}/licenses holds Python's licence and the packages'",
         )
         empty = [path.name for path in (folder / "licenses").iterdir() if not any(path.iterdir())]
-        expect(not empty, f"{NAME}/licenses has something for every package (none for {empty})")
+        expect(not empty, f"{NAME}/licenses has a licence for every package (none for {empty})")
         check_on_this_machine(folder, version, system, scratch)
         for image in args.container:
             check_in_container(folder, version, image)

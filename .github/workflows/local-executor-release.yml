@@ -183,7 +183,7 @@ jobs:
           {
             echo "The Local PC executor (\`autogpt-shim\`) $VERSION, as downloads that need no Python."
             echo
-            echo "Experimental. The AutoGPT platform's \"Connect a Computer\" card gives the command that installs the build for your computer; these files are what it fetches. \`SHA256SUMS\` lists each file's SHA-256."
+            echo "Experimental. Each archive holds one folder: unpack it and run \`autogpt-shim\` inside (\`autogpt-shim.exe\` on Windows). \`SHA256SUMS\` lists each file's SHA-256. The AutoGPT platform's \"Connect a Computer\" card does not install these yet."
             echo
             echo "The builds are not signed with a publisher's certificate yet, so a file downloaded with a browser is held back by macOS Gatekeeper and Windows SmartScreen."
           } > notes.md

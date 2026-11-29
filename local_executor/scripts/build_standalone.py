@@ -33,6 +33,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STANDALONE = ROOT / "packaging" / "standalone"
+# Licence texts of packages whose wheels ship none (add_licences).
+NOTICES = STANDALONE / "notices"
 NAME = "autogpt-shim"
 
 # The Python inside the build, as uv names it. uv checks the download
@@ -180,7 +182,6 @@ while wanted:
             wanted.append(requirement.name)
 
 licences = {}
-declared = {}
 for name, found in sorted(seen.items()):
     files = [
         str(found.locate_file(file))
@@ -189,20 +190,10 @@ for name, found in sorted(seen.items()):
         and any(word in file.name.upper() for word in ("LICEN", "COPYING", "NOTICE", "AUTHORS"))
     ]
     licences[f"{name}-{found.version}"] = files
-    lines = [f"{key}: {value}" for key in ("Name", "Version", "License-Expression", "License",
-             "Author", "Author-email", "Home-page") for value in found.metadata.get_all(key) or []]
-    lines += [f"Classifier: {value}" for value in found.metadata.get_all("Classifier") or []
-              if value.startswith("License")]
-    lines += [f"Project-URL: {value}" for value in found.metadata.get_all("Project-URL") or []]
-    declared[f"{name}-{found.version}"] = "\n".join(lines) + "\n"
 # Beside the standard library, or on Windows at the top of the install.
 python = [Path(sysconfig.get_path("stdlib"), "LICENSE.txt"), Path(sys.base_prefix, "LICENSE.txt")]
 licences["python-" + sys.version.split()[0]] = [str(file) for file in python if file.is_file()][:1]
-print(json.dumps({
-    "version": seen["autogpt-local-executor"].version,
-    "licences": licences,
-    "declared": declared,
-}))
+print(json.dumps({"version": seen["autogpt-local-executor"].version, "licences": licences}))
 """
 
 # The packages requirements.in adds to the build on macOS.
@@ -223,24 +214,34 @@ def describe(python: Path) -> dict:
     return json.loads(answer.stdout)
 
 
-def add_licences(folder: Path, licences: dict[str, list[str]], declared: dict[str, str]) -> None:
+def add_licences(folder: Path, licences: dict[str, list[str]]) -> None:
     """Put each package's licence files in the folder, as their licences ask
-    of a copy handed on in this form. A package that ships none (pyobjc's
-    wheels) gets the licence, author and project address its own metadata
-    declares, and is named in the build's output."""
+    of a copy handed on in this form.
+
+    A package whose wheel ships none (two of pyobjc's) has its licence
+    text, from its source release, under packaging/standalone/notices/, by
+    its name and version: a new version needs the text looked at again.
+    With neither, the build stops, since the download would hand the
+    package on without the notice its licence requires."""
     target = folder / "licenses"
     shutil.copy2(ROOT.parent / "LICENSE", folder / "LICENSE")
+    missing = []
     for package, files in sorted(licences.items()):
         if package.startswith("autogpt-local-executor-"):
+            continue
+        files = files or [str(kept) for kept in sorted((NOTICES / package).glob("*"))]
+        if not files:
+            missing.append(package)
             continue
         (target / package).mkdir(parents=True, exist_ok=True)
         for file in files:
             shutil.copy2(file, target / package / Path(file).name)
-        if not files:
-            print(f"No licence file in {package}; writing what its metadata declares", flush=True)
-            (target / package / "DECLARED.txt").write_text(
-                declared.get(package, ""), encoding="utf-8", newline="\n"
-            )
+    if missing:
+        raise SystemExit(
+            f"No licence text for {', '.join(missing)}: the wheel ships none, and "
+            f"{NOTICES.relative_to(ROOT)} has none under that name and version. Add the "
+            "licence file from the package's source release there."
+        )
 
 
 def archive(folder: Path, out: Path, version: str, target: str) -> Path:
@@ -299,7 +300,7 @@ def main() -> None:
     python = make_environment(work, target)
     folder = build(python, work, target)
     described = describe(python)
-    add_licences(folder, described["licences"], described["declared"])
+    add_licences(folder, described["licences"])
     packed = archive(folder, args.out.resolve(), described["version"], target)
     digest = sha256(packed)
     # As `sha256sum` writes it, and reads it back with --check.

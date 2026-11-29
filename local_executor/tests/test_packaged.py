@@ -457,6 +457,20 @@ def test_on_a_python_the_missing_driver_is_still_answered_with_the_packages() ->
     assert driver.without_the_driver("add the packages") == "add the packages"
 
 
+def test_macos_permissions_are_asked_for_the_program_the_service_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under launchd the grants belong to the program the service starts. A
+    packaged shim was told to enable "the Python that runs it", which a
+    computer with the standalone download doesn't have."""
+    assert "the Python that runs it" in doctor.macos_grant_holder()
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    assert "`autogpt-shim` itself" in doctor.macos_grant_holder()
+    assert "Python" not in doctor.macos_grant_holder()
+
+
 # ── Nothing else starts a Python ─────────────────────────────────────────────
 
 
