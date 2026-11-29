@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from backend.api.features.onboarding_dump.structured import request_json
 from backend.api.features.onboarding_dump.stt_artifacts import is_stt_artifact
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,8 @@ QUALITY_ERROR_CODES = frozenset(
     {NO_USABLE_SPEECH, INSUFFICIENT_CONTENT, QUALITY_CHECK_UNAVAILABLE}
 )
 
-_MODEL = os.environ.get("BRAIN_DUMP_QUALITY_MODEL", "anthropic/claude-haiku-5.5")
+_DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
+_MODEL = os.environ.get("BRAIN_DUMP_QUALITY_MODEL", _DEFAULT_MODEL)
 # The gate runs inside the finalize request, after transcription already
 # spent part of the frontend proxy's 30s budget. A 100-token Haiku verdict
 # typically lands in a couple of seconds; a stalled provider must degrade
@@ -242,7 +243,7 @@ async def _semantic_verdict(
     try:
         reply = await request_json(
             client,
-            model=_MODEL,
+            model=helper_model(_MODEL, _DEFAULT_MODEL),
             prompt=template.format(transcript=text),
             temperature=0,
             max_tokens=100,

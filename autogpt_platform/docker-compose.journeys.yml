@@ -33,6 +33,13 @@ x-scripted-model-env: &scripted-model-env
   GRAPHITI_LLM_BASE_URL: http://scripted_model:4010/api/v1
   GRAPHITI_EMBEDDER_BASE_URL: http://scripted_model:4010/api/v1
   GRAPHITI_EMBEDDER_API_KEY: "scripted-model-accepts-any-key" # pragma: allowlist secret
+  # Email goes to the fake Postmark in the scripted model, which keeps each
+  # message for the journeys to read: notifications and, through the backend's
+  # /api/auth/email/send, Better Auth's reset and verification emails. The
+  # token is a placeholder the fake accepts; it also replaces a real one a
+  # local backend/.env may hold, so a journeys stack never sends real email.
+  POSTMARK_API_URL: http://scripted_model:4010
+  POSTMARK_SERVER_API_TOKEN: "fake-postmark-accepts-any-token" # pragma: allowlist secret
   # Journeys provoke failures on purpose; keep them out of Sentry even when a
   # local .env carries a real DSN.
   SENTRY_DSN: ""
@@ -42,7 +49,8 @@ services:
     build:
       context: ./scripted_model
     environment:
-      # It is also the stack's Stripe (scripted_model/README.md), which the
+      # It is also the stack's Postmark, which the backend services below are
+      # pointed at, and its Stripe (scripted_model/README.md), which the
       # hosted configuration points the backend at
       # (.github/scripts/hosted_journeys_env.py). Its checkout page is opened
       # by the browser on the host; its webhooks go to the REST server, signed
