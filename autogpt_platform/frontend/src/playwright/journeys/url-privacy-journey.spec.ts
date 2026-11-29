@@ -53,6 +53,9 @@ const BROWSER_RENDERED = new Set([
   "/team/[expertId]",
 ]);
 const ANY_ID = "url-privacy-journey";
+// Each crawl may take 7 s a page: about five times what a page took in the
+// slowest CI run so far (1.4 s), so its limit grows with the routes.
+const PAGE_BUDGET_MS = 7_000;
 // A reset link, as analytics should get it.
 const MASKED_RESET_LINK = "/reset-password?token=[REDACTED]";
 
@@ -105,14 +108,16 @@ test.describe("url privacy journey", () => {
     baseURL,
     page,
   }) => {
+    const reset = resetLink();
     const pages = [
       ...pagesFor("visitor"),
       ...(await marketplaceSamples(page)),
-      resetLink(),
+      reset,
     ];
-    await expectNothingTypedInURLs(
-      await checkPages(browser, baseURL, undefined, pages),
-    );
+    allowForPages(pages);
+    const checks = await checkPages(browser, baseURL, undefined, pages);
+    expectAFormOn(checks, reset);
+    await expectNothingTypedInURLs(checks);
   });
 
   test("no form sends what a signed-in user types in a URL before its page is ready", async ({
@@ -122,14 +127,21 @@ test.describe("url privacy journey", () => {
     journeyUser: _user,
   }) => {
     const storageState = await page.context().storageState();
+    const reset = resetLink();
     const pages = [
       ...pagesFor("user"),
       ...(await marketplaceSamples(page)),
-      resetLink(),
+      reset,
     ];
-    await expectNothingTypedInURLs(
-      await checkPages(browser, baseURL, storageState, signOutLast(pages)),
+    allowForPages(pages);
+    const checks = await checkPages(
+      browser,
+      baseURL,
+      storageState,
+      signOutLast(pages),
     );
+    expectAFormOn(checks, reset);
+    await expectNothingTypedInURLs(checks);
   });
 
   test("no form sends what an admin types in a URL before its page is ready", async ({
@@ -145,6 +157,7 @@ test.describe("url privacy journey", () => {
       ...pagesFor("admin"),
       `/admin/marketplace/preview/${listing.versionID}`,
     ];
+    allowForPages(pages);
     await expectNothingTypedInURLs(
       await checkPages(browser, baseURL, admin.storageState, pages),
     );
@@ -224,6 +237,11 @@ function isFor(route: string, who: Who) {
   return access === "admin";
 }
 
+// Room for every page a crawl opens, and never less than the describe's.
+function allowForPages(pages: string[]) {
+  test.setTimeout(Math.max(120_000, pages.length * PAGE_BUDGET_MS));
+}
+
 // The page a reset email links to, with a token of its shape.
 function resetLink() {
   return `/reset-password?token=${randomBytes(18).toString("base64url")}`;
@@ -284,8 +302,11 @@ async function expectNothingTypedInURLs(checks: PageCheck[]) {
   }
   const problems = [
     ...checks
-      .filter((check) => (check.status ?? 0) >= 500)
-      .map((check) => `${check.path}: the server answered ${check.status}`),
+      .filter((check) => !answeredAsExpected(check))
+      .map(
+        (check) =>
+          `${check.path}: the server answered ${check.status ?? "nothing"}`,
+      ),
     ...forms
       .filter((form) => form.outcome === "refused")
       .map(
@@ -309,6 +330,25 @@ async function expectNothingTypedInURLs(checks: PageCheck[]) {
     problems,
     `${problems.length} form problem(s) on ${checks.length} pages`,
   ).toEqual([]);
+}
+
+// Every page the journey opens answers it, but for a 404 from one a stack may
+// leave out by design: a page only a hosted stack, or only a local one,
+// serves (route-table.ts).
+function answeredAsExpected({ path, status }: PageCheck) {
+  if (status !== null && status < 400) return true;
+  const rule = Object.entries(ROUTE_RULES).find(
+    ([route, { visit }]) => (visit ?? route) === path,
+  )?.[1];
+  return status === 404 && Boolean(rule?.hostedOnly || rule?.localOnly);
+}
+
+// The page whose form a crawl is there to check, such as a reset link's.
+function expectAFormOn(checks: PageCheck[], path: string) {
+  expect(
+    checks.find((check) => check.path === path)?.forms ?? [],
+    `${path} had no form to send`,
+  ).not.toEqual([]);
 }
 
 function isInURLByDesign(form: FormCheck, leak: FormCheck["leaked"][number]) {
