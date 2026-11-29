@@ -4,8 +4,9 @@ the captions, and after the call, from the transcript of record) and the
 REST API (the typed interview).
 
 A cheap model reads the conversation and returns the person's business, role,
-who they work with, who their work is for, where their week goes, the tools they use, which of the five interview
-topics they have covered, and the first task they would hand off.
+who they work with, who their work is for, where their week goes, the tools
+they use, which of the five interview topics they have covered, and the first
+task they would hand off.
 
 This module imports neither the relay's stack nor the onboarding pipeline:
 only the model's client types and pydantic.
