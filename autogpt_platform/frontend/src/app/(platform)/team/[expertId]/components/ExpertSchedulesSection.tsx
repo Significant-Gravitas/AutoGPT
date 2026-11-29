@@ -4,6 +4,7 @@ import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflow
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { EditScheduleModal } from "@/app/(platform)/library/agents/[id]/components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/components/EditScheduleModal/EditScheduleModal";
 import { Button } from "@/components/atoms/Button/Button";
+import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Text } from "@/components/atoms/Text/Text";
 import { GraphScheduleListItem } from "@/components/contextual/SchedulesPanel/components/GraphScheduleListItem/GraphScheduleListItem";
 import {
@@ -17,6 +18,7 @@ import { SectionEmptyState } from "../../components/SectionEmptyState";
 import { useState } from "react";
 import {
   filterExpertSchedules,
+  getLastRun,
   SCHEDULE_FILTERS,
   ScheduleFilter,
   ACTION_BUTTON_CLASS,
@@ -32,7 +34,7 @@ interface Props {
   workflows?: ExpertWorkflowRef[];
   accentClassName?: string;
   schedules: GraphExecutionJobInfo[];
-  lastRunLabel: string | null;
+  lastRun: ReturnType<typeof getLastRun>;
 }
 
 export function ExpertSchedulesSection({
@@ -42,7 +44,7 @@ export function ExpertSchedulesSection({
   workflows,
   accentClassName,
   schedules,
-  lastRunLabel,
+  lastRun,
 }: Props) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ScheduleFilter>("all");
@@ -53,12 +55,12 @@ export function ExpertSchedulesSection({
     <section>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
-          <Text variant="large-medium" tone="primary">
+          <Text variant="large" weight="medium" tone="primary">
             {title}
           </Text>
-          {lastRunLabel ? (
+          {lastRun ? (
             <Text variant="small" as="span" tone="muted">
-              {lastRunLabel}
+              {lastRun.label} <RelativeTime date={lastRun.at} />
             </Text>
           ) : null}
         </div>
@@ -67,6 +69,7 @@ export function ExpertSchedulesSection({
             <Button
               variant="secondary"
               size="small"
+              textSize="body-md"
               leadingIcon={PlusSignIcon}
               onClick={() => setIsCreateOpen(true)}
             >
@@ -74,12 +77,14 @@ export function ExpertSchedulesSection({
             </Button>
           ) : null}
           <ToolbarSearch
+            textSize="body-md"
             id="expert-schedules-search"
             label="Search schedules"
             value={query}
             onChange={setQuery}
           />
           <PillFilterMenu
+            textSize="body-md"
             label="Filter schedules"
             value={filter}
             defaultValue="all"
@@ -91,24 +96,15 @@ export function ExpertSchedulesSection({
       {schedules.length === 0 ? (
         <SectionEmptyState
           tiles={[
-            <Icon
-              key="clock"
-              icon={Clock01Icon}
-              size={22}
-              className="text-sky-500"
-            />,
-            <Icon
-              key="repeat"
-              icon={RepeatIcon}
-              size={22}
-              className="text-emerald-500"
-            />,
-            <Icon
-              key="calendar"
-              icon={Calendar03Icon}
-              size={22}
-              className="text-violet-500"
-            />,
+            <span key="clock" className="inline-flex text-sky">
+              <Icon icon={Clock01Icon} size={22} />
+            </span>,
+            <span key="repeat" className="inline-flex text-success">
+              <Icon icon={RepeatIcon} size={22} />
+            </span>,
+            <span key="calendar" className="inline-flex text-brand">
+              <Icon icon={Calendar03Icon} size={22} />
+            </span>,
           ]}
           title="No schedules yet"
           description={`Put a workflow on a schedule and ${expertName} runs it for you, on time, every time.`}
@@ -117,6 +113,7 @@ export function ExpertSchedulesSection({
             <Button
               variant="primary"
               size="small"
+              textSize="body-md"
               leadingIcon={PlusSignIcon}
               onClick={() => setIsCreateOpen(true)}
             >
@@ -125,7 +122,7 @@ export function ExpertSchedulesSection({
           ) : null}
         </SectionEmptyState>
       ) : visible.length === 0 ? (
-        <Text variant="body" tone="muted" className="pt-4">
+        <Text variant="body-md" tone="muted" className="mt-4">
           No schedules match.
         </Text>
       ) : (
@@ -133,6 +130,7 @@ export function ExpertSchedulesSection({
           {visible.map((schedule) => (
             <li key={schedule.id}>
               <GraphScheduleListItem
+                textSize="body-md"
                 schedule={schedule}
                 className="rounded-2xl border-0 smooth-shadow-ring-sm"
                 iconClassName={accentClassName}

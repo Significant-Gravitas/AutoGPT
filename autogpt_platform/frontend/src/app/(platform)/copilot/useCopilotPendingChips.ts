@@ -1,9 +1,13 @@
 import { getV2GetPendingMessages } from "@/app/api/__generated__/endpoints/chat/chat";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { isTransientRequestError } from "@/lib/transient-errors";
 import type { UIMessage } from "ai";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useRef, useState } from "react";
 
-import { makePromotedUserBubble } from "./helpers/makePromotedBubble";
+import {
+  makePromotedUserBubble,
+  promotedBubbleId,
+} from "./helpers/makePromotedBubble";
 import { v4 as uuidv4 } from "uuid";
 import { PENDING_DRAINED_PART_TYPE } from "./messageParts";
 
@@ -74,12 +78,10 @@ export function useCopilotPendingChips({
       promoteChipsToTrailingBubbles(setMessages, drained, flavour);
   };
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
-  // Stable string view for consumers that only need the texts. Memoised so
-  // downstream components don't re-render on identity churn alone.
-  const queuedMessages = useMemo(
-    () => queue.map((entry) => entry.text),
-    [queue],
-  );
+  // Stable string view for consumers that only need the texts. The compiler
+  // caches it on `queue`, so downstream components don't re-render on
+  // identity churn alone.
+  const queuedMessages = queue.map((entry) => entry.text);
   // Live view of the strip for the peek effect, which needs the queue at the
   // moment it issues a GET without re-running on every enqueue.
   const queueRef = useRef(queue);
@@ -107,14 +109,28 @@ export function useCopilotPendingChips({
     setQueue,
   });
 
-  const queueMessage = useCallback((text: string) => {
+  /** Returns the chip's id, for `unqueueMessage`. */
+  function queueMessage(text: string) {
     // Options force uuid's getRandomValues path: crypto.randomUUID does not
-    // exist on a plain-HTTP LAN origin, and this updater runs during render,
-    // so there it took the whole chat page down instead of queueing.
-    setQueue((prev) => [...prev, { id: uuidv4({}), text }]);
-  }, []);
+    // exist on a plain-HTTP LAN origin.
+    const id = uuidv4({});
+    setQueue((prev) => [...prev, { id, text }]);
+    return id;
+  }
 
-  return { queuedMessages, queueMessage };
+  /**
+   * Takes back a chip whose message the backend did not accept, with the
+   * bubble a drain may have promoted it to while the request was out.
+   */
+  function unqueueMessage(id: string) {
+    setQueue((prev) => prev.filter((entry) => entry.id !== id));
+    setMessages?.((prev) => {
+      const kept = prev.filter((message) => !isPromotedBubbleFor(message, id));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }
+
+  return { queuedMessages, queueMessage, unqueueMessage };
 }
 
 // ── 1. Peek sync ───────────────────────────────────────────────────────
@@ -137,7 +153,9 @@ function usePeekOnBoundary({
   setQueue: (updater: QueueUpdater) => void;
 }) {
   const promoteRef = useRef(promote);
-  promoteRef.current = promote;
+  useInsertionEffect(() => {
+    promoteRef.current = promote;
+  });
   const prevSessionIdRef = useRef<string | null>(sessionId);
   const prevStatusRef = useRef<ChatStatus>(status);
   // Peeks overlap: Strict Mode mounts this effect twice, and two idle edges
@@ -246,14 +264,18 @@ function usePeekOnBoundary({
         return [...fromServer, ...queuedDuringWindow];
       });
     });
-    void peek.catch(ignoreMissingSession);
+    void peek.catch(ignoreExpectedPeekFailure);
   }, [sessionId, status, queueRef, setQueue]);
 }
 
-// A deleted chat, or another account's, answers 404: nothing is pending. Any
-// other failure is rethrown, so it still reaches Sentry as before.
-function ignoreMissingSession(error: unknown) {
+// A deleted chat, or another account's, answers 404: nothing is pending. A
+// backend outage or a dropped connection ends the peek too, and the next
+// boundary peeks again. The mutator reports each 5xx to Sentry by route; a
+// network drop or an abort is left unreported on purpose. Any other failure
+// is rethrown so it reaches Sentry.
+function ignoreExpectedPeekFailure(error: unknown) {
   if (error instanceof ApiError && error.status === 404) return;
+  if (isTransientRequestError(error)) return;
   throw error;
 }
 
@@ -291,7 +313,9 @@ function useAutoContinuePromotion({
   setQueue: (updater: QueueUpdater) => void;
 }) {
   const promoteRef = useRef(promote);
-  promoteRef.current = promote;
+  useInsertionEffect(() => {
+    promoteRef.current = promote;
+  });
   const prevStatusRef = useRef(status);
   // The opener is the first assistant id observed after a turn starts.
   // Any LATER assistant id in the same chain is the auto-continue.
@@ -377,9 +401,9 @@ function promoteChipsToTrailingBubbles(
 ): void {
   setMessages((prev) => {
     const newBubbles = drained
-      .filter((entry) => !prev.some((m) => isPromotedBubbleFor(m, entry)))
+      .filter((entry) => !prev.some((m) => isPromotedBubbleFor(m, entry.id)))
       .map((entry) =>
-        makePromotedUserBubble(entry.text, flavour, bubbleIdFor(entry)),
+        makePromotedUserBubble(entry.text, flavour, bubbleIdFor(entry.id)),
       );
     if (newBubbles.length === 0) return prev;
     const lastIdx = prev.length - 1;
@@ -394,22 +418,18 @@ function promoteChipsToTrailingBubbles(
 // and mid-turn promotion paths.  Without this, a poll resolving after
 // auto-continue already promoted the same entry would render the bubble
 // twice (different ids → dedup misses).
-function bubbleIdFor(entry: QueuedMessage): string {
-  return `pending-chip-${entry.id}`;
+function bubbleIdFor(entryId: string): string {
+  return `pending-chip-${entryId}`;
 }
 
-// Whether *message* is the promoted bubble for *entry*, whichever path
-// promoted it.  The queue id is the chip's identity; the flavour prefix
+// Whether *message* is the promoted bubble for the chip *entryId*, whichever
+// path promoted it.  The queue id is the chip's identity; the flavour prefix
 // only records which path got there first.  Repeated user messages carry
 // distinct queue ids, so they still each get a bubble.
-function isPromotedBubbleFor(
-  message: UIMessage,
-  entry: QueuedMessage,
-): boolean {
-  const suffix = bubbleIdFor(entry);
+function isPromotedBubbleFor(message: UIMessage, entryId: string): boolean {
+  const suffix = bubbleIdFor(entryId);
   return PROMOTION_FLAVOURS.some(
-    (flavour) =>
-      message.id === makePromotedUserBubble(entry.text, flavour, suffix).id,
+    (flavour) => message.id === promotedBubbleId(flavour, suffix),
   );
 }
 
@@ -441,7 +461,9 @@ function useMidTurnDrainPromotion({
   setQueue: (updater: QueueUpdater) => void;
 }) {
   const promoteRef = useRef(promote);
-  promoteRef.current = promote;
+  useInsertionEffect(() => {
+    promoteRef.current = promote;
+  });
   // Live ref tracks the latest sessionId so a poll captured at request
   // time can detect a session switch on resolve.  A cancellation flag
   // would also fire on enqueue (this effect re-runs on every queue

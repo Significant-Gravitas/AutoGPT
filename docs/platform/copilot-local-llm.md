@@ -65,7 +65,9 @@ the pre-catalog behavior; your env vars stay authoritative. See
 
 ## Required environment variables
 
-In `autogpt_platform/backend/.env`:
+In `autogpt_platform/backend/.env` (for the single-container image, the same
+lines go in its `--env-file`; see
+[Run AutoGPT in One Docker Container](single-container.md#ollama-or-another-local-openai-compatible-server)):
 
 ```bash
 # Turn on the local transport
@@ -258,6 +260,18 @@ flows to every backend helper that needs an LLM, so a single
 - **Onboarding business-understanding extraction** — the post-signup
   Tally form is extracted into structured suggestions via the LLM.
   Uses `ChatConfig.title_model`.
+- **Onboarding brain dump** — the check on a short answer, the greeting,
+  and the suggested integrations and team. `BRAIN_DUMP_QUALITY_MODEL`,
+  `BRAIN_DUMP_GREETING_MODEL`, `BRAIN_DUMP_GREETING_BACKUP_MODEL` and
+  `BRAIN_DUMP_RECOMMEND_MODEL` default to cloud models, so under local
+  they use `fast_standard_model` unless set to a local model name. So
+  does the store's category backfill (`STORE_CATEGORY_MODEL`). A name
+  that starts with a cloud vendor's prefix (`openai/`, `anthropic/`,
+  `google/`, `meta-llama/`, `mistralai/`, `deepseek/`, `qwen/`, `x-ai/`,
+  `cohere/`) counts as a cloud model and is replaced too, which the
+  backend logs once; to pick such a local model, serve it under another
+  name (vLLM's `--served-model-name`, for example). Any other name with a
+  `/` is sent as set, with a warning in case the server lacks it.
 - **Long-run prompt compression** — the chat / agent loop summarizes
   message history when context grows beyond a threshold.
 - **Marketplace semantic search** — the store generates embeddings for
@@ -338,7 +352,7 @@ copilot_executor log for the upstream error. Common causes:
   → free RAM (stop ClamAV, raise VM memory) or pick a smaller model
 - `model "..." not found` → `ollama pull <slug>` first
 - `connection refused` → containers can't reach the host on `:11434`;
-  see "Container → host networking" above
+  see "Networking — same host, different host, or remote" above
 
 **`api_key` is `None` even though I set `OPENAI_API_KEY`** — by design.
 The local transport requires an explicit `CHAT_API_KEY` so a stray cloud

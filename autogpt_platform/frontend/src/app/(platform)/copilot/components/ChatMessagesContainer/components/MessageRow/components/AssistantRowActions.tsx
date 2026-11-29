@@ -1,6 +1,5 @@
 import type { UIDataTypes, UIMessage, UITools } from "ai";
-import { MessageActions } from "@/components/ai-elements/message";
-import { cn } from "@/lib/utils";
+import { MessageActions } from "@/components/organisms/Message/Message";
 import { AssistantMessageActions } from "../../AssistantMessageActions";
 import { CopyButton } from "../../CopyButton";
 
@@ -10,10 +9,8 @@ interface Props {
   readOnly: boolean;
   copyText: string;
   sessionID?: string | null;
+  savedMessageId?: string | null;
 }
-
-const HOVER_REVEAL =
-  "opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100";
 
 export function AssistantRowActions({
   message,
@@ -21,22 +18,22 @@ export function AssistantRowActions({
   readOnly,
   copyText,
   sessionID,
+  savedMessageId,
 }: Props) {
   if (!readOnly) {
     return (
       <AssistantMessageActions
         message={message}
         sessionID={sessionID ?? null}
-        className={cn(!isLastAssistant && HOVER_REVEAL)}
+        savedMessageId={savedMessageId}
+        reveal={isLastAssistant ? undefined : "hover"}
       />
     );
   }
   return (
     <MessageActions
-      className={cn(
-        "mt-1 items-center justify-start gap-2",
-        !isLastAssistant && HOVER_REVEAL,
-      )}
+      reveal={isLastAssistant ? undefined : "hover"}
+      className="mt-1 items-center justify-start gap-2"
     >
       <CopyButton text={copyText} />
     </MessageActions>

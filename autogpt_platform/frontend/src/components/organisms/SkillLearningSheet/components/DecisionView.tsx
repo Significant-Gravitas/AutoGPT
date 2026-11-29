@@ -36,22 +36,31 @@ export function DecisionView({
   return (
     <section
       aria-label="Needs your decision"
-      className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3"
+      data-slot="skill-learning-sheet-decision"
+      className="flex flex-col gap-3 rounded-xl border border-warning-border bg-warning-surface/60 p-3"
     >
-      <Text variant="small-medium" tone="primary">
+      <Text variant="small" weight="medium" tone="primary">
         Needs your decision
       </Text>
       <Text variant="small" tone="secondary">
         {proposal.summary || proposal.description} — {proposal.state_reason}
       </Text>
-      <ul className="flex flex-col gap-2" aria-label="Proposed changes by step">
+      <ul
+        data-slot="skill-learning-sheet-decision-list"
+        className="flex flex-col gap-2"
+        aria-label="Proposed changes by step"
+      >
         {changes.map((change) => (
-          <li key={change.step} className="rounded-md bg-white p-2">
-            <Text variant="small-medium" tone="primary">
+          <li
+            key={change.step}
+            data-slot="skill-learning-sheet-decision-item"
+            className="rounded-md bg-surface p-2"
+          >
+            <Text variant="small" weight="medium" tone="primary">
               {change.step}
             </Text>
             {change.before ? (
-              <Text variant="small" tone="muted" className="line-through">
+              <Text variant="small" tone="muted" decoration="line-through">
                 {change.before}
               </Text>
             ) : null}
@@ -63,7 +72,10 @@ export function DecisionView({
       </ul>
       <PackageFiles before={current?.files} after={proposal.files} />
       {hasPreviousDraft && !draft ? (
-        <div className="flex flex-col gap-2">
+        <div
+          data-slot="skill-learning-sheet-decision-recovery"
+          className="flex flex-col gap-2"
+        >
           <Text variant="small" tone="secondary">
             A newer proposal replaced the one you were editing. Your earlier
             draft is saved.
@@ -81,7 +93,7 @@ export function DecisionView({
       <Input
         id={`decision-edit-${proposal.id}`}
         label="Edited alternative (optional)"
-        labelVariant="small-medium"
+        labelVariant="small"
         type="textarea"
         rows={5}
         value={draft}
@@ -89,7 +101,10 @@ export function DecisionView({
         placeholder={stripFrontmatter(proposal.body ?? "").slice(0, 120)}
         onChange={(event) => onDraftChange(event.target.value)}
       />
-      <div className="flex flex-wrap gap-2">
+      <div
+        data-slot="skill-learning-sheet-decision-actions"
+        className="flex flex-wrap gap-2"
+      >
         <Button
           variant="secondary"
           size="small"

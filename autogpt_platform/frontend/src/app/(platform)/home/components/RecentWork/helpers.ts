@@ -1,9 +1,61 @@
-import { File01Icon, PlugIcon, RepeatIcon } from "@hugeicons/core-free-icons";
+import {
+  Alert02Icon,
+  AlertDiamondIcon,
+  CheckListIcon,
+  File01Icon,
+  PlugIcon,
+  RepeatIcon,
+} from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import type { HomeBriefingOutcome } from "@/app/api/__generated__/models/homeBriefingOutcome";
+import type { HomeBriefingOutcomeStatus } from "@/app/api/__generated__/models/homeBriefingOutcomeStatus";
 import type { HomeRecentWorkGroup } from "@/app/api/__generated__/models/homeRecentWorkGroup";
 import type { HomeRecentWorkItemCategory } from "@/app/api/__generated__/models/homeRecentWorkItemCategory";
 import type { HomeWorkActorKind } from "@/app/api/__generated__/models/homeWorkActorKind";
+import { describeFailedSteps } from "@/lib/run-health";
+
+type OutcomeLook = {
+  icon: IconSvgElement;
+  markClassName: string;
+  noteClassName: string;
+  /** Names the mark when the row's own words don't say the status. */
+  label?: string;
+};
+
+// A failed step doesn't fail its run, so a run can complete with errors. It
+// gets the Library's warning mark and says how many steps failed.
+const OUTCOME_LOOKS: Record<HomeBriefingOutcomeStatus, OutcomeLook> = {
+  completed: {
+    icon: CheckListIcon,
+    markClassName: "bg-surface-hover text-foreground-tertiary",
+    noteClassName: "",
+  },
+  completed_with_errors: {
+    icon: Alert02Icon,
+    markClassName: "bg-warning-surface text-warning-foreground",
+    noteClassName: "text-warning-foreground",
+    label: "Completed with errors",
+  },
+  failed: {
+    icon: AlertDiamondIcon,
+    markClassName: "bg-error-surface text-error-hover",
+    noteClassName: "text-error-hover",
+  },
+};
+
+export function getOutcomeLook(status: HomeBriefingOutcomeStatus): OutcomeLook {
+  return OUTCOME_LOOKS[status] ?? OUTCOME_LOOKS.completed;
+}
+
+/** What the row says about how the run went; a plain completion says nothing. */
+export function getOutcomeNote(outcome: HomeBriefingOutcome): string | null {
+  if (outcome.status === "failed") return "Failed";
+  if (outcome.status !== "completed_with_errors") return null;
+  const failedSteps = outcome.failed_step_count ?? 0;
+  return failedSteps > 0
+    ? describeFailedSteps(failedSteps)
+    : "Completed with errors";
+}
 
 export function getWorkItemIcon(
   category: HomeRecentWorkItemCategory,
@@ -37,16 +89,16 @@ const ACTOR_CHIPS: Record<HomeWorkActorKind, ActorChip> = {
   expert: {
     label: "Expert",
     className:
-      "border-blue-200 bg-blue-50 text-blue-700 shadow-[0_0_8px_-1px_rgba(96,165,250,0.7)]",
+      "border-info/30 bg-info-surface text-info-foreground shadow-status-glow shadow-info/70",
   },
   workflow: {
     label: "Workflow",
     className:
-      "border-yellow-200 bg-yellow-50 text-yellow-700 shadow-[0_0_8px_-1px_rgba(247,205,51,0.9)]",
+      "border-warning-border bg-warning-surface text-yellow-foreground shadow-status-glow shadow-yellow/90",
   },
   autopilot: {
     label: "Otto",
-    className: "border-zinc-200 bg-white text-zinc-500",
+    className: "border-border-base bg-surface text-foreground-tertiary",
   },
 };
 

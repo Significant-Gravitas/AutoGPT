@@ -51,14 +51,14 @@ function SafeModeButton({
           {isEnabled ? (
             <>
               <Icon icon={SecurityCheckIcon} size={16} />
-              <Text variant="body" className="text-zinc-200">
+              <Text variant="body" className="text-border-base">
                 {label}: ON
               </Text>
             </>
           ) : (
             <>
               <Icon icon={Shield01Icon} size={16} />
-              <Text variant="body" className="text-zinc-600">
+              <Text variant="body" tone="secondary">
                 {label}: OFF
               </Text>
             </>
@@ -67,12 +67,24 @@ function SafeModeButton({
       </TooltipTrigger>
       <TooltipContent>
         <div className="text-center">
-          <div className="font-medium">
+          <Text
+            variant="small"
+            weight="medium"
+            leading="normal"
+            as="div"
+            tone="inherit"
+          >
             {label}: {isEnabled ? "ON" : "OFF"}
-          </div>
-          <div className="mt-1 text-xs text-muted-foreground">
+          </Text>
+          <Text
+            variant="small"
+            leading="4"
+            tone="muted"
+            as="div"
+            className="mt-1"
+          >
             {isEnabled ? tooltipEnabled : tooltipDisabled}
-          </div>
+          </Text>
         </div>
       </TooltipContent>
     </Tooltip>
@@ -100,7 +112,7 @@ export function FloatingSafeModeToggle({
   }
 
   return (
-    <div className={cn("fixed z-50 flex flex-col gap-2", className)}>
+    <div className={cn("fixed z-overlay flex flex-col gap-2", className)}>
       {showHITLToggle && (
         <SafeModeButton
           isEnabled={currentHITLSafeMode}

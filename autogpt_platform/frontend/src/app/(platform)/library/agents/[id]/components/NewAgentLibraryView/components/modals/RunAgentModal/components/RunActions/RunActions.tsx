@@ -28,28 +28,31 @@ export function RunActions({
     defaultRunType === "manual-trigger";
 
   return (
-    <div className="flex justify-end gap-3">
+    // On a narrow screen, Simulate wraps above the grouped main actions
+    <div className="flex flex-wrap items-center justify-end gap-3">
       {!isTrigger && onSimulate && (
         <Button
           variant="ghost"
+          tone="quiet-warning"
           onClick={onSimulate}
           disabled={isExecuting || isSettingUpTrigger}
           loading={isExecuting}
-          className="gap-1.5 text-amber-600 hover:bg-amber-50 hover:text-amber-700"
         >
           <Icon icon={FlaskConicalIcon} size={16} />
           Simulate
         </Button>
       )}
-      {scheduleButton}
-      <Button
-        variant="primary"
-        onClick={onRun}
-        disabled={!isRunReady || isExecuting || isSettingUpTrigger}
-        loading={isExecuting || isSettingUpTrigger}
-      >
-        {isTrigger ? "Set up Trigger" : "Start Task"}
-      </Button>
+      <div className="flex flex-wrap justify-end gap-3">
+        {scheduleButton}
+        <Button
+          variant="primary"
+          onClick={onRun}
+          disabled={!isRunReady || isExecuting || isSettingUpTrigger}
+          loading={isExecuting || isSettingUpTrigger}
+        >
+          {isTrigger ? "Set up Trigger" : "Start Task"}
+        </Button>
+      </div>
     </div>
   );
 }

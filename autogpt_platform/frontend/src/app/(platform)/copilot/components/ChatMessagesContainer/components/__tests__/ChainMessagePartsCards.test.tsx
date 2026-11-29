@@ -30,6 +30,7 @@ function renderTurn(parts: Message["parts"], messages: Message[] = []) {
     <CopilotChatActionsProvider onSend={onSend}>
       <HeldOutcomesContext.Provider value={getHeldOutcomes(messages)}>
         <ChainMessageParts
+          isLatestAnswer
           parts={parts}
           messageID="a1"
           isCurrentlyStreaming={false}
@@ -49,6 +50,7 @@ test("a held call drawn outside the chain renders its real card once answered", 
       value={getHeldOutcomes([heldTurn, lateResult])}
     >
       <ChainMessageParts
+        isLatestAnswer
         parts={heldTurn.parts}
         messageID="a1"
         isCurrentlyStreaming={false}
@@ -113,7 +115,6 @@ test("a Soul edit is put to the user on its own card, whose Approve the gate tak
   expect(screen.getByText("Was: Short and factual.")).toBeDefined();
 
   await user.click(screen.getByRole("button", { name: "Approve" }));
-  await user.click(screen.getByRole("button", { name: "Send decisions" }));
 
   // The line gate/card_approval.py takes for confirm_expert_soul_update.
   expect(onSend).toHaveBeenCalledWith(

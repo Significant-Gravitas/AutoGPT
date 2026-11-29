@@ -20,20 +20,16 @@ import { ExpertAvatar } from "./ExpertAvatar/ExpertAvatar";
 // Otto's product-facing title when a session carries no expert identity.
 const DEFAULT_EXPERT_ROLE = "Head of AI";
 
-export type FloatingControls = "classic" | "newLayout";
+export type FloatingControls = "newLayout";
 
-// Below `lg` the chip joins the floating controls' row. Classic: centred on
-// MobileHeader's 46px buttons (20px down, 16px in), one button gap after the
-// last one; the chat column starts 8px in. New layout: the sidebar button
-// moves into the chip itself (see PlatformChrome) and the files and
-// integrations buttons onto the composer (ComposerPanelTab), so the chip
-// stands alone, centred near the top edge.
+// Below `lg` the sidebar button moves into the chip itself (see
+// PlatformChrome) and the files and integrations buttons onto the composer
+// (ComposerPanelTab), so the chip stands alone, centred near the top edge.
 const floatingControlsClassName: Record<FloatingControls, string> = {
-  classic: "max-lg:top-5 max-lg:pl-[116px]",
   newLayout: "max-lg:top-2 max-lg:justify-center",
 };
 
-const chipButtonClassName = "size-9 shrink-0 rounded-full hover:bg-zinc-100";
+const chipButtonClassName = "size-9 shrink-0 rounded-pill";
 
 interface Props {
   expertIdentity?: ExpertIdentity | null;
@@ -62,12 +58,11 @@ export function ThreadHeader({
   const role = expertIdentity?.role ?? DEFAULT_EXPERT_ROLE;
   const jobTitle = expertIdentity?.jobTitle;
   const roleLabel = jobTitle || getExpertRoleLabel(role);
-  // Only the new layout mounts the app sidebar.
   const hasSidebar = Boolean(useAppSidebarToggle());
   const hasSidebarButton = floatingControls === "newLayout" && hasSidebar;
 
   return (
-    <div data-testid="expert-thread-header" className="relative z-20 h-0">
+    <div data-testid="expert-thread-header" className="relative z-sticky h-0">
       <div
         className={cn(
           "pointer-events-none absolute inset-x-0 top-3 flex justify-start px-4",
@@ -76,7 +71,7 @@ export function ThreadHeader({
       >
         <div
           className={cn(
-            "pointer-events-auto flex min-w-0 items-center gap-1 rounded-full border border-zinc-200/70 bg-white/75 py-1 pl-1.5 pr-5 shadow-sm backdrop-blur-md max-lg:shadow-md",
+            "pointer-events-auto flex min-w-0 items-center gap-1 rounded-pill border border-border-base/70 bg-surface/75 py-1 pr-5 pl-1.5 shadow-sm backdrop-blur-md max-lg:shadow-md",
             hasSidebarButton && "max-md:pl-1",
           )}
         >
@@ -94,7 +89,7 @@ export function ThreadHeader({
                     isResolving ? "Loading expert" : `${name} — ${roleLabel}`
                   }
                   className={cn(
-                    "flex min-w-0 items-center gap-2 whitespace-nowrap rounded-full",
+                    "flex min-w-0 items-center gap-2 rounded-pill whitespace-nowrap",
                     hasSidebarButton && "max-md:ml-1.5",
                   )}
                 >
@@ -109,7 +104,7 @@ export function ThreadHeader({
                   {isResolving ? (
                     <Skeleton className="h-3.5 w-16 rounded" />
                   ) : (
-                    <span className="min-w-0 max-w-[10rem]">
+                    <span className="max-w-[10rem] min-w-0">
                       <ExpertIdentityDetails
                         isOtto={!expertIdentity}
                         name={name}

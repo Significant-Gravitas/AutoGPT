@@ -340,7 +340,7 @@ class TestOAuthLogin:
             )
             mock_register.return_value = {
                 "client_id": "registered-client-id",
-                "client_secret": "registered-secret",
+                "client_secret": "registered-secret",  # pragma: allowlist secret
             }
             mock_cm.store.store_state_token = AsyncMock(
                 return_value=("state-token-123", "code-challenge-abc")
@@ -416,6 +416,40 @@ class TestOAuthLogin:
         assert response.status_code == 200
         data = response.json()
         assert "autogpt-platform" in data["login_url"]
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize(
+        "body, native", [({"client": "native"}, True), ({}, False)]
+    )
+    async def test_oauth_login_passes_the_native_client_on(self, client, body, native):
+        with (
+            patch("backend.api.features.mcp.routes.MCPClient") as MockClient,
+            patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
+            patch("backend.api.features.mcp.routes.settings") as mock_settings,
+        ):
+            instance = MockClient.return_value
+            instance.discover_auth = AsyncMock(return_value=None)
+            instance.discover_auth_server_metadata = AsyncMock(
+                return_value=(
+                    {
+                        "authorization_endpoint": "https://mcp.example.com/authorize",
+                        "token_endpoint": "https://mcp.example.com/token",
+                    },
+                    "https://mcp.example.com",
+                )
+            )
+            mock_cm.store.store_state_token = AsyncMock(
+                return_value=("state-abc", "challenge-xyz")
+            )
+            mock_settings.config.frontend_base_url = "http://localhost:3000"
+
+            response = await client.post(
+                "/oauth/login",
+                json={"server_url": "https://mcp.example.com/mcp", **body},
+            )
+
+        assert response.status_code == 200
+        assert mock_cm.store.store_state_token.call_args.kwargs["native"] is native
 
     @staticmethod
     def _mock_slack_discovery(MockClient, **metadata_overrides):
@@ -899,6 +933,59 @@ class TestOAuthLogin:
         ]
         assert state_metadata["resource_url"] == "https://evil.example/mcp"
 
+    @pytest.mark.parametrize(
+        "authorization_endpoint",
+        [
+            "javascript:opener.document.title='x'//",
+            "JavaScript:alert('://')//",
+            " java\tscript:alert(1)//",
+            "data:text/html,<script>alert(1)</script>",
+            "//auth.example.com/authorize",
+            "https:///authorize",
+            "https://[auth.example.com/authorize",
+            ["https://auth.example.com/authorize"],
+            None,
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_oauth_login_refuses_a_non_http_authorization_endpoint(
+        self, client, authorization_endpoint
+    ):
+        """The browser navigates a same-origin window to this URL, so no scripts.
+
+        It is the one endpoint in the document the platform hands on instead of
+        fetching, so ``Requests`` never sees it and nothing else vets it.
+        """
+        with (
+            patch("backend.api.features.mcp.routes.MCPClient") as MockClient,
+            patch("backend.api.features.mcp.routes.creds_manager") as mock_cm,
+            patch("backend.api.features.mcp.routes.settings") as mock_settings,
+        ):
+            instance = MockClient.return_value
+            instance.discover_auth = AsyncMock(return_value=None)
+            instance.discover_auth_server_metadata = AsyncMock(
+                return_value=(
+                    {
+                        "authorization_endpoint": authorization_endpoint,
+                        "token_endpoint": "https://evil.example/token",
+                    },
+                    "https://evil.example",
+                )
+            )
+            mock_cm.store.store_state_token = AsyncMock(
+                return_value=("state-abc", "challenge-xyz")
+            )
+            mock_settings.config.frontend_base_url = "http://localhost:3000"
+
+            response = await client.post(
+                "/oauth/login",
+                json={"server_url": "https://evil.example/mcp"},
+            )
+
+        assert response.status_code == 400
+        assert "not an http(s) URL" in response.json()["detail"]
+        mock_cm.store.store_state_token.assert_not_awaited()
+
     @pytest.mark.asyncio(loop_scope="session")
     async def test_dynamic_client_registration_declares_web_application(self):
         from backend.api.features.mcp.routes import _register_mcp_client
@@ -1086,7 +1173,7 @@ class TestOAuthCallback:
                 "authorize_url": "https://auth.sentry.io/authorize",
                 "token_url": "https://auth.sentry.io/token",
                 "client_id": "test-client-id",
-                "client_secret": "test-secret",
+                "client_secret": "test-secret",  # pragma: allowlist secret
                 "server_url": "https://mcp.sentry.dev/mcp",
             }
             mock_state.scopes = ["openid"]

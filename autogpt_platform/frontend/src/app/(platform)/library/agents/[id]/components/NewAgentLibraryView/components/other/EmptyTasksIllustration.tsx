@@ -11,6 +11,7 @@ export function EmptyTasksIllustration({ className }: Props) {
         viewBox="0 0 400 400"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
+        className="h-auto max-w-full"
       >
         <path
           d="M308.8 232.72L344 313.68H246.88L256.08 214.08H295.44L308.8 232.72Z"
@@ -466,7 +467,6 @@ export function EmptyTasksIllustration({ className }: Props) {
         />
         <mask
           id="mask0_910_13921"
-          style={{ maskType: "luminance" }}
           maskUnits="userSpaceOnUse"
           x="31"
           y="191"
@@ -522,7 +522,6 @@ export function EmptyTasksIllustration({ className }: Props) {
         />
         <mask
           id="mask1_910_13921"
-          style={{ maskType: "luminance" }}
           maskUnits="userSpaceOnUse"
           x="216"
           y="187"
@@ -614,7 +613,6 @@ export function EmptyTasksIllustration({ className }: Props) {
         />
         <mask
           id="mask2_910_13921"
-          style={{ maskType: "luminance" }}
           maskUnits="userSpaceOnUse"
           x="189"
           y="94"
@@ -658,7 +656,6 @@ export function EmptyTasksIllustration({ className }: Props) {
         />
         <mask
           id="mask3_910_13921"
-          style={{ maskType: "luminance" }}
           maskUnits="userSpaceOnUse"
           x="178"
           y="95"

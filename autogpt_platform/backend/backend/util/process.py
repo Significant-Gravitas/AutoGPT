@@ -13,6 +13,7 @@ from backend.util.logging import configure_logging
 from backend.util.metrics import sentry_init
 from backend.util.retry import stop_retry_loops
 from backend.util.secrets_guard import check_secrets
+from backend.util.service_auth import internal_api_key
 from backend.util.settings import (
     AppEnvironment,
     Config,
@@ -156,21 +157,28 @@ class AppProcess(ABC):
         # secret. Deliberately here rather than at import time so tooling and
         # tests that merely import backend modules are unaffected.
         check_secrets()
+        # Raises on a malformed INTERNAL_API_KEY, or an ENCRYPTION_KEY the key
+        # cannot be derived from, here rather than inside get_service_client's
+        # connection retries, which would retry it for most of an hour.
+        internal_api_key()
 
         if not background:
             self.execute_run_command(silent)
             return 0
 
-        self.process = Process(
+        process = Process(
             name=self.__class__.__name__,
             target=self.execute_run_command,
             args=(silent,),
             **proc_args,
         )
-        self.process.start()
-        logger.info(f"[{self.service_name}] started with PID {self.process.pid}")
+        process.start()
+        # Kept only once started: stop() terminates the process kept here, and
+        # an unstarted one can't be terminated.
+        self.process = process
+        logger.info(f"[{self.service_name}] started with PID {process.pid}")
 
-        return self.process.pid or 0
+        return process.pid or 0
 
     def stop(self):
         """
