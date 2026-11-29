@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from apscheduler.job import Job
 from apscheduler.jobstores.base import ConflictingIdError, JobLookupError
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.util import datetime_to_utc_timestamp
@@ -265,6 +266,35 @@ class ResilientSQLAlchemyJobStore(SQLAlchemyJobStore):
                 self._parked_ids.discard(row.id)
                 healed.append(row.id)
         return seen
+
+
+def stored_job(store: SQLAlchemyJobStore, job_id: str) -> tuple[Job, bytes] | None:
+    """A job and the stored row it was read from, for a write that must land
+    on that row alone (``write_job_if_unchanged``)."""
+    with store.engine.begin() as connection:
+        state = connection.execute(
+            select(store.jobs_t.c.job_state).where(store.jobs_t.c.id == job_id)
+        ).scalar()
+    if state is None:
+        return None
+    return store._reconstitute_job(state), state
+
+
+def write_job_if_unchanged(store: SQLAlchemyJobStore, job: Job, read: bytes) -> bool:
+    """``update_job``, but only while the row still holds *read*, as ``_park``
+    writes. APScheduler's jobstore lock is per process, and a pod and its
+    replacement can overlap: a write another process made since the read
+    wins, and this one answers False instead of writing back what it read."""
+    update = (
+        store.jobs_t.update()
+        .where(and_(store.jobs_t.c.id == job.id, store.jobs_t.c.job_state == read))
+        .values(
+            next_run_time=datetime_to_utc_timestamp(job.next_run_time),
+            job_state=pickle.dumps(job.__getstate__(), store.pickle_protocol),
+        )
+    )
+    with store.engine.begin() as connection:
+        return connection.execute(update).rowcount == 1
 
 
 def _limit(connection: Connection, seconds: float, *settings: str) -> None:

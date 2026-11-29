@@ -1,4 +1,4 @@
-import type { RunsSkipped } from "@/app/api/__generated__/models/runsSkipped";
+import type { SkippedRunsView } from "@/app/api/__generated__/models/skippedRunsView";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   Alert,
@@ -9,13 +9,13 @@ import { formatInTimezone } from "@/lib/timezone-utils";
 import { skippedRunsCopy } from "./helpers";
 
 interface Props {
-  runsSkipped: RunsSkipped;
+  skippedRuns: SkippedRunsView;
   timezone: string;
 }
 
-export function SkippedRunsNotice({ runsSkipped, timezone }: Props) {
-  const { reason, fix } = skippedRunsCopy(runsSkipped.problem);
-  const since = formatInTimezone(runsSkipped.since, timezone, {
+export function SkippedRunsNotice({ skippedRuns, timezone }: Props) {
+  const { reason, fix } = skippedRunsCopy(skippedRuns.problem);
+  const since = formatInTimezone(skippedRuns.since, timezone, {
     year: "numeric",
     month: "long",
     day: "numeric",

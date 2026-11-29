@@ -1,9 +1,9 @@
 """A schedule whose key was removed is kept, and its owner hears once (#17245).
 
-Before, the first run after the key's removal deleted the schedule and told no
-one. These fire the stored schedule the way APScheduler does, through the job
-function, against the real scheduler service, database and alert engine. Only
-the email queue is stubbed, so what would be sent is what is checked.
+The schedule stays and skips its runs, and its owner gets one alert. These
+fire the stored schedule the way APScheduler does, through the job function,
+against the real scheduler service, database and alert engine. Only the email
+queue is stubbed, so what would be sent is what is checked.
 """
 
 import uuid
@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from prisma.enums import AlertConditionStatus
 from prisma.models import AlertCondition
@@ -153,14 +154,79 @@ async def test_a_run_that_starts_again_withdraws_the_alert_before_it_is_sent(
         ]
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_confirm_whose_answers_were_all_lost_still_tells_the_owner(
+    server: SpinTestServer,
+):
+    """The confirm marks the notice told and every answer to it is lost, so
+    the run withdraws its alert, as its schedule could have been deleted
+    under it. The next run, failing the same way, finds the notice told with
+    no live alert, raises it again, and its owner is emailed once."""
+    async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
+        await store.delete_creds_by_id(owner, schedule.input_credentials[field].id)
+        with patch(
+            "backend.executor.schedule_skips.get_scheduler_client",
+            return_value=_ConfirmLost(get_scheduler_client(), "lands"),
+        ):
+            await _fire(owner, graph)
+        [skipped] = await _schedules(owner, graph)
+        assert skipped.runs_skipped is not None
+        assert skipped.runs_skipped.state == "told"
+        assert [row.status for row in await _alerts(owner)] == [
+            AlertConditionStatus.RESOLVED
+        ]
+
+        await _fire(owner, graph)
+
+        assert [row.status for row in await _alerts(owner)] == [
+            AlertConditionStatus.PENDING
+        ]
+        [email] = await _flush_alerts(owner)
+        assert email.data.primary.subject.endswith("the key it used was removed")
+
+
+@pytest.mark.parametrize("lost", ["mark_runs_skipped", "confirm_runs_skipped"])
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_notice_write_whose_answer_is_lost_is_sent_again_by_the_real_client(
+    server: SpinTestServer, lost: str
+):
+    """The write reaches the scheduler and lands, and its answer is lost on
+    the way back. The run's own retrying client sends it again; the write
+    meets its committed first try and answers as that did, so the run ends as
+    one that lost nothing, its owner told once."""
+    async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
+        await store.delete_creds_by_id(owner, schedule.input_credentials[field].id)
+        post = httpx.AsyncClient.post
+        sent: list[str] = []
+
+        async def answer_lost_once(client, url, *args, **kwargs):
+            response = await post(client, url, *args, **kwargs)
+            if url == lost:
+                sent.append(url)
+                if len(sent) == 1:
+                    raise httpx.ReadTimeout("the answer was lost on the way back")
+            return response
+
+        with patch.object(httpx.AsyncClient, "post", answer_lost_once):
+            await _fire(owner, graph)
+
+        assert sent == [lost, lost]
+        [skipped] = await _schedules(owner, graph)
+        assert skipped.runs_skipped is not None
+        assert skipped.runs_skipped.state == "told"
+        [email] = await _flush_alerts(owner)
+        assert email.data.primary.subject.endswith("the key it used was removed")
+
+
 class _Stopped(BaseException):
     """The scheduler stopping under the run: nothing after it runs."""
 
 
 class _ConfirmLost:
     """The scheduler client, but every confirm of a notice is lost: it
-    ``fails``, as on a dropped connection, or ``is never sent``, as when the
-    scheduler stops under the run."""
+    ``fails``, as on a dropped connection; it ``is never sent``, as when the
+    scheduler stops under the run; or it ``lands``, and every answer to it is
+    lost."""
 
     def __init__(self, client: SchedulerClient, how: str) -> None:
         self.client = client
@@ -172,6 +238,9 @@ class _ConfirmLost:
     async def confirm_runs_skipped(self, **kwargs) -> bool:
         if self.how == "fails":
             raise ConnectionError("the confirm was lost on the way")
+        if self.how == "lands":
+            await self.client.confirm_runs_skipped(**kwargs)
+            raise ConnectionError("every answer to the confirm was lost")
         raise _Stopped()
 
 

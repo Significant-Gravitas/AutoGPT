@@ -16,6 +16,7 @@ from backend.api.rest_api import app as real_app
 from backend.copilot.scheduled_chats import cadence_service
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.executor import scheduler
+from backend.executor.schedule_skip_notice import RunsSkipped
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 app = fastapi.FastAPI()
@@ -644,3 +645,74 @@ def test_create_schedule_rejects_an_archived_expert(
     )
 
     assert response.status_code == 404
+
+
+def _skipping(state: str) -> RunsSkipped:
+    return RunsSkipped(
+        problem="key_removed",
+        fingerprint="f1",
+        since=datetime(2026, 11, 28, 9, tzinfo=timezone.utc),
+        generation="g1",
+        state=state,
+    )
+
+
+@pytest.mark.parametrize(
+    "state, shown", [("raising", True), ("told", True), ("withdrawing", False)]
+)
+def test_a_listed_schedule_carries_its_skipped_runs_view_not_the_notice(
+    mocker: pytest_mock.MockFixture, state: str, shown: bool
+) -> None:
+    """The notice is the scheduler's own state. The page gets why the runs
+    are skipped and since when, while they are, and not while a run that
+    started or new inputs or keys are withdrawing the notice."""
+    _patch_scheduler(
+        mocker,
+        get_graph_execution_schedules=AsyncMock(
+            return_value=[_job_info(runs_skipped=_skipping(state))]
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.schedules.routes.get_user_team_ids",
+        AsyncMock(return_value=[]),
+    )
+    mocker.patch(
+        "backend.api.features.schedules.routes.visible_graph_schedules",
+        AsyncMock(side_effect=lambda schedules, user_id: schedules),
+    )
+
+    response = client.get("/schedules")
+
+    assert response.status_code == 200
+    [listed] = response.json()
+    assert "runs_skipped" not in listed
+    assert listed["skipped_runs"] == (
+        {"problem": "key_removed", "since": "2026-11-28T09:00:00Z"} if shown else None
+    )
+
+
+def test_an_edited_schedule_answers_without_the_notice(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    _patch_scheduler(
+        mocker,
+        update_execution_schedule=AsyncMock(
+            return_value=_job_info(runs_skipped=_skipping("told"))
+        ),
+    )
+
+    response = client.patch("/schedules/sched-1", json={"name": "Morning"})
+
+    assert response.status_code == 200
+    assert "runs_skipped" not in response.json()
+    assert response.json()["skipped_runs"]["problem"] == "key_removed"
+
+
+def test_the_published_schema_carries_the_view_and_not_the_notice() -> None:
+    """Out of the API, the notice can change without changing the client."""
+    schemas = real_app.openapi()["components"]["schemas"]
+    properties = schemas["GraphExecutionJobInfo"]["properties"]
+
+    assert "RunsSkipped" not in schemas
+    assert "runs_skipped" not in properties
+    assert "skipped_runs" in properties

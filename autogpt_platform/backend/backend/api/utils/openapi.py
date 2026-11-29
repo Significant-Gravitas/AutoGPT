@@ -1,4 +1,9 @@
+from collections.abc import Iterator
+from typing import Any
+
 from fastapi import FastAPI
+
+_SCHEMA_REF = "#/components/schemas/"
 
 
 def sort_openapi(app: FastAPI) -> None:
@@ -13,6 +18,7 @@ def sort_openapi(app: FastAPI) -> None:
             return app.openapi_schema
 
         openapi_schema = wrapped_openapi()
+        _drop_unreachable_schemas(openapi_schema)
 
         # Sort endpoints
         openapi_schema["paths"] = dict(sorted(openapi_schema["paths"].items()))
@@ -39,3 +45,35 @@ def sort_openapi(app: FastAPI) -> None:
         return openapi_schema
 
     app.openapi = custom_openapi
+
+
+def _drop_unreachable_schemas(openapi_schema: dict[str, Any]) -> None:
+    """Drop component schemas no path or other component reaches, directly or
+    through another schema. A field kept out of the schema (``SkipJsonSchema``)
+    still leaves its model's definition, which would publish state no answer
+    carries, and change the generated client whenever that state does."""
+    components = openapi_schema.get("components", {})
+    schemas = components.get("schemas", {})
+    roots = {k: v for k, v in components.items() if k != "schemas"}
+    pending = [*_schema_refs(openapi_schema.get("paths", {})), *_schema_refs(roots)]
+    reached: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name not in reached:
+            reached.add(name)
+            pending.extend(_schema_refs(schemas.get(name, {})))
+    for name in set(schemas) - reached:
+        del schemas[name]
+
+
+def _schema_refs(node: Any) -> Iterator[str]:
+    """Every schema *node* names, by ``$ref`` or a discriminator's mapping."""
+    if isinstance(node, str):
+        if node.startswith(_SCHEMA_REF):
+            yield node.removeprefix(_SCHEMA_REF)
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _schema_refs(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_refs(value)

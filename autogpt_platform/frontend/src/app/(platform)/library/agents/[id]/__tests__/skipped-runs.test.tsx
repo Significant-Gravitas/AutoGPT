@@ -9,7 +9,7 @@ import { SelectedScheduleView } from "../components/NewAgentLibraryView/componen
 // A schedule whose runs fail the workflow's checks is kept, and each run is
 // skipped (#17245). Its view says why, and what to do about it.
 
-function showSchedule(runsSkipped: unknown) {
+function showSchedule(skippedRuns: unknown) {
   const agent = getGetV2GetLibraryAgentResponseMock({
     id: "agent-id",
     graph_id: "graph-id",
@@ -33,7 +33,7 @@ function showSchedule(runsSkipped: unknown) {
           next_run_time: "2026-11-29T09:00:00Z",
           input_data: {},
           input_credentials: {},
-          runs_skipped: runsSkipped,
+          skipped_runs: skippedRuns,
         },
       ]),
     ),
@@ -60,7 +60,7 @@ describe("a schedule that skips its runs", () => {
       "One of its steps is switched off. It runs again once the step is back on. To run it before then, replace the step and schedule the workflow again, then delete this schedule, or both will run once the step is back on.",
     ],
   ])("says why for %s, and since when", async (problem, text) => {
-    showSchedule(notice(problem, "told"));
+    showSchedule(view(problem));
 
     expect(
       await screen.findByText("This schedule is skipping its runs"),
@@ -73,7 +73,7 @@ describe("a schedule that skips its runs", () => {
 
   // The backend is deployed apart from this page and can name one first.
   test("a problem this page has no copy for still shows, and so does the schedule", async () => {
-    showSchedule(notice("a_problem_named_later", "told"));
+    showSchedule(view("a_problem_named_later"));
 
     expect(
       await screen.findByText(
@@ -83,26 +83,16 @@ describe("a schedule that skips its runs", () => {
     expect(screen.getByText("Next run")).toBeDefined();
   });
 
-  // Its owner hasn't been told yet, or it is being withdrawn after a run
-  // started or its inputs changed: either way it may no longer hold.
-  test.each([
-    ["a schedule that runs", null],
-    ["a notice not told yet", notice("key_removed", "raising")],
-    ["a notice being withdrawn", notice("key_removed", "withdrawing")],
-  ])("%s shows no notice", async (_, runsSkipped) => {
-    showSchedule(runsSkipped);
+  // The backend sends no view for a schedule that runs, nor while a notice is
+  // withdrawn after a run started or its inputs or keys changed.
+  test("a schedule with no view to show shows no notice", async () => {
+    showSchedule(null);
 
     expect(await screen.findByText("Next run")).toBeDefined();
     expect(screen.queryByText("This schedule is skipping its runs")).toBeNull();
   });
 });
 
-function notice(problem: string, state: string) {
-  return {
-    problem,
-    fingerprint: "f1",
-    since: "2026-11-28T09:00:00Z",
-    generation: "g1",
-    state,
-  };
+function view(problem: string) {
+  return { problem, since: "2026-11-28T09:00:00Z" };
 }

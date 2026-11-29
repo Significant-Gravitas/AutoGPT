@@ -19,21 +19,23 @@ so the order of the writes keeps them in step whichever write fails:
   owner again, and a cleanup marks its notice ``withdrawing`` before it
   withdraws the alert: a notice whose alert may be gone never stops a retell.
 - A run that can't confirm its alert withdraws it, as the schedule may have
-  been deleted under it. A notice still there says ``raising``, and the next
-  run raises the alert again.
+  been deleted under it. A notice still there says ``raising``, or ``told`` if
+  the confirm landed and only its answers were lost, and the next run that
+  fails raises the alert again either way.
 
 A schedule saved before schedules had ids (2025-11, #11374) has nothing to key
-its notice by: it is kept and skipped, and its owner isn't told. Which problem
-a run has, and what the alert says, is ``schedule_skip_diagnosis``.
+its notice by: it is kept and skipped, and its owner isn't told. The notice
+itself is ``schedule_skip_notice``; which problem a run has, and what the alert
+says, is ``schedule_skip_diagnosis``.
 """
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Literal
-
-from pydantic import BaseModel
+from time import monotonic
+from typing import TYPE_CHECKING
 
 from backend.executor.schedule_skip_diagnosis import (
     SkipDiagnosis,
@@ -41,7 +43,7 @@ from backend.executor.schedule_skip_diagnosis import (
     diagnose_disabled_step,
     diagnose_invalid_run,
 )
-from backend.notifications.alert_causes import ScheduleProblem
+from backend.executor.schedule_skip_notice import RunsSkipped, alert_key
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.exceptions import BlockDisabledError, GraphValidationError
 
@@ -50,28 +52,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# raising: written, its alert not raised yet (or the raise failed).
-# told: its alert is raised.
-# withdrawing: a cleanup started, and its alert may already be withdrawn.
-NoticeState = Literal["raising", "told", "withdrawing"]
-
-
-class RunsSkipped(BaseModel):
-    """Why a schedule's runs are being skipped, and the alert about it."""
-
-    problem: ScheduleProblem
-    # Which fields fail and how, so another problem of the same kind is news.
-    fingerprint: str
-    since: datetime
-    # Names this notice's alert, so a cleanup withdraws only its own.
-    generation: str
-    state: NoticeState
-    # The generations it replaced whose alerts aren't withdrawn yet.
-    replaced: list[str] = []
-
-
-def alert_key(schedule_id: str, generation: str) -> str:
-    return f"schedule_skipped:{schedule_id}:{generation}"
+# A told notice's alert is checked for being live on the first skip of it in
+# this process, then at most this often.
+_LIVE_CHECK_EVERY_SECONDS = 3600
+_LIVE_CHECKS_KEPT = 10_000
+_live_checked: dict[str, float] = {}
 
 
 async def skip_invalid_run(
@@ -125,24 +110,26 @@ async def withdraw_alerts(
     """Withdraw these generations of a schedule's alert, cancelling any still
     in its debounce, and return those withdrawn. Best effort: one that fails
     is logged, and a notice that still names it leads the next cleanup there."""
-    if not generations:
-        return []
-    db = get_database_manager_async_client()
-    withdrawn: list[str] = []
-    for generation in generations:
-        try:
-            await db.resolve_alert_condition(
-                user_id, alert_key(schedule_id, generation)
-            )
-        except Exception:
-            logger.warning(
-                f"Could not withdraw the skipped-runs alert {generation} of "
-                f"schedule {schedule_id}",
-                exc_info=True,
-            )
-            continue
-        withdrawn.append(generation)
-    return withdrawn
+    # Each on its own: none waits on another's answer or fails with it.
+    withdrawn = await asyncio.gather(
+        *(_withdraw(user_id, schedule_id, generation) for generation in generations)
+    )
+    return [g for g, done in zip(generations, withdrawn) if done]
+
+
+async def _withdraw(user_id: str, schedule_id: str, generation: str) -> bool:
+    try:
+        await get_database_manager_async_client().resolve_alert_condition(
+            user_id, alert_key(schedule_id, generation)
+        )
+    except Exception:
+        logger.warning(
+            f"Could not withdraw the skipped-runs alert {generation} of "
+            f"schedule {schedule_id}",
+            exc_info=True,
+        )
+        return False
+    return True
 
 
 async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None:
@@ -163,6 +150,7 @@ async def _skip(args: "GraphExecutionJobArgs", diagnosis: SkipDiagnosis) -> None
             f"Skipped a scheduled run of graph #{args.graph_id} (schedule "
             f"{schedule_id}): {diagnosis.problem}; its owner was told"
         )
+        await _raise_again_if_withdrawn(args, schedule_id, seen, diagnosis)
         await _finish_replacing(args, schedule_id, seen)
         return
     logger.warning(
@@ -220,6 +208,43 @@ async def _raise_and_confirm(
             exc_info=True,
         )
         return False
+
+
+async def _raise_again_if_withdrawn(
+    args: "GraphExecutionJobArgs",
+    schedule_id: str,
+    notice: RunsSkipped,
+    diagnosis: SkipDiagnosis,
+) -> None:
+    """A ``told`` notice whose alert isn't live is raised again. A run whose
+    confirm landed with every answer lost withdrew its alert, as its schedule
+    could have been gone, and an extra alert beats runs skipped with no one
+    told. Asked on the first skip of the notice in this process, which is the
+    run after that confirm or the first after a restart, then at most hourly.
+    Asked without retrying: a database manager on the release before has no
+    such call, and the next run asks again."""
+    key = alert_key(schedule_id, notice.generation)
+    checked = _live_checked.get(key)
+    if checked is not None and monotonic() - checked < _LIVE_CHECK_EVERY_SECONDS:
+        return
+    try:
+        db = get_database_manager_async_client(should_retry=False)
+        if not await db.alert_condition_is_live(args.user_id, key):
+            logger.warning(
+                f"Schedule {schedule_id}'s notice says its owner was told, but "
+                "its alert isn't live; raising it again"
+            )
+            await _raise_alert(args, schedule_id, notice, diagnosis)
+    except Exception:
+        logger.warning(
+            f"Could not check the skipped-runs alert of schedule {schedule_id}; "
+            "the next run checks again",
+            exc_info=True,
+        )
+        return
+    if len(_live_checked) >= _LIVE_CHECKS_KEPT:
+        _live_checked.clear()
+    _live_checked[key] = monotonic()
 
 
 async def _finish_replacing(

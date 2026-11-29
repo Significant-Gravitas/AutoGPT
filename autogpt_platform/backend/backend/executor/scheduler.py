@@ -17,7 +17,16 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from time import sleep
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, Protocol, Union
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Literal,
+    Optional,
+    Protocol,
+    Union,
+    cast,
+)
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -30,6 +39,7 @@ from apscheduler.events import (
 from apscheduler.job import Job as JobObj
 from apscheduler.jobstores.base import ConflictingIdError, JobLookupError
 from apscheduler.jobstores.memory import MemoryJobStore
+from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
@@ -43,7 +53,9 @@ from pydantic import (
     ValidationError,
     ValidatorFunctionWrapHandler,
     field_validator,
+    model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import MetaData, create_engine, inspect, or_, select
 
 from backend.api.features.experts.models import ExpertRoutine
@@ -136,9 +148,19 @@ from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH, normalize_schedule_n
 from backend.data.user import is_user_refused
 from backend.executor import schedule_events, schedule_skips
 from backend.executor import utils as execution_utils
-from backend.executor.jobstore import WRITE_TIMEOUT, ResilientSQLAlchemyJobStore
+from backend.executor.jobstore import (
+    WRITE_TIMEOUT,
+    ResilientSQLAlchemyJobStore,
+    stored_job,
+    write_job_if_unchanged,
+)
 from backend.executor.schedule_index import ScheduleIndex, ScheduleIndexEntry
-from backend.executor.schedule_skips import NoticeState, RunsSkipped
+from backend.executor.schedule_skip_notice import (
+    NoticeState,
+    RunsSkipped,
+    SkippedRunsView,
+    skipped_runs_view,
+)
 from backend.executor.scheduler_shutdown import StopSafeBackgroundScheduler
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.monitoring import (
@@ -224,6 +246,9 @@ SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
 # the request it answers waits no longer than this for that. The notice it
 # leaves lets the next run finish a withdrawal that timed out.
 _SKIP_ALERT_TIMEOUT_SECONDS = 8
+# A notice's write that loses its compare-and-set to another process's write
+# reads the job again and decides again, this many times in all.
+_NOTICE_WRITE_ATTEMPTS = 3
 # Dream / nightly / community-rebuild operations call into OpenRouter
 # with 50K-token prompts and FalkorDB-backed Leiden passes that
 # legitimately take >5 min. Match the dream lock's 30 min TTL so the
@@ -2731,7 +2756,9 @@ class GraphExecutionJobArgs(BaseModel):
     # The notice of the runs it skips because they fail the workflow's checks,
     # and of the alert about them (``schedule_skips``). Dropped by the next
     # run that starts; an edit of its inputs or keys starts withdrawing it.
-    runs_skipped: RunsSkipped | None = None
+    # The scheduler's own state: out of the API's schema, and the schedule
+    # routes leave it out of their answers. A client sees ``skipped_runs``.
+    runs_skipped: SkipJsonSchema[RunsSkipped | None] = None
 
     @field_validator("runs_skipped", mode="wrap")
     @classmethod
@@ -2891,6 +2918,14 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     name: str
     next_run_time: str
     timezone: str = Field(default="UTC", description="Timezone used for scheduling")
+    # Why the schedule skips its runs, and since when, while its page should
+    # say so: always read from ``runs_skipped``, which no client sees.
+    skipped_runs: SkippedRunsView | None = None
+
+    @model_validator(mode="after")
+    def _show_skipped_runs(self) -> "GraphExecutionJobInfo":
+        self.skipped_runs = skipped_runs_view(self.runs_skipped)
+        return self
 
     @staticmethod
     def from_db(
@@ -3018,6 +3053,15 @@ def _refits(
     """Whether an edit gives the schedule new inputs or keys: the only edit
     that can make a run pass the checks it failed."""
     return input_data is not None or input_credentials is not None
+
+
+class _NoticeChange(BaseModel):
+    """What a notice write does with the notice it read: answer without
+    writing, or write *notice* (None drops it) and answer True once it lands."""
+
+    answer: bool
+    write: bool = False
+    notice: RunsSkipped | None = None
 
 
 def _job_to_info(
@@ -4245,7 +4289,8 @@ class Scheduler(AppService):
 
         The lock is per process. While two scheduler processes overlap, as
         when a pod and its replacement both run, they can still race on one
-        schedule.
+        schedule. The skipped-runs notice's writes also compare the stored row
+        (``_change_runs_skipped``), so they never write back over the other's.
 
         ``_jobstores_lock`` is private to APScheduler 3.11, and
         ``scheduler_shutdown_test`` fails if an upgrade renames it."""
@@ -4369,29 +4414,25 @@ class Scheduler(AppService):
         answer was lost, so a retrying client can send it."""
         if fired.schedule_id is None:
             return False
-        fired_fields = fired.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
-        with self._jobstore_locked():
-            try:
-                job, info = self._authorized_graph_job(fired.schedule_id, user_id)
-            except NotFoundError:
-                return False
-            stored_fields = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
-            if _as_json(stored_fields) != _as_json(fired_fields):
-                return False
+        fired_fields = _as_json(
+            fired.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
+        )
+
+        def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
+            """What the write compares the stored notice by."""
+            return (notice.generation, notice.state) if notice else None
+
+        def mark(info: GraphExecutionJobInfo) -> _NoticeChange:
+            stored = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
+            if _as_json(stored) != fired_fields:
+                return _NoticeChange(answer=False)
             if _notice_state(info.runs_skipped) == _notice_state(runs_skipped):
-                return True
+                return _NoticeChange(answer=True)
             if _notice_state(info.runs_skipped) != _notice_state(fired.runs_skipped):
-                return False
-            self.scheduler.modify_job(
-                fired.schedule_id,
-                jobstore=Jobstores.EXECUTION.value,
-                kwargs={
-                    **job.kwargs,
-                    "runs_skipped": runs_skipped.model_dump(mode="json"),
-                },
-            )
-        self._invalidate_jobs_cache()
-        return True
+                return _NoticeChange(answer=False)
+            return _NoticeChange(answer=True, write=True, notice=runs_skipped)
+
+        return self._change_runs_skipped(fired.schedule_id, user_id, mark)
 
     @expose
     def confirm_runs_skipped(
@@ -4448,16 +4489,13 @@ class Scheduler(AppService):
         """Move the notice of *generation* from one of *states* to *to*, less
         the replaced generations to *forget*, or drop it for None. A notice of
         another generation is a newer run's."""
-        with self._jobstore_locked():
-            try:
-                job, info = self._authorized_graph_job(schedule_id, user_id)
-            except NotFoundError:
-                return False
+
+        def move(info: GraphExecutionJobInfo) -> _NoticeChange:
             notice = info.runs_skipped
             if notice is None or notice.generation != generation:
-                return False
+                return _NoticeChange(answer=False)
             if notice.state not in states:
-                return False
+                return _NoticeChange(answer=False)
             moved = (
                 notice.model_copy(
                     update={
@@ -4469,17 +4507,65 @@ class Scheduler(AppService):
                 else None
             )
             if moved == notice:
+                return _NoticeChange(answer=True)
+            return _NoticeChange(answer=True, write=True, notice=moved)
+
+        return self._change_runs_skipped(schedule_id, user_id, move)
+
+    def _change_runs_skipped(
+        self,
+        schedule_id: str,
+        user_id: str,
+        decide: Callable[[GraphExecutionJobInfo], "_NoticeChange"],
+    ) -> bool:
+        """Apply *decide* to the schedule's notice as stored. The jobstore lock
+        orders this process's writers, but it is per process, and a pod and
+        its replacement can overlap. So the write lands only while the stored
+        row is the one *decide* read; losing that race reads the row again and
+        decides again. An edit another process saved meanwhile, or the next
+        run time a tick wrote, is never written back over."""
+        for _ in range(_NOTICE_WRITE_ATTEMPTS):
+            with self._jobstore_locked():
+                try:
+                    job, info, read = self._stored_graph_job(schedule_id, user_id)
+                except NotFoundError:
+                    return False
+                change = decide(info)
+                if not change.write:
+                    return change.answer
+                notice = (
+                    change.notice.model_dump(mode="json") if change.notice else None
+                )
+                job._modify(kwargs={**job.kwargs, "runs_skipped": notice})
+                written = write_job_if_unchanged(self._execution_store(), job, read)
+            if written:
+                self._invalidate_jobs_cache()
                 return True
-            self.scheduler.modify_job(
-                schedule_id,
-                jobstore=Jobstores.EXECUTION.value,
-                kwargs={
-                    **job.kwargs,
-                    "runs_skipped": moved.model_dump(mode="json") if moved else None,
-                },
-            )
-        self._invalidate_jobs_cache()
-        return True
+        return False
+
+    def _stored_graph_job(
+        self, schedule_id: str, user_id: str
+    ) -> tuple[JobObj, GraphExecutionJobInfo, bytes]:
+        """The graph schedule *user_id* owns, and the stored row it was read
+        from. Authorized as every other write is, then read as stored, for a
+        write that must land on that row alone."""
+        self._authorized_graph_job(schedule_id, user_id)
+        stored = stored_job(self._execution_store(), schedule_id)
+        info = _job_to_info(stored[0]) if stored else None
+        if (
+            stored is None
+            or not isinstance(info, GraphExecutionJobInfo)
+            or info.user_id != user_id
+        ):
+            raise NotFoundError(f"Workflow schedule #{schedule_id} not found.")
+        return stored[0], info, stored[1]
+
+    def _execution_store(self) -> SQLAlchemyJobStore:
+        """The schedules' jobstore, SQLAlchemy's wherever the service runs."""
+        return cast(
+            SQLAlchemyJobStore,
+            self.scheduler._lookup_jobstore(Jobstores.EXECUTION.value),
+        )
 
     def _withdraw_skip_alert(
         self, info: Union[GraphExecutionJobInfo, CopilotTurnJobInfo]
@@ -5753,11 +5839,6 @@ class Scheduler(AppService):
 
         result = run_async(run_ratification_pass(user_id))
         return result.model_dump(mode="json")
-
-
-def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
-    """What a write of a notice compares the stored one by."""
-    return (notice.generation, notice.state) if notice else None
 
 
 def _check_schedule_size(kwargs: dict[str, Any]) -> None:

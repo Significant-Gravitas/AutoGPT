@@ -89,6 +89,7 @@ from backend.data.account_erasure.request import stalled_user_ids
 from backend.data.account_erasure.sweep import start_account_erasure_sweep
 from backend.data.activity_event import create_activity_event
 from backend.data.alerts import (
+    alert_condition_is_live,
     count_alerts_sent_since,
     get_briefing_alert_conditions,
     get_pending_alert_conditions,
@@ -565,6 +566,7 @@ class DatabaseManager(AppService):
     # ============ Alerts ============ #
     raise_alert_condition = _(raise_alert_condition)
     resolve_alert_condition = _(resolve_alert_condition)
+    alert_condition_is_live = _(alert_condition_is_live)
     # The notification service drives the Alert and Briefing passes from here;
     # it owns no Prisma connection of its own.
     get_users_with_matured_alerts = _(get_users_with_matured_alerts)
@@ -1110,6 +1112,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Alerts ============ #
     raise_alert_condition = d.raise_alert_condition
     resolve_alert_condition = d.resolve_alert_condition
+    alert_condition_is_live = d.alert_condition_is_live
     count_scheduled_agents = d.count_scheduled_agents
     get_recent_daily_spend = d.get_recent_daily_spend
 

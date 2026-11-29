@@ -29223,12 +29223,6 @@
             "title": "Paused By Expert Archive",
             "default": false
           },
-          "runs_skipped": {
-            "anyOf": [
-              { "$ref": "#/components/schemas/RunsSkipped" },
-              { "type": "null" }
-            ]
-          },
           "id": { "type": "string", "title": "Id" },
           "name": { "type": "string", "title": "Name" },
           "next_run_time": { "type": "string", "title": "Next Run Time" },
@@ -29237,6 +29231,12 @@
             "title": "Timezone",
             "description": "Timezone used for scheduling",
             "default": "UTC"
+          },
+          "skipped_runs": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SkippedRunsView" },
+              { "type": "null" }
+            ]
           }
         },
         "type": "object",
@@ -36470,42 +36470,6 @@
         "title": "RunningExecutionsListResponse",
         "description": "Response model for list of running executions"
       },
-      "RunsSkipped": {
-        "properties": {
-          "problem": {
-            "type": "string",
-            "enum": [
-              "key_removed",
-              "key_unusable",
-              "inputs_invalid",
-              "step_disabled"
-            ],
-            "title": "Problem"
-          },
-          "fingerprint": { "type": "string", "title": "Fingerprint" },
-          "since": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Since"
-          },
-          "generation": { "type": "string", "title": "Generation" },
-          "state": {
-            "type": "string",
-            "enum": ["raising", "told", "withdrawing"],
-            "title": "State"
-          },
-          "replaced": {
-            "items": { "type": "string" },
-            "type": "array",
-            "title": "Replaced",
-            "default": []
-          }
-        },
-        "type": "object",
-        "required": ["problem", "fingerprint", "since", "generation", "state"],
-        "title": "RunsSkipped",
-        "description": "Why a schedule's runs are being skipped, and the alert about it."
-      },
       "SandboxSummary": {
         "properties": {
           "sandbox_id": { "type": "string", "title": "Sandbox Id" },
@@ -37952,6 +37916,25 @@
           "description"
         ],
         "title": "SkillVersionSummary"
+      },
+      "SkippedRunsView": {
+        "properties": {
+          "problem": {
+            "type": "string",
+            "enum": [
+              "key_removed",
+              "key_unusable",
+              "inputs_invalid",
+              "step_disabled"
+            ],
+            "title": "Problem"
+          },
+          "since": { "type": "string", "format": "date-time", "title": "Since" }
+        },
+        "type": "object",
+        "required": ["problem", "since"],
+        "title": "SkippedRunsView",
+        "description": "What a schedule's page says about the runs it skips."
       },
       "SkippedWebhookPreset": {
         "properties": {

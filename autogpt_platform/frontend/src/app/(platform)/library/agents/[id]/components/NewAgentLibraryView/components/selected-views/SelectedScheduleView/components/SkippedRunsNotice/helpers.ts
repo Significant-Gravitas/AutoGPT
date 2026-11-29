@@ -1,4 +1,4 @@
-import type { RunsSkippedProblem } from "@/app/api/__generated__/models/runsSkippedProblem";
+import type { SkippedRunsViewProblem } from "@/app/api/__generated__/models/skippedRunsViewProblem";
 
 interface SkippedRunsCopy {
   reason: string;
@@ -9,7 +9,7 @@ interface SkippedRunsCopy {
 // is a new schedule. The alert email says the same in the backend's
 // _SKIP_REASONS and _SKIP_FIXES (notifications/alert_causes.py): change both
 // together.
-const SKIPPED_RUNS_COPY: Record<RunsSkippedProblem, SkippedRunsCopy> = {
+const SKIPPED_RUNS_COPY: Record<SkippedRunsViewProblem, SkippedRunsCopy> = {
   key_removed: {
     reason: "The key it used was removed.",
     fix: "Schedule the workflow again with another key, then delete this schedule.",

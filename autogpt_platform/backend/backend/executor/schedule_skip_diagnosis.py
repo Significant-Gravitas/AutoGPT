@@ -99,9 +99,7 @@ def alert_cause(
     )
     step = get_block(diagnosis.step_block_id) if diagnosis.step_block_id else None
     return ScheduleSkippedCause(
-        cta_path=_cta_path(
-            args.graph_id, schedule_id, diagnosis.problem, library_agent_id
-        ),
+        cta_path=_cta_path(args, schedule_id, diagnosis.problem, library_agent_id),
         agent=graph_name or "Your workflow",
         problem=diagnosis.problem,
         schedule=args.agent_name,
@@ -112,15 +110,16 @@ def alert_cause(
 
 
 def _cta_path(
-    graph_id: str,
+    args: "GraphExecutionJobArgs",
     schedule_id: str,
     problem: ScheduleProblem,
     library_agent_id: str | None,
 ) -> str:
-    """The step is replaced in the builder; anything else starts from the
-    schedule, which the Library lists with its workflow."""
+    """The step is replaced in the builder, in the version the schedule runs;
+    anything else starts from the schedule, which the Library lists with its
+    workflow."""
     if problem == "step_disabled":
-        return f"/build?flowID={quote(graph_id)}"
+        return f"/build?flowID={quote(args.graph_id)}&flowVersion={args.graph_version}"
     if library_agent_id is None:
         return "/library"
     return (

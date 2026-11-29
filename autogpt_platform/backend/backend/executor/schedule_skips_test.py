@@ -23,8 +23,8 @@ from backend.blocks.basic import StoreValueBlock
 from backend.data.graph import Graph, GraphModel, Node
 from backend.data.model import CredentialsMetaInput
 from backend.executor import scheduler as scheduler_module
+from backend.executor.schedule_skip_notice import RunsSkipped
 from backend.executor.schedule_skips import (
-    RunsSkipped,
     note_run_started,
     skip_invalid_run,
     skip_run_of_disabled_step,
@@ -93,6 +93,7 @@ class _Alerts:
         self.before_raise: Callable[[], Awaitable[None]] | None = None
         self.raise_alert_condition = AsyncMock(side_effect=self._raise)
         self.resolve_alert_condition = AsyncMock(side_effect=self._resolve)
+        self.alert_condition_is_live = AsyncMock(side_effect=self._is_live)
         self.get_graph_metadata = AsyncMock(return_value=SimpleNamespace(name="Digest"))
         self.get_library_agent_id_by_graph_id = AsyncMock(return_value="lib-1")
 
@@ -112,6 +113,9 @@ class _Alerts:
         self.status[cause_key] = "resolved"
         return True
 
+    async def _is_live(self, user_id: str, cause_key: str) -> bool:
+        return self.status.get(cause_key) == "live"
+
 
 class _Stopped(BaseException):
     """The scheduler stopping under the run: nothing after it runs."""
@@ -119,29 +123,35 @@ class _Stopped(BaseException):
 
 class _InProcessScheduler:
     """The scheduler client, answered by *scheduler* in this process. A call
-    named in ``fail`` raises once, as a lost connection would; one named in
-    ``stop`` stops the run there, as a restart of the scheduler would."""
+    named in ``fail`` raises once, as a lost connection would; one in ``lose``
+    lands and then raises once, every answer to it lost; one in ``stop`` stops
+    the run there, as a restart of the scheduler would."""
 
     def __init__(self, scheduler: Scheduler) -> None:
         self.scheduler = scheduler
         self.fail: set[str] = set()
+        self.lose: set[str] = set()
         self.stop: set[str] = set()
 
     async def mark_runs_skipped(self, **kwargs) -> bool:
-        self._maybe_fail("mark")
-        return self.scheduler.mark_runs_skipped(**kwargs)
+        return self._send("mark", self.scheduler.mark_runs_skipped, kwargs)
 
     async def confirm_runs_skipped(self, **kwargs) -> bool:
-        self._maybe_fail("confirm")
-        return self.scheduler.confirm_runs_skipped(**kwargs)
+        return self._send("confirm", self.scheduler.confirm_runs_skipped, kwargs)
 
     async def release_runs_skipped(self, **kwargs) -> bool:
-        self._maybe_fail("release")
-        return self.scheduler.release_runs_skipped(**kwargs)
+        return self._send("release", self.scheduler.release_runs_skipped, kwargs)
 
     async def clear_runs_skipped(self, **kwargs) -> bool:
-        self._maybe_fail("clear")
-        return self.scheduler.clear_runs_skipped(**kwargs)
+        return self._send("clear", self.scheduler.clear_runs_skipped, kwargs)
+
+    def _send(self, call: str, endpoint: Callable[..., bool], kwargs: dict) -> bool:
+        self._maybe_fail(call)
+        answer = endpoint(**kwargs)
+        if call in self.lose:
+            self.lose.discard(call)
+            raise ConnectionError(f"every answer to {call} was lost")
+        return answer
 
     def _maybe_fail(self, call: str) -> None:
         if call in self.stop:
@@ -156,7 +166,7 @@ class _LossyConnection:
     """The connection to the scheduler, which loses the answer to each call
     named in ``lose`` once, after the scheduler has acted on it. A client that
     retries sends the call again and gets that answer; one that doesn't
-    raises, as ``get_scheduler_client`` builds them. (From review-17489-r2.)"""
+    raises, as ``get_scheduler_client`` builds them."""
 
     def __init__(self, scheduler: Scheduler) -> None:
         self.scheduler = scheduler
@@ -637,8 +647,7 @@ async def test_a_schedule_deleted_while_its_alert_is_raised_keeps_no_alert(
     """The schedule is deleted after the run wrote its notice and before it
     raised the alert, so the delete withdraws an alert that isn't there yet.
     Whether the run's confirm answers (the schedule is gone) or fails, the run
-    withdraws the alert it raised: none is left about a deleted schedule.
-    (CodeRabbit's order.)"""
+    withdraws the alert it raised: none is left about a deleted schedule."""
     real = scheduler.scheduler
 
     async def delete_the_schedule() -> None:
@@ -688,6 +697,71 @@ async def test_a_run_that_cannot_confirm_its_alert_withdraws_it_for_the_next_run
     assert told is not None and told.state == "told"
     assert told.generation == pending.generation
     assert alerts.live() == [_key(told)]
+
+
+@pytest.mark.parametrize("gone", ["withdrawn", "deleted"])
+@pytest.mark.asyncio
+async def test_a_told_notice_whose_alert_is_gone_is_raised_again(
+    alerts, scheduler, gone
+):
+    """The confirm marked the notice told and every answer to it was lost, so
+    the run withdrew its alert, as the schedule could have been deleted under
+    it. Or the alert's row went (a rollback's clean-up). Either way the next
+    run that fails the same way finds the notice told with no live alert, and
+    raises it again under its generation: an extra alert beats runs skipped
+    with no one told."""
+    if gone == "withdrawn":
+        scheduler.lose.add("confirm")
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    if gone == "deleted":
+        alerts.status.clear()
+    told = _notice(scheduler)
+    assert told is not None and told.state == "told"
+    assert alerts.live() == []
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    assert _notice(scheduler) == told
+    assert alerts.live() == [_key(told)]
+    raised = alerts.raise_alert_condition.await_args_list
+    assert [call.kwargs["cause_key"] for call in raised] == [_key(told)] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_told_notice_is_checked_once_and_then_at_most_hourly(
+    alerts, scheduler, mocker: MockerFixture
+):
+    """Its first skip in this process asks whether the alert is live, and no
+    more than once an hour after it, so a schedule that fires every minute
+    costs one read an hour."""
+    clock = mocker.patch(f"{_PATH}.monotonic", return_value=1000.0)
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    for _ in range(3):
+        await skip_invalid_run(_fired(scheduler), REMOVED)
+    assert alerts.alert_condition_is_live.await_count == 1
+
+    clock.return_value += 3600
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    assert alerts.alert_condition_is_live.await_count == 2
+    alerts.raise_alert_condition.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_cannot_be_made_tells_no_one_and_is_made_again(
+    alerts, scheduler
+):
+    """A database manager on the release before has no such call, or it is
+    out: the run raises nothing, fails nothing, and the next run asks again."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    alerts.alert_condition_is_live.side_effect = ConnectionError("no such route")
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    alerts.alert_condition_is_live.side_effect = alerts._is_live
+
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    assert alerts.alert_condition_is_live.await_count == 2
+    alerts.raise_alert_condition.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -780,8 +854,7 @@ async def test_a_raise_that_failed_is_raised_again_by_the_next_run(alerts, sched
     """The notice is written and its raise fails. The next run finds the
     notice ``raising`` and raises the same alert, under the same key, so the
     owner is told, and the alert engine still sends it no more than once a
-    day. (CodeRabbit's point: by a retry that only marked the notice ``told``
-    they never would be.)"""
+    day. A retry that only marked the notice ``told`` would tell no one."""
     record = alerts.raise_alert_condition.side_effect
     attempts: list[str] = []
 
@@ -805,7 +878,7 @@ async def test_a_raise_that_failed_is_raised_again_by_the_next_run(alerts, sched
 
 # The run's scheduler client retries, as each notice write is safe to send
 # twice; a starting run marks its notice before it withdraws the alert, and
-# drops it after. (From review-17489-r2.)
+# drops it after.
 
 
 @pytest.mark.parametrize("lost", ["mark", "confirm"])
@@ -933,7 +1006,7 @@ async def test_a_switched_off_step_is_named_and_replaced_in_the_builder(
     assert (raised["problem"], raised["step"], raised["cta_path"]) == (
         "step_disabled",
         block.display_name,
-        "/build?flowID=graph-1",
+        "/build?flowID=graph-1&flowVersion=3",
     )
 
 
@@ -964,7 +1037,8 @@ def test_a_switched_off_block_fails_the_check_with_a_type_of_its_own(
 async def test_the_job_keeps_a_schedule_whose_run_fails_the_checks(
     mocker: MockerFixture, error: Exception, handler: str
 ):
-    """Before #17245 it deleted the schedule, and told no one."""
+    """The schedule stays, and the failure goes to the skip that tells its
+    owner, not to an unschedule."""
     mocker.patch(
         f"{_SCHEDULER}.execution_utils.add_graph_execution",
         new=AsyncMock(side_effect=error),

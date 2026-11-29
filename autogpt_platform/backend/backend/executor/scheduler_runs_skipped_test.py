@@ -22,7 +22,7 @@ from pytest_mock import MockerFixture
 
 from backend.data.model import CredentialsMetaInput
 from backend.executor import scheduler as scheduler_module
-from backend.executor.schedule_skips import NoticeState, RunsSkipped
+from backend.executor.schedule_skip_notice import NoticeState, RunsSkipped
 from backend.executor.scheduler import GraphExecutionJobArgs, _build_trigger
 from backend.executor.scheduler_jobstore_test_helpers import (
     CRON,
@@ -337,16 +337,31 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
     tmp_path, mocker: MockerFixture, change
 ):
     """The withdrawal waits on the database manager. Past its time limit the
-    edit or delete answers anyway: the job is already written, and the next
-    run finishes the withdrawal from the notice. (From review-17489-r2.)"""
+    edit or delete answers while the withdrawal is still held: the job is
+    already written, and the next run finishes the withdrawal from the
+    notice."""
     loop = asyncio.new_event_loop()
     serving = threading.Thread(target=loop.run_forever, daemon=True)
     serving.start()
     release = threading.Event()
+    started = threading.Event()
+    withdrawals: list[asyncio.Task] = []
 
     async def hangs(user_id: str, cause_key: str) -> bool:
+        task = asyncio.current_task()
+        assert task is not None
+        withdrawals.append(task)
+        started.set()
         await asyncio.to_thread(release.wait, 30)
         return True
+
+    async def settle() -> None:
+        """Every task left on the loop, the held withdrawal included."""
+        here = asyncio.current_task()
+        await asyncio.gather(
+            *(task for task in asyncio.all_tasks() if task is not here),
+            return_exceptions=True,
+        )
 
     mocker.patch(
         "backend.executor.schedule_skips.get_database_manager_async_client",
@@ -380,13 +395,18 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
             assert outcome == [
                 "answered"
             ], "it waited on the withdrawal past its time limit, or failed with it"
+            assert started.wait(5), "it never started withdrawing the alert"
+            assert not any(
+                task.done() for task in withdrawals
+            ), "the withdrawal ended though it was held"
             if change == "inputs edited":
                 # The notice still leads to the alert it could not withdraw.
                 assert stored(scheduler).runs_skipped == _notice("withdrawing")
     finally:
-        # Let the hung withdrawal finish, so nothing outlives the test.
+        # Let the held withdrawal finish, and wait for it, so nothing outlives
+        # the test.
         release.set()
-        asyncio.run_coroutine_threadsafe(asyncio.sleep(0.2), loop).result(5)
+        asyncio.run_coroutine_threadsafe(settle(), loop).result(5)
         loop.call_soon_threadsafe(loop.stop)
         serving.join(5)
         loop.close()
@@ -397,23 +417,54 @@ def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
     [("problem", "a_problem_named_later"), ("state", "a_state_named_later")],
 )
 def test_a_schedule_whose_notice_a_newer_build_wrote_still_reads(
-    tmp_path, field, value
+    tmp_path, alerts, field, value
 ):
     """The backend's pods are replaced one at a time, and a release can be
     rolled back, so this build can meet a notice a newer one wrote, with a
-    problem or a state it has no name for. The schedule still lists, fires
-    and deletes; a pause keeps the notice for the build that can read it.
-    (From review-17489-r2.)"""
-    notice = {**_notice("told").model_dump(mode="json"), field: value}
+    problem or a state it has no name for. The notice keeps its generations,
+    so a delete still withdraws its alerts: a state read as ``withdrawing``,
+    which never stops a retell, and a problem the page shows as nothing. A
+    pause keeps the notice for the build that can read it."""
+    notice = {**_notice("told", replaced=["g0"]).model_dump(mode="json"), field: value}
     kwargs = {**graph_args().model_dump(mode="json"), "runs_skipped": notice}
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler, kwargs)
+
+        read = stored(scheduler)
+        assert read.runs_skipped is not None
+        assert (read.runs_skipped.generation, read.runs_skipped.replaced) == (
+            "g1",
+            ["g0"],
+        )
+        assert read.runs_skipped.state == (
+            "withdrawing" if field == "state" else "told"
+        )
+        assert read.skipped_runs is None
+        assert pause(scheduler) is True
+        job = scheduler.scheduler.get_job("job-1", jobstore=STORE)
+        assert job is not None and job.kwargs["runs_skipped"] == notice
+        scheduler.delete_graph_execution_schedule("job-1", USER)
+
+        assert scheduler.scheduler.get_job("job-1", jobstore=STORE) is None
+    assert [call.args for call in alerts.await_args_list] == [
+        (USER, "schedule_skipped:job-1:g1"),
+        (USER, "schedule_skipped:job-1:g0"),
+    ]
+
+
+def test_a_notice_this_build_cannot_read_at_all_reads_as_none(tmp_path):
+    """One with no generation names no alert either: the schedule lists,
+    pauses and deletes as one with no notice."""
+    kwargs = {
+        **graph_args().model_dump(mode="json"),
+        "runs_skipped": {"problem": "key_removed"},
+    }
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler, kwargs)
 
         assert stored(scheduler).runs_skipped is None
         assert GraphExecutionJobArgs(**kwargs).runs_skipped is None
         assert pause(scheduler) is True
-        job = scheduler.scheduler.get_job("job-1", jobstore=STORE)
-        assert job is not None and job.kwargs["runs_skipped"] == notice
         scheduler.delete_graph_execution_schedule("job-1", USER)
 
         assert scheduler.scheduler.get_job("job-1", jobstore=STORE) is None
@@ -550,3 +601,65 @@ def test_a_run_cannot_write_its_notice_on_a_schedule_being_deleted(tmp_path):
     assert waited, "the notice's write did not wait for the delete"
     # Refused, so the run never raises an alert about the deleted schedule.
     assert written == [False]
+
+
+# Two scheduler processes on one jobstore: the lock is per process, and a pod
+# and its replacement can overlap. ``there`` is the other process, on the same
+# SQLite file with a lock of its own, and saves between this one's read for its
+# notice and its write.
+
+
+def _the_other_process_saves_on_first_read(mocker, there, **saves) -> None:
+    read = scheduler_module.stored_job
+    saved: list[bool] = []
+
+    def read_then_the_other_saves(store, job_id):
+        found = read(store, job_id)
+        if not saved:
+            saved.append(True)
+            there.update_graph_execution_schedule("job-1", USER, **saves)
+        return found
+
+    mocker.patch.object(there, "_validate_schedule_inputs")
+    mocker.patch.object(
+        scheduler_module, "stored_job", side_effect=read_then_the_other_saves
+    )
+
+
+@pytest.mark.parametrize(
+    "saves, written",
+    [({"name": "Renamed"}, True), ({"input_data": {"topic": "new"}}, False)],
+    ids=["a rename", "new inputs"],
+)
+def test_a_notice_write_never_reverts_what_another_scheduler_process_saved(
+    tmp_path, mocker, saves, written
+):
+    """The write loses its compare-and-set, reads again and decides again, so
+    the other process's save stays. After a rename the notice is written;
+    after new inputs it isn't, being about inputs the schedule no longer
+    has."""
+    with sqlite_scheduler(tmp_path) as here, sqlite_scheduler(tmp_path) as there:
+        add_graph_job(here)
+        _the_other_process_saves_on_first_read(mocker, there, **saves)
+
+        assert here.mark_runs_skipped(USER, graph_args(), _notice()) is written
+
+        after = stored(here)
+    if written:
+        assert (after.agent_name, after.runs_skipped) == ("Renamed", _notice())
+    else:
+        assert (after.input_data, after.runs_skipped) == ({"topic": "new"}, None)
+
+
+def test_a_notice_move_never_reverts_what_another_scheduler_process_saved(
+    tmp_path, mocker
+):
+    with sqlite_scheduler(tmp_path) as here, sqlite_scheduler(tmp_path) as there:
+        add_graph_job(here)
+        _with_notice(here, _notice("raising"))
+        _the_other_process_saves_on_first_read(mocker, there, name="Renamed")
+
+        assert here.confirm_runs_skipped("job-1", USER, "g1") is True
+
+        after = stored(here)
+    assert (after.agent_name, after.runs_skipped) == ("Renamed", _notice("told"))
