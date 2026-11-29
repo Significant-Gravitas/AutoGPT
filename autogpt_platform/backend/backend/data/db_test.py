@@ -227,8 +227,35 @@ def test_session_mode_logs_the_url_change_without_credentials(port, level, says)
         timeout=120,
     )
     assert f"{level}:backend.data.db:DB_POOL_MODE=session: {says}" in printed.stderr
+    assert "Verify it supports session pooling." in printed.stderr
     assert "private-password" not in printed.stderr
     assert "pooler.example.com" not in printed.stderr
+
+
+@pytest.mark.parametrize("separator", ["/", "?", "#"])
+def test_session_mode_rejects_malformed_urls_without_exposing_passwords(separator):
+    env = {
+        **os.environ,
+        "DATABASE_URL": f"postgresql://user:private-password{separator}suffix"
+        "@pooler.example.com:6543/postgres?pgbouncer=true",
+        "DB_POOL_MODE": "session",
+        "DB_CONNECTION_LIMIT": "",
+        "DB_CONNECT_TIMEOUT": "",
+        "DB_POOL_TIMEOUT": "",
+        "DB_STATEMENT_CACHE_SIZE": "",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", "from backend.data import db"],
+        env=env,
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode != 0
+    assert "private-password" not in result.stdout + result.stderr
+    assert "percent-encode special characters in the password" in result.stderr
 
 
 @pytest.mark.parametrize("pool_mode", ["session", ""])
@@ -316,8 +343,15 @@ class TestSessionPoolerUrl:
                 "?pgbouncer=true&schema=platform&connection_limit=4"
             ),
         ),
+        (
+            "Session",
+            (
+                "postgresql://u:p@pooler.example.com:6543/postgres"
+                "?pgbouncer=true&schema=platform&connection_limit=4"
+            ),
+        ),
     ],
-    ids=["session mode", "default"],
+    ids=["session mode", "default", "unsupported mode"],
 )
 def test_db_pool_mode_decides_the_url_prisma_connects_with(pool_mode, expected):
     """In a process of its own: the URL is built when the module is imported."""

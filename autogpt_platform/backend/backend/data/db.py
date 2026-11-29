@@ -56,10 +56,16 @@ def session_pooler_url(url: str) -> str:
 DB_POOL_MODE = os.getenv("DB_POOL_MODE", "")
 SESSION_POOLER_PORT_REWRITTEN = False
 if DB_POOL_MODE == "session":
-    SESSION_POOLER_PORT_REWRITTEN = (
-        urlparse(DATABASE_URL).port == TRANSACTION_POOLER_PORT
-    )
-    DATABASE_URL = session_pooler_url(DATABASE_URL)
+    try:
+        SESSION_POOLER_PORT_REWRITTEN = (
+            urlparse(DATABASE_URL).port == TRANSACTION_POOLER_PORT
+        )
+        DATABASE_URL = session_pooler_url(DATABASE_URL)
+    except ValueError:
+        raise ValueError(
+            "Invalid database URL for DB_POOL_MODE=session; verify the port and "
+            "percent-encode special characters in the password."
+        ) from None
 
 CONN_LIMIT = os.getenv("DB_CONNECTION_LIMIT")
 if CONN_LIMIT:
@@ -136,7 +142,7 @@ async def connect():
         if SESSION_POOLER_PORT_REWRITTEN:
             logger.info(
                 "DB_POOL_MODE=session: rewrote database port %s to %s "
-                "and removed pgbouncer",
+                "and removed pgbouncer. Verify it supports session pooling.",
                 TRANSACTION_POOLER_PORT,
                 SESSION_POOLER_PORT,
             )
