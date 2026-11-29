@@ -1,4 +1,5 @@
 import functools
+import ipaddress
 import json
 import logging
 import os
@@ -40,6 +41,50 @@ def _warn_single_bucket() -> None:
 T = TypeVar("T", bound=BaseSettings)
 
 _SERVICE_NAME = "MainProcess"
+
+# The Postmark REST API, the same root postmarker defaults to.
+POSTMARK_DEFAULT_API_URL = "https://api.postmarkapp.com/"
+# A POSTMARK_API_URL as written: a host of letters, digits, ".", "-" and "_"
+# (a compose service name, such as the journeys stack's scripted_model) or a
+# bracketed IPv6 address, an optional port and an optional "/". ASCII only:
+# without re.ASCII, IGNORECASE lets the long s (U+017F) and the Kelvin sign
+# (U+212A) match [a-z].
+_POSTMARK_ROOT = re.compile(
+    r"(?P<scheme>https?)://(?P<host>[a-z0-9._-]+|\[[0-9a-f:.]+\])"
+    r"(?::(?P<port>[0-9]{1,5}))?/?",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+def _is_plain_host(host: str) -> bool:
+    """A host name whose every label starts with a letter or digit, or a
+    bracketed IPv6 address."""
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return False
+        return True
+    return all(label[:1].isalnum() for label in host.removesuffix(".").split("."))
+
+
+def _may_use_plain_http(host: str) -> bool:
+    """Loopback, or a single-label name such as a compose service: plain http
+    to either stays on this machine or its private network. Anywhere else the
+    server token and every reset link would cross the network in the clear.
+    A single label of digits, or one starting `0x`, is not a name: the
+    resolver reads it as an IPv4 address written as one number
+    (`134744072` and `0x08080808` are both 8.8.8.8)."""
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        label = host.removesuffix(".")
+        is_number = label.isdigit() or label.startswith("0x")
+        return "." not in label and not is_number
+
+
+def _is_port(port: str | None) -> bool:
+    return port is None or 0 < int(port) <= 65535
 
 
 def get_service_name():
@@ -984,6 +1029,51 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default="AutoGPT Platform <platform@agpt.co>",
         description="Sender for internal ops mail to the refunds team",
     )
+    # Operator configuration only: read from the environment, never from a
+    # request. The journeys stack points it at its fake Postmark
+    # (docker-compose.journeys.yml); hosted leaves it unset.
+    postmark_api_url: str = Field(
+        default=POSTMARK_DEFAULT_API_URL,
+        description=(
+            "Where Postmark API requests go: Postmark's own, or a relay or a "
+            "test stack's fake Postmark. A scheme, host and optional port, "
+            "https unless the host is loopback or a single-label name; blank "
+            "is Postmark's own, the only one hosted production accepts."
+        ),
+    )
+
+    @field_validator("postmark_api_url")
+    @classmethod
+    def validate_postmark_api_url(cls, v: str) -> str:
+        """An http(s) origin exactly as written, ending in a slash. postmarker
+        joins its endpoints onto it and `/email` replaces any path, and URL
+        parsers disagree on a host with a backslash, an `@` or a character no
+        host name has, so such a URL would be logged as one host and sent to
+        another. Anything but a plain host, an optional port and an optional
+        `/` is refused at startup, and so is plain http to anything but
+        loopback or a single-label name such as the journeys stack's
+        `scripted_model`."""
+        url = v.strip()
+        if not url:
+            return POSTMARK_DEFAULT_API_URL
+        root = _POSTMARK_ROOT.fullmatch(url)
+        if not root or not _is_plain_host(root["host"]) or not _is_port(root["port"]):
+            raise ValueError(
+                "POSTMARK_API_URL must be an http(s) origin: a host name or a "
+                "bracketed IPv6 address, an optional port and nothing else, "
+                "e.g. https://api.postmarkapp.com/"
+            )
+        scheme, host = root["scheme"].lower(), root["host"].lower()
+        if scheme == "http" and not _may_use_plain_http(host):
+            raise ValueError(
+                "POSTMARK_API_URL must use https unless it names this machine "
+                "(localhost, a loopback address) or a single-label host name "
+                "such as a compose service; a number such as 134744072 is an "
+                "IP address, not a name"
+            )
+        port = f":{root['port']}" if root["port"] else ""
+        return f"{scheme}://{host}{port}/"
+
     postmark_transactional_stream: str = Field(
         default="outbound",
         description=(
