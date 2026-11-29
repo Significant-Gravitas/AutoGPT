@@ -430,6 +430,7 @@ def _broadcast_extra_body(
     if config.openrouter_provider_order and claude_only:
         body["provider"] = {
             "order": list(config.openrouter_provider_order),
+            "only": list(config.openrouter_provider_order),
             "allow_fallbacks": False,
         }
     return json.dumps(body)

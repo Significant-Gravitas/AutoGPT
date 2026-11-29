@@ -115,7 +115,7 @@ async def test_every_call_through_openrouter_asks_for_the_preferred_providers(
     asked = [(c.turn, c.routing) for c in provider.calls if c.route == "openrouter"]
     assert {turn for turn, _ in asked} == set(range(len(PROMPTS))), asked
     assert all(
-        routing == {"order": preferred, "allow_fallbacks": False}
+        routing == {"order": preferred, "only": preferred, "allow_fallbacks": False}
         for _, routing in asked
     ), asked
 

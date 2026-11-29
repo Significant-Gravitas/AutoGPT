@@ -69,7 +69,7 @@ def test_openrouter_mode_attributes_every_request_to_the_user_and_chat(
             "impersonated": False,
             **({"revision": release} if release else {}),
         },
-        "provider": {"order": ORDER, "allow_fallbacks": False},
+        "provider": {"order": ORDER, "only": ORDER, "allow_fallbacks": False},
     }
 
 
@@ -98,7 +98,11 @@ def test_a_claude_call_asks_for_the_configured_providers_first(model: str):
 
     body = _extra_body(cfg, session_id="sess-1", user_id="user-1", model=model)
 
-    assert body["provider"] == {"order": ORDER, "allow_fallbacks": False}
+    assert body["provider"] == {
+        "order": ORDER,
+        "only": ORDER,
+        "allow_fallbacks": False,
+    }
 
 
 @pytest.mark.parametrize("model", ["moonshotai/kimi-k2.6", "google/gemini-3-pro", None])
