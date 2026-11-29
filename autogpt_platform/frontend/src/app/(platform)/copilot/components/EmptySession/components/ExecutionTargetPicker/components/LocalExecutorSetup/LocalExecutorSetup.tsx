@@ -10,6 +10,8 @@ import { useLocalExecutorSetup } from "./useLocalExecutorSetup";
 
 const MANUAL_INSTALL_URL =
   "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha";
+const HTTPS_NEEDED =
+  "This AutoGPT deployment has to be reached over HTTPS before the one-line install can be used. Until then, install with pipx from the link below.";
 
 interface Props {
   isRefreshing: boolean;
@@ -18,19 +20,25 @@ interface Props {
 
 export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
   const { deployment } = useLocalExecutorSetup();
+  const installCommands = deployment?.installCommands;
   const setupSteps = [
     {
       title: "Install the Local PC executor",
-      commands: [
-        { system: "macOS or Linux", command: deployment?.installCommand },
-        {
-          system: "Windows (PowerShell)",
-          command: deployment?.installPowerShellCommand,
-        },
-      ],
+      note: installCommands === null ? HTTPS_NEEDED : null,
+      commands:
+        installCommands === null
+          ? []
+          : [
+              { system: "macOS or Linux", command: installCommands?.unix },
+              {
+                system: "Windows (PowerShell)",
+                command: installCommands?.powerShell,
+              },
+            ],
     },
     {
       title: "Sign in to this AutoGPT deployment",
+      note: null,
       commands: [{ system: null, command: deployment?.authCommand }],
     },
   ];
@@ -72,6 +80,11 @@ export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
               <Text variant="small" weight="medium" tone="emphasis">
                 {step.title}
               </Text>
+              {step.note && (
+                <Text variant="small" tone="secondary" className="mt-1">
+                  {step.note}
+                </Text>
+              )}
               {step.commands.map(({ system, command }) => (
                 <div key={system ?? step.title}>
                   {system && (

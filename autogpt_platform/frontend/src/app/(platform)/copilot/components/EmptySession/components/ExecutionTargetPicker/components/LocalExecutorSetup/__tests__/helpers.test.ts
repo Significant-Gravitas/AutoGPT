@@ -24,18 +24,38 @@ describe("localExecutorDeployment", () => {
       "https://api.example.com/api",
       "https://app.example.com",
     );
-    expect(deployment.installCommand).toBe(
-      "curl -fsSL 'https://app.example.com/local-pc/install.sh' | sh",
-    );
-    expect(deployment.installPowerShellCommand).toBe(
-      "irm 'https://app.example.com/local-pc/install.ps1' | iex",
-    );
+    expect(deployment.installCommands).toEqual({
+      unix: "curl -fsSL 'https://app.example.com/local-pc/install.sh' | sh",
+      powerShell: "irm 'https://app.example.com/local-pc/install.ps1' | iex",
+    });
   });
 
-  it("keeps the port of a self-hosted frontend in the install commands", () => {
-    expect(
-      localExecutorDeployment("/api", "http://localhost:3000").installCommand,
-    ).toBe("curl -fsSL 'http://localhost:3000/local-pc/install.sh' | sh");
+  it.each([
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://[::1]:3000",
+  ])(
+    "installs over plain HTTP from this computer's own address %s",
+    (origin) => {
+      expect(localExecutorDeployment("/api", origin).installCommands).toEqual({
+        unix: `curl -fsSL '${origin}/local-pc/install.sh' | sh`,
+        powerShell: `irm '${origin}/local-pc/install.ps1' | iex`,
+      });
+    },
+  );
+
+  it.each([
+    "http://autogpt.lan:3000",
+    "http://192.168.1.20:3000",
+    "http://localhost.example.com",
+    "http://127.0.0.1.example.com",
+  ])("pipes no script to a shell over plain HTTP from %s", (origin) => {
+    const deployment = localExecutorDeployment("/api", origin);
+
+    expect(deployment.installCommands).toBeNull();
+    expect(deployment.authCommand).toContain(
+      `--platform-oauth-url '${origin}/auth'`,
+    );
   });
 
   it("preserves a self-hosted backend path prefix", () => {

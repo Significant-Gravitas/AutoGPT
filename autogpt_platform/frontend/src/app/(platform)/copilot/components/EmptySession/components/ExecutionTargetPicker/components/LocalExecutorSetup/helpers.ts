@@ -1,5 +1,22 @@
+const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+
 function shellArgument(value: string) {
   return `'${value.replaceAll("'", "%27")}'`;
+}
+
+// A script piped to a shell is only as sound as the connection it came over,
+// and the executor refuses to sign in over plain HTTP to another computer.
+function installCommandsFrom(frontendOrigin: string) {
+  const page = new URL(frontendOrigin);
+  if (page.protocol !== "https:" && !LOOPBACK_HOSTS.includes(page.hostname)) {
+    return null;
+  }
+  const script = new URL("/local-pc/install.sh", page).toString();
+  const powerShellScript = new URL("/local-pc/install.ps1", page).toString();
+  return {
+    unix: `curl -fsSL ${shellArgument(script)} | sh`,
+    powerShell: `irm ${shellArgument(powerShellScript)} | iex`,
+  };
 }
 
 export function localExecutorDeployment(
@@ -14,11 +31,6 @@ export function localExecutorDeployment(
   backend.hash = "";
   const platformURL = backend.toString().replace(/\/$/, "");
   const oauthURL = new URL("/auth", frontendOrigin).toString();
-  const installScript = new URL("/local-pc/install.sh", frontendOrigin);
-  const installPowerShellScript = new URL(
-    "/local-pc/install.ps1",
-    frontendOrigin,
-  );
 
   // The executor binds stored credentials to both URLs, so `start` must name
   // the same deployment `auth` signed in to, or it finds no credentials.
@@ -26,8 +38,7 @@ export function localExecutorDeployment(
 
   return {
     platformURL,
-    installCommand: `curl -fsSL ${shellArgument(installScript.toString())} | sh`,
-    installPowerShellCommand: `irm ${shellArgument(installPowerShellScript.toString())} | iex`,
+    installCommands: installCommandsFrom(frontendOrigin),
     authCommand: `autogpt-shim ${deploymentArguments} auth`,
     startCommand: `autogpt-shim ${deploymentArguments} start`,
     config: `platform_url = ${JSON.stringify(platformURL)}\nplatform_oauth_url = ${JSON.stringify(oauthURL)}`,

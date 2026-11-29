@@ -385,6 +385,58 @@ describe("ExecutionTargetPicker", () => {
     expect(screen.getByRole("button", { name: "Check Again" })).toBeDefined();
   });
 
+  it("gives the one-line install on a deployment reached over HTTPS", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    vi.spyOn(window.location, "origin", "get").mockReturnValue(
+      "https://autogpt.example.com",
+    );
+
+    render(<ExecutionTargetPicker />);
+    await chooseLocalPC(user);
+
+    expect(
+      await screen.findByText(
+        "curl -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "irm 'https://autogpt.example.com/local-pc/install.ps1' | iex",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/reached over HTTPS/)).toBeNull();
+  });
+
+  it("pipes no script to a shell on a deployment reached over plain HTTP", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    vi.spyOn(window.location, "origin", "get").mockReturnValue(
+      "http://autogpt.lan:3000",
+    );
+
+    render(<ExecutionTargetPicker />);
+    await chooseLocalPC(user);
+
+    expect(
+      await screen.findByText(
+        "This AutoGPT deployment has to be reached over HTTPS before the one-line install can be used. Until then, install with pipx from the link below.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/local-pc\/install/)).toBeNull();
+    expect(screen.queryByText("macOS or Linux")).toBeNull();
+    expect(screen.queryByText("Windows (PowerShell)")).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Install with pipx instead" }),
+    ).toBeDefined();
+    // The rest of the card is the same as on any deployment.
+    expect(
+      screen.getByText(
+        /autogpt-shim --platform-url .* --platform-oauth-url 'http:\/\/autogpt\.lan:3000\/auth' auth/,
+      ),
+    ).toBeDefined();
+  });
+
   it("shows the setup card as waiting, with nothing on it that looks like success", async () => {
     const user = userEvent.setup();
     mockMachines([]);
