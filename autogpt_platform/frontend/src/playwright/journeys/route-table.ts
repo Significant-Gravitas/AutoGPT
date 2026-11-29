@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import type { ExpectedResponse } from "./guard";
+import { PHONE_VIEWPORT } from "./phone-layout";
 
 // Which pages the route crawl visits, as whom, and what each one must show.
 // The pages come from src/app at test time (listAppRoutes), so a page added
@@ -14,9 +15,11 @@ export type Access = "public" | "signed-in" | "admin";
 export type Who = "visitor" | "user" | "admin";
 
 /**
- * An open bug a page fails on. The page is left out of its group and crawled
- * in a test of its own per bug, pinned to it (its visit is in the spec's
- * REPRODUCTIONS when a plain one doesn't show the bug every time).
+ * An open bug a page fails on, for one of the people it's crawled as. That
+ * visit is left out of its group and crawled in a test of its own per bug,
+ * pinned to it (its visit is in the spec's REPRODUCTIONS when a plain one
+ * doesn't show the bug every time). The page's other visits stay in their
+ * groups: a bug that shows for them too gets a pin for each.
  */
 export interface KnownBug {
   route: string;
@@ -31,6 +34,10 @@ export interface KnownBug {
   /** Other pages can show it too, depending on the data they list. Their
    *  groups don't fail on it: this bug's own test pins it. */
   showsElsewhere?: boolean;
+  /** It shows at phone width, so only a visit that ran the crawl's phone
+   *  check could see it: a try whose other checks left that check no time
+   *  doesn't count. */
+  atPhoneWidth?: boolean;
 }
 
 export interface RouteRule {
@@ -60,6 +67,13 @@ export interface RouteRule {
    * self-hosted stack it is a 404.
    */
   hostedOnly?: boolean;
+  /**
+   * A page slow by design gets this long to land, and its visit this long
+   * in all, its phone check included, in place of the crawl's defaults (20 s
+   * and 30 s). The reason says why it needs them.
+   */
+  landingTimeoutMs?: number;
+  visitTimeoutMs?: number;
 }
 
 /**
@@ -83,10 +97,150 @@ export const INTERMITTENT_BUGS: IntermittentBug[] = [
   },
 ];
 
-export const KNOWN_BUGS: KnownBug[] = [];
+// A problem as the crawl's phone check words it (phone-layout.ts), `rest`
+// following its "at <width> px wide ".
+function phoneProblem(rest: RegExp) {
+  return new RegExp(`^at ${PHONE_VIEWPORT.width} px wide ${rest.source}`);
+}
 
-export function hasKnownBug(route: string) {
-  return KNOWN_BUGS.some((bug) => bug.route === route);
+// What a settings or admin page shows at phone width when it is wider than
+// the screen: its shell's ScrollArea clips sideways, and Radix's table
+// wrapper inside it lets the content grow wider than the screen, so the
+// viewport cuts off the controls on its right, and a person can't scroll to
+// them. Each pin names the controls its page loses that way, so a control
+// cut off any other way, or a new one, still fails.
+function cutOffByTheShell(controls: RegExp) {
+  return phoneProblem(
+    new RegExp(
+      `its (${controls.source}) is cut off on the right, by div\\[data-slot="scroll-area-viewport"\\]: `,
+    ),
+  );
+}
+
+// Issues for the layout bugs the phone check found. Each pattern names its
+// bug's boxes and controls by their text, a test id or a data-slot rather
+// than their classes, so a restyle doesn't break it: `\S*` stands for any
+// selector.
+const SETTINGS_CUT_OFF = 17501;
+const ADMIN_CUT_OFF = 17502;
+const SEARCH_CHIPS = 17503;
+const MICROSOFT_SETUP_WIDE = 17504;
+export const NEW_WORKFLOW_WIDE = 17505;
+const EMPTY_LIBRARY_WIDE = 17506;
+const HOME_COMPOSER_WIDE = 17517;
+
+// The admin pages' filters, and their tables' row actions in every state a
+// row can be in, with the pager.
+const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
+  "/admin/diagnostics":
+    /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
+  "/admin/marketplace":
+    /input\S* "Search agents by[^"]*"|button\S* "(Search|All|Preview|Download|Approve|Reject|Revoke|Previous|Next)"|a\S* "Preview"/,
+  "/admin/platform-costs":
+    /input#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
+  "/admin/spending":
+    /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
+};
+
+// The search results' filter chips, which push the page sideways.
+const SEARCH_CHIPS_PROBLEM = phoneProblem(
+  /(it scrolls sideways to \d+ px: |its )button\S* "(All|Experts|Workflows|Skills|Creators) \d+" (reaches \d+ px$|is cut off on the right, by the screen: )/,
+);
+
+// The setup page's column, as wide as its longest command line, and the
+// links past the screen's edge in it.
+const MICROSOFT_SETUP_PROBLEM = phoneProblem(
+  /(it scrolls sideways to \d+ px: main\S* "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\S* "(Microsoft's guide|Return to connections)" is cut off on the right, by the screen: )/,
+);
+
+export const KNOWN_BUGS: KnownBug[] = [
+  {
+    route: "/settings/account",
+    issue: SETTINGS_CUT_OFF,
+    who: "user",
+    what: "on a phone, Account is wider than the screen and its right edge is cut off",
+    problem: cutOffByTheShell(
+      /button\S* "Edit email"|a\S* "Reset password"|button#timezone "Timezone"|button\[data-slot="switch"\]|button\S* "(Save changes|Discard)"/,
+    ),
+    atPhoneWidth: true,
+  },
+  {
+    route: "/settings/integrations",
+    issue: SETTINGS_CUT_OFF,
+    who: "user",
+    what: "on a phone, Integrations is wider than the screen and its right edge is cut off",
+    // The list's rows are named by the integrations catalog, so their class
+    // (ProviderRow's) is what marks them.
+    problem: cutOffByTheShell(
+      /button\S* "Microsoft 365 Copilot"|input\S* "Search integrations"|button\.group\.flex\.min-h-20 "[^"]+"|button\S* "Show more services"/,
+    ),
+    atPhoneWidth: true,
+  },
+  ...Object.entries(ADMIN_SHELL_CONTROLS).map(
+    ([route, controls]): KnownBug => ({
+      route,
+      issue: ADMIN_CUT_OFF,
+      who: "admin",
+      what: "on a phone, the admin page's filters and tables run off the screen",
+      problem: cutOffByTheShell(controls),
+      atPhoneWidth: true,
+    }),
+  ),
+  ...(["visitor", "user"] as const).flatMap((who): KnownBug[] => [
+    {
+      route: "/marketplace/search",
+      issue: SEARCH_CHIPS,
+      who,
+      what: "on a phone, the search results' filter chips run off the screen and the page scrolls sideways",
+      problem: SEARCH_CHIPS_PROBLEM,
+      atPhoneWidth: true,
+    },
+    {
+      route: "/microsoft-setup",
+      issue: MICROSOFT_SETUP_WIDE,
+      who,
+      what: "on a phone, a long command makes the Microsoft 365 setup page scroll sideways",
+      problem: MICROSOFT_SETUP_PROBLEM,
+      atPhoneWidth: true,
+    },
+  ]),
+  {
+    route: "/library/agents/[id]",
+    issue: NEW_WORKFLOW_WIDE,
+    who: "user",
+    what: "on a phone, a new workflow's page scrolls sideways: its buttons don't fit",
+    problem: phoneProblem(
+      /(it scrolls sideways to \d+ px: div\S* "Ready to get started\?[^"]*" reaches \d+ px$|its button\S* "(Setup your task|Edit workflow|Export workflow to file|Delete workflow)" is cut off on the right, by the screen: )/,
+    ),
+    atPhoneWidth: true,
+  },
+  {
+    route: "/library",
+    issue: EMPTY_LIBRARY_WIDE,
+    who: "user",
+    what: "on a phone, the empty Library's picture makes the page scroll sideways",
+    problem: phoneProblem(
+      /it scrolls sideways to \d+ px: div in div\S* "Your library is empty[^"]*" reaches \d+ px$/,
+    ),
+    atPhoneWidth: true,
+  },
+  {
+    route: "/home",
+    issue: HOME_COMPOSER_WIDE,
+    who: "user",
+    what: "on a phone, the composer runs past Home's chat pane and its left edge is cut off",
+    // The pane is the box Otto's greeting ("Hey, <name>…") is in.
+    problem: phoneProblem(
+      /its (textarea\S* "Chat message input"|button\S* "Add files and more") is cut off on the left, by div\S* "Hey, [^"]*": it spans /,
+    ),
+    atPhoneWidth: true,
+  },
+];
+
+/** Whether the page has a known bug pinned for `who`: that visit is crawled
+ *  in the bug's own test instead of its group. */
+export function hasKnownBug(route: string, who: Who) {
+  return KNOWN_BUGS.some((bug) => bug.route === route && bug.who === who);
 }
 
 const MISSING_OAUTH_PARAMETERS = {
@@ -101,8 +255,15 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
   "/account-closed": {
     reason:
-      "is for a closed account; an open one goes back to the app, which opens Home",
+      "is for a closed account; an open one goes back to the app, which opens Home. It probes the account for 6 s or more, reloads at /, which sends it on to /home: 34 s in all on a busy runner, past the 20 s every page gets to land",
     landsOn: "/home",
+    landingTimeoutMs: 40_000,
+    visitTimeoutMs: 50_000,
+  },
+  "/copilot/styleguide": {
+    reason:
+      "a developer page, linked from nowhere, that renders every copilot tool sample: on a busy runner its checks run past the 30 s a visit gets",
+    visitTimeoutMs: 50_000,
   },
   "/logout": {
     reason: "signs the user out, then opens the login page",
