@@ -2231,3 +2231,323 @@ const CLOSING_DETAILS: InterviewDetails = {
   business: "Juniper Print Shop",
   team: "two partners",
 };
+
+const FIVE_SLOTS: InterviewDetails = {
+  business: "Juniper Print Shop",
+  role: "owner",
+  customers: "local cafés",
+  team: "two partners",
+  time_sinks: ["quotes", "invoices"],
+  tools: ["QuickBooks", "Gmail"],
+};
+
+// The details route, answering only once the test lets it.
+function detailsOnceReleased(details: InterviewDetails | null) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    getGetOnboardingInterviewDetailsMockHandler200(async () => {
+      await released;
+      return { details };
+    }),
+  );
+  return () => act(() => release());
+}
+
+// Whether a Meet your team button was ever on screen while it watched.
+function watchForMeetYourTeam() {
+  const seen = { meetYourTeam: false };
+  const observer = new MutationObserver(() => {
+    if (screen.queryByRole("button", { name: "Meet your team" })) {
+      seen.meetYourTeam = true;
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return { seen, stop: () => observer.disconnect() };
+}
+
+// An interview Otto's goodbye closes on screen.
+function closesOnScreen() {
+  serverInterview = {
+    messages: [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW, SUMMARY_ROW],
+    stage: null,
+    activeTurn: null,
+  };
+  startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+  server.use(
+    ...interviewHandlers({ replyText: GOODBYE, stageAfterReply: "handed_off" }),
+  );
+}
+
+describe("onboarding interview: the ending waits for what was heard", () => {
+  it("shows no Meet your team while an interview opened already over is still being read", async () => {
+    returnsClosed();
+    const release = detailsOnceReleased(CLOSING_DETAILS);
+    const watch = watchForMeetYourTeam();
+
+    render(<OnboardingPage />);
+
+    const chat = await screen.findByRole("region", {
+      name: "Interview with Otto",
+    });
+    expect(
+      await within(chat).findByRole("button", { name: "Start over" }),
+    ).toBeDefined();
+    const panel = screen.getByRole("region", { name: "Your profile" });
+    expect(within(panel).getAllByRole("term")).toHaveLength(5);
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+
+    await release();
+
+    expect(await screen.findByText("Is this you?")).toBeDefined();
+    watch.stop();
+    expect(watch.seen.meetYourTeam).toBe(false);
+  });
+
+  it("shows no Meet your team while the read after Otto's goodbye is on its way", async () => {
+    closesOnScreen();
+    const release = detailsOnceReleased(CLOSING_DETAILS);
+    const watch = watchForMeetYourTeam();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await screen.findByText(GOODBYE);
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    await within(chat).findByRole("button", { name: "Start over" });
+
+    await release();
+
+    expect(await screen.findByText("Is this you?")).toBeDefined();
+    watch.stop();
+    expect(watch.seen.meetYourTeam).toBe(false);
+  });
+
+  it("offers Meet your team once the read answers with nothing heard", async () => {
+    returnsClosed();
+    const release = detailsOnceReleased(null);
+
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Start over" });
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+
+    await release();
+
+    expect(
+      await screen.findByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+  });
+
+  it("keeps a narrow screen's card ending from offering Meet your team before the read answers", async () => {
+    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
+    localStorage.setItem(
+      "autogpt:onboarding-ending-pick:text",
+      "02-profile-card",
+    );
+    setScreenWidth(PHONE_WIDTH);
+    returnsClosed();
+    const release = detailsOnceReleased(CLOSING_DETAILS);
+    const watch = watchForMeetYourTeam();
+
+    render(<OnboardingPage />);
+    await screen.findByRole("button", { name: "Start over" });
+
+    await release();
+
+    expect(await screen.findByText("Is this you?")).toBeDefined();
+    watch.stop();
+    expect(watch.seen.meetYourTeam).toBe(false);
+  });
+});
+
+describe("onboarding interview: the ending stays once the interview is over", () => {
+  it("keeps Is this you? and its edit in place when the screen narrows after the close", async () => {
+    closesOnScreen();
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: CLOSING_DETAILS,
+      }),
+    );
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      "Quick",
+    );
+
+    setScreenWidth(PHONE_WIDTH);
+
+    expect(screen.getByText("Is this you?")).toBeDefined();
+    expect(
+      (screen.getByRole("textbox", { name: "Your tools" }) as HTMLInputElement)
+        .value,
+    ).toBe("Quick");
+    expect(screen.queryByRole("group", { name: /topics covered$/ })).toBeNull();
+  });
+
+  it("keeps the meter's ending when the screen widens after the close", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    closesOnScreen();
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: { ...CLOSING_DETAILS, topics: ["work", "team"] },
+      }),
+    );
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    expect(
+      await screen.findByRole("button", { name: "Done, build my team" }),
+    ).toBeDefined();
+
+    setScreenWidth(DESKTOP_WIDTH);
+
+    expect(
+      screen.getByRole("button", { name: "Done, build my team" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Is this you?")).toBeNull();
+  });
+
+  it("opens an interview already over on the ending stamped on it, whatever the screen", async () => {
+    returnsClosed();
+    serverInterview.ending = "06-coverage-ring";
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: { ...CLOSING_DETAILS, topics: ["work"] },
+      }),
+    );
+
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("button", { name: "Done, build my team" }),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("group", { name: "1 of 5 topics covered" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+  });
+});
+
+describe("onboarding interview: the panel's ending", () => {
+  function closesWith(details: InterviewDetails) {
+    closesOnScreen();
+    server.use(getGetOnboardingInterviewDetailsMockHandler200({ details }));
+  }
+
+  it("keeps the title and That's me outside the rows, which alone scroll", async () => {
+    closesWith(FIVE_SLOTS);
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+
+    const title = await screen.findByText("Is this you?");
+    const rows = screen.getByTestId("profile-panel-rows");
+    const confirm = screen.getByRole("button", { name: "That's me" });
+    expect(rows.className).toContain("overflow-y-auto");
+    expect(within(rows).getAllByRole("term")).toHaveLength(5);
+    expect(rows.contains(confirm)).toBe(false);
+    expect(rows.contains(title)).toBe(false);
+  });
+
+  it("hands focus back to the row's button after Enter or Escape", async () => {
+    closesWith(CLOSING_DETAILS);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      "QuickBooks{Enter}",
+    );
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Edit your tools" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Edit your work" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Your work" }),
+      " and more{Escape}",
+    );
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Edit your work" }),
+    );
+  });
+});
+
+describe("onboarding interview: a start sent again for the screen", () => {
+  it("waits for the start on its way before sending the next, so the newest screen is heard last", async () => {
+    const startBodies: unknown[] = [];
+    const answered: number[] = [];
+    let releaseSecond = () => {};
+    const secondHeld = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    server.use(
+      ...interviewHandlers(),
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/interview",
+        async ({ request }) => {
+          startBodies.push(JSON.parse(await request.text()));
+          const count = startBodies.length;
+          if (count === 2) await secondHeld;
+          answered.push(count);
+          return HttpResponse.json({
+            session_id: SESSION_ID,
+            turn_id: null,
+            stage: null,
+          });
+        },
+      ),
+    );
+
+    render(<OnboardingPage />);
+    expect(await screen.findByText(GREETING)).toBeDefined();
+
+    setScreenWidth(PHONE_WIDTH);
+    await waitFor(() => expect(startBodies).toHaveLength(2));
+    setScreenWidth(DESKTOP_WIDTH);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(startBodies).toHaveLength(2);
+
+    await act(async () => releaseSecond());
+
+    await waitFor(() => expect(startBodies).toHaveLength(3));
+    expect(startBodies).toEqual([
+      { screen_ending: "02-profile-card" },
+      { screen_ending: "06-coverage-ring" },
+      { screen_ending: "02-profile-card" },
+    ]);
+    await waitFor(() => expect(answered).toEqual([1, 2, 3]));
+  });
+});
+
+describe("onboarding interview: replies in the chat", () => {
+  it("loads no image a reply names", async () => {
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(
+      ...interviewHandlers({
+        replyText:
+          "Lovely. ![Shop sign](https://images.example.com/sign.png) What do you sell?",
+      }),
+    );
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run Juniper Print Shop.");
+
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    expect(await within(chat).findByText(/What do you sell\?/)).toBeDefined();
+    expect(chat.querySelector("img")).toBeNull();
+  });
+});

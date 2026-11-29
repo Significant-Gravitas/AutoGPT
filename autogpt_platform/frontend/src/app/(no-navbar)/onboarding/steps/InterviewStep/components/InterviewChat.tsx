@@ -34,6 +34,9 @@ interface Props {
     data: EndingData;
     isTesterPick: boolean;
     isSettled: boolean;
+    // The interview is over and the read of what it heard has not answered:
+    // its ending waits, and no plain way on shows meanwhile.
+    isDetailsPending?: boolean;
   };
   // The way to do the interview over, under its ending.
   startOver: ReactNode;
@@ -73,7 +76,7 @@ export function InterviewChat({
   const finishButton = canFinishEarly && (
     <Button
       variant={isMeter ? "link" : "secondary"}
-      size="small"
+      size={isMeter ? "inline-xs" : "small"}
       className={cn(isMeter && "min-h-11 min-w-11 shrink-0 justify-end")}
       loading={isLeaving}
       disabled={isLeaving}
@@ -135,29 +138,34 @@ export function InterviewChat({
                 </Text>
               )}
             </>
-          ) : isOver && endsBeside ? (
-            <div className="flex justify-center">{startOver}</div>
           ) : isOver ? (
+            // One element for every way the ending shows under the chat, so
+            // Start over keeps its place, and whether it is open, as the
+            // ending's details come in.
             <div className="flex justify-center">
               <InterviewEnding
-                arm={ending.arm}
+                arm={endsBeside ? null : ending.arm}
                 data={ending.data}
                 isLeaving={isLeaving}
-                isTesterPick={ending.isTesterPick}
+                isTesterPick={ending.isTesterPick && !endsBeside}
                 isSettled={ending.isSettled}
                 startOver={startOver}
                 onConfirm={(corrections) => void onFinish(corrections)}
-                onLeaveWithoutChanges={onLeaveWithoutChanges}
+                onLeaveWithoutChanges={
+                  endsBeside ? undefined : onLeaveWithoutChanges
+                }
                 fallback={
-                  <Button
-                    variant="primary"
-                    size="large"
-                    loading={isLeaving}
-                    disabled={isLeaving}
-                    onClick={() => void onFinish()}
-                  >
-                    Meet your team
-                  </Button>
+                  endsBeside || ending.isDetailsPending ? null : (
+                    <Button
+                      variant="primary"
+                      size="large"
+                      loading={isLeaving}
+                      disabled={isLeaving}
+                      onClick={() => void onFinish()}
+                    >
+                      Meet your team
+                    </Button>
+                  )
                 }
               />
             </div>

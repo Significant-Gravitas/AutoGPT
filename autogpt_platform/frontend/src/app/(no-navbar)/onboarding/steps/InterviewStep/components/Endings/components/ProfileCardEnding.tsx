@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
-import { type ProfileRow, profileCorrections } from "../helpers";
+import { type ProfileRow, profileCorrections, rowActionId } from "../helpers";
 import { useEditableRows } from "../useEditableRows";
 
 interface Props {
@@ -67,6 +67,7 @@ export function ProfileCardEnding({
               )}
               {!isLive && editing !== index && (
                 <Button
+                  id={rowActionId(row.key)}
                   variant="ghost"
                   size="small"
                   aria-label={`Edit ${row.label.toLowerCase()}`}

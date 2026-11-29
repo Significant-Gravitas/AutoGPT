@@ -48,7 +48,7 @@ export function StartOver({
   const link = (
     <Button
       variant="link"
-      size="small"
+      size={isInline ? "inline-xs" : "small"}
       className={cn(isInline && "min-h-11 min-w-11 shrink-0 justify-end")}
       disabled={isDisabled}
       onClick={handleOpen}

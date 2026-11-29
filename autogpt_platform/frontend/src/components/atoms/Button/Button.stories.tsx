@@ -163,6 +163,23 @@ export const LinkVariant: Story = {
   },
 };
 
+export const QuietLinkVariant: Story = {
+  args: {
+    variant: "link-quiet",
+    tone: "quiet",
+    size: "inline-xs",
+    children: "Edit",
+  },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          "A quiet link beside content, such as a row's Edit: no underline until hover or keyboard focus.",
+      },
+    },
+  },
+};
+
 // Loading states
 export const Loading: Story = {
   args: {

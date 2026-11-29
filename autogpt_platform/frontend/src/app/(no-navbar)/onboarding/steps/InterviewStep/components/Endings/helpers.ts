@@ -165,6 +165,12 @@ export function profileRowsOf(details: InterviewDetails | null): ProfileRow[] {
   return profileSlotsOf(details).filter((row) => row.value);
 }
 
+// The id of a row's Edit or Add button, which takes focus back when its
+// edit ends.
+export function rowActionId(key: string) {
+  return `profile-${key}-action`;
+}
+
 // The slots whose value is new or changed from one read to the next.
 export function changedSlotKeys(previous: ProfileRow[], current: ProfileRow[]) {
   return current
@@ -244,23 +250,42 @@ export function settledViewOf(
 // --- The panel beside the typed chat --------------------------------------
 
 // What the panel shows: the slots filling in while the interview runs; at
-// the end, the slots to confirm, the read-only view of a handed-off
-// interview, or, with nothing heard, the empty slots and no button.
-export type PanelState = "live" | "confirm" | "settled" | "empty";
+// the end, the slots while the last read is on its way, then the slots to
+// confirm, the read-only view of a handed-off interview, or, with nothing
+// heard, the empty slots and no button.
+export type PanelState = "live" | "pending" | "confirm" | "settled" | "empty";
 
 export function panelStateOf(
   isOver: boolean,
   isSettled: boolean,
   details: InterviewDetails | null,
+  isReadPending = false,
 ): PanelState {
   if (!isOver) return "live";
+  if (isReadPending) return "pending";
   if (isSettled) {
     return settledViewOf("02-profile-card", details) ? "settled" : "empty";
   }
   return profileRowsOf(details).length > 0 ? "confirm" : "empty";
 }
 
-// The ending's button is in the panel, not under the chat.
+// The ending's button is in the panel, or is on its way there: either way,
+// not under the chat.
 export function endsInPanel(state: PanelState | null) {
-  return state === "confirm" || state === "settled";
+  return state === "pending" || state === "confirm" || state === "settled";
+}
+
+// The typed ending kept once the interview is over: the one on screen when
+// it ended here, or the one stamped on an interview opened already over;
+// null while the screen still decides.
+export function keptEndingOf({
+  wasOpenHere,
+  shown,
+  stamped,
+}: {
+  wasOpenHere: boolean;
+  shown: EndingArm;
+  stamped: EndingArm | null;
+}) {
+  return wasOpenHere ? shown : stamped;
 }

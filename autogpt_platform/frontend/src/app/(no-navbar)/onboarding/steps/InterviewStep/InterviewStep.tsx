@@ -128,12 +128,13 @@ export function InterviewStep() {
                 </Button>
               </div>
             ) : interview.sessionId && panel ? (
-              <div className="flex w-full items-stretch justify-center gap-6">
-                <div className="max-w-[40rem] min-w-0 flex-1">{chat}</div>
-                {/* Out of the row's flow, so the chat never moves when the
-                    panel's content changes, and no taller than the chat. */}
-                <div className="relative w-[336px] shrink-0">
-                  <div className="absolute inset-x-0 top-0 max-h-full overflow-y-auto">
+              <div className="flex w-full flex-col-reverse gap-6 lg:flex-row lg:items-stretch lg:justify-center">
+                <div className="min-w-0 lg:max-w-[40rem] lg:flex-1">{chat}</div>
+                {/* Beside the chat, out of the row's flow, so the chat never
+                    moves when the panel's content changes, and no taller
+                    than the chat; above it on a narrow screen. */}
+                <div className="relative w-full lg:w-[336px] lg:shrink-0">
+                  <div className="flex flex-col lg:absolute lg:inset-x-0 lg:top-0 lg:max-h-full lg:overflow-y-auto">
                     <SidePanel
                       state={panel.state}
                       details={panel.details}

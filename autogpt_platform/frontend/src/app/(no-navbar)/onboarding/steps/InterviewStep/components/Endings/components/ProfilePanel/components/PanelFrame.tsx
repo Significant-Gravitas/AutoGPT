@@ -8,22 +8,32 @@ import type { ReactNode } from "react";
 interface Props {
   title: string;
   children: ReactNode;
+  // Under the rows, always in view: only the rows scroll.
+  footer?: ReactNode;
 }
 
 // The panel beside the typed chat, kept out of session replay.
-export function PanelFrame({ title, children }: Props) {
+export function PanelFrame({ title, children, footer }: Props) {
   return (
     <section
       aria-label="Your profile"
       className={cn(
         HIDDEN_FROM_REPLAY,
-        "flex w-full flex-col gap-3 rounded-xl border border-border-base bg-surface p-5",
+        "flex min-h-0 w-full flex-col gap-3 rounded-xl border border-border-base bg-surface p-5",
       )}
     >
-      <Text variant="small" weight="medium" tone="muted">
+      <Text variant="small" weight="medium" tone="muted" className="shrink-0">
         {title}
       </Text>
-      <dl className="flex flex-col gap-3">{children}</dl>
+      {/* Reaches into the padding so a changed row's bar and a button's
+          focus ring are not cut off where the rows scroll. */}
+      <dl
+        data-testid="profile-panel-rows"
+        className="-mx-3 -mb-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-3 pb-1"
+      >
+        {children}
+      </dl>
+      {footer && <div className="shrink-0">{footer}</div>}
     </section>
   );
 }

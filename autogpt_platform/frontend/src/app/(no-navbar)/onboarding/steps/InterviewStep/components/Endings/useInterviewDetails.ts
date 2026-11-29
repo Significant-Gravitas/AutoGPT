@@ -34,8 +34,13 @@ export function useInterviewDetails({ sessionId, turns, isTurnRunning }: Args) {
           : undefined,
     },
   });
+  const isFailed = query.isError || (!!query.data && query.data.status !== 200);
   return {
     data: query.data?.status === 200 ? (query.data.data.details ?? null) : null,
+    // A read of the interview as it now stands has answered, with what it
+    // heard or with nothing.
+    hasRead: query.isSuccess && !query.isPlaceholderData && !query.isFetching,
+    isFailed,
     // When the details on screen were read; null while an earlier read
     // stands in for the next.
     readAt:

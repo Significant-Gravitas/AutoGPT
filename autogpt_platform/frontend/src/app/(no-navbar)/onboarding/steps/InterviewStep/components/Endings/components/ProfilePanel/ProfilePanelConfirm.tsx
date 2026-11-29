@@ -4,7 +4,11 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
-import { type ProfileRow, profileCorrections } from "../../helpers";
+import {
+  type ProfileRow,
+  profileCorrections,
+  rowActionId,
+} from "../../helpers";
 import { useEditableRows } from "../../useEditableRows";
 import { PanelFrame } from "./components/PanelFrame";
 import { SlotRow } from "./components/SlotRow";
@@ -28,7 +32,24 @@ export function ProfilePanelConfirm({
   const { edited, editing, change, edit, handleKeyDown, stopEditing } =
     useEditableRows(slots);
   return (
-    <PanelFrame title="Is this you?">
+    <PanelFrame
+      title="Is this you?"
+      footer={
+        <div className="flex flex-col items-center gap-2 pt-1">
+          <Button
+            variant="primary"
+            size="large"
+            className="w-full"
+            loading={isLeaving}
+            disabled={isLeaving}
+            onClick={() => onConfirm(profileCorrections(slots, edited))}
+          >
+            That&apos;s me
+          </Button>
+          {footer}
+        </div>
+      }
+    >
       {edited.map((slot, index) => (
         <SlotRow
           key={slot.key}
@@ -56,8 +77,10 @@ export function ProfilePanelConfirm({
           action={
             editing === index ? null : (
               <Button
-                variant="link"
-                size="small"
+                id={rowActionId(slot.key)}
+                variant="link-quiet"
+                size="inline-xs"
+                tone="quiet"
                 className="min-h-8 shrink-0"
                 aria-label={`${slot.value ? "Edit" : "Add"} ${slot.label.toLowerCase()}`}
                 disabled={isLeaving}
@@ -69,19 +92,6 @@ export function ProfilePanelConfirm({
           }
         />
       ))}
-      <div className="flex flex-col items-center gap-2 pt-1">
-        <Button
-          variant="primary"
-          size="large"
-          className="w-full"
-          loading={isLeaving}
-          disabled={isLeaving}
-          onClick={() => onConfirm(profileCorrections(slots, edited))}
-        >
-          That&apos;s me
-        </Button>
-        {footer}
-      </div>
     </PanelFrame>
   );
 }

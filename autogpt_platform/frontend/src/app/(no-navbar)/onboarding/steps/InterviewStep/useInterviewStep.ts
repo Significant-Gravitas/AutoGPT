@@ -35,6 +35,8 @@ import {
 } from "./components/Endings/useInterviewDetails";
 import {
   type EndingArm,
+  endingArmOf,
+  keptEndingOf,
   panelStateOf,
   readEndingPick,
   screenEndingOf,
@@ -86,9 +88,14 @@ export function useInterviewStep() {
   const screenEnding = screenEndingOf(isNarrow);
   const [savedPick, setSavedPick] = useState(() => readEndingPick("text"));
   const testerPick = isEndingPickerOn ? savedPick : null;
-  const typedArm = typedEndingOf(testerPick, isNarrow);
-  // On a wide screen the profile card sits beside the chat.
-  const isPanel = typedArm === "02-profile-card" && !isNarrow;
+  // The ending kept once the interview is over, and whether it sits beside
+  // the chat; until then the screen decides.
+  const [keptEnding, setKeptEnding] = useState<{
+    arm: EndingArm;
+    isPanel: boolean;
+  } | null>(null);
+  // The ending the server stamped, as a stage read after a turn found it.
+  const [readEnding, setReadEnding] = useState<string | null>(null);
 
   // What the person, or a server's answer, put on the step: the typed chat
   // or the call. Until then the opening below decides.
@@ -117,6 +124,10 @@ export function useInterviewStep() {
   // The screen's ending the server last heard from a start.
   const sentScreenRef = useRef<EndingArm | null>(null);
   const turnRanRef = useRef(false);
+  // A start sent again for a new screen ending is on its way; the next one
+  // waits for it, so the server hears the endings in order.
+  const isResendingRef = useRef(false);
+  const [, setResends] = useState(0);
   // A fresh interview asked for from an ending, waiting on the server; and
   // why one was refused, shown under the ending it left in place.
   const [isStartingOver, setIsStartingOver] = useState(false);
@@ -197,9 +208,10 @@ export function useInterviewStep() {
   // Otto's reply may close the interview and hand it off, so Skip waits for
   // it; Stop stays offered meanwhile, and a stopped reply brings Skip back.
   const isReplying = shown === "type" && status === "streaming";
+  const turns = answeredTurns(withoutKickoff(messages));
   const detailsQuery = useInterviewDetails({
     sessionId,
-    turns: answeredTurns(withoutKickoff(messages)),
+    turns,
     isTurnRunning,
   });
   // A typed turn refused because a call holds the interview: shown as that
@@ -251,6 +263,7 @@ export function useInterviewStep() {
         if (cancelled) return;
         if (isEndedStage(read?.stage)) {
           setReadStage(read?.stage ?? null);
+          if (read?.ending) setReadEnding(read.ending);
           // Read on until the ending is stamped.
           if (read?.ending) return;
         }
@@ -414,6 +427,7 @@ export function useInterviewStep() {
     setSessionId(null);
     setStartedStage(null);
     setReadStage(null);
+    setReadEnding(null);
     setHasAskedToFinish(false);
     setFinishFailure(null);
   }
@@ -608,10 +622,48 @@ export function useInterviewStep() {
   );
   useEffect(() => {
     if (!sessionId || isTypedOver || !hasGreeting) return;
-    if (sentScreenRef.current === null) return;
+    if (sentScreenRef.current === null || isResendingRef.current) return;
     if (sentScreenRef.current === screenEnding) return;
-    void typedStart(testerPick, null).catch(() => undefined);
+    isResendingRef.current = true;
+    void typedStart(testerPick, null)
+      .catch(() => undefined)
+      .finally(() => {
+        isResendingRef.current = false;
+        setResends((count) => count + 1);
+      });
   });
+
+  const shownArm = typedEndingOf(testerPick, isNarrow);
+  if (isTypedOver && keptEnding === null) {
+    const arm = keptEndingOf({
+      wasOpenHere,
+      shown: shownArm,
+      stamped: endingArmOf(
+        readEnding ?? session?.metadata?.onboarding_interview_ending,
+      ),
+    });
+    if (arm) {
+      setKeptEnding({ arm, isPanel: arm === "02-profile-card" && !isNarrow });
+    }
+  }
+  if (!isTypedOver && keptEnding !== null) setKeptEnding(null);
+  const typedArm = keptEnding?.arm ?? shownArm;
+  // On a wide screen the profile card sits beside the chat.
+  const isPanel = keptEnding
+    ? keptEnding.isPanel
+    : shownArm === "02-profile-card" && !isNarrow;
+
+  // Until a read of the interview that is over has answered, its ending
+  // waits: nothing offers the way on without what was heard.
+  const hasNothingToRead =
+    !!session &&
+    turns === 0 &&
+    answeredTurns(withoutKickoff(hydratedMessages ?? [])) === 0;
+  const isDetailsPending =
+    isTypedOver &&
+    !hasNothingToRead &&
+    !detailsQuery.hasRead &&
+    !detailsQuery.isFailed;
 
   const details = detailsQuery.data;
   const isTypedSettled =
@@ -634,10 +686,16 @@ export function useInterviewStep() {
       data: { details },
       isTesterPick: testerPick !== null,
       isSettled: isTypedEndingSettled,
+      isDetailsPending,
     },
     panel: isPanel
       ? {
-          state: panelStateOf(isTypedOver, isTypedEndingSettled, details),
+          state: panelStateOf(
+            isTypedOver,
+            isTypedEndingSettled,
+            details,
+            isDetailsPending,
+          ),
           details,
           readAt: detailsQuery.readAt,
         }
