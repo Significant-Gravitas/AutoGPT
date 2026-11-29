@@ -121,10 +121,9 @@ async def _ends_once_cancelled(task: asyncio.Task) -> bool:
 
 
 async def test_a_read_that_drops_a_cancel_still_ends_the_stream(confirmed_shard):
-    """The stream never ends on its own, so a cancel its read dropped would
-    leave it reading forever, and whoever waits for it waiting too: a test's
-    cleanup did, until CI's time limit. It honours the cancel at its next
-    turn instead."""
+    """The stream never ends on its own, so a cancel its task lost would
+    leave it reading forever, and whoever waits for it waiting too. It
+    honours the cancel at its next turn instead."""
     pubsub, _, _ = confirmed_shard
     drops = _DropsACancel()
     pubsub.parse_response = lambda block, timeout: drops.read(timeout)

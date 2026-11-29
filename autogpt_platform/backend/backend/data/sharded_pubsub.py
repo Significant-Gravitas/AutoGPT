@@ -250,12 +250,13 @@ async def _refresh_slot_map() -> None:
 
 
 def _raise_a_dropped_cancel() -> None:
-    """Python 3.11's ``asyncio.wait_for``, which redis-py reads and writes
-    through, drops a cancel that lands as its inner call finishes and returns
-    that call's result (CPython gh-86296; 3.12 rebuilt it). The task is still
-    marked cancelling, so a loop that never ends on its own raises the cancel
-    at its next turn here, rather than reading on with nothing left to stop
-    it."""
+    """Python 3.11's ``asyncio.wait_for`` drops a cancel that lands as its
+    inner call finishes, and returns that call's result (CPython gh-86296;
+    3.12 rebuilt it). redis-py sends each command through it on a client with
+    a socket timeout. The stream's own client has none, but a reader's task
+    can await one elsewhere, and a cancel lost there leaves the task marked
+    cancelling. A loop that never ends on its own raises that cancel at its
+    next turn here, rather than reading on with nothing left to stop it."""
     task = asyncio.current_task()
     if task is not None and task.cancelling():
         raise asyncio.CancelledError()
