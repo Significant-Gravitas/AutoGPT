@@ -12,6 +12,8 @@ from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 from . import chat_completions, embeddings, messages, responses
+from .fake_postmark import FakePostmark
+from .fake_postmark import serves as postmark_serves
 from .fake_stripe.fake import FakeStripe
 from .fake_stripe.fake import serves as stripe_serves
 from .holds import Holds
@@ -62,12 +64,14 @@ class ScriptedModelServer(ThreadingHTTPServer):
         address: tuple[str, int],
         scripts_dir: Path,
         stripe: FakeStripe | None = None,
+        postmark: FakePostmark | None = None,
     ) -> None:
         super().__init__(address, Handler)
         self.scripts_dir = scripts_dir
         self.journal = Journal()
         self.holds = Holds()
         self.stripe = stripe or FakeStripe.from_env()
+        self.postmark = postmark or FakePostmark()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -86,7 +90,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urlparse(self.path)
-        if stripe_serves(url.path):
+        if self._for_postmark(url.path):
+            self._serve_postmark()
+        elif stripe_serves(url.path):
             self._serve_stripe()
         elif url.path == "/healthz":
             self._send_json(HTTPStatus.OK, {"ok": True})
@@ -106,7 +112,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         url = urlparse(self.path)
         path = url.path
-        if stripe_serves(path):
+        if self._for_postmark(path):
+            self._serve_postmark()
+        elif stripe_serves(path):
             self._serve_stripe()
         elif path == RELEASE_PATH:
             self._read_body()
@@ -127,18 +135,35 @@ class Handler(BaseHTTPRequestHandler):
             self._unexpected()
 
     def do_DELETE(self) -> None:
-        if stripe_serves(urlparse(self.path).path):
+        path = urlparse(self.path).path
+        if self._for_postmark(path):
+            self._serve_postmark()
+        elif stripe_serves(path):
             self._serve_stripe()
         else:
             self._unexpected()
+
+    def _for_postmark(self, path: str) -> bool:
+        return postmark_serves(path, self._lower_headers())
+
+    def _serve_postmark(self) -> None:
+        """The fake Postmark's API and the journeys' inbox."""
+        url = urlparse(self.path)
+        body = self._read_body() if self.command in ("POST", "DELETE") else b""
+        status, payload = self.model_server.postmark.handle(
+            self.command, url.path, url.query, body, self._lower_headers()
+        )
+        self._send_json(status, payload)
+
+    def _lower_headers(self) -> dict[str, str]:
+        return {name.lower(): value for name, value in self.headers.items()}
 
     def _serve_stripe(self) -> None:
         """The fake Stripe's API, checkout pages and journey controls."""
         url = urlparse(self.path)
         body = self._read_body() if self.command in ("POST", "DELETE") else b""
-        headers = {name.lower(): value for name, value in self.headers.items()}
         response = self.model_server.stripe.handle(
-            self.command, url.path, url.query, body, headers
+            self.command, url.path, url.query, body, self._lower_headers()
         )
         self.send_response(response.status)
         self.send_header("Content-Type", response.content_type)

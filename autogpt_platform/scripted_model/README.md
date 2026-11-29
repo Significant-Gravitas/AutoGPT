@@ -5,7 +5,8 @@ pipeline (engine, tool routing and execution, persistence, streaming and
 resume, cost accounting) while this server plays the model, turn by turn, from
 a script. `CHAT_TEST_MODE`'s canned reply skips all of that.
 
-It is also the journeys stack's Stripe: see [Fake Stripe](#fake-stripe).
+It is also the journeys stack's Stripe and Postmark: see
+[Fake Stripe](#fake-stripe) and [Fake Postmark](#fake-postmark).
 
 It only runs where `docker-compose.journeys.yml` is added: CI's journeys leg
 and local test stacks. Self-hosted and hosted deployments never start it.
@@ -289,6 +290,43 @@ them):
   subscription and those events once they are delivered.
 - `GET /__stripe__/objects/<id>`: an object as the API shows it, so a journey
   reads what Stripe holds without a key.
+
+## Fake Postmark
+
+`docker-compose.journeys.yml` points every backend service's Postmark client
+here (`POSTMARK_API_URL=http://scripted_model:4010`, with a placeholder
+`POSTMARK_SERVER_API_TOKEN`), so the email the platform sends stays in the
+stack, where a journey can read it. That is notification email and Better
+Auth's reset and verification emails, which the frontend hands to the
+backend's `/api/auth/email/send`. The client joins its endpoints onto that
+root, and `/email` replaces any path, so the fake answers at the server's root,
+and only requests that carry a Postmark token: nothing else sends one.
+
+| Platform call | What the fake does |
+| --- | --- |
+| `emails.send` (`POST /email`) | keeps the message and answers as Postmark does, with a `MessageID` |
+| The suppression lookup (`GET /message-streams/<stream>/suppressions/dump`) | no address is suppressed |
+
+Before it keeps a message, it refuses what Postmark refuses first, in
+Postmark's error shape: no `X-Postmark-Server-Token` (401, `ErrorCode` 10), no
+sender, no recipient or no body (422, `ErrorCode` 300). Any other call with a
+token gets a 404 that names it, which the platform's client raises as a
+`ClientError`, and a warning in the container log.
+
+**The inbox** (`frontend/src/playwright/journeys/fake-postmark.ts` wraps it):
+
+- `GET /__postmark__/messages?to=<address>`: the messages sent to the address
+  (To, Cc or Bcc, any case), oldest first: `to`, `cc`, `bcc`, `from`,
+  `reply_to`, `subject`, `tag` (the notification type, `auth` or
+  `owner_email`), `stream`, `html_body`, `text_body`, `headers`, tracking,
+  `attachments` (name and type) and `submitted_at`. Without `to`, every
+  message.
+- `DELETE /__postmark__/messages?to=<address>`: forgets the address's
+  messages. It needs the address, so journeys running at the same time keep
+  theirs.
+
+Messages live in memory for the stack's lifetime, the oldest dropped past
+5,000.
 
 ## Run it
 
