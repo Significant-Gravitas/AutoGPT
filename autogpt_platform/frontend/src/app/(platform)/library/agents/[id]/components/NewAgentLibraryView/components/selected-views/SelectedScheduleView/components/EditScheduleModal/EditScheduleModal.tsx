@@ -8,7 +8,9 @@ import { MultiToggle } from "@/components/molecules/MultiToggle/MultiToggle";
 import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useEditScheduleModal } from "./useEditScheduleModal";
+import { EditScheduleKeys } from "./components/EditScheduleKeys";
 import { PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { getTimezoneDisplayName } from "@/lib/timezone-utils";
@@ -16,6 +18,8 @@ import { getTimezoneDisplayName } from "@/lib/timezone-utils";
 type Props = {
   graphId: string;
   schedule: GraphExecutionJobInfo;
+  /** The library's workflow: with it, the dialog edits the schedule's keys. */
+  agent?: LibraryAgent;
   triggerClassName?: string;
   iconOnly?: boolean;
 };
@@ -23,6 +27,7 @@ type Props = {
 export function EditScheduleModal({
   graphId,
   schedule,
+  agent,
   triggerClassName,
   iconOnly = false,
 }: Props) {
@@ -42,9 +47,10 @@ export function EditScheduleModal({
     errors,
     repeatOptions,
     dayItems,
+    keys,
     handleSave,
     isPending,
-  } = useEditScheduleModal(graphId, schedule);
+  } = useEditScheduleModal(graphId, schedule, agent);
 
   return (
     <Dialog
@@ -114,9 +120,16 @@ export function EditScheduleModal({
           ) : (
             <Text variant="body" tone="muted">
               Repeats {recurrenceLabel.toLowerCase()}. This timing can&apos;t be
-              changed here, so saving only renames the schedule.
+              changed here, so saving keeps it.
             </Text>
           )}
+          {keys.showsKeys ? (
+            <EditScheduleKeys
+              keys={keys}
+              inputValues={schedule.input_data}
+              error={errors.keys}
+            />
+          ) : null}
         </div>
         <Dialog.Footer>
           <div className="flex w-full justify-end gap-2">

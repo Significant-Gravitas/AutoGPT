@@ -10,15 +10,16 @@ import { getAgentAtVersion } from "./helpers";
 
 interface Args {
   agent?: LibraryAgent;
-  run?: GraphExecution;
-  /** Whether the workflow is wanted now: the rerun form is opening. */
+  /** The run, or the schedule, whose workflow version is wanted. */
+  run?: Pick<GraphExecution, "graph_id" | "graph_version">;
+  /** Whether the workflow is wanted now: the form that needs it is opening. */
   enabled: boolean;
 }
 
 /**
- * The workflow at the version the run ran, for a form that reruns it. The
- * library's entry describes the current version, so a run of another one
- * reads its own from the server; nothing is read for a run of the current one.
+ * The workflow at the version a run ran, or a schedule runs, for a form that
+ * reruns or edits it. The library's entry describes the current version, so
+ * another one is read from the server; nothing is read for the current one.
  */
 export function useRunVersionAgent({ agent, run, enabled }: Args) {
   const isOtherVersion = Boolean(
