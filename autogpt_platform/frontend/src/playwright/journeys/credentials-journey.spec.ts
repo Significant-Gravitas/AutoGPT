@@ -1,7 +1,6 @@
-import type { Browser, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { BuildPage, createUniqueAgentName } from "../pages/build.page";
 import { waitForAgentPageLoad } from "../pages/library.page";
-import { markChangelogSeen } from "../utils/changelog";
 import {
   addKeyInIntegrations,
   createAPIKey,
@@ -34,21 +33,22 @@ import {
   type Credential,
   type Workflow,
 } from "./credentials";
-import { expect, serveHostedFlags, test as journeyTest } from "./fixtures";
-import { watchForUnexpectedErrors } from "./guard";
-import { type JourneyUser, provisionNewJourneyUser } from "./journey-user";
-import { JOURNEY_USER_AGENT } from "./user-agent";
-
-interface Person {
-  page: Page;
-  user: JourneyUser;
-}
+import {
+  asAnotherPerson,
+  expect,
+  test as journeyTest,
+  type Person,
+} from "./fixtures";
 
 const test = journeyTest.extend<{ someoneElse: Person }>({
   // Another user, in a browser of their own, who must never reach the
   // journey user's keys.
   someoneElse: async ({ browser, baseURL, flagOverrides }, provide) => {
-    await asSomeoneElse(browser, { baseURL, flagOverrides }, provide);
+    await asAnotherPerson(
+      browser,
+      { baseURL, flagOverrides, who: "the other user" },
+      provide,
+    );
   },
 });
 
@@ -599,37 +599,4 @@ async function startedRunID(response: {
 }) {
   expect(response.ok(), `starting the run: ${response.status()}`).toBe(true);
   return ((await response.json()) as { id: string }).id;
-}
-
-// A brand-new user, signed in, in a browser context of their own that gets
-// what the journey's context gets: its user agent and flags, the changelog
-// marked seen, and the guard, whose findings fail the journey.
-async function asSomeoneElse(
-  browser: Browser,
-  {
-    baseURL,
-    flagOverrides,
-  }: { baseURL: string | undefined; flagOverrides: Record<string, unknown> },
-  body: (person: Person) => Promise<void>,
-) {
-  const context = await browser.newContext({
-    baseURL,
-    bypassCSP: true,
-    userAgent: JOURNEY_USER_AGENT,
-  });
-  const guard = watchForUnexpectedErrors(context, []);
-  try {
-    await markChangelogSeen(context);
-    await serveHostedFlags(context, flagOverrides);
-    const page = await context.newPage();
-    await body({ page, user: await provisionNewJourneyUser(page) });
-    const problems = await guard.collect();
-    expect(
-      problems,
-      `the other user hit ${problems.length} unexpected error(s):\n\n` +
-        problems.join("\n\n"),
-    ).toEqual([]);
-  } finally {
-    await context.close();
-  }
 }
