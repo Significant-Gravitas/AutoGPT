@@ -37,15 +37,20 @@ async def store_workspace_upload(
 
     workspace = await get_or_create_workspace(user_id)
     manager = WorkspaceManager(user_id, workspace.id, session_id)
+    metadata = {"origin": "user-upload"}
     try:
+        if folder is None:
+            return await manager.write_file(
+                content, filename, overwrite=overwrite, metadata=metadata
+            )
         # A file uploaded into a folder takes a free name beside a same-named one.
         return await manager.write_file(
             content,
             filename,
-            path=f"{folder}/{filename}" if folder else None,
+            path=f"{folder}/{filename}",
             overwrite=overwrite,
-            metadata={"origin": "user-upload"},
-            rename_on_conflict=folder is not None,
+            metadata=metadata,
+            rename_on_conflict=True,
         )
     except VirusDetectedError as e:
         raise fastapi.HTTPException(status_code=400, detail=str(e)) from e
