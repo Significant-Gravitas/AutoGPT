@@ -452,7 +452,6 @@ def sandboxed(env: dict[str, str], folder: Path) -> dict[str, str]:
     return {
         **env,
         "HOME": str(folder / "home"),
-        "SHELL": "/bin/bash",
         "XDG_DATA_HOME": str(folder / "data"),
         "XDG_CONFIG_HOME": str(folder / "config"),
         "XDG_STATE_HOME": str(folder / "state"),
@@ -474,11 +473,15 @@ def main() -> None:
         for name, value in os.environ.items()
         if not name.upper().startswith("AUTOGPT_SHIM_")
     }
+    if not WINDOWS:
+        # A bash terminal. uv writes the profile of the shell SHELL names,
+        # unless PowerShell's PSModulePath is set, which GitHub's Linux
+        # runners do: then it takes the terminal for PowerShell's, whose
+        # profile it doesn't write, and the script prints the line to add.
+        env["SHELL"] = "/bin/bash"
+        env.pop("PSModulePath", None)
     if arguments.sandbox:
         env = sandboxed(env, arguments.sandbox)
-    elif not WINDOWS:
-        # uv writes the profile of the shell this names.
-        env["SHELL"] = "/bin/bash"
     with served(PUBLIC) as address:
         if arguments.pinned:
             prove_pinned(address, env)
