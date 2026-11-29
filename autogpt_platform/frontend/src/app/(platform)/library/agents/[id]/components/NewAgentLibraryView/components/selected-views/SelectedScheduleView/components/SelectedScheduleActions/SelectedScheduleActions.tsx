@@ -76,6 +76,7 @@ export function SelectedScheduleActions({
           <EditScheduleModal
             graphId={agent.graph_id}
             schedule={schedule}
+            agent={agent}
             iconOnly
           />
         )}
