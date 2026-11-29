@@ -2892,7 +2892,7 @@ async def test_an_orphaned_workflow_row_with_null_source_is_not_offered(
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
     # Simulate an orphan row left with both source columns NULL (#17281)
     orphan = await prisma.models.ExpertWorkflow.prisma().create(
-        data={"expertId": hired.expert.id, "scheduleCron": "0 9 * * 1"}
+        data={"expertId": hired.expert.id}
     )
     try:
         expert = await experts_db.get_expert(test_user.id, hired.expert.id)

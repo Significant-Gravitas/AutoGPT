@@ -3116,3 +3116,150 @@ async def test_list_library_agents_search_rejects_nul(mocker):
     with pytest.raises(ValueError, match="NUL"):
         await db.list_library_agents("test-user", search_term="a\x00b")
     mock_library_agent.return_value.find_many.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_hard_delete_library_agents_in_tx_clears_workflows_first(mocker):
+    """_hard_delete_library_agents_in_tx removes ExpertWorkflow rows in the
+    same transaction before deleting LibraryAgent rows."""
+    order: list[str] = []
+
+    async def delete_workflows(**kwargs):
+        order.append("workflow")
+        return 1
+
+    async def delete_agents(**kwargs):
+        order.append("agent")
+        return 1
+
+    wf_client = MagicMock(delete_many=AsyncMock(side_effect=delete_workflows))
+    la_client = MagicMock(delete_many=AsyncMock(side_effect=delete_agents))
+    mocker.patch("prisma.models.ExpertWorkflow.prisma", return_value=wf_client)
+    mocker.patch("prisma.models.LibraryAgent.prisma", return_value=la_client)
+    tx = MagicMock()
+
+    deleted = await db._hard_delete_library_agents_in_tx(tx, ["la-1"], "test-user")
+
+    assert deleted == 1
+    assert order == ["workflow", "agent"]
+    wf_client.delete_many.assert_awaited_once_with(
+        where={"libraryAgentId": {"in": ["la-1"]}}
+    )
+    la_client.delete_many.assert_awaited_once_with(
+        where={"id": {"in": ["la-1"]}, "userId": "test-user"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_delete_library_agent_hard_delete_cleans_up_expert_workflows(
+    server: SpinTestServer,
+):
+    """On Postgres: delete_library_agent(..., soft_delete=False) removes the
+    agent's ExpertWorkflow rows instead of leaving libraryAgentId=NULL orphans."""
+    user_id = str(uuid.uuid4())
+    await get_or_create_user(
+        {"sub": user_id, "email": f"hard-delete-{user_id}@example.com"}
+    )
+    graph_id = str(uuid.uuid4())
+    await prisma.models.AgentGraph.prisma().create(
+        data={"id": graph_id, "version": 1, "userId": user_id}
+    )
+    library_agent = await prisma.models.LibraryAgent.prisma().create(
+        data={"userId": user_id, "agentGraphId": graph_id, "agentGraphVersion": 1}
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "name": f"Hard Delete Expert {user_id[:8]}",
+            "role": "Assistant",
+            "identity": "I'm a test assistant.",
+            "ownerUserId": user_id,
+        }
+    )
+    workflow = await prisma.models.ExpertWorkflow.prisma().create(
+        data={"expertId": expert.id, "libraryAgentId": library_agent.id}
+    )
+
+    try:
+        await db.delete_library_agent(library_agent.id, user_id, soft_delete=False)
+        assert (
+            await prisma.models.ExpertWorkflow.prisma().find_unique(
+                where={"id": workflow.id}
+            )
+            is None
+        )
+        assert (
+            await prisma.models.LibraryAgent.prisma().find_unique(
+                where={"id": library_agent.id}
+            )
+            is None
+        )
+    finally:
+        await prisma.models.ExpertWorkflow.prisma().delete_many(
+            where={"id": workflow.id}
+        )
+        await prisma.models.Expert.prisma().delete_many(where={"id": expert.id})
+        await prisma.models.LibraryAgent.prisma().delete_many(
+            where={"id": library_agent.id}
+        )
+        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
+
+
+@pytest.mark.asyncio
+async def test_update_agent_version_conflict_cleans_up_expert_workflows(
+    server: SpinTestServer,
+):
+    """On Postgres: replacing a conflicting LibraryAgent on version switch also
+    removes its ExpertWorkflow rows instead of orphaning them."""
+    user_id = str(uuid.uuid4())
+    await get_or_create_user(
+        {"sub": user_id, "email": f"version-conflict-{user_id}@example.com"}
+    )
+    graph_id = str(uuid.uuid4())
+    for version in (1, 2):
+        await prisma.models.AgentGraph.prisma().create(
+            data={"id": graph_id, "version": version, "userId": user_id}
+        )
+    old_agent = await prisma.models.LibraryAgent.prisma().create(
+        data={"userId": user_id, "agentGraphId": graph_id, "agentGraphVersion": 1}
+    )
+    conflict_agent = await prisma.models.LibraryAgent.prisma().create(
+        data={"userId": user_id, "agentGraphId": graph_id, "agentGraphVersion": 2}
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "name": f"Conflict Expert {user_id[:8]}",
+            "role": "Assistant",
+            "identity": "I'm a test assistant.",
+            "ownerUserId": user_id,
+        }
+    )
+    workflow = await prisma.models.ExpertWorkflow.prisma().create(
+        data={"expertId": expert.id, "libraryAgentId": conflict_agent.id}
+    )
+
+    try:
+        with patch("backend.api.features.library.db.schedule_library_agent_embedding"):
+            await db.update_agent_version_in_library(
+                user_id, graph_id, 2, library_agent_id=old_agent.id
+            )
+        assert (
+            await prisma.models.ExpertWorkflow.prisma().find_unique(
+                where={"id": workflow.id}
+            )
+            is None
+        )
+        assert (
+            await prisma.models.LibraryAgent.prisma().find_unique(
+                where={"id": conflict_agent.id}
+            )
+            is None
+        )
+    finally:
+        await prisma.models.ExpertWorkflow.prisma().delete_many(
+            where={"id": workflow.id}
+        )
+        await prisma.models.Expert.prisma().delete_many(where={"id": expert.id})
+        await prisma.models.LibraryAgent.prisma().delete_many(
+            where={"id": {"in": [old_agent.id, conflict_agent.id]}}
+        )
+        await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})

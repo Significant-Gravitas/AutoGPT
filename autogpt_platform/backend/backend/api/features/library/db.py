@@ -818,8 +818,10 @@ async def update_agent_version_in_library(
                 "library in another organization"
             )
         if conflicts:
-            await prisma.models.LibraryAgent.prisma(tx).delete_many(
-                where={"id": {"in": [conflict.id for conflict in conflicts]}}
+            await _hard_delete_library_agents_in_tx(
+                tx,
+                [conflict.id for conflict in conflicts],
+                user_id,
             )
 
         lib = await prisma.models.LibraryAgent.prisma(tx).update(
@@ -1189,6 +1191,21 @@ async def update_library_agent(
     )
 
 
+async def _hard_delete_library_agents_in_tx(
+    tx: prisma.Prisma,
+    library_agent_ids: list[str],
+    user_id: str,
+) -> int:
+    """Remove expert-workflow links before hard-deleting library agents so
+    Postgres ``ON DELETE SET NULL`` never leaves orphaned workflow rows."""
+    await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
+        where={"libraryAgentId": {"in": library_agent_ids}}
+    )
+    return await prisma.models.LibraryAgent.prisma(tx).delete_many(
+        where={"id": {"in": library_agent_ids}, "userId": user_id}
+    )
+
+
 async def delete_library_agent(
     library_agent_id: str, user_id: str, soft_delete: bool = True
 ) -> None:
@@ -1225,11 +1242,8 @@ async def delete_library_agent(
         )
     else:
         async with transaction() as tx:
-            await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
-                where={"libraryAgentId": library_agent_id}
-            )
-            deleted_count = await prisma.models.LibraryAgent.prisma(tx).delete_many(
-                where={"id": library_agent_id, "userId": user_id}
+            deleted_count = await _hard_delete_library_agents_in_tx(
+                tx, [library_agent_id], user_id
             )
 
     if deleted_count < 1:

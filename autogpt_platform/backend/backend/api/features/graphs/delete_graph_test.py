@@ -169,7 +169,12 @@ async def test_delete_graph_cleans_up_expert_workflows(server: SpinTestServer):
             where={"id": {"in": [workflow.id, other_workflow.id]}}
         )
         await prisma.models.Expert.prisma().delete_many(where={"id": expert.id})
-        await server.agent_server.test_delete_graph(other.id, DEFAULT_USER_ID)
+        for graph_id in (created.id, other.id):
+            try:
+                await server.agent_server.test_delete_graph(graph_id, DEFAULT_USER_ID)
+            except fastapi.HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
 
 
 @pytest.mark.asyncio(loop_scope="session")
