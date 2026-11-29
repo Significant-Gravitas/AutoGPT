@@ -15,6 +15,7 @@ from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.tavily.search import TavilySearchBlock
 from backend.data.graph import GraphModel, Node
 from backend.data.model import APIKeyCredentials
+from backend.executor.schedule_skip_diagnosis import diagnose_invalid_run
 from backend.executor.utils import (
     CRED_ERR_NOT_AVAILABLE_PREFIX,
     CRED_ERR_UNKNOWN_PREFIX,
@@ -126,6 +127,7 @@ async def test_a_key_from_a_store_that_answered_is_no_failed_lookup(
     assert not raised.credentials_lookup_failed
     [errors] = raised.node_errors.values()
     assert errors["credentials"].startswith(CRED_ERR_NOT_AVAILABLE_PREFIX)
+    assert diagnose_invalid_run(raised).problem == "key_unusable"
 
 
 async def _validation_error(

@@ -252,7 +252,7 @@ _RUNS_SKIPPED_WRITE_ATTEMPTS = 3
 # may wait for a lock another transaction holds, or run, on PostgreSQL. It
 # holds this process's jobstore lock meanwhile, which every pause, resume,
 # edit and tick here waits on; a statement that waits this out raises, and
-# so ends the write.
+# so ends the write. The send check's reads of the notices take it too.
 _RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS = 5
 # How long the check of skipped-runs alerts waits on the database for the runs
 # their schedules started since: well inside the alert engine's own limit.
@@ -4524,14 +4524,16 @@ class Scheduler(AppService):
         of a moment as close to the send as this call can make it."""
         ran = self._schedules_run_since(user_id, alerts) if alerts else []
         answers = []
-        for alert, ran_since in zip(alerts, ran, strict=True):
-            if not self._notice_names(alert.schedule_id, user_id, alert.generation):
-                answers.append(False)
-            elif ran_since:
-                self._release_after_a_run(user_id, alert)
-                answers.append(False)
-            else:
-                answers.append(True)
+        # Each notice read holds the jobstore lock, as every job read does.
+        with limited_reads(_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS):
+            for alert, ran_since in zip(alerts, ran, strict=True):
+                if not self._notice_names(alert.schedule_id, user_id, alert.generation):
+                    answers.append(False)
+                elif ran_since:
+                    self._release_after_a_run(user_id, alert)
+                    answers.append(False)
+                else:
+                    answers.append(True)
         return answers
 
     def _notice_names(self, schedule_id: str, user_id: str, generation: str) -> bool:

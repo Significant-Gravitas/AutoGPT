@@ -465,14 +465,18 @@ def test_a_notice_write_that_loses_every_race_has_no_answer(
     assert all(call.kwargs["timeout"] == 5 for call in lost.call_args_list)
 
 
-@pytest.mark.parametrize("write", ["mark", "confirm", "release"])
+@pytest.mark.parametrize(
+    "write, reads",
+    [("mark", 2), ("confirm", 2), ("release", 2), ("the send check", 1)],
+)
 def test_a_notice_writes_reads_take_the_writes_limit(
-    tmp_path, mocker: MockerFixture, write
+    tmp_path, mocker: MockerFixture, runs, write, reads
 ):
-    """It reads the job twice while it holds the jobstore lock, which every
-    pause, resume, edit and tick here waits on, and both reads take the
-    write's limit. So on PostgreSQL a stalled read fails instead of keeping
-    that lock; ``jobstore_test`` checks the limit there."""
+    """A write reads the job twice while it holds the jobstore lock, which
+    every pause, resume, edit and tick here waits on, and both reads take the
+    write's limit, as does the send check's read of each notice. So on
+    PostgreSQL a stalled read fails instead of keeping that lock;
+    ``jobstore_test`` checks the limit there."""
     seen: list[float | None] = []
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler)
@@ -495,10 +499,12 @@ def test_a_notice_writes_reads_take_the_writes_limit(
             scheduler.mark_runs_skipped(USER, graph_args(), _notice())
         elif write == "confirm":
             scheduler.confirm_runs_skipped("job-1", USER, "g1")
-        else:
+        elif write == "release":
             scheduler.release_runs_skipped("job-1", USER, "g1")
+        else:
+            assert scheduler.skipped_runs_alerts_current(USER, [_ref()]) == [True]
 
-    assert seen == [5, 5]
+    assert seen == [5] * reads
     assert READ_TIMEOUT.get() is None
 
 

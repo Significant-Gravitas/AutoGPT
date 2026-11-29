@@ -553,11 +553,13 @@ async def test_a_notice_that_cannot_be_written_does_not_fail_the_job(alerts, sch
 
 
 @pytest.mark.asyncio
-async def test_a_key_store_that_cannot_be_read_is_one_problem_whatever_it_says(
+async def test_a_failing_field_is_one_problem_whatever_its_message_says(
     alerts, scheduler
 ):
-    """Its own error text goes into the message and differs on every run, so
-    the notice is keyed by the failing fields, not their messages."""
+    """A message's wording can change from one run to the next (a release
+    rewords it, or an expired key's date shows in a zone its owner has since
+    changed), so the notice is keyed by the failing fields, not their
+    messages."""
     await skip_invalid_run(_fired(scheduler), _invalid("Credentials not available: x"))
 
     await skip_invalid_run(_fired(scheduler), _invalid("Credentials not available: y"))
