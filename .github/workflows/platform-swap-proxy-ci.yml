@@ -65,7 +65,7 @@ jobs:
             exit 1
           fi
           echo "Using Poetry version ${HEAD_POETRY_VERSION}"
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$HEAD_POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
 
       - name: Check poetry.lock
         run: |

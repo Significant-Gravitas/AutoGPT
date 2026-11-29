@@ -1,0 +1,206 @@
+"""Tests for install_poetry.sh, and that the platform's workflows install Poetry with it."""
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+import yaml
+
+SCRIPTS = Path(__file__).resolve().parent
+SCRIPT = SCRIPTS / "install_poetry.sh"
+GITHUB_DIR = SCRIPTS.parent.parent
+REPO_ROOT = GITHUB_DIR.parent
+INSTALLER_HOST = "install.python-" + "poetry.org"
+SCRIPT_CALL = re.compile(
+    r'bash "\$GITHUB_WORKSPACE/\.github/workflows/scripts/install_poetry\.sh" "\$\w+"'
+)
+
+
+def is_classic_workflow(path: Path) -> bool:
+    """The classic/ project's own CI, which installs Poetry its own way."""
+    return path.parent == GITHUB_DIR / "workflows" and path.name.startswith("classic-")
+
+
+def platform_workflows() -> list[Path]:
+    workflows = sorted((GITHUB_DIR / "workflows").glob("*.y*ml"))
+    return [path for path in workflows if not is_classic_workflow(path)]
+
+
+class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
+    def test_nothing_else_runs_the_installer_itself(self):
+        offenders = []
+        for path in sorted(GITHUB_DIR.rglob("*")):
+            if not path.is_file() or path in (SCRIPT, Path(__file__).resolve()):
+                continue
+            if is_classic_workflow(path):
+                continue
+            try:
+                text = path.read_text()
+            except UnicodeDecodeError:
+                continue
+            if INSTALLER_HOST in text:
+                offenders.append(str(path.relative_to(REPO_ROOT)))
+        self.assertEqual(
+            offenders,
+            [],
+            "These files download Poetry's installer themselves. Call "
+            ".github/workflows/scripts/install_poetry.sh instead, which tries "
+            "again when the download or PyPI drops the connection.",
+        )
+
+    def test_every_install_poetry_step_calls_the_script_with_a_version(self):
+        steps = []
+        for path in platform_workflows():
+            workflow = yaml.safe_load(path.read_text()) or {}
+            for job_name, job in (workflow.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    if "Install Poetry" in str(step.get("name", "")):
+                        steps.append(
+                            (f"{path.name}: {job_name}", step.get("run") or "")
+                        )
+
+        self.assertGreater(len(steps), 0, "no workflow step is named 'Install Poetry'")
+        for where, run in steps:
+            with self.subTest(where):
+                self.assertRegex(run, SCRIPT_CALL)
+
+
+class InstallPoetryScriptTests(unittest.TestCase):
+    """Runs the script against stand-ins for curl, python3 and sleep."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.bin = self.tmp / "bin"
+        self.log = self.tmp / "log"
+        self.bin.mkdir()
+        self.log.mkdir()
+        self.stub(
+            "curl",
+            r"""
+            # Answers as $FAKE_CURL says: ok, down (no connection) or
+            # http-error (a 503 page, which only --fail turns into an error).
+            out=""
+            fail=0
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                --output|-o) out="$2"; shift 2 ;;
+                --fail) fail=1; shift ;;
+                --*) shift ;;
+                -*f*) fail=1; shift ;;
+                *) shift ;;
+              esac
+            done
+            case "${FAKE_CURL:-ok}" in
+              ok) body='print("the installer")' ;;
+              down) exit 7 ;;
+              http-error)
+                [ "$fail" = 1 ] && exit 22
+                body='<html>503 Service Unavailable</html>' ;;
+            esac
+            if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
+            """,
+        )
+        self.stub(
+            "python3",
+            r"""
+            # Records each run, then fails the first $FAKE_FAILURES of them.
+            n=$(( $(cat "$STUB_LOG/python3.count" 2>/dev/null || echo 0) + 1 ))
+            echo "$n" > "$STUB_LOG/python3.count"
+            if [ -z "${1:-}" ] || [ "$1" = "-" ]; then body=$(cat); else body=$(cat "$1"); fi
+            printf '%s|%s|%s\n' "${POETRY_VERSION:-}" "${1:-}" "$body" >> "$STUB_LOG/python3.runs"
+            [ "$n" -gt "${FAKE_FAILURES:-0}" ]
+            """,
+        )
+        self.stub("sleep", r"""printf '%s\n' "$1" >> "$STUB_LOG/sleep.args" """)
+
+    def stub(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text("#!/usr/bin/env bash\n" + textwrap.dedent(body).strip() + "\n")
+        path.chmod(0o755)
+
+    def run_script(self, *args: str, **fake: str) -> subprocess.CompletedProcess:
+        env = {
+            **os.environ,
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "STUB_LOG": str(self.log),
+            "TMPDIR": str(self.tmp),
+            **fake,
+        }
+        env.pop("POETRY_VERSION", None)
+        return subprocess.run(
+            ["bash", str(SCRIPT), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def runs(self) -> list[list[str]]:
+        path = self.log / "python3.runs"
+        if not path.exists():
+            return []
+        return [line.split("|", 2) for line in path.read_text().splitlines()]
+
+    def delays(self) -> list[str]:
+        path = self.log / "sleep.args"
+        return path.read_text().split() if path.exists() else []
+
+    def test_installs_the_version_it_is_given(self):
+        result = self.run_script("2.1.3")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runs = self.runs()
+        self.assertEqual(len(runs), 1)
+        version, installer, body = runs[0]
+        self.assertEqual(version, "2.1.3")
+        self.assertEqual(body, 'print("the installer")')
+        self.assertEqual(self.delays(), [])
+        self.assertFalse(
+            Path(installer).exists(), "the downloaded installer was left behind"
+        )
+
+    def test_tries_again_after_the_installer_fails(self):
+        result = self.run_script("2.1.3", FAKE_FAILURES="2")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([run[0] for run in self.runs()], ["2.1.3"] * 3)
+        self.assertEqual(self.delays(), ["10", "30"])
+        self.assertIn("Trying again in 10 seconds", result.stdout)
+
+    def test_fails_once_every_attempt_has_failed(self):
+        result = self.run_script("2.1.3", FAKE_FAILURES="99")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.runs()), 4)
+        self.assertEqual(self.delays(), ["10", "30", "60"])
+
+    def test_a_download_that_fails_installs_nothing_and_fails(self):
+        result = self.run_script("2.1.3", FAKE_CURL="down")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(
+            self.runs(), [], "something ran without a downloaded installer"
+        )
+
+    def test_an_error_page_never_runs_as_the_installer(self):
+        result = self.run_script("2.1.3", FAKE_CURL="http-error")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.runs(), [], "the error page ran as the installer")
+
+    def test_refuses_to_run_without_a_version(self):
+        result = self.run_script()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("usage: install_poetry.sh", result.stderr)
+        self.assertEqual(self.runs(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
