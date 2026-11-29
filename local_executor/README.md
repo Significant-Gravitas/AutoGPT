@@ -35,18 +35,113 @@ The platform-side code (WebSocket route, `LocalPCShim`, `ShimConnectionManager`,
 
 ## Install (alpha)
 
-Install the revision your deployment pins. The platform shows the command
-on its Local PC setup card, in a new chat's folder dialog while no computer
-is connected, and the revision it names is the one whose protocol that
-deployment speaks:
+Run the command for your operating system, on the computer you want AutoGPT
+to use. Nothing has to be installed first: no Python, no pipx, no Git. Your
+deployment serves the script, and its Local PC setup card (in a new chat's
+folder dialog, while no computer is connected) shows both commands with its
+own address in them.
+
+macOS or Linux:
 
 ```bash
-# From the setup card, with its revision in place of <revision>:
-pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"
+curl -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm '<your AutoGPT address>/local-pc/install.ps1' | iex
+```
+
+The address is the one you open AutoGPT at. The script does three things:
+
+1. It downloads [uv](https://docs.astral.sh/uv/) from uv's GitHub release
+   into a folder of its own (`~/.local/share/autogpt-local-executor/uv/`, or
+   `%LOCALAPPDATA%\autogpt-local-executor\uv\` on Windows) and checks the
+   download against a SHA-256 the script carries. A uv you already have is
+   neither used nor changed.
+2. It has that uv install the shim on a Python 3.12 that uv downloads for
+   it, never the system's Python. The revision it installs is the one your
+   deployment pins, whose protocol that deployment speaks.
+3. It puts the folder that holds `autogpt-shim` on your PATH (`~/.local/bin`,
+   or `%USERPROFILE%\.local\bin` on Windows), prints the command's full
+   path, and says whether you need a new terminal.
+
+Run the same command again to update. It replaces the install with the
+revision the script pins that day.
+
+### Options
+
+Computer use needs a few more packages, which the default install leaves
+out. To include them:
+
+```bash
+curl -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
+```
+
+```powershell
+$env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE = '1'; irm '<your AutoGPT address>/local-pc/install.ps1' | iex
+```
+
+Both scripts read `AUTOGPT_SHIM_INSTALL_COMPUTER_USE` (`1` or `0`), and
+`install.sh` takes `--computer-use` and `--no-computer-use` as well. An
+install that has computer use keeps it when you update with the plain
+command. [COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on) has the rest
+of the setup.
+
+`AUTOGPT_SHIM_INSTALL_SPEC` installs another build of the shim in place of
+the pinned one. It takes any requirement uv accepts that starts with the
+package's name, such as
+`autogpt-local-executor @ file:///path/to/AutoGPT/local_executor` for a
+checkout. Neither variable is a setting of the shim itself.
+
+The package's other extras (`hardware`, `local-llm`) have no option of
+their own. With the script, name the extra in `AUTOGPT_SHIM_INSTALL_SPEC`:
+the script's `COMPANION_SPEC` line with the extra after the package's name,
+as in `autogpt-local-executor[hardware] @ https://...`. With pipx, add the
+extra's packages with `pipx inject autogpt-local-executor <package>`.
+
+### With pipx
+
+The manual way, for a computer the script has no build for, or if you would
+rather manage the install yourself. It needs Python 3.11 or later,
+[pipx](https://pipx.pypa.io/latest/how-to/install-pipx.html) and Git.
+`<commit>` is the revision your deployment pins: the 40-character ID in the
+`COMPANION_SPEC` line of `<your AutoGPT address>/local-pc/install.sh`.
+
+```bash
+pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@<commit>#subdirectory=local_executor"
 ```
 
 A shim of another revision may speak another protocol version than the
 platform, and the two then refuse each other (close code 4426).
+
+An earlier install from the package's former repository
+(`pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`)
+is of code that is no longer updated there. Remove it with
+`pipx uninstall autogpt-local-executor` before you install again, either
+way, so that `autogpt-shim` names one install.
+
+### Removing it
+
+`autogpt-shim uninstall` stops the autostart service and removes its entry,
+if you set one up. Then remove the install. One the script made:
+
+```bash
+~/.local/share/autogpt-local-executor/uv/*/uv tool uninstall autogpt-local-executor
+rm -rf ~/.local/share/autogpt-local-executor
+```
+
+```powershell
+& (Get-Item "$env:LOCALAPPDATA\autogpt-local-executor\uv\*\uv.exe") tool uninstall autogpt-local-executor
+Remove-Item -Recurse "$env:LOCALAPPDATA\autogpt-local-executor\uv"
+```
+
+(`$XDG_DATA_HOME` stands in for `~/.local/share` where it is set.) The
+Python that uv downloaded stays in uv's own folder, where a uv of yours may
+be using it too. One made with pipx: `pipx uninstall autogpt-local-executor`.
+
+### Running it
 
 ```bash
 # One-time: sign in. With no --platform-url this is the hosted AutoGPT
@@ -70,10 +165,6 @@ autogpt-shim \
 # refuses this flag with EX_CONFIG because capture + interpretation aren't yet
 # safe to expose end to end.
 ```
-
-Computer use needs a few more packages, added to the install you have
-rather than by installing again: see
-[COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on).
 
 ### For development
 

@@ -30,16 +30,21 @@ When the project is ready:
 5. Tag a release in `autogpt-local-executor`; CI in the tap/bucket repo
    should be wired to bump these manifests automatically on every new tag.
 
-The package is not on PyPI yet. Until its first PyPI release, install it
-from the git repository at the revision your deployment's setup card names,
-as [the README](../README.md) does:
+The package is not on PyPI yet. Until its first PyPI release, people
+install it with their deployment's install script, which pins a commit of
+the main repository, or by hand with pipx from that commit, as
+[the README](../README.md#install-alpha) does:
 
 ```bash
-pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"
+pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@<commit>#subdirectory=local_executor"
 ```
 
-After the first PyPI release, `pipx install autogpt-local-executor==<version>`
-works too. See the "Packaging & install" table in `docs/CROSS_PLATFORM.md`.
+The first PyPI release changes one line in each install script to name that
+release: `COMPANION_SPEC` in
+`autogpt_platform/frontend/public/local-pc/install.sh` and `$CompanionSpec`
+in `install.ps1` beside it. After it,
+`pipx install autogpt-local-executor==<version>` works too. See the
+"Packaging & install" table in `docs/CROSS_PLATFORM.md`.
 
 ## Release flow
 

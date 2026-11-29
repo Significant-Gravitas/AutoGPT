@@ -18,8 +18,38 @@ working.
 
 Computer use is off by default. It needs the packages of the computer-use
 extra: the pinned cua-driver binary, and on macOS the three pyobjc packages
-the permission checks use. A shim installed from the platform's setup card
-doesn't have them. Add them to the install you have. On Linux and Windows:
+the permission checks use. A shim installed with the plain command from the
+platform's setup card doesn't have them. How you add them depends on how the
+shim was installed.
+
+### An install made with the install script
+
+Run the script again with computer use included. On macOS and Linux:
+
+```bash
+curl -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
+```
+
+On Windows, in PowerShell:
+
+```powershell
+$env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE = '1'; irm '<your AutoGPT address>/local-pc/install.ps1' | iex
+```
+
+The address is the one you open AutoGPT at. The script installs the shim
+again, at the revision your deployment pins, with the extra's packages. A
+later update with the plain command keeps them; `--no-computer-use`, or
+`AUTOGPT_SHIM_INSTALL_COMPUTER_USE=0`, leaves them out again. The variable
+works with `install.sh` too, set for the `sh` that runs the script:
+`curl ... | AUTOGPT_SHIM_INSTALL_COMPUTER_USE=1 sh`.
+
+`autogpt-shim doctor` and the shim's own errors still print a `pipx inject`
+command for a missing cua-driver. That command is for an install made with
+pipx, below, and doesn't apply to this one.
+
+### An install made with pipx
+
+Add the packages to the install you have. On Linux and Windows:
 
 ```bash
 pipx inject autogpt-local-executor "cua-driver==0.38.0"
@@ -52,12 +82,14 @@ Two ways that look simpler change what is installed, now or later:
   deployment. (`pipx install` without `--force` does nothing for a package
   pipx already has.)
 
-In an install pipx doesn't manage, install the same packages with the pip
-of the Python the shim runs under (`python -m pip install` and the quoted
-names above). The commands work as they are in Windows `cmd.exe` and
-PowerShell too: both take the double quotes.
+In an install neither the script nor pipx manages, install the same
+packages with the pip of the Python the shim runs under (`python -m pip
+install` and the quoted names above). The commands work as they are in
+Windows `cmd.exe` and PowerShell too: both take the double quotes.
 
-Then turn computer use on in the config, `enable_computer_use = true` (or
+### Then, for either
+
+Turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
 `autogpt-shim doctor`. Doctor reads only those: `--enable-computer-use` is a
 flag of `start`, so with the flag alone doctor skips the driver, display

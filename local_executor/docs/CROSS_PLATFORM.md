@@ -26,7 +26,7 @@ in `HELLO.capabilities` and the platform degrades gracefully.
 | Fedora 39+ / RHEL 9+ | x86_64 | **Tier 2** | Same code path as Ubuntu. Wayland is the default; computer use goes through XWayland. |
 | WSL2 (Ubuntu/Debian on Windows) | x86_64 | **Tier 2** | Treated as Linux. `/mnt/c/...` paths work but cross the Windows/Linux permission boundary; see [WSL2 section](#wsl2). No computer use (no display). |
 | Windows on ARM | arm64 | **Best-effort** | Untested. Python 3.11+ runs natively; cua-driver ships a `win_arm64` wheel. |
-| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via pipx. Keychain backend depends on installed Secret Service implementation. |
+| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via the install script, which has a build for musl as well as glibc (run on Alpine), or via pipx. cua-driver ships no wheel for musl, so no computer use on Alpine. Keychain backend depends on installed Secret Service implementation. |
 | FreeBSD, OpenBSD, illumos | any | **Unsupported** | Out of scope. |
 
 **Tier definitions**:
@@ -314,10 +314,11 @@ not open yet on macOS (Files and Folders), a missing permission that exits
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
-| Primary installer | `pipx` | `pipx` | `pipx` | All paths go through pipx in v0. Until the first PyPI release, install from git, at the revision the deployment's setup card names: `pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`. After it, `pipx install autogpt-local-executor==<version>` works too. |
+| Primary installer | `install.sh` | `install.sh` | `install.ps1` | The deployment's own script, at `<its address>/local-pc/`: one command, nothing to install first. It keeps a pinned copy of uv in a folder of its own, checks it against a SHA-256, and has it install the revision the deployment pins. Builds: arm64 and x86_64 on each OS, for glibc and musl on Linux. See the [README](../README.md#install-alpha). |
+| Manual installer | `pipx` | `pipx` | `pipx` | For a computer the script has no build for. Until the first PyPI release, from the main repository at the commit the deployment's script pins: `pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@<commit>#subdirectory=local_executor"`. After it, `pipx install autogpt-local-executor==<version>` works too. |
 | Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. |
 | Signing | Apple Developer ID + notarization for `.pkg` | none (pipx wheels are unsigned) | Authenticode signing for `.exe` wrapper (SmartScreen) | Required if we ship native installers. |
-| Python runtime | 3.11+ via pyenv/pipx-bundled | 3.11+ via distro or pyenv | 3.11+ via python.org or Microsoft Store | Pin to 3.11 minimum in `pyproject.toml`. |
+| Python runtime | script: a 3.12 that uv downloads; pipx: 3.11+ via pyenv/pipx-bundled | script: a 3.12 that uv downloads; pipx: 3.11+ via distro or pyenv | script: a 3.12 that uv downloads; pipx: 3.11+ via python.org or Microsoft Store | The script never uses the system's Python, so every script install runs the same minor version. Pin to 3.11 minimum in `pyproject.toml`. |
 
 ### Keychain / credential storage
 
