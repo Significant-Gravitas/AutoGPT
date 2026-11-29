@@ -11,7 +11,7 @@ import { useLocalExecutorSetup } from "./useLocalExecutorSetup";
 const MANUAL_INSTALL_URL =
   "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha";
 const HTTPS_NEEDED =
-  "This AutoGPT deployment has to be reached over HTTPS before the one-line install can be used. Until then, install with pipx from the link below.";
+  "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.";
 
 interface Props {
   isRefreshing: boolean;

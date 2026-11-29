@@ -54,9 +54,16 @@ irm '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
 
 The address is the one you open AutoGPT at. `--proto '=https' --tlsv1.2`
-keeps curl from following a redirect to plain HTTP; the card leaves the two
-out only for a deployment at this computer's own address over HTTP
-(`http://localhost:3000`, say). The script does three things:
+keeps curl from following a redirect to plain HTTP. For a deployment you
+open at this computer's own address over HTTP (`http://localhost:3000`,
+say), leave those two options out, as the card does: with them curl refuses
+that address.
+
+```bash
+curl -fsSL 'http://localhost:3000/local-pc/install.sh' | sh
+```
+
+The script does three things:
 
 1. It downloads [uv](https://docs.astral.sh/uv/) from uv's GitHub release
    into a folder of its own (`~/.local/share/autogpt-local-executor/uv/`, or

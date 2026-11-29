@@ -36,7 +36,10 @@ On Windows, in PowerShell:
 $env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE = '1'; irm '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
 
-The address is the one you open AutoGPT at. The script installs the shim
+The address is the one you open AutoGPT at. For one at this computer's own
+address over HTTP (`http://localhost:3000`, say), leave
+`--proto '=https' --tlsv1.2` out of the curl command: with them curl refuses
+that address. The script installs the shim
 again, at the revision your deployment pins, with the extra's packages. A
 later update with the plain command keeps them; `--no-computer-use`, or
 `AUTOGPT_SHIM_INSTALL_COMPUTER_USE=0`, leaves them out again. The variable

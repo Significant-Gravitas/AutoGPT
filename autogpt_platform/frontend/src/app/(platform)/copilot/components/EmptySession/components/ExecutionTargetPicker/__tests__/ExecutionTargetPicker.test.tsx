@@ -405,7 +405,7 @@ describe("ExecutionTargetPicker", () => {
         "irm 'https://autogpt.example.com/local-pc/install.ps1' | iex",
       ),
     ).toBeDefined();
-    expect(screen.queryByText(/reached over HTTPS/)).toBeNull();
+    expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();
   });
 
   it("pipes no script to a shell on a deployment reached over plain HTTP", async () => {
@@ -420,7 +420,7 @@ describe("ExecutionTargetPicker", () => {
 
     expect(
       await screen.findByText(
-        "This AutoGPT deployment has to be reached over HTTPS before the one-line install can be used. Until then, install with pipx from the link below.",
+        "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.",
       ),
     ).toBeDefined();
     expect(screen.queryByText(/local-pc\/install/)).toBeNull();
