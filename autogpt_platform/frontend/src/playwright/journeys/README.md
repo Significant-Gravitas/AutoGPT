@@ -27,7 +27,9 @@ product does what the user expects.
     App-wide noise that is reviewed and harmless goes in `KNOWN_BENIGN` in
     `guard.ts`, with its reason. A real bug never goes there: if the guard
     catches one, that's a finding. Report it, and fix it or pin it (see
-    **Known bugs**).
+    **Known bugs**). The one exception is an open bug that shows only now
+    and then (see **Intermittent bugs**): the guard notes its errors
+    instead of failing on them.
   - **Hosted flags.** The frontend serves the values in `hosted-flags.json`
     (see below). Change single flags per journey with
     `test.use({ flagOverrides: { "<flag>": value } })`; the rest keep their
@@ -85,6 +87,33 @@ product does what the user expects.
   - One pin per test, and a one-line check message.
   - The check must fail as an assertion, not by timing out. Give it a timeout
     well inside the test's.
+- **Intermittent bugs.** An open bug that shows only now and then, on runs
+  where nothing else changed, can't be pinned: CI accepts a pinned test only
+  if it fails every run. It goes in `INTERMITTENT_BUGS`
+  (`intermittent-bugs.ts`) with its issue, the pages it has been seen on
+  and a pattern matching its error, if all three hold: its issue is open,
+  it is intermittent, and no visit shows it every time, so no test can pin
+  it with `test.fail`. A bug that shows every time is pinned instead.
+  - **Only the pages it has been seen on.** `pages` is matched against a
+    page's path, without its query or hash, and anchored at both ends, so
+    `/build` covers `/build?flowID=…` but not `/builder`. The same error on
+    any other page, or on one the guard can't put down to a page, still
+    fails: a new bug can throw the same message, and catching it is what
+    the guard is for. When the bug shows on another page, add that page,
+    with the run or job it showed in, beside the others in the entry. Never
+    widen `pages` to cover every page.
+  - The guard then notes a page error or `console.error` that matches, on
+    one of those pages, instead of failing, in every browser it watches:
+    the journey's own, each `asAnotherPerson` one, the run-sharing
+    journey's visitor and each page the route crawl opens. The note is an
+    annotation, `known bug seen`, with `#<issue> on <url>: <error>`, so the
+    report still shows each one and you can count them.
+  - A note is not an error, and CI's report validator counts only errors: a
+    pinned test that also notes one still fails on its pin alone, and a note
+    excuses no other error.
+  - #16925, React's hydration error #418 (`args[]=HTML`), is on the list,
+    for `/`, `/home`, `/tour` and `/build`. When the fix lands, drop the
+    entry.
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put
   helpers only journeys need (credits, users) in this folder.
@@ -204,8 +233,11 @@ page it opened and found broken still fails.
   #17310) still open with the browser's clock ahead.
 - **A bug that shows only now and then**, with no visit that shows it every
   time, can't be pinned: CI accepts a pinned test only if it fails every
-  run. Add it to `INTERMITTENT_BUGS` with its issue. The crawl then notes it
-  on any page it shows on, with an annotation, rather than fail.
+  run. Add it to `INTERMITTENT_BUGS` (see **Intermittent bugs** above), with
+  the pages it has been seen on. On those pages the guard notes its errors,
+  and the crawl does the same for a problem its own checks find, with a
+  `known bug seen` annotation rather than a failure. On any other page it
+  still fails, until that page is added with the run that showed it there.
 
 ## Run locally
 
@@ -233,6 +265,31 @@ pnpm exec playwright test --config playwright.journeys.config.ts --project hoste
 Journeys that call the backend directly, such as a webhook delivery, use
 `PLAYWRIGHT_BACKEND_URL` (default `http://localhost:8006`). Set it whenever
 `PLAYWRIGHT_BASE_URL` points at a remote stack.
+
+The external API (`/api/v2`, keys made in Settings) goes through
+`ExternalAPI` in `external-api.ts`, with no cookies, so only the key lets a
+call in. A test revokes every key it makes at teardown, and deletes the
+schedules of its own workflows only, so an account it reuses
+(`PLAYWRIGHT_JOURNEY_EMAIL`) keeps its own; its schedule checks look at its
+own workflow's alone, for the same reason. On such an account it first
+revokes the keys an earlier run left live, so a killed run's keys don't pile
+up: only those named as the journey names its keys (`Journey <role>
+<stamp>`, `journey-keys.ts`), so none a person made, and only those over an
+hour old, so none of a test running beside it.
+
+The API lets 5 unauthenticated calls a minute through per client address, a
+revoked key's included:
+
+- Against a backend on this machine, where every journey shares one address,
+  each call names an address of its own in `X-Forwarded-For`, as sign-ups do
+  (`authHeaders`). That works only while the stack leaves `TRUSTED_PROXIES`
+  unset, as CI's does.
+- Elsewhere (a deployed preview, or a stack with `TRUSTED_PROXIES` set),
+  `UnauthenticatedPace` keeps within the limit by the API's
+  `X-RateLimit-Remaining` and `X-RateLimit-Reset`. The revoked-key test's
+  first call still goes at once; a later one can wait up to a minute for the
+  window to roll over. Other unauthenticated calls from that address share the
+  window, so run that test on one worker there.
 
 The expert roster's workflows are the official marketplace listings
 (`backend/agents`), and `publish_skills` installs the roster when the stack

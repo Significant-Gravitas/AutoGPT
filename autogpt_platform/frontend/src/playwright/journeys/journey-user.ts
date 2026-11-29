@@ -43,6 +43,16 @@ export interface ProvisionOptions {
   emailDomain?: string;
 }
 
+/** Whether journeys sign in as an existing account
+ * (PLAYWRIGHT_JOURNEY_EMAIL and PLAYWRIGHT_JOURNEY_PASSWORD) rather than a
+ * brand-new user, so what they leave behind accumulates there. */
+export function reusesJourneyAccount() {
+  return Boolean(
+    process.env.PLAYWRIGHT_JOURNEY_EMAIL &&
+      process.env.PLAYWRIGHT_JOURNEY_PASSWORD,
+  );
+}
+
 /**
  * Signs a user into the page's browser context, ready to use the app.
  *
@@ -137,7 +147,7 @@ function journeyEmailDomain() {
   if (process.env.PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN) {
     return process.env.PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN;
   }
-  return isLoopback(appOrigin()) ? "example.com" : "previews.agpt.co";
+  return isLoopbackHost(appOrigin()) ? "example.com" : "previews.agpt.co";
 }
 
 async function signUp(page: Page, user: JourneyUser) {
@@ -198,24 +208,28 @@ async function completeOnboarding(page: Page) {
 // behind a proxy sets the real address and the cap applies as usual.
 export function authHeaders(): Record<string, string> {
   const origin = appOrigin();
-  if (!isLoopback(origin)) return { Origin: origin };
-  return {
-    Origin: origin,
-    "X-Forwarded-For": `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`,
-  };
+  if (!isLoopbackHost(origin)) return { Origin: origin };
+  return { Origin: origin, "X-Forwarded-For": randomClientAddress() };
 }
 
 /** Whether the journeys run against a stack on this machine, not a deployed one. */
 export function isLocalStack() {
-  return isLoopback(appOrigin());
+  return isLoopbackHost(appOrigin());
+}
+
+/** Whether a URL's host is this machine. */
+export function isLoopbackHost(url: string) {
+  const { hostname } = new URL(url);
+  return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+
+/** A made-up client address, for a stack on this machine that takes the
+ * client from X-Forwarded-For. */
+export function randomClientAddress() {
+  return `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
 }
 
 function appOrigin() {
   return new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000")
     .origin;
-}
-
-function isLoopback(origin: string) {
-  const { hostname } = new URL(origin);
-  return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
 }
