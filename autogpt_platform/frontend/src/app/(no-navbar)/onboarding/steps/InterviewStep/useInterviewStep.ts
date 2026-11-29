@@ -27,6 +27,7 @@ import {
   microphoneRefusalOf,
   OPENING_READ_TIMEOUT_MS,
 } from "./components/VoiceCall/helpers";
+import { rememberInterviewSession } from "@/app/(platform)/copilot/components/ChatMessagesContainer/InterviewSurfaceContext";
 import { prepareCallRoom } from "./components/VoiceCall/callRoom";
 import { useVoiceCall } from "./components/VoiceCall/useVoiceCall";
 import {
@@ -301,6 +302,7 @@ export function useInterviewStep() {
         return;
       }
       setStartedStage(response.data.stage ?? null);
+      rememberInterviewSession(response.data.session_id);
       setSessionId(response.data.session_id);
     } catch (startError) {
       if (attempt !== startAttemptRef.current) return;
@@ -394,6 +396,7 @@ export function useInterviewStep() {
       setStartFailure(null);
       setSurface("type");
       setStartedStage(response.data.stage ?? null);
+      rememberInterviewSession(response.data.session_id);
       setSessionId(response.data.session_id);
     } catch (startError) {
       if (attempt !== startAttemptRef.current) return;

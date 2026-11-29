@@ -14,3 +14,21 @@ export function isOnboardingInterviewSession(
 ) {
   return metadata?.kind === ONBOARDING_INTERVIEW_KIND;
 }
+
+// Interviews this tab started, known before their session is read, so the
+// copilot page shows one as an interview from its first paint.
+const interviewSessionIds = new Set<string>();
+
+export function rememberInterviewSession(sessionId: string) {
+  interviewSessionIds.add(sessionId);
+}
+
+export function isRememberedInterviewSession(
+  sessionId: string | null | undefined,
+) {
+  return !!sessionId && interviewSessionIds.has(sessionId);
+}
+
+export function forgetInterviewSessions() {
+  interviewSessionIds.clear();
+}

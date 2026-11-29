@@ -1,6 +1,10 @@
 import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
 import { useCopilotStreamStore } from "@/app/(platform)/copilot/copilotStreamStore";
 import {
+  forgetInterviewSessions,
+  isRememberedInterviewSession,
+} from "@/app/(platform)/copilot/components/ChatMessagesContainer/InterviewSurfaceContext";
+import {
   getFinalizeBrainDumpMockHandler200,
   getGetOnboardingInterviewDetailsMockHandler200,
   getStartOnboardingInterviewMockHandler200,
@@ -513,6 +517,28 @@ describe("onboarding interview", () => {
 
     expect(await screen.findByText(NEXT_QUESTION)).toBeDefined();
     expect(streamBodies.join()).toContain("I run a bakery with five staff.");
+  });
+
+  it("lets the copilot page know the session is an interview before reading it", async () => {
+    forgetInterviewSessions();
+    serverInterview = {
+      messages: [KICKOFF_ROW],
+      stage: null,
+      activeTurn: "turn-greeting",
+    };
+    startsWith({
+      session_id: SESSION_ID,
+      turn_id: "turn-greeting",
+      stage: null,
+    });
+    server.use(...interviewHandlers());
+
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(isRememberedInterviewSession(SESSION_ID)).toBe(true);
+    expect(isRememberedInterviewSession("another-session")).toBe(false);
+    forgetInterviewSessions();
   });
 
   it("offers no way to add a file to an answer, which carries text alone", async () => {
