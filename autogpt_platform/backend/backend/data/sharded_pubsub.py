@@ -256,7 +256,11 @@ def _raise_a_dropped_cancel() -> None:
     a socket timeout. The stream's own client has none, but a reader's task
     can await one elsewhere, and a cancel lost there leaves the task marked
     cancelling. A loop that never ends on its own raises that cancel at its
-    next turn here, rather than reading on with nothing left to stop it."""
+    next turn here, rather than reading on with nothing left to stop it.
+
+    A task that caught a cancel and went on without ``uncancel()`` looks the
+    same, so it can't keep reading either: code that reads after handling a
+    cancel of its own, as cleanup can, should read from a fresh task."""
     task = asyncio.current_task()
     if task is not None and task.cancelling():
         raise asyncio.CancelledError()

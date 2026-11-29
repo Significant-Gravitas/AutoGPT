@@ -120,6 +120,15 @@ async def _ends_once_cancelled(task: asyncio.Task) -> bool:
     return bool(done)
 
 
+async def _is_set_soon(event: asyncio.Event) -> bool:
+    """Whether *event* is set within a deadline. The wait is a task of its
+    own under ``asyncio.wait``, as the file's other bounds are."""
+    waiting = asyncio.create_task(event.wait())
+    await asyncio.wait({waiting}, timeout=5)
+    waiting.cancel()
+    return event.is_set()
+
+
 async def test_a_read_that_drops_a_cancel_still_ends_the_stream(confirmed_shard):
     """The stream never ends on its own, so a cancel its task lost would
     leave it reading forever, and whoever waits for it waiting too. It
@@ -135,10 +144,42 @@ async def test_a_read_that_drops_a_cancel_still_ends_the_stream(confirmed_shard)
                 pass
 
         reading = asyncio.create_task(read_on())
-        await drops.reading.wait()
+        read = await _is_set_soon(drops.reading)
 
         assert await _ends_once_cancelled(reading), "the stream read on"
+    assert read, "the stream never read"
     assert drops.dropped and reading.cancelled()
+
+
+async def test_a_reader_whose_timeout_was_handled_reads_on(confirmed_shard):
+    """Only a cancel nobody answered ends the stream. A reader's own timeout
+    takes back the cancel it sent once it is handled, so the reader can
+    read the stream again and get what arrives."""
+    pubsub, _, _ = confirmed_shard
+    inbox: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def parse_response(block: bool, timeout: float) -> Any:
+        return await inbox.get()
+
+    async def handle_message(response: Any) -> Any:
+        return {"type": response[0], "channel": response[1], "data": response[2]}
+
+    pubsub.parse_response = parse_response
+    pubsub.handle_message = handle_message
+    async with await ShardedSubscription.open("chan") as subscription:
+        async with aclosing(subscription.messages()) as messages:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.05):
+                    await anext(messages)
+        inbox.put_nowait(["smessage", "chan", "after the timeout"])
+        async with aclosing(subscription.messages()) as messages:
+            async with asyncio.timeout(5):
+                message = await anext(messages)
+    assert message == {
+        "type": "smessage",
+        "channel": "chan",
+        "data": "after the timeout",
+    }
 
 
 async def test_an_open_whose_read_drops_its_timeout_still_gives_up(

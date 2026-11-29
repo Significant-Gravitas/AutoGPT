@@ -42,6 +42,11 @@ class _FakePubSub:
         self.aclose = AsyncMock()
         self.connection: MagicMock | None = None
         self.inbox: asyncio.Queue[Any] = asyncio.Queue()
+        # Set by a test: a read cancelled from then on ends only once this is
+        # set too (or it is cancelled again), as redis-py's can take a while
+        # dropping its connection. ``ending`` is set while it waits.
+        self.end_after: asyncio.Event | None = None
+        self.ending = asyncio.Event()
 
     async def connect(self) -> None:
         self.connection = MagicMock()
@@ -58,6 +63,11 @@ class _FakePubSub:
                 item = await self.inbox.get()
         except TimeoutError:
             return None
+        except asyncio.CancelledError:
+            if self.end_after is not None:
+                self.ending.set()
+                await self.end_after.wait()
+            raise
         if isinstance(item, BaseException):
             raise item
         return item
@@ -1681,15 +1691,19 @@ async def test_a_slow_client_is_closed_while_its_socket_changes_streams(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["raises", "is-cancelled"])
+@pytest.mark.parametrize(
+    "stop", ["raises", "is-cancelled-closing", "is-cancelled-while-its-pump-ends"]
+)
 async def test_a_slow_client_is_closed_whatever_a_stream_stop_does(
     connection_manager: ConnectionManager,
     fake_redis: _FakeRedis,
     monkeypatch: pytest.MonkeyPatch,
     stop: str,
 ) -> None:
-    """A stop that fails, or a close cancelled midway (as disconnecting the
-    socket does), still sends the client its close."""
+    """A stop that fails still sends the client its close. So does a close
+    cancelled midway (as disconnecting the socket does), whether the stop
+    was closing the stream's connection or waiting for its pump to end; the
+    close is then cancelled itself, with that stream's connection closed."""
     monkeypatch.setattr("backend.api.ws_outbox.MAX_QUEUED_EVENTS", 1)
     ws, client, first, stopping, release = await _two_streams_one_slow_to_stop(
         connection_manager, fake_redis
@@ -1699,14 +1713,22 @@ async def test_a_slow_client_is_closed_whatever_a_stream_stop_does(
         if stop == "raises"
         else nullcontext()
     )
+    pump_ended = asyncio.Event()
+    if stop == "is-cancelled-while-its-pump-ends":
+        fake_redis.pubsubs[0].end_after = pump_ended
     try:
         with failing_stop:
             await _fall_behind(connection_manager, fake_redis, ws, client)
             closer = connection_manager._outboxes[ws]._closer
             assert closer is not None
-            if stop == "is-cancelled":
+            if stop != "raises":
+                waits_on = (
+                    stopping
+                    if stop == "is-cancelled-closing"
+                    else fake_redis.pubsubs[0].ending
+                )
                 async with asyncio.timeout(_HANG_SECONDS):
-                    await stopping.wait()
+                    await waits_on.wait()
                 closer.cancel()
             release.set()
             async with asyncio.timeout(_HANG_SECONDS):
@@ -1718,7 +1740,11 @@ async def test_a_slow_client_is_closed_whatever_a_stream_stop_does(
             assert closer.exception() is None
             # The stream after the failed one still stopped.
             fake_redis.clients[1].aclose.assert_awaited()
+        else:
+            assert closer.cancelled(), "the close kept its cancel"
+            fake_redis.clients[0].aclose.assert_awaited()
     finally:
+        pump_ended.set()
         release.set()
         client.reading.set()
 
@@ -2038,6 +2064,156 @@ async def test_disconnect_ends_a_send_waiting_on_the_client(
         assert mock_websocket not in connection_manager._outboxes
     finally:
         client.reading.set()
+
+
+# ---------- a cancel that lands while a stream stops ----------
+
+
+@pytest.mark.asyncio
+async def test_a_stop_leaves_its_caller_uncancelled(
+    fake_redis: _FakeRedis, outbox: WSOutbox
+) -> None:
+    """The pump ends on the cancel ``stop()`` sends it, and ``stop()`` sees
+    that end as a ``CancelledError`` of its own: the pump's, not the
+    caller's, which goes on with no cancel left for a later read to raise."""
+    handler = AsyncMock()
+    stream = _ShardStream(on_lost=AsyncMock(), outbox=outbox)
+    await stream.add("{u/g}/exec/a", handler)
+    pump = stream._task
+    fake_redis.pubsubs[0].inbox.put_nowait(
+        {"type": "smessage", "channel": "{u/g}/exec/a", "data": "event"}
+    )
+    await _until(lambda: handler.await_count == 1)
+    caller = asyncio.current_task()
+    assert caller is not None and caller.cancelling() == 0
+
+    await stream.stop()
+
+    assert caller.cancelling() == 0
+    assert pump is not None and pump.cancelled()
+    fake_redis.clients[0].aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_cancelled_while_its_pump_ends_is_cancelled(
+    fake_redis: _FakeRedis, outbox: WSOutbox
+) -> None:
+    """A caller cancelled while ``stop()`` waits for the pump to end (the
+    server shutting down) gets its cancel once the pump has ended and the
+    connection is closed. Kept from it, the cancel would leave the caller
+    running on, marked cancelling, until a later ``open()`` raised it."""
+    stream = _ShardStream(on_lost=AsyncMock(), outbox=outbox)
+    await stream.add("{u/g}/exec/a", AsyncMock())
+    pump = stream._task
+    pubsub = fake_redis.pubsubs[0]
+    release = pubsub.end_after = asyncio.Event()
+    stopping = asyncio.create_task(stream.stop())
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await pubsub.ending.wait()
+        stopping.cancel()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([stopping])
+        assert stopping.cancelled(), "stop() kept its caller's cancel"
+        assert pump is not None and pump.done()
+        assert stream._task is None
+        pubsub.aclose.assert_awaited_once()
+        fake_redis.clients[0].aclose.assert_awaited_once()
+    finally:
+        release.set()
+        await _join(stopping)
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_cancelled_mid_stop_stops_every_stream_first(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+) -> None:
+    """At shutdown a socket's handler is cancelled, maybe while it waits for
+    its first stream's pump to end. The socket's other streams stop all the
+    same, each frees its slot on its shard, the outbox stops and the
+    socket's bookkeeping goes, and only then is the handler cancelled: a
+    stream left running would read Redis for a socket that is gone."""
+    fake_redis.shard_of = lambda channel: (
+        "redis",
+        2 if "graph-a" in channel else 3 if "graph-b" in channel else 1,
+    )
+    await connection_manager.connect_socket(mock_websocket, user_id="user-1")
+    for graph_id in ("graph-a", "graph-b"):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1", graph_id=graph_id, websocket=mock_websocket
+        )
+    streams = list(connection_manager._ws_streams[mock_websocket].values())
+    pumps = [stream._task for stream in streams]
+    outbox = connection_manager._outboxes[mock_websocket]
+    # The notification stream's: the socket's first.
+    first = fake_redis.pubsubs[0]
+    release = first.end_after = asyncio.Event()
+    disconnecting = asyncio.create_task(
+        connection_manager.disconnect_socket(mock_websocket, user_id="user-1")
+    )
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await first.ending.wait()
+        disconnecting.cancel()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([disconnecting])
+        assert disconnecting.cancelled(), "the disconnect kept its caller's cancel"
+        assert len(pumps) == 3
+        assert all(pump is not None and pump.done() for pump in pumps)
+        for client in fake_redis.clients:
+            client.aclose.assert_awaited_once()
+        assert not connection_manager._streams_per_shard
+        assert not connection_manager._user_streams
+        assert not outbox.is_open
+        assert mock_websocket not in connection_manager._outboxes
+        assert mock_websocket not in connection_manager._ws_streams
+        assert mock_websocket not in connection_manager._ws_subs
+        assert mock_websocket not in connection_manager._ws_notifications
+        assert connection_manager.subscriptions == {}
+        assert connection_manager._user_sockets == {}
+        assert not connection_manager.active_connections
+    finally:
+        release.set()
+        await _join(disconnecting)
+        for stream in streams:
+            await stream.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_unsubscribe_cancelled_while_its_stream_stops_frees_the_stream(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+) -> None:
+    """Dropping a stream's last channel stops the stream. A handler cancelled
+    meanwhile is cancelled itself, with the stream's connection closed and
+    its slot on the shard free."""
+    await connection_manager.subscribe_graph_execs(
+        user_id="user-1", graph_id="graph-a", websocket=mock_websocket
+    )
+    pubsub = fake_redis.pubsubs[0]
+    release = pubsub.end_after = asyncio.Event()
+    unsubscribing = asyncio.create_task(
+        connection_manager.unsubscribe_graph_execs(
+            user_id="user-1", graph_id="graph-a", websocket=mock_websocket
+        )
+    )
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await pubsub.ending.wait()
+        unsubscribing.cancel()
+        async with asyncio.timeout(_HANG_SECONDS):
+            await asyncio.wait([unsubscribing])
+        assert unsubscribing.cancelled(), "the unsubscribe kept its caller's cancel"
+        fake_redis.clients[0].aclose.assert_awaited_once()
+        assert connection_manager._ws_streams[mock_websocket] == {}
+        assert not connection_manager._streams_per_shard
+        assert not connection_manager._user_streams
+    finally:
+        release.set()
+        await _join(unsubscribing)
 
 
 # ---------- _forward_exec_event ----------
