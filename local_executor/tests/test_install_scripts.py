@@ -21,6 +21,7 @@ operating system, in CI.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import os
 import re
@@ -81,6 +82,7 @@ def _checksums(script: Path) -> dict[str, str]:
 
 UV_VERSION = _pin(INSTALL_SH, "UV_VERSION", "UvVersion")
 COMPANION_SPEC = _pin(INSTALL_SH, "COMPANION_SPEC", "CompanionSpec")
+PACKAGES_AS_OF = _pin(INSTALL_SH, "COMPANION_PACKAGES_AS_OF", "CompanionPackagesAsOf")
 
 
 # ── The two scripts agree ────────────────────────────────────────────────────
@@ -95,6 +97,16 @@ def test_the_two_scripts_pin_the_same_uv_the_same_checksums_and_the_same_compani
     assert _pin(INSTALL_PS1, "COMPANION_PYTHON", "CompanionPython") == _pin(
         INSTALL_SH, "COMPANION_PYTHON", "CompanionPython"
     )
+    assert _pin(INSTALL_PS1, "COMPANION_PACKAGES_AS_OF", "CompanionPackagesAsOf") == PACKAGES_AS_OF
+
+
+def test_the_packages_the_companion_needs_are_pinned_to_a_moment_that_has_passed() -> None:
+    """uv, Python and the companion are pinned; the packages the companion
+    needs were whatever the index had that minute, so a release made after
+    the pin was tested, a hijacked one among them, reached every install."""
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", PACKAGES_AS_OF), PACKAGES_AS_OF
+    moment = datetime.datetime.fromisoformat(PACKAGES_AS_OF.replace("Z", "+00:00"))
+    assert moment <= datetime.datetime.now(datetime.UTC)
 
 
 def test_the_companion_is_pinned_to_one_build_in_one_place() -> None:
@@ -168,7 +180,11 @@ def test_the_readme_gives_both_commands_and_the_manual_way() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     install = readme[readme.index("## Install") : readme.index("### Which platform")]
 
-    assert "/local-pc/install.sh' | sh" in install
+    # As the card shows it on HTTPS: curl held to HTTPS, redirects included.
+    assert (
+        "curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh"
+        in install
+    )
     assert "/local-pc/install.ps1' | iex" in install
     assert _PIPX_SOURCE.search(install)
     # The scripts send a person here when they can't install.
@@ -211,6 +227,7 @@ case "$1 ${2:-}" in
     "tool install")
         printf '%s\n' "${UV_CACHE_DIR:-}" > "$STAND_IN_LOG.cache"
         printf '%s\n' "${UV_PYTHON_PREFERENCE-not set}" > "$STAND_IN_LOG.preference"
+        { cat "$(dirname "$UV_CACHE_DIR")/pid"; echo "$PPID"; } > "$STAND_IN_LOG.owner" 2>&1
         mkdir -p "$STAND_IN_COMMANDS"
         printf '#!/bin/sh\necho "autogpt-shim 9.9.9"\n' > "$STAND_IN_COMMANDS/autogpt-shim"
         chmod +x "$STAND_IN_COMMANDS/autogpt-shim"
@@ -338,7 +355,8 @@ def test_it_installs_the_pinned_companion_on_a_python_of_uvs_own(computer: Compu
     assert computer.installs() == [
         ["tool", "install", "--python", "3.12", "--managed-python", "--force", "--reinstall"]
         + ["--link-mode", "copy", "--resolution", "highest"]
-        + ["--prerelease", "if-necessary-or-explicit", COMPANION_SPEC]
+        + ["--prerelease", "if-necessary-or-explicit"]
+        + ["--exclude-newer", PACKAGES_AS_OF, COMPANION_SPEC]
     ]
     assert f"{computer.commands}/autogpt-shim" in run.stdout
     assert "autogpt-shim 9.9.9" in run.stdout
@@ -380,42 +398,125 @@ def test_a_setting_of_the_persons_own_uv_does_not_stop_the_install(computer: Com
     assert seen == "not set"
 
 
-def _aged(folder: Path, minutes: float) -> Path:
-    """`folder`, holding a file, last changed `minutes` ago."""
+def _working_folder(folder: Path, *, minutes: float = 0, record: str | None = None) -> Path:
+    """A run's working folder holding a download, last changed `minutes`
+    ago, with `record` as what it says of the process that made it."""
     folder.mkdir(parents=True)
     (folder / "uv.tar.gz").write_text("a download", encoding="utf-8")
+    if record is not None:
+        (folder / "pid").write_text(record, encoding="utf-8")
     then = time.time() - minutes * 60
     os.utime(folder, (then, then))
     return folder
 
 
+def _ended_process() -> int:
+    """The ID of a process that has run and gone."""
+    process = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+    process.wait()
+    return process.pid
+
+
+_THREE_DAYS = 60 * 24 * 3
+
+
 @posix
-@pytest.mark.parametrize("minutes", [0, 5, 45])
-def test_a_working_folder_another_run_may_be_using_is_left_alone(
+def test_a_run_records_its_process_in_its_working_folder(computer: Computer) -> None:
+    computer.has_uv()
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    # What the folder said while uv ran, and whose child uv was.
+    recorded, parent = Path(f"{computer.log}.owner").read_text(encoding="utf-8").split()
+    assert recorded == parent
+    assert int(recorded) > 1
+
+
+@posix
+@pytest.mark.parametrize("minutes", [0, 90, _THREE_DAYS])
+def test_a_working_folder_whose_run_is_alive_is_left_however_old(
     computer: Computer, minutes: int
 ) -> None:
-    """Each run began by removing every working folder, so a second run in
-    another terminal removed the first one's download, or its uv's cache,
-    and the first failed."""
+    """A folder's age doesn't show that its run has stopped: the download
+    alone can pass an hour on a slow line, and what uv writes inside its
+    cache doesn't change the folder's own time."""
     computer.has_uv()
-    theirs = _aged(computer.base / ".install.AbCdEf", minutes)
+    theirs = _working_folder(
+        computer.base / ".install.AbCdEf", minutes=minutes, record=f"{os.getpid()}\n"
+    )
 
     run = computer.install()
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert (theirs / "uv.tar.gz").read_text(encoding="utf-8") == "a download"
     # Its own it still removes.
-    assert computer.left_behind() == [".install.AbCdEf", ".install.AbCdEf/uv.tar.gz"]
+    assert computer.left_behind() == [
+        ".install.AbCdEf",
+        ".install.AbCdEf/pid",
+        ".install.AbCdEf/uv.tar.gz",
+    ]
 
 
 @posix
-@pytest.mark.parametrize("minutes", [90, 60 * 24 * 3])
-def test_a_working_folder_a_killed_run_left_is_removed_once_it_is_old(
+@pytest.mark.parametrize("minutes", [0, 5, _THREE_DAYS])
+def test_a_working_folder_whose_run_has_ended_is_removed_however_fresh(
     computer: Computer, minutes: int
 ) -> None:
     computer.has_uv()
-    _aged(computer.base / ".install.AbCdEf", minutes)
-    _aged(computer.base / ".install.GhIjKl", minutes)
+    for name in (".install.AbCdEf", ".install.GhIjKl"):
+        _working_folder(computer.base / name, minutes=minutes, record=f"{_ended_process()}\n")
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert computer.left_behind() == []
+
+
+@posix
+def test_a_working_folder_of_a_process_this_account_may_not_signal_is_left(
+    computer: Computer,
+) -> None:
+    """Asked about another account's process, `kill -0` fails as it does
+    for one that is gone. Process 1 is always there, and is root's."""
+    computer.has_uv()
+    _working_folder(computer.base / ".install.AbCdEf", minutes=_THREE_DAYS, record="1\n")
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert ".install.AbCdEf/uv.tar.gz" in computer.left_behind()
+
+
+# What a folder holds when its run was killed before it could say whose it
+# was, or says nothing that is a process's ID.
+_NO_RECORD = [None, "", "\n", "not a number\n", "0\n", "-1\n", "12 34\n", "1e3\n", "9" * 20]
+
+
+@posix
+@pytest.mark.parametrize("minutes", [0, 5, 45])
+@pytest.mark.parametrize("record", _NO_RECORD)
+def test_a_working_folder_that_names_no_process_is_left_while_it_is_fresh(
+    computer: Computer, minutes: int, record: str | None
+) -> None:
+    computer.has_uv()
+    theirs = _working_folder(computer.base / ".install.AbCdEf", minutes=minutes, record=record)
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (theirs / "uv.tar.gz").read_text(encoding="utf-8") == "a download"
+
+
+@posix
+@pytest.mark.parametrize("minutes", [90, _THREE_DAYS])
+@pytest.mark.parametrize("record", _NO_RECORD)
+def test_a_working_folder_that_names_no_process_is_removed_once_it_is_old(
+    computer: Computer, minutes: int, record: str | None
+) -> None:
+    computer.has_uv()
+    _working_folder(computer.base / ".install.AbCdEf", minutes=minutes, record=record)
+    _working_folder(computer.base / ".install.GhIjKl", minutes=minutes, record=record)
 
     run = computer.install()
 
@@ -762,7 +863,7 @@ def test_a_download_that_matches_is_unpacked_and_used(computer: Computer, tmp_pa
     archive = _archive(tmp_path / "release", "x86_64-unknown-linux-gnu", _STAND_IN_UV)
     (computer.base / "uv" / "0.1.0").mkdir(parents=True)
     (computer.base / "uv" / "0.1.0" / "uv").write_text("an earlier pin's", encoding="utf-8")
-    _aged(computer.base / ".install.AbCdEf", minutes=120)
+    _working_folder(computer.base / ".install.AbCdEf", minutes=120)
 
     run = computer.install(script=_script_pinning(computer, [archive]))
 
@@ -775,6 +876,35 @@ def test_a_download_that_matches_is_unpacked_and_used(computer: Computer, tmp_pa
     # A second run has its uv, and downloads nothing.
     computer.stand_in("curl", "exit 22")
     assert computer.install().returncode == 0
+
+
+@posix
+def test_a_uv_another_run_put_in_place_meanwhile_is_used_and_left_alone(
+    computer: Computer, tmp_path: Path
+) -> None:
+    """Two first runs at once each downloaded uv, and each removed the
+    folder it goes in before moving its own copy there: the one that came
+    second removed a uv the first was already running."""
+    archive = _archive(tmp_path / "release", "x86_64-unknown-linux-gnu", _STAND_IN_UV)
+    script = _script_pinning(computer, [archive])
+    theirs = tmp_path / "another-runs-uv"
+    theirs.write_text(_STAND_IN_UV + "# another run's copy\n", encoding="utf-8")
+    place = computer.base / "uv" / UV_VERSION
+    # The other run's copy lands while this one is downloading its own.
+    computer.stand_in(
+        "curl",
+        'while [ $# -gt 1 ]; do if [ "$1" = -o ]; then to=$2; fi; shift; done\n'
+        f'cp "{archive.parent}/$(basename "$1")" "$to"\n'
+        f'mkdir -p "{place}" && cp "{theirs}" "{place}/uv" && chmod +x "{place}/uv"',
+    )
+
+    run = computer.install(script=script)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (place / "uv").read_text(encoding="utf-8") == theirs.read_text(encoding="utf-8")
+    assert sorted(path.name for path in place.iterdir()) == ["uv"]
+    assert computer.requirement() == COMPANION_SPEC
+    assert computer.left_behind() == []
 
 
 @posix
@@ -802,8 +932,11 @@ def test_a_uv_that_cannot_install_is_reported_and_nothing_is_left(computer: Comp
 
     run = computer.install(STAND_IN_INSTALL_STATUS="2")
 
-    _refused(run, "uv could not install the Local PC executor")
-    assert "pipx" in run.stderr
+    _refused(run, "uv could not install the Local PC executor, and its own message above says why")
+    # Whatever stopped uv, the script doesn't guess: it was blaming the
+    # internet connection for an extra that has no build for the computer.
+    assert "internet" not in run.stderr
+    assert "local_executor/README.md#install-alpha" in run.stderr
     assert computer.left_behind() == []
 
 

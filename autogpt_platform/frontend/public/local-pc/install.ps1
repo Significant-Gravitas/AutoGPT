@@ -36,8 +36,12 @@
     $ErrorActionPreference = 'Continue'
     $ProgressPreference = 'SilentlyContinue'
 
-    # What this deployment installs. A release changes this one line.
+    # What this deployment installs. A release changes this line, and the
+    # moment under it: the packages the executor needs are taken as the package
+    # index had them then, so that what is installed is what was tried with
+    # this pin.
     $CompanionSpec = 'autogpt-local-executor @ https://github.com/Significant-Gravitas/AutoGPT/archive/bc661985c58cbadf785fd07fb0936550d0f0942d.zip#subdirectory=local_executor'
+    $CompanionPackagesAsOf = '2026-11-29T00:00:00Z'
     $CompanionPython = '3.12'
 
     $UvVersion = '0.13.10'
@@ -116,18 +120,47 @@
         if (-not $expected -or $actual -ne $expected) {
             throw "$Failed the uv download does not match its pinned checksum (expected $expected, got $actual), so nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
         }
+        $unpacked = Join-Path $work 'uv'
         try {
             Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
-            $unpacked = Join-Path $work 'uv'
             [IO.Compression.ZipFile]::ExtractToDirectory($download, $unpacked)
-            if (Test-Path -LiteralPath $uvDir) {
-                Remove-Item -LiteralPath $uvDir -Recurse -Force -ErrorAction Stop
-            }
-            Move-Item -LiteralPath $unpacked -Destination $uvDir -ErrorAction Stop
         }
         catch {
-            throw "$Failed could not unpack uv into $uvRoot ($($_.Exception.Message)). Check that the disk is not full and that no other install is running, then run the command again."
+            throw "$Failed could not unpack uv in $work ($($_.Exception.Message)). Check that the disk is not full, then run the command again."
         }
+        if (Test-Uv) {
+            # Another run put its copy in place while this one was downloading:
+            # that one is used, and this one goes with the working folder.
+            return
+        }
+        try {
+            # File by file, over what is there. A uv another run is executing
+            # is never removed: Windows refuses to replace it, and then that
+            # one is used.
+            New-Item -ItemType Directory -Force -Path $uvDir -ErrorAction Stop | Out-Null
+            Get-ChildItem -LiteralPath $unpacked -Force |
+                Move-Item -Destination $uvDir -Force -ErrorAction Stop
+        }
+        catch {
+            if (-not (Test-Uv)) {
+                throw "$Failed could not put uv into $uvRoot ($($_.Exception.Message)). Check its permissions and that the disk is not full, then run the command again."
+            }
+        }
+    }
+
+    function Test-InUse {
+        # Whether a run may still be at work in the working folder $Folder.
+        # Each run's folder names the process that made it. A folder whose
+        # process is still there is in use, however old it is, and one whose
+        # process has gone is not. One that names no process, from a run
+        # killed before it could, counts as in use for an hour.
+        param([IO.DirectoryInfo]$Folder)
+        $owner = 0
+        $record = "$(Get-Content -LiteralPath (Join-Path $Folder.FullName 'pid') -TotalCount 1 -ErrorAction SilentlyContinue)"
+        if ($record -match '^[1-9][0-9]{0,9}$' -and [int]::TryParse($record, [ref]$owner)) {
+            return [bool](Get-Process -Id $owner -ErrorAction SilentlyContinue)
+        }
+        return $Folder.LastWriteTimeUtc -ge [DateTime]::UtcNow.AddHours(-1)
     }
 
     if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
@@ -186,13 +219,16 @@
 
     try {
         New-Item -ItemType Directory -Force -Path $uvRoot -ErrorAction Stop | Out-Null
-        # What a run that was killed left behind. A folder changed within the
-        # hour may be another run's, still at work in another window.
-        $old = [DateTime]::UtcNow.AddHours(-1)
-        Get-ChildItem -LiteralPath $base -Force -Filter '.install.*' |
-            Where-Object { $_.LastWriteTimeUtc -lt $old } |
+        # What runs that were killed left behind.
+        Get-ChildItem -LiteralPath $base -Force -Directory -Filter '.install.*' |
+            Where-Object { -not (Test-InUse $_) } |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
+        # Whose folder this is, for the runs that come after. $PID is the
+        # PowerShell window this runs in, which outlives the install. This run
+        # removes its own folder when it ends, so that only matters to a folder
+        # it could not remove: that one stays until the window is closed.
+        Set-Content -LiteralPath (Join-Path $work 'pid') -Value $PID -ErrorAction Stop
     }
     catch {
         throw "$Failed could not create a working folder in $base ($($_.Exception.Message)). Check its permissions and that the disk is not full, then run the command again."
@@ -254,9 +290,9 @@
         # link into its cache, which would leave an install of dangling links,
         # or to take pre-releases, which the executor's packages have not been
         # run with.
-        & $uv tool install --python $CompanionPython --managed-python --force --reinstall --link-mode copy --resolution highest --prerelease if-necessary-or-explicit $requirement
+        & $uv tool install --python $CompanionPython --managed-python --force --reinstall --link-mode copy --resolution highest --prerelease if-necessary-or-explicit --exclude-newer $CompanionPackagesAsOf $requirement
         if ($LASTEXITCODE -ne 0) {
-            throw "$Failed uv could not install the Local PC executor; its own message is above. If the executor is running, stop it first. Check your internet connection and run the command again, or install with pipx instead: $ManualInstall"
+            throw "$Failed uv could not install the Local PC executor, and its own message above says why. If it says a file is in use, stop the executor first. If that is something you can put right, run the command again; otherwise install with pipx instead: $ManualInstall"
         }
 
         $shim = Join-Path $binDir 'autogpt-shim.exe'

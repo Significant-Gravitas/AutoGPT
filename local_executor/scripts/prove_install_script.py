@@ -96,7 +96,11 @@ def served_changed(change: Callable[[str], str]) -> Iterator[str]:
 
 
 def card_command(address: str, *options: str) -> str:
-    """The setup card's command for this OS (LocalExecutorSetup/helpers.ts)."""
+    """The setup card's command for this OS (LocalExecutorSetup/helpers.ts),
+    as the card gives it for an address on this computer over plain HTTP,
+    which the one served here is. For an HTTPS address the card also holds
+    curl to HTTPS; prove_curl_is_held_to_https checks this computer's curl
+    honours that."""
     if WINDOWS:
         return f"irm '{address}/{SCRIPT}' | iex"
     shell = " ".join(["sh", "-s", "--", *options]) if options else "sh"
@@ -372,20 +376,42 @@ def profile_names(env: dict[str, str], folder: Path) -> bool:
     )
 
 
-def working_folders_of_other_runs(env: dict[str, str]) -> tuple[Path, Path]:
-    """Two working folders in the installer's own folder: one a run in another
-    terminal is using now, and one a run that was killed left two hours ago."""
-    another = data_folder(env) / ".install.another-run"
-    killed = data_folder(env) / ".install.killed-run"
-    for folder in (another, killed):
-        folder.mkdir()
-        (folder / "download").write_text("a download", encoding="utf-8")
-    then = time.time() - 2 * 60 * 60
-    os.utime(killed, (then, then))
-    return another, killed
+def working_folder(env: dict[str, str], name: str, *, process: int | None, hours: float) -> Path:
+    """A working folder in the installer's own folder, as another run of the
+    script would have left it: holding a download, naming `process` as the
+    one that made it (or none), and last changed `hours` ago."""
+    folder = data_folder(env) / name
+    folder.mkdir()
+    (folder / "download").write_text("a download", encoding="utf-8")
+    if process is not None:
+        (folder / "pid").write_text(f"{process}\n", encoding="ascii")
+    then = time.time() - hours * 60 * 60
+    os.utime(folder, (then, then))
+    return folder
+
+
+def ended_process() -> int:
+    """The ID of a process that has run and gone."""
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()
+    return process.pid
+
+
+def prove_curl_is_held_to_https(address: str, env: dict[str, str]) -> None:
+    """On an HTTPS deployment the card's command gives curl these options.
+    This computer's curl has to know them, and to refuse plain HTTP under
+    them, which the address served here is."""
+    with stage("This computer's curl refuses plain HTTP when the card's command holds it to HTTPS"):
+        run(["curl", "--version"], env)
+        held = ["curl", "--proto", "=https", "--tlsv1.2", "-fsSL", f"{address}/{SCRIPT}"]
+        status, said = run(held, env)
+        expect(status == 1, f"curl refuses the address (exit status {status})")
+        expect("rotocol" in said, "and says the protocol is why")
 
 
 def prove_checkout(address: str, env: dict[str, str]) -> None:
+    if not WINDOWS:
+        prove_curl_is_held_to_https(address, env)
     env = {**env, "AUTOGPT_SHIM_INSTALL_SPEC": f"{COMPANION} @ {PACKAGE.as_uri()}"}
     commands = commands_folder(env)
     new_terminal = with_path(env, commands, on=False)
@@ -414,15 +440,25 @@ def prove_checkout(address: str, env: dict[str, str]) -> None:
         installed.expect_a_python_of_uvs_own()
 
     with stage("Second run, in a terminal that has the folder on its PATH"):
-        another, killed = working_folders_of_other_runs(env)
+        # Folders of other runs: one whose process is alive (this proof's
+        # own) and looks three days old, one whose process has gone and is
+        # new, and two that name no process, new and two hours old.
+        at_work = working_folder(env, ".install.at-work", process=os.getpid(), hours=72)
+        ended = working_folder(env, ".install.ended", process=ended_process(), hours=0)
+        starting = working_folder(env, ".install.starting", process=None, hours=0)
+        killed = working_folder(env, ".install.killed", process=None, hours=2)
         status, said = install(address, with_path(env, commands, on=True), host="pwsh.exe")
         expect(status == 0, "the command succeeds again")
         expect("no new" in said, "it says no new terminal is needed")
         expect(
-            (another / "download").is_file(), "a run at work in another terminal keeps its folder"
+            (at_work / "download").is_file(),
+            "a folder whose run is alive is left, though it looks three days old",
         )
-        expect(not killed.exists(), "what a run killed two hours ago left is removed")
-        shutil.rmtree(another)
+        expect(not ended.exists(), "a folder whose run has ended is removed, though it is new")
+        expect((starting / "download").is_file(), "a new folder that names no run is left")
+        expect(not killed.exists(), "a two-hour-old folder that names no run is removed")
+        shutil.rmtree(at_work)
+        shutil.rmtree(starting)
         installed = Installed(env)
         installed.version()
         installed.expect_one_install()
@@ -498,7 +534,7 @@ def prove_removal(installed: Installed) -> None:
             expect(status == 0, "the command succeeds")
         expect(not installed.shim.exists(), f"{installed.shim} is gone")
         expect(not installed.environment.exists(), f"{installed.environment} is gone")
-        expect(not installed.uv.exists(), f"{installed.uv} is gone")
+        expect(not data_folder(env).exists(), f"{data_folder(env)} is gone")
 
 
 def folder_size(folder: Path) -> int:

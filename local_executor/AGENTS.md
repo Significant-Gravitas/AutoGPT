@@ -13,7 +13,7 @@ This file guides coding agents working in `local_executor/`. It holds `autogpt-s
 
 - The wire protocol is `docs/PROTOCOL.md`. The platform's side lives in `autogpt_platform/backend/backend/copilot/tools/local_pc_*` and `autogpt_platform/backend/backend/api/features/local_executor/`. A protocol change updates both sides in the same pull request. Protocol 2.0 is the one exception: its platform side is pull request #13050, which lands first, and no platform speaking 1.x was ever released.
 - Sign-in is OAuth with PKCE for the `CONNECT_LOCAL_EXECUTOR` scope (`docs/OAUTH_FLOW.md`). Each computer signs in on its own.
-- The platform's install scripts install a pinned revision: `COMPANION_SPEC` in `autogpt_platform/frontend/public/local-pc/install.sh` and `$CompanionSpec` in `install.ps1` beside it, which must match. The setup card (`LocalExecutorSetup.tsx`) shows the commands that run them. A change only reaches users once that pin moves.
+- The platform's install scripts install a pinned revision: `COMPANION_SPEC` in `autogpt_platform/frontend/public/local-pc/install.sh` and `$CompanionSpec` in `install.ps1` beside it, which must match. The line under each (`COMPANION_PACKAGES_AS_OF`) is the moment as of which the packages it needs are taken from the index, and moves with the pin. The setup card (`LocalExecutorSetup.tsx`) shows the commands that run them. A change only reaches users once that pin moves.
 
 ## Rules
 

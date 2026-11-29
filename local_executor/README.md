@@ -44,7 +44,7 @@ own address in them.
 macOS or Linux:
 
 ```bash
-curl -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
 ```
 
 Windows, in PowerShell:
@@ -53,7 +53,10 @@ Windows, in PowerShell:
 irm '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
 
-The address is the one you open AutoGPT at. The script does three things:
+The address is the one you open AutoGPT at. `--proto '=https' --tlsv1.2`
+keeps curl from following a redirect to plain HTTP; the card leaves the two
+out only for a deployment at this computer's own address over HTTP
+(`http://localhost:3000`, say). The script does three things:
 
 1. It downloads [uv](https://docs.astral.sh/uv/) from uv's GitHub release
    into a folder of its own (`~/.local/share/autogpt-local-executor/uv/`, or
@@ -62,7 +65,8 @@ The address is the one you open AutoGPT at. The script does three things:
    neither used nor changed.
 2. It has that uv install the shim on a Python 3.12 that uv downloads for
    it, never the system's Python. The revision it installs is the one your
-   deployment pins, whose protocol that deployment speaks.
+   deployment pins, whose protocol that deployment speaks, with the packages
+   it needs as the package index had them at a moment the script pins too.
 3. It puts the folder that holds `autogpt-shim` on your PATH (`~/.local/bin`,
    or `%USERPROFILE%\.local\bin` on Windows), prints the command's full
    path, and says whether you need a new terminal.
@@ -76,7 +80,7 @@ Computer use needs a few more packages, which the default install leaves
 out. To include them:
 
 ```bash
-curl -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
 ```
 
 ```powershell
@@ -138,12 +142,14 @@ rm -rf ~/.local/share/autogpt-local-executor
 
 ```powershell
 & (Get-Item "$env:LOCALAPPDATA\autogpt-local-executor\uv\*\uv.exe").FullName tool uninstall autogpt-local-executor
-Remove-Item -Recurse "$env:LOCALAPPDATA\autogpt-local-executor\uv"
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\autogpt-local-executor"
 ```
 
-(`$XDG_DATA_HOME` stands in for `~/.local/share` where it is set.) The
-Python that uv downloaded stays in uv's own folder, where a uv of yours may
-be using it too. One made with pipx: `pipx uninstall autogpt-local-executor`.
+(`$XDG_DATA_HOME` stands in for `~/.local/share` where it is set.) On
+Windows that folder also holds the shim's logs, its audit log among them:
+copy the `logs` folder out first if you want to keep it. The Python that uv
+downloaded stays in uv's own folder, where a uv of yours may be using it
+too. One made with pipx: `pipx uninstall autogpt-local-executor`.
 
 ### Running it
 

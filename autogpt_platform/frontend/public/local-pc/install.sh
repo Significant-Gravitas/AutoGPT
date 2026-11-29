@@ -1,7 +1,10 @@
 #!/bin/sh
 # Installs the AutoGPT Local PC executor (`autogpt-shim`) on macOS and Linux:
 #
-#     curl -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
+#     curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
+#
+# (The setup card shows it with the deployment's address, and without --proto
+# and --tlsv1.2 only for an address on this computer itself over plain HTTP.)
 #
 # Nothing has to be installed first. The script keeps a pinned copy of uv
 # (https://docs.astral.sh/uv/) in a folder of its own, checks the download
@@ -11,8 +14,8 @@
 #
 # Computer use needs more packages. Either of these includes them:
 #
-#     curl -fsSL '<address>/local-pc/install.sh' | sh -s -- --computer-use
-#     curl -fsSL '<address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_COMPUTER_USE=1 sh
+#     curl ... '<address>/local-pc/install.sh' | sh -s -- --computer-use
+#     curl ... '<address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_COMPUTER_USE=1 sh
 #
 # An update keeps them. --no-computer-use, or the variable set to 0, leaves
 # them out again. AUTOGPT_SHIM_INSTALL_SPEC installs another build of the
@@ -24,8 +27,11 @@
 
 set -eu
 
-# What this deployment installs. A release changes this one line.
+# What this deployment installs. A release changes this line, and the moment
+# under it: the packages the executor needs are taken as the package index
+# had them then, so that what is installed is what was tried with this pin.
 COMPANION_SPEC='autogpt-local-executor @ https://github.com/Significant-Gravitas/AutoGPT/archive/bc661985c58cbadf785fd07fb0936550d0f0942d.zip#subdirectory=local_executor'
+COMPANION_PACKAGES_AS_OF='2026-11-29T00:00:00Z'
 COMPANION_PYTHON='3.12'
 
 UV_VERSION='0.13.10'
@@ -193,9 +199,16 @@ fetch_uv() {
     fi
     tar -xzf "$work/$archive" -C "$work" ||
         fail "could not unpack $archive. Check that tar and gzip are installed and that the disk is not full, then run the command again."
-    rm -rf "$uv_dir" 2>/dev/null || true
-    mv "$work/uv-$1" "$uv_dir" ||
+    if uv_runs; then
+        # Another run put its copy in place while this one was downloading:
+        # that one is used, and this one goes with the working folder.
+        return
+    fi
+    # File by file, each put in place in one step, so that a uv another run
+    # is executing is never removed from under it.
+    if ! mkdir -p "$uv_dir" || ! mv -f "$work/uv-$1"/* "$uv_dir"/; then
         fail "could not write to $uv_root. Check its permissions and that the disk is not full, then run the command again."
+    fi
 }
 
 ensure_uv() {
@@ -219,6 +232,35 @@ ensure_uv() {
     esac
     rm -rf "$uv_dir" 2>/dev/null || true
     fail "the uv that was downloaded does not run on this computer. Install the Local PC executor with pipx instead: $MANUAL_INSTALL"
+}
+
+is_there() {
+    # Whether process $1 exists. kill can only ask about this account's own
+    # processes; another account's shows in /proc, or to ps.
+    kill -0 "$1" 2>/dev/null || [ -e "/proc/$1" ] || ps -p "$1" >/dev/null 2>&1
+}
+
+clear_working_folders() {
+    # What runs that were killed left behind. Each run's folder says which
+    # process made it. A folder whose process is still there is left,
+    # however old it is: its run may be at work in another terminal. One
+    # whose process has gone is removed. One that names no process, from a
+    # run killed before it could, is removed once it is an hour old.
+    for left in "$base"/.install.*; do
+        [ -d "$left" ] || continue
+        owner=''
+        if [ -f "$left/pid" ]; then
+            read -r owner <"$left/pid" || true
+        fi
+        case "$owner" in
+            '' | 0* | *[!0-9]* | ???????????*)
+                find "$left" -prune -mmin +60 -exec rm -rf {} \; 2>/dev/null || true
+                ;;
+            *)
+                is_there "$owner" || rm -rf "$left" 2>/dev/null || true
+                ;;
+        esac
+    done
 }
 
 with_computer_use() {
@@ -289,11 +331,11 @@ main() {
     trap 'exit 143' TERM
     mkdir -p "$uv_root" ||
         fail "could not create $uv_root. Check its permissions and run the command again."
-    # What a run that was killed left behind. A folder changed within the
-    # hour may be another run's, still at work in another terminal.
-    find "$base"/.install.* -prune -mmin +60 -exec rm -rf {} \; 2>/dev/null || true
+    clear_working_folders
     work=$(mktemp -d "$base/.install.XXXXXX") ||
         fail "could not create a working folder in $base. Check its permissions and that the disk is not full, then run the command again."
+    printf '%s\n' "$$" >"$work/pid" ||
+        fail "could not write to $work. Check its permissions and that the disk is not full, then run the command again."
     # A cache of this run's own, removed with the working folder: uv's shared
     # one would keep everything downloaded here.
     UV_CACHE_DIR=$work/cache
@@ -336,8 +378,9 @@ main() {
     PATH="$bin_dir:$PATH" "$uv" tool install \
         --python "$COMPANION_PYTHON" --managed-python --force --reinstall \
         --link-mode copy --resolution highest --prerelease if-necessary-or-explicit \
+        --exclude-newer "$COMPANION_PACKAGES_AS_OF" \
         "$requirement" ||
-        fail "uv could not install the Local PC executor; its own message is above. Check your internet connection and run the command again, or install with pipx instead: $MANUAL_INSTALL"
+        fail "uv could not install the Local PC executor, and its own message above says why. If that is something you can put right, run the command again; otherwise install with pipx instead: $MANUAL_INSTALL"
 
     shim=$bin_dir/autogpt-shim
     version=$("$shim" --version 2>&1) ||

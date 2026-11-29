@@ -42,7 +42,9 @@ pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@<commit>#s
 The first PyPI release changes one line in each install script to name that
 release: `COMPANION_SPEC` in
 `autogpt_platform/frontend/public/local-pc/install.sh` and `$CompanionSpec`
-in `install.ps1` beside it. After it,
+in `install.ps1` beside it. The moment under each
+(`COMPANION_PACKAGES_AS_OF`), as of which the packages the shim needs are
+taken from the index, moves with it. After it,
 `pipx install autogpt-local-executor==<version>` works too. See the
 "Packaging & install" table in `docs/CROSS_PLATFORM.md`.
 

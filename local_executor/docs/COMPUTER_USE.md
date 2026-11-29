@@ -27,7 +27,7 @@ shim was installed.
 Run the script again with computer use included. On macOS and Linux:
 
 ```bash
-curl -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
 ```
 
 On Windows, in PowerShell:
