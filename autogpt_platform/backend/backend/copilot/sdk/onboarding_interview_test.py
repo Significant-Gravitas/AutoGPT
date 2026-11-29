@@ -209,13 +209,23 @@ async def test_the_cli_is_given_only_the_allowed_tools() -> None:
     assert set(sent["options"].allowed_tools) == {
         f"{MCP_TOOL_PREFIX}ask_question",
         f"{MCP_TOOL_PREFIX}end_interview",
+        f"{MCP_TOOL_PREFIX}web_fetch",
+        f"{MCP_TOOL_PREFIX}find_capability",
         f"{MCP_TOOL_PREFIX}read_tool_result",
     }
-    assert "ask_question" not in sent["hidden"]
     # The end signal is registered here too: an interview a connection switch
     # put on this engine still closes when Otto calls it.
-    assert "end_interview" not in sent["hidden"]
-    for tool in ("add_understanding", "memory_store", "run_capability", "bash_exec"):
+    for tool in ("ask_question", "end_interview", "web_fetch", "find_capability"):
+        assert tool not in sent["hidden"]
+    for tool in (
+        "add_understanding",
+        "memory_store",
+        "run_capability",
+        "describe_capability",
+        "web_search",
+        "browser_navigate",
+        "bash_exec",
+    ):
         assert tool in sent["hidden"]
 
 
