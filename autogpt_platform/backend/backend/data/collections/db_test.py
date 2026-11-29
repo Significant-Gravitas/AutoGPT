@@ -12,7 +12,7 @@ from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.test import SpinTestServer
 
-from . import db
+from . import db, limits
 from .model import (
     Aggregate,
     CollectionError,
@@ -212,7 +212,7 @@ async def test_two_upserts_of_one_key_at_once_make_one_row_with_both_fields(
 async def test_parallel_adds_at_the_row_limit_do_not_pass_it(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(db, "MAX_ROWS", 2)
+    monkeypatch.setattr(limits, "MAX_ROWS", 2)
     await _invoices(user_id)
     await _upsert(user_id, {"invoice_no": "INV-1"})
     barrier = asyncio.Barrier(2)
@@ -243,20 +243,23 @@ async def test_parallel_adds_at_the_row_limit_do_not_pass_it(
 
 
 @pytest.mark.parametrize(
-    "limit, collection, refusal",
+    "module, limit, collection, refusal",
     [
-        ("MAX_COLLECTIONS_PER_USER", "Another", "most collections"),
-        ("MAX_ROWS", "Invoices", "most rows"),
+        (db, "MAX_COLLECTIONS_PER_USER", "Another", "most collections"),
+        (limits, "MAX_ROWS", "Invoices", "most rows a collection takes"),
+        (limits, "MAX_ROWS_PER_USER", "Invoices", "most rows they take together"),
     ],
+    ids=["collections", "rows", "rows per user"],
 )
 async def test_a_write_past_a_limit_names_it(
     user_id: str,
     monkeypatch: pytest.MonkeyPatch,
+    module: Any,
     limit: str,
     collection: str,
     refusal: str,
 ):
-    monkeypatch.setattr(db, limit, 1)
+    monkeypatch.setattr(module, limit, 1)
     await _invoices(user_id)
     await _upsert(user_id, {"invoice_no": "INV-1"})
 

@@ -6,6 +6,7 @@ parallel writers to one collection take turns: two upserts of one key make one
 row, and parallel adds cannot pass the row limit together.
 """
 
+import asyncio
 import uuid
 from datetime import date
 from typing import Any
@@ -15,7 +16,7 @@ from prisma.models import AgentGraph, Collection, CollectionRow
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from . import computed, files, history, links, notes, rules, titles
+from . import computed, files, history, limits, links, notes, paging, rules, titles
 from .fields import (
     FieldSet,
     check_field_name,
@@ -31,7 +32,6 @@ from .model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_NAME_CHARS,
     MAX_NOTES_PER_ROW,
-    MAX_ROWS,
     OWNER,
     Aggregate,
     Bucket,
@@ -60,6 +60,7 @@ from .query import (
     aggregate_expr,
     group_expr,
     order_clause,
+    sort_expr,
     where_clause,
     where_conditions,
 )
@@ -79,8 +80,7 @@ async def list_collections(user_id: str) -> list[CollectionInfo]:
         order={"updatedAt": "desc"},
         take=MAX_COLLECTIONS_PER_USER,
     )
-    counts = await _row_counts(user_id, [row.id for row in rows])
-    return [_info(row, counts.get(row.id, 0)) for row in rows]
+    return [_info(row, row.rowCount) for row in rows]
 
 
 async def get_collection(user_id: str, ref: str) -> CollectionInfo | None:
@@ -88,8 +88,7 @@ async def get_collection(user_id: str, ref: str) -> CollectionInfo | None:
     row = await _find(user_id, ref)
     if row is None:
         return None
-    counts = await _row_counts(user_id, [row.id])
-    return _info(row, counts.get(row.id, 0))
+    return _info(row, row.rowCount)
 
 
 async def create_collection(
@@ -131,7 +130,8 @@ async def write_rows(
                 f"'{locked.name}' has no key field to match on; give it one, or add "
                 "without matching"
             )
-        count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
+        count = locked.rowCount
+        total = await limits.user_rows(tx, user_id)
         result = WriteResult(collection=_info(locked, count), rows=[])
         written: list[CollectionRow] = []
         for index, raw in enumerate(rows):
@@ -184,10 +184,7 @@ async def write_rows(
                 result.updated += int(merged.changed)
                 written.append(saved)
                 continue
-            if count >= MAX_ROWS:
-                raise CollectionError(
-                    f"'{locked.name}' holds the most rows a collection takes ({MAX_ROWS:,})"
-                )
+            limits.refuse_when_full(locked.name, count, total)
             created = await _insert(
                 tx,
                 locked,
@@ -200,6 +197,7 @@ async def write_rows(
                 formulas=formulas,
             )
             count += 1
+            total += 1
             result.added += 1
             written.append(created)
         await formulas.finish(writer, cause)
@@ -389,13 +387,46 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
     params = await _params(user_id, found.id, fields, query.today)
     where = where_clause(fields, query, params)
     order = order_clause(fields, query.sort, params)
-    limit, offset = params.add(query.limit), params.add(query.offset)
-    ids = await query_raw_with_schema(
-        f'SELECT r."id" FROM {{schema_prefix}}"CollectionRow" r WHERE {where} '
-        f"ORDER BY {order} LIMIT {limit} OFFSET {offset}",
-        *params.values,
+    sortable = sort_expr(fields, query.sort, params) if query.sort else None
+    descending = bool(query.sort and query.sort.direction == "desc")
+    order_key = paging.order_key(
+        query.sort.field if query.sort else None, "desc" if descending else "asc"
     )
-    total = await _count_where(fields, query, user_id, found.id)
+    if query.cursor:
+        if query.offset:
+            raise CollectionError("Page by cursor or by offset, not both")
+        mark = paging.decode(query.cursor, order_key)
+        where += " AND " + paging.after(mark, sortable, descending, params)
+    value = f"({sortable[0]})::text" if sortable else "NULL"
+    limit, offset = params.add(query.limit + 1), params.add(query.offset)
+    narrowed = query.conditions or query.search or query.chips or query.links_to
+    # The page and the count of every match each scan the collection; run together.
+    found_ids, total = await asyncio.gather(
+        query_raw_with_schema(
+            f'SELECT r."id", r."createdAt"::text AS "created", {value} AS "value" '
+            f'FROM {{schema_prefix}}"CollectionRow" r WHERE {where} '
+            f"ORDER BY {order} LIMIT {limit} OFFSET {offset}",
+            *params.values,
+        ),
+        (
+            _count_where(fields, query, user_id, found.id)
+            if narrowed
+            else _stored(found.rowCount)
+        ),
+    )
+    ids = found_ids[: query.limit]
+    next_cursor = (
+        paging.encode(
+            paging.Mark(
+                order=order_key,
+                value=ids[-1]["value"],
+                created=ids[-1]["created"],
+                id=ids[-1]["id"],
+            )
+        )
+        if len(found_ids) > query.limit
+        else None
+    )
     ordered = [row["id"] for row in ids]
     rows = (
         await CollectionRow.prisma().find_many(
@@ -407,7 +438,9 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
     by_id = {row.id: row for row in rows}
     shown = [by_id[i] for i in ordered if i in by_id]
     return RowPage(
-        rows=await _with_links(user_id, shown, fields.fields, query.hops), total=total
+        rows=await _with_links(user_id, shown, fields.fields, query.hops),
+        total=total,
+        next_cursor=next_cursor,
     )
 
 
@@ -498,11 +531,9 @@ async def add_row(
         key_field = _key_field(fields, locked.keyField)
         key = key_text(coerced.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, None)
-        count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
-        if count >= MAX_ROWS:
-            raise CollectionError(
-                f"'{locked.name}' holds the most rows a collection takes ({MAX_ROWS:,})"
-            )
+        limits.refuse_when_full(
+            locked.name, locked.rowCount, await limits.user_rows(tx, user_id)
+        )
         formulas = await computed.formulas(tx, user_id, locked, fields)
         created = await _insert(
             tx,
@@ -632,10 +663,9 @@ async def change_schema(
         if change.rename and change.rename.strip().casefold() != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
         updated = await apply_schema_change(tx, locked, change, user_id)
-        count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
     if change.recomputes():
         await computed.recompute(user_id, updated.id)
-    return _info(updated, count)
+    return _info(updated, updated.rowCount)
 
 
 async def graph_created_by(user_id: str, graph_id: str) -> bool:
@@ -869,6 +899,10 @@ async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collec
     return updated
 
 
+async def _stored(count: int) -> int:
+    return count
+
+
 async def _count_where(
     fields: FieldSet, query: RowQuery, user_id: str, collection_id: str
 ) -> int:
@@ -955,17 +989,6 @@ async def _related(user_id: str, row_id: str) -> list[RelatedRows]:
         for c in counts
         if c["cid"] in owners
     ]
-
-
-async def _row_counts(user_id: str, ids: list[str]) -> dict[str, int]:
-    if not ids:
-        return {}
-    grouped = await CollectionRow.prisma().group_by(
-        by=["collectionId"],
-        where={"userId": user_id, "collectionId": {"in": ids}},
-        count=True,
-    )
-    return {g["collectionId"]: int(g["_count"]["_all"]) for g in grouped}
 
 
 def _lookup_key(row: Collection, key: str | None) -> str | None:

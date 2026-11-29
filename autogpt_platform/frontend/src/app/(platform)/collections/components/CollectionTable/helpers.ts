@@ -3,6 +3,7 @@ import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { FieldType } from "@/app/api/__generated__/models/fieldType";
 import type { LinkRef } from "@/app/api/__generated__/models/linkRef";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
+import type { Sort } from "@/app/api/__generated__/models/sort";
 import { fileRefs } from "./components/FileCell/helpers";
 
 export type TableColumn = PageTableColumn;
@@ -81,6 +82,19 @@ export function whereParam(
   const withChips = chipField && chips.length ? { [chipField]: chips } : {};
   if (!filter.length && !Object.keys(withChips).length) return undefined;
   return JSON.stringify({ conditions: filter, chips: withChips });
+}
+
+/** A header's click: sort by its column, then the other way round. */
+export function nextSort(current: Sort | null, field: string): Sort {
+  if (current?.field === field && current.direction !== "desc") {
+    return { field, direction: "desc" };
+  }
+  return { field, direction: "asc" };
+}
+
+/** Whether rows can be sorted by the column; a link or file can't. */
+export function isSortable(column: TableColumn) {
+  return column.type !== "link" && column.type !== "file";
 }
 
 /** The first select column: its options are the chips above the table. */

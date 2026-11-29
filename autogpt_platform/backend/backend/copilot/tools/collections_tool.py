@@ -17,13 +17,18 @@ from backend.data.collections.model import (
     MAX_FORMULAS,
     MAX_ROW_BYTES,
     MAX_ROWS,
+    MAX_ROWS_PER_USER,
     OTTO,
+    Aggregate,
+    AggregateOp,
+    Bucket,
     CollectionError,
     CollectionInfo,
     CollectionRowRecord,
     Condition,
     FieldSpec,
     FieldType,
+    GroupValue,
     RowDetail,
     RowNote,
     RowQuery,
@@ -49,7 +54,9 @@ from .models import ErrorResponse, ResponseType, ToolResponseBase
 
 COLLECTIONS_TOOL = "collections"
 MAX_ROWS_PER_CALL = 50
-_READS = frozenset({None, "list", "describe", "find", "describe_row", "rules"})
+_READS = frozenset(
+    {None, "list", "describe", "find", "summarize", "describe_row", "rules"}
+)
 _ROW_WRITES = frozenset({"create", "add", "update", "add_note"})
 # The newest notes and changes describe_row returns with the row.
 ROW_NOTES_SHOWN = 20
@@ -74,12 +81,23 @@ class CollectionsResponse(ToolResponseBase):
     row: RowDetail | None = None
     note: RowNote | None = None
     rules: list[CollectionRuleInfo] | None = None
+    # summarize: one value over the matching rows, or one per group.
+    value: float | None = None
+    groups: list[GroupValue] | None = None
 
 
 class _Find(BaseModel):
     conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
     sort: Sort | None = None
     limit: int = Field(default=20, ge=1, le=MAX_ROWS_PER_CALL)
+
+
+class _Summarize(BaseModel):
+    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    op: AggregateOp = "count"
+    field: str | None = None
+    group_by: str | None = None
+    bucket: Bucket | None = None
 
 
 class CollectionsTool(BaseTool):
@@ -384,6 +402,40 @@ async def _find(user_id: str, args: dict, _w: str, session_id: str) -> ToolRespo
     )
 
 
+async def _summarize(
+    user_id: str, args: dict, _w: str, session_id: str
+) -> ToolResponseBase:
+    """A count, sum, average, minimum or maximum over the matching rows, so a
+    large collection is answered without paging through it."""
+    summary = _Summarize.model_validate(args.get("find") or {})
+    collection = await _collection(user_id, args)
+    aggregate = Aggregate(op=summary.op, field=summary.field)
+    if summary.group_by:
+        groups = await collections_db().group_rows(
+            user_id,
+            collection.id,
+            summary.group_by,
+            aggregate,
+            bucket=summary.bucket,
+            conditions=summary.conditions,
+        )
+        return CollectionsResponse(
+            message=f"{summary.op} by {summary.group_by}, {len(groups)} groups.",
+            session_id=session_id,
+            collection=collection,
+            groups=groups,
+        ).from_outside()
+    (value,) = await collections_db().aggregate_rows(
+        user_id, collection.id, [aggregate], summary.conditions
+    )
+    return CollectionsResponse(
+        message=f"{summary.op}: {value}.",
+        session_id=session_id,
+        collection=collection,
+        value=value,
+    ).from_outside()
+
+
 async def _delete_rows(
     user_id: str, args: dict, writer: str, session_id: str
 ) -> ToolResponseBase:
@@ -426,6 +478,7 @@ _ACTIONS = {
     "add": _add,
     "update": _update,
     "find": _find,
+    "summarize": _summarize,
     "describe_row": _describe_row,
     "add_note": _add_note,
     "delete_rows": _delete_rows,
@@ -450,6 +503,10 @@ def catalogue() -> dict[str, Any]:
             "describe_row": "collection, key or row_id; the row, what links to it, "
             "its notes and newest changes",
             "add_note": "collection, key or row_id, body; a note on the row",
+            "summarize": "collection, find {op: count | sum | average | min | max, "
+            "field?, group_by? (a select or date field), bucket? (day | week | "
+            "month), conditions?}; one value, or one per group; for a large "
+            "collection, summarize rather than page through find",
             "find": "collection, find {conditions [{field, op, value}], sort "
             "{field, direction}, limit}",
             "delete_rows": "collection, row_ids; asks the user first; rows that "
@@ -487,6 +544,7 @@ def catalogue() -> dict[str, Any]:
         "limits": {
             "collections": MAX_COLLECTIONS_PER_USER,
             "rows": MAX_ROWS,
+            "rows_per_user": MAX_ROWS_PER_USER,
             "fields": MAX_FIELDS,
             "row_bytes": MAX_ROW_BYTES,
             "rows_per_call": MAX_ROWS_PER_CALL,

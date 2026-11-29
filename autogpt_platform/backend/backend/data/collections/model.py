@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 from backend.util.exceptions import NotFoundError
 
 MAX_COLLECTIONS_PER_USER = 50
-MAX_ROWS = 5_000
+# An unfiltered sorted page of 50 over 50,000 rows missed 150 ms at p95; 20,000 met it.
+MAX_ROWS = 20_000
+MAX_ROWS_PER_USER = 200_000
 MAX_FIELDS = 30
 MAX_ROW_BYTES = 8_192
 MAX_TEXT_CHARS = 2_000
@@ -254,6 +256,11 @@ class RowQuery(BaseModel):
     chips: dict[str, list[Option]] = Field(default_factory=dict)
     limit: int = Field(default=50, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
+    cursor: str | None = Field(
+        default=None,
+        max_length=1024,
+        description="Where the previous page ended, from its next_cursor.",
+    )
     today: date | None = Field(
         default=None, description="The reader's date; UTC's when not given."
     )
@@ -270,6 +277,9 @@ class RowQuery(BaseModel):
 class RowPage(BaseModel):
     rows: list[CollectionRowRecord]
     total: int
+    next_cursor: str | None = Field(
+        default=None, description="The next page's cursor; None on the last page."
+    )
 
 
 AggregateOp = Literal["count", "sum", "average", "min", "max"]

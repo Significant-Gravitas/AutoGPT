@@ -1551,6 +1551,8 @@ model Collection {
   activeRules Int  @default(0)
   // A changed formula is being worked out again for every row.
   recomputing Boolean @default(false)
+  // Kept by triggers on CollectionRow, so every insert and delete counts.
+  rowCount    Int     @default(0)
 
   Rows    CollectionRow[]
   Changes CollectionRowChange[]
@@ -1591,6 +1593,8 @@ model CollectionRow {
   @@unique([collectionId, key])
   @@unique([collectionId, writeId])
   @@index([collectionId, updatedAt])
+  @@index([collectionId, createdAt(sort: Desc), id])
+  @@index([data(ops: JsonbPathOps)], type: Gin)
   @@index([userId])
 }
 

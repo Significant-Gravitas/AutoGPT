@@ -124,6 +124,7 @@ async def _table(
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
+        next_cursor=page.next_cursor,
         filter=section.filter,
         sort=section.sort,
         read_only=not (section.editable and source.writable),

@@ -1,0 +1,64 @@
+"""Paging a collection's rows by a cursor: a page ends at its last row's sort
+value, creation time and id, and the next page starts after them, so rows added
+or deleted meanwhile never repeat a row or skip one that was already there."""
+
+import base64
+import binascii
+import json
+
+from pydantic import BaseModel, ValidationError
+
+from .model import CollectionError
+from .query import Params
+
+
+class Mark(BaseModel):
+    """Where a page ended, and the order it was read in."""
+
+    order: str | None
+    value: str | None
+    created: str
+    id: str
+
+
+def encode(mark: Mark) -> str:
+    return base64.urlsafe_b64encode(mark.model_dump_json().encode()).decode()
+
+
+def decode(cursor: str, order: str | None) -> Mark:
+    try:
+        mark = Mark.model_validate_json(base64.urlsafe_b64decode(cursor.encode()))
+    except (binascii.Error, ValueError, ValidationError):
+        raise CollectionError("That cursor isn't one this list gave") from None
+    if mark.order != order:
+        raise CollectionError(
+            "That cursor is for another sort order; start again from the first page"
+        )
+    return mark
+
+
+def order_key(field: str | None, direction: str) -> str | None:
+    return json.dumps([field, direction]) if field else None
+
+
+def after(
+    mark: Mark,
+    sortable: tuple[str, str] | None,
+    descending: bool,
+    params: Params,
+) -> str:
+    """The rows after *mark* in the order rows are listed: by the sort value
+    with empty values last, then newest first, then by id."""
+    created = f"{params.add(mark.created)}::timestamp"
+    row_id = params.add(mark.id)
+    tie = f'(r."createdAt" < {created} OR (r."createdAt" = {created} AND r."id" > {row_id}))'
+    if sortable is None:
+        return tie
+    expr, cast = sortable
+    if mark.value is None:
+        return f"({expr} IS NULL AND {tie})"
+    value = f"{params.add(mark.value)}::{cast}"
+    beyond = "<" if descending else ">"
+    return (
+        f"({expr} {beyond} {value} OR {expr} IS NULL OR ({expr} = {value} AND {tie}))"
+    )

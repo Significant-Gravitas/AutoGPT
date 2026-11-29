@@ -171,7 +171,7 @@ async def test_the_owner_reads_adds_edits_accepts_and_deletes(client, ledger):
     gone = await http.delete(base)
 
     assert [c["name"] for c in listed["collections"]] == ["Invoices"]
-    assert listed["limits"]["rows"] == 5_000
+    assert listed["limits"]["rows"] == 20_000
     assert found["total"] == 1
     assert added.status_code == 200 and added.json()["manual_fields"] == [
         "amount",

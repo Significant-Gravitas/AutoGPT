@@ -47,6 +47,7 @@ export function useCollectionView(collectionID: string) {
     limits: collection.data?.limits,
     rows: rows.data?.rows ?? [],
     total: rows.data?.total ?? 0,
+    nextCursor: rows.data?.next_cursor ?? null,
     isLoading: collection.isLoading || rows.isLoading,
     isMissing: collection.isError,
     confirmingDelete,

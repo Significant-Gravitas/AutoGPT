@@ -93,6 +93,7 @@ function CollectionView() {
         columns={columnsOf(collection.fields)}
         rows={view.rows}
         total={view.total}
+        nextCursor={view.nextCursor}
         readOnly={false}
       />
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />

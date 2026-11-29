@@ -1,0 +1,318 @@
+"""Collections at size, against a real Postgres: the stored row count stays
+true under concurrent writes, equality written as containment finds the same
+rows the old comparison did, a cursor visits every row once while rows are
+added, the GIN index serves a status filter, the export streams every page, and
+Otto's summarize answers without paging."""
+
+import asyncio
+import uuid
+from typing import Any
+
+import pytest
+from prisma.models import Collection
+
+from backend.api.features.collections.routes import csv_pages
+from backend.copilot.tools import collections_tool
+from backend.data.db import query_raw_with_schema, transaction
+from backend.data.user import get_or_create_user
+from backend.util.test import SpinTestServer
+
+from . import db
+from .fields import FieldSet
+from .model import (
+    Aggregate,
+    Condition,
+    FieldSpec,
+    FieldType,
+    RowQuery,
+    Sort,
+    workflow_writer,
+)
+from .query import Params, where_clause
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+SYNC = workflow_writer("graph-ticket-sync")
+ODD = ['He said "hi"', '{"a": 1}', "back\\slash", "Ünïcode", "plain"]
+
+
+@pytest.fixture
+async def user_id(server: SpinTestServer) -> str:
+    user = await get_or_create_user(
+        {
+            "sub": str(uuid.uuid4()),
+            "email": f"scale-{uuid.uuid4().hex[:8]}@example.com",
+            "name": "Ravi",
+        }
+    )
+    return user.id
+
+
+async def _tickets(user_id: str, count: int) -> str:
+    created = await db.create_collection(
+        user_id,
+        "Tickets",
+        [
+            FieldSpec(name="ticket", type=FieldType.TEXT),
+            FieldSpec(name="status", type=FieldType.SELECT, options=ODD),
+            FieldSpec(name="urgent", type=FieldType.CHECKBOX),
+            FieldSpec(name="points", type=FieldType.NUMBER),
+        ],
+        key_field="ticket",
+    )
+    rows: list[dict[str, Any]] = []
+    for n in range(count):
+        row: dict[str, Any] = {"ticket": f"T-{n:04d}"}
+        if n % 6:
+            row["status"] = ODD[n % len(ODD)]
+        if n % 3 == 1:
+            row["urgent"] = True
+        elif n % 3 == 2:
+            row["urgent"] = False
+        if n % 4:
+            row["points"] = n % 7
+        rows.append(row)
+    await db.write_rows(user_id, "Tickets", rows, writer=SYNC)
+    return created.id
+
+
+async def _real_count(collection_id: str) -> tuple[int, int]:
+    (row,) = await query_raw_with_schema(
+        'SELECT c."rowCount" AS stored, (SELECT count(*)::int FROM '
+        '{schema_prefix}"CollectionRow" r WHERE r."collectionId" = c."id") AS real '
+        'FROM {schema_prefix}"Collection" c WHERE c."id" = $1',
+        collection_id,
+    )
+    return row["stored"], row["real"]
+
+
+async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
+    user_id: str, monkeypatch: pytest.MonkeyPatch
+):
+    collection_id = await _tickets(user_id, 12)
+    page = await db.query_rows(user_id, collection_id, RowQuery(limit=12))
+    doomed = [row.id for row in page.rows]
+    # Two writers, an add and a delete, open their transactions together; the
+    # pool may hold the rest back until one finishes.
+    barrier = asyncio.Barrier(2)
+    real_lock = db._lock
+    started: set[asyncio.Task] = set()
+
+    async def all_start_together(*args: Any, **kwargs: Any):
+        task = asyncio.current_task()
+        if task is not None and task not in started and len(started) < 2:
+            started.add(task)
+            await asyncio.wait_for(barrier.wait(), timeout=10)
+        return await real_lock(*args, **kwargs)
+
+    monkeypatch.setattr(db, "_lock", all_start_together)
+    await asyncio.wait_for(
+        asyncio.gather(
+            db.delete_rows(user_id, "Tickets", row_ids=doomed[:4], writer=SYNC),
+            *[
+                db.write_rows(
+                    user_id,
+                    "Tickets",
+                    [{"ticket": f"N-{batch}-{n}"} for n in range(5)],
+                    writer=SYNC,
+                )
+                for batch in range(3)
+            ],
+            db.delete_rows(user_id, "Tickets", row_ids=doomed[4:7], writer=SYNC),
+        ),
+        timeout=60,
+    )
+
+    assert await _real_count(collection_id) == (12 + 15 - 7, 12 + 15 - 7)
+    listed = await db.get_collection(user_id, collection_id)
+    assert listed is not None and listed.row_count == 20
+    await db.delete_collection(user_id, collection_id)
+    assert await Collection.prisma().find_unique(where={"id": collection_id}) is None
+
+
+async def _old_ids(collection_id: str, user_id: str, sql: str, *args: Any) -> set[str]:
+    found = await query_raw_with_schema(
+        'SELECT r."id" FROM {schema_prefix}"CollectionRow" r '
+        f'WHERE r."userId" = $1 AND r."collectionId" = $2 AND {sql}',
+        user_id,
+        collection_id,
+        *args,
+    )
+    return {row["id"] for row in found}
+
+
+async def _new_ids(user_id: str, collection_id: str, query: RowQuery) -> set[str]:
+    page = await db.query_rows(
+        user_id, collection_id, query.model_copy(update={"limit": 200})
+    )
+    return {row.id for row in page.rows}
+
+
+SELECT_OLD = """lower(r."data" ->> 'status') = lower($3)"""
+TICKED_OLD = """(CASE WHEN jsonb_typeof(r."data" -> 'urgent') = 'boolean'
+    THEN (r."data" ->> 'urgent')::boolean ELSE false END) = $3::boolean"""
+
+
+async def test_containment_finds_the_rows_the_old_equality_did(user_id: str):
+    collection_id = await _tickets(user_id, 90)
+
+    for option in ODD:
+        for op in ("is", "is_not"):
+            new = await _new_ids(
+                user_id,
+                collection_id,
+                RowQuery(conditions=[Condition(field="status", op=op, value=option)]),
+            )
+            old = await _old_ids(
+                collection_id,
+                user_id,
+                SELECT_OLD if op == "is" else f"NOT coalesce({SELECT_OLD}, false)",
+                option.upper() if option.isascii() else option,
+            )
+            assert new == old, (option, op)
+            assert new
+        chipped = await _new_ids(
+            user_id, collection_id, RowQuery(chips={"status": [option, ODD[0]]})
+        )
+        assert chipped == await _old_ids(
+            collection_id,
+            user_id,
+            f"({SELECT_OLD} OR lower(r.\"data\" ->> 'status') = lower($4))",
+            option,
+            ODD[0],
+        )
+    for flag in (True, False):
+        for op in ("is", "is_not"):
+            new = await _new_ids(
+                user_id,
+                collection_id,
+                RowQuery(conditions=[Condition(field="urgent", op=op, value=flag)]),
+            )
+            old = await _old_ids(
+                collection_id,
+                user_id,
+                TICKED_OLD if op == "is" else f"NOT coalesce({TICKED_OLD}, false)",
+                "true" if flag else "false",
+            )
+            assert new == old, (flag, op)
+            assert new
+
+
+@pytest.mark.parametrize(
+    "sort",
+    [None, Sort(field="points"), Sort(field="points", direction="desc")],
+    ids=["newest first", "points up", "points down"],
+)
+async def test_a_cursor_visits_every_row_once_while_rows_are_added(
+    user_id: str, sort: Sort | None
+):
+    collection_id = await _tickets(user_id, 130)
+    before = {
+        row.id
+        for row in (
+            await db.query_rows(user_id, collection_id, RowQuery(limit=200))
+        ).rows
+    }
+    seen: list[str] = []
+    cursor: str | None = None
+    for turn in range(10):
+        page = await db.query_rows(
+            user_id, collection_id, RowQuery(sort=sort, limit=50, cursor=cursor)
+        )
+        seen += [row.id for row in page.rows]
+        await db.write_rows(
+            user_id,
+            "Tickets",
+            [{"ticket": f"late-{turn}-{n}", "points": n} for n in range(3)],
+            writer=SYNC,
+        )
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+
+    assert len(seen) == len(set(seen))
+    assert before <= set(seen)
+
+
+async def test_a_cursor_from_another_order_is_refused(user_id: str):
+    collection_id = await _tickets(user_id, 60)
+    page = await db.query_rows(user_id, collection_id, RowQuery(limit=50))
+    assert page.next_cursor is not None
+
+    with pytest.raises(db.CollectionError, match="another sort order"):
+        await db.query_rows(
+            user_id,
+            collection_id,
+            RowQuery(sort=Sort(field="points"), cursor=page.next_cursor),
+        )
+    with pytest.raises(db.CollectionError, match="isn't one this list gave"):
+        await db.query_rows(user_id, collection_id, RowQuery(cursor="not-a-cursor"))
+
+
+async def test_the_gin_index_serves_a_status_filter(user_id: str):
+    collection_id = await _tickets(user_id, 30)
+    listed = await db.get_collection(user_id, collection_id)
+    assert listed is not None
+    params = Params(user_id, collection_id)
+    where = where_clause(
+        FieldSet(listed.fields),
+        RowQuery(conditions=[Condition(field="status", op="is", value="plain")]),
+        params,
+    )
+
+    # The condition alone: with a few rows the planner rightly prefers the
+    # collection's btree index, so this shows the GIN index can serve it.
+    condition = where.split(" AND ", 2)[2]
+    async with transaction() as tx:
+        await tx.execute_raw("SET LOCAL enable_seqscan = off")
+        plan = await query_raw_with_schema(
+            f'EXPLAIN SELECT r."id" FROM {{schema_prefix}}"CollectionRow" r '
+            f"WHERE $1::text IS NOT NULL AND $2::text IS NOT NULL AND {condition}",
+            *params.values,
+            client=tx,
+        )
+
+    assert any("CollectionRow_data_idx" in line["QUERY PLAN"] for line in plan)
+
+
+async def test_the_export_streams_every_row_a_page_at_a_time(user_id: str):
+    collection_id = await _tickets(user_id, 450)
+    listed = await db.get_collection(user_id, collection_id)
+    assert listed is not None
+
+    chunks = [chunk async for chunk in csv_pages(user_id, listed)]
+
+    lines = "".join(chunks).splitlines()
+    assert len(chunks) == 1 + 3
+    assert lines[0] == "ticket,status,urgent,points"
+    assert sorted(line.split(",")[0] for line in lines[1:]) == [
+        f"T-{n:04d}" for n in range(450)
+    ]
+
+
+async def test_summarize_counts_and_groups_without_paging(user_id: str):
+    await _tickets(user_id, 70)
+    args = {
+        "collection": "Tickets",
+        "find": {"op": "sum", "field": "points", "group_by": "status"},
+    }
+
+    total = await collections_tool._summarize(
+        user_id,
+        {
+            "collection": "Tickets",
+            "find": {
+                "op": "count",
+                "conditions": [{"field": "urgent", "op": "is", "value": True}],
+            },
+        },
+        "",
+        "session",
+    )
+    grouped = await collections_tool._summarize(user_id, args, "", "session")
+
+    assert getattr(total, "value") == len([n for n in range(70) if n % 3 == 1])
+    assert getattr(grouped, "groups") == await db.group_rows(
+        user_id, "Tickets", "status", Aggregate(op="sum", field="points")
+    )
+    assert getattr(grouped, "groups")

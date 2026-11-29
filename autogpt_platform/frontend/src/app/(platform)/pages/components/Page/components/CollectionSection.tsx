@@ -103,6 +103,7 @@ function SectionBody({ section, live }: Props) {
             columns={section.columns}
             rows={section.rows}
             total={section.total}
+            nextCursor={section.next_cursor ?? null}
             filter={section.filter ?? []}
             sort={section.sort ?? null}
             readOnly={section.read_only || !live}

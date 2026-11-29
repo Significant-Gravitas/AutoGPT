@@ -15,10 +15,9 @@ from prisma.models import Collection, CollectionRow, CollectionRowLink
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson
 
-from . import computed, history
+from . import computed, history, limits
 from .fields import FieldSet, coerce, key_text, stored_fields
 from .model import (
-    MAX_ROWS,
     CollectionError,
     CollectionField,
     FieldSpec,
@@ -309,11 +308,12 @@ async def _add_by_key(
         raise CollectionError(
             f"'{target.name}' has no key field, so a missing row can't be added to it"
         )
-    count = await CollectionRow.prisma(tx).count(where={"collectionId": target.id})
-    if count >= MAX_ROWS:
-        raise CollectionError(
-            f"'{target.name}' holds the most rows a collection takes ({MAX_ROWS:,})"
-        )
+    current = await Collection.prisma(tx).find_unique(where={"id": target.id})
+    limits.refuse_when_full(
+        target.name,
+        current.rowCount if current else 0,
+        await limits.user_rows(tx, target.userId),
+    )
     data = json.dumps({key_field.name: coerce(key_field, key)})
     # ON CONFLICT, not a create: a unique violation would abort the transaction.
     await execute_raw_with_schema(
