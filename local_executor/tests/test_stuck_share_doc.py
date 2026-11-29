@@ -14,6 +14,10 @@ The numbers, not the sentences they are in: each is read out of the
 statement that gives it, as digits or as a word, and compared as a number.
 The checks used to look for whole phrases, so a sentence put another way
 failed them with every number in it still right.
+
+Each number by what it counts, all the same. Where a statement gives more
+than one, each is read from the part of it that says what it is: two right
+numbers given to each other's things are a wrong statement.
 """
 
 from __future__ import annotations
@@ -85,6 +89,26 @@ def _statement(text: str, *about: str) -> str:
     ]
     assert len(found) == 1, (about, found)
     return found[0]
+
+
+def _part(statement: str, *about: str) -> str:
+    """The one part of `statement`, between its commas and colons, that has
+    each of `about`: what one of its numbers is said of."""
+    found = [
+        part
+        for part in re.split(r"[,:]\s+", statement)
+        if all(words.lower() in part.lower() for words in about)
+    ]
+    assert len(found) == 1, (about, found)
+    return found[0]
+
+
+def _the_number(pattern: str, text: str) -> int:
+    """The number that stands where `pattern`'s group does in `text`."""
+    found = re.search(pattern, text, re.IGNORECASE)
+    assert found is not None, (pattern, text)
+    (number,) = _numbers(found.group(1))
+    return number
 
 
 def _list_item(text: str, *about: str) -> str:
@@ -166,9 +190,11 @@ def test_the_section_gives_the_codes_numbers() -> None:
     assert _numbers(_statement(section, "for a slot", "`SHIM_OVERLOADED`")) == [
         int(daemon_module.MACHINE_WORK_WAIT_SECONDS)
     ]
-    assert sorted(_numbers(_statement(section, "let go"))) == sorted(
-        [PLATFORM_REPLY_SECONDS, int(daemon_module.DISPATCH_DRAIN_SECONDS)]
-    )
+    # Two waits in one statement: the platform's for the reply, and the
+    # session's end for its requests.
+    let_go = _statement(section, "let go")
+    assert _numbers(_part(let_go, "platform waits")) == [PLATFORM_REPLY_SECONDS]
+    assert _numbers(_part(let_go, "let go")) == [int(daemon_module.DISPATCH_DRAIN_SECONDS)]
 
 
 def test_the_section_gives_pythons_numbers_for_the_worker_threads(
@@ -202,13 +228,19 @@ def test_the_section_gives_pythons_numbers_for_the_worker_threads(
     assert hasattr(os, "process_cpu_count") is (sys.version_info[:2] >= since)
 
     # What the held threads leave of a small computer's: the slots, the
-    # computer's cores, its threads, and the threads less the slots.
-    left = sorted(_numbers(_statement(_section(), "held threads leave")))
-    assert left in [
-        sorted([slots, cores, threads, threads - slots])
-        for cores in set(left)
-        for threads in [_worker_threads(cores, monkeypatch)]
-    ], left
+    # computer's cores, how many of its threads are left, and how many it
+    # has. Each by where it stands: the count that goes with "-core" is the
+    # cores, and the one after "leave" is what is left.
+    leave = _statement(_section(), "held threads leave")
+    assert _numbers(_part(leave, "default")) == [slots]
+    of_a_computer = _part(leave, "held threads leave")
+    small = _the_number(r"(\S+)-core", of_a_computer)
+    left = _the_number(r"\bleave (\S+)", of_a_computer)
+    it_has = _numbers(of_a_computer)
+    for told_apart in (small, left):
+        it_has.remove(told_apart)
+    assert it_has == [_worker_threads(small, monkeypatch)], of_a_computer
+    assert left == it_has[0] - slots, of_a_computer
 
 
 def test_the_section_says_what_is_refused_and_what_still_works() -> None:
@@ -218,8 +250,8 @@ def test_the_section_says_what_is_refused_and_what_still_works() -> None:
     assert "`SHIM_OVERLOADED` (`details.max_concurrent`)" in section
     assert "the control connection" in section and "`COMPUTER_TOOL_CALL`s" in section
     # The platform's wait for the reply frees none of what is held.
-    waited = _statement(section, "waits for the reply")
-    assert PLATFORM_REPLY_SECONDS in _numbers(waited) and "free none" in waited
+    waited = _part(_statement(section, "waits for the reply"), "waits for the reply")
+    assert _numbers(waited) == [PLATFORM_REPLY_SECONDS] and "free none" in waited
 
 
 def test_the_section_says_what_the_person_does() -> None:

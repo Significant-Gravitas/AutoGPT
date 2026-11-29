@@ -432,7 +432,8 @@ async def test_requests_waiting_for_a_thread_leave_nothing_on_the_looks_workers(
     assert await asyncio.wait_for(holding, timeout=WITHIN) == "back"
     # And a look is still taken up once its worker returns.
     assert await checks.run("/home/me", lambda: "there", deadline=await _by(WITHIN)) == "there"
-    assert checks.stuck() == 0
+    # The worker given up on returns in its own time.
+    await _until(lambda: checks.stuck() == 0)
 
 
 async def test_a_look_that_fails_after_it_was_given_up_on_is_not_left_unretrieved(

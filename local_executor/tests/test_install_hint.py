@@ -32,6 +32,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -259,16 +260,48 @@ DRIVER = "cua-driver"
 OTHER_DRIVER_VERSION = "0.1.0"
 
 
+# The first pipx that reads PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE. An older
+# one upgrades its own pip from the index first, which the test shuts off,
+# and fails there, before the hint is ever run.
+PIPX_AT_LEAST = (1, 13, 0)
+
+
+def _pipx_version(said: str) -> tuple[int, ...]:
+    """The numbers of what `pipx --version` printed."""
+    return tuple(int(number) for number in re.findall(r"\d+", said)[:3])
+
+
 def _pipx() -> str:
     """The pipx to run, or a skip. Not a skip on GitHub's runners, which
     all have pipx: there the test must run, on each OS, and a runner
-    without pipx is a failure to look into, not a test quietly left out."""
+    without pipx, or with one too old for the test, is a failure to look
+    into, not a test quietly left out."""
+
+    def left_out(why: str) -> NoReturn:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail(f"{why} on this runner; the hint can't be checked against it")
+        pytest.skip(f"{why} here (CI runs this on every OS)")
+
     pipx = shutil.which("pipx")
     if pipx is None:
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            pytest.fail("pipx is not on PATH on this runner; the hint can't be checked against it")
-        pytest.skip("pipx is not installed here (CI runs this on every OS)")
+        left_out("pipx is not on PATH")
+    said = subprocess.run(
+        [pipx, "--version"], capture_output=True, text=True, encoding="utf-8", check=True
+    ).stdout.strip()
+    if _pipx_version(said) < PIPX_AT_LEAST:
+        wanted = ".".join(map(str, PIPX_AT_LEAST))
+        left_out(f"pipx {said} is older than {wanted}, the first this test can run offline with")
     return pipx
+
+
+@pytest.mark.parametrize(
+    ("said", "new_enough"),
+    [("1.13.0", True), ("1.19.2", True), ("2.0.0", True), ("1.12.9", False), ("1.8.0", False)],
+)
+def test_a_pipx_too_old_for_the_test_is_told_from_one_that_is_not(
+    said: str, new_enough: bool
+) -> None:
+    assert (_pipx_version(said) >= PIPX_AT_LEAST) is new_enough
 
 
 def _normal(name: str) -> str:
