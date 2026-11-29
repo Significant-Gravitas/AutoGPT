@@ -22,12 +22,15 @@ import CredentialsProvider, {
   CredentialsProvidersContext,
 } from "@/providers/agent-credentials/credentials-provider";
 import {
+  act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
@@ -376,6 +379,9 @@ function setup({
     ),
   );
 
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <>
       <CredentialsProvider>
@@ -389,9 +395,16 @@ function setup({
       </CredentialsProvider>
       <Toaster />
     </>,
+    { queryClient },
   );
 
-  return { executeBodies, runRequests, graphReads, scheduleBodies };
+  return {
+    executeBodies,
+    runRequests,
+    graphReads,
+    scheduleBodies,
+    queryClient,
+  };
 }
 
 // Shows once the user's saved keys, which a rerun checks, have loaded. The
@@ -455,6 +468,94 @@ test("rerunning a task whose key was deleted sends nothing, names the key and op
   expect(isDisabled("Start Task", form)).toBe(true);
   expect(runRequests).toHaveLength(0);
   expect(screen.queryByText("Failed to start run")).toBeNull();
+});
+
+// The run's actions sit in the page below the lg breakpoint (1024 px) and in a
+// column beside it above it, as when a tablet turns or a window is resized
+const innerWidthDescriptor = Object.getOwnPropertyDescriptor(
+  window,
+  "innerWidth",
+);
+
+function setWindowWidth(width: number) {
+  act(() => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: width,
+    });
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+// Puts window.innerWidth back as it was, its own property or not
+function restoreWindowWidth() {
+  act(() => {
+    if (innerWidthDescriptor) {
+      Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
+    } else {
+      Reflect.deleteProperty(window, "innerWidth");
+    }
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+test("the rerun form stays open, with what was typed in it, as the window narrows past the lg breakpoint and widens again", async () => {
+  try {
+    setup();
+    await waitForRunView();
+    await rerun();
+    const form = await screen.findByRole("dialog", { name: "Rerun task" });
+    const topic = await within(form).findByDisplayValue("news");
+    await userEvent.clear(topic);
+    await userEvent.type(topic, "weather");
+
+    setWindowWidth(800);
+    const narrow = await screen.findByRole("dialog", { name: "Rerun task" });
+    expect(await within(narrow).findByDisplayValue("weather")).toBeDefined();
+
+    setWindowWidth(1280);
+    const wide = await screen.findByRole("dialog", { name: "Rerun task" });
+    expect(await within(wide).findByDisplayValue("weather")).toBeDefined();
+  } finally {
+    restoreWindowWidth();
+  }
+});
+
+test("a Create Template dialog open on one task closes when another task is shown, and opens again empty", async () => {
+  setup({
+    savedCredentials: () => [PLATFORM_KEY, USED_KEY, OTHER_KEY],
+    withLaterRun: true,
+  });
+  await waitForRunView();
+  // Both tasks read once, so switching between them shows no loading state,
+  // which would unmount the dialog by itself
+  await showTask(LATER_RUN_ID);
+  await showTask(RUN_ID);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save task as template" }),
+  );
+  const dialog = await screen.findByRole("dialog", {
+    name: "Create Template",
+  });
+  await userEvent.type(within(dialog).getByLabelText("Name"), "Morning digest");
+
+  // Another task is shown, as by the browser's back button, while the dialog
+  // for the first one is open
+  fireEvent.click(screen.getByTestId(`library-run-item-${LATER_RUN_ID}`));
+
+  expect(await screen.findByText(`Output of ${LATER_RUN_ID}`)).toBeDefined();
+  expect(screen.queryByRole("dialog", { name: "Create Template" })).toBeNull();
+
+  // Back on the first task the dialog stays closed, and opens again empty
+  await showTask(RUN_ID);
+  expect(screen.queryByRole("dialog", { name: "Create Template" })).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Save task as template" }),
+  );
+  const reopened = await screen.findByRole("dialog", {
+    name: "Create Template",
+  });
+  expect(within(reopened).getByLabelText("Name")).toHaveProperty("value", "");
 });
 
 test("closing the rerun form sends nothing, and Rerun opens it again without the earlier pick", async () => {
@@ -749,7 +850,7 @@ describe("a refusal that comes back before the page has loaded the user's keys",
       await readHeld;
       return [PLATFORM_KEY, OTHER_KEY];
     });
-    setup({
+    const { queryClient } = setup({
       savedCredentials: keys.savedCredentials,
       answerRun: refusedOverCredentials(`Unknown credentials #${USED_KEY.id}`),
     });
@@ -758,8 +859,8 @@ describe("a refusal that comes back before the page has loaded the user's keys",
     await keys.pressRerun();
 
     await waitFor(() => expect(keys.readsAfterRerun()).toBe(1));
-    // Long enough for the refused request to settle: only the read holds it
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Once the refused run request has settled, only the read holds Rerun
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(isDisabled("Rerun task", document.body)).toBe(true);
     answerRead?.();
     expect(
