@@ -435,9 +435,16 @@ async def _execute_graph(**kwargs):
     except GraphNotInLibraryError as e:
         await _handle_graph_not_available(e, args, start_time)
     except GraphValidationError as e:
-        # A removed key or inputs that no longer pass: kept, like the skips
-        # below, and its owner is told once (#17245).
-        await schedule_skips.skip_invalid_run(args, e)
+        if e.credentials_lookup_failed:
+            # The owner's keys couldn't be read, so none is known to be
+            # unusable: the run fails this attempt as any other error does,
+            # and the next tick tries again. Telling the owner to fix a key
+            # here would be wrong about one that works.
+            _log_failed_run(args, start_time, e)
+        else:
+            # A removed key or inputs that no longer pass: kept, like the
+            # skips below, and its owner is told once (#17245).
+            await schedule_skips.skip_invalid_run(args, e)
     except BlockDisabledError as e:
         await schedule_skips.skip_run_of_disabled_step(args, e)
     except ExpertRunPausedError as e:
@@ -467,11 +474,17 @@ async def _execute_graph(**kwargs):
             "expert unavailable"
         )
     except Exception as e:
-        elapsed = asyncio.get_event_loop().time() - start_time
-        logger.error(
-            f"Error executing graph {args.graph_id} after {elapsed:.2f}s: "
-            f"{type(e).__name__}: {e}"
-        )
+        _log_failed_run(args, start_time, e)
+
+
+def _log_failed_run(
+    args: "GraphExecutionJobArgs", start_time: float, error: Exception
+) -> None:
+    elapsed = asyncio.get_event_loop().time() - start_time
+    logger.error(
+        f"Error executing graph {args.graph_id} after {elapsed:.2f}s: "
+        f"{type(error).__name__}: {error}"
+    )
 
 
 def execute_held_wake(user_id: str, session_id: str):

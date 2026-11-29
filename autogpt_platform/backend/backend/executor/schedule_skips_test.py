@@ -1374,6 +1374,43 @@ async def test_a_skip_whose_call_never_answers_ends_at_its_deadline(
         assert alerts.live() == raised
 
 
+@pytest.mark.parametrize("lookup_failed", [True, False])
+@pytest.mark.asyncio
+async def test_a_key_store_that_cannot_be_read_skips_nothing_and_tells_no_one(
+    alerts, scheduler, mocker: MockerFixture, caplog, lookup_failed: bool
+):
+    """The store, or the call to it, failed at fire time, so no key is known
+    to be unusable: the run fails that attempt, logged as an error, and the
+    next tick tries again, with no notice and no alert. The same message from
+    a store that answered is a key the run can't use, and its owner is told."""
+    failure = GraphValidationError(
+        "Workflow validation failed: 1 issues on 1 nodes",
+        node_errors={
+            "node-1": {
+                "unreal_speech_credentials": "Credentials not available: "
+                "the database manager is unreachable"
+            }
+        },
+        credentials_lookup_failed=lookup_failed,
+    )
+    _the_jobs_run(mocker, fails=failure)
+
+    with caplog.at_level(logging.ERROR, logger=_SCHEDULER):
+        await _execute_graph(**_fired(scheduler).model_dump(mode="json"))
+
+    notice = _notice(scheduler)
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    if lookup_failed:
+        assert notice is None
+        alerts.raise_alert_condition.assert_not_awaited()
+        [logged] = errors
+        assert "the database manager is unreachable" in logged.getMessage()
+    else:
+        assert notice is not None and notice.problem == "key_unusable"
+        assert alerts.live() == [_key(notice)]
+        assert errors == []
+
+
 def test_a_skip_that_gets_no_answer_at_all_still_ends_inside_a_minute():
     """A skip makes at most five calls about its notice (an owed release, a
     run lookup, the mark, the raise and the confirm), and a minute is a

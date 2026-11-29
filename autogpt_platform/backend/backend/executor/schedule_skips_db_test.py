@@ -149,16 +149,44 @@ async def test_a_schedule_whose_key_was_removed_is_kept_and_its_owner_told_once(
             ]
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_store_that_cannot_be_read_at_fire_time_tells_no_one(
+    server: SpinTestServer,
+):
+    """The store, or the call to it, fails as the run fires: no key is known
+    to be unusable, so the run fails that attempt and the schedule waits for
+    its next tick, with no notice and no alert. The key was fine all along:
+    once the store answers, the run starts."""
+    async with _a_schedule_on_a_key(server) as (owner, graph, schedule, _, _):
+        unreachable = ConnectionError("the database manager is unreachable")
+        with patch.object(
+            IntegrationCredentialsStore,
+            "get_all_creds",
+            AsyncMock(side_effect=unreachable),
+        ):
+            await _fire(owner, graph)
+
+        [kept] = await _schedules(owner, graph)
+        assert kept.id == schedule.id and kept.runs_skipped is None
+        assert await _alerts(owner) == []
+        assert await get_graph_executions(graph_id=graph.id, user_id=owner) == []
+
+        await _fire(owner, graph)
+
+        [run] = await get_graph_executions(graph_id=graph.id, user_id=owner)
+        assert run.trigger_ref == schedule.id
+
+
 @pytest.mark.parametrize("confirm", ["answers", "fails", "is never sent"])
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_run_that_starts_again_keeps_the_alert_from_being_sent(
     server: SpinTestServer, confirm: str
 ):
-    """The key comes back (a store that couldn't be read, say), and the next
-    run starts and releases the notice. The alert still waiting out its
-    debounce is never sent: the alert pass finds the run, and the notice
-    released, and resolves it. So too after a skipped run whose confirm failed,
-    or that the scheduler stopped under before its confirm."""
+    """The key comes back (added again, say), and the next run starts and
+    releases the notice. The alert still waiting out its debounce is never
+    sent: the alert pass finds the run, and the notice released, and resolves
+    it. So too after a skipped run whose confirm failed, or that the scheduler
+    stopped under before its confirm."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         key = schedule.input_credentials[field]
         stored_key = await store.get_creds_by_id(owner, key.id)

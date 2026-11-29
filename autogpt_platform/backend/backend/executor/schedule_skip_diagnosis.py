@@ -60,8 +60,9 @@ def diagnose_invalid_run(error: GraphValidationError) -> SkipDiagnosis:
         problem = "key_unusable"
     else:
         problem = "inputs_invalid"
-    # Fields, not messages: a key store that can't be read puts its own
-    # error text in the message, which differs on every run.
+    # Fields, not messages: a message's wording, which another release can
+    # change, doesn't make the same problem news. A key store that couldn't
+    # be read never gets here (``credentials_lookup_failed``).
     fields = [f"{node_id}/{field}" for node_id, field, _ in failing]
     return SkipDiagnosis(
         problem=problem,
