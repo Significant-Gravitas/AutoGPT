@@ -117,7 +117,7 @@ async def test_suppressed_trial_mail_uses_shared_retry_and_dlq(
             "generate_preference_link",
             return_value="https://example.com/prefs",
         ),
-        patch.object(delivery.asyncio, "sleep", AsyncMock()) as sleep,
+        patch.object(delivery, "sleep", AsyncMock()) as sleep,
         patch("backend.notifications.trial.release_claim", AsyncMock()) as release,
         patch(
             "backend.notifications.trial.queue_notification_async", AsyncMock()

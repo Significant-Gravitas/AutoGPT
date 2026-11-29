@@ -101,7 +101,7 @@ async function createWorkflow(page: Page, name: string): Promise<Workflow> {
 }
 
 // AgentInput "note" -> AgentOutput "reply".
-function echoGraph(name: string) {
+export function echoGraph(name: string) {
   return {
     name,
     description: "Made by the Library organization journey",

@@ -13,6 +13,7 @@ import {
 import { http, HttpResponse } from "msw";
 import { describe, expect, test } from "vitest";
 import { SelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/SelectedRunActions";
+import { useSelectedRunActions } from "../components/NewAgentLibraryView/components/selected-views/SelectedRunView/components/SelectedRunActions/useSelectedRunActions";
 import { SelectedScheduleView } from "../components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/SelectedScheduleView";
 import { ScheduleActionsDropdown } from "../components/NewAgentLibraryView/components/sidebar/SidebarRunsList/components/ScheduleActionsDropdown";
 
@@ -104,7 +105,7 @@ const surfaces = [
     show() {
       render(
         <>
-          <SelectedRunActions agent={agent} run={pastRun} />
+          <PastRunActions />
           <Toaster />
         </>,
       );
@@ -116,6 +117,16 @@ const surfaces = [
     },
   },
 ];
+
+// The run's view holds the actions' state; its buttons are what a test clicks
+function PastRunActions() {
+  const actions = useSelectedRunActions({
+    agentGraphId: agent.graph_id,
+    run: pastRun,
+    agent,
+  });
+  return <SelectedRunActions agent={agent} run={pastRun} actions={actions} />;
+}
 
 // Answers the run request only when the test says so, so it can look at
 // the page while the request is still on its way.

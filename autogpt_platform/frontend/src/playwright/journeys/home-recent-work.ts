@@ -13,7 +13,24 @@ import { type Agent, openRunDialog } from "./typed-inputs";
 // the builder's Save sends, run and scheduled from its Library page the way a
 // person does, then read off Home's Recent work card.
 
-const STORE_VALUE_BLOCK_ID = "1ff065e9-88e8-4358-9d82-8dc91f622ba9";
+/** A one-step workflow's step: a block and the inputs it is saved with. */
+interface Step {
+  blockID: string;
+  inputs: Record<string, unknown>;
+}
+
+// Store Value: a step that always succeeds.
+const STORE_VALUE: Step = {
+  blockID: "1ff065e9-88e8-4358-9d82-8dc91f622ba9",
+  inputs: { input: "done" },
+};
+
+/** Get List Item past the end of a one-item list: a step that always fails.
+ * A failed step doesn't fail its run, which completes with errors. */
+export const FAILING_STEP: Step = {
+  blockID: "262ca24c-1025-43cf-a578-534e23234e97",
+  inputs: { list: ["only"], index: 5 },
+};
 
 // Longer than Home's own 5 s wait on the scheduler
 // (`schedule_read_timeout_seconds`), so a slow answer still counts as one.
@@ -40,10 +57,12 @@ interface HomeDashboard {
   } | null;
 }
 
-/** Saves a one-step workflow (Store Value, no inputs) as the builder does. */
+/** Saves a one-step workflow with no inputs, Store Value unless given another
+ * step, as the builder does. */
 export async function createWorkflow(
   page: Page,
   prefix: string,
+  step: Step = STORE_VALUE,
 ): Promise<Workflow> {
   const name = createUniqueAgentName(prefix);
   const response = await page.request.post("/api/proxy/api/internal/graphs", {
@@ -51,13 +70,13 @@ export async function createWorkflow(
       source: "builder",
       graph: {
         name,
-        description: "Stores a value, for the Home recent work journey",
+        description: "One step, for the Home recent work journey",
         is_active: true,
         nodes: [
           {
-            id: "store",
-            block_id: STORE_VALUE_BLOCK_ID,
-            input_default: { input: "done" },
+            id: "step",
+            block_id: step.blockID,
+            input_default: step.inputs,
             metadata: { position: { x: 0, y: 0 } },
             input_links: [],
             output_links: [],
@@ -250,8 +269,9 @@ export function runRow(group: Locator, runID: string) {
   return group.locator(`a[href$="activeItem=${runID}"]`);
 }
 
-/** Whether Home marks the run failed. A failed run's row says "Failed"; a
- * row has no mark for any other status. */
+/** Whether Home marks the run failed. A failed run's row says "Failed"; one
+ * whose steps failed says how many instead, and a plain completion has no
+ * mark. */
 export async function markedFailedOnHome(row: Locator) {
   return (await row.getByText("Failed", { exact: true }).count()) > 0;
 }
