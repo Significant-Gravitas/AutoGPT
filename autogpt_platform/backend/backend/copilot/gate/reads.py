@@ -291,9 +291,8 @@ async def screen_read(
             return None
         assert user_id is not None
         try:
-            # Not in a thread: ``typed_words`` imports ``copilot.service``
-            # lazily, and that import deadlocks against one in flight on the
-            # loop. The budget bounds the work instead.
+            # On the loop: the budget bounds it, and a thread would run
+            # ``typed_words``'s lazy ``copilot.service`` import in a worker.
             own = own_words(session, args if as_written is None else as_written)
         except Exception:
             # A stored call this cannot read costs the exclusion, not the read.
