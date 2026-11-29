@@ -104,6 +104,16 @@ describe("maskRecordedRequest", () => {
     );
   });
 
+  it("leaves out a body past 64 KB, whatever it holds", () => {
+    const masked = maskRecordedRequest(
+      request({
+        responseBody: JSON.stringify({ rows: "a".repeat(64 * 1024) }),
+      }),
+    );
+
+    expect(masked.responseBody).toBe(REDACTED);
+  });
+
   it("keeps every other part of the request", () => {
     const plain = request({
       requestBody: JSON.stringify({ name: "My workflow" }),
@@ -113,14 +123,14 @@ describe("maskRecordedRequest", () => {
     expect(maskRecordedRequest(plain)).toEqual(plain);
   });
 
-  // The body of posthog-js's longest property, with no address in it: the
-  // address check this first had took seconds on it.
+  // A long body with no address in it, which a check that reads it from
+  // every position would take seconds on.
   it(
     "checks a long body in under a second",
     () => {
       const long = request({
         method: "POST",
-        requestBody: JSON.stringify({ note: "a".repeat(LONGEST_PROPERTY) }),
+        requestBody: JSON.stringify({ note: "a".repeat(60_000) }),
       });
 
       expect(fastestTryMs(() => maskRecordedRequest(long))).toBeLessThan(
@@ -202,8 +212,8 @@ describe("maskRecordedAttribute", () => {
     expect(maskRecordedAttribute(name, value)).toBe(value);
   });
 
-  // posthog-js's longest property, a URL whose value holds no address: the
-  // address check this first had took seconds on it.
+  // posthog-js's longest property, a URL whose value holds no address, which
+  // a check that reads it from every position would take seconds on.
   it(
     "checks a long attribute in under a second",
     () => {

@@ -5,7 +5,8 @@ import type { CapturedNetworkRequest } from "posthog-js";
 // posthog-js filters a recorded request's bodies itself only when no mask
 // function is set, so this one filters them as it would, and more: a body
 // that may hold a credential, a long number such as a card's, or an email
-// address (one a person typed into a form, or their account's) is left out.
+// address (one a person typed into a form, or their account's) is left out,
+// and so is one past 64 KB.
 // These checks catch harmless bodies too (any "auth", any id of nine digits),
 // which only costs a replay detail. Any other body keeps its text with the
 // secrets its URLs carry masked, such as a share's link in a response.
@@ -18,6 +19,9 @@ const LONG_NUMBER = /\d(?:[ -]?\d){8,}/;
 const NOT_URL_ATTRIBUTES = new Set(["class", "style", "_cssText"]);
 // A file inlined in the markup (an image's `data:` source).
 const INLINE_FILE = /^\s*data:/i;
+// Masking a longer body would hold the page's main thread for longer than a
+// replay detail is worth.
+const LONGEST_BODY = 64 * 1024;
 
 /**
  * Session replay's `maskCapturedNetworkRequestFn`. posthog-js passes it every
@@ -64,6 +68,7 @@ function maskHeaders(headers: CapturedNetworkRequest["requestHeaders"]) {
 function maskBody(body: string | null | undefined) {
   if (!body) return body;
   if (
+    body.length > LONGEST_BODY ||
     BODY_CREDENTIAL.test(body) ||
     LONG_NUMBER.test(body) ||
     holdsEmailAddress(body)
