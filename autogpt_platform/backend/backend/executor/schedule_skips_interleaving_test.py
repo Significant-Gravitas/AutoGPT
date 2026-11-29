@@ -663,7 +663,8 @@ async def test_a_stuck_caller_fails_its_seed_rather_than_holding_the_run(
         harness.spawn(never.wait())
 
         with pytest.raises(_Broken, match="seed 7.*0 is stuck"):
-            await harness.settle(0)
+            async with asyncio.timeout(10):
+                await harness.settle(0)
 
         never.set()
         await asyncio.wait(set(harness.tasks.values()), timeout=5)
