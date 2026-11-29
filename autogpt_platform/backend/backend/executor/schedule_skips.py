@@ -57,6 +57,10 @@ logger = logging.getLogger(__name__)
 # restart the alert engine's check still keeps the old alert from its owner,
 # but a skip of the same problem stays quiet until a run's release lands.
 _unreleased: dict[str, str] = {}
+# A bound, so a process that keeps failing to release can't grow it without
+# end. Far more schedules than one process holds release-owing at once; the
+# oldest evicted costs what a restart does: that schedule's next skip stays
+# quiet until a run's release lands.
 _UNRELEASED_KEPT = 10_000
 
 
@@ -77,9 +81,14 @@ async def skip_run_of_disabled_step(
 async def note_run_started(args: "GraphExecutionJobArgs") -> None:
     """A run started, so the notice is over: it is released, and a skip after
     it starts a new period. Best effort: a release that gets no answer is
-    owed, and the next skip sends it first."""
+    owed, and the next skip sends it first. A released notice is kept, so
+    each healthy run after one reads it; it has nothing left to release, and
+    sends nothing."""
     notice = args.runs_skipped
     if notice is None or args.schedule_id is None:
+        return
+    if notice.state == "released":
+        _unreleased.pop(args.schedule_id, None)  # Released already: owed no more.
         return
     try:
         await get_scheduler_client(should_retry=True).release_runs_skipped(

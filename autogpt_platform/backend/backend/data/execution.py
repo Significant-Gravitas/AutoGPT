@@ -838,8 +838,12 @@ async def get_schedules_run_since(
         schedule_id = row.get("scheduleId")
         created = (row.get("_max") or {}).get("createdAt")
         if schedule_id is not None and created is not None:
-            # Grouped results come back as the engine sends them: times as text.
-            latest[schedule_id] = datetime.fromisoformat(str(created))
+            # Grouped results come back as the engine sends them: times as
+            # text. The column is UTC, so a time without an offset is too.
+            parsed = datetime.fromisoformat(str(created))
+            latest[schedule_id] = (
+                parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            )
     return [
         schedule_id in latest and latest[schedule_id] > after
         for schedule_id, after in since

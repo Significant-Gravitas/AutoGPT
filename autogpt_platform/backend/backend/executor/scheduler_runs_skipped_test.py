@@ -401,6 +401,28 @@ def test_an_alert_check_the_database_cannot_answer_raises(tmp_path, runs):
         assert stored(scheduler).runs_skipped == _notice("told")
 
 
+@pytest.mark.parametrize("answer", ["answered", "no answer"])
+def test_the_run_lookup_is_timed_on_the_request(
+    tmp_path, runs, mocker: MockerFixture, answer
+):
+    """Its time, answered or not, lands on the request's Sentry transaction,
+    so a lookup nearing its limit shows there."""
+    if answer == "no answer":
+        runs.side_effect = ConnectionError("database manager out")
+    timing = mocker.spy(scheduler_module.tracing, "set_timing")
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _with_notice(scheduler, _notice("told"))
+
+        try:
+            scheduler.skipped_runs_alerts_current(USER, [_ref(), _ref("g2")])
+        except ConnectionError:
+            pass
+
+    [(name, milliseconds)] = [call.args for call in timing.call_args_list]
+    assert name == "schedule_skips.run_lookup_ms" and milliseconds >= 0
+
+
 def test_a_release_after_a_run_that_fails_is_owed_to_the_next_skip(
     tmp_path, runs, mocker: MockerFixture
 ):

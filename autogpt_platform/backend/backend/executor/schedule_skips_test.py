@@ -1081,6 +1081,27 @@ async def test_a_run_that_starts_releases_the_notice_and_its_alert_is_never_sent
 
 
 @pytest.mark.asyncio
+async def test_a_run_after_the_notice_was_released_makes_no_call(
+    alerts, scheduler, mocker: MockerFixture
+):
+    """A released notice is kept, so every healthy run after one reads it.
+    It has nothing left to release, so it sends nothing, and a release owed
+    for the schedule is owed no more."""
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+    await note_run_started(_fired(scheduler))
+    released = _notice(scheduler)
+    assert released is not None and released.state == "released"
+    schedule_skips.owe_release(SCHEDULE, released.generation)
+    release = mocker.spy(scheduler, "release_runs_skipped")
+
+    await note_run_started(_fired(scheduler))
+
+    assert release.call_count == 0
+    assert _notice(scheduler) == released
+    assert schedule_skips._unreleased == {}
+
+
+@pytest.mark.asyncio
 async def test_a_run_with_nothing_to_clear_costs_no_calls(alerts, mocker):
     client = MagicMock()
     mocker.patch(f"{_PATH}.get_scheduler_client", return_value=client)

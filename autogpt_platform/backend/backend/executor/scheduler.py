@@ -157,6 +157,7 @@ from backend.executor.jobstore import (
 )
 from backend.executor.schedule_index import ScheduleIndex, ScheduleIndexEntry
 from backend.executor.schedule_skip_notice import (
+    NoticeState,
     RunsSkipped,
     SkippedRunsView,
     skipped_runs_view,
@@ -175,7 +176,7 @@ from backend.monitoring import (
 from backend.monitoring.instrumentation import SCHEDULER_JOBS
 from backend.monitoring.no_plan_activity_monitor import report_no_plan_api_activity
 from backend.notifications.alert_causes import ScheduleSkippedAlertRef
-from backend.util import product_analytics
+from backend.util import product_analytics, tracing
 from backend.util.clients import (
     get_database_manager_async_client,
     get_database_manager_client,
@@ -3060,6 +3061,12 @@ def _refits(
     return input_data is not None or input_credentials is not None
 
 
+def _notice_state(notice: RunsSkipped | None) -> tuple[str, NoticeState] | None:
+    """What the notice's writes compare the stored notice by: its generation
+    and state."""
+    return None if notice is None else (notice.generation, notice.state)
+
+
 class _NoticeChange(BaseModel):
     """What a notice write does with the notice it read: answer without
     writing, or write *notice* (None drops it) and answer True once it lands."""
@@ -4423,12 +4430,6 @@ class Scheduler(AppService):
             fired.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
         )
 
-        def _notice_state(notice: RunsSkipped | None) -> tuple[str, str] | None:
-            """What the write compares the stored notice by."""
-            if notice is None:
-                return None
-            return notice.generation, notice.state
-
         def mark(info: GraphExecutionJobInfo) -> _NoticeChange:
             stored = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
             if _as_json(stored) != fired_fields:
@@ -4451,14 +4452,11 @@ class Scheduler(AppService):
 
         def confirm(info: GraphExecutionJobInfo) -> _NoticeChange:
             notice = info.runs_skipped
-            if (
-                notice is None
-                or notice.generation != generation
-                or notice.state == "released"
-            ):
-                return _NoticeChange(answer=False)
-            if notice.state == "told":
+            stored = _notice_state(notice)
+            if stored == (generation, "told"):
                 return _NoticeChange(answer=True)
+            if notice is None or stored != (generation, "raising"):
+                return _NoticeChange(answer=False)
             told = notice.model_copy(update={"state": "told"})
             return _NoticeChange(answer=True, write=True, notice=told)
 
@@ -4478,12 +4476,11 @@ class Scheduler(AppService):
 
         def release(info: GraphExecutionJobInfo) -> _NoticeChange:
             notice = info.runs_skipped
-            if notice is None:
+            stored = _notice_state(notice)
+            if stored is None or stored == (generation, "released"):
                 return _NoticeChange(answer=True)
-            if notice.generation != generation:
+            if notice is None or stored[0] != generation:
                 return _NoticeChange(answer=False)
-            if notice.state == "released":
-                return _NoticeChange(answer=True)
             released = notice.model_copy(update={"state": "released"})
             return _NoticeChange(answer=True, write=True, notice=released)
 
@@ -4539,14 +4536,24 @@ class Scheduler(AppService):
         """For each alert, whether a run of its schedule started since it was
         raised, from the executions the runs created. Raises when the database
         doesn't answer in time, so no alert is called current unasked; it is
-        a read, so it is cancelled there."""
-        return run_async(
-            get_database_manager_async_client().get_schedules_run_since(
-                user_id, [(alert.schedule_id, alert.raised_at) for alert in alerts]
-            ),
-            timeout=_RUN_LOOKUP_TIMEOUT_SECONDS,
-            cancel_on_timeout=True,
-        )
+        a read, so it is cancelled there. How long it took, answered or not,
+        goes on the request's Sentry transaction as
+        ``schedule_skips.run_lookup_ms``, so a lookup nearing its limit
+        shows there."""
+        started = time.monotonic()
+        try:
+            return run_async(
+                get_database_manager_async_client().get_schedules_run_since(
+                    user_id, [(alert.schedule_id, alert.raised_at) for alert in alerts]
+                ),
+                timeout=_RUN_LOOKUP_TIMEOUT_SECONDS,
+                cancel_on_timeout=True,
+            )
+        finally:
+            tracing.set_timing(
+                "schedule_skips.run_lookup_ms", (time.monotonic() - started) * 1000
+            )
+            tracing.set_data("schedule_skips.run_lookup_alerts", len(alerts))
 
     def _release_after_a_run(
         self, user_id: str, alert: ScheduleSkippedAlertRef

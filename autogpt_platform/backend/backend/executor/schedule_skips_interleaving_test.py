@@ -80,6 +80,11 @@ SCHEDULE = "sched-1"
 USER = "user-1"
 SEEDS = int(os.environ.get("SCHEDULE_SKIPS_SEEDS") or "40")
 STEPS = 40
+# How long a caller may take to reach its next gate or end, and the callers
+# to stop at the end. A step is a few calls on in-memory stores, so this is
+# far more than any takes: past it a caller is stuck (a lock never released,
+# a wait with nothing to end it), and the seed fails with its trace.
+STUCK_AFTER_S = 30
 ERRORS = {"removed": REMOVED, "inputs": REQUIRED}
 FINGERPRINTS = {name: diagnose_invalid_run(e).fingerprint for name, e in ERRORS.items()}
 _ACTOR: contextvars.ContextVar[int] = contextvars.ContextVar("actor")
@@ -514,10 +519,17 @@ class _Harness:
     async def settle(self, number: int) -> None:
         """Until *number* waits at a gate again, or ends."""
         task = self.tasks[number]
+        deadline = self.loop.time() + STUCK_AFTER_S
         while number not in self.parked and not task.done():
+            if self.loop.time() >= deadline:
+                raise self.broken(f"{number} is stuck: no gate reached, not ended")
             self.changed.clear()
             waiter = asyncio.ensure_future(self.changed.wait())
-            await asyncio.wait({waiter, task}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait(
+                {waiter, task},
+                timeout=deadline - self.loop.time(),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
             waiter.cancel()
         if self.violation is not None:
             raise self.violation
@@ -574,15 +586,26 @@ class _Harness:
             self.check_quiet()
         finally:
             # Stop every caller, and wait for all of them, their threads'
-            # calls on this loop included, so none outlives the test.
+            # calls on this loop included, so none outlives the test; within
+            # the deadline, so a stuck one fails it rather than holding it.
             self.stopped.update(self.tasks)
             while self.parked:
                 self.parked.popitem()[1].set_exception(_Stopped())
                 await asyncio.sleep(0)
-            await asyncio.gather(*self.tasks.values(), return_exceptions=True)
-            await asyncio.gather(
-                *(asyncio.wrap_future(f) for f in self.bridged), return_exceptions=True
+            waiting = {
+                *self.tasks.values(),
+                *(asyncio.wrap_future(f) for f in self.bridged),
+            }
+            ended, stuck = (
+                await asyncio.wait(waiting, timeout=STUCK_AFTER_S)
+                if waiting
+                else (set(), set())
             )
+            for future in ended:
+                if not future.cancelled():
+                    future.exception()  # Retrieved: what it raised is the run's.
+            if stuck:
+                raise self.broken(f"{len(stuck)} callers still running at the end")
 
     def check_quiet(self) -> None:
         """An alert still reaches its owner while it is pending, or sent and not
@@ -625,6 +648,25 @@ class _Harness:
         current = schedule_skipped_key(SCHEDULE, notice.generation)
         if current not in live or reaching - {current}:
             raise self.broken(f"alerts {sorted(reaching)} aren't just the notice's")
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_caller_fails_its_seed_rather_than_holding_the_run(
+    tmp_path, mocker: MockerFixture
+):
+    """A caller that neither reaches a gate nor ends (a deadlock, say) fails
+    the seed with its trace once ``STUCK_AFTER_S`` has passed."""
+    mocker.patch(f"{__name__}.STUCK_AFTER_S", 0.2)
+    with sqlite_scheduler(tmp_path) as real:
+        harness = _Harness(7, real, mocker)
+        never = asyncio.Event()
+        harness.spawn(never.wait())
+
+        with pytest.raises(_Broken, match="seed 7.*0 is stuck"):
+            await harness.settle(0)
+
+        never.set()
+        await asyncio.wait(set(harness.tasks.values()), timeout=5)
 
 
 @pytest.mark.parametrize("seed", range(SEEDS))

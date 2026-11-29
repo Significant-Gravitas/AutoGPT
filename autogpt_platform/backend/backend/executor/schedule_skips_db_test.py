@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from prisma.actions import AgentGraphExecutionActions
 from prisma.enums import AlertCause, AlertConditionStatus
 from prisma.models import AgentGraphExecution, AlertCondition
 from pydantic import SecretStr
@@ -55,11 +56,13 @@ def _no_owed_releases():
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_the_run_lookup_answers_each_schedule_in_one_read(
+    mocker,
     server: SpinTestServer,
 ):
-    """Several schedules in one call, each against its own time: a run after
-    the time counts, one before it doesn't, a schedule with no run is no
-    match, and another owner's runs never count."""
+    """Several schedules in one call, each against its own time, in one
+    grouped query: a run after the time counts, one before it doesn't, a
+    schedule with no run is no match, and another owner's runs never
+    count."""
     async with _a_schedule_on_a_key(server) as (owner, graph, schedule, field, store):
         await _fire(owner, graph)
         [run] = await get_graph_executions(graph_id=graph.id, user_id=owner)
@@ -71,6 +74,7 @@ async def test_the_run_lookup_answers_each_schedule_in_one_read(
             started + timedelta(seconds=1),
         )
 
+        grouped = mocker.spy(AgentGraphExecutionActions, "group_by")
         ran = await get_schedules_run_since(
             owner,
             [
@@ -79,6 +83,7 @@ async def test_the_run_lookup_answers_each_schedule_in_one_read(
                 ("a-schedule-with-no-runs", just_before),
             ],
         )
+        assert grouped.call_count == 1
         elsewhere = await get_schedules_run_since(
             str(uuid.uuid4()), [(schedule.id, just_before)]
         )
