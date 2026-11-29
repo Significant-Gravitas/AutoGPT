@@ -4146,7 +4146,11 @@ describe("onboarding interview by voice: starting over", () => {
       await screen.findByPlaceholderText("Type your answer…"),
     ).toBeDefined();
     expect(typedBodies.map((body) => JSON.parse(body))).toEqual([
-      { start_over: true, start_over_from: CALL_ID },
+      {
+        screen_ending: "02-profile-card",
+        start_over: true,
+        start_over_from: CALL_ID,
+      },
     ]);
     expect(mints).toBe(0);
   });

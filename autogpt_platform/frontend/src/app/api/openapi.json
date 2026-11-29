@@ -14156,7 +14156,7 @@
       "post": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
         "summary": "Start Onboarding Interview",
-        "description": "Open the person's onboarding interview, with Otto speaking first.\n\nThe first call starts Otto's greeting; every later one adopts the same\ninterview, so Back, a reload and a second tab land in one conversation.\n``turn_id`` is set only when this call started the greeting. A greeting\nalready being written is answered without one, like an interview under\nway: the client reads the session, which resumes the running turn. An\ninterview that is over is answered the same way, with its ``stage``, so\nthe client shows how it ended and the finish button.\n\n404 while the interview is off for the person. A person has one\ninterview, typed or spoken: 409 ``call_in_progress`` while a voice call\nof theirs is live, and 409 ``onboarding_interview_closed`` once a call\ntook the interview (its words accepted from a call that ran to its\nclose, or that the person finished), each naming the call\n(``call_id``). A call that was cut off, or that the person hung up,\nleaves the typed interview open. 429 at its turn budget, 503 while the\nbudget, the chat stream or the person's calls cannot be read. A 429 or\n503 carries its wait in the body (``retry_after_seconds``) as well as in\n``Retry-After``: the browser's API client keeps a refusal's body, not its\nheaders.\n\n``ending_pick`` is a tester's pick of the ending, kept for the interview's\nclose while the ending picker is on for them, and ignored otherwise.\n\n``start_over`` asks for a fresh interview in place of the one that is\nover and named by ``start_over_from`` (the typed interview's session or\nthe call that took it): it is set aside and a new typed interview opens,\nonce the turn budget and the cap on turns running at once would admit\nits greeting. A live call still refuses it (409 ``call_in_progress``),\nand so does a call whose words took the interview meanwhile (409\n``onboarding_interview_closed`` naming it). An interview that is not\nover, or not the one named, opens as it would without it.",
+        "description": "Open the person's onboarding interview, with Otto speaking first.\n\nThe first call starts Otto's greeting; every later one adopts the same\ninterview, so Back, a reload and a second tab land in one conversation.\n``turn_id`` is set only when this call started the greeting. A greeting\nalready being written is answered without one, like an interview under\nway: the client reads the session, which resumes the running turn. An\ninterview that is over is answered the same way, with its ``stage``, so\nthe client shows how it ended and the finish button.\n\n404 while the interview is off for the person. A person has one\ninterview, typed or spoken: 409 ``call_in_progress`` while a voice call\nof theirs is live, and 409 ``onboarding_interview_closed`` once a call\ntook the interview (its words accepted from a call that ran to its\nclose, or that the person finished), each naming the call\n(``call_id``). A call that was cut off, or that the person hung up,\nleaves the typed interview open. 429 at its turn budget, 503 while the\nbudget, the chat stream or the person's calls cannot be read. A 429 or\n503 carries its wait in the body (``retry_after_seconds``) as well as in\n``Retry-After``: the browser's API client keeps a refusal's body, not its\nheaders.\n\n``ending_pick`` is a tester's pick of the ending, kept for the interview's\nclose while the ending picker is on for them, and ignored otherwise.\n\n``screen_ending`` is the ending the person's screen shows, kept for the\ninterview's close; each start says it again, so the last one decides.\n\n``start_over`` asks for a fresh interview in place of the one that is\nover and named by ``start_over_from`` (the typed interview's session or\nthe call that took it): it is set aside and a new typed interview opens,\nonce the turn budget and the cap on turns running at once would admit\nits greeting. A live call still refuses it (409 ``call_in_progress``),\nand so does a call whose words took the interview meanwhile (409\n``onboarding_interview_closed`` naming it). An interview that is not\nover, or not the one named, opens as it would without it.",
         "operationId": "start_onboarding_interview",
         "requestBody": {
           "content": {
@@ -27616,7 +27616,6 @@
         "enum": [
           "subscription-pricing-page-initial-state",
           "trial-checkout-no-charge-copy",
-          "onboarding-interview-ending-text",
           "onboarding-interview-ending-voice"
         ],
         "title": "Experiment",
@@ -27624,7 +27623,6 @@
         "x-enum-varnames": [
           "SUBSCRIPTION_PRICING",
           "TRIAL_CHECKOUT_NO_CHARGE_COPY",
-          "ONBOARDING_INTERVIEW_ENDING_TEXT",
           "ONBOARDING_INTERVIEW_ENDING_VOICE"
         ]
       },
@@ -31108,6 +31106,13 @@
               { "type": "null" }
             ],
             "title": "Ending Pick"
+          },
+          "screen_ending": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Screen Ending"
           },
           "start_over": {
             "type": "boolean",

@@ -4,27 +4,18 @@ import {
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 
-// The arms whose screens show what the interview heard.
-const DETAILS_ARMS = new Set(["02-profile-card", "06-coverage-ring"]);
-
 // Where a details query's key names its interview.
 const SESSION_AT = getGetOnboardingInterviewDetailsQueryKey().length;
 
 interface Args {
   sessionId: string | null;
-  arm: string | null;
   turns: number;
   isTurnRunning: boolean;
 }
 
-// What the typed interview has heard, read once per answer of the person's
-// for an arm that shows it; the server keeps each read.
-export function useInterviewDetails({
-  sessionId,
-  arm,
-  turns,
-  isTurnRunning,
-}: Args) {
+// What the typed interview has heard, read once per answer of the person's;
+// the server keeps each read. Both typed endings show it.
+export function useInterviewDetails({ sessionId, turns, isTurnRunning }: Args) {
   const query = useGetOnboardingInterviewDetails({
     query: {
       queryKey: [
@@ -32,12 +23,7 @@ export function useInterviewDetails({
         sessionId,
         turns,
       ],
-      enabled:
-        !!sessionId &&
-        !!arm &&
-        DETAILS_ARMS.has(arm) &&
-        turns > 0 &&
-        !isTurnRunning,
+      enabled: !!sessionId && turns > 0 && !isTurnRunning,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       // The last read stands in while the next loads, within one interview:

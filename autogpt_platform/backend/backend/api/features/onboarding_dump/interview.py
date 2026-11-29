@@ -12,8 +12,8 @@ whatever ends it: the reply cap, the scope guard, the end signal, or the
 person on screen (:func:`finalize_onboarding_interview`, the finish). Every
 dispatched turn settles once it ends (:func:`close_after_turn`), so a turn
 that ended the interview is closed here whichever way it ended it. Every
-interview is handed off as it closes, whatever its arm of the ending
-experiment (``interview_endings``); what the person changes on the profile
+interview is handed off as it closes, whatever its ending
+(``interview_endings``); what the person changes on the profile
 card afterwards corrects the take once (:func:`correct_the_take`).
 
 An interview ends where a brain dump does: with what the user said. So it is
@@ -62,8 +62,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from backend.api.features.onboarding_dump import db as dump_db
 from backend.api.features.onboarding_dump import quality, service
 from backend.api.features.onboarding_dump.interview_endings import (
-    InterviewMode,
-    assigned_ending,
+    screen_ending,
     text_pick,
 )
 from backend.api.features.onboarding_dump.models import (
@@ -997,8 +996,8 @@ class InterviewClosure(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    # The person's arm of the ending experiment; None for anyone not
-    # enrolled.
+    # The ending stamped on the interview: a tester's pick, or the one the
+    # person's screen showed; None when neither was said.
     ending: str | None
     # The take the answers became.
     hand_off: FinalizeResponse
@@ -1019,9 +1018,9 @@ async def close_onboarding_interview(
     """Close an onboarding interview: the one place every interview closes.
 
     Marks the stage ``closed`` first, forward-only, so every later turn is
-    refused while the rest runs. Then reads the person's arm of the text
-    ending experiment on the server (never from the client), stamps it onto
-    the session once, and hands the interview off, whatever the arm. A
+    refused while the rest runs. Then stamps the interview's ending onto
+    the session once (:func:`_stamp_ending`), and hands the interview off,
+    whatever the ending. A
     finish's *corrections* reach the hand-off as the person's own words.
 
     Safe to call again: an interview closes and is handed off once, and a
@@ -1073,7 +1072,7 @@ async def close_onboarding_interview(
         )
         return InterviewClosure(ending=ending, hand_off=superseded_take())
     if ending is None:
-        ending = await _stamp_ending(user_id, session_id, "text")
+        ending = await _stamp_ending(user_id, session_id)
     tasks = background_tasks if background_tasks is not None else BackgroundTasks()
     transcript = interview_transcript(session.messages)
     response = await hand_off_interview_transcript(
@@ -1761,19 +1760,12 @@ async def _read_interview(
     return session.model_copy(update={"metadata": stored.metadata}), stored
 
 
-async def _stamp_ending(
-    user_id: str, session_id: str, mode: InterviewMode
-) -> str | None:
-    """Read the person's arm and stamp it onto the interview; an arm that
-    cannot be stamped still decides the hand-off. A tester's pick, kept from
-    the interview's start, is stamped in place of the experiment's arm, and
-    the experiment is then not read, so the pick enrols nobody; a tester's
-    pick that cannot be read stamps no arm, and enrols nobody either."""
-    pick = await text_pick(user_id) if mode == "text" else None
-    if pick is not None and pick.governs:
-        ending = pick.arm
-    else:
-        ending = await assigned_ending(user_id, mode)
+async def _stamp_ending(user_id: str, session_id: str) -> str | None:
+    """Stamp the typed interview's ending onto it: a tester's pick kept from
+    its start, else the ending the person's screen showed as its last start
+    said, else none. No experiment is read. An ending that cannot be stamped
+    is still answered."""
+    ending = await text_pick(user_id) or await screen_ending(session_id)
     if ending is None:
         return None
     try:

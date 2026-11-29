@@ -40,7 +40,10 @@ export function EndingPicker({ mode, onPick }: Props) {
         value={pick ?? DEFAULT}
         onValueChange={handleChange}
         options={[
-          { value: DEFAULT, label: "Default" },
+          {
+            value: DEFAULT,
+            label: mode === "text" ? "By screen size" : "Default",
+          },
           ...MODE_ARMS[mode].map((arm) => ({
             value: arm,
             label: ENDING_NAMES[arm],

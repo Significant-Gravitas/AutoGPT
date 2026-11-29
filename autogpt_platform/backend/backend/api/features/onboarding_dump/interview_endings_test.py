@@ -1,5 +1,5 @@
-"""The ending experiment's arms: where each is offered, and a tester's
-pick."""
+"""The interview's endings: where each is offered, the voice call's
+experiment, a tester's pick and the screen's ending."""
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
@@ -10,10 +10,9 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import interview_endings
 from backend.api.features.onboarding_dump.interview_endings import (
-    ENDING_EXPERIMENTS,
     MODE_ENDINGS,
+    VOICE_ENDING_EXPERIMENT,
     InterviewEnding,
-    TextPick,
     assigned_ending,
 )
 from backend.data.experiments import Experiment, ExperimentAssignment
@@ -36,38 +35,33 @@ def test_each_mode_offers_exactly_the_arms_that_fit_it() -> None:
     }
 
 
-def test_each_mode_has_its_own_experiment() -> None:
-    assert ENDING_EXPERIMENTS == {
-        "text": Experiment.ONBOARDING_INTERVIEW_ENDING_TEXT,
-        "voice": Experiment.ONBOARDING_INTERVIEW_ENDING_VOICE,
+def test_only_the_voice_call_reads_an_ending_experiment() -> None:
+    assert VOICE_ENDING_EXPERIMENT is Experiment.ONBOARDING_INTERVIEW_ENDING_VOICE
+    assert VOICE_ENDING_EXPERIMENT.value == "onboarding-interview-ending-voice"
+    assert "onboarding-interview-ending-text" not in {
+        experiment.value for experiment in Experiment
     }
-    assert Experiment.ONBOARDING_INTERVIEW_ENDING_TEXT.value == (
-        "onboarding-interview-ending-text"
-    )
-    assert Experiment.ONBOARDING_INTERVIEW_ENDING_VOICE.value == (
-        "onboarding-interview-ending-voice"
-    )
 
 
 @pytest.mark.asyncio
 async def test_an_arm_of_an_earlier_release_is_read_as_stored(
     mocker: MockerFixture,
 ) -> None:
-    """A person enrolled on an arm this code dropped keeps it on their
-    interview; every arm hands off as the interview closes, and the step
-    shows it as Default."""
+    """A person enrolled on an arm this code dropped keeps it on their call;
+    every arm hands off as the call closes, and the step shows it as
+    Default."""
     mocker.patch.object(
         interview_endings.experiments,
         "assign",
         new=AsyncMock(return_value=_assignment("09-first-task")),
     )
 
-    assert await assigned_ending("user-1", "voice") == "09-first-task"
+    assert await assigned_ending("user-1") == "09-first-task"
 
 
 def _assignment(variant: str) -> ExperimentAssignment:
     return ExperimentAssignment(
-        experiment_key=Experiment.ONBOARDING_INTERVIEW_ENDING_TEXT.value,
+        experiment_key=VOICE_ENDING_EXPERIMENT.value,
         variant=variant,
         source="backend",
         assigned_at=datetime(2026, 11, 3, tzinfo=UTC),
@@ -75,25 +69,16 @@ def _assignment(variant: str) -> ExperimentAssignment:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "experiment", "arm"),
-    [
-        ("text", Experiment.ONBOARDING_INTERVIEW_ENDING_TEXT, "06-coverage-ring"),
-        ("voice", Experiment.ONBOARDING_INTERVIEW_ENDING_VOICE, "02-profile-card"),
-    ],
-)
-async def test_the_arm_is_read_for_the_mode_in_use_only(
-    mocker: MockerFixture, mode, experiment: Experiment, arm: str
-) -> None:
+async def test_a_call_reads_the_voice_experiment(mocker: MockerFixture) -> None:
     assign = mocker.patch.object(
         interview_endings.experiments,
         "assign",
-        new=AsyncMock(return_value=_assignment(arm)),
+        new=AsyncMock(return_value=_assignment("02-profile-card")),
     )
 
-    assert await assigned_ending("user-1", mode) == arm
+    assert await assigned_ending("user-1") == "02-profile-card"
 
-    assign.assert_awaited_once_with("user-1", experiment)
+    assign.assert_awaited_once_with("user-1", VOICE_ENDING_EXPERIMENT)
 
 
 @pytest.mark.asyncio
@@ -102,19 +87,19 @@ async def test_an_unenrolled_person_has_no_arm(mocker: MockerFixture) -> None:
         interview_endings.experiments, "assign", new=AsyncMock(return_value=None)
     )
 
-    assert await assigned_ending("user-1", "text") is None
+    assert await assigned_ending("user-1") is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [PrismaError("down"), RuntimeError("posthog down")])
-async def test_an_arm_that_cannot_be_read_never_holds_up_the_interview(
+async def test_an_arm_that_cannot_be_read_never_holds_up_the_call(
     mocker: MockerFixture, error: Exception
 ) -> None:
     mocker.patch.object(
         interview_endings.experiments, "assign", new=AsyncMock(side_effect=error)
     )
 
-    assert await assigned_ending("user-1", "text") is None
+    assert await assigned_ending("user-1") is None
 
 
 # ---------- a tester's pick ----------
@@ -144,9 +129,7 @@ def pick_store(mocker: MockerFixture):
 async def test_a_testers_typed_pick_is_kept_until_the_close(picker, pick_store):
     await interview_endings.keep_text_pick("user-1", "06-coverage-ring")
 
-    assert await interview_endings.text_pick("user-1") == TextPick(
-        arm="06-coverage-ring", governs=True
-    )
+    assert await interview_endings.text_pick("user-1") == "06-coverage-ring"
 
 
 @pytest.mark.asyncio
@@ -154,8 +137,8 @@ async def test_default_in_the_picker_forgets_the_pick(picker, pick_store):
     await interview_endings.keep_text_pick("user-1", "06-coverage-ring")
     await interview_endings.keep_text_pick("user-1", None)
 
-    # No pick governs: the experiment decides.
-    assert await interview_endings.text_pick("user-1") == TextPick()
+    # No pick: the screen decides.
+    assert await interview_endings.text_pick("user-1") is None
 
 
 @pytest.mark.asyncio
@@ -165,7 +148,7 @@ async def test_a_pick_is_ignored_while_the_picker_is_off(picker, pick_store):
     await interview_endings.keep_text_pick("user-1", "06-coverage-ring")
 
     assert await pick_store.keys("*") == []
-    assert await interview_endings.text_pick("user-1") == TextPick()
+    assert await interview_endings.text_pick("user-1") is None
 
 
 @pytest.mark.asyncio
@@ -175,24 +158,21 @@ async def test_a_pick_kept_while_the_picker_was_on_lapses_once_it_is_off(
     await interview_endings.keep_text_pick("user-1", "02-profile-card")
     picker.return_value = (False, True)
 
-    # The kept pick still governs, so the close stamps no arm and enrols
-    # nobody.
-    assert await interview_endings.text_pick("user-1") == TextPick(governs=True)
+    # The screen decides once the picker is off.
+    assert await interview_endings.text_pick("user-1") is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("picker_on", [True, False])
-async def test_a_pick_that_cannot_be_read_governs_only_for_a_tester(
-    picker, mocker: MockerFixture, picker_on: bool
+async def test_a_pick_that_cannot_be_read_leaves_the_screen_to_decide(
+    picker, mocker: MockerFixture
 ):
-    picker.return_value = (picker_on, True)
     mocker.patch.object(
         interview_endings,
         "get_redis_async",
         new=AsyncMock(side_effect=ConnectionError("redis down")),
     )
 
-    assert await interview_endings.text_pick("user-1") == TextPick(governs=picker_on)
+    assert await interview_endings.text_pick("user-1") is None
 
 
 @pytest.mark.asyncio
@@ -220,3 +200,63 @@ async def test_an_unreadable_picker_flag_honours_no_pick(picker):
         await interview_endings.honoured_pick("user-1", "voice", "02-profile-card")
         is None
     )
+
+
+# ---------- the screen's ending ----------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["06-coverage-ring", "02-profile-card"])
+async def test_the_screens_ending_is_kept_for_the_interview(pick_store, ending):
+    await interview_endings.keep_screen_ending("session-1", ending)
+
+    assert await interview_endings.screen_ending("session-1") == ending
+    assert await interview_endings.screen_ending("session-2") is None
+
+
+@pytest.mark.asyncio
+async def test_the_last_start_before_the_close_decides_the_screens_ending(
+    pick_store,
+):
+    await interview_endings.keep_screen_ending("session-1", "06-coverage-ring")
+    await interview_endings.keep_screen_ending("session-1", "02-profile-card")
+
+    assert await interview_endings.screen_ending("session-1") == "02-profile-card"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [None, "09-first-task", "", "06-COVERAGE-RING"])
+async def test_a_start_that_names_no_typed_ending_keeps_none(pick_store, sent):
+    await interview_endings.keep_screen_ending("session-1", "06-coverage-ring")
+    await interview_endings.keep_screen_ending("session-1", sent)
+
+    assert await interview_endings.screen_ending("session-1") is None
+    assert await pick_store.keys("*") == []
+
+
+@pytest.mark.asyncio
+async def test_a_screens_ending_that_cannot_be_kept_or_read_is_none(
+    mocker: MockerFixture,
+):
+    mocker.patch.object(
+        interview_endings,
+        "get_redis_async",
+        new=AsyncMock(side_effect=ConnectionError("redis down")),
+    )
+
+    await interview_endings.keep_screen_ending("session-1", "06-coverage-ring")
+
+    assert await interview_endings.screen_ending("session-1") is None
+
+
+@pytest.mark.asyncio
+async def test_the_screens_ending_reads_no_experiment_and_no_flag(
+    pick_store, picker, mocker: MockerFixture
+):
+    assign = mocker.patch.object(interview_endings.experiments, "assign")
+
+    await interview_endings.keep_screen_ending("session-1", "06-coverage-ring")
+    await interview_endings.screen_ending("session-1")
+
+    assign.assert_not_called()
+    picker.assert_not_awaited()

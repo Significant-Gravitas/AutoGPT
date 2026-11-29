@@ -1,7 +1,7 @@
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 
-// The arms of the interview's ending experiment, as their flag variants name
-// them, with the plain names testers pick them by.
+// The interview's endings, as the server and the voice call's flag variants
+// name them, with the plain names testers pick them by.
 export const ENDING_NAMES = {
   "02-profile-card": "Profile card",
   "06-coverage-ring": "Coverage ring",
@@ -64,6 +64,37 @@ export function startBody(
   return startOverFrom
     ? { ...pick, start_over: true, start_over_from: startOverFrom }
     : pick;
+}
+
+// --- The typed interview's ending, by screen size --------------------------
+
+// A phone gets the coverage meter, a wide screen the profile card.
+export function screenEndingOf(isNarrow: boolean): EndingArm {
+  return isNarrow ? "06-coverage-ring" : "02-profile-card";
+}
+
+// The typed ending on screen: a tester's pick, else the screen's.
+export function typedEndingOf(
+  pick: EndingArm | null,
+  isNarrow: boolean,
+): EndingArm {
+  return pick ?? screenEndingOf(isNarrow);
+}
+
+// A typed start: what any start carries, with the screen's ending, which
+// the server stamps at the close unless a pick wins.
+export function typedStartBody(
+  pick: EndingArm | null,
+  screenEnding: EndingArm,
+  startOverFrom: string | null,
+) {
+  return {
+    ...(pick ? { ending_pick: pick } : {}),
+    screen_ending: screenEnding,
+    ...(startOverFrom
+      ? { start_over: true, start_over_from: startOverFrom }
+      : {}),
+  };
 }
 
 // --- Corrections, in the person's voice -----------------------------------

@@ -1142,7 +1142,6 @@ async def test_a_start_carries_no_arm_the_voice_mode_does_not_offer(voice_on, ar
 
     assert tokens.verify_start(body["token"]).ending is None
     voice_on.ending.assert_awaited_once()
-    assert voice_on.ending.await_args.args[1] == "voice"
 
 
 # ---------- a tester's pick of the ending ----------

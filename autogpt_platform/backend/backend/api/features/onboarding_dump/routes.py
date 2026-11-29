@@ -254,6 +254,9 @@ async def start_onboarding_interview(
     ``ending_pick`` is a tester's pick of the ending, kept for the interview's
     close while the ending picker is on for them, and ignored otherwise.
 
+    ``screen_ending`` is the ending the person's screen shows, kept for the
+    interview's close; each start says it again, so the last one decides.
+
     ``start_over`` asks for a fresh interview in place of the one that is
     over and named by ``start_over_from`` (the typed interview's session or
     the call that took it): it is set aside and a new typed interview opens,
@@ -280,11 +283,21 @@ async def start_onboarding_interview(
         running = await find_onboarding_interview_session(user_id)
         if running is None:
             raise
+        await _keep_screen_ending(running.session_id, request)
         return InterviewStartResponse(session_id=running.session_id)
+    await _keep_screen_ending(started.session.session_id, request)
     return InterviewStartResponse(
         session_id=started.session.session_id,
         turn_id=started.turn_id,
         stage=started.session.metadata.onboarding_interview_stage,
+    )
+
+
+async def _keep_screen_ending(
+    session_id: str, request: InterviewStartRequest | None
+) -> None:
+    await interview_endings.keep_screen_ending(
+        session_id, request.screen_ending if request is not None else None
     )
 
 

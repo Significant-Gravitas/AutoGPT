@@ -17,11 +17,13 @@ from fastapi import BackgroundTasks, HTTPException
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from pytest_mock import MockerFixture
 
-from backend.api.features.onboarding_dump import interview, quality, service
-from backend.api.features.onboarding_dump.interview_endings import (
-    InterviewEnding,
-    TextPick,
+from backend.api.features.onboarding_dump import (
+    interview,
+    interview_endings,
+    quality,
+    service,
 )
+from backend.api.features.onboarding_dump.interview_endings import InterviewEnding
 from backend.api.features.onboarding_dump.models import (
     MAX_TYPED_CHARS,
     ExpertRecommendations,
@@ -179,10 +181,10 @@ def stored(mocker: MockerFixture) -> StoredInterview:
 
 @pytest.fixture(autouse=True)
 def ending(mocker: MockerFixture) -> AsyncMock:
-    """The person's arm of the ending experiment: not enrolled unless a test
-    says otherwise."""
+    """The ending the person's screen showed, as the interview's last start
+    said: none unless a test says otherwise."""
     return mocker.patch.object(
-        interview, "assigned_ending", new=AsyncMock(return_value=None)
+        interview, "screen_ending", new=AsyncMock(return_value=None)
     )
 
 
@@ -190,9 +192,7 @@ def ending(mocker: MockerFixture) -> AsyncMock:
 def tester_pick(mocker: MockerFixture) -> AsyncMock:
     """A tester's pick of the ending kept from the start: none unless a test
     says otherwise."""
-    return mocker.patch.object(
-        interview, "text_pick", new=AsyncMock(return_value=TextPick())
-    )
+    return mocker.patch.object(interview, "text_pick", new=AsyncMock(return_value=None))
 
 
 @pytest.fixture(autouse=True)
@@ -965,12 +965,12 @@ async def test_an_end_signal_close_is_handed_off_once_its_turn_ends(
     jobs: dict[str, AsyncMock],
     turn_over: AsyncMock,
 ):
-    """Not enrolled: handed off as it closes."""
+    """No ending said: handed off as it closes."""
     _closed_by_end_signal(stored, "Answer order emails in Gmail")
 
     await interview.close_after_turn(USER_ID, stored.session.session_id)
 
-    ending.assert_awaited_once_with(USER_ID, "text")
+    ending.assert_awaited_once_with(stored.session.session_id)
     assert stored.stages == [INTERVIEW_STAGE_HANDED_OFF]
     assert dumps.row is not None
     assert dumps.row.status == BrainDumpStatus.completed
@@ -994,13 +994,9 @@ async def test_an_end_signal_close_stamps_the_arm_and_hands_off_by_it(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "arm",
-    [
-        InterviewEnding.PROFILE_CARD.value,
-        # An arm of an earlier release, still stored for people enrolled then.
-        "09-first-task",
-    ],
+    [InterviewEnding.PROFILE_CARD.value, InterviewEnding.COVERAGE_RING.value],
 )
-async def test_an_end_signal_close_hands_off_the_profile_card_and_a_dropped_arm_too(
+async def test_an_end_signal_close_hands_off_either_screens_ending(
     stored: StoredInterview,
     dumps: DumpStore,
     ending: AsyncMock,
@@ -1008,7 +1004,7 @@ async def test_an_end_signal_close_hands_off_the_profile_card_and_a_dropped_arm_
     jobs: dict[str, AsyncMock],
     arm: str,
 ):
-    """No arm waits for a confirm: the plan build starts as it closes."""
+    """No ending waits for a confirm: the plan build starts as it closes."""
     ending.return_value = arm
     _closed_by_end_signal(stored, "Answer order emails in Gmail")
 
@@ -1230,16 +1226,16 @@ async def _close(session_id: str, **kwargs) -> interview.InterviewClosure:
 
 
 @pytest.mark.asyncio
-async def test_an_unenrolled_person_is_handed_off_as_the_interview_closes(
+async def test_an_interview_whose_start_said_no_ending_is_handed_off_unstamped(
     stored: StoredInterview, dumps: DumpStore, ending: AsyncMock
 ):
     closure = await _close(stored.session.session_id)
 
-    ending.assert_awaited_once_with(USER_ID, "text")
+    ending.assert_awaited_once_with(stored.session.session_id)
     assert closure.ending is None
     assert closure.hand_off is not None
     assert stored.stages == [INTERVIEW_STAGE_CLOSED, INTERVIEW_STAGE_HANDED_OFF]
-    # Not enrolled: nothing stamped.
+    # No ending said: nothing stamped.
     assert stored.endings == []
     assert dumps.row is not None
     assert dumps.row.status == BrainDumpStatus.completed
@@ -1282,38 +1278,44 @@ async def test_the_profile_card_is_handed_off_as_the_interview_closes(
 
 
 @pytest.mark.asyncio
-async def test_a_testers_pick_is_stamped_in_place_of_the_experiments_arm(
+async def test_a_testers_pick_is_stamped_in_place_of_the_screens_ending(
     stored: StoredInterview, dumps: DumpStore, ending: AsyncMock, tester_pick
 ):
-    tester_pick.return_value = TextPick(
-        arm=InterviewEnding.PROFILE_CARD.value, governs=True
-    )
+    tester_pick.return_value = InterviewEnding.PROFILE_CARD.value
     ending.return_value = InterviewEnding.COVERAGE_RING.value
 
     closure = await _close(stored.session.session_id)
 
     assert closure.ending == InterviewEnding.PROFILE_CARD.value
     assert stored.endings == [InterviewEnding.PROFILE_CARD.value]
-    # A pick is no enrolment: the experiment is never read under it.
-    ending.assert_not_awaited()
-    # Handed off as it closes, as every arm is.
+    # Handed off as it closes, as every ending is.
     assert closure.hand_off.status == BrainDumpStatus.transcribed
 
 
 @pytest.mark.asyncio
-async def test_a_testers_pick_that_cannot_be_read_stamps_no_arm_and_enrols_nobody(
+async def test_without_a_testers_pick_the_screens_ending_is_stamped(
     stored: StoredInterview, dumps: DumpStore, ending: AsyncMock, tester_pick
 ):
-    tester_pick.return_value = TextPick(governs=True)
     ending.return_value = InterviewEnding.COVERAGE_RING.value
 
     closure = await _close(stored.session.session_id)
 
-    assert closure.ending is None
-    assert stored.endings == []
-    ending.assert_not_awaited()
-    # It closes as an unenrolled interview does: handed off now.
-    assert closure.hand_off is not None
+    tester_pick.assert_awaited_once_with(USER_ID)
+    ending.assert_awaited_once_with(stored.session.session_id)
+    assert closure.ending == InterviewEnding.COVERAGE_RING.value
+    assert stored.endings == [InterviewEnding.COVERAGE_RING.value]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_close_reads_no_ending_experiment(
+    stored: StoredInterview, dumps: DumpStore, mocker: MockerFixture
+):
+    assign = mocker.patch.object(interview_endings.experiments, "assign")
+
+    await _close(stored.session.session_id)
+
+    assign.assert_not_called()
+    assert not hasattr(interview, "assigned_ending")
 
 
 @pytest.mark.asyncio

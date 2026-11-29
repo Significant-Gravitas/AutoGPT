@@ -421,6 +421,21 @@ function returnsClosed(stage: "closed" | "handed_off" = "closed") {
   server.use(...interviewHandlers());
 }
 
+// The window's width, as the step reads it to pick the typed ending.
+function setScreenWidth(width: number) {
+  act(() => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: width,
+    });
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+const PHONE_WIDTH = 390;
+const DESKTOP_WIDTH = 1280;
+
 async function clickMeetYourTeam() {
   await userEvent
     .setup()
@@ -446,7 +461,11 @@ beforeEach(() => {
   skipBodies = [];
   stageReads = 0;
   replyHold = null;
-  server.use(backendSocket.addEventListener("connection", () => {}));
+  server.use(
+    backendSocket.addEventListener("connection", () => {}),
+    // Nothing heard unless a test says otherwise.
+    getGetOnboardingInterviewDetailsMockHandler200({ details: null }),
+  );
   useAuthStore.setState({
     user: { id: USER_ID, email: "interview@example.com", user_metadata: {} },
     isUserLoading: false,
@@ -459,6 +478,7 @@ beforeEach(() => {
   useCopilotStreamStore.getState().resetAll();
   localStorage.clear();
   sessionStorage.clear();
+  setScreenWidth(DESKTOP_WIDTH);
 });
 
 afterEach(() => {
@@ -1114,6 +1134,7 @@ describe("onboarding interview: the ending screens", () => {
     ).toBeDefined();
     expect(JSON.parse(startBodies[0])).toEqual({
       ending_pick: "06-coverage-ring",
+      screen_ending: "02-profile-card",
     });
   });
 
@@ -1483,9 +1504,14 @@ describe("onboarding interview: starting over", () => {
       await screen.findByPlaceholderText("Type your answer…"),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
-    expect(startBodies.map((body) => (body ? JSON.parse(body) : null))).toEqual(
-      [null, { start_over: true, start_over_from: SESSION_ID }],
-    );
+    expect(startBodies.map((body) => JSON.parse(body))).toEqual([
+      { screen_ending: "02-profile-card" },
+      {
+        screen_ending: "02-profile-card",
+        start_over: true,
+        start_over_from: SESSION_ID,
+      },
+    ]);
     expect(finishCalls).toBe(0);
   });
 
@@ -1573,6 +1599,7 @@ describe("onboarding interview: starting over", () => {
       expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
       expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
       expect(JSON.parse(startBodies[1])).toEqual({
+        screen_ending: "02-profile-card",
         start_over: true,
         start_over_from: SESSION_ID,
       });
@@ -1580,9 +1607,9 @@ describe("onboarding interview: starting over", () => {
     },
   );
 
-  it("offers Start over under an arm's own ending too", async () => {
+  it("offers Start over under the coverage meter's ending on a phone too", async () => {
+    setScreenWidth(PHONE_WIDTH);
     returnsClosed();
-    serverInterview = { ...serverInterview, ending: "06-coverage-ring" };
 
     render(<OnboardingPage />);
 
@@ -1634,5 +1661,149 @@ describe("onboarding interview: starting over", () => {
     await clickMeetYourTeam();
     await expectPlanStep();
     expect(finishBodies).toEqual([""]);
+  });
+});
+
+describe("onboarding interview: the screen decides the typed ending", () => {
+  const HEARD: InterviewDetails = {
+    business: "Juniper Print Shop",
+    topics: ["work", "team"],
+  };
+
+  // An open interview with Otto's greeting written; every start's body is
+  // kept.
+  function opensKeepingStarts(startBodies: unknown[]) {
+    serverInterview = {
+      messages: [KICKOFF_ROW, GREETING_ROW],
+      stage: null,
+      activeTurn: null,
+    };
+    server.use(
+      ...interviewHandlers(),
+      getGetOnboardingInterviewDetailsMockHandler200({ details: HEARD }),
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/interview",
+        async ({ request }) => {
+          startBodies.push(JSON.parse(await request.text()));
+          return HttpResponse.json({
+            session_id: SESSION_ID,
+            turn_id: null,
+            stage: null,
+          });
+        },
+      ),
+    );
+  }
+
+  it.each([
+    [PHONE_WIDTH, "06-coverage-ring"],
+    [1023, "06-coverage-ring"],
+    [1024, "02-profile-card"],
+    [DESKTOP_WIDTH, "02-profile-card"],
+  ])("tells the server a %i px screen shows %s", async (width, ending) => {
+    setScreenWidth(width);
+    const startBodies: unknown[] = [];
+    opensKeepingStarts(startBodies);
+
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(startBodies).toEqual([{ screen_ending: ending }]);
+  });
+
+  it("reads what Otto heard for every typed interview, with no picker", async () => {
+    opensKeepingStarts([]);
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run Juniper Print Shop.");
+
+    const card = await screen.findByRole("region", { name: "Your profile" });
+    expect(await within(card).findByText("Juniper Print Shop")).toBeDefined();
+  });
+
+  it("counts the topics covered on a phone, with no picker", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    opensKeepingStarts([]);
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run Juniper Print Shop.");
+
+    expect(
+      await screen.findByRole("group", { name: "2 of 5 topics covered" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+  });
+
+  it("follows the screen across 1024 px mid-interview and tells the server the new ending", async () => {
+    const startBodies: unknown[] = [];
+    opensKeepingStarts(startBodies);
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run Juniper Print Shop.");
+    await screen.findByRole("region", { name: "Your profile" });
+
+    setScreenWidth(PHONE_WIDTH);
+
+    expect(
+      await screen.findByRole("group", { name: "2 of 5 topics covered" }),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(startBodies).toEqual([
+        { screen_ending: "02-profile-card" },
+        { screen_ending: "06-coverage-ring" },
+      ]),
+    );
+
+    setScreenWidth(800);
+    setScreenWidth(DESKTOP_WIDTH);
+
+    await waitFor(() => expect(startBodies).toHaveLength(3));
+    expect(startBodies[2]).toEqual({ screen_ending: "02-profile-card" });
+  });
+
+  it("sends nothing again when the screen changes size without crossing 1024 px", async () => {
+    const startBodies: unknown[] = [];
+    opensKeepingStarts(startBodies);
+
+    render(<OnboardingPage />);
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    setScreenWidth(1100);
+    setScreenWidth(1500);
+
+    await sendAnswer("I run Juniper Print Shop.");
+    await screen.findByRole("region", { name: "Your profile" });
+    expect(startBodies).toHaveLength(1);
+  });
+
+  it("names the picker's default by screen size, and shows a tester's pick at once", async () => {
+    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
+    const startBodies: unknown[] = [];
+    opensKeepingStarts(startBodies);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run Juniper Print Shop.");
+    await screen.findByRole("region", { name: "Your profile" });
+
+    const picker = screen.getByRole("combobox", { name: "Ending (testers)" });
+    expect(picker.textContent).toContain("By screen size");
+    await user.click(picker);
+    await user.click(
+      await screen.findByRole("option", { name: "Coverage ring" }),
+    );
+
+    expect(
+      await screen.findByRole("group", { name: "2 of 5 topics covered" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+    await waitFor(() =>
+      expect(startBodies.at(-1)).toEqual({
+        ending_pick: "06-coverage-ring",
+        screen_ending: "02-profile-card",
+      }),
+    );
+    expect(localStorage.getItem("autogpt:onboarding-ending-pick:text")).toBe(
+      "06-coverage-ring",
+    );
   });
 });

@@ -257,7 +257,7 @@ async def voice_available(user_id: str) -> bool:
 
 
 async def _arm(user_id: str, picked: str | None) -> str | None:
-    return picked if picked is not None else await assigned_ending(user_id, "voice")
+    return picked if picked is not None else await assigned_ending(user_id)
 
 
 def _voice_arm(ending: str | None) -> str | None:

@@ -2279,6 +2279,18 @@ def start_interview(mocker: MockerFixture) -> AsyncMock:
     return mocker.patch.object(interview, "start_onboarding_interview", new=AsyncMock())
 
 
+@pytest.fixture(autouse=True)
+def screen_endings(mocker: MockerFixture):
+    """Where a start keeps the screen's ending for the interview's close."""
+    from fakeredis.aioredis import FakeRedis
+
+    redis = FakeRedis(decode_responses=True)
+    mocker.patch.object(
+        routes.interview_endings, "get_redis_async", new=AsyncMock(return_value=redis)
+    )
+    return redis
+
+
 @pytest.fixture
 def finalize_interview(mocker: MockerFixture) -> AsyncMock:
     return mocker.patch.object(
@@ -2724,6 +2736,71 @@ def test_starting_the_interview_keeps_a_testers_pick_for_its_close(
 
     assert response.status_code == 200
     keep.assert_awaited_once_with(test_user_id, "06-coverage-ring")
+
+
+@pytest.fixture
+def keep_screen(mocker: MockerFixture) -> AsyncMock:
+    return mocker.patch.object(
+        routes.interview_endings, "keep_screen_ending", new=AsyncMock()
+    )
+
+
+@pytest.mark.parametrize("ending", ["06-coverage-ring", "02-profile-card"])
+def test_a_start_keeps_the_screens_ending_for_the_interviews_close(
+    start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str, ending
+):
+    start_interview.return_value = interview.StartedInterview(
+        session=_interview(test_user_id), turn_id="turn-1"
+    )
+
+    response = client.post(INTERVIEW_URL, json={"screen_ending": ending})
+
+    assert response.status_code == 200
+    keep_screen.assert_awaited_once_with(INTERVIEW_SESSION_ID, ending)
+
+
+def test_a_start_that_follows_a_running_greeting_keeps_the_screens_ending_too(
+    start_interview: AsyncMock, find_interview: AsyncMock, keep_screen: AsyncMock
+):
+    start_interview.side_effect = fastapi.HTTPException(
+        status_code=409, detail=interview.TURN_IN_PROGRESS
+    )
+
+    response = client.post(INTERVIEW_URL, json={"screen_ending": "06-coverage-ring"})
+
+    assert response.status_code == 200
+    keep_screen.assert_awaited_once_with(INTERVIEW_SESSION_ID, "06-coverage-ring")
+
+
+def test_a_start_without_a_screens_ending_keeps_none(
+    start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str
+):
+    start_interview.return_value = interview.StartedInterview(
+        session=_interview(test_user_id), turn_id=None
+    )
+
+    response = client.post(INTERVIEW_URL)
+
+    assert response.status_code == 200
+    keep_screen.assert_awaited_once_with(INTERVIEW_SESSION_ID, None)
+
+
+def test_a_refused_start_keeps_no_screens_ending(
+    start_interview: AsyncMock, keep_screen: AsyncMock
+):
+    start_interview.side_effect = fastapi.HTTPException(status_code=409, detail="x")
+
+    response = client.post(INTERVIEW_URL, json={"screen_ending": "06-coverage-ring"})
+
+    assert response.status_code == 409
+    keep_screen.assert_not_awaited()
+
+
+def test_an_overlong_screens_ending_is_refused(start_interview: AsyncMock):
+    response = client.post(INTERVIEW_URL, json={"screen_ending": "x" * 65})
+
+    assert response.status_code == 422
+    start_interview.assert_not_awaited()
 
 
 def test_finishing_hands_the_interview_off_and_answers_its_take(

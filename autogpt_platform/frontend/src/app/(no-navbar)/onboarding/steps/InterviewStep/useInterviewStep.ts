@@ -12,6 +12,7 @@ import {
   getV2GetSession,
   useGetV2GetSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
+import { useIsMobile } from "@/app/(platform)/copilot/useIsMobile";
 import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
@@ -33,9 +34,11 @@ import {
   useInterviewDetails,
 } from "./components/Endings/useInterviewDetails";
 import {
-  endingArmOf,
+  type EndingArm,
   readEndingPick,
-  startBody,
+  screenEndingOf,
+  typedEndingOf,
+  typedStartBody,
 } from "./components/Endings/helpers";
 import {
   FINISH_RETRY_MS,
@@ -76,6 +79,13 @@ export function useInterviewStep() {
   const pickerFlag = useFlagStatus(Flag.ONBOARDING_INTERVIEW_ENDING_PICKER);
   const isEndingPickerOn = pickerFlag.ready && pickerFlag.enabled;
   const microphone = useMicrophonePermission();
+  // The typed interview ends on the coverage meter on a narrow screen and on
+  // the profile card on a wide one, unless a tester picked one.
+  const isNarrow = useIsMobile();
+  const screenEnding = screenEndingOf(isNarrow);
+  const [savedPick, setSavedPick] = useState(() => readEndingPick("text"));
+  const testerPick = isEndingPickerOn ? savedPick : null;
+  const typedArm = typedEndingOf(testerPick, isNarrow);
 
   // What the person, or a server's answer, put on the step: the typed chat
   // or the call. Until then the opening below decides.
@@ -87,9 +97,6 @@ export function useInterviewStep() {
   const [startFailure, setStartFailure] = useState<StartFailure | null>(null);
   const [startedStage, setStartedStage] = useState<string | null>(null);
   const [readStage, setReadStage] = useState<string | null>(null);
-  // The closed interview's arm and first task, read with its stage: the arm
-  // is stamped just after the stage closes.
-  const [readEnding, setReadEnding] = useState<StageRead | null>(null);
   const [hasAskedToFinish, setHasAskedToFinish] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [finishFailure, setFinishFailure] = useState<StartFailure | null>(null);
@@ -104,6 +111,8 @@ export function useInterviewStep() {
   const handledRefusalRef = useRef<Error | undefined>(undefined);
   const startedRef = useRef(false);
   const startAttemptRef = useRef(0);
+  // The screen's ending the server last heard from a start.
+  const sentScreenRef = useRef<EndingArm | null>(null);
   const turnRanRef = useRef(false);
   // A fresh interview asked for from an ending, waiting on the server; and
   // why one was refused, shown under the ending it left in place.
@@ -187,10 +196,6 @@ export function useInterviewStep() {
   const isReplying = shown === "type" && status === "streaming";
   const detailsQuery = useInterviewDetails({
     sessionId,
-    arm:
-      endingArmOf(session?.metadata?.onboarding_interview_ending) ??
-      readEnding?.ending ??
-      (isEndingPickerOn ? readEndingPick("text") : null),
     turns: answeredTurns(withoutKickoff(messages)),
     isTurnRunning,
   });
@@ -243,8 +248,7 @@ export function useInterviewStep() {
         if (cancelled) return;
         if (isEndedStage(read?.stage)) {
           setReadStage(read?.stage ?? null);
-          setReadEnding(read);
-          // Read on until the arm is stamped, for anyone enrolled.
+          // Read on until the ending is stamped.
           if (read?.ending) return;
         }
         await pause(STAGE_READ_INTERVAL_MS);
@@ -263,12 +267,18 @@ export function useInterviewStep() {
     await openInterview();
   }
 
+  // Every typed start says which ending the screen shows.
+  function typedStart(pick: EndingArm | null, startOverFrom: string | null) {
+    sentScreenRef.current = screenEnding;
+    return startOnboardingInterview(
+      typedStartBody(pick, screenEnding, startOverFrom),
+    );
+  }
+
   async function openInterview() {
     const attempt = ++startAttemptRef.current;
     try {
-      const response = await startOnboardingInterview(
-        startBody(isEndingPickerOn, "text", null),
-      );
+      const response = await typedStart(testerPick, null);
       if (attempt !== startAttemptRef.current) return;
       if (response.status !== 200) {
         setStartFailure({ kind: "failed" });
@@ -355,9 +365,7 @@ export function useInterviewStep() {
     setIsStartingOver(true);
     setStartOverFailure(null);
     try {
-      const response = await startOnboardingInterview(
-        startBody(isEndingPickerOn, "text", setAside),
-      );
+      const response = await typedStart(testerPick, setAside);
       if (attempt !== startAttemptRef.current) return;
       if (response.status !== 200) {
         refuseStartOver(startFailureCopy({ kind: "failed" }), fromCall);
@@ -403,7 +411,6 @@ export function useInterviewStep() {
     setSessionId(null);
     setStartedStage(null);
     setReadStage(null);
-    setReadEnding(null);
     setHasAskedToFinish(false);
     setFinishFailure(null);
   }
@@ -582,21 +589,27 @@ export function useInterviewStep() {
     sendMessage({ text: trimmed });
   }
 
-  // A tester's new pick reaches the server through the start, which adopts
-  // the same interview.
-  function repickEnding() {
-    void startOnboardingInterview(
-      startBody(isEndingPickerOn, "text", null),
-    ).catch(() => undefined);
+  // A tester's new pick shows at once, and reaches the server through the
+  // start, which adopts the same interview.
+  function repickEnding(arm: EndingArm | null) {
+    setSavedPick(arm);
+    void typedStart(isEndingPickerOn ? arm : null, null).catch(() => undefined);
   }
 
-  const typedArm = endingArmOf(
-    session?.metadata?.onboarding_interview_ending ?? readEnding?.ending,
+  // The screen crossed from narrow to wide or back during the interview:
+  // the server hears the new ending through the start, which adopts the
+  // same interview. Only once Otto's greeting is written, so the start
+  // finds the interview under way and starts, charges and refuses nothing.
+  const hasGreeting = withoutKickoff(messages).some(
+    (message) => message.role === "assistant",
   );
-  // The arm is stamped when the interview closes; a tester's pick is known
-  // from the start, so its card or ring can fill in while they type.
-  const knownArm =
-    typedArm ?? (isEndingPickerOn ? readEndingPick("text") : null);
+  useEffect(() => {
+    if (!sessionId || isTypedOver || !hasGreeting) return;
+    if (sentScreenRef.current === null) return;
+    if (sentScreenRef.current === screenEnding) return;
+    void typedStart(testerPick, null).catch(() => undefined);
+  });
+
   const details = detailsQuery.data;
   const isTypedSettled =
     isTypedOver &&
@@ -614,8 +627,7 @@ export function useInterviewStep() {
     typedEnding: {
       arm: typedArm,
       data: { details },
-      isTesterPick:
-        isEndingPickerOn && !!typedArm && readEndingPick("text") === typedArm,
+      isTesterPick: testerPick !== null,
       isSettled: isTypedSettled && !wasOpenHere,
     },
     typedStartOver: {
@@ -631,7 +643,7 @@ export function useInterviewStep() {
       onCallAgain: startOverByCall,
       onTypeInstead: startOverByTyping,
     },
-    liveEnding: { arm: knownArm, details },
+    liveEnding: { arm: typedArm, details },
     isMicBlocked:
       voiceFlag.enabled &&
       !isVoiceUnavailable &&
