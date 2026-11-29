@@ -1704,8 +1704,21 @@ _OWN_FILE = (
 
 
 def _wrote(tool: str, **arguments: str) -> ChatMessage:
-    call = {"id": "c0", "function": {"name": tool, "arguments": json.dumps(arguments)}}
-    return ChatMessage(role="assistant", tool_calls=[call])
+    return _wrote_calls((tool, arguments))
+
+
+def _wrote_calls(*calls: tuple[str, dict[str, str]]) -> ChatMessage:
+    """One assistant row, its calls in the order the model wrote them."""
+    return ChatMessage(
+        role="assistant",
+        tool_calls=[
+            {
+                "id": f"c{n}",
+                "function": {"name": tool, "arguments": json.dumps(arguments)},
+            }
+            for n, (tool, arguments) in enumerate(calls)
+        ],
+    )
 
 
 @pytest.mark.parametrize(
@@ -1840,6 +1853,19 @@ def test_the_chats_own_words_within_the_budget(typed, announced, args, budget, k
         session.announce_inflight_tool_call(tool, {"text": words})
     with patch(f"{_READS}._MAX_OWN_CHARS", budget):
         assert reads.own_words(session, args) == kept
+
+
+def test_a_rows_newer_call_keeps_the_budget_from_its_older_one():
+    """One row holds one model turn's calls, so the later of two is the newer
+    and is the one kept where only one of them fits."""
+    session = _session()
+    session.messages = [
+        _wrote_calls(
+            ("write_file", {"text": "o" * 300}), ("write_file", {"text": "n" * 300})
+        )
+    ]
+    with patch(f"{_READS}._MAX_OWN_CHARS", 320):
+        assert reads.own_words(session, {}) == ("n" * 300,)
 
 
 def test_a_long_chat_still_leaves_out_its_own_words():

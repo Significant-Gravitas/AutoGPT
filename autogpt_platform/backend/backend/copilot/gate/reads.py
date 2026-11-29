@@ -414,7 +414,9 @@ def _chat_words(session: ChatSession, args: dict[str, Any]) -> Iterator[str]:
     for message in reversed(without_stored_first_turn_memory(session.messages)):
         if typed := typed_words(message):
             yield typed
-        for call in message.tool_calls or ():
+        # A row's own calls newest first too, so an older one does not take the
+        # budget from a newer one.
+        for call in reversed(message.tool_calls or ()):
             arguments = (call.get("function") or {}).get("arguments")
             # Arguments too long to keep whole are left as one string, undecoded.
             if isinstance(arguments, str) and len(arguments) <= _MAX_OWN_CHARS:
