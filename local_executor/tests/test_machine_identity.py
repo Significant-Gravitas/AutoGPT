@@ -801,6 +801,123 @@ def test_a_value_that_was_not_written_whole_leaves_no_file(monkeypatch) -> None:
     assert list(path.parent.iterdir()) == []
 
 
+def _the_name_is_made_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A filesystem where the value can only get its name by the name being
+    made new and the value written under it, on whichever OS the test runs:
+    no hard links, and no rename that refuses to replace in one step."""
+
+    def no_links(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(machine_identity.os, "link", no_links, raising=False)
+    monkeypatch.setattr(machine_identity, "rename_no_replace_in_one_step", lambda _src, _dst: False)
+
+
+def test_a_value_whose_line_ending_alone_was_not_written_is_not_taken_away_again(
+    monkeypatch,
+) -> None:
+    """A value under its name counts as whole with or without its line
+    ending (test_a_value_without_its_newline_is_whole). The write that
+    failed was cleaned up after by another rule, though: the file stayed
+    only if all of it had been written. With the 64 digits on the disk and
+    the disk full for the line ending, another start read the value and
+    went on under its ID, and then the file was removed: the next start
+    made a new value, and the computer had two IDs."""
+    _the_name_is_made_first(monkeypatch)
+    path = machine_identity.seed_path()
+    fdopen = machine_identity.os.fdopen
+    opened = 0
+    read_by_another_start: list[bytes] = []
+
+    class AllButTheLineEnding:
+        """The file the value is written under its name through. Its flush
+        gets the digits to the disk and fails on the byte after them."""
+
+        def __init__(self, handle: Any) -> None:
+            self._handle = handle
+            self._unwritten = b""
+
+        def __enter__(self) -> AllButTheLineEnding:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self._handle.close()
+
+        def write(self, data: bytes) -> int:
+            self._unwritten += data
+            return len(data)
+
+        def flush(self) -> None:
+            assert self._unwritten.endswith(b"\n")
+            self._handle.write(self._unwritten[:-1])
+            self._handle.flush()
+            # Another start comes by now, and finds a whole value.
+            read_by_another_start.append(machine_identity.stored_seed())
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def fileno(self) -> int:
+            return self._handle.fileno()
+
+    def the_disk_fills_under_the_name(descriptor: int, mode: str) -> Any:
+        nonlocal opened
+        opened += 1
+        handle = fdopen(descriptor, mode)
+        # The first file is this start's own, which the value is copied from.
+        return handle if opened == 1 else AllButTheLineEnding(handle)
+
+    monkeypatch.setattr(machine_identity.os, "fdopen", the_disk_fills_under_the_name)
+    # The start whose write failed still stops.
+    with pytest.raises(machine_identity.MachineIdError) as stopped:
+        machine_identity.stored_seed()
+    monkeypatch.setattr(machine_identity.os, "fdopen", fdopen)
+
+    assert stopped.value.error is not None and stopped.value.error.errno == errno.ENOSPC
+    assert opened == 2 and len(read_by_another_start) == 1
+    # What the other start read is still there, and the next start has it.
+    assert path.read_bytes() == read_by_another_start[0].hex().encode("ascii")
+    assert machine_identity.stored_seed() == read_by_another_start[0]
+    assert [entry.name for entry in path.parent.iterdir()] == ["machine-id-seed"]
+
+
+@pytest.mark.parametrize("digits", [0, 10, 63])
+def test_a_value_cut_short_of_its_digits_still_leaves_no_file(monkeypatch, digits: int) -> None:
+    """What no start would take for a value is still taken away again, on
+    every OS: left there, it would stop every later start."""
+    _the_name_is_made_first(monkeypatch)
+    path = machine_identity.seed_path()
+    fdopen = machine_identity.os.fdopen
+    opened = 0
+
+    class CutShort:
+        def __init__(self, handle: Any) -> None:
+            self._handle = handle
+
+        def __enter__(self) -> CutShort:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            self._handle.close()
+
+        def write(self, data: bytes) -> int:
+            self._handle.write(data[:digits])
+            self._handle.flush()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def second_file_fills_the_disk(descriptor: int, mode: str) -> Any:
+        nonlocal opened
+        opened += 1
+        handle = fdopen(descriptor, mode)
+        return handle if opened == 1 else CutShort(handle)
+
+    monkeypatch.setattr(machine_identity.os, "fdopen", second_file_fills_the_disk)
+
+    with pytest.raises(machine_identity.MachineIdError):
+        machine_identity.stored_seed()
+
+    assert opened == 2
+    assert list(path.parent.iterdir()) == []
+
+
 def test_a_value_another_start_is_still_writing_is_waited_for() -> None:
     """Where the name is made first and the value written into it, another
     start can find the name with less than a value under it. It waits for

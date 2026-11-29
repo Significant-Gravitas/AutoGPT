@@ -225,24 +225,41 @@ def _write_under_a_new_name(value: bytes, path: Path) -> None:
     `value` under it. A write that fails part way takes the name away
     again: this start made it, and it holds no whole value.
 
-    Once the whole value is under the name, it stays, even if syncing it
-    then fails: another start may have read it by then and gone on under
-    its ID, and with the file removed the next start would make another
-    value. The failure is still raised, and this start stops."""
+    Once a whole value is under the name, it stays, even if the write or
+    the sync then fails: another start may have read it by then and gone on
+    under its ID, and with the file removed the next start would make
+    another value. The failure is still raised, and this start stops.
+
+    Whole is what a start that reads the file takes for the value (_read),
+    which is the digits with or without their line ending. So a write that
+    got the digits to the disk and failed on the line ending leaves the
+    file too. It used to be removed, as anything short of the whole write
+    was, after another start could have read it."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     descriptor = os.open(path, flags, 0o600)
-    whole = False
+    written = False
     try:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(value)
             handle.flush()
-            whole = True
+            written = True
             os.fsync(handle.fileno())
     except BaseException:
-        if not whole:
+        # All of it written is whole without a look, which a disk that just
+        # failed might not give.
+        if not written and not _holds_a_value(path):
             with contextlib.suppress(OSError):
                 os.unlink(path)
         raise
+
+
+def _holds_a_value(path: Path) -> bool:
+    """Whether a start that read the file at `path` now would take what it
+    holds for the value. Not for a file that can't be read."""
+    try:
+        return _read(path) is not None
+    except MachineIdError:
+        return False
 
 
 class _StillBeingWritten(Exception):

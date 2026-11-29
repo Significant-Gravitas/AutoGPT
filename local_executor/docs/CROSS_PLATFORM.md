@@ -407,8 +407,10 @@ rename, between which another start's value could take the name and be
 replaced. A file under the name is therefore a whole value, or on those
 last filesystems one another start is writing that moment, which a start
 waits two seconds for. Once a whole value is under the name it stays, even
-if syncing it to disk then fails, since another start may have read it by
-then. A file there that then isn't a whole value stops
+if writing its line ending or syncing it to disk then fails, since another
+start may have read it by then: whole is what a start takes for the value,
+its 64 digits with or without the line ending. A file there that then
+isn't a whole value stops
 `start` (exit 78) rather than be replaced. So does a folder the value
 can't be kept in (exit 78, or 75 when
 a restart can fix it, such as a full disk): the shim doesn't run under an
