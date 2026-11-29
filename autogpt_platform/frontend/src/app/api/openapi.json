@@ -30373,7 +30373,16 @@
         "description": "A work check or mistake card, or the news that none will appear."
       },
       "FieldChange": {
-        "properties": { "old": { "title": "Old" }, "new": { "title": "New" } },
+        "properties": {
+          "old": { "title": "Old" },
+          "new": { "title": "New" },
+          "stored": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/StoredChange" },
+              { "type": "null" }
+            ]
+          }
+        },
         "type": "object",
         "title": "FieldChange"
       },
@@ -42106,6 +42115,11 @@
         "type": "object",
         "required": ["submissions", "pagination", "stats"],
         "title": "StoreSubmissionsResponse"
+      },
+      "StoredChange": {
+        "properties": { "old": { "title": "Old" }, "new": { "title": "New" } },
+        "type": "object",
+        "title": "StoredChange"
       },
       "StreamChatRequest": {
         "properties": {

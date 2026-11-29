@@ -24,9 +24,9 @@ MAX_LINK_TARGETS = 20
 MAX_NOTE_CHARS = 4_000
 # Past this a row's oldest note is dropped, and its oldest change likewise.
 MAX_NOTES_PER_ROW = 200
-MAX_CHANGES_PER_ROW = 30
-# Text in a change record is cut to this, so a record stays near half a kilobyte.
-MAX_CHANGE_VALUE_CHARS = 200
+# Four days of a workflow writing a row hourly; a record keeps whole values, so it
+# is at most the old and new of one row.
+MAX_CHANGES_PER_ROW = 100
 # The record a deleted row leaves on its collection lasts this long.
 DELETED_RECORD_DAYS = 30
 
@@ -137,9 +137,17 @@ ChangeKind = Literal[
 ]
 
 
+class StoredChange(BaseModel):
+    old: Any = None
+    new: Any = None
+
+
 class FieldChange(BaseModel):
     old: Any = None
     new: Any = None
+    # The values as the row stores them, where old and new show them otherwise
+    # (a link's titles for its row ids).
+    stored: StoredChange | None = None
 
 
 class RuleRan(BaseModel):
