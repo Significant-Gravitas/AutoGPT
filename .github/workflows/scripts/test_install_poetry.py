@@ -16,9 +16,16 @@ SCRIPT = SCRIPTS / "install_poetry.sh"
 GITHUB_DIR = SCRIPTS.parent.parent
 REPO_ROOT = GITHUB_DIR.parent
 INSTALLER_HOST = "install.python-" + "poetry.org"
-SCRIPT_CALL = re.compile(
-    r'bash "\$GITHUB_WORKSPACE/\.github/workflows/scripts/install_poetry\.sh" "\$\w+"'
-)
+SCRIPT_PATH = ".github/workflows/scripts/install_poetry.sh"
+# Where a job whose main checkout isn't the workflow's own commit checks out
+# the workflow's own scripts.
+SIDE_DIR = ".workflow-scripts"
+OWN_COMMIT_REFS = (None, "${{ github.sha }}", "${{ github.workflow_sha }}")
+
+
+def script_call(directory: str = "") -> re.Pattern:
+    prefix = f"$GITHUB_WORKSPACE/{directory}/" if directory else "$GITHUB_WORKSPACE/"
+    return re.compile(r'bash "' + re.escape(prefix + SCRIPT_PATH) + r'" "\$\w+"')
 
 
 def is_classic_workflow(path: Path) -> bool:
@@ -29,6 +36,25 @@ def is_classic_workflow(path: Path) -> bool:
 def platform_workflows() -> list[Path]:
     workflows = sorted((GITHUB_DIR / "workflows").glob("*.y*ml"))
     return [path for path in workflows if not is_classic_workflow(path)]
+
+
+def install_steps():
+    """Each platform step named Install Poetry, with its job's steps."""
+    for path in platform_workflows():
+        workflow = yaml.safe_load(path.read_text()) or {}
+        for job_name, job in (workflow.get("jobs") or {}).items():
+            steps = job.get("steps") or []
+            for index, step in enumerate(steps):
+                if "Install Poetry" in str(step.get("name", "")):
+                    yield f"{path.name}: {job_name}", steps[:index], step
+
+
+def checkouts(steps: list) -> list[dict]:
+    return [
+        step.get("with") or {}
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
 
 
 class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
@@ -54,20 +80,45 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
         )
 
     def test_every_install_poetry_step_calls_the_script_with_a_version(self):
-        steps = []
-        for path in platform_workflows():
-            workflow = yaml.safe_load(path.read_text()) or {}
-            for job_name, job in (workflow.get("jobs") or {}).items():
-                for step in job.get("steps") or []:
-                    if "Install Poetry" in str(step.get("name", "")):
-                        steps.append(
-                            (f"{path.name}: {job_name}", step.get("run") or "")
-                        )
+        steps = list(install_steps())
 
         self.assertGreater(len(steps), 0, "no workflow step is named 'Install Poetry'")
-        for where, run in steps:
+        for where, _before, step in steps:
             with self.subTest(where):
-                self.assertRegex(run, SCRIPT_CALL)
+                run = step.get("run") or ""
+                self.assertTrue(
+                    script_call().search(run) or script_call(SIDE_DIR).search(run),
+                    f"doesn't call {SCRIPT_PATH} with a version:\n{run}",
+                )
+
+    def test_a_job_on_another_commit_runs_the_script_from_its_own_commit(self):
+        """A deploy of an older git_ref, or a job that always checks out dev,
+        may lack the script or have it somewhere else."""
+        elsewhere = 0
+        for where, before, step in install_steps():
+            main = [c for c in checkouts(before) if not c.get("path")]
+            if not main or main[0].get("ref") in OWN_COMMIT_REFS:
+                with self.subTest(where):
+                    self.assertRegex(step.get("run") or "", script_call())
+                continue
+
+            elsewhere += 1
+            with self.subTest(where):
+                own = [
+                    c
+                    for c in checkouts(before)
+                    if c.get("path") == SIDE_DIR and c.get("ref") in OWN_COMMIT_REFS
+                ]
+                self.assertTrue(
+                    own,
+                    f"checks out {main[0].get('ref')}, so it needs a checkout "
+                    f"of this workflow's own commit at {SIDE_DIR} before it "
+                    "installs Poetry",
+                )
+                self.assertRegex(step.get("run") or "", script_call(SIDE_DIR))
+
+        # Proves the check above ran. If no such job is left, drop this line.
+        self.assertGreater(elsewhere, 0, "found no job that checks out another commit")
 
 
 class InstallPoetryScriptTests(unittest.TestCase):
