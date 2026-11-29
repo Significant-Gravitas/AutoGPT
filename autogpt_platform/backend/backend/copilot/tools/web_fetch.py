@@ -16,10 +16,19 @@ from backend.util.request import Requests
 
 from .base import BaseTool
 from .interview_lookups import (
+    INTERVIEW_FETCH_CONTENT_TYPE_CHARS,
     INTERVIEW_FETCH_MAX_CHARS,
     INTERVIEW_FETCH_TIMEOUT_S,
+    INTERVIEW_FETCH_TITLE_CHARS,
+    INTERVIEW_FETCH_URL_CHARS,
+    PAGE_FAILED_MESSAGE,
+    PAGE_NOT_NAMED,
+    PAGE_NOT_NAMED_MESSAGE,
+    PAGE_UNREADABLE_MESSAGE,
+    interview_refusal,
     is_interview,
     lookup_refused,
+    page_was_named,
     take_interview_lookup,
 )
 from .models import ErrorResponse, ToolResponseBase, WebFetchResponse
@@ -228,22 +237,14 @@ class WebFetchTool(BaseTool):
                 session_id=session_id,
             ).from_outside()
 
-        # An onboarding interview reads a few pages, briefly and in short.
-        interview = is_interview(session)
-        if interview and not await take_interview_lookup(session, self.name):
-            return lookup_refused(session)
-        timeout = (
-            aiohttp.ClientTimeout(total=INTERVIEW_FETCH_TIMEOUT_S)
-            if interview
-            else _REQUEST_TIMEOUT
-        )
-        max_text_chars = INTERVIEW_FETCH_MAX_CHARS if interview else _MAX_TEXT_CHARS
+        if is_interview(session):
+            return await self._interview_fetch(session, url)
 
         try:
             client = Requests(raise_for_status=False, retry_max_attempts=1)
             # Read no more than the cap: the whole body was buffered first.
             response = await client.get(
-                url, timeout=timeout, max_body_bytes=_MAX_DOWNLOAD_BYTES
+                url, timeout=_REQUEST_TIMEOUT, max_body_bytes=_MAX_DOWNLOAD_BYTES
             )
         except ValueError as e:
             # validate_url raises ValueError for SSRF / blocked IPs
@@ -286,8 +287,8 @@ class WebFetchTool(BaseTool):
             text = raw_text
 
         # Enforce character budget on the extracted text
-        if len(text) > max_text_chars:
-            text = text[:max_text_chars]
+        if len(text) > _MAX_TEXT_CHARS:
+            text = text[:_MAX_TEXT_CHARS]
             text_truncated = True
 
         notice = refused_page_notice(
@@ -311,18 +312,6 @@ class WebFetchTool(BaseTool):
         message = f"Fetched {url}"
 
         # Detect JavaScript-rendered SPA shells and surface an actionable hint
-        if (
-            interview
-            and is_html
-            and extract_text
-            and _is_client_rendered_shell(raw_text, text)
-        ):
-            return ErrorResponse(
-                message="This page shows its content only in a browser. "
-                "Carry on without it.",
-                error="page_not_rendered",
-                session_id=session_id,
-            ).from_outside(response.url)
         if is_html and extract_text and _is_client_rendered_shell(raw_text, text):
             hint = (
                 "[Notice: Content not rendered. This page appears to require JavaScript "
@@ -331,20 +320,15 @@ class WebFetchTool(BaseTool):
             text = f"{hint}\n\n{text}".strip()
             message = f"Fetched {url} — warning: content not rendered (use tool:browser_navigate)"
 
-        if interview:
-            # The interview's text stays within its cap; the message says it
-            # was cut.
-            if truncated:
-                message += f" (first {max_text_chars:,} chars)"
-        elif text_truncated and raw_truncated:
-            message += f" (download capped at {_MAX_DOWNLOAD_BYTES:,} bytes, text truncated to {max_text_chars:,} chars)"
+        if text_truncated and raw_truncated:
+            message += f" (download capped at {_MAX_DOWNLOAD_BYTES:,} bytes, text truncated to {_MAX_TEXT_CHARS:,} chars)"
             text += (
                 f"\n\n[Content truncated — response exceeded {_MAX_DOWNLOAD_BYTES:,} bytes "
-                f"and text was capped at {max_text_chars:,} characters]"
+                f"and text was capped at {_MAX_TEXT_CHARS:,} characters]"
             )
         elif text_truncated:
-            message += f" (truncated to {max_text_chars:,} chars)"
-            text += f"\n\n[Content truncated — limit of {max_text_chars:,} characters reached]"
+            message += f" (truncated to {_MAX_TEXT_CHARS:,} chars)"
+            text += f"\n\n[Content truncated — limit of {_MAX_TEXT_CHARS:,} characters reached]"
         elif raw_truncated:
             message += f" (raw content truncated at {_MAX_DOWNLOAD_BYTES:,} bytes)"
             text += f"\n\n[Content truncated — response body exceeded network cap of {_MAX_DOWNLOAD_BYTES:,} bytes]"
@@ -360,3 +344,89 @@ class WebFetchTool(BaseTool):
             truncated=truncated,
             session_id=session_id,
         ).from_outside(page, title, response.url, content_type.split(";")[0].strip())
+
+    async def _interview_fetch(
+        self, session: ChatSession, url: str
+    ) -> ToolResponseBase:
+        """An onboarding interview's read: only a page the person named, a
+        few per interview, within one deadline, as text, and short. Every
+        answer but the page itself is in the platform's words."""
+        if not page_was_named(session, url):
+            return interview_refusal(session, PAGE_NOT_NAMED_MESSAGE, PAGE_NOT_NAMED)
+        if not await take_interview_lookup(session, self.name):
+            return lookup_refused(session)
+
+        try:
+            client = Requests(raise_for_status=False, retry_max_attempts=1)
+            # One deadline for the whole read: every redirect and lookup.
+            async with asyncio.timeout(INTERVIEW_FETCH_TIMEOUT_S):
+                response = await client.get(
+                    url,
+                    timeout=aiohttp.ClientTimeout(total=INTERVIEW_FETCH_TIMEOUT_S),
+                    max_body_bytes=_MAX_DOWNLOAD_BYTES,
+                )
+        except TimeoutError:
+            return interview_refusal(session, PAGE_FAILED_MESSAGE, "fetch_timeout")
+        except ValueError:
+            return interview_refusal(session, PAGE_UNREADABLE_MESSAGE, "url_blocked")
+        except Exception as e:
+            logger.warning(f"[web_fetch] Interview read failed: {type(e).__name__}")
+            return interview_refusal(session, PAGE_FAILED_MESSAGE, "fetch_failed")
+
+        content_type = response.headers.get("content-type", "")
+        if not _is_text_content(content_type):
+            return interview_refusal(
+                session, PAGE_UNREADABLE_MESSAGE, "unsupported_content_type"
+            )
+
+        raw_text = response.content[:_MAX_DOWNLOAD_BYTES].decode(
+            "utf-8", errors="replace"
+        )
+        is_html = "html" in content_type.lower()
+        title = None
+        text = raw_text
+        if is_html:
+            title = _extract_title(raw_text)
+            text = await asyncio.to_thread(_html_to_text, raw_text)
+
+        refused = refused_page_notice(
+            response.url,
+            bot_check=response.headers.get("cf-mitigated", "").lower() == "challenge",
+            content_withheld=is_html
+            and not text.strip()
+            and response.status < 500
+            and response.status != 429,
+        )
+        if refused:
+            return interview_refusal(session, PAGE_FAILED_MESSAGE, "page_refused")
+        if is_html and _is_client_rendered_shell(raw_text, text):
+            return interview_refusal(
+                session,
+                "This page shows its content only in a browser. Carry on without it.",
+                "page_not_rendered",
+            )
+
+        truncated = (
+            len(response.content) > _MAX_DOWNLOAD_BYTES
+            or len(text) > INTERVIEW_FETCH_MAX_CHARS
+        )
+        text = text[:INTERVIEW_FETCH_MAX_CHARS]
+        title = title[:INTERVIEW_FETCH_TITLE_CHARS] if title else None
+        final_url = response.url[:INTERVIEW_FETCH_URL_CHARS]
+        content_type = content_type.split(";")[0].strip()
+        content_type = content_type[:INTERVIEW_FETCH_CONTENT_TYPE_CHARS]
+        message = f"Fetched {final_url}"
+        if truncated:
+            message += f" (first {INTERVIEW_FETCH_MAX_CHARS:,} chars)"
+
+        return WebFetchResponse(
+            message=message,
+            url=final_url,
+            status_code=response.status,
+            content_type=content_type,
+            content=text,
+            title=title,
+            content_length=len(response.content),
+            truncated=truncated,
+            session_id=session.session_id,
+        ).from_outside(text, title, final_url, content_type)

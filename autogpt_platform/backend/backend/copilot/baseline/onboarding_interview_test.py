@@ -498,11 +498,12 @@ def _round(
     text: str | None = None,
     end_signal: dict[str, Any] | None = None,
     question: str | None = None,
+    call: tuple[str, dict[str, Any]] | None = None,
 ) -> MagicMock:
     """One model round as the provider streams it: text, a call to the end
     signal with *end_signal* as its input, a call to ``ask_question`` asking
-    *question*, any of those together, or none."""
-    calls: list[tuple[str, dict[str, Any]]] = []
+    *question*, any other *call*, any of those together, or none."""
+    calls: list[tuple[str, dict[str, Any]]] = [call] if call else []
     if end_signal is not None:
         calls.append(("end_interview", end_signal))
     if question is not None:
@@ -697,6 +698,27 @@ async def test_a_goodbye_round_that_says_nothing_gets_no_notice(
     assert turn.provider.await_count == 2
     assert turn.said == ""
     assert session.metadata.onboarding_interview_stage == INTERVIEW_STAGE_CLOSED
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_uses_up_its_model_calls_silently_says_it_lost_its_place(
+    monkeypatch: pytest.MonkeyPatch, baseline_io: list[ChatSession]
+) -> None:
+    """Otto asks once more in its own voice; the person never reads the
+    copilot's tool-call budget notice."""
+    session = _session(ONBOARDING_INTERVIEW_KIND)
+    lookup = ("bash_exec", {"command": "ls"})
+    rounds = [
+        _round(call=lookup)
+        for _ in range(onboarding_interview.INTERVIEW_MAX_TOOL_ROUNDS - 1)
+    ]
+
+    turn = await _run_rounds(monkeypatch, session, *rounds, _round())
+
+    assert turn.provider.await_count == onboarding_interview.INTERVIEW_MAX_TOOL_ROUNDS
+    assert turn.said == onboarding_interview.INTERVIEW_LOST_PLACE_REPLY
+    assert turn.said == "Sorry, I lost my place. Could you say that once more?"
+    assert service._BUDGET_EXHAUSTED_FALLBACK_TEXT not in turn.said
 
 
 @pytest.mark.asyncio

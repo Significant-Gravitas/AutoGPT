@@ -98,6 +98,7 @@ from backend.copilot.model_router import (
 from backend.copilot.moonshot import is_moonshot_model
 from backend.copilot.onboarding_interview import (
     INTERVIEW_LAST_ROUND_HINT,
+    INTERVIEW_LOST_PLACE_REPLY,
     INTERVIEW_MAX_TOOL_ROUNDS,
     build_interview_state_block,
     get_onboarding_interview_supplement,
@@ -327,15 +328,20 @@ def _silent_finish_fallback_events(
     return events, notice
 
 
-def _budget_exhausted_notice_text(terminal_round_text: str) -> str | None:
+def _budget_exhausted_notice_text(
+    terminal_round_text: str, *, interview: bool = False
+) -> str | None:
     """Return the fallback notice when a budget-exhausted turn produced no
-    visible text, or ``None`` when the model already summarised itself.
+    visible text, or ``None`` when the model already summarised itself. An
+    onboarding interview gets one short line in Otto's voice instead.
 
     ``terminal_round_text`` is the text added by the *final* round only —
     earlier-round chatter shouldn't mask a silent final round.
     """
     if terminal_round_text.strip():
         return None
+    if interview:
+        return INTERVIEW_LOST_PLACE_REPLY
     return _BUDGET_EXHAUSTED_FALLBACK_TEXT
 
 
@@ -354,7 +360,7 @@ def _natural_finish_empty_notice_text(
 
 
 def _build_budget_exhausted_fallback_events(
-    terminal_round_text: str,
+    terminal_round_text: str, *, interview: bool = False
 ) -> tuple[list[StreamBaseResponse], str]:
     """Build the fallback stream events surfaced when a budget-exhausted
     turn left the terminal round with no visible text.
@@ -364,7 +370,7 @@ def _build_budget_exhausted_fallback_events(
     testable without the surrounding streaming machinery.
     """
     return _silent_finish_fallback_events(
-        _budget_exhausted_notice_text(terminal_round_text)
+        _budget_exhausted_notice_text(terminal_round_text, interview=interview)
     )
 
 
@@ -3343,7 +3349,7 @@ async def stream_chat_completion_baseline(
                 )
             terminal_round_text = state.assistant_text[text_len_before_final_round[0] :]
             fallback_events, fallback_text = _build_budget_exhausted_fallback_events(
-                terminal_round_text
+                terminal_round_text, interview=interview
             )
             for evt in fallback_events:
                 yield evt
