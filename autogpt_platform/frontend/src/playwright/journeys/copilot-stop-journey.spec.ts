@@ -376,6 +376,10 @@ test.describe("copilot stop journey", () => {
       "the reloaded chat should show the turn was stopped",
     ).toBeVisible();
     await expect(
+      transcript.getByText("Interrupted", { exact: true }).first(),
+      "the reloaded chat should show the stopped timer tool row as interrupted",
+    ).toBeVisible();
+    await expect(
       transcript.getByText(/^Ran( blocks$| ")/),
       "the stopped timer should not show as run after a reload",
     ).toHaveCount(0, { timeout: STOPPED_TOOL_CHECK_MS });
