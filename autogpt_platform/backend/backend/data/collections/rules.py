@@ -14,25 +14,23 @@ RULE_TRIGGER = "collection"
 
 
 async def cause_of_run(tx: Any, user_id: str, run: str | None) -> RuleCause:
-    """The rule that started *run*, read from the run's own trigger, which is
-    stored before the run starts and outlives a resume."""
+    """*run*, if it is the user's, and the rule that started it, read from the
+    run's own trigger, which is stored before the run starts and outlives a resume."""
     if not run:
         return NO_CAUSE
     execution = await AgentGraphExecution.prisma(tx).find_first(
         where={"id": run, "userId": user_id}
     )
-    if (
-        execution is None
-        or execution.triggerSource != RULE_TRIGGER
-        or not execution.triggerRef
-    ):
+    if execution is None:
         return NO_CAUSE
+    if execution.triggerSource != RULE_TRIGGER or not execution.triggerRef:
+        return RuleCause(run_id=run)
     fire = await CollectionRuleFire.prisma(tx).find_first(
         where={"id": execution.triggerRef, "userId": user_id}
     )
     if fire is None:
-        return NO_CAUSE
-    return RuleCause(rule_id=fire.ruleId, depth=fire.depth)
+        return RuleCause(run_id=run)
+    return RuleCause(rule_id=fire.ruleId, depth=fire.depth, run_id=run)
 
 
 async def pause(tx: Any, rule: CollectionRule, reason: str) -> None:

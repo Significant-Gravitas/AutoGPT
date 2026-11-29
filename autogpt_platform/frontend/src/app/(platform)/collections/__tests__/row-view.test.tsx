@@ -74,7 +74,19 @@ const INV7 = {
   created_at: "2026-11-21T09:00:00Z",
   updated_at: "2026-11-21T14:02:00Z",
 };
+const LONG_MEMO = "Customs ".repeat(40);
 const HISTORY = [
+  {
+    id: "h5",
+    at: "2026-11-21T14:07:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "workflow:g1",
+    kind: "changed",
+    changes: { memo: { old: null, new: LONG_MEMO } },
+    run_id: "run-3",
+    library_agent_id: "lib-sync",
+  },
   {
     id: "h4",
     at: "2026-11-21T14:06:00Z",
@@ -254,8 +266,18 @@ test("a row opens with every field, its held value and who changed what", async 
     panel.getByText("The rule \u201cChase overdue\u201d ran Send a reminder"),
   ).toBeDefined();
   expect(
-    panel.getByRole("link", { name: "See the run" }).getAttribute("href"),
-  ).toBe("/library/agents/lib-remind?activeTab=runs&activeItem=run-9");
+    panel
+      .getAllByRole("link", { name: "See the run" })
+      .map((link) => link.getAttribute("href")),
+  ).toEqual([
+    "/library/agents/lib-sync?activeTab=runs&activeItem=run-3",
+    "/library/agents/lib-remind?activeTab=runs&activeItem=run-9",
+  ]);
+  expect(
+    panel.getByText(
+      `A workflow changed memo from nothing to ${LONG_MEMO.slice(0, 200)}\u2026`,
+    ),
+  ).toBeDefined();
   expect(
     panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
   ).toBe("/collections/invoices/rows/r1");

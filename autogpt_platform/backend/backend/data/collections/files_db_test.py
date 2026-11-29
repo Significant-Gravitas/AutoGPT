@@ -217,6 +217,10 @@ async def test_history_names_the_files_added_and_removed(expenses):
         if c.kind == "changed" and "receipt" in c.changes
     ]
     assert [(c.old, c.new) for c in changed] == [(["lunch.png"], ["receipt-1.pdf"])]
+    (stored,) = [c.stored for c in changed]
+    assert stored is not None
+    assert [r["file_id"] for r in stored.old] == [mine[6]]
+    assert [r["file_id"] for r in stored.new] == [mine[1]]
 
 
 async def test_a_file_field_filters_by_empty_and_is_never_a_key_title_or_retyped(

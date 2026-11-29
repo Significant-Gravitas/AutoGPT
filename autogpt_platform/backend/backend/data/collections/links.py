@@ -26,6 +26,7 @@ from .model import (
     OwnedRowsError,
     Writer,
 )
+from .rule_model import RuleCause
 from .titles import collections_by_id, title_field, titles_by_id
 
 # Rows below a deleted one, and ancestors above a new owner, are walked at most
@@ -126,9 +127,11 @@ async def delete_rows(
     *,
     with_children: bool,
     writer: Writer,
+    run_id: str | None = None,
 ) -> int:
     """Deletes the rows and, with *with_children*, the rows that belong to them;
-    rows elsewhere that link to a deleted row keep their other values."""
+    rows elsewhere that link to a deleted row keep their other values. *run_id*
+    is the run deleting, recorded on each change it makes."""
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": row_ids}, "userId": user_id, "collectionId": collection_id}
     )
@@ -144,7 +147,7 @@ async def delete_rows(
         )
     doomed = ids | children
     readers = await _readers_of_doomed(tx, user_id, doomed)
-    await _clear_links_to(tx, user_id, doomed, writer)
+    await _clear_links_to(tx, user_id, doomed, writer, run_id)
     going = found + (
         await CollectionRow.prisma(tx).find_many(
             where={"id": {"in": list(children)}, "userId": user_id}
@@ -153,7 +156,7 @@ async def delete_rows(
         else []
     )
     owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
-    await history.deleted(tx, going, owners, writer)
+    await history.deleted(tx, going, owners, writer, run_id)
     deleted = await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
@@ -161,7 +164,12 @@ async def delete_rows(
     for collection_id, stale in readers.items():
         if collection_id in reading:
             await computed.refresh_rows(
-                tx, user_id, reading[collection_id], sorted(stale), writer=writer
+                tx,
+                user_id,
+                reading[collection_id],
+                sorted(stale),
+                writer=writer,
+                cause=RuleCause(run_id=run_id),
             )
     return deleted
 
@@ -399,7 +407,7 @@ async def _readers_of_doomed(
 
 
 async def _clear_links_to(
-    tx: Any, user_id: str, doomed: set[str], writer: Writer
+    tx: Any, user_id: str, doomed: set[str], writer: Writer, run_id: str | None
 ) -> None:
     """Each row that stays drops the deleted rows from its link cells."""
     pointing = await CollectionRowLink.prisma(tx).find_many(
@@ -423,7 +431,9 @@ async def _clear_links_to(
             data[name] = _without(data.get(name), doomed)
             if name in pending:
                 pending[name] = _without(pending[name], doomed)
-        await history.links_cleared(tx, row, data, owners[row.collectionId], writer)
+        await history.links_cleared(
+            tx, row, data, owners[row.collectionId], writer, run_id
+        )
         await CollectionRow.prisma(tx).update(
             where={"id": row_id},
             data={
