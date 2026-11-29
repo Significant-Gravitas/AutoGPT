@@ -111,13 +111,13 @@ product does what the user expects.
     from whichever tab: an error the browser reported both as a page error
     and as a `console.error` would make two. A hydration error is reported as
     a page error alone (Next's production build hands it to `reportError`),
-    so each #16925 note is one occurrence.
+    so each note of one is one occurrence.
   - A note is not an error, and CI's report validator counts only errors: a
     pinned test that also notes one still fails on its pin alone, and a note
     excuses no other error.
-  - #16925, React's hydration error #418 (`args[]=HTML`), is on the list,
-    for `/`, `/home`, `/tour` and `/build`. When the fix lands, drop the
-    entry.
+  - The list holds open bugs only. The guard's and the crawl's tests don't
+    depend on it: they note an example entry, #16925's former one
+    (`__tests__/example-intermittent-bug.ts`).
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put
   helpers only journeys need (credits, users) in this folder.
