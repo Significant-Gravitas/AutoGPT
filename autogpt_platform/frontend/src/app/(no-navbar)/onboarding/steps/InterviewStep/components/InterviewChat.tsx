@@ -2,6 +2,7 @@
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { InterviewSurfaceContext } from "@/app/(platform)/copilot/components/ChatMessagesContainer/InterviewSurfaceContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -92,19 +93,21 @@ export function InterviewChat({
         )}
       >
         <div className="flex min-h-0 flex-1 flex-col">
-          <ChatMessagesContainer
-            messages={messages}
-            status={status}
-            error={error}
-            isLoading={isHydrating}
-            sessionID={sessionId}
-            queuedMessages={queuedMessages}
-            isTurnSettling={isTurnSettling}
-            variant="compact"
-            // The step's heading names Otto; a chip floating over the top
-            // of a card this small would cover the transcript's first line.
-            showThreadHeader={false}
-          />
+          <InterviewSurfaceContext value={true}>
+            <ChatMessagesContainer
+              messages={messages}
+              status={status}
+              error={error}
+              isLoading={isHydrating}
+              sessionID={sessionId}
+              queuedMessages={queuedMessages}
+              isTurnSettling={isTurnSettling}
+              variant="compact"
+              // The step's heading names Otto; a chip floating over the top
+              // of a card this small would cover the transcript's first line.
+              showThreadHeader={false}
+            />
+          </InterviewSurfaceContext>
         </div>
         <div className="flex shrink-0 flex-col gap-2 border-t border-separator px-3 py-3">
           {isMeter ? (

@@ -3,7 +3,7 @@ import { CredentialMentionMarkdown } from "../../CredentialMention/CredentialMen
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { StoppedTaskCard } from "./StoppedTaskCard";
 import { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { ArtifactCard } from "../../ArtifactCard/ArtifactCard";
 import { AskQuestionTool } from "../../../tools/AskQuestion/AskQuestion";
 import { ConnectIntegrationTool } from "../../../tools/ConnectIntegrationTool/ConnectIntegrationTool";
@@ -51,6 +51,7 @@ import {
   MISTAKE_PART_TYPE,
   WORK_CHECK_PART_TYPE,
 } from "../../../tools/FeedbackPrompts/helpers";
+import { InterviewSurfaceContext } from "../InterviewSurfaceContext";
 import { WorkspaceLink, WorkspaceLinksContext } from "./WorkspaceLink";
 import { ReasoningCollapse } from "./ReasoningCollapse";
 
@@ -61,8 +62,9 @@ import { ReasoningCollapse } from "./ReasoningCollapse";
  */
 function WorkspaceMediaImage(props: React.JSX.IntrinsicElements["img"]) {
   const { src, alt, ...rest } = props;
+  const isInterview = useContext(InterviewSurfaceContext);
 
-  if (!src) return null;
+  if (!src || isInterview) return null;
 
   const linkedFileID =
     typeof src === "string" ? workspaceLinkFileID(src) : null;

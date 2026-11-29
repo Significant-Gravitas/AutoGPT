@@ -2,6 +2,8 @@ import { isChainableToolPart, type MessagePart } from "../helpers";
 import type { ToolUIPart } from "ai";
 import { useContext, useMemo } from "react";
 import { HeldOutcomesContext } from "../HeldOutcomesContext";
+import { InterviewSurfaceContext } from "../InterviewSurfaceContext";
+import { isInterviewLookupPart } from "../interviewLookups";
 import { withHeldOutcome } from "../heldCallRows";
 import { ExpertChangeGroup } from "../../ToolChain/ExpertCards";
 import { buildChainSegments } from "../../ToolChain/helpers";
@@ -11,6 +13,7 @@ import type {
   CompactionStats,
 } from "../../CompactionCard/helpers";
 import type { FeedbackCardTarget } from "../../../tools/FeedbackPrompts/helpers";
+import { InterviewLookupRow } from "./InterviewLookupRow";
 import { MessagePartRenderer } from "./MessagePartRenderer";
 
 interface Props {
@@ -47,6 +50,7 @@ export function ChainMessageParts({
   feedbackTarget,
 }: Props) {
   const outcomes = useContext(HeldOutcomesContext);
+  const isInterview = useContext(InterviewSurfaceContext);
   // Kept per `parts` so each ToolChain gets the same `parts` array back and
   // its own row derivation stays memoised. A manual memo even with the
   // compiler on, which would rebuild this with the rows below whenever any
@@ -60,6 +64,20 @@ export function ChainMessageParts({
   );
 
   return segments.map((segment, segmentIndex) => {
+    if (segment.kind === "chain" && isInterview) {
+      return (
+        <InterviewChain
+          key={`${messageID}-chain-${segment.index}`}
+          parts={segment.parts}
+          messageID={messageID}
+          isStreaming={
+            isCurrentlyStreaming && segmentIndex === lastChainSegmentIndex
+          }
+          readOnly={readOnly}
+          isLatestAnswer={isLatestAnswer}
+        />
+      );
+    }
     if (segment.kind === "chain") {
       return (
         <ToolChain
@@ -107,4 +125,58 @@ export function ChainMessageParts({
       />
     );
   });
+}
+
+interface InterviewChainProps {
+  parts: MessagePart[];
+  messageID: string;
+  isStreaming: boolean;
+  readOnly?: boolean;
+  isLatestAnswer: boolean;
+}
+
+// An interview's chain: each lookup as its own plain line, and the calls
+// between them as a chain of their own.
+function InterviewChain({
+  parts,
+  messageID,
+  isStreaming,
+  readOnly,
+  isLatestAnswer,
+}: InterviewChainProps) {
+  const runs = splitLookups(parts);
+  return runs.map((run, index) =>
+    run.kind === "lookup" ? (
+      <InterviewLookupRow
+        key={`${messageID}-lookup-${index}`}
+        part={run.part}
+      />
+    ) : (
+      <ToolChain
+        key={`${messageID}-chain-run-${index}`}
+        parts={run.parts}
+        isStreaming={isStreaming && index === runs.length - 1}
+        readOnly={readOnly}
+        isLatestAnswer={isLatestAnswer}
+      />
+    ),
+  );
+}
+
+type ChainRun =
+  | { kind: "lookup"; part: MessagePart }
+  | { kind: "chain"; parts: MessagePart[] };
+
+function splitLookups(parts: MessagePart[]) {
+  const runs: ChainRun[] = [];
+  for (const part of parts) {
+    if (isInterviewLookupPart(part)) {
+      runs.push({ kind: "lookup", part });
+      continue;
+    }
+    const last = runs.at(-1);
+    if (last?.kind === "chain") last.parts.push(part);
+    else runs.push({ kind: "chain", parts: [part] });
+  }
+  return runs;
 }

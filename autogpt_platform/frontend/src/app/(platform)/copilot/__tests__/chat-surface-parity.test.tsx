@@ -57,6 +57,9 @@ interface Surface {
   /** The host that renders ChatMessagesContainer, relative to src/. */
   host: string;
   mount: (messages: Messages) => void;
+  /** Cards this surface shows its own way on purpose, each with the text it
+   *  shows in their place. */
+  ownCards?: Record<string, RegExp>;
 }
 
 const MAIN: Surface = {
@@ -166,6 +169,11 @@ const OTHER_SURFACES: Surface[] = [
   {
     name: "onboarding interview",
     host: "app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat.tsx",
+    // Otto's lookups read as one plain line each in the interview.
+    ownCards: {
+      "tool-web_fetch": /^Read |^Reading /,
+      "tool-find_capability": /^Checked |^Checking your tools/,
+    },
     mount: (messages) =>
       render(
         <InterviewChat
@@ -326,6 +334,19 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
       for (const surface of OTHER_SURFACES) {
         surface.mount(messages);
         await settle();
+        const ownLine = surface.ownCards?.[type];
+        if (ownLine) {
+          const log = document.body.querySelector('[role="log"]');
+          const lines = [...(log?.querySelectorAll("p") ?? [])].map(
+            (line) => line.textContent ?? "",
+          );
+          expect(
+            lines.some((line) => ownLine.test(line)),
+            `${type} in the ${surface.name}`,
+          ).toBe(true);
+          cleanup();
+          continue;
+        }
         expect(threadSignature(), `${type} in the ${surface.name}`).toBe(
           expected,
         );
