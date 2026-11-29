@@ -4540,9 +4540,13 @@ async def _run_stream_attempt(
     except (asyncio.CancelledError, GeneratorExit):
         # The CLI replies on through a closed stdin, so the close would wait out
         # its grace and then SIGTERM it; interrupted, it drops the reply at once.
-        with contextlib.suppress(Exception):
+        try:
             async with asyncio.timeout(_CLI_INTERRUPT_SECONDS):
                 await client.interrupt()
+        except Exception:
+            logger.debug(
+                "%s CLI interrupt failed or timed out", ctx.log_prefix, exc_info=True
+            )
         raise
     finally:
         await _safe_close_sdk_client(sdk_client, ctx.log_prefix)
