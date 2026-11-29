@@ -97,13 +97,15 @@ export function useAutoRefillCard() {
     refillValue >= thresholdValue;
 
   // Sends the request unless one is already in flight, and frees the guard as
-  // soon as it settles, when `isSaving` re-enables the buttons.
+  // soon as it settles, when `isSaving` re-enables the buttons. A successful
+  // request keeps its key until the caller has reloaded the settings and
+  // closed the dialog: Save stays enabled during the reload, and a second
+  // click there must reuse the key so the backend doesn't charge again.
   async function configureOnce(data: AutoTopUpConfig) {
     if (configuringRef.current) return false;
     configuringRef.current = true;
     try {
       await configureAutoTopUp({ data });
-      pendingSave.current = null;
     } catch (error) {
       if (data.amount && error instanceof ApiError && error.status === 402) {
         pendingSave.current = null;
@@ -124,6 +126,7 @@ export function useAutoRefillCard() {
       });
       if (!sent) return;
       await refetch();
+      pendingSave.current = null;
       setOpen(false);
     } catch (error) {
       toast({
@@ -142,6 +145,7 @@ export function useAutoRefillCard() {
       const sent = await configureOnce({ amount: 0, threshold: 0 });
       if (!sent) return;
       await refetch();
+      pendingSave.current = null;
       setOpen(false);
     } catch (error) {
       toast({
