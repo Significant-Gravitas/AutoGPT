@@ -314,6 +314,24 @@ def test_an_edit_or_delete_withdraws_every_alert_its_notice_names(
     ]
 
 
+def test_a_delete_whose_first_withdrawal_fails_still_withdraws_the_rest(
+    tmp_path, alerts
+):
+    """Each alert is withdrawn on its own: one that fails doesn't leave the
+    others live about a schedule that is gone."""
+    alerts.side_effect = [ConnectionError("database manager out"), True]
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        _with_notice(scheduler, _notice("told", replaced=["g0"]))
+
+        scheduler.delete_graph_execution_schedule("job-1", USER)
+
+    assert [call.args for call in alerts.await_args_list] == [
+        (USER, "schedule_skipped:job-1:g1"),
+        (USER, "schedule_skipped:job-1:g0"),
+    ]
+
+
 @pytest.mark.parametrize("change", ["inputs edited", "deleted"])
 def test_an_edit_or_delete_answers_though_the_withdrawal_hangs(
     tmp_path, mocker: MockerFixture, change
