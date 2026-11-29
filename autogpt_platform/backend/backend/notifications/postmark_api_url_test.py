@@ -4,7 +4,7 @@ which hosted production refuses."""
 
 import json
 import os
-import socket
+import re
 import subprocess
 import sys
 import time
@@ -23,10 +23,12 @@ from backend.util.exceptions import MissingConfigError
 from backend.util.settings import AppEnvironment, BehaveAs, Config
 
 REFUSED = r"POSTMARK_API_URL must be an http\(s\) origin"
+NOT_HTTPS = "POSTMARK_API_URL must use https"
 # The journeys stack's fake Postmark lives in autogpt_platform/scripted_model.
 SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[3] / "scripted_model"
-FAKE_TOKEN = "fake-postmark-accepts-any-token"  # pragma: allowlist secret
 FAKE_STARTUP_DEADLINE_S = 30
+# scripted_model/__main__.py's first line names the port it bound.
+SERVING_ON = re.compile(rb"serving on :(\d+) ")
 
 
 def test_unset_is_the_api_postmarker_sends_to_by_default():
@@ -46,8 +48,10 @@ def test_unset_is_the_api_postmarker_sends_to_by_default():
         pytest.param(
             "HTTPS://API.PostmarkApp.com", DEFAULT_API, id="any-case-is-postmark"
         ),
-        pytest.param("http://10.0.0.5:8443/", "http://10.0.0.5:8443/", id="ipv4"),
-        pytest.param("http://[::1]:4010", "http://[::1]:4010/", id="ipv6"),
+        pytest.param("https://10.0.0.5:8443/", "https://10.0.0.5:8443/", id="ipv4"),
+        pytest.param("http://localhost:4010", "http://localhost:4010/", id="localhost"),
+        pytest.param("http://127.0.0.1:4010", "http://127.0.0.1:4010/", id="loopback"),
+        pytest.param("http://[::1]:4010", "http://[::1]:4010/", id="ipv6-loopback"),
     ],
 )
 def test_the_api_url_is_an_origin_ending_in_a_slash(
@@ -77,6 +81,9 @@ def test_the_api_url_is_an_origin_ending_in_a_slash(
         pytest.param("https://\u017felay.example.com", id="long-s"),
         pytest.param("https://relay.example.\u212acom", id="kelvin-sign"),
         pytest.param("https://relay..example.com", id="empty-label"),
+        pytest.param("https://-relay.example.com", id="label-starts-with-hyphen"),
+        pytest.param("https://relay._mail.example.com", id="label-starts-with-_"),
+        pytest.param("https://-", id="hyphen-only"),
         pytest.param("https://[::g]", id="bad-ipv6"),
         pytest.param("https://[10.0.0.5]", id="ipv4-in-brackets"),
         pytest.param("https://::1", id="ipv6-without-brackets"),
@@ -97,6 +104,23 @@ def test_a_url_mail_would_not_reach_as_written_refuses_to_start(
 ):
     monkeypatch.setenv("POSTMARK_API_URL", configured)
     with pytest.raises(ValidationError, match=REFUSED):
+        Config()
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        pytest.param("http://relay.example.com", id="name"),
+        pytest.param("http://10.0.0.5:4010", id="ipv4"),
+        pytest.param("http://[2001:db8::1]:4010", id="ipv6"),
+    ],
+)
+def test_plain_http_beyond_this_machine_refuses_to_start(
+    configured: str, monkeypatch: pytest.MonkeyPatch
+):
+    # The server token and every reset link would cross the network in the clear.
+    monkeypatch.setenv("POSTMARK_API_URL", configured)
+    with pytest.raises(ValidationError, match=NOT_HTTPS):
         Config()
 
 
@@ -168,12 +192,7 @@ def test_both_clients_reach_the_journeys_fake_postmark(
 ):
     """The fake answers what the platform's own clients send, as Postmark
     does, so a journey reads the email the real sender managed to send."""
-    monkeypatch.setattr(
-        delivery.settings.secrets, "postmark_server_api_token", FAKE_TOKEN
-    )
-    monkeypatch.setattr(
-        delivery.settings.config, "postmark_api_url", f"{fake_postmark}/"
-    )
+    _configure(monkeypatch, AppEnvironment.LOCAL, BehaveAs.LOCAL, f"{fake_postmark}/")
     sender = delivery.EmailSender()
     assert sender.postmark is not None and sender.postmark_lookups is not None
     try:
@@ -206,9 +225,9 @@ def test_both_clients_reach_the_journeys_fake_postmark(
 def fake_postmark(tmp_path: Path) -> Iterator[str]:
     """The journeys stack's fake Postmark, run as its container runs it
     (`python -m scripted_model`), at the URL this yields. The backend can't
-    import scripted_model, and needn't: it talks to the fake over HTTP."""
-    port = _free_port()
-    url = f"http://127.0.0.1:{port}"
+    import scripted_model, and needn't: it talks to the fake over HTTP. It
+    runs on the Python each backend test leg runs (3.11 up), so scripted_model
+    must stay importable on 3.11, as its README's "Python 3.10+" says."""
     log = tmp_path / "scripted_model.log"
     with log.open("wb") as output:
         process = subprocess.Popen(
@@ -218,15 +237,16 @@ def fake_postmark(tmp_path: Path) -> Iterator[str]:
                 **os.environ,
                 "PYTHONPATH": str(SCRIPTED_MODEL_DIR),
                 "PYTHONUNBUFFERED": "1",
-                "SCRIPTED_MODEL_PORT": str(port),
+                # It binds a free port itself and logs it, so no other
+                # process can take the port between a check and the bind.
+                "SCRIPTED_MODEL_PORT": "0",
                 "SCRIPTED_MODEL_SCRIPTS_DIR": str(tmp_path),
             },
             stdout=output,
             stderr=subprocess.STDOUT,
         )
         try:
-            _wait_until_up(url, process, log)
-            yield url
+            yield _url_once_up(process, log)
         finally:
             process.terminate()
             try:
@@ -236,13 +256,7 @@ def fake_postmark(tmp_path: Path) -> Iterator[str]:
                 process.wait()
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def _wait_until_up(url: str, process: subprocess.Popen[bytes], log: Path) -> None:
+def _url_once_up(process: subprocess.Popen[bytes], log: Path) -> str:
     deadline = time.monotonic() + FAKE_STARTUP_DEADLINE_S
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -250,14 +264,18 @@ def _wait_until_up(url: str, process: subprocess.Popen[bytes], log: Path) -> Non
                 f"the fake Postmark exited ({process.returncode}):\n"
                 f"{log.read_text()[-2000:]}"
             )
-        try:
-            with urllib.request.urlopen(f"{url}/healthz", timeout=2):
-                return
-        except OSError:
-            time.sleep(0.1)
+        serving = SERVING_ON.search(log.read_bytes())
+        if serving:
+            url = f"http://127.0.0.1:{int(serving[1])}"
+            try:
+                with urllib.request.urlopen(f"{url}/healthz", timeout=2):
+                    return url
+            except OSError:
+                pass
+        time.sleep(0.1)
     pytest.fail(
-        f"the fake Postmark didn't answer at {url} within "
-        f"{FAKE_STARTUP_DEADLINE_S} s:\n{log.read_text()[-2000:]}"
+        f"the fake Postmark didn't answer within {FAKE_STARTUP_DEADLINE_S} s:\n"
+        f"{log.read_text()[-2000:]}"
     )
 
 

@@ -57,14 +57,25 @@ _POSTMARK_ROOT = re.compile(
 
 
 def _is_plain_host(host: str) -> bool:
-    """A host name with no empty label, or a bracketed IPv6 address."""
+    """A host name whose every label starts with a letter or digit, or a
+    bracketed IPv6 address."""
     if host.startswith("["):
         try:
             ipaddress.IPv6Address(host[1:-1])
         except ValueError:
             return False
         return True
-    return all(host.removesuffix(".").split("."))
+    return all(label[:1].isalnum() for label in host.removesuffix(".").split("."))
+
+
+def _may_use_plain_http(host: str) -> bool:
+    """Loopback, or a single-label name such as a compose service: plain http
+    to either stays on this machine or its private network. Anywhere else the
+    server token and every reset link would cross the network in the clear."""
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return "." not in host.removesuffix(".")
 
 
 def _is_port(port: str | None) -> bool:
@@ -1020,8 +1031,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=POSTMARK_DEFAULT_API_URL,
         description=(
             "Where Postmark API requests go: Postmark's own, or a relay or a "
-            "test stack's fake Postmark. A scheme, host and optional port; "
-            "blank is Postmark's own, the only one hosted production accepts."
+            "test stack's fake Postmark. A scheme, host and optional port, "
+            "https unless the host is loopback or single-label; blank is "
+            "Postmark's own, the only one hosted production accepts."
         ),
     )
 
@@ -1033,7 +1045,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         parsers disagree on a host with a backslash, an `@` or a character no
         host name has, so such a URL would be logged as one host and sent to
         another. Anything but a plain host, an optional port and an optional
-        `/` is refused at startup."""
+        `/` is refused at startup, and so is plain http to anything but
+        loopback or a single-label name such as the journeys stack's
+        `scripted_model`."""
         url = v.strip()
         if not url:
             return POSTMARK_DEFAULT_API_URL
@@ -1044,8 +1058,15 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
                 "bracketed IPv6 address, an optional port and nothing else, "
                 "e.g. https://api.postmarkapp.com/"
             )
+        scheme, host = root["scheme"].lower(), root["host"].lower()
+        if scheme == "http" and not _may_use_plain_http(host):
+            raise ValueError(
+                "POSTMARK_API_URL must use https unless it names this machine "
+                "(localhost, a loopback address) or a single-label host such "
+                "as a compose service"
+            )
         port = f":{root['port']}" if root["port"] else ""
-        return f"{root['scheme'].lower()}://{root['host'].lower()}{port}/"
+        return f"{scheme}://{host}{port}/"
 
     postmark_transactional_stream: str = Field(
         default="outbound",
