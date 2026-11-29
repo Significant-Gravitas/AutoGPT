@@ -907,10 +907,15 @@ async def _validate_node_input_credentials(
         # The per-field loops above deliberately didn't record an error for
         # the optional case — the "will be marked for skip after loop"
         # contract lives here.
+        # Not an MCP Tool step: its credential is its server's, which often
+        # needs none, and the builder marks every one optional, so skipping
+        # would stop such a step from ever running. It runs without one, and
+        # says so when its server wants one.
         if (
             has_missing_credentials
             and is_creds_optional
             and node.id not in credential_errors
+            and block.block_type != BlockType.MCP_TOOL
         ):
             logger.info(
                 f"Node #{node.id}: optional credentials not configured, skipping"
