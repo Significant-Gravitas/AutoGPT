@@ -266,12 +266,14 @@ async def test_a_stop_holds_a_send_no_longer_than_its_own_deadline(
         repr(time.time() + 3600),
     )
     mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 0.3)
+    started = time.monotonic()
 
-    held = await asyncio.wait_for(
+    await asyncio.wait_for(
         pending_message_helpers.wait_for_stopped_turn(session_id), timeout=10
     )
 
-    assert held is True
+    # The meta's hold is an hour out, so only the wait's own deadline ends it.
+    assert time.monotonic() - started >= 0.3
 
 
 async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_turn(
@@ -356,20 +358,41 @@ async def test_a_send_after_a_stop_that_never_reached_the_executor_queues_once_t
         turn_id=f"running-{uuid.uuid4().hex}",
     )
     world = _stub_boundaries(mocker)
-    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 0.5)
+    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
     mocker.patch.object(
         chat_routes,
         "enqueue_cancel_task",
         new=AsyncMock(side_effect=RuntimeError("broker down")),
     )
+    # The hold lapses once the send's wait has looked at it, not on a timer.
+    redis = await redis_client.get_redis_async()
+    real_read = pending_message_helpers._read_active_meta
+
+    async def read_then_lapse(sid: str):
+        active = await real_read(sid)
+        await redis.hset(  # type: ignore[misc]
+            stream_registry.get_session_meta_key(sid),
+            stream_registry.STOP_HOLD_FIELD,
+            repr(time.time() - 1),
+        )
+        return active
+
+    lapse = mocker.patch.object(
+        pending_message_helpers, "_read_active_meta", side_effect=read_then_lapse
+    )
 
     async with _client() as client:
         cancelled = await client.post(f"/sessions/{session_id}/cancel")
-        send = await client.post(
-            f"/sessions/{session_id}/stream", json={"message": "still for this turn"}
+        send = await asyncio.wait_for(
+            client.post(
+                f"/sessions/{session_id}/stream",
+                json={"message": "still for this turn"},
+            ),
+            timeout=10,
         )
 
     assert cancelled.status_code == 500
+    assert lapse.await_count >= 1, "the send never waited out the hold"
     assert "data-follow-up-queued" in send.text
     world.schedule.assert_not_awaited()
     assert [m.content for m in await peek_pending_messages(session_id)] == [

@@ -71,6 +71,7 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importActual) => {
 
 const FIRST = "Plan my week";
 const QUEUED = "Also check Friday";
+const SECOND_QUEUED = "And Saturday";
 const LIVE_PARTIAL = "Looking at your calendar";
 const SESSION_URL = `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}`;
 // The generated client reaches these through the app's proxy.
@@ -93,6 +94,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A failed assertion would otherwise leave a held request pending.
+  for (const release of heldGates.splice(0)) release();
   resetChatRuntimes();
   server.resetHandlers();
 });
@@ -145,6 +148,29 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     },
     20_000,
   );
+
+  it("Stop puts every follow-up queued before it back, under one notice", async () => {
+    const { buffer } = await queueAFollowUpWhileOttoAnswers();
+    await sendFollowUp(SECOND_QUEUED);
+    await waitFor(() =>
+      expect(buffer.messages).toEqual([QUEUED, SECOND_QUEUED]),
+    );
+
+    await clickStop();
+
+    await waitFor(
+      () => expect(composer().value).toBe(`${QUEUED}\n\n${SECOND_QUEUED}`),
+      { timeout: 5000 },
+    );
+    expect(screen.queryByText("Queued")).toBeNull();
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Queued messages not sent",
+        description:
+          "Stop cancels what Otto hadn't read yet. They're back in the composer of the chat you stopped.",
+      }),
+    );
+  }, 20_000);
 
   it("Stop gives nothing back when the stopped turn already read the follow-up", async () => {
     const { buffer } = await queueAFollowUpWhileOttoAnswers();
@@ -332,9 +358,9 @@ async function ottoAnswers() {
   return { buffer, host };
 }
 
-async function sendFollowUp() {
+async function sendFollowUp(text = QUEUED) {
   const user = userEvent.setup();
-  await user.type(composer(), QUEUED);
+  await user.type(composer(), text);
   await user.click(screen.getByRole("button", { name: "Queue message" }));
 }
 
@@ -406,11 +432,14 @@ function recordUnhandledRejections() {
   return { reasons, stop: () => process.off("unhandledRejection", record) };
 }
 
+const heldGates: Array<() => void> = [];
+
 function hold() {
   let release = () => {};
   const until = new Promise<void>((resolve) => {
     release = resolve;
   });
+  heldGates.push(release);
   return { until, release };
 }
 

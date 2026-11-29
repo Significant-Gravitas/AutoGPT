@@ -464,13 +464,10 @@ function useCopilotPageChat(
     if (!discarded?.length) return;
     const text = discarded.join("\n\n");
     stoppedChatDraft.write((current) => restoreFailedDraft(current, text));
+    const one = discarded.length === 1;
     toast({
-      title:
-        discarded.length === 1
-          ? "Queued message not sent"
-          : "Queued messages not sent",
-      description:
-        "Stop cancels what Otto hadn't read yet. It's back in the composer of the chat you stopped.",
+      title: one ? "Queued message not sent" : "Queued messages not sent",
+      description: `Stop cancels what Otto hadn't read yet. ${one ? "It's" : "They're"} back in the composer of the chat you stopped.`,
     });
   }
 
