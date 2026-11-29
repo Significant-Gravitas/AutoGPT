@@ -88,7 +88,10 @@ async def resolve_collection(
     if isinstance(section, CollectionActivitySection):
         changes = await source.activity(user_id, section.limit)
         return PageCollectionActivity(
-            kind="collection_activity", changes=changes, **base
+            kind="collection_activity",
+            columns=[_column(f) for f in source.fields],
+            changes=changes,
+            **base,
         )
     assert isinstance(section, CollectionChartSection)
     return await _chart(section, source, user_id, today, by_name, base)
