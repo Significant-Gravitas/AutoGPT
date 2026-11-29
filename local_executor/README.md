@@ -133,7 +133,7 @@ rm -rf ~/.local/share/autogpt-local-executor
 ```
 
 ```powershell
-& (Get-Item "$env:LOCALAPPDATA\autogpt-local-executor\uv\*\uv.exe") tool uninstall autogpt-local-executor
+& (Get-Item "$env:LOCALAPPDATA\autogpt-local-executor\uv\*\uv.exe").FullName tool uninstall autogpt-local-executor
 Remove-Item -Recurse "$env:LOCALAPPDATA\autogpt-local-executor\uv"
 ```
 

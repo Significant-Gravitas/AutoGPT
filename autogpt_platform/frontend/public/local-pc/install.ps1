@@ -26,8 +26,8 @@
 #   own is left behind. What it does leave is the PATH of this window, so
 #   that `autogpt-shim` works at once.
 # - It unpacks the archive with .NET. Expand-Archive is a script module, and
-#   under the Restricted execution policy (the default on Windows) PowerShell
-#   7 refuses to load it; Windows PowerShell 5.1 loads it.
+#   under the Restricted execution policy (the default on Windows 10 and 11)
+#   PowerShell 7 refuses to load it; Windows PowerShell 5.1 loads it.
 # - It checks each program's exit code itself, and stops at a cmdlet's failure
 #   with -ErrorAction Stop where one can happen.
 

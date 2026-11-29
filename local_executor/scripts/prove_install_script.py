@@ -9,16 +9,19 @@ and the scripts those commands run are in the frontend's public/local-pc/
 folder. This serves that folder on 127.0.0.1 and runs the card's own
 command against it: `curl ... | sh` on macOS and Linux, `irm ... | iex` on
 Windows, in a PowerShell under the Restricted execution policy (the default
-on Windows). Every file is served as application/octet-stream, the type a
-deployment gives a .ps1, which says nothing about the file being text.
+on Windows 10 and 11). Every file is served as application/octet-stream,
+the type a deployment gives a .ps1, which says nothing about the file being
+text.
 
 Without --pinned it installs this checkout's own package (through
 AUTOGPT_SHIM_INSTALL_SPEC), runs the command again, turns computer use on
-and off, has the companion write its autostart entry, and checks that the
-script refuses what it should.
+and off, has the companion write its autostart entry, checks that the
+script refuses what it should, and removes the install with the README's
+commands.
 
 It installs into the home folder of whoever runs it: CI runs it on a
-throwaway runner. On macOS and Linux, --sandbox DIR keeps a run inside DIR.
+throwaway runner. On macOS and Linux, --sandbox DIR makes DIR the home
+folder for the run, so that everything stays inside it.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ WINDOWS = sys.platform == "win32"
 REPOSITORY = Path(__file__).resolve().parents[2]
 PUBLIC = REPOSITORY / "autogpt_platform" / "frontend" / "public"
 PACKAGE = REPOSITORY / "local_executor"
+README = PACKAGE / "README.md"
 SCRIPT = "local-pc/install.ps1" if WINDOWS else "local-pc/install.sh"
 COMPANION = "autogpt-local-executor"
 FAILED = "AutoGPT Local PC install failed:"
@@ -422,6 +426,34 @@ def prove_checkout(address: str, env: dict[str, str]) -> None:
 
     prove_autostart(installed)
     prove_refusals(address, env, installed)
+    prove_removal(installed)
+
+
+def readme_commands(language: str, marker: str) -> list[str]:
+    """The README's block of `language` commands that has `marker` in it."""
+    for block in README.read_text(encoding="utf-8").split("```")[1::2]:
+        tag, _, commands = block.partition("\n")
+        if tag.strip() == language and marker in commands:
+            return [line.strip() for line in commands.splitlines() if line.strip()]
+    raise SystemExit(f"NOT PROVED: the README has {language} commands with {marker!r}")
+
+
+def prove_removal(installed: Installed) -> None:
+    with stage("The README's commands remove the install"):
+        env = installed.env
+        for line in readme_commands(
+            "powershell" if WINDOWS else "bash", f"tool uninstall {COMPANION}"
+        ):
+            if WINDOWS:
+                policy = ["-NoProfile", "-ExecutionPolicy", "Restricted"]
+                argv = ["powershell.exe", *policy, "-Command", line]
+                status, _said = run(argv, env, shown=f"powershell.exe> {line}")
+            else:
+                status, _said = run(["sh", "-c", line], env, shown=line)
+            expect(status == 0, "the command succeeds")
+        expect(not installed.shim.exists(), f"{installed.shim} is gone")
+        expect(not installed.environment.exists(), f"{installed.environment} is gone")
+        expect(not installed.uv.exists(), f"{installed.uv} is gone")
 
 
 def folder_size(folder: Path) -> int:
@@ -447,19 +479,12 @@ def prove_pinned(address: str, env: dict[str, str]) -> None:
 def sandboxed(env: dict[str, str], folder: Path) -> dict[str, str]:
     if WINDOWS:
         raise SystemExit("--sandbox is for macOS and Linux: on Windows, PATH is in the registry.")
+    # A home folder of its own, and none of the settings that would send
+    # uv or the companion to a folder outside it.
     folder = folder.resolve()
-    (folder / "home").mkdir(parents=True, exist_ok=True)
-    return {
-        **env,
-        "HOME": str(folder / "home"),
-        "XDG_DATA_HOME": str(folder / "data"),
-        "XDG_CONFIG_HOME": str(folder / "config"),
-        "XDG_STATE_HOME": str(folder / "state"),
-        "XDG_CACHE_HOME": str(folder / "cache"),
-        "UV_TOOL_DIR": str(folder / "tools"),
-        "UV_TOOL_BIN_DIR": str(folder / "bin"),
-        "UV_PYTHON_INSTALL_DIR": str(folder / "python"),
-    }
+    folder.mkdir(parents=True, exist_ok=True)
+    kept = {name: value for name, value in env.items() if not name.startswith(("XDG_", "UV_"))}
+    return {**kept, "HOME": str(folder)}
 
 
 def main() -> None:
