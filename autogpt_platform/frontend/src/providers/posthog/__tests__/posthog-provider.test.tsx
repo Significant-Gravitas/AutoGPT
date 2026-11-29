@@ -70,10 +70,13 @@ describe("PostHogProvider", () => {
     );
   });
 
-  it("drops events without consent, then marks those an admin sends while acting as a user", async () => {
+  it("drops events without consent, masks the secrets their URLs carry, then marks those an admin sends while acting as a user", async () => {
     const { PostHogProvider } = await import("../posthog-provider");
     const { markImpersonatedEvent } = await import(
       "@/services/analytics/posthog-request-context"
+    );
+    const { scrubURLSecrets } = await import(
+      "@/services/analytics/posthog-url-secrets"
     );
     const { dropWithoutConsent } = await import("../posthog-consent");
 
@@ -81,8 +84,23 @@ describe("PostHogProvider", () => {
 
     expect(posthog.init.mock.calls[0][1].before_send).toEqual([
       dropWithoutConsent,
+      scrubURLSecrets,
       markImpersonatedEvent,
     ]);
+  });
+
+  it("masks the secrets in the URLs a session replay records", async () => {
+    const { PostHogProvider } = await import("../posthog-provider");
+    const { maskRecordedRequest } = await import(
+      "@/services/analytics/posthog-url-secrets"
+    );
+
+    render(<PostHogProvider>app</PostHogProvider>);
+
+    expect(
+      posthog.init.mock.calls[0][1].session_recording
+        .maskCapturedNetworkRequestFn,
+    ).toBe(maskRecordedRequest);
   });
 
   it("talks to a self-hosted PostHog directly", async () => {

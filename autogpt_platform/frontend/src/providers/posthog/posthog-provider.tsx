@@ -10,6 +10,10 @@ import { getPostHogBaseProperties } from "@/services/analytics/posthog-base-prop
 import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import { PageEvent } from "@/services/analytics/posthog-events";
 import { markImpersonatedEvent } from "@/services/analytics/posthog-request-context";
+import {
+  maskRecordedRequest,
+  scrubURLSecrets,
+} from "@/services/analytics/posthog-url-secrets";
 import { useConsent } from "@/services/consent/useConsent";
 import { environment } from "@/services/environment";
 import { PostHogProvider as PHProvider } from "@posthog/react";
@@ -51,7 +55,14 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
           bootstrap: { distinctID: anonymousID, isIdentifiedID: false },
         }),
         ...getConsentGatedConfig(),
-        before_send: [dropWithoutConsent, markImpersonatedEvent],
+        session_recording: {
+          maskCapturedNetworkRequestFn: maskRecordedRequest,
+        },
+        before_send: [
+          dropWithoutConsent,
+          scrubURLSecrets,
+          markImpersonatedEvent,
+        ],
       });
       posthog.register(getPostHogBaseProperties());
       unfollowConsent = followAnalyticsConsent();

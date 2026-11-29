@@ -12,18 +12,21 @@ export const REDACTED = "[REDACTED]";
  */
 export function redactURL(url: string): string {
   const start = url.search(/[?#]/);
-  if (start < 0) return redactPath(url);
-  return redactPath(url.slice(0, start) + redactQuery(url.slice(start)));
+  if (start < 0) return redactCredentialPaths(url);
+  return redactCredentialPaths(
+    url.slice(0, start) + redactQuery(url.slice(start)),
+  );
 }
 
 /** Mask the credentials in every URL inside a span description or message. */
 export function redactURLsInText(text: string): string {
-  return redactPath(text.replace(QUERY_IN_TEXT, redactQuery));
+  return redactCredentialPaths(text.replace(QUERY_IN_TEXT, redactQuery));
 }
 
 /**
  * An event carries its page as `request.url`, the page before it as Referer,
- * and earlier pages and calls in breadcrumbs and spans.
+ * and earlier pages and calls in breadcrumbs and spans. A server error also
+ * names the request's path and query in its `nextjs` context.
  */
 export function redactEventURLs<T extends Event>(event: T): T {
   redactRequestURLs(event.request);
@@ -32,6 +35,10 @@ export function redactEventURLs<T extends Event>(event: T): T {
   event.breadcrumbs?.forEach(redactBreadcrumbURLs);
   const trace = event.contexts?.trace;
   if (trace?.data) redactAttributeURLs(trace.data);
+  const nextjs = event.contexts?.nextjs;
+  if (typeof nextjs?.request_path === "string") {
+    nextjs.request_path = redactURL(nextjs.request_path);
+  }
   event.spans?.forEach(redactSpanURLs);
   return event;
 }
@@ -115,8 +122,10 @@ function redactHeader(name: string, value: string) {
 
 // The backend's credential routes, matched anywhere (behind /api/proxy too) and
 // zero-width so stacked prefixes all match; /api/invitations/pending is kept.
+// Also Better Auth's reset link, /api/auth/reset-password/<token>, which only
+// this server answers.
 const API_CREDENTIAL_SEGMENT =
-  /(?=(\/api\/(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$)))\/)([^/?\s]+))/g;
+  /(?=(\/api\/(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$))|auth\/reset-password)\/)([^/?\s]+))/g;
 // Pages whose own path is the token, at the start of a URL or after a space.
 // /link/slack is static, and a route name like /link/[token] holds no token.
 const PAGE_CREDENTIAL_SEGMENT =
@@ -136,8 +145,12 @@ function redactQuery(query: string) {
   return query.replace(QUERY_VALUE, `=${REDACTED}`);
 }
 
-// Built from the spans, as the backend does, so overlapping matches merge.
-function redactPath(text: string) {
+/**
+ * Mask the path segments that are credentials themselves: a setup link's or a
+ * share's token, a webhook's id, a reset link's token. Built from the spans,
+ * as the backend does, so overlapping matches merge.
+ */
+export function redactCredentialPaths(text: string) {
   let redacted = "";
   let done = 0;
   for (const match of text.matchAll(API_CREDENTIAL_SEGMENT)) {
