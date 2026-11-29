@@ -10,14 +10,14 @@ from prisma.models import CollectionRowChange
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
-from . import db, notes
+from . import db, history, notes
 from .model import (
-    MAX_CHANGES_PER_ROW,
     CollectionError,
     CollectionNotFoundError,
     FieldSpec,
     FieldType,
     RowChange,
+    StoredChange,
     workflow_writer,
 )
 from .schema import SchemaChange
@@ -105,9 +105,11 @@ async def test_a_write_that_changes_nothing_records_nothing(user_id: str, ledger
 
 
 async def test_a_row_keeps_its_newest_changes_and_drops_the_oldest(
-    user_id: str, ledger: str
+    user_id: str, ledger: str, monkeypatch: pytest.MonkeyPatch
 ):
-    for n in range(MAX_CHANGES_PER_ROW):
+    cap = 4
+    monkeypatch.setattr(history, "MAX_CHANGES_PER_ROW", cap)
+    for n in range(cap):
         await db.update_row(
             user_id, "Invoices", {"memo": f"pass {n}"}, writer=SYNC, key="INV-7"
         )
@@ -115,26 +117,22 @@ async def test_a_row_keeps_its_newest_changes_and_drops_the_oldest(
     row = await db.get_row(user_id, ledger, key="INV-7")
     assert row is not None
     changes = await db.row_history(user_id, ledger, row.id)
-    assert len(changes) == MAX_CHANGES_PER_ROW
+    assert len(changes) == cap
     assert "created" not in {c.kind for c in changes}
-    assert _values(changes[0]) == {
-        "memo": (f"pass {MAX_CHANGES_PER_ROW - 2}", f"pass {MAX_CHANGES_PER_ROW - 1}")
-    }
+    assert _values(changes[0]) == {"memo": (f"pass {cap - 2}", f"pass {cap - 1}")}
     stored = await CollectionRowChange.prisma().count(where={"rowId": row.id})
-    assert stored == MAX_CHANGES_PER_ROW
+    assert stored == cap
 
 
-async def test_long_text_is_cut_in_the_record_and_kept_in_the_row(
-    user_id: str, ledger: str
-):
-    memo = "x" * 900
+async def test_a_record_keeps_long_text_whole(user_id: str, ledger: str):
+    memo = "x" * 2_000
     row = await db.update_row(
         user_id, "Invoices", {"memo": memo}, writer=SYNC, key="INV-7"
     )
 
     (latest, *_) = await db.row_history(user_id, ledger, row.id)
-    assert row.values["memo"] == memo
-    assert latest.changes["memo"].new == "x" * 200
+    assert row.values["memo"] == latest.changes["memo"].new == memo
+    assert latest.changes["memo"].stored is None
 
 
 async def test_a_deleted_row_leaves_one_record_on_its_collection_for_30_days(
@@ -200,6 +198,9 @@ async def test_a_link_records_the_title_it_named_and_its_clearing(user_id: str):
     assert (cleared.kind, cleared.writer) == ("link_cleared", SYNC)
     assert _values(cleared) == {"company": ("Tidewell", None)}
     assert _values(created)["company"] == (None, "Tidewell")
+    company_id = deal.values["company"]
+    assert cleared.changes["company"].stored == StoredChange(old=company_id, new=None)
+    assert created.changes["company"].stored == StoredChange(old=None, new=company_id)
 
 
 async def test_the_row_view_counts_and_lists_the_rows_linking_here(user_id: str):

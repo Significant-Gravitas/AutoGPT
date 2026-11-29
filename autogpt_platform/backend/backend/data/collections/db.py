@@ -352,11 +352,14 @@ async def delete_rows(
     row_ids: list[str] | None = None,
     with_children: bool = True,
     writer: Writer,
+    run: str | None = None,
 ) -> int:
     """Deletes the rows named, and the rows that belong to them; without
-    *with_children* a row with children is refused, saying how many."""
+    *with_children* a row with children is refused, saying how many. *run* is
+    the workflow run deleting."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
+        cause = await rules.cause_of_run(tx, user_id, run)
         ids = list(row_ids or [])
         if keys:
             keyed = await CollectionRow.prisma(tx).find_many(
@@ -369,7 +372,13 @@ async def delete_rows(
         if not ids:
             return 0
         return await links.delete_rows(
-            tx, user_id, locked.id, ids, with_children=with_children, writer=writer
+            tx,
+            user_id,
+            locked.id,
+            ids,
+            with_children=with_children,
+            writer=writer,
+            run_id=cause.run_id,
         )
 
 

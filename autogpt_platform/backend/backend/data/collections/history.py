@@ -10,7 +10,7 @@ record is flagged for the rule dispatcher, unless it is too many runs deep.
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from prisma.models import Collection, CollectionRow, CollectionRowChange
+from prisma.models import Collection, CollectionRow, CollectionRowChange, LibraryAgent
 
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
@@ -19,7 +19,6 @@ from . import titles
 from .fields import stored_fields
 from .model import (
     DELETED_RECORD_DAYS,
-    MAX_CHANGE_VALUE_CHARS,
     MAX_CHANGES_PER_ROW,
     ChangeKind,
     CollectionField,
@@ -27,7 +26,9 @@ from .model import (
     FieldType,
     RowChange,
     RuleRan,
+    StoredChange,
     Writer,
+    graph_of,
 )
 from .rule_model import MAX_RULE_DEPTH, RuleCause
 
@@ -71,11 +72,18 @@ async def links_cleared(
     after: dict[str, Any],
     collection: Collection,
     writer: Writer,
+    run_id: str | None,
 ) -> None:
     changes = await _diff(tx, _data(before.data), after, collection)
     if changes:
         await _record(
-            tx, before, collection, writer, "link_cleared", changes, RuleCause()
+            tx,
+            before,
+            collection,
+            writer,
+            "link_cleared",
+            changes,
+            RuleCause(run_id=run_id),
         )
 
 
@@ -95,6 +103,7 @@ async def deleted(
     rows: list[CollectionRow],
     collections: dict[str, Collection],
     writer: Writer,
+    run_id: str | None,
 ) -> None:
     """One record per deleted row, kept on its collection after the row is gone."""
     if not rows:
@@ -109,6 +118,7 @@ async def deleted(
                 "kind": "deleted",
                 "changes": SafeJson({}),
                 "rowTitle": titles.row_title(collections[row.collectionId], row),
+                "runId": run_id,
             }
             for row in rows
             if row.collectionId in collections
@@ -124,7 +134,7 @@ async def row_history(
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return [_change(c) for c in found]
+    return await _with_runs(user_id, [_change(c) for c in found])
 
 
 async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChange]:
@@ -143,7 +153,7 @@ async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChan
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return [_change(c) for c in found]
+    return await _with_runs(user_id, [_change(c) for c in found])
 
 
 async def computed(
@@ -179,14 +189,15 @@ async def _record(
             "userId": row.userId,
             "writer": writer,
             "kind": kind,
-            "changes": SafeJson({k: v.model_dump() for k, v in changes.items()}),
+            "changes": SafeJson(
+                {k: v.model_dump(exclude_none=True) for k, v in changes.items()}
+            ),
             "rowTitle": titles.row_title(collection, row),
             "causeRuleId": cause.rule_id,
             "depth": cause.depth,
             "ruleCheck": watched,
-            **(
-                {"runId": ran.run_id, "meta": SafeJson(ran.model_dump())} if ran else {}
-            ),
+            "runId": ran.run_id if ran else cause.run_id,
+            **({"meta": SafeJson(ran.model_dump())} if ran else {}),
         }
     )
     await execute_raw_with_schema(
@@ -201,30 +212,35 @@ async def _record(
 async def _diff(
     tx: Any, old: dict[str, Any], new: dict[str, Any], collection: Collection
 ) -> dict[str, FieldChange]:
-    """Each field whose value differs, cut to size; a link keeps the titles it
-    named then, since a row it named may be gone by the time anyone reads it."""
+    """Each field whose value differs, whole; a link keeps the titles it named
+    then, since a row it named may be gone by the time anyone reads it."""
     fields = {f.name: f for f in stored_fields(collection.fields)}
     names = [n for n in dict.fromkeys([*old, *new]) if old.get(n) != new.get(n)]
     linked = [n for n in names if _is_link(fields.get(n))]
     ids = {i for n in linked for v in (old.get(n), new.get(n)) for i in _ids(v)}
     named = await titles.titles(tx, collection.userId, list(ids)) if ids else {}
-    return {
-        name: FieldChange(
-            old=_shown(fields.get(name), old.get(name), named),
-            new=_shown(fields.get(name), new.get(name), named),
-        )
-        for name in names
-    }
+    return {name: _change_of(fields.get(name), old, new, name, named) for name in names}
+
+
+def _change_of(
+    field: CollectionField | None,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    name: str,
+    named: dict[str, str],
+) -> FieldChange:
+    was, now = old.get(name), new.get(name)
+    shown_was, shown_now = _shown(field, was, named), _shown(field, now, named)
+    stored = (
+        StoredChange(old=was, new=now) if (shown_was, shown_now) != (was, now) else None
+    )
+    return FieldChange(old=shown_was, new=shown_now, stored=stored)
 
 
 def _shown(field: CollectionField | None, value: Any, named: dict[str, str]) -> Any:
     if _is_link(field) and value is not None:
         shown = [named.get(i, titles.UNTITLED) for i in _ids(value)]
         return shown if isinstance(value, list) else (shown[0] if shown else None)
-    if isinstance(value, str):
-        return value[:MAX_CHANGE_VALUE_CHARS]
-    if isinstance(value, list):
-        return [v[:MAX_CHANGE_VALUE_CHARS] if isinstance(v, str) else v for v in value]
     return value
 
 
@@ -249,8 +265,30 @@ def _change(record: CollectionRowChange) -> RowChange:
             "kind": record.kind,
             "changes": record.changes if isinstance(record.changes, dict) else {},
             "ran": record.meta if isinstance(record.meta, dict) else None,
+            "run_id": record.runId,
         }
     )
+
+
+async def _with_runs(user_id: str, changes: list[RowChange]) -> list[RowChange]:
+    """Each change a workflow's run made, with the library entry that opens the run."""
+    graphs = {g for c in changes if c.run_id and (g := graph_of(c.writer))}
+    if not graphs:
+        return changes
+    agents = await LibraryAgent.prisma().find_many(
+        where={"userId": user_id, "agentGraphId": {"in": sorted(graphs)}}
+    )
+    entry = {a.agentGraphId: a.id for a in agents}
+    return [
+        (
+            c.model_copy(
+                update={"library_agent_id": entry.get(graph_of(c.writer) or "")}
+            )
+            if c.run_id
+            else c
+        )
+        for c in changes
+    ]
 
 
 def _data(value: Any) -> dict[str, Any]:

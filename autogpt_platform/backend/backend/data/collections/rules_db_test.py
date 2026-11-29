@@ -94,6 +94,47 @@ async def test_a_rules_own_run_never_fires_it_again(
     assert await rule_dispatch.claim_rule_starts(now=NOW) == []
 
 
+async def test_every_change_a_run_makes_names_the_run(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    run, graph_id = await _run(user_id, workflow)
+    writer = workflow_writer(graph_id)
+    await db.write_rows(
+        user_id, "Deals", [{"deal": "Annual plan"}], writer=writer, run=run
+    )
+    await db.update_row(
+        user_id, "Deals", {"stage": "Lead"}, writer=writer, key="Annual plan", run=run
+    )
+    row = await db.get_row(user_id, deals, key="Annual plan")
+    assert row is not None
+    history = await db.row_history(user_id, deals, row.id)
+    await db.delete_rows(user_id, "Deals", keys=["Annual plan"], writer=writer, run=run)
+
+    (deleted,) = await CollectionRowChange.prisma().find_many(
+        where={"collectionId": deals}
+    )
+    assert [(c.kind, c.run_id, c.library_agent_id) for c in history] == [
+        ("changed", run, workflow.library_agent_id),
+        ("created", run, workflow.library_agent_id),
+    ]
+    assert (deleted.kind, deleted.runId) == ("deleted", run)
+
+
+async def test_a_run_that_is_not_the_users_is_not_recorded(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    stranger = await _user()
+    theirs, _ = await _run(stranger, await _workflow(stranger, "Theirs"))
+    await db.write_rows(
+        user_id, "Deals", [{"deal": "Annual plan"}], writer=SYNC, run=theirs
+    )
+
+    (record,) = await CollectionRowChange.prisma().find_many(
+        where={"collectionId": deals}
+    )
+    assert record.runId is None
+
+
 async def test_a_chain_of_rules_stops_three_runs_deep(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):
@@ -293,6 +334,22 @@ async def _rule(
         }
     )
     return await rule_store.set_rule(user_id, "Deals", spec, workflow)
+
+
+async def _run(user_id: str, workflow: RuleWorkflow) -> tuple[str, str]:
+    """A run of *workflow* nobody's rule started, and the workflow's graph."""
+    agent = await LibraryAgent.prisma().find_unique(
+        where={"id": workflow.library_agent_id}
+    )
+    assert agent is not None
+    run = await AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": agent.agentGraphId,
+            "agentGraphVersion": 1,
+            "userId": user_id,
+        }
+    )
+    return run.id, agent.agentGraphId
 
 
 async def _add(user_id: str, deal: str, **values: object) -> None:
