@@ -7,13 +7,15 @@ that did it, so the two feeds land in the same block instead of describing
 the same day from different angles.
 """
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from backend.api.features.experts.models import Expert
+from backend.blocks import get_blocks
 from backend.blocks.llm import LLM_PROVIDER_NAMES
 from backend.copilot.briefing.models import BriefingRunItem
-from backend.copilot.briefing.outcome import as_utc
+from backend.copilot.briefing.outcome import as_utc, item_health
 from backend.copilot.constants import AUTOPILOT_NAME
 from backend.data.activity_event import ActivityEvent
 from backend.data.execution import GraphExecutionMeta
@@ -99,18 +101,21 @@ def compose_recent_work(
         key=lambda group: group.latest_at,
         reverse=True,
     )
+    health = Counter(item_health(item) for item in run_items)
     return HomeRecentWork(
         window_started_at=since,
-        completed_count=sum(item.status == "COMPLETED" for item in run_items),
-        failed_count=sum(item.status == "FAILED" for item in run_items),
+        completed_count=health["completed"],
+        completed_with_errors_count=health["completed_with_errors"],
+        failed_count=health["failed"],
         groups=groups[:_MAX_GROUPS],
         total_count=len(displayable),
     )
 
 
 def _compose_group(found: _Bucket) -> HomeRecentWorkGroup:
-    # Runs arrive failures-first then newest-first; events arrive newest-first.
-    # Both orders are worth keeping, so the caps slice rather than re-sort.
+    # Runs arrive needing-a-look first then newest-first; events arrive
+    # newest-first. Both orders are worth keeping, so the caps slice rather
+    # than re-sort.
     categories = [item.category for item in found.items]
     return HomeRecentWorkGroup(
         actor=found.actor,
@@ -183,6 +188,15 @@ def _is_model_call(event: ActivityEvent) -> bool:
     return event.category == "INTEGRATION" and event.provider in LLM_PROVIDER_NAMES
 
 
+def _integration_title(event: ActivityEvent) -> str:
+    """Rows written before the block's display name was recorded carry its
+    class name; the block registry still knows what to call it."""
+    block_class = get_blocks().get(event.object_id) if event.object_id else None
+    if block_class is None or block_class.__name__ != event.title:
+        return event.title
+    return block_class().display_name
+
+
 def _compose_item(
     event: ActivityEvent, session_titles: dict[str, str | None]
 ) -> HomeRecentWorkItem:
@@ -192,7 +206,11 @@ def _compose_item(
         id=event.id,
         category=_ITEM_CATEGORIES[event.category],
         event_type=event.event_type,
-        title=event.title,
+        title=(
+            _integration_title(event)
+            if event.category == "INTEGRATION"
+            else event.title
+        ),
         occurred_at=event.created_at,
         provider=event.provider,
         file_id=event.object_id if event.category == "FILE" else None,
