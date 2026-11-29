@@ -24,7 +24,10 @@ export function useChatFrameHandoff(
     () => true,
   );
   const [startedWithFrame] = useState(isHydrating);
-  const [isChatLoaded, setIsChatLoaded] = useState(false);
+  const [chatLoad, setChatLoad] = useState({
+    isLoaded: false,
+    flagReady: false,
+  });
   const [hasTimedOut, setHasTimedOut] = useState(false);
   const [isChatWaiting, setIsChatWaiting] = useState(false);
   const [isFrameBusy, setIsFrameBusy] = useState(false);
@@ -38,6 +41,10 @@ export function useChatFrameHandoff(
   // The chat swaps its whole subtree when this flag answers, so the frame
   // waits for it rather than hand its box to a composer about to be replaced.
   const streamRuntime = useFlagStatus(Flag.COPILOT_STREAM_RUNTIME);
+  // Only a report made after the flag answered comes from the chat body that
+  // stays; reporters report again when it does.
+  const isChatLoaded =
+    chatLoad.isLoaded && chatLoad.flagReady === streamRuntime.ready;
   const isReady =
     isChatMounted &&
     (isChatLoaded || (hasTimedOut && !isChatWaiting)) &&
@@ -66,7 +73,12 @@ export function useChatFrameHandoff(
   }
 
   function reportChatLoaded(isLoaded: boolean) {
-    setIsChatLoaded(isLoaded);
+    const flagReady = streamRuntime.ready;
+    setChatLoad((last) =>
+      last.isLoaded === isLoaded && last.flagReady === flagReady
+        ? last
+        : { isLoaded, flagReady },
+    );
   }
 
   function reportChatWaiting(isWaiting: boolean) {

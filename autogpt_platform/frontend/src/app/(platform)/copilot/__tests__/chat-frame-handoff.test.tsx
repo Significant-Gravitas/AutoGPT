@@ -216,6 +216,19 @@ describe("the chat frame's message box", () => {
     expect(chatBox()?.value).toBe("hello");
   });
 
+  it("waits for the chat body the flag's answer swaps in to report, not the one it replaces", async () => {
+    typeIntoServerFrame("hello", 5);
+    chat.set({ loaded: true, flagReady: false });
+    await hydrate();
+
+    act(() => chat.set({ flagReady: true, generation: 1, loaded: false }));
+    expect(frameBox()?.value).toBe("hello");
+
+    act(() => chat.set({ loaded: true }));
+    expect(frameBox()).toBeNull();
+    expect(chatBox()?.value).toBe("hello");
+  });
+
   it("sends a message submitted before React exactly once, when the chat takes the box", async () => {
     typeIntoServerFrame("plan my week", 12);
     runFrameScript();
