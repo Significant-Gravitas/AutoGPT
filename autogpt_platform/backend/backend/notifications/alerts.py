@@ -14,6 +14,7 @@ keep them worth reading live here:
   against its schedule right before it is sent or briefed (``still_current``).
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -39,6 +40,11 @@ ALERT_DEBOUNCE = timedelta(minutes=10)
 MAX_ALERT_EMAILS_PER_DAY = 2
 # How many users one flush tick pulls per page.
 MATURED_PAGE_SIZE = 1000
+
+# How long the engine waits on the scheduler to say whether a skipped-runs
+# alert is current. Past it, the alert waits for the next pass, rather than
+# the pass waiting out the RPC client's own five minutes.
+CURRENT_CHECK_TIMEOUT_SECONDS = 10
 
 
 def _db():
@@ -170,9 +176,12 @@ async def _is_current(condition: AlertConditionDTO) -> bool | None:
         return True
     schedule_id, generation = named
     try:
-        return await get_scheduler_client().skip_alert_is_current(
-            schedule_id=schedule_id, user_id=condition.user_id, generation=generation
-        )
+        async with asyncio.timeout(CURRENT_CHECK_TIMEOUT_SECONDS):
+            return await get_scheduler_client().skip_alert_is_current(
+                schedule_id=schedule_id,
+                user_id=condition.user_id,
+                generation=generation,
+            )
     except Exception:
         logger.warning(
             f"Could not ask whether alert {condition.cause_key} is current; "

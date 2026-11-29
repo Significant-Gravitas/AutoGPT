@@ -5,6 +5,7 @@ anything that solved itself — with everything that can't be sent folded into
 the Briefing rather than dropped.
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -128,6 +129,28 @@ async def test_a_skipped_runs_alert_the_scheduler_cannot_answer_for_waits():
     assert built is None
     client.resolve_alert_condition.assert_not_awaited()
     client.mark_alert_conditions_deferred.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_runs_alert_the_scheduler_is_slow_to_answer_for_waits():
+    """A scheduler that doesn't answer in time holds the alert for the next
+    pass, not the pass for the RPC client's own five minutes."""
+
+    async def never_answers(**_asked) -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    scheduler = SimpleNamespace(skip_alert_is_current=never_answers)
+    client = make_db_client()
+    with patch("backend.notifications.alerts._db", return_value=client), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ), patch("backend.notifications.alerts.CURRENT_CHECK_TIMEOUT_SECONDS", 0.05):
+        # Far above the engine's limit, so only an unbounded check reaches it.
+        async with asyncio.timeout(10):
+            kept = await still_current([_skipped("now")])
+
+    assert kept == []
+    client.resolve_alert_condition.assert_not_awaited()
 
 
 @pytest.mark.asyncio
