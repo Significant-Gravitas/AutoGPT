@@ -221,7 +221,14 @@ With [uv](https://docs.astral.sh/uv/) on `PATH`, in `local_executor/`:
 
 ```bash
 python scripts/build_standalone.py --out dist
-python scripts/check_standalone.py dist/autogpt-shim-*.tar.gz   # .zip on Windows
+python scripts/check_standalone.py dist/autogpt-shim-*.tar.gz
+```
+
+On Windows the archive is a `.zip`, and neither `cmd.exe` nor PowerShell
+fills in a `*`, so name the file the first command printed:
+
+```powershell
+python scripts\check_standalone.py dist\autogpt-shim-<version>-windows-x86_64.zip
 ```
 
 The first builds for the computer it runs on: uv makes an environment
