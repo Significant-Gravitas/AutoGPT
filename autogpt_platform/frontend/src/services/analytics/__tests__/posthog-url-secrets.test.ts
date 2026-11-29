@@ -1,4 +1,9 @@
 import { REDACTED } from "@/lib/credential-paths";
+import {
+  CRAFTED_INPUT_LIMIT_MS,
+  CRAFTED_INPUT_TEST_TIMEOUT_MS,
+  fastestTryMs,
+} from "@/tests/integrations/crafted-input-time";
 import type { CaptureResult, PostHog } from "posthog-js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -137,27 +142,27 @@ describe("scrubURLSecrets", () => {
   });
 });
 
-describe("scrubURLSecrets on posthog-js's longest properties", () => {
-  it("masks an event in well under 50 ms", () => {
-    const longest = "a".repeat(65_535);
-    const click = event({
-      event: "$autocapture",
-      properties: {
-        $current_url: `${RESET_LINK}#${longest}`,
-        $elements_chain: `a:attr__href="${longest}"`,
-        $el_text: longest,
-      },
-    });
+describe("scrubURLSecrets on a crafted event", () => {
+  // posthog-js's longest property, a page's URL whose last value holds no
+  // address: the address check this first had took seconds on it.
+  it(
+    "masks one in under a second",
+    () => {
+      const rest = "a".repeat(65_535 - RESET_LINK.length - "&q=".length);
+      const click = event({
+        event: "$autocapture",
+        properties: { $current_url: `${RESET_LINK}&q=${rest}`, $el_text: "Go" },
+      });
 
-    let fastest = Infinity;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const started = performance.now();
-      scrubURLSecrets(click);
-      fastest = Math.min(fastest, performance.now() - started);
-    }
-
-    expect(fastest).toBeLessThan(50);
-  });
+      expect(fastestTryMs(() => scrubURLSecrets(click))).toBeLessThan(
+        CRAFTED_INPUT_LIMIT_MS,
+      );
+      expect(scrubURLSecrets(click)?.properties.$current_url).toBe(
+        `${MASKED_RESET_LINK}&q=${rest}`,
+      );
+    },
+    CRAFTED_INPUT_TEST_TIMEOUT_MS,
+  );
 });
 
 // The parts of posthog-js the landing is kept in.

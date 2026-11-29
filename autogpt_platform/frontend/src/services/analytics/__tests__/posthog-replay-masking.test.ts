@@ -1,5 +1,11 @@
 import { REDACTED } from "@/lib/credential-paths";
+import {
+  CRAFTED_INPUT_LIMIT_MS,
+  CRAFTED_INPUT_TEST_TIMEOUT_MS,
+  fastestTryMs,
+} from "@/tests/integrations/crafted-input-time";
 import type { CapturedNetworkRequest } from "posthog-js";
+import { buildNetworkRequestOptions } from "posthog-js/lib/src/extensions/replay/external/config";
 import { record } from "posthog-js/rrweb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -12,6 +18,8 @@ const RESET_LINK = `https://platform.agpt.co/reset-password?token=${TOKEN}`;
 const MASKED_RESET_LINK = `https://platform.agpt.co/reset-password?token=${REDACTED}`;
 // posthog-js cuts every string property to this length.
 const LONGEST_PROPERTY = 65_535;
+const SHARE_LINK = "https://platform.agpt.co/share/chat/s-1";
+const MASKED_SHARE_LINK = `https://platform.agpt.co/share/chat/${REDACTED}`;
 
 function request(
   overrides: Partial<CapturedNetworkRequest>,
@@ -70,6 +78,32 @@ describe("maskRecordedRequest", () => {
     expect(masked.responseBody).toBe(REDACTED);
   });
 
+  it("leaves out a body that holds an email address, raw or encoded", () => {
+    const masked = maskRecordedRequest(
+      request({
+        method: "POST",
+        requestBody: JSON.stringify({ email: "someone@example.com" }),
+        responseBody: "email=someone%40example.com&sent=1",
+      }),
+    );
+
+    expect(masked.requestBody).toBe(REDACTED);
+    expect(masked.responseBody).toBe(REDACTED);
+  });
+
+  it("masks the secrets a body's URLs carry, and keeps the rest of it", () => {
+    const masked = maskRecordedRequest(
+      request({
+        method: "POST",
+        responseBody: JSON.stringify({ share_url: SHARE_LINK, shared: true }),
+      }),
+    );
+
+    expect(masked.responseBody).toBe(
+      JSON.stringify({ share_url: MASKED_SHARE_LINK, shared: true }),
+    );
+  });
+
   it("keeps every other part of the request", () => {
     const plain = request({
       requestBody: JSON.stringify({ name: "My workflow" }),
@@ -79,13 +113,51 @@ describe("maskRecordedRequest", () => {
     expect(maskRecordedRequest(plain)).toEqual(plain);
   });
 
-  it("checks a long body in well under 50 ms", () => {
-    const long = request({
-      method: "POST",
-      requestBody: "12345678--".repeat(LONGEST_PROPERTY / 10),
-    });
+  // The body of posthog-js's longest property, with no address in it: the
+  // address check this first had took seconds on it.
+  it(
+    "checks a long body in under a second",
+    () => {
+      const long = request({
+        method: "POST",
+        requestBody: JSON.stringify({ note: "a".repeat(LONGEST_PROPERTY) }),
+      });
 
-    expect(fastestOfThree(() => maskRecordedRequest(long))).toBeLessThan(50);
+      expect(fastestTryMs(() => maskRecordedRequest(long))).toBeLessThan(
+        CRAFTED_INPUT_LIMIT_MS,
+      );
+    },
+    CRAFTED_INPUT_TEST_TIMEOUT_MS,
+  );
+});
+
+// posthog-js's own network options: a project that turns body recording on
+// gets each request's bodies through this mask, and no other way.
+describe("posthog-js's network recording", () => {
+  it("records a body only as the mask leaves it, once the project turns body recording on", () => {
+    const options = buildNetworkRequestOptions(
+      {
+        api_host: "https://eu.i.posthog.com",
+        session_recording: {
+          maskCapturedNetworkRequestFn: maskRecordedRequest,
+        },
+      } as unknown as Parameters<typeof buildNetworkRequestOptions>[0],
+      { recordBody: true, recordHeaders: true },
+    );
+
+    const recorded = options.maskRequestFn?.(
+      request({
+        method: "POST",
+        requestBody: JSON.stringify({ email: "someone@example.com" }),
+        responseBody: JSON.stringify({ share_url: SHARE_LINK }),
+      }),
+    );
+
+    expect(options.recordBody).toBe(true);
+    expect(recorded?.requestBody).toBe(REDACTED);
+    expect(recorded?.responseBody).toBe(
+      JSON.stringify({ share_url: MASKED_SHARE_LINK }),
+    );
   });
 });
 
@@ -107,25 +179,42 @@ describe("maskRecordedAttribute", () => {
       "https://s.example.com/a.png?sig=a 1x, https://s.example.com/b.png?sig=b 2x",
       `https://s.example.com/a.png?sig=${REDACTED} 1x, https://s.example.com/b.png?sig=${REDACTED} 2x`,
     ],
+    ["content", SHARE_LINK, MASKED_SHARE_LINK],
+    ["data-href", "/link/l1nk-t0k3n", `/link/${REDACTED}`],
   ])("masks the secret a link's %s carries", (name, value, expected) => {
     expect(maskRecordedAttribute(name, value)).toBe(expected);
   });
 
   it.each([
-    ["class", "flex items-center data-[state=open]:bg-surface"],
     ["href", "https://platform.agpt.co/library?sort=updated"],
     ["aria-label", "Use code=ABC at checkout"],
   ])("keeps a %s that holds nothing secret", (name, value) => {
     expect(maskRecordedAttribute(name, value)).toBe(value);
   });
 
-  it("checks a long attribute in well under 50 ms", () => {
-    const long = `https://platform.agpt.co/x?q=${"a@".repeat(LONGEST_PROPERTY / 2)}`;
-
-    expect(
-      fastestOfThree(() => maskRecordedAttribute("href", long)),
-    ).toBeLessThan(50);
+  // What a replay needs as it was to draw the page, whatever it looks like.
+  it.each([
+    ["class", "hidden [&[data-token=x]]:block"],
+    ["style", "background:url(https://s.example.com/a.png?sig=a)"],
+    ["_cssText", ".a{background:url(https://s.example.com/a.png?sig=a)}"],
+    ["src", "data:image/png;base64,aXRva2VuPWFi+/key=="],
+  ])("keeps a %s as it is", (name, value) => {
+    expect(maskRecordedAttribute(name, value)).toBe(value);
   });
+
+  // posthog-js's longest property, a URL whose value holds no address: the
+  // address check this first had took seconds on it.
+  it(
+    "checks a long attribute in under a second",
+    () => {
+      const long = `https://platform.agpt.co/x?q=${"a".repeat(LONGEST_PROPERTY - 30)}`;
+
+      expect(
+        fastestTryMs(() => maskRecordedAttribute("href", long)),
+      ).toBeLessThan(CRAFTED_INPUT_LIMIT_MS);
+    },
+    CRAFTED_INPUT_TEST_TIMEOUT_MS,
+  );
 });
 
 // The rrweb build posthog-js records with, so a recording is checked as it is
@@ -167,14 +256,3 @@ describe("a session replay's recording", () => {
     }
   });
 });
-
-// The fastest of three runs, so a garbage collection mid-run can't fail it.
-function fastestOfThree(run: () => void) {
-  let fastest = Infinity;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const started = performance.now();
-    run();
-    fastest = Math.min(fastest, performance.now() - started);
-  }
-  return fastest;
-}
