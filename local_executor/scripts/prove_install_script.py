@@ -282,6 +282,8 @@ def prove_autostart(installed: Installed) -> None:
 
 def expect_refused(status: int, said: str, sentence: str) -> None:
     expect(status != 0, "the command fails")
+    # Windows PowerShell breaks an error's lines at the window's width.
+    said = " ".join(said.split())
     expect(FAILED in said and sentence in said, f'it says why: "{sentence}"')
 
 

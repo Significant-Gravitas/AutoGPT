@@ -193,30 +193,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      # TEMPORARY, removed once read: what the script's design rests on.
-      - name: (temporary) Windows PowerShell under the default policy
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: |
-          cat > "$RUNNER_TEMP/policy.txt" <<'EOF'
-          "policy $(Get-ExecutionPolicy), PowerShell $($PSVersionTable.PSVersion)"
-          try { $h = Get-FileHash -LiteralPath "$env:windir\win.ini" -ErrorAction Stop; "Get-FileHash: works ($($h.Algorithm))" } catch { "Get-FileHash: FAILS: $($_.Exception.Message)" }
-          try { Import-Module Microsoft.PowerShell.Archive -ErrorAction Stop; "Archive module: loads" } catch { "Archive module: FAILS: $($_.Exception.Message)" }
-          try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; ".NET zip: loads" } catch { ".NET zip: FAILS: $($_.Exception.Message)" }
-          EOF
-          for host in powershell.exe pwsh.exe; do
-            for policy in Restricted RemoteSigned; do
-              echo "=== $host -ExecutionPolicy $policy"
-              "$host" -NoProfile -ExecutionPolicy "$policy" -Command - < "$RUNNER_TEMP/policy.txt" 2>&1 || echo "exit=$?"
-            done
-            echo "=== $host: a program writes to its error output under 'Stop'"
-            "$host" -NoProfile -Command "\$ErrorActionPreference = 'Stop'; cmd /c 'echo to-stderr 1>&2'; 'survived, last exit code ' + \$LASTEXITCODE" || echo "exit=$?"
-            echo "=== $host: the same under 'Continue'"
-            "$host" -NoProfile -Command "\$ErrorActionPreference = 'Continue'; cmd /c 'echo to-stderr 1>&2'; 'survived, last exit code ' + \$LASTEXITCODE" || echo "exit=$?"
-            echo "=== $host: default policy here"
-            "$host" -NoProfile -Command "Get-ExecutionPolicy -List | Format-Table -AutoSize" || echo "exit=$?"
-          done
-
       - name: Install with the setup card's command and check the install
         run: python scripts/prove_install_script.py
 
