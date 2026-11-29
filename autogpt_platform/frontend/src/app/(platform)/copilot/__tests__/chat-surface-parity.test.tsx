@@ -50,6 +50,7 @@ vi.mock(
 type Messages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 const SESSION_ID = "parity-session";
+const CARD_ROW_ID = "parity-assistant-1";
 const SRC = join(__dirname, "..", "..", "..", "..");
 
 interface Surface {
@@ -60,6 +61,9 @@ interface Surface {
   /** Cards this surface shows its own way on purpose, each with the text it
    *  shows in their place. */
   ownCards?: Record<string, RegExp>;
+  /** The surface shows every message's words as plain text, so only the
+   *  card's own row is compared. */
+  plainText?: boolean;
 }
 
 const MAIN: Surface = {
@@ -169,6 +173,7 @@ const OTHER_SURFACES: Surface[] = [
   {
     name: "onboarding interview",
     host: "app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat.tsx",
+    plainText: true,
     // Otto's lookups read as one plain line each in the interview.
     ownCards: {
       "tool-web_fetch": /^Read |^Reading /,
@@ -229,10 +234,14 @@ const KEPT_ATTRIBUTES = new Set([
 /** What the reader gets from the thread: its elements, text, roles and
  *  controls, without styling or generated ids — a compact panel is allowed
  *  to look smaller, not to render something else. */
-function threadSignature(): string {
+function threadSignature(onlyCardRow = false): string {
   const logs = document.body.querySelectorAll('[role="log"]');
   expect(logs.length).toBe(1);
-  const clone = logs[0].cloneNode(true) as Element;
+  const scope = onlyCardRow
+    ? logs[0].querySelector(`[data-message-id="${CARD_ROW_ID}"]`)
+    : logs[0];
+  expect(scope).not.toBeNull();
+  const clone = scope!.cloneNode(true) as Element;
   for (const element of [clone, ...clone.querySelectorAll("*")]) {
     for (const attribute of [...element.attributes]) {
       if (!KEPT_ATTRIBUTES.has(attribute.name))
@@ -326,6 +335,7 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
       MAIN.mount(messages);
       await settle();
       const expected = threadSignature();
+      const expectedCardRow = threadSignature(true);
       expect(
         document.body.querySelector('[role="log"]')?.textContent,
       ).toContain(fixture.marker);
@@ -347,9 +357,10 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
           cleanup();
           continue;
         }
-        expect(threadSignature(), `${type} in the ${surface.name}`).toBe(
-          expected,
-        );
+        expect(
+          threadSignature(surface.plainText),
+          `${type} in the ${surface.name}`,
+        ).toBe(surface.plainText ? expectedCardRow : expected);
         cleanup();
       }
     },

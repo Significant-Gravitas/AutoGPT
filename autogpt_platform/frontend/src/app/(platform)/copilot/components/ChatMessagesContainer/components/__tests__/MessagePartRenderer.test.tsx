@@ -229,16 +229,16 @@ describe("MessagePartRenderer text branch", () => {
     expect(container.querySelectorAll("img")).toHaveLength(1);
   });
 
-  it("renders no image or video at all in an onboarding interview", () => {
-    const part = { type: "text", text: "media" } as unknown as Part;
-    render(
+  it("shows an onboarding interview's words without the markdown renderer", () => {
+    const part = { type: "text", text: "![logo](/p.png)" } as unknown as Part;
+    const { container } = render(
       <InterviewSurfaceContext value={true}>
         <MessagePartRenderer part={part} messageID="m1" partIndex={0} />
       </InterviewSurfaceContext>,
     );
-    const outputs = screen.getByTestId("custom-img-outputs");
-    expect(outputs.querySelector("img")).toBeNull();
-    expect(outputs.querySelector("video")).toBeNull();
+    expect(screen.queryByTestId("message-response")).toBeNull();
+    expect(container.textContent).toBe("![logo](/p.png)");
+    expect(container.querySelector("img, video")).toBeNull();
   });
 
   it("renders inline ArtifactCards without a feature flag", () => {

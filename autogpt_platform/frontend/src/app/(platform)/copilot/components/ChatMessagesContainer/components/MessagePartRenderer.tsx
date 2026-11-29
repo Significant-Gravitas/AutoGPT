@@ -52,6 +52,7 @@ import {
   WORK_CHECK_PART_TYPE,
 } from "../../../tools/FeedbackPrompts/helpers";
 import { InterviewSurfaceContext } from "../InterviewSurfaceContext";
+import { InterviewPlainText } from "./InterviewPlainText";
 import { WorkspaceLink, WorkspaceLinksContext } from "./WorkspaceLink";
 import { ReasoningCollapse } from "./ReasoningCollapse";
 
@@ -62,9 +63,8 @@ import { ReasoningCollapse } from "./ReasoningCollapse";
  */
 function WorkspaceMediaImage(props: React.JSX.IntrinsicElements["img"]) {
   const { src, alt, ...rest } = props;
-  const isInterview = useContext(InterviewSurfaceContext);
 
-  if (!src || isInterview) return null;
+  if (!src) return null;
 
   const linkedFileID =
     typeof src === "string" ? workspaceLinkFileID(src) : null;
@@ -203,6 +203,7 @@ export function MessagePartRenderer({
   feedbackTarget,
 }: Props) {
   const key = `${messageID}-${partIndex}`;
+  const isInterview = useContext(InterviewSurfaceContext);
 
   switch (part.type) {
     case "reasoning": {
@@ -255,6 +256,10 @@ export function MessagePartRenderer({
             {markerText}
           </div>
         );
+      }
+
+      if (isInterview) {
+        return <InterviewPlainText key={key} text={cleanText} />;
       }
 
       return (

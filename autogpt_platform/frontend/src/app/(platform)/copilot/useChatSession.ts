@@ -52,6 +52,7 @@ import {
   setStreamShadowRate,
 } from "./stream/turnShadow";
 import { ReportedSendError } from "./helpers/reportedSendError";
+import { isOnboardingInterviewSession } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
@@ -575,6 +576,10 @@ export function useChatSession({
       ? (sessionQuery.data.data.metadata?.autopilot_mode ?? null)
       : null;
 
+  const isInterviewSession =
+    sessionQuery.data?.status === 200 &&
+    isOnboardingInterviewSession(sessionQuery.data.data.metadata);
+
   const sessionSentFrom =
     sessionQuery.data?.status === 200
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
@@ -615,6 +620,7 @@ export function useChatSession({
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
   };
 }
 
