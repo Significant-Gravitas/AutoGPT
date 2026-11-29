@@ -89,6 +89,11 @@ def workflow_writer(graph_id: str) -> Writer:
     return f"workflow:{graph_id}"
 
 
+def graph_of(writer: Writer) -> str | None:
+    """The workflow a workflow writer names."""
+    return writer.removeprefix("workflow:") if writer.startswith("workflow:") else None
+
+
 def expert_writer(expert_id: str) -> Writer:
     return f"expert:{expert_id}"
 
@@ -167,6 +172,9 @@ class RowChange(BaseModel):
     changes: dict[str, FieldChange] = Field(default_factory=dict)
     # On a rule_ran record: the rule, the workflow it ran and the run.
     ran: RuleRan | None = None
+    # The run that made the change, and the library entry its page is under.
+    run_id: str | None = None
+    library_agent_id: str | None = None
 
 
 class RowNote(BaseModel):

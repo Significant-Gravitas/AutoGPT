@@ -39459,6 +39459,14 @@
               { "$ref": "#/components/schemas/RuleRan" },
               { "type": "null" }
             ]
+          },
+          "run_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Run Id"
+          },
+          "library_agent_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Id"
           }
         },
         "type": "object",

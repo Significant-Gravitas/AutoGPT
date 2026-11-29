@@ -10,7 +10,7 @@ record is flagged for the rule dispatcher, unless it is too many runs deep.
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from prisma.models import Collection, CollectionRow, CollectionRowChange
+from prisma.models import Collection, CollectionRow, CollectionRowChange, LibraryAgent
 
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
@@ -28,6 +28,7 @@ from .model import (
     RuleRan,
     StoredChange,
     Writer,
+    graph_of,
 )
 from .rule_model import MAX_RULE_DEPTH, RuleCause
 
@@ -71,11 +72,18 @@ async def links_cleared(
     after: dict[str, Any],
     collection: Collection,
     writer: Writer,
+    run_id: str | None,
 ) -> None:
     changes = await _diff(tx, _data(before.data), after, collection)
     if changes:
         await _record(
-            tx, before, collection, writer, "link_cleared", changes, RuleCause()
+            tx,
+            before,
+            collection,
+            writer,
+            "link_cleared",
+            changes,
+            RuleCause(run_id=run_id),
         )
 
 
@@ -95,6 +103,7 @@ async def deleted(
     rows: list[CollectionRow],
     collections: dict[str, Collection],
     writer: Writer,
+    run_id: str | None,
 ) -> None:
     """One record per deleted row, kept on its collection after the row is gone."""
     if not rows:
@@ -109,6 +118,7 @@ async def deleted(
                 "kind": "deleted",
                 "changes": SafeJson({}),
                 "rowTitle": titles.row_title(collections[row.collectionId], row),
+                "runId": run_id,
             }
             for row in rows
             if row.collectionId in collections
@@ -124,7 +134,7 @@ async def row_history(
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return [_change(c) for c in found]
+    return await _with_runs(user_id, [_change(c) for c in found])
 
 
 async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChange]:
@@ -143,7 +153,7 @@ async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChan
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return [_change(c) for c in found]
+    return await _with_runs(user_id, [_change(c) for c in found])
 
 
 async def _record(
@@ -172,9 +182,8 @@ async def _record(
             "causeRuleId": cause.rule_id,
             "depth": cause.depth,
             "ruleCheck": watched,
-            **(
-                {"runId": ran.run_id, "meta": SafeJson(ran.model_dump())} if ran else {}
-            ),
+            "runId": ran.run_id if ran else cause.run_id,
+            **({"meta": SafeJson(ran.model_dump())} if ran else {}),
         }
     )
     await execute_raw_with_schema(
@@ -242,8 +251,30 @@ def _change(record: CollectionRowChange) -> RowChange:
             "kind": record.kind,
             "changes": record.changes if isinstance(record.changes, dict) else {},
             "ran": record.meta if isinstance(record.meta, dict) else None,
+            "run_id": record.runId,
         }
     )
+
+
+async def _with_runs(user_id: str, changes: list[RowChange]) -> list[RowChange]:
+    """Each change a workflow's run made, with the library entry that opens the run."""
+    graphs = {g for c in changes if c.run_id and (g := graph_of(c.writer))}
+    if not graphs:
+        return changes
+    agents = await LibraryAgent.prisma().find_many(
+        where={"userId": user_id, "agentGraphId": {"in": sorted(graphs)}}
+    )
+    entry = {a.agentGraphId: a.id for a in agents}
+    return [
+        (
+            c.model_copy(
+                update={"library_agent_id": entry.get(graph_of(c.writer) or "")}
+            )
+            if c.run_id
+            else c
+        )
+        for c in changes
+    ]
 
 
 def _data(value: Any) -> dict[str, Any]:

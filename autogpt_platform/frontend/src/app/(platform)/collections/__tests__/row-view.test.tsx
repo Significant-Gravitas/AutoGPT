@@ -84,6 +84,8 @@ const HISTORY = [
     writer: "workflow:g1",
     kind: "changed",
     changes: { memo: { old: null, new: LONG_MEMO } },
+    run_id: "run-3",
+    library_agent_id: "lib-sync",
   },
   {
     id: "h4",
@@ -264,8 +266,13 @@ test("a row opens with every field, its held value and who changed what", async 
     panel.getByText("The rule \u201cChase overdue\u201d ran Send a reminder"),
   ).toBeDefined();
   expect(
-    panel.getByRole("link", { name: "See the run" }).getAttribute("href"),
-  ).toBe("/library/agents/lib-remind?activeTab=runs&activeItem=run-9");
+    panel
+      .getAllByRole("link", { name: "See the run" })
+      .map((link) => link.getAttribute("href")),
+  ).toEqual([
+    "/library/agents/lib-sync?activeTab=runs&activeItem=run-3",
+    "/library/agents/lib-remind?activeTab=runs&activeItem=run-9",
+  ]);
   expect(
     panel.getByText(
       `A workflow changed memo from nothing to ${LONG_MEMO.slice(0, 200)}\u2026`,

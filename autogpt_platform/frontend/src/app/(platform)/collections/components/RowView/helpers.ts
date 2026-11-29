@@ -48,6 +48,14 @@ export function writerLabel(writer: string) {
   return "A workflow";
 }
 
+/** The page of the run that made a change, or that a rule started. */
+export function runHref(change: RowChange) {
+  const agent = change.ran?.library_agent_id ?? change.library_agent_id;
+  const run = change.ran?.run_id ?? change.run_id;
+  if (!agent || !run) return null;
+  return `/library/agents/${agent}?activeTab=runs&activeItem=${run}`;
+}
+
 /** One line per field a change touched, or one line for the whole row. */
 export function changeLines(change: RowChange, columns: TableColumn[]) {
   const who = writerLabel(change.writer);

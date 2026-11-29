@@ -488,15 +488,21 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         if execution_context.dry_run:
             yield "deleted", False
             return
-        yield "deleted", await self._delete(user_id, graph_id, input_data) > 0
+        deleted = await self._delete(
+            user_id, graph_id, input_data, run=execution_context.root_execution_id
+        )
+        yield "deleted", deleted > 0
 
-    async def _delete(self, user_id: str, graph_id: str, input_data: Input) -> int:
+    async def _delete(
+        self, user_id: str, graph_id: str, input_data: Input, *, run: str | None
+    ) -> int:
         return await collections_db().delete_rows(
             user_id,
             input_data.collection,
             keys=[input_data.key] if input_data.key else None,
             row_ids=[input_data.row_id] if input_data.row_id else None,
             writer=workflow_writer(graph_id),
+            run=run,
         )
 
 

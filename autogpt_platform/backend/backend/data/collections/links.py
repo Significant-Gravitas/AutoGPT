@@ -125,9 +125,11 @@ async def delete_rows(
     *,
     with_children: bool,
     writer: Writer,
+    run_id: str | None = None,
 ) -> int:
     """Deletes the rows and, with *with_children*, the rows that belong to them;
-    rows elsewhere that link to a deleted row keep their other values."""
+    rows elsewhere that link to a deleted row keep their other values. *run_id*
+    is the run deleting, recorded on each change it makes."""
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": row_ids}, "userId": user_id, "collectionId": collection_id}
     )
@@ -142,7 +144,7 @@ async def delete_rows(
             len(children),
         )
     doomed = ids | children
-    await _clear_links_to(tx, user_id, doomed, writer)
+    await _clear_links_to(tx, user_id, doomed, writer, run_id)
     going = found + (
         await CollectionRow.prisma(tx).find_many(
             where={"id": {"in": list(children)}, "userId": user_id}
@@ -151,7 +153,7 @@ async def delete_rows(
         else []
     )
     owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
-    await history.deleted(tx, going, owners, writer)
+    await history.deleted(tx, going, owners, writer, run_id)
     return await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
@@ -363,7 +365,7 @@ async def _descendants(tx: Any, user_id: str, ids: set[str]) -> set[str]:
 
 
 async def _clear_links_to(
-    tx: Any, user_id: str, doomed: set[str], writer: Writer
+    tx: Any, user_id: str, doomed: set[str], writer: Writer, run_id: str | None
 ) -> None:
     """Each row that stays drops the deleted rows from its link cells."""
     pointing = await CollectionRowLink.prisma(tx).find_many(
@@ -387,7 +389,9 @@ async def _clear_links_to(
             data[name] = _without(data.get(name), doomed)
             if name in pending:
                 pending[name] = _without(pending[name], doomed)
-        await history.links_cleared(tx, row, data, owners[row.collectionId], writer)
+        await history.links_cleared(
+            tx, row, data, owners[row.collectionId], writer, run_id
+        )
         await CollectionRow.prisma(tx).update(
             where={"id": row_id},
             data={
