@@ -104,9 +104,10 @@ def _self_hosted_sender(
 
 @pytest.fixture
 def redirecting_relay() -> Iterator[tuple[str, list[str]]]:
-    """A relay that redirects each request to /elsewhere on itself, which
+    """A relay that redirects every request to /elsewhere/ on itself, which
     answers as Postmark would, at the root this yields with the paths that
-    reached /elsewhere."""
+    reached /elsewhere/. The redirect's target is fixed, never built from the
+    request, so nothing a request sends reaches a response header."""
     followed: list[str] = []
 
     class Relay(http.server.BaseHTTPRequestHandler):
@@ -125,7 +126,7 @@ def redirecting_relay() -> Iterator[tuple[str, list[str]]]:
             else:
                 body = b""
                 self.send_response(307)
-                self.send_header("Location", f"/elsewhere{self.path}")
+                self.send_header("Location", "/elsewhere/")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
