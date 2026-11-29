@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
+from time import sleep
 
 from pika.adapters.blocking_connection import BlockingChannel
 from pika.exceptions import AMQPChannelError, AMQPConnectionError
@@ -166,7 +167,7 @@ class CoPilotExecutor(AppProcess):
         self.run_thread.start()
 
         while True:
-            time.sleep(1e5)
+            sleep(1e5)
 
     def cleanup(self):
         """Graceful shutdown — mirrors ``backend.executor.manager`` pattern.
@@ -238,7 +239,7 @@ class CoPilotExecutor(AppProcess):
                 logger.info(
                     f"{prefix} {len(self.active_tasks)} tasks still active, waiting..."
                 )
-                time.sleep(10.0)
+                sleep(10.0)
 
             if self.active_tasks:
                 logger.warning(
