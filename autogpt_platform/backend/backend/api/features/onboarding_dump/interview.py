@@ -1654,10 +1654,16 @@ async def finalize_onboarding_interview(
         HTTPException: whatever :func:`refuse_while_a_call_holds_the_interview`
             and :func:`supersede_the_latest_call` raise while a voice call
             holds the interview: the step then shows the call, not the typed
-            interview's ending; and whatever :func:`correct_the_take` raises.
+            interview's ending; 503 while a finish with corrections cannot
+            read whether the interview was corrected before, with nothing
+            handed off; and whatever :func:`correct_the_take` raises.
     """
     await refuse_while_a_call_holds_the_interview(user_id)
     await supersede_the_latest_call(user_id)
+    edits = _own_corrections(corrections)
+    # Read before the close queues any pipeline job on this response: a read
+    # that fails then refuses the finish with nothing left half done.
+    corrected = bool(edits) and await _typed_corrected(session_id)
     closure = await close_onboarding_interview(
         user_id,
         session_id,
@@ -1665,13 +1671,10 @@ async def finalize_onboarding_interview(
         corrections=corrections,
         background_tasks=background_tasks,
     )
-    if (
-        not _own_corrections(corrections)
-        or closure.hand_off.status == BrainDumpStatus.failed
-    ):
+    if not edits or closure.hand_off.status == BrainDumpStatus.failed:
         return closure.hand_off
     session, stored = await _read_interview(user_id, session_id)
-    if _past_its_correction(stored) or await _typed_corrected(session_id):
+    if corrected or _past_its_correction(stored):
         return closure.hand_off
     tasks = background_tasks if background_tasks is not None else BackgroundTasks()
     corrected = await correct_the_take(
@@ -1714,9 +1717,21 @@ def _past_its_correction(stored: ChatSessionInfo) -> bool:
 async def _typed_corrected(session_id: str) -> bool:
     """Whether the typed interview *session_id* was corrected already: read
     before a correction spends anything, and decided by
-    :func:`_mark_typed_corrected`."""
-    redis = await get_redis_async()
-    return bool(await redis.exists(CORRECTED_KEY.format(session_id=session_id)))
+    :func:`_mark_typed_corrected`.
+
+    Raises:
+        HTTPException: 503 while the mark cannot be read; the finish is
+            retried.
+    """
+    try:
+        redis = await get_redis_async()
+        return bool(await redis.exists(CORRECTED_KEY.format(session_id=session_id)))
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding interview {session_id[:12]}: correction mark unreadable: "
+            f"{type(exc).__name__}"
+        )
+        raise _voice_calls_unreadable() from exc
 
 
 async def _mark_typed_corrected(session_id: str) -> bool:

@@ -1368,6 +1368,27 @@ async def test_a_finish_before_the_close_keeps_a_rejected_card_row_out_of_memory
     )
 
 
+@pytest.mark.asyncio
+async def test_a_finish_with_edits_that_cannot_read_its_mark_hands_nothing_off(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    jobs: dict[str, AsyncMock],
+    corrections_store,
+    mocker: MockerFixture,
+):
+    mocker.patch.object(
+        corrections_store, "exists", new=AsyncMock(side_effect=RuntimeError("down"))
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await _finalize(stored.session.session_id, corrections=CARD_EDITS)
+
+    assert refused.value.status_code == 503
+    assert dumps.row is None
+    assert stored.stages == []
+    jobs["greeting"].assert_not_awaited()
+
+
 # ---------- a profile card's edits after the hand-off ----------
 
 
