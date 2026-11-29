@@ -306,7 +306,9 @@ def main() -> None:
             )
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    (work / WORK_MARKER).write_text("scripts/build_standalone.py made this folder.\n", "utf-8")
+    (work / WORK_MARKER).write_text(
+        "scripts/build_standalone.py made this folder.\n", encoding="utf-8"
+    )
 
     python = make_environment(work, target)
     folder = build(python, work, target)
