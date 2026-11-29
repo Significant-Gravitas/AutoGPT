@@ -1,16 +1,20 @@
 """Tests for the credentials-changed bus — the cross-process half of invalidation."""
 
 import contextlib
+import itertools
 import logging
 import socket
 import subprocess
 import sys
+from collections.abc import AsyncIterator, Callable, Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import SecretStr
 
 from backend.data.model import OAuth2Credentials
+from backend.data.sharded_pubsub import ShardedSubscription
 from backend.integrations.creds_events import (
     CREDS_CHANGED_CHANNEL,
     CredentialsChangedEvent,
@@ -114,7 +118,9 @@ def _has_live_cluster() -> bool:
     not _has_live_cluster(),
     reason="local redis cluster not reachable; skip creds-changed round trip",
 )
-async def test_publish_reaches_a_subscriber_in_another_event_loop():
+async def test_publish_reaches_a_subscriber_in_another_event_loop(
+    monkeypatch: pytest.MonkeyPatch, backend_warnings: list[logging.LogRecord]
+):
     import asyncio
 
     from backend.data import redis_client
@@ -122,6 +128,14 @@ async def test_publish_reaches_a_subscriber_in_another_event_loop():
     redis_client.get_redis.cache_clear()
     redis_client._async_clients.clear()
 
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    seen: list[str] = []
+
+    def note(what: str) -> None:
+        seen.append(f"{loop.time() - started:.1f} s: {what}")
+
+    _note_the_listeners_stream(monkeypatch, note)
     received: list[CredentialsChangedEvent] = []
 
     async def consume() -> None:
@@ -130,7 +144,6 @@ async def test_publish_reaches_a_subscriber_in_another_event_loop():
                 received.append(event)
                 return
 
-    loop = asyncio.get_running_loop()
     task = asyncio.create_task(consume())
     try:
         # A publish before the subscription is confirmed is dropped, and a
@@ -149,8 +162,73 @@ async def test_publish_reaches_a_subscriber_in_another_event_loop():
         stopped, _ = await asyncio.wait({task}, timeout=10)
         await redis_client.disconnect_async()
 
-    assert stopped, "the listener read on after it was cancelled"
-    assert received and received[0].user_id == _USER
+    saw = _what_the_listener_saw(seen, backend_warnings)
+    assert stopped, f"the listener read on after it was cancelled. {saw}"
+    assert received, (
+        f"no creds-changed event for {_USER}/github reached the listener "
+        f"in 30 s. {saw}"
+    )
+    assert received[0].user_id == _USER
+
+
+@pytest.fixture
+def backend_warnings() -> Iterator[list[logging.LogRecord]]:
+    """The warnings and errors backend modules log during the test."""
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler(logging.WARNING)
+    handler.emit = records.append
+    backend_logger = logging.getLogger("backend")
+    backend_logger.addHandler(handler)
+    yield records
+    backend_logger.removeHandler(handler)
+
+
+def _note_the_listeners_stream(
+    monkeypatch: pytest.MonkeyPatch, note: Callable[[str], None]
+) -> None:
+    """Note each subscription the listener opens and each message its stream
+    reads, so a round trip that fails can say what the listener saw."""
+    real_open = ShardedSubscription.open
+    real_messages = ShardedSubscription.messages
+
+    async def open_noting(channel: str) -> ShardedSubscription:
+        subscription = await real_open(channel)
+        note(f"subscribed to {channel}")
+        return subscription
+
+    async def messages_noting(
+        self: ShardedSubscription,
+    ) -> AsyncIterator[dict[str, Any]]:
+        async for message in real_messages(self):
+            note(f"{message['type']} on {message['channel']}")
+            yield message
+
+    monkeypatch.setattr(ShardedSubscription, "open", open_noting)
+    monkeypatch.setattr(ShardedSubscription, "messages", messages_noting)
+
+
+def _what_the_listener_saw(seen: list[str], warnings: list[logging.LogRecord]) -> str:
+    logged = [
+        f"{record.name}: {record.getMessage()}"
+        + (f" ({record.exc_info[1]!r:.200})" if record.exc_info else "")
+        for record in warnings
+    ]
+    return (
+        f"The listener saw: {_listed(seen) or 'nothing'}. "
+        f"The backend logged: {_listed(logged) or 'no warnings'}."
+    )
+
+
+def _listed(lines: list[str], shown: int = 20) -> str:
+    """The lines in order, with a run of the same line given once, counted."""
+    runs = [(line, len(list(group))) for line, group in itertools.groupby(lines)]
+    listed = "; ".join(
+        line if count == 1 else f"{line} ({count} times)"
+        for line, count in runs[:shown]
+    )
+    if len(runs) <= shown:
+        return listed
+    return f"{listed}; and {len(runs) - shown} more"
 
 
 def _oauth_creds(token: str = "tok") -> OAuth2Credentials:
