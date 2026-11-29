@@ -1,6 +1,7 @@
 """Tests for credential hooks and provider-runtime credential leases."""
 
 import time
+from contextlib import asynccontextmanager
 from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -112,7 +113,7 @@ async def test_refresh_idle_credentials_refreshes_each_candidate(mocker):
     )
     refresh = mocker.patch.object(manager, "refresh_if_needed", AsyncMock())
 
-    with patch("backend.integrations.creds_manager.time.time", return_value=1_000):
+    with patch("backend.integrations.creds_manager.time", return_value=1_000):
         await manager.refresh_idle_credentials()
 
     get_candidates.assert_awaited_once_with(1_000 - 14 * 86_400)
@@ -167,7 +168,10 @@ async def test_idle_sweep_maintains_unused_credentials_and_recovers_after_failur
     )
     stored = {original.id: original}
     handler = GitHubOAuthHandler("client", "secret", "https://example.com/callback")
-    clock = mocker.patch("time.time", return_value=now)
+    clock = mocker.patch("backend.integrations.creds_manager.time", return_value=now)
+    mocker.patch("backend.data.user.time", new=clock)
+    mocker.patch("backend.integrations.oauth.base.time", new=clock)
+    mocker.patch("backend.integrations.oauth.github.time", new=clock)
     database = mocker.patch("backend.data.user.prisma")
     database.integrationcredential.find_many = AsyncMock(
         side_effect=lambda **_: [
@@ -574,6 +578,51 @@ async def test_update_acquired_allows_codex_to_move_refresh_to_http_handler(mock
     await manager.update_acquired("user-a", migrated, _owned_lock())
 
     update.assert_awaited_once_with("user-a", migrated)
+
+
+@pytest.mark.asyncio
+async def test_get_and_delete_keep_expired_api_keys(mocker):
+    """#16234: expiry is enforced at use, not on metadata reads or deletes
+    (the #15735 failure class)."""
+    manager = IntegrationCredentialsManager()
+    expired = APIKeyCredentials(
+        id="cred-id",
+        provider="openai",
+        api_key=SecretStr("sk-expired"),
+        title="Old key",
+        expires_at=int(time.time()) - 60,
+    )
+    mocker.patch.object(
+        manager.store,
+        "get_creds_by_id",
+        AsyncMock(return_value=expired),
+    )
+    delete = mocker.patch.object(
+        manager.store,
+        "delete_creds_by_id",
+        new_callable=AsyncMock,
+    )
+
+    loaded = await manager.get("user-a", expired.id)
+    assert loaded is expired
+    assert loaded.is_expired()
+
+    getter = manager.cached_getter("user-a")
+    mocker.patch.object(
+        manager.store,
+        "get_all_creds",
+        AsyncMock(return_value=[expired]),
+    )
+    cached = await getter(expired.id)
+    assert cached is expired
+
+    @asynccontextmanager
+    async def unlocked(*_args, **_kwargs):
+        yield
+
+    mocker.patch.object(manager, "_locked", unlocked)
+    await manager.delete("user-a", expired.id)
+    delete.assert_awaited_once_with("user-a", expired.id)
 
 
 @pytest.mark.asyncio

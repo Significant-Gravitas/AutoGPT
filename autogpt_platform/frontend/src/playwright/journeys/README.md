@@ -21,6 +21,9 @@ product does what the user expects.
       expectedResponses: [{ status: 401, url: "/api/proxy/api/auth/user" }],
     });
     ```
+    Give `test.use` one entry, with a RegExp `url` to cover several URLs:
+    Playwright reads a list of two or more as a fixture's `[value, options]`
+    pair, so the guard gets the first entry instead of a list and throws.
     App-wide noise that is reviewed and harmless goes in `KNOWN_BENIGN` in
     `guard.ts`, with its reason. A real bug never goes there: if the guard
     catches one, that's a finding. Report it, and fix it or pin it (see
@@ -35,15 +38,31 @@ product does what the user expects.
     user also gets that plan without Stripe (`subscription-tier.ts` writes the
     tier to the stack's database: a paid tier with no Stripe customer, the
     same shape as an admin grant), so the hosted paywall lets them run agents.
+    A journey about buying a plan opts out with
+    `test.use({ grantJourneyTier: false })`: its user starts with no plan,
+    as a new hosted user does (`subscription-journey.spec.ts`).
     A journey never shares a user with another one and never depends on CI's
     seeded accounts.
+  - **No out-of-credits prompt.** The day's prompt counts as already shown
+    (`coverage-fixture.ts`), so it never opens over the page, for example once
+    a team organization with an empty balance is active. A test about that
+    prompt sets `test.use({ topUpPromptOpens: true })`
+    (`signup-onboarding-first-journey.spec.ts`).
 - **More than one person.** Give each other person (an admin, a second user)
-  a browser context of their own, made in a local `test.extend` fixture so it
-  is closed after the test, with `serveHostedFlags` from `./fixtures` and its
-  own `watchForUnexpectedErrors` guard, and sign them up with
-  `provisionNewJourneyUser`. `grantAdminRole` (`admin-role.ts`) makes one an
-  admin; it writes the stack's database, so skip with `adminGrantUnavailable()`
-  where that can't be reached. `marketplace-journey.spec.ts` does all of this.
+  a fixture of their own in a local `test.extend`, made with `asAnotherPerson`
+  from `./fixtures`: it signs up a new user in a browser context of their own
+  that gets the journey context's user agent, flags and first-visit prompts,
+  with a guard of its own, and closes it after the test. `grantAdminRole`
+  (`admin-role.ts`) makes one an admin; it writes the stack's database, so
+  skip with `adminGrantUnavailable()` where that can't be reached.
+  `marketplace-journey.spec.ts` does all of this.
+- **Undo what you change on the stack in a fixture's teardown,** not in a
+  `finally` in the test's body: Playwright abandons the body when the test
+  times out, but still tears its fixtures down. Wrap `provide()` in
+  `try`/`finally`, as the admin fixtures in `marketplace-journey.spec.ts` and
+  `route-crawl-journey.spec.ts` do; otherwise a long-lived stack keeps a
+  journey user as a platform admin. Name the callback `provide`: ESLint's
+  rules-of-hooks fails `use(...)` inside a named fixture.
 - **Make your own data.** Build or import the agents you need inside the
   journey. Name things uniquely (`Date.now()` suffix).
 - **Assert invariants, not DOM trivia.** Use web-first assertions
@@ -73,6 +92,121 @@ product does what the user expects.
   balance alone. Onboarding rewards (e.g. +100 for a first Library run) land
   mid-journey.
 
+## The route crawl
+
+`route-crawl-journey.spec.ts` opens every page in `src/app` as the person it
+is for, each in a tab of its own watched by the guard on that tab alone
+(`watchPageForUnexpectedErrors`), and fails with each page that didn't load
+cleanly and why. A session's tabs share a browser context. Before checking a
+page, the crawl waits, each wait capped, for its scripts to have run, its API
+calls to go quiet and the browser to go idle. That is a heuristic for
+"hydrated", not proof of it. A page loads cleanly when:
+
+- the server answers it below 400;
+- it ends up where it should;
+- it shows content of its own;
+- no error UI shows: the error card, the error page, or Next's not-found or
+  exception page;
+- every image under `public/`'s folders that it asks Next's image optimizer
+  for exists there and is served (the crawl answers a missing one itself, so
+  the server logs no error for it);
+- none of its API requests stays open longer than 15 s;
+- the guard sees no failed API call, page error or `console.error`;
+- at phone width, it fits the screen (below).
+
+**At phone width.** A page that passed the checks above is checked again in
+the same tab, resized to 390 × 844 (`phone-layout.ts`). It settles the same
+way, its API quiet counted from the resize, then:
+
+- it must not scroll sideways (`scrollWidth` at most the screen's width,
+  plus 1 px). The failure names the outermost boxes past the screen's right
+  edge that widen the page, and text that runs past its box;
+- no visible button, link, input, select, textarea or `[role=button]` may
+  run off the screen sideways, or be cut off by a box that clips its
+  overflow, past where scrolling that box reaches. One that is off screen but
+  can still be tabbed to counts too.
+
+A control inside scroll boxes is cut off only if no scroll positions of
+those boxes together show it whole inside every box that clips it (and,
+across, the screen). A box that can't scroll is a fixed edge, and overflow
+before a scroll box's start is out of its range. The check
+leaves alone a control on a carousel's slide, what a box truncating its text
+with an ellipsis or a line clamp hides of an inline control such as a link,
+and a control a person can't see: hidden, transparent, `aria-hidden`, inert,
+or 1 px or smaller.
+A cut-off control is put down to the nearest box that cuts it off, or to
+the screen when no box does. Each control and box it finds is a problem of
+its own, so a pin can match each one; a failure lists a page's first ten,
+and the test's `pages.json` all of them. A failing page gets a screenshot at
+390 px with what was found outlined, attached to its test. A visit that
+lands on another page by design isn't checked, as that page is; it is noted
+"unchecked at phone width", as is one whose other checks left less than 5 s
+of its time, or whose phone check runs into its last second.
+`phone-layout-journey.spec.ts` tests the check itself on pages made for it,
+without the stack.
+
+The pages are read from `src/app` when the tests are listed, so a new page is
+crawled as soon as it exists. It is crawled signed in, or as an admin under
+`/admin`. Pages for anyone are crawled signed out too. Each page is opened on
+its own: the crawl answers Next's link prefetches with nothing, so the pages
+a page links to aren't rendered alongside it.
+
+A crawl starts no visit too late for it, and the test's report, to end inside
+the test's timeout (`test.info().timeout`). A page it runs out of time for is
+annotated "unreached page", not failed: a slow runner is no broken page. A
+page it opened and found broken still fails.
+
+- **A page that sends the user on, needs query parameters, or is public**
+  gets an entry in `ROUTE_RULES` (`route-table.ts`), with the reason. Say
+  where it lands, what it shows, or which error response it gets by design.
+- **A page slow by design** sets its own time in its entry, with the reason:
+  `landingTimeoutMs` to land and `visitTimeoutMs` for its whole visit, its
+  phone check included. Every other page keeps the defaults, 20 s and 30 s.
+  `/account-closed` (it probes the account, reloads and is sent on) and
+  `/copilot/styleguide` (it renders every tool sample) do.
+- **A page only some stacks serve** is `localOnly` (only a local stack, such
+  as the test-data page) or `hostedOnly` (only a stack that takes payments,
+  such as Billing, which a self-hosted build without payments answers with
+  the not-found page). Elsewhere the crawl annotates it "page not served
+  here" and doesn't open it. A page that sends the user on to one is marked
+  the same.
+- **A page with a dynamic segment** (`[id]`) is crawled only with data a test
+  samples (`route-samples.ts`). Until it has one, the crawl annotates it
+  "unsampled route" and doesn't fail. Add the sample to one of the crawl's
+  tests, and the route to `DYNAMIC_ROUTES` with that test (`sampledIn`). That
+  test fails unless it crawls each route `DYNAMIC_ROUTES` gives it, or says
+  why it can't on this stack.
+- **A page with an open bug:** add it to `KNOWN_BUGS` (`route-table.ts`):
+  the page, the issue, whom it shows for, what goes wrong, and a pattern
+  matching the problems it causes. The page's visit as that person is then
+  left out of its group and crawled in a test of its own per bug, pinned to
+  it; its visits as anyone else stay in their groups, so a bug that shows
+  for them too gets a pin for each. Any other problem on the page still
+  fails that test. A bug a plain visit shows only now and
+  then, or a page with a dynamic segment, needs a visit that shows it every
+  time, in the spec's `REPRODUCTIONS`; a hydration bug can open its page
+  with the browser's clock ahead (`clockAheadMs`). A pinned test tries its
+  visit up to three times, until the bug shows, so a busy runner can't make
+  it pass; a try the crawl runs out of time for ends the tries, and with
+  none made the test only notes the page. A bug other pages show too,
+  depending on what they list, is `showsElsewhere`: their groups note it
+  rather than fail on it. A test that opens a pinned page for another
+  reason, as the admin Marketplace's clock test does, notes that page's
+  known bugs too. A layout bug the phone check finds is pinned the same way,
+  with `atPhoneWidth`: its pattern matches the check's wording for that bug
+  alone ("its button … is cut off on the right", "it scrolls sideways to …
+  px: div… reaches"), and a try whose visit had no time left for the phone
+  check doesn't count; with no try that ran it, the test notes "pin not
+  evaluated at phone width" rather than pass as if the bug were fixed.
+- **When the fix lands,** drop the bug from `KNOWN_BUGS` and its visit from
+  `REPRODUCTIONS`, and keep a visit that showed it every time as a test of
+  its own that must load cleanly: the pages that show an age (#17309,
+  #17310) still open with the browser's clock ahead.
+- **A bug that shows only now and then**, with no visit that shows it every
+  time, can't be pinned: CI accepts a pinned test only if it fails every
+  run. Add it to `INTERMITTENT_BUGS` with its issue. The crawl then notes it
+  on any page it shows on, with an annotation, rather than fail.
+
 ## Run locally
 
 Start a full stack in the journeys configuration, then point Playwright at it.
@@ -87,7 +221,7 @@ NEXT_PUBLIC_PW_TEST=true docker compose -f docker-compose.yml \
   -f docker-compose.journeys.yml up -d --build
 # The expert roster's workflows, then the roster again (see below):
 docker compose -f docker-compose.yml -f docker-compose.journeys.yml run --rm \
-  --no-deps rest_server python -m test.load_store_agents
+  --no-deps rest_server python -m test.load_store_agents --local-media
 docker compose -f docker-compose.yml -f docker-compose.journeys.yml up publish_skills
 cd frontend
 PLAYWRIGHT_JOURNEY_COST_PER_NODE=1 PLAYWRIGHT_JOURNEY_TIER=PRO \
@@ -104,7 +238,9 @@ The expert roster's workflows are the official marketplace listings
 (`backend/agents`), and `publish_skills` installs the roster when the stack
 starts, skipping any workflow whose listing isn't there yet. CI loads the
 listings before the stack starts; the commands above load them into the
-running stack instead, then publish the roster again.
+running stack instead, then publish the roster again. `--local-media` gives the
+listings and their creator placeholder images in the stack's own media storage,
+as CI does, so no page fetches the production images the CSV points at.
 
 The frontend must be built with `NEXT_PUBLIC_PW_TEST=true`; only that build
 reads the hosted flag values the fixtures hand it.
@@ -168,8 +304,16 @@ The hosted configuration points the backend's Stripe at the scripted model
 too (its "Fake Stripe" section), so a journey pays the way a user does: the
 app opens the fake's checkout page, **Pay** sends the platform a signed
 `checkout.session.completed` webhook and then returns to `success_url`.
-`billing-journey.spec.ts` buys credits this way. The helpers are in
-`fake-stripe.ts`:
+`billing-journey.spec.ts` buys credits this way.
+
+Plans work the same way. The fake sells Pro and Max at its own prices
+(`scripted_model/scripted_model/fake_stripe/catalog.json`), and the hosted
+configuration builds the platform's price flag from that file.
+**Subscribe** starts the subscription and pays its first invoice, the billing
+portal's **Cancel plan** sets it to cancel at the period's end, and the
+journey ends a period with `endSubscriptionPeriod`.
+`subscription-journey.spec.ts` buys Pro, cancels or resumes it, and lets the
+period end. The helpers are in `fake-stripe.ts`:
 
 - `checkoutSessionID` reads the session from the checkout page's URL.
 - `holdWebhooks` keeps the payment's webhook until `deliverEvent` sends it,
@@ -180,6 +324,12 @@ app opens the fake's checkout page, **Pay** sends the platform a signed
 - `unservedStripeRequests` lists Stripe calls the fake doesn't model since a
   `stripeRequestCursor` the journey took when it started; a journey that buys
   something checks it's empty.
+- `customerStripeEvents` lists every event about a customer's objects, to
+  check the platform acknowledged each one; an event the platform's own API
+  call raised arrives a moment after that call's answer.
+- `stripeObject` reads an object as the fake holds it (a subscription's
+  period, an invoice's number), and `endSubscriptionPeriod` ends a
+  subscription's period now: it renews, or ends if it was set to cancel.
 
 They skip against a deployed app, whose Stripe is real (test mode on
 previews).
@@ -204,12 +354,17 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   pnpm exec playwright test --config playwright.journeys.config.ts --project hosted
 ```
 
+- The route crawl's pinned phone-layout bugs attach a 390 px screenshot on
+  every run, admin pages' included. Against a deployed stack, `test-results`
+  and the HTML report keep what those pages showed, so keep them to the team.
 - Journeys present a normal Chrome user agent (`user-agent.ts`; override with
   `PLAYWRIGHT_USER_AGENT`). PostHog's edge returns no flags at all to a
   `HeadlessChrome` user agent, so with the default headless one, dev and
   previews would serve every flag off: no paywall, no experts, old layout.
   A context you create with `browser.newContext()` doesn't inherit the
-  config, so pass it `userAgent: JOURNEY_USER_AGENT` yourself.
+  config, so pass it `userAgent: JOURNEY_USER_AGENT` yourself, and call
+  `markChangelogSeen(context)` so its pages get the changelog from the
+  fixture instead of agpt.co (`asAnotherPerson` does both).
 - Users sign up as `journey-<id>@previews.agpt.co`, which the preview
   allowlist accepts. Override the domain with `PLAYWRIGHT_JOURNEY_EMAIL_DOMAIN`.
 - Previews run with `ENABLE_PLATFORM_PAYMENT` on, so a fresh user is
@@ -285,7 +440,13 @@ allows. Flag values live in `hosted-flags.json`, read by both sides:
 
 - **Backend:** `.github/scripts/hosted_journeys_env.py` turns them into
   `FORCE_FLAG_<NAME>` lines in `backend/.env`, plus `ENABLE_CREDIT=true`
-  and `ENABLE_PLATFORM_PAYMENT=true`.
+  and `ENABLE_PLATFORM_PAYMENT=true`. It also sets the one JSON flag the
+  stack needs, which only the backend reads: `copilot-tier-stripe-prices`,
+  built from the fake Stripe's catalogue. `FORCE_FLAG_<NAME>` holding a JSON
+  object or array sets a JSON-valued flag (`_NON_BOOLEAN_FLAG_VALUES` in
+  `backend/util/feature_flag/__init__.py`), and the backend logs a warning
+  naming the variable the first time it reads one.
+  `NEXT_PUBLIC_FORCE_FLAG_<NAME>` never sets a JSON-valued flag.
 - **Frontend:** the fixtures write them to local storage before the app
   loads, and a `NEXT_PUBLIC_PW_TEST=true` build serves them
   (`services/feature-flags/pw-flag-overrides.ts`). That lets both legs share
@@ -296,10 +457,10 @@ Differences from hosted that are still open:
 
 | Area               | Journeys leg                                                                                                                                                                                                                              | Hosted                                                                         |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Payments           | `ENABLE_PLATFORM_PAYMENT` **on**; journey users get a paid tier without Stripe. Credit top-ups go through the fake Stripe's checkout and webhooks; plan checkout and trials go untested, since their prices come from a PostHog JSON flag | On, with Stripe: NO_TIER users get a 402 until they subscribe or start a trial |
+| Payments           | `ENABLE_PLATFORM_PAYMENT` **on**; most journey users get a paid tier without Stripe. Plans and credit top-ups go through the fake Stripe's checkout, billing portal and webhooks; trials and paid plan changes (Pro to Max) stay untested | On, with Stripe: NO_TIER users get a 402 until they subscribe or start a trial |
 | Node execution fee | 1 credit per node (`EXECUTION_COST_COUNT_THRESHOLD=1`), so a run's cost is visible                                                                                                                                                        | 1 credit per 100 node executions                                               |
 | Copilot            | The scripted model: the real engine (Claude Agent SDK), tools, persistence, streaming and cost, with scripted model turns. Memory (Graphiti) calls fail, so turns run without memory                                                      | Real models                                                                    |
-| Flag source        | Fixed values from `hosted-flags.json`; JSON flags (model routing, tier limits) at code defaults                                                                                                                                           | PostHog with targeting                                                         |
+| Flag source        | Fixed values from `hosted-flags.json`; plan prices from the fake Stripe's catalogue; other JSON flags (model routing, tier limits) at code defaults                                                                                       | PostHog with targeting                                                         |
 | `BEHAVE_AS`        | `LOCAL` on both sides; the frontend's is build time                                                                                                                                                                                       | `CLOUD`                                                                        |
 | Pods               | One `executor`, one `copilot_executor`                                                                                                                                                                                                    | Many                                                                           |
 | Frontend runtime   | Next.js standalone server in Docker                                                                                                                                                                                                       | Vercel (body size limits, edge routing)                                        |
