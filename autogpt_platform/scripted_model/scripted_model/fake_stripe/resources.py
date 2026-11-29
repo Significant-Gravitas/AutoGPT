@@ -1,8 +1,7 @@
 """The Stripe objects the fake makes, in the shape the API returns them.
 
-Only the fields the platform reads, plus the ones that identify an object to
-the SDK (``id``, ``object``), are filled; the rest Stripe would send are left
-out rather than invented.
+Includes the fields required by the pinned API and the optional fields the
+platform reads.
 """
 
 from decimal import ROUND_CEILING, Decimal
@@ -71,6 +70,7 @@ def subscription(
             "id": new_id("si"),
             "object": "subscription_item",
             "created": start,
+            "discounts": [],
             "metadata": {},
             "price": price,
             "quantity": quantity,
@@ -81,6 +81,7 @@ def subscription(
     return {
         "id": subscription_id,
         "object": "subscription",
+        "automatic_tax": {"enabled": False},
         "billing_cycle_anchor": start,
         "cancel_at": None,
         "cancel_at_period_end": False,
@@ -95,11 +96,11 @@ def subscription(
         "default_payment_method": payment_method_id,
         "discounts": [],
         "ended_at": None,
+        "invoice_settings": {"issuer": {"type": "self"}},
         "items": {
             "object": "list",
             "data": items,
             "has_more": False,
-            "total_count": len(items),
             "url": f"/v1/subscription_items?subscription={subscription_id}",
         },
         "latest_invoice": None,
@@ -135,6 +136,8 @@ def invoice_payment(
         "object": "payment_intent",
         "amount": amount,
         "amount_received": amount,
+        "capture_method": "automatic_async",
+        "confirmation_method": "automatic",
         "created": created,
         "currency": subscription["currency"],
         "customer": subscription["customer"],
@@ -144,6 +147,7 @@ def invoice_payment(
         "livemode": False,
         "metadata": {},
         "payment_method": subscription["default_payment_method"],
+        "payment_method_types": ["card"],
         "setup_future_usage": "off_session",
         "status": "succeeded",
     }
@@ -167,10 +171,13 @@ def checkout_session(
         "object": "checkout.session",
         "amount_subtotal": total,
         "amount_total": total,
+        "automatic_tax": {"enabled": False},
         "cancel_url": params.get("cancel_url"),
         "client_reference_id": params.get("client_reference_id"),
         "created": created,
         "currency": items[0]["currency"] if items else None,
+        "custom_fields": [],
+        "custom_text": {},
         "customer": params.get("customer"),
         "customer_details": None,
         "customer_email": params.get("customer_email"),
@@ -180,7 +187,9 @@ def checkout_session(
         "metadata": params.get("metadata") or {},
         "mode": params.get("mode"),
         "payment_intent": None,
+        "payment_method_types": ["card"],
         "payment_status": "unpaid",
+        "shipping_options": [],
         "status": "open",
         "subscription": None,
         "success_url": params.get("success_url"),
@@ -224,6 +233,8 @@ def payment_intent(session: StripeObject, payment_method_id: str) -> StripeObjec
         "object": "payment_intent",
         "amount": session["amount_total"],
         "amount_received": session["amount_total"],
+        "capture_method": "automatic_async",
+        "confirmation_method": "automatic",
         "created": now(),
         "currency": session["currency"],
         "customer": session["customer"],
@@ -232,6 +243,7 @@ def payment_intent(session: StripeObject, payment_method_id: str) -> StripeObjec
         "livemode": False,
         "metadata": data.get("metadata") or {},
         "payment_method": payment_method_id,
+        "payment_method_types": ["card"],
         "setup_future_usage": data.get("setup_future_usage"),
         "status": "succeeded",
     }
@@ -252,6 +264,7 @@ def portal_session(params: dict[str, Any], public_url: str) -> StripeObject:
     return {
         "id": session_id,
         "object": "billing_portal.session",
+        "configuration": params.get("configuration") or "bpc_test_default",
         "created": now(),
         "customer": params.get("customer"),
         "livemode": False,
