@@ -115,6 +115,7 @@ class ShardedSubscription:
             pubsub.connection.retry = AsyncRetry(NoBackoff(), 0, supported_errors=())
             await pubsub.ssubscribe(channel)
             while True:
+                _raise_a_dropped_cancel()
                 message = await pubsub.get_message(timeout=OPEN_TIMEOUT_S)
                 if message and message["type"] == "ssubscribe":
                     return cls(client, pubsub, channel)
@@ -152,6 +153,7 @@ class ShardedSubscription:
         )
         try:
             while True:
+                _raise_a_dropped_cancel()
                 if live.ping_due(loop.time()):
                     await self._pubsub.ping(_LIVENESS_PING)
                     live.pinged(loop.time())
@@ -245,6 +247,18 @@ async def _refresh_slot_map() -> None:
             await asyncio.to_thread(redis.refresh_slot_map)
     except Exception:
         logger.debug("Could not refresh the Redis slot map", exc_info=True)
+
+
+def _raise_a_dropped_cancel() -> None:
+    """Python 3.11's ``asyncio.wait_for``, which redis-py reads and writes
+    through, drops a cancel that lands as its inner call finishes and returns
+    that call's result (CPython gh-86296; 3.12 rebuilt it). The task is still
+    marked cancelling, so a loop that never ends on its own raises the cancel
+    at its next turn here, rather than reading on with nothing left to stop
+    it."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError()
 
 
 async def _close_quietly(pubsub: AsyncPubSub, client: AsyncRedis) -> None:

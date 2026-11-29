@@ -88,6 +88,82 @@ async def test_an_unconfirmed_subscribe_gives_up_at_the_open_timeout(
     client.aclose.assert_awaited_once()
 
 
+class _DropsACancel:
+    """A read as Python 3.11's ``asyncio.wait_for`` performs it when a cancel
+    lands as the read completes: the result comes back and the cancel is
+    dropped (CPython gh-86296). It drops the first cancel only, so a test
+    that fails can still stop what it started."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.dropped = False
+
+    async def read(self, timeout: float | None) -> None:
+        self.reading.set()
+        try:
+            await asyncio.sleep(timeout or 0)
+        except asyncio.CancelledError:
+            if self.dropped:
+                raise
+            self.dropped = True
+        return None
+
+
+async def _ends_once_cancelled(task: asyncio.Task) -> bool:
+    """Whether *task* ends within a deadline of being cancelled, stopping it
+    either way so nothing outlives the test."""
+    task.cancel()
+    done, _ = await asyncio.wait({task}, timeout=5)
+    if not done:
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+    return bool(done)
+
+
+async def test_a_read_that_drops_a_cancel_still_ends_the_stream(confirmed_shard):
+    """The stream never ends on its own, so a cancel its read dropped would
+    leave it reading forever, and whoever waits for it waiting too: a test's
+    cleanup did, until CI's time limit. It honours the cancel at its next
+    turn instead."""
+    pubsub, _, _ = confirmed_shard
+    drops = _DropsACancel()
+    pubsub.parse_response = lambda block, timeout: drops.read(timeout)
+
+    async with await ShardedSubscription.open("chan") as subscription:
+
+        async def read_on() -> None:
+            async for _ in subscription.messages():
+                pass
+
+        reading = asyncio.create_task(read_on())
+        await drops.reading.wait()
+
+        assert await _ends_once_cancelled(reading), "the stream read on"
+    assert drops.dropped and reading.cancelled()
+
+
+async def test_an_open_whose_read_drops_its_timeout_still_gives_up(
+    fake_shard, monkeypatch: pytest.MonkeyPatch
+):
+    """The open waits for Redis to confirm under ``OPEN_TIMEOUT_S``. A read
+    that dropped the timeout's cancel would leave it waiting for a
+    confirmation that never comes; it gives up all the same."""
+    monkeypatch.setattr(sharded_pubsub, "OPEN_TIMEOUT_S", 0.05)
+    pubsub, client, _ = fake_shard
+    drops = _DropsACancel()
+    pubsub.get_message = drops.read
+
+    opening = asyncio.create_task(ShardedSubscription.open("chan"))
+    done, _ = await asyncio.wait({opening}, timeout=5)
+
+    if not done:
+        await _ends_once_cancelled(opening)
+    assert done, "the open never gave up"
+    assert drops.dropped
+    assert isinstance(opening.exception(), EventStreamLostError)
+    client.aclose.assert_awaited_once()
+
+
 async def test_closing_never_raises(confirmed_shard):
     pubsub, client, _ = confirmed_shard
     subscription = await ShardedSubscription.open("chan")
