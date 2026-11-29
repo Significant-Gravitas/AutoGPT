@@ -1,4 +1,5 @@
 import { isTouchDevice } from "@/lib/platform";
+import { containsLikelySecret } from "@/lib/secret-detection";
 import { useContext, useLayoutEffect, useRef } from "react";
 import { setEditorCaret } from "../CredentialMention/editorHelpers";
 import {
@@ -71,7 +72,12 @@ export function useComposerHandoff({
         (autoFocus &&
           !isTouchDevice() &&
           document.activeElement === document.body),
-      send: snapshot.sendPending,
+      // Only what the frame showed is sent unasked, and nothing the composer
+      // would warn about first.
+      send:
+        snapshot.sendPending &&
+        merged.value === snapshot.value &&
+        !containsLikelySecret(merged.value),
       awaitsValue: merged.value !== value,
     };
     if (merged.value !== value) setValue(merged.value);

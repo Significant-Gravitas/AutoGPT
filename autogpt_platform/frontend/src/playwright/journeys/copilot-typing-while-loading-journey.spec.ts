@@ -13,6 +13,8 @@ import {
 const SCRIPT: ModelScript = quickAnswerScript;
 const [ANSWER] = SCRIPT.turns.map((turn) => turn.text ?? "");
 const PENDING_STATUS = "Your message will send as soon as your chat has loaded";
+// useChatFrameHandoff.ts's FRAME_FALLBACK_MS.
+const FRAME_FALLBACK_MS = 15_000;
 
 // Every script is held, so the first keys land in the server's HTML before any
 // JavaScript runs; then the scripts load while typing goes on.
@@ -93,49 +95,62 @@ test.describe("typing into /home's message box while the page loads", () => {
     journeyUser: _user,
   }) => {
     test.setTimeout(150_000);
+    await page.clock.install();
     const sends = await holdChatSends(page);
     const releaseScripts = await holdScripts(page);
-    await page.goto("/home", { waitUntil: "commit" });
+    try {
+      await page.goto("/home", { waitUntil: "commit" });
 
-    const frame = page.getByTestId("chat-frame");
-    const frameBox = page.locator("#chat-frame-input");
-    await frameBox.fill("Plan my week ");
-    const ime = await page.context().newCDPSession(page);
-    await ime.send("Input.imeSetComposition", {
-      text: "にほん",
-      selectionStart: 3,
-      selectionEnd: 3,
-    });
+      const frame = page.getByTestId("chat-frame");
+      const frameBox = page.locator("#chat-frame-input");
+      await frameBox.fill("Plan my week ");
+      const ime = await page.context().newCDPSession(page);
+      await ime.send("Input.imeSetComposition", {
+        text: "にほん",
+        selectionStart: 3,
+        selectionEnd: 3,
+      });
 
-    releaseScripts();
-    await expect(page.locator("#chat-input-empty")).toBeAttached({
-      timeout: 60_000,
-    });
-    // Past its 15 s fallback the frame hands over however the chat's load
-    // went, so a frame still up then is held by the composition.
-    await page.waitForTimeout(16_000);
-    await expect(frame).toHaveAttribute("data-hydrated");
-    await expect(frameBox).toHaveValue("Plan my week にほん");
+      releaseScripts();
+      await expect(page.locator("#chat-input-empty")).toBeAttached({
+        timeout: 60_000,
+      });
+      await expect(frame).toHaveAttribute("data-hydrated");
+      // The fallback's timer starts as the chat mounts, a render before its
+      // box; past it the frame hands over unless the composition holds it.
+      await page.clock.fastForward(FRAME_FALLBACK_MS + 1_000);
+      await expect(frameBox).toHaveValue("Plan my week にほん");
+      await expect(frame).toBeAttached();
 
-    // The press ends the composition as it takes focus from the box.
-    await frame.getByRole("button", { name: "Send message" }).click();
-    await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(1);
-    expect(sends[0]).toContain("Plan my week にほん");
-    await expect(frame).toHaveCount(0);
-    expect(sends, "the chat should send it once").toHaveLength(1);
+      // The press ends the composition as it takes focus from the box.
+      await frame.getByRole("button", { name: "Send message" }).click();
+      await expect.poll(() => sends.bodies.length, { timeout: 30_000 }).toBe(1);
+      expect(sends.bodies[0]).toContain("Plan my week にほん");
+      await expect(frame).toHaveCount(0);
+      expect(sends.bodies, "the chat should send it once").toHaveLength(1);
+    } finally {
+      releaseScripts();
+      sends.release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
   });
 });
 
-/** Holds every chat stream the page opens, so no model answers, and returns
- *  each one's request body. */
+/** Holds every chat stream the page opens until `release`, so no model
+ *  answers, and records each one's request body. */
 async function holdChatSends(page: Page) {
   const bodies: string[] = [];
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await page.route("**/*", async (route) => {
     if (!isChatStream("POST")(route.request())) return route.fallback();
     bodies.push(route.request().postData() ?? "");
-    await new Promise<never>(() => {});
+    await released;
+    await route.abort().catch(() => undefined);
   });
-  return bodies;
+  return { bodies, release };
 }
 
 /** Holds every script the page asks for until the returned call. */

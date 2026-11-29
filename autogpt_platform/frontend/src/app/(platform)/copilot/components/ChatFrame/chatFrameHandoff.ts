@@ -54,6 +54,7 @@ export function useReportChatWaiting(isWaiting: boolean) {
   const { reportChatWaiting } = useContext(ChatFrameHandoffContext);
   useEffect(() => {
     reportChatWaiting(isWaiting);
+    return () => reportChatWaiting(false);
   }, [isWaiting, reportChatWaiting]);
 }
 

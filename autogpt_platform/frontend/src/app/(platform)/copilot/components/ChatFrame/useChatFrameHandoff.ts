@@ -36,7 +36,13 @@ export function useChatFrameHandoff(
   const snapshots = useRef(new Map<string, FrameSnapshot>());
   const currentSession = useRef(sessionId);
   useInsertionEffect(() => {
+    const left = currentSession.current ?? "";
     currentSession.current = sessionId;
+    // A send waits only for its own chat's load; leaving that chat drops it.
+    const kept = snapshots.current.get(left);
+    if (left !== (sessionId ?? "") && kept?.sendPending) {
+      snapshots.current.set(left, { ...kept, sendPending: false });
+    }
   });
   // The chat swaps its whole subtree when this flag answers, so the frame
   // waits for it rather than hand its box to a composer about to be replaced.

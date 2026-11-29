@@ -1,4 +1,4 @@
-import { act } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,11 +58,14 @@ vi.mock("../CopilotChatHost", async () => {
       () => chat.state,
     );
   }
+  function GreetingReport() {
+    useReportChatWaiting(useChatState().waiting);
+    return null;
+  }
   function Composer() {
-    const { loaded, waiting, disabled, sessionId } = useChatState();
+    const { loaded, disabled, sessionId } = useChatState();
     const [value, setValue] = React.useState(chat.state.draft);
     useReportChatLoaded(loaded);
-    useReportChatWaiting(waiting);
     useComposerHandoff({
       inputId: "chat-input-empty",
       draftKey: sessionId ?? "new",
@@ -92,8 +95,13 @@ vi.mock("../CopilotChatHost", async () => {
     );
   }
   function CopilotChatHost() {
-    const { generation } = useChatState();
-    return <Composer key={generation} />;
+    const { generation, sessionId } = useChatState();
+    return (
+      <>
+        {sessionId === null && <GreetingReport />}
+        <Composer key={generation} />
+      </>
+    );
   }
   return { CopilotChatHost };
 });
@@ -246,6 +254,37 @@ describe("the chat frame's message box", () => {
     expect(chat.sent).toEqual(["plan my week"]);
   });
 
+  it("doesn't send a draft the frame never showed: the merged message waits for Send", async () => {
+    chat.set({ draft: "Earlier draft" });
+    typeIntoServerFrame("plan my week", 12);
+    runFrameScript();
+    frameBox()?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+
+    await hydrate();
+    act(() => chat.set({ loaded: true }));
+
+    expect(chatBox()?.value).toBe("Earlier draft\n\nplan my week");
+    expect(document.activeElement).toBe(chatBox());
+    expect(chat.sent).toEqual([]);
+  });
+
+  it("doesn't send a message shaped like a key unasked, so the composer warns first", async () => {
+    const message = `my key is ${["sk", "aB3dE5gH7jK9".repeat(2)].join("-")}`;
+    typeIntoServerFrame(message, message.length);
+    runFrameScript();
+    frameBox()?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+
+    await hydrate();
+    act(() => chat.set({ loaded: true }));
+
+    expect(chatBox()?.value).toBe(message);
+    expect(chat.sent).toEqual([]);
+  });
+
   it("puts what was typed after a draft the composer already had", async () => {
     chat.set({ draft: "Earlier draft" });
     typeIntoServerFrame("new words", 3);
@@ -315,9 +354,8 @@ describe("the chat frame's message box", () => {
     });
     expect(frameBox()).not.toBeNull();
     act(() => send?.click());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
-    expect(frameBox()).toBeNull();
+    await waitFor(() => expect(frameBox()).toBeNull());
     expect(chat.sent).toEqual(["plan my week"]);
   });
 
@@ -341,7 +379,41 @@ describe("the chat frame's message box", () => {
     }
   });
 
-  it("keeps a message typed for one conversation out of another's composer", async () => {
+  it("hands its box over at the fallback when the chat never loads", async () => {
+    vi.useFakeTimers();
+    try {
+      typeIntoServerFrame("hello", 5);
+      await hydrate();
+      expect(frameBox()?.value).toBe("hello");
+
+      act(() => {
+        vi.advanceTimersByTime(FRAME_FALLBACK_MS + 1_000);
+      });
+      expect(frameBox()).toBeNull();
+      expect(chatBox()?.value).toBe("hello");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands its box over at the fallback once a chat that was waiting is gone", async () => {
+    vi.useFakeTimers();
+    try {
+      typeIntoServerFrame("hello", 5);
+      chat.set({ waiting: true });
+      await hydrate();
+
+      act(() => chat.set({ sessionId: "chat-a" }));
+      act(() => {
+        vi.advanceTimersByTime(FRAME_FALLBACK_MS + 1_000);
+      });
+      expect(frameBox()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a message typed for one conversation out of another's composer, and unsent once left", async () => {
     chat.set({ sessionId: "chat-a" });
     typeIntoServerFrame("for A", 5);
     runFrameScript();
@@ -358,7 +430,7 @@ describe("the chat frame's message box", () => {
 
     act(() => chat.set({ sessionId: "chat-a" }));
     expect(chatBox()?.value).toBe("for A");
-    expect(chat.sent).toEqual(["for A"]);
+    expect(chat.sent).toEqual([]);
   });
 
   it("keeps the caret and focus when the chat swaps its composer for a new one", async () => {
