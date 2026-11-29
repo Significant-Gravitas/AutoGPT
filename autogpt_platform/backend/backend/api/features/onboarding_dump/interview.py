@@ -1075,11 +1075,13 @@ async def close_onboarding_interview(
     if ending is None:
         ending = await _stamp_ending(user_id, session_id, "text")
     tasks = background_tasks if background_tasks is not None else BackgroundTasks()
+    transcript = interview_transcript(session.messages)
     response = await hand_off_interview_transcript(
         user_id,
         session_id,
-        with_corrections(interview_transcript(session.messages), corrections),
+        with_corrections(transcript, corrections),
         tasks,
+        memory_words=_memory_words(transcript, corrections),
     )
     if hand_off_is_final(response) and not await _waits_on_a_beaten_call(
         user_id, session_id, response, corrections
@@ -1473,7 +1475,12 @@ async def close_voice_interview(
     words = with_corrections(transcript, corrections)
     logger.info(f"Voice onboarding interview {call_id[:12]} handed off: {reason}")
     response = await _hand_off_call_words(
-        user_id, call_id, words, background_tasks, unanswered=unanswered
+        user_id,
+        call_id,
+        words,
+        background_tasks,
+        unanswered=unanswered,
+        memory_words=_memory_words(transcript, corrections),
     )
     return InterviewClosure(ending=ending, hand_off=response)
 
@@ -1485,6 +1492,7 @@ async def _hand_off_call_words(
     background_tasks: BackgroundTasks,
     *,
     unanswered: bool,
+    memory_words: str | None = None,
 ) -> FinalizeResponse:
     text = words.strip()[:MAX_TYPED_CHARS]
     recording_id = interview_recording_id(call_id)
@@ -1496,6 +1504,7 @@ async def _hand_off_call_words(
         background_tasks,
         input_mode=BrainDumpInputMode.voice,
         call_take=True,
+        memory_words=memory_words,
     )
     if (
         take.judged
@@ -1515,6 +1524,7 @@ async def _hand_off_call_words(
         background_tasks,
         input_mode=BrainDumpInputMode.voice,
         call_take=True,
+        memory_words=memory_words,
     )
     return take.response
 
@@ -1786,6 +1796,18 @@ def _stated_corrections(edits: str) -> str:
     return "\n".join(line for line in stated if line)
 
 
+def _memory_words(transcript: str, corrections: str | None) -> str | None:
+    """What a take handed off with *corrections* writes to the memory graph:
+    the interview's words, then what the person stated in their edits
+    (:func:`_stated_corrections`). None with no corrections, when the take's
+    own words are what it writes."""
+    edits = _own_corrections(corrections)
+    if not edits:
+        return None
+    words = with_corrections(transcript, _stated_corrections(edits))
+    return words.strip()[:MAX_TYPED_CHARS]
+
+
 def with_corrections(transcript: str, corrections: str | None) -> str:
     """The words to hand off: the interview's, then what the person changed
     on an ending screen, as their own words too.
@@ -1930,6 +1952,8 @@ async def hand_off_interview_transcript(
     interview_id: str,
     transcript: str,
     background_tasks: BackgroundTasks,
+    *,
+    memory_words: str | None = None,
 ) -> FinalizeResponse:
     """Run the brain-dump pipeline on an interview's transcript, as a typed take.
 
@@ -1945,7 +1969,7 @@ async def hand_off_interview_transcript(
     recording_id = interview_recording_id(interview_id)
     await give_up_the_retired_take(user_id, recording_id)
     return await service.finalize_typed_dump(
-        user_id, recording_id, text, background_tasks
+        user_id, recording_id, text, background_tasks, memory_words=memory_words
     )
 
 

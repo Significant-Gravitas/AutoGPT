@@ -1342,6 +1342,32 @@ async def test_a_finish_before_the_close_hands_off_with_the_person_s_corrections
     ending.assert_awaited_once()
 
 
+CARD_EDITS = (
+    "Not right: Your customers: local homeowners\n"
+    "Also: Your customers: wholesale cafes"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_finish_before_the_close_keeps_a_rejected_card_row_out_of_memory(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    jobs: dict[str, AsyncMock],
+    corrections_store,
+    memory: AsyncMock,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+
+    await _finalize(stored.session.session_id, corrections=CARD_EDITS)
+
+    assert dumps.row is not None
+    assert dumps.row.transcript == f"{SAID}\n{CARD_EDITS}"
+    memory.assert_awaited_once_with(
+        USER_ID, dumps.row.recordingId, f"{SAID}\nYour customers: wholesale cafes"
+    )
+
+
 # ---------- a profile card's edits after the hand-off ----------
 
 
@@ -2010,6 +2036,35 @@ async def test_a_voice_finish_hands_its_corrections_off_as_the_persons_words(
     await background()
 
     jobs["greeting"].assert_awaited_once_with(f"{SAID}\nStart with the invoices.")
+
+
+@pytest.mark.asyncio
+async def test_a_voice_finish_keeps_a_rejected_card_row_out_of_memory(
+    dumps: DumpStore,
+    ending: AsyncMock,
+    jobs: dict[str, AsyncMock],
+    voice_calls: VoiceCalls,
+    memory: AsyncMock,
+):
+    voice_calls.latest = "call-1"
+    background = BackgroundTasks()
+
+    await interview.close_voice_interview(
+        USER_ID,
+        "call-1",
+        SAID,
+        background,
+        reason="confirmed",
+        ending=InterviewEnding.PROFILE_CARD.value,
+        corrections=CARD_EDITS,
+    )
+    await background()
+
+    assert dumps.row is not None
+    assert dumps.row.transcript == f"{SAID}\n{CARD_EDITS}"
+    memory.assert_awaited_once_with(
+        USER_ID, dumps.row.recordingId, f"{SAID}\nYour customers: wholesale cafes"
+    )
 
 
 @pytest.mark.asyncio

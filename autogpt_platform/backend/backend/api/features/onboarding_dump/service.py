@@ -269,9 +269,13 @@ async def finalize_typed_dump(
     recording_id: str,
     text: str,
     background_tasks: BackgroundTasks,
+    *,
+    memory_words: str | None = None,
 ) -> FinalizeResponse:
     return (
-        await finalize_typed_take(user_id, recording_id, text, background_tasks)
+        await finalize_typed_take(
+            user_id, recording_id, text, background_tasks, memory_words=memory_words
+        )
     ).response
 
 
@@ -339,13 +343,16 @@ async def finalize_typed_take(
     *,
     input_mode: BrainDumpInputMode = BrainDumpInputMode.typed,
     call_take: bool = False,
+    memory_words: str | None = None,
 ) -> TypedTake:
     """A take of words with no recording to transcribe, through the
     pipeline, as *input_mode*: ``typed`` for typing, ``voice`` for a call's
     words, which the quality gate judges as speech and every answer reports
     as spoken. *call_take* says it is a voice call's, made by the call's
     hand-off, which may displace another call's take still being processed
-    (``db.call_take_displaces``)."""
+    (``db.call_take_displaces``). *memory_words* is what an interview's
+    take writes to the memory graph where that is not *text* itself
+    (``_run_background_jobs``)."""
     # Same idempotency contract as the voice path: a repeated submit must
     # not reset the row or queue a second extraction and greeting on top
     # of the pair already running.
@@ -420,6 +427,7 @@ async def finalize_typed_take(
         recording_id,
         text.strip(),
         input_mode,
+        memory_words=memory_words,
     )
     return TypedTake(
         response=_pipeline_response(
