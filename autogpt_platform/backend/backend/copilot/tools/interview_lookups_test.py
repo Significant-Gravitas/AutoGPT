@@ -2,6 +2,7 @@
 interview, and what each returns there. Other chats are unchanged."""
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -22,6 +23,7 @@ from ._test_data import make_session
 from .find_capability import FindCapabilityTool
 from .interview_lookups import (
     INTERVIEW_FETCH_CONTENT_TYPE_CHARS,
+    INTERVIEW_FETCH_MAX_BYTES,
     INTERVIEW_FETCH_MAX_CHARS,
     INTERVIEW_FETCH_TIMEOUT_S,
     INTERVIEW_FETCH_TITLE_CHARS,
@@ -30,7 +32,7 @@ from .interview_lookups import (
     PAGE_NOT_NAMED,
     PAGE_NOT_NAMED_MESSAGE,
     PAGE_UNREADABLE_MESSAGE,
-    page_was_named,
+    select_typed_address,
 )
 from .models import (
     CapabilityListResponse,
@@ -188,7 +190,7 @@ async def test_an_address_the_client_will_not_read_gets_one_fixed_sentence():
     client = _failing(ValueError("Access to blocked IP 10.1.2.3 is not allowed"))
 
     result = await _fetch(
-        _interview("My site is intranet.example.com"),
+        _interview("My site is intranet.example.com/admin"),
         client,
         url="https://intranet.example.com/admin",
     )
@@ -261,8 +263,9 @@ async def test_an_interview_refuses_a_page_the_person_never_named_without_counti
     assert await counts.keys("*") == []
 
 
-def _redirect(location: str):
+def _redirect(location: str, url: str = "https://candles.example.com"):
     response = MagicMock()
+    response.url = url
     response.headers = {"location": location}
     response.content = b""
     response.status = 302
@@ -333,30 +336,135 @@ async def test_pages_never_named_leave_both_reads_for_pages_that_were():
 
 
 @pytest.mark.parametrize(
-    "typed, url",
+    "typed, url, read",
     [
-        ("Find us at candles.example.com", "https://candles.example.com/shop"),
-        ("Find us at https://candles.example.com/", "http://CANDLES.example.com"),
-        ("Find us at www.candles.example.com", "https://candles.example.com"),
-        ("Find us at candles.example.com", "https://www.candles.example.com/about"),
-        ("Find us at Candles.Example.COM.", "candles.example.com"),
+        (
+            "Find us at https://candles.example.com/",
+            "http://CANDLES.example.com",
+            "https://candles.example.com/",
+        ),
+        (
+            "Find us at www.candles.example.com",
+            "https://candles.example.com",
+            "https://www.candles.example.com",
+        ),
+        (
+            "Find us at candles.example.com",
+            "https://www.candles.example.com/",
+            "https://candles.example.com",
+        ),
+        (
+            "Find us at Candles.Example.COM.",
+            "candles.example.com",
+            "https://candles.example.com",
+        ),
+        (
+            "Our menu: http://candles.example.com/Menu?Season=Fall, enjoy",
+            "HTTPS://WWW.Candles.Example.com/Menu?Season=Fall",
+            "http://candles.example.com/Menu?Season=Fall",
+        ),
+        (
+            "Shop is at (candles.example.com:8443/shop/).",
+            "https://candles.example.com:8443/shop",
+            "https://candles.example.com:8443/shop/",
+        ),
     ],
 )
-def test_a_named_host_matches_without_case_scheme_or_www(typed, url):
-    assert page_was_named(_interview(typed), url)
+def test_a_typed_address_is_picked_apart_from_scheme_www_slash_and_host_case(
+    typed, url, read
+):
+    address = select_typed_address(_interview(typed), url)
+
+    assert address is not None
+    assert address.url == read
 
 
 @pytest.mark.parametrize(
     "typed, url",
     [
+        ("Find us at candles.example.com", "https://candles.example.com/shop"),
+        ("Find us at candles.example.com", "https://candles.example.com/?ref=otto"),
+        ("Find us at candles.example.com", "https://candles.example.com:8080/"),
+        ("Find us at candles.example.com/shop", "https://candles.example.com/SHOP"),
+        ("Find us at candles.example.com/shop", "https://candles.example.com/shop/x"),
+        ("Find us at candles.example.com/?a=1", "https://candles.example.com/?a=2"),
         ("Email me at owner@candles.example.com", "https://candles.example.com"),
         ("We use example.com for testing", "https://candles.example.com"),
-        ("Find us at candles.example.com", "https://candles.example.com.evil.test"),
+        ("Find us at candles.example.com", "https://candles.example.com.other.test"),
         ("Find us at candles.example.com", "not a url"),
+        ("Find us at candles.example.com", "ftp://candles.example.com"),
     ],
 )
-def test_a_host_the_person_did_not_type_is_not_named(typed, url):
-    assert not page_was_named(_interview(typed), url)
+def test_an_address_the_person_did_not_type_picks_nothing(typed, url):
+    assert select_typed_address(_interview(typed), url) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://other.example\\@named.example/x",
+        "https://named.example@other.example/",
+        "https://other.example%2F@named.example",
+        "https://user:pass@named.example/",
+        "https://named.example\\other.example",
+    ],
+)
+def test_an_address_with_userinfo_or_a_backslash_picks_nothing(url):
+    session = _interview("Our site is named.example")
+
+    assert select_typed_address(session, url) is None
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "Mine is https://other.example\\@named.example/x",
+        "Mine is https://named.example@other.example/",
+        "Mine is https://other.example%2F@named.example",
+    ],
+)
+def test_a_typed_address_with_userinfo_or_a_backslash_is_not_an_address(typed):
+    session = _interview(typed)
+
+    for url in ("https://named.example", "https://other.example"):
+        assert select_typed_address(session, url) is None
+
+
+def test_a_bare_host_picks_the_one_address_typed_on_it():
+    one = _interview("Our shop is candles.example.com/shop")
+    two = _interview("See candles.example.com/shop and candles.example.com/about")
+
+    picked = select_typed_address(one, "candles.example.com")
+    assert picked is not None
+    assert picked.url == "https://candles.example.com/shop"
+    assert select_typed_address(two, "https://candles.example.com") is None
+
+
+@pytest.mark.parametrize(
+    "first, then, read",
+    [
+        (
+            "Find us at https://candles.example.com/",
+            "Find us at candles.example.com",
+            "https://candles.example.com/",
+        ),
+        (
+            "Find us at http://candles.example.com",
+            "Find us at candles.example.com/",
+            "http://candles.example.com",
+        ),
+        (
+            "Find us at www.candles.example.com",
+            "Find us at candles.example.com",
+            "https://www.candles.example.com",
+        ),
+    ],
+)
+def test_one_page_typed_two_ways_is_read_as_first_typed(first, then, read):
+    picked = select_typed_address(_interview(first, then), "candles.example.com")
+
+    assert picked is not None
+    assert picked.url == read
 
 
 def test_only_the_persons_own_typed_words_name_a_page():
@@ -377,10 +485,272 @@ def test_only_the_persons_own_typed_words_name_a_page():
             content="<user_context>\nWebsite: profile.example.com\n</user_context>"
             "\n\nNo website yet.",
         ),
+        ChatMessage(
+            role="user",
+            content="hidden.example.com",
+            metadata={"hidden": True},
+        ),
     ]
 
-    for host in ("kickoff", "otto", "tool", "profile"):
-        assert not page_was_named(session, f"https://{host}.example.com/")
+    for host in ("kickoff", "otto", "tool", "profile", "hidden"):
+        assert select_typed_address(session, f"https://{host}.example.com/") is None
+
+
+def _card(question: str, options: list[str]) -> ChatMessage:
+    return ChatMessage(
+        role="assistant",
+        content="",
+        tool_calls=[
+            {
+                "id": "q1",
+                "type": "function",
+                "function": {
+                    "name": "ask_question",
+                    "arguments": (
+                        '{"question": "%s", "keyword": "site", "options": [%s]}'
+                        % (question, ", ".join(f'"{o}"' for o in options))
+                    ),
+                },
+            }
+        ],
+    )
+
+
+def _card_answer(question: str, answer: str) -> ChatMessage:
+    return ChatMessage(
+        role="user",
+        content=f"**Here are my answers:**\n\n> {question}\n\n{answer}"
+        "\n\nPlease proceed.",
+    )
+
+
+@pytest.mark.parametrize(
+    "produced",
+    [
+        [ChatMessage(role="assistant", content="Is it shop.example.org?")],
+        [ChatMessage(role="assistant", content="Try https://SHOP.example.org/x")],
+        [_card("Is your shop at shop.example.org?", ["Yes", "No"])],
+        [_card("Where is your shop?", ["shop.example.org", "Somewhere else"])],
+        [
+            ChatMessage(
+                role="tool",
+                content='{"title": "see shop.example.org"}',
+                tool_call_id="t",
+            )
+        ],
+        [ChatMessage(role="assistant", content="Visit shop%2Eexample%2Eorg")],
+    ],
+)
+def test_a_host_otto_produced_first_is_not_the_persons_even_when_typed_back(
+    produced,
+):
+    session = _interview("Hi, we sell candles.")
+    session.messages += produced
+    session.messages += [
+        _card_answer("Where is your shop?", "shop.example.org"),
+        ChatMessage(role="user", content="Yes, it's shop.example.org"),
+        ChatMessage(role="user", content="Exactly shop.example.org/about"),
+    ]
+
+    for url in ("shop.example.org", "https://shop.example.org/about"):
+        assert select_typed_address(session, url) is None
+
+
+def test_a_question_cards_answer_names_no_page():
+    session = _interview("Hi, we sell candles.")
+    session.messages.append(
+        _card_answer("What's your site?", "Mine is candles.example.com")
+    )
+
+    assert select_typed_address(session, "candles.example.com") is None
+
+
+def test_an_address_the_person_typed_before_otto_repeated_it_still_counts():
+    session = _interview("Our site is candles.example.com/shop")
+    session.messages += [
+        ChatMessage(role="assistant", content="Shall I read candles.example.com/shop?"),
+        _card("Read candles.example.com/shop?", ["Yes", "No"]),
+        ChatMessage(role="tool", content="candles.example.com/shop", tool_call_id="t"),
+        ChatMessage(role="user", content="Yes, candles.example.com/shop"),
+    ]
+
+    picked = select_typed_address(session, "https://candles.example.com/shop")
+    assert picked is not None
+    assert picked.url == "https://candles.example.com/shop"
+
+
+def test_an_address_on_a_host_otto_named_after_the_person_does_not_count():
+    session = _interview("Our site is candles.example.com")
+    session.messages += [
+        ChatMessage(role="assistant", content="Is there a candles.example.com/sale?"),
+        ChatMessage(role="user", content="Yes: candles.example.com/sale"),
+    ]
+
+    assert select_typed_address(session, "candles.example.com") is not None
+    assert select_typed_address(session, "candles.example.com/sale") is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://candles.example.com/?ref=otto",
+        "https://candles.example.com/admin",
+        "https://candles.example.com:8080",
+        "https://other.example\\@candles.example.com/x",
+        "https://candles.example.com@other.example/",
+        "https://other.example%2F@candles.example.com",
+    ],
+)
+async def test_a_model_address_that_differs_from_the_typed_one_is_never_requested(
+    url, counts
+):
+    client = _page()
+
+    result = await _fetch(_interview(), client, url=url)
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == PAGE_NOT_NAMED
+    client.get.assert_not_awaited()
+    assert await counts.keys("*") == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "HTTP://WWW.CANDLES.EXAMPLE.COM/Shop",
+        "candles.example.com/Shop/",
+        "https://Candles.Example.Com/Shop",
+    ],
+)
+async def test_the_read_address_is_the_persons_text_whatever_the_model_wrote(url):
+    client = _page()
+
+    result = await _fetch(
+        _interview("Find us at Candles.Example.com/Shop today"), client, url=url
+    )
+
+    assert isinstance(result, WebFetchResponse)
+    assert client.get.await_args.args == ("https://candles.example.com/Shop",)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_interviews_read_downloads_at_most_one_megabyte():
+    client = _page()
+
+    await _fetch(_interview(), client)
+
+    assert client.get.await_args.kwargs["max_body_bytes"] == INTERVIEW_FETCH_MAX_BYTES
+    assert INTERVIEW_FETCH_MAX_BYTES == 1_048_576
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://other.example/x",
+        "//other.example/x",
+        "https://other.example\\@candles.example.com/x",
+        "https://candles.example.com@other.example/",
+        "https://other.example%2F@candles.example.com",
+        "https://user@candles.example.com/",
+        "http://candles.example.com/",
+        "https://candles.example.com:8443/",
+    ],
+)
+async def test_a_redirect_off_the_persons_host_ends_the_read(location):
+    client = _page()
+    page = client.get.return_value
+    client.get = AsyncMock(side_effect=[_redirect(location), page])
+
+    result = await _fetch(_interview(), client)
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == "That page couldn't be read. Carry on without it."
+    assert client.get.await_count == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "location, followed",
+    [
+        ("other.example/x", "https://candles.example.com/other.example/x"),
+        ("https:other.example", "https://candles.example.com/other.example"),
+        ("/\\other.example/x", "https://candles.example.com//other.example/x"),
+        (
+            "https://WWW.candles.example.com/shop",
+            "https://WWW.candles.example.com/shop",
+        ),
+    ],
+)
+async def test_a_redirect_without_a_host_stays_on_the_persons_host(location, followed):
+    client = _page()
+    page = client.get.return_value
+    client.get = AsyncMock(side_effect=[_redirect(location), page])
+
+    result = await _fetch(_interview(), client)
+
+    assert isinstance(result, WebFetchResponse)
+    assert client.get.await_args_list[1].args == (followed,)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_redirect_from_http_to_https_on_the_same_host_is_followed():
+    client = _page()
+    page = client.get.return_value
+    client.get = AsyncMock(
+        side_effect=[
+            _redirect("https://candles.example.com/", url="http://candles.example.com"),
+            page,
+        ]
+    )
+
+    result = await _fetch(
+        _interview("Site: http://candles.example.com"),
+        client,
+        url="candles.example.com",
+    )
+
+    assert isinstance(result, WebFetchResponse)
+    assert [call.args[0] for call in client.get.await_args_list] == [
+        "http://candles.example.com",
+        "https://candles.example.com/",
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_redirect_is_joined_against_the_responses_own_address():
+    client = _page()
+    page = client.get.return_value
+    client.get = AsyncMock(
+        side_effect=[
+            _redirect("next", url="https://candles.example.com/a/b"),
+            page,
+        ]
+    )
+
+    await _fetch(_interview(), client)
+
+    assert client.get.await_args_list[1].args == ("https://candles.example.com/a/next",)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_deadline_covers_turning_the_page_into_text(monkeypatch):
+    monkeypatch.setattr(web_fetch, "INTERVIEW_FETCH_TIMEOUT_S", 0.2)
+
+    def slow_conversion(html: str) -> str:
+        time.sleep(0.6)
+        return html
+
+    monkeypatch.setattr(web_fetch, "_html_to_text", slow_conversion)
+    started = time.monotonic()
+
+    result = await _fetch(_interview(), _page())
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == "That page couldn't be read. Carry on without it."
+    assert time.monotonic() - started < 0.5
 
 
 @pytest.mark.asyncio(loop_scope="session")

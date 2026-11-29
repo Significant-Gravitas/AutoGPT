@@ -18,6 +18,7 @@ from backend.util.request import Requests, Response
 from .base import BaseTool
 from .interview_lookups import (
     INTERVIEW_FETCH_CONTENT_TYPE_CHARS,
+    INTERVIEW_FETCH_MAX_BYTES,
     INTERVIEW_FETCH_MAX_CHARS,
     INTERVIEW_FETCH_TIMEOUT_S,
     INTERVIEW_FETCH_TITLE_CHARS,
@@ -26,10 +27,12 @@ from .interview_lookups import (
     PAGE_NOT_NAMED,
     PAGE_NOT_NAMED_MESSAGE,
     PAGE_UNREADABLE_MESSAGE,
+    TypedAddress,
     interview_refusal,
     is_interview,
     lookup_refused,
-    page_was_named,
+    same_host,
+    select_typed_address,
     take_interview_lookup,
 )
 from .models import ErrorResponse, ToolResponseBase, WebFetchResponse
@@ -187,28 +190,46 @@ _INTERVIEW_MAX_REDIRECTS = 5
 
 
 class _LeftNamedPages(Exception):
-    """An interview's read was sent on to a page the person never named."""
+    """An interview's read was sent on to another host."""
 
 
-async def _read_named_page(
-    client: Requests, session: ChatSession, url: str
-) -> Response:
-    """Read *url* for an interview, following a redirect only while it leads
-    to a page the person named."""
+async def _read_named_page(client: Requests, address: TypedAddress) -> Response:
+    """Read the person's *address* for an interview, following a redirect
+    only while it stays on that address's host."""
+    url = address.url
     for _ in range(_INTERVIEW_MAX_REDIRECTS + 1):
         response = await client.get(
             url,
             allow_redirects=False,
             timeout=aiohttp.ClientTimeout(total=INTERVIEW_FETCH_TIMEOUT_S),
-            max_body_bytes=_MAX_DOWNLOAD_BYTES,
+            max_body_bytes=INTERVIEW_FETCH_MAX_BYTES,
         )
         location = response.headers.get("location")
         if response.status not in _REDIRECT_STATUSES or not location:
             return response
-        url = urljoin(url, location)
-        if not page_was_named(session, url):
+        next_url = same_host(urljoin(response.url, location), address)
+        if next_url is None:
             raise _LeftNamedPages
+        url = next_url
     raise _LeftNamedPages
+
+
+async def _read_as_text(
+    client: Requests, address: TypedAddress
+) -> tuple[Response, str, str, str | None]:
+    """The page at *address*: the response, its body as text, its readable
+    text and its title. A body that is not text is left unread."""
+    response = await _read_named_page(client, address)
+    content_type = response.headers.get("content-type", "")
+    if not _is_text_content(content_type):
+        return response, "", "", None
+    raw_text = response.content[:INTERVIEW_FETCH_MAX_BYTES].decode(
+        "utf-8", errors="replace"
+    )
+    if "html" not in content_type.lower():
+        return response, raw_text, raw_text, None
+    text = await asyncio.to_thread(_html_to_text, raw_text)
+    return response, raw_text, text, _extract_title(raw_text)
 
 
 class WebFetchTool(BaseTool):
@@ -378,19 +399,21 @@ class WebFetchTool(BaseTool):
     async def _interview_fetch(
         self, session: ChatSession, url: str
     ) -> ToolResponseBase:
-        """An onboarding interview's read: only a page the person named, a
-        few per interview, within one deadline, as text, and short. Every
-        answer but the page itself is in the platform's words."""
-        if not page_was_named(session, url):
+        """An onboarding interview's read: an address the person typed, as
+        they typed it, a few per interview, within one deadline, as text, and
+        short. *url* only picks which of their addresses is read. Every answer
+        but the page itself is in the platform's words."""
+        address = select_typed_address(session, url)
+        if address is None:
             return interview_refusal(session, PAGE_NOT_NAMED_MESSAGE, PAGE_NOT_NAMED)
         if not await take_interview_lookup(session, self.name):
             return lookup_refused(session)
 
         try:
             client = Requests(raise_for_status=False, retry_max_attempts=1)
-            # One deadline for the whole read: every redirect and lookup.
+            # One deadline for the whole read: every hop and the conversion.
             async with asyncio.timeout(INTERVIEW_FETCH_TIMEOUT_S):
-                response = await _read_named_page(client, session, url)
+                response, raw_text, text, title = await _read_as_text(client, address)
         except TimeoutError:
             return interview_refusal(session, PAGE_FAILED_MESSAGE, "fetch_timeout")
         except _LeftNamedPages:
@@ -406,16 +429,7 @@ class WebFetchTool(BaseTool):
             return interview_refusal(
                 session, PAGE_UNREADABLE_MESSAGE, "unsupported_content_type"
             )
-
-        raw_text = response.content[:_MAX_DOWNLOAD_BYTES].decode(
-            "utf-8", errors="replace"
-        )
         is_html = "html" in content_type.lower()
-        title = None
-        text = raw_text
-        if is_html:
-            title = _extract_title(raw_text)
-            text = await asyncio.to_thread(_html_to_text, raw_text)
 
         refused = refused_page_notice(
             response.url,
@@ -435,7 +449,7 @@ class WebFetchTool(BaseTool):
             )
 
         truncated = (
-            len(response.content) > _MAX_DOWNLOAD_BYTES
+            len(response.content) > INTERVIEW_FETCH_MAX_BYTES
             or len(text) > INTERVIEW_FETCH_MAX_CHARS
         )
         text = text[:INTERVIEW_FETCH_MAX_CHARS]
