@@ -355,6 +355,24 @@ may not read, stays that way from one start to the next, so it counts as no
 identifier, and the ID is the same each time. A read that fails any other
 way there (an I/O error) stops the start like the Mac's.
 
+One case on Linux doesn't stay that way: a file the account could read at
+one start and may not read at the next (its mode was changed, or the shim
+now runs in a sandbox). Counted as no identifier, it would give the
+computer the ID it has without one, a new computer to the platform. So a
+start that reads the identifier from a file keeps, in
+`machine-id-kept` beside the stored value, the ID it derived and what
+`stat` says of that file: its inode, when it was last written, and its
+size. Changing a file's permissions leaves those as they were; writing it
+again or replacing it doesn't. A later start that finds the very same file
+shut to it goes on under the kept ID, and says so in its log. Nothing
+stops, and the identifier itself is still never stored. A file the account
+could never read has nothing kept for it, so it counts as no identifier, as
+before; that also keeps two computers that share a home folder apart, since
+each finds its own file. An entry is bound to the stored value it was made
+under, so deleting `machine-id-seed` for a new ID leaves nothing to take
+the old ID from. A registry value on Windows that the account may no
+longer read is not covered: it still counts as no identifier.
+
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
 | The operating system's identifier | `ioreg -rd1 -c IOPlatformExpertDevice` → `IOPlatformUUID` | `/etc/machine-id` (fallback `/var/lib/dbus/machine-id`) | Registry `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` | An input of the ID only: never sent, logged, printed or stored by the shim. |
@@ -425,7 +443,8 @@ like any other.
 at every start, and after the shim is upgraded or reinstalled, for as long
 as the stored value is kept and the operating system's identifier stays
 the same. Deleting `machine-id-seed`, or the folder it is in, gives the
-computer a new ID at the next start:
+computer a new ID at the next start (`machine-id-kept` beside it holds no
+ID for a new stored value, and can go with it or stay):
 
 - The platform shows a new computer. It lists the shims that are
   connected, so the old one is simply no longer there.
