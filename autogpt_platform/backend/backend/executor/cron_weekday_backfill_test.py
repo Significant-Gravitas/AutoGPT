@@ -94,7 +94,7 @@ def test_a_trigger_from_before_may_moves_to_the_weekday_its_cron_names(
         assert str(trigger.timezone) == "America/Los_Angeles"
 
 
-@pytest.mark.parametrize("cron", ["0 9 * * */2", "0 9 * * 0-7", "0 9 * * 5-2/2"])
+@pytest.mark.parametrize("cron", ["0 9 * * */2", "0 9 * * 0-7", "0 9 * * 1/2"])
 def test_a_trigger_from_may_to_november_fires_on_the_days_its_cron_names(
     tmp_path, cron
 ):
