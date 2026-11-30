@@ -3,6 +3,7 @@ import {
   useAddCollectionRow,
   useDeleteCollectionRow,
   useEditCollectionRow,
+  useKeepCollectionRowValues,
 } from "@/app/api/__generated__/endpoints/collections/collections";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
@@ -61,11 +62,26 @@ export function useRowWrites(collectionID: string) {
     mutation: { onSuccess: refresh, onError: onDeleteError },
   });
   const accept = useAcceptCollectionRowValues({ mutation });
+  const keep = useKeepCollectionRowValues({ mutation });
+
+  function choose(row: TableRow, field: string, use: boolean) {
+    return settled(
+      (use ? accept : keep).mutateAsync({
+        collectionId: collectionID,
+        rowId: row.id,
+        data: { fields: [field], based_on: row.revision },
+      }),
+    );
+  }
 
   return {
     refresh,
     isSaving:
-      edit.isPending || add.isPending || remove.isPending || accept.isPending,
+      edit.isPending ||
+      add.isPending ||
+      remove.isPending ||
+      accept.isPending ||
+      keep.isPending,
     saveCell(row: TableRow, field: string, value: unknown) {
       return settled(
         edit.mutateAsync({
@@ -100,13 +116,10 @@ export function useRowWrites(collectionID: string) {
       }
     },
     acceptPending(row: TableRow, field: string) {
-      return settled(
-        accept.mutateAsync({
-          collectionId: collectionID,
-          rowId: row.id,
-          data: { fields: [field], based_on: row.revision },
-        }),
-      );
+      return choose(row, field, true);
+    },
+    keepMine(row: TableRow, field: string) {
+      return choose(row, field, false);
     },
   };
 }

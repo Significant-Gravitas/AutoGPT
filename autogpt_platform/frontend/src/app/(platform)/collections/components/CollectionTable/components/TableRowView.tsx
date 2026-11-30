@@ -6,8 +6,8 @@ import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { RowButtons } from "../../RowButtons/RowButtons";
 import type { useRowButtons } from "../../RowButtons/useRowButtons";
 import {
-  rowText,
   isNumeric,
+  rowLabel as labelOf,
   type TableColumn,
   type TableRow,
 } from "../helpers";
@@ -15,6 +15,7 @@ import type { useCollectionTable } from "../useCollectionTable";
 import { EditableCell } from "./EditableCell";
 
 export function TableRowView({
+  collectionID,
   row,
   columns,
   readOnly,
@@ -22,6 +23,7 @@ export function TableRowView({
   buttons,
   runs,
 }: {
+  collectionID: string;
   row: TableRow;
   columns: TableColumn[];
   readOnly: boolean;
@@ -29,7 +31,7 @@ export function TableRowView({
   buttons: PageButton[];
   runs: ReturnType<typeof useRowButtons>;
 }) {
-  const rowLabel = (columns[0] ? rowText(columns[0], row) : "") || "this row";
+  const rowLabel = labelOf(columns, row);
   return (
     <tr className="border-t border-separator">
       {columns.map((column) => (
@@ -45,8 +47,10 @@ export function TableRowView({
             row={row}
             rowLabel={rowLabel}
             readOnly={readOnly}
+            collectionID={collectionID}
             onSave={(value) => table.saveCell(row, column.field, value)}
-            onAccept={() => table.acceptPending(row, column.field)}
+            onAccept={() => table.acceptPending(row, column)}
+            onKeep={() => table.keepMine(row, column)}
           />
         </td>
       ))}
