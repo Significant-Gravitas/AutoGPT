@@ -63,15 +63,11 @@ function BlockCard({
       available_tools: result.availableTools,
       credentials: result.credentials ?? undefined,
     });
-    if (customNode) {
-      const displayName = result.selectedTool
-        ? `${serverLabel}: ${beautifyString(result.selectedTool)}`
-        : undefined;
+    if (customNode && result.selectedTool) {
       updateNodeData(customNode.id, {
         metadata: {
           ...customNode.data.metadata,
-          credentials_optional: true,
-          ...(displayName && { customized_name: displayName }),
+          customized_name: `${serverLabel}: ${beautifyString(result.selectedTool)}`,
         },
       });
     }
