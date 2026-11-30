@@ -63,6 +63,14 @@ const FORECAST_TEXT = (forecastScript as ModelScript).turns[1].text ?? "";
 const UNREACHABLE_PAGE = "http://10.255.255.1/status";
 const REACHABLE_PAGE = "http://scripted-model:4010/healthz";
 const RESUME = /\/api\/proxy\/api\/schedules\/followups\/[^/?]+\/resume$/;
+// A routine runs every minute, so a step can open its thread as a run ends.
+// The page's resume of that run then finds its stream trimmed, and the chat
+// seeds from the checkpoint this 409 carries, as the reconnect journey does.
+const TRIMMED_RESUME = {
+  status: 409,
+  method: "GET",
+  url: /\/api\/chat\/sessions\/[^/]+\/stream\?turn=/,
+};
 
 // A hire, three chats and two runs, with a minute in between while paused.
 const LIFECYCLE_TIMEOUT = 480_000;
@@ -89,6 +97,7 @@ const test = base.extend<{ expert: Expert }>({
 test.describe("routines journey", () => {
   // Set here rather than in each test: the hire, in the fixture, counts too.
   test.describe.configure({ timeout: LIFECYCLE_TIMEOUT });
+  test.use({ expectedResponses: [TRIMMED_RESUME] });
   test.beforeAll(requireScriptedModel);
 
   test("a routine set up in its expert's chat runs in a thread of its own, and pausing, resuming and deleting it do what they say", async ({
@@ -333,7 +342,10 @@ test.describe("routines journey", () => {
     // already does in the background: whichever comes second finds it
     // running and is answered 404, which the card takes quietly.
     test.use({
-      expectedResponses: [{ status: 404, method: "POST", url: RESUME }],
+      expectedResponses: [
+        TRIMMED_RESUME,
+        { status: 404, method: "POST", url: RESUME },
+      ],
     });
 
     test(

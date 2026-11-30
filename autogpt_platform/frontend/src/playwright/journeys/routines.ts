@@ -379,12 +379,14 @@ async function threadTurn(sessionID: string) {
  * after the pause, when a run the pause failed to stop would start, and
  * returns the turn last run there once the thread is quiet. Called right
  * after the pause, it looks at the thread every second until `START_SLACK`
- * past that minute, and tells runs apart by when they began.
- * - One begun before that minute fired at the pause's minute or earlier:
+ * past that minute, and tells runs apart by when they were first seen. A run
+ * fired at that minute can't be admitted before it, so:
+ * - One first seen before that minute fired at the pause's minute or earlier:
  *   before the pause. It is let through however late it was admitted, short
- *   of a whole minute late, when the routine's cadence itself breaks down.
- * - One begun at that minute or after fired after the pause, and fails this,
- *   the first such run included.
+ *   of almost a whole minute late, when the routine's cadence itself breaks
+ *   down.
+ * - One first seen at that minute or after fired after the pause, and fails
+ *   this, the first such run included.
  */
 export async function expectNoRunStarts(
   page: Page,
@@ -392,11 +394,11 @@ export async function expectNoRunStarts(
   pausedAt: number,
 ) {
   const firstMinute = nextMinute(pausedAt);
-  const begunAfter = await watchRunStarts(sessionID, firstMinute + START_SLACK);
+  const seenBegun = await watchRunStarts(sessionID, firstMinute + START_SLACK);
   expect(
-    begunAfter
-      .filter((after) => after >= firstMinute)
-      .map((after) => new Date(after).toISOString()),
+    seenBegun
+      .filter((seen) => seen >= firstMinute)
+      .map((seen) => new Date(seen).toISOString()),
     "no run should start while the routine is paused",
   ).toEqual([]);
   return waitForQuietThread(page, sessionID);
@@ -412,24 +414,23 @@ export async function expectNoRunSince(sessionID: string, turn: string) {
 }
 
 /**
- * Looks at the thread every second until `until`, and returns, for each run
- * that began meanwhile, a time it began after: when the look before the one
- * that saw it started. A run is in flight from its admission until its slot
- * is released, seconds at the least, so none comes and goes between looks.
+ * Looks at the thread every second until `until`, and returns when each run
+ * that began meanwhile was first seen: when the look that saw it started, by
+ * which it had been admitted. A run is in flight from its admission until its
+ * slot is released, seconds at the least, so none comes and goes between
+ * looks.
  */
 async function watchRunStarts(sessionID: string, until: number) {
-  const begunAfter: number[] = [];
-  let lookedAt = Date.now();
+  const seenBegun: number[] = [];
   let before = await threadTurn(sessionID);
-  while (lookedAt < until) {
+  for (let looking = Date.now(); looking < until; ) {
     await sleep(1_000);
-    const looking = Date.now();
+    looking = Date.now();
     const now = await threadTurn(sessionID);
-    if (runBegan(before, now)) begunAfter.push(lookedAt);
+    if (runBegan(before, now)) seenBegun.push(looking);
     before = now;
-    lookedAt = looking;
   }
-  return begunAfter;
+  return seenBegun;
 }
 
 /** Whether a run began between two looks at the thread: it went busy, or the
