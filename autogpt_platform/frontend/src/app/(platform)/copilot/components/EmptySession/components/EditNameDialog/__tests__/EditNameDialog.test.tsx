@@ -16,14 +16,6 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 
-const mockRefreshSessionAction = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/auth/actions", () => ({
-  refreshSession: mockRefreshSessionAction,
-  getCurrentUser: vi.fn(),
-  validateSession: vi.fn(),
-  serverLogout: vi.fn(),
-}));
-
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
     refreshSession: mockRefreshSession,
@@ -138,7 +130,7 @@ describe("EditNameDialog", () => {
   });
 
   test("a refresh that can't reach the server is reported, not left unhandled", async () => {
-    // The real store and refresh helper; only the server action fails.
+    // The real store, refresh helper and request; only the network fails.
     const { useAuthStore } = await import("@/lib/auth/hooks/useAuthStore");
     const user = { id: "user-1", email: "a@example.com" } as never;
     useAuthStore.setState({ user, hasLoadedUser: true });
@@ -146,8 +138,8 @@ describe("EditNameDialog", () => {
       useAuthStore.getState().refreshSession(),
     );
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    mockRefreshSessionAction.mockRejectedValue(
-      new TypeError("Failed to fetch"),
+    server.use(
+      http.post("*/api/auth/session/refresh", () => HttpResponse.error()),
     );
     mockUpdateNameSuccess();
 

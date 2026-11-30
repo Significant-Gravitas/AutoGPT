@@ -1,11 +1,8 @@
 import { getGetV2ListSessionGroupsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
-import {
-  getCurrentUser,
-  serverLogout,
-  validateSession,
-} from "@/lib/auth/actions";
+import { serverLogout } from "@/lib/auth/actions";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { getCurrentUser, validateSession } from "@/lib/auth/session-checks";
 import { User } from "@/lib/auth/types";
 import { BackendAPIProvider } from "@/lib/autogpt-server-api/context";
 import { getQueryClient } from "@/lib/react-query/queryClient";
@@ -17,10 +14,11 @@ import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppSidebar } from "../AppSidebar";
 
-vi.mock("@/lib/auth/actions", () => ({
+vi.mock("@/lib/auth/actions", () => ({ serverLogout: vi.fn() }));
+vi.mock("@/lib/auth/session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/session-checks")>()),
   getCurrentUser: vi.fn(),
   validateSession: vi.fn(),
-  serverLogout: vi.fn(),
 }));
 
 vi.mock("../components/SidebarUserActions/SidebarUserActions", () => ({

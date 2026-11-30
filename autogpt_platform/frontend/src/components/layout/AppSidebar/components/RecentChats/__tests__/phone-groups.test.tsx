@@ -87,8 +87,9 @@ describe("RecentChats — phone menu", () => {
     expect(
       screen.getByRole("button", { name: "Show more Otto chats" }),
     ).toBeDefined();
+    // Named once the roster's answer is in, which can land after the chats.
     expect(
-      screen.getByRole("button", { name: "Show more Maria chats" }),
+      await screen.findByRole("button", { name: "Show more Maria chats" }),
     ).toBeDefined();
   });
 

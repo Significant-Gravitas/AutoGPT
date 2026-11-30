@@ -5,17 +5,18 @@ import { ImpersonationState } from "@/lib/impersonation";
 import type { User } from "../../types";
 
 const getCurrentUserMock = vi.fn();
-const validateSessionActionMock = vi.fn();
-const refreshSessionActionMock = vi.fn();
+const validateSessionCheckMock = vi.fn();
+const refreshSessionCheckMock = vi.fn();
 const clearWebSocketDisconnectIntentMock = vi.fn();
 const setWebSocketDisconnectIntentMock = vi.fn();
 const getRedirectPathMock = vi.fn();
 const isLogoutEventMock = vi.fn();
 
-vi.mock("../../actions", () => ({
+vi.mock("../../session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../session-checks")>()),
   getCurrentUser: () => getCurrentUserMock(),
-  validateSession: (...args: unknown[]) => validateSessionActionMock(...args),
-  refreshSession: () => refreshSessionActionMock(),
+  validateSession: (...args: unknown[]) => validateSessionCheckMock(...args),
+  refreshSession: () => refreshSessionCheckMock(),
 }));
 
 vi.mock("../../helpers", () => ({
@@ -43,8 +44,8 @@ function makeUser(id: string): User {
 
 beforeEach(() => {
   getCurrentUserMock.mockReset();
-  validateSessionActionMock.mockReset();
-  refreshSessionActionMock.mockReset();
+  validateSessionCheckMock.mockReset();
+  refreshSessionCheckMock.mockReset();
   clearWebSocketDisconnectIntentMock.mockReset();
   setWebSocketDisconnectIntentMock.mockReset();
   getRedirectPathMock.mockReset();
@@ -84,7 +85,7 @@ describe("fetchUser", () => {
     expect(clearWebSocketDisconnectIntentMock).not.toHaveBeenCalled();
   });
 
-  it("marks the user as loaded when the action reports an error", async () => {
+  it("marks the user as loaded when the check reports an error", async () => {
     getCurrentUserMock.mockResolvedValue({ user: null, error: "boom" });
 
     const result = await fetchUser();
@@ -96,7 +97,7 @@ describe("fetchUser", () => {
     });
   });
 
-  it("marks the user as loaded when the action throws", async () => {
+  it("marks the user as loaded when the check throws", async () => {
     getCurrentUserMock.mockRejectedValue(new Error("network down"));
 
     const result = await fetchUser();
@@ -140,7 +141,7 @@ describe("fetchUser", () => {
 
 describe("validateSession", () => {
   it("returns the redirect path and requests a user update for invalid sessions", async () => {
-    validateSessionActionMock.mockResolvedValue({
+    validateSessionCheckMock.mockResolvedValue({
       user: null,
       isValid: false,
       redirectPath: "/login?next=%2Fcopilot",
@@ -160,7 +161,7 @@ describe("validateSession", () => {
 
   it("requests a user update when the session user changed", async () => {
     const newUser = makeUser("user-2");
-    validateSessionActionMock.mockResolvedValue({
+    validateSessionCheckMock.mockResolvedValue({
       user: newUser,
       isValid: true,
     });
@@ -180,7 +181,7 @@ describe("validateSession", () => {
 
   it("skips the user update when the session user is unchanged", async () => {
     const user = makeUser("user-1");
-    validateSessionActionMock.mockResolvedValue({ user, isValid: true });
+    validateSessionCheckMock.mockResolvedValue({ user, isValid: true });
 
     const result = await validateSession({
       path: "/copilot",
@@ -191,8 +192,8 @@ describe("validateSession", () => {
     expect(result.isValid).toBe(true);
   });
 
-  it("stays valid without updating when the action returns no user", async () => {
-    validateSessionActionMock.mockResolvedValue({ user: null, isValid: true });
+  it("stays valid without updating when the check returns no user", async () => {
+    validateSessionCheckMock.mockResolvedValue({ user: null, isValid: true });
 
     const result = await validateSession({
       path: "/copilot",
@@ -202,9 +203,9 @@ describe("validateSession", () => {
     expect(result).toEqual({ isValid: true, shouldUpdateUser: false });
   });
 
-  it("keeps the session when the action call fails on the network", async () => {
+  it("keeps the session when the check fails on the network", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    validateSessionActionMock.mockRejectedValue(new TypeError("Load failed"));
+    validateSessionCheckMock.mockRejectedValue(new TypeError("Load failed"));
 
     const result = await validateSession({
       path: "/copilot",
@@ -219,7 +220,7 @@ describe("validateSession", () => {
   });
 
   it("keeps the session when the auth backend reports itself unavailable", async () => {
-    validateSessionActionMock.mockResolvedValue({
+    validateSessionCheckMock.mockResolvedValue({
       user: null,
       isValid: false,
       isUnavailable: true,
@@ -234,12 +235,11 @@ describe("validateSession", () => {
     expect(result.unavailable).toBe("network");
   });
 
-  it("flags deployment skew when the server no longer knows the action", async () => {
-    const { UnrecognizedActionError } = await import(
-      "next/dist/client/components/unrecognized-action-error"
-    );
-    validateSessionActionMock.mockRejectedValue(
-      new UnrecognizedActionError("Server Action was not found"),
+  it("flags deployment skew when the answer came from another deployment", async () => {
+    validateSessionCheckMock.mockRejectedValue(
+      Object.assign(new Error("The server now runs another deployment"), {
+        name: "DeploymentSkewError",
+      }),
     );
 
     const result = await validateSession({
@@ -255,7 +255,7 @@ describe("validateSession", () => {
 describe("refreshSession", () => {
   it("clears the websocket disconnect intent when a user is returned", async () => {
     const user = makeUser("user-1");
-    refreshSessionActionMock.mockResolvedValue({ user });
+    refreshSessionCheckMock.mockResolvedValue({ user });
 
     const result = await refreshSession();
 
@@ -264,7 +264,7 @@ describe("refreshSession", () => {
   });
 
   it("leaves the websocket disconnect intent alone when no user is returned", async () => {
-    refreshSessionActionMock.mockResolvedValue({
+    refreshSessionCheckMock.mockResolvedValue({
       user: null,
       error: "No active session",
     });

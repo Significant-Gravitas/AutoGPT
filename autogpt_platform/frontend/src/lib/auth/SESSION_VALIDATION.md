@@ -73,16 +73,16 @@ function MyComponent() {
 
 ### Server Components
 
-No changes needed! Server components continue to work as before:
+Server components read the session directly:
 
 ```tsx
-import { validateSession, getCurrentUser } from "@/lib/auth/actions";
+import { getServerUser } from "@/lib/auth/server/getServerUser";
 import { redirect } from "next/navigation";
 
 async function MyServerComponent() {
-  const { user, error } = await getCurrentUser();
+  const { user } = await getServerUser();
 
-  if (error || !user) {
+  if (!user) {
     redirect("/login");
   }
 
@@ -92,11 +92,11 @@ async function MyServerComponent() {
 
 ### Server Actions
 
-No changes needed! Server actions continue to work as before:
+Server actions check the session the same way:
 
 ```tsx
 "use server";
-import { validateSession } from "@/lib/auth/actions";
+import { validateSession } from "@/lib/auth/server/session-checks";
 import BackendAPI from "@/lib/autogpt-server-api";
 import { redirect } from "next/navigation";
 
@@ -136,11 +136,18 @@ const mediaUrl = await api.uploadStoreSubmissionMedia(file);
 
 ## Available Server Actions
 
-- `validateSession(currentPath)` - Validates the current session and returns user data
-- `getCurrentUser()` - Gets the current user without path validation
 - `getWebSocketToken()` - Mints a backend JWT for WebSocket authentication
 - `serverLogout()` - Logs out the user server-side
-- `refreshSession()` - Re-reads (and slides) the current cookie session
+
+## The Client's Session Checks
+
+The auth store checks the session with plain `POST` requests to `/api/auth/session/<check>` (`lib/auth/session-checks.ts`), answered by `lib/auth/server/session-checks.ts`:
+
+- `current-user` - Gets the current user without path validation
+- `validate` - Validates the current session and returns user data; the body carries the page's path, so it stays out of request URLs and logs
+- `refresh` - Re-reads (and slides) the current cookie session
+
+They aren't server actions. Next runs a tab's server actions one at a time, so a check the server took and never answered used to hold up every later check and server action in that tab until a navigation (#17028). Each check now stands alone, and one that gets no answer within 10 s is cancelled.
 
 ## When a Session Check Signs the User Out
 
@@ -150,9 +157,9 @@ The backend also checks the session of every signed-in request whose token carri
 
 Every other failure leaves the user signed in:
 
-- **Auth backend unreachable** (database down, timeout): the action returns `isUnavailable: true`.
-- **Action call failed** (offline, aborted fetch, 5xx): the client keeps the current user and retries with backoff (1 s doubling to 30 s, six attempts). The next focus or `online` event also retries.
-- **Deploy skew** (the server no longer recognises this bundle's server action IDs after a deploy): the page reloads once to load the new deployment. If the reloaded page is rejected too within a minute, reloading can't help, so the tab stops reloading and asks the user to refresh.
+- **Auth backend unreachable** (database down, timeout): the check answers `isUnavailable: true`.
+- **Check request failed** (offline, aborted fetch, no answer within 10 s, a 5xx, or a reply that isn't the auth backend's answer): the client keeps the current user and retries with backoff (1 s doubling to 30 s, six attempts). The next focus or `online` event also retries.
+- **Deploy skew** (the answer's `X-Revision` header names another build than the tab's, so the tab was left open across a deploy): the page reloads once to load the new deployment. If the reloaded page is rejected too within a minute, reloading can't help, so the tab stops reloading and asks the user to refresh. A build without a known revision (`SENTRY_RELEASE` or `VERCEL_GIT_COMMIT_SHA`) can't tell.
 
 ## Internal Architecture
 

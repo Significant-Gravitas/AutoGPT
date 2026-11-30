@@ -1,16 +1,17 @@
 import type BackendAPI from "@/lib/autogpt-server-api/client";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
-  getCurrentUser,
-  refreshSession as refreshSessionAction,
-  validateSession as validateSessionAction,
-} from "../actions";
-import {
   clearWebSocketDisconnectIntent,
   getRedirectPath,
   isLogoutEvent,
   setWebSocketDisconnectIntent,
 } from "../helpers";
+import {
+  getCurrentUser,
+  isDeploymentSkew,
+  refreshSession as refreshSessionCheck,
+  validateSession as validateSessionCheck,
+} from "../session-checks";
 import type { User } from "../types";
 import { ImpersonationState } from "@/lib/impersonation";
 import { isAbortError, isNetworkError } from "@/lib/transient-errors";
@@ -26,7 +27,7 @@ export async function fetchUser(): Promise<FetchUserResult> {
   try {
     const { user, error } = await withDeadline(
       "getCurrentUser",
-      getCurrentUser(),
+      getCurrentUser,
     );
 
     if (error || !user) {
@@ -62,20 +63,14 @@ export async function fetchUser(): Promise<FetchUserResult> {
   }
 }
 
-// Next's `unstable_isUnrecognizedActionError` uses `instanceof`; the name check
-// also holds when the error crosses a module or bundle boundary.
-function isUnrecognizedActionError(error: unknown): boolean {
-  return error instanceof Error && error.name === "UnrecognizedActionError";
-}
-
 interface ValidateSessionParams {
   path: string;
   currentUser: User | null;
 }
 
 // Why a validation couldn't reach a verdict. "deployment-skew" means the
-// server no longer knows this bundle's server action IDs (a deploy happened
-// while the tab was open); everything else is a network or server hiccup.
+// server now runs another deployment than this tab's (a deploy happened while
+// the tab was open); everything else is a network or server hiccup.
 export type SessionUnavailableReason = "network" | "deployment-skew";
 
 interface ValidateSessionResult {
@@ -90,9 +85,8 @@ export async function validateSession(
   params: ValidateSessionParams,
 ): Promise<ValidateSessionResult> {
   try {
-    const result = await withDeadline(
-      "validateSession",
-      validateSessionAction(params.path),
+    const result = await withDeadline("validateSession", (signal) =>
+      validateSessionCheck(params.path, signal),
     );
 
     if (result.isUnavailable) {
@@ -129,7 +123,7 @@ export async function validateSession(
     // Only the auth backend can say a session is invalid, and it says so by
     // returning `isValid: false`. A throw means we never got its answer, so
     // the user stays signed in and the caller retries.
-    if (isUnrecognizedActionError(error)) {
+    if (isDeploymentSkew(error)) {
       return {
         isValid: true,
         shouldUpdateUser: false,
@@ -157,7 +151,7 @@ interface RefreshSessionResult {
 export async function refreshSession(): Promise<RefreshSessionResult> {
   let result: RefreshSessionResult;
   try {
-    result = await withDeadline("refreshSession", refreshSessionAction());
+    result = await withDeadline("refreshSession", refreshSessionCheck);
   } catch (error) {
     if (!isSessionCheckTimeout(error)) {
       console.warn("Session refresh unavailable:", error);

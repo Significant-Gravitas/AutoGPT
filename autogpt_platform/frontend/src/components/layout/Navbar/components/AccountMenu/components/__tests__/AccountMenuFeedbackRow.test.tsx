@@ -36,7 +36,7 @@ vi.mock("@/services/analytics/posthog-request-context", () => ({
   getPostHogReplayUrl: () => mockReplay.url,
 }));
 
-vi.mock("@/lib/auth/actions", () => mockAuth);
+vi.mock("@/lib/auth/session-checks", () => mockAuth);
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => mockUseAuth.current,
 }));
@@ -146,7 +146,7 @@ describe("AccountMenuFeedbackRow", () => {
     expect(tally.openPopup).toHaveBeenCalledTimes(1);
   });
 
-  test("reads auth from the client store, not the getCurrentUser server action", async () => {
+  test("reads auth from the client store, not its own session check", async () => {
     await renderRow();
 
     expect(mockAuth.getCurrentUser).not.toHaveBeenCalled();
