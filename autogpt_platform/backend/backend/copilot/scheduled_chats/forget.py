@@ -1,5 +1,6 @@
 """Dropping a scheduled chat's failure streak once its owner deletes it or
-switches it off, and withdrawing its pause alert.
+switches it off, and withdrawing its pause alert; ending a routine's pause
+once it is switched on again, and taking a deleted job off its routine.
 
 Apart from ``service`` and ``alerts`` so the routines layer and the copilot's
 own tools can call it: both reach the copilot's tools, and the tools reach the
@@ -9,7 +10,7 @@ routines layer.
 import logging
 
 from prisma.models import ExpertRoutine, ScheduledChatStreak
-from prisma.types import ExpertRoutineWhereInput
+from prisma.types import ExpertRoutineUpdateInput, ExpertRoutineWhereInput
 
 from backend.data.alerts import resolve_alert_condition
 
@@ -46,15 +47,57 @@ async def forget_scheduled_chat(user_id: str, schedule_key: str) -> None:
 
     A routine's streak is left alone: its paused jobs outlive any one
     schedule id, and a streak dropped from under them would stop the routine
-    without a word."""
+    without a word. A deleted job of a routine is dropped from the routine
+    instead (``_drop_routine_job``)."""
     if await ExpertRoutine.prisma().find_first(
         where={"id": schedule_key, **owned_routines(user_id)}
     ):
+        return
+    if await _drop_routine_job(user_id, schedule_key):
         return
     await ScheduledChatStreak.prisma().delete_many(
         where={"userId": user_id, "scheduleKey": schedule_key}
     )
     await resolve_alert(user_id, schedule_key)
+
+
+async def _drop_routine_job(user_id: str, schedule_id: str) -> bool:
+    """Take a deleted job off the routine that ran it, and say whether one
+    did. The Scheduled page lists a routine's jobs and deletes them one at a
+    time; left in the row, a routine with none left would still read as on,
+    to its expert too, and never run again. So, as when the scheduler drops a
+    job itself (``mark_routine_unscheduled``), the routine is switched off
+    once it has no job left, and forgotten as a switched-off one is."""
+    routine = await ExpertRoutine.prisma().find_first(
+        where={"scheduleIds": {"has": schedule_id}, **owned_routines(user_id)}
+    )
+    if routine is None:
+        return False
+    remaining = [sid for sid in routine.scheduleIds if sid != schedule_id]
+    data: ExpertRoutineUpdateInput = {"scheduleIds": remaining}
+    if not remaining:
+        data["enabledAt"] = None
+    await ExpertRoutine.prisma().update(where={"id": routine.id}, data=data)
+    if not remaining:
+        await forget_routine(user_id, routine.id)
+    return True
+
+
+async def end_routine_pause(user_id: str, routine_id: str) -> None:
+    """A routine switched on again runs on new jobs, which fire whatever its
+    failure streak says, so a pause it left is over, as Resume ends one. Kept,
+    it would stay listed as paused, under Needs you, until a run cleared it,
+    and its alert could still email that the routine had stopped. A streak
+    that only told its owner stays: the next run decides it."""
+    ended = await ScheduledChatStreak.prisma().delete_many(
+        where={
+            "userId": user_id,
+            "scheduleKey": routine_id,
+            "NOT": [{"pausedAt": None}],
+        }
+    )
+    if ended:
+        await resolve_alert(user_id, routine_id)
 
 
 async def forget_routine(user_id: str, routine_id: str) -> None:

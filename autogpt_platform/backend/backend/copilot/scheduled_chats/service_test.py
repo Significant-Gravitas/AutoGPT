@@ -6,6 +6,7 @@ way the DatabaseManager writes them.
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -994,6 +995,151 @@ async def test_forgetting_a_routines_id_leaves_its_pause_alone(
         assert [p.schedule_key for p in paused] == [routine.id]
     finally:
         await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_deleting_a_routines_jobs_takes_them_off_it_and_the_last_switches_it_off(
+    server: SpinTestServer, scheduler: MagicMock
+):
+    """The Scheduled page deletes a routine's jobs one at a time. With its
+    last one gone the routine used to read as on, to its expert too, and
+    never run again, and its streak and alert stayed."""
+    user_id, session_id = await _owner()
+    try:
+        routine = await ExpertRoutine.prisma().update(
+            where={"id": (await _routine(user_id)).id},
+            data={"enabledAt": datetime.now(timezone.utc)},
+        )
+        assert routine is not None
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(_routine_run(user_id, session_id, routine, job))
+
+        await forget.forget_scheduled_chat(user_id, "job-a")
+
+        kept = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert kept is not None
+        assert kept.scheduleIds == ["job-b"]
+        assert kept.enabledAt is not None
+        # One fire time is left, so its streak stands: still paused.
+        paused = await list_paused_scheduled_chats(user_id)
+        assert [p.schedule_key for p in paused] == [routine.id]
+
+        await forget.forget_scheduled_chat(user_id, "job-b")
+
+        off = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert off is not None
+        assert off.scheduleIds == []
+        assert off.enabledAt is None
+        assert await list_paused_scheduled_chats(user_id) == []
+        alert = await AlertCondition.prisma().find_first(
+            where={"userId": user_id, "causeKey": f"scheduled_chat:{routine.id}"}
+        )
+        assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
+    finally:
+        await _cleanup(user_id)
+
+
+def _new_jobs(scheduler: MagicMock, mocker, *ids: str) -> None:
+    """The scheduler as ``enable_routine`` reaches it, making jobs *ids*."""
+    scheduler.add_copilot_turn_schedule = AsyncMock(
+        side_effect=[MagicMock(id=job_id) for job_id in ids]
+    )
+    scheduler.delete_schedule = AsyncMock()
+    mocker.patch(
+        "backend.api.features.experts.routine_jobs.get_scheduler_client",
+        return_value=scheduler,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_switching_a_paused_routine_on_again_ends_its_pause(
+    server: SpinTestServer, scheduler: MagicMock, mocker
+):
+    """Its owner fixes a paused routine in chat, and its expert switches it on
+    again, on new jobs that fire. It used to stay listed as paused, under
+    Needs you, until a run cleared it, and its alert could still email that
+    it had stopped."""
+    user_id, session_id = await _owner()
+    try:
+        routine = await _routine(user_id)
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(_routine_run(user_id, session_id, routine, job))
+        paused = await list_paused_scheduled_chats(user_id)
+        assert [p.schedule_key for p in paused] == [routine.id]
+        _new_jobs(scheduler, mocker, "job-c", "job-d")
+
+        await routines.enable_routine(
+            user_id, None, routine.id, prompt="Check the other inbox."
+        )
+
+        assert await list_paused_scheduled_chats(user_id) == []
+        assert await ScheduledChatStreak.prisma().count(where={"userId": user_id}) == 0
+        alert = await AlertCondition.prisma().find_first(
+            where={"userId": user_id, "causeKey": f"scheduled_chat:{routine.id}"}
+        )
+        assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_switching_a_routine_on_keeps_a_streak_it_only_told_of(
+    server: SpinTestServer, scheduler: MagicMock, mocker
+):
+    """Only a pause ends: a routine that kept running with one step failing
+    is decided by its next run, as before."""
+    user_id, session_id = await _owner()
+    try:
+        routine = await _routine(user_id)
+        step_failed = RunOutcome(failure=_DISCORD)
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(
+                _run(
+                    user_id,
+                    session_id,
+                    step_failed,
+                    schedule_key=routine.id,
+                    schedule_id=job,
+                    routine_id=routine.id,
+                )
+            )
+        _new_jobs(scheduler, mocker, "job-c", "job-d")
+
+        await routines.enable_routine(user_id, None, routine.id)
+
+        streak = await ScheduledChatStreak.prisma().find_first(
+            where={"userId": user_id, "scheduleKey": routine.id}
+        )
+        assert streak is not None
+        assert streak.notifiedAt is not None and streak.pausedAt is None
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_deleting_a_job_leaves_another_accounts_routine_alone(
+    server: SpinTestServer, scheduler: MagicMock
+):
+    """Only the owner's routines lose a job: another account's routine that
+    names the same id keeps it, and stays on."""
+    user_id, _ = await _owner()
+    other_id, _ = await _owner()
+    try:
+        foreign = await ExpertRoutine.prisma().update(
+            where={"id": (await _routine(other_id)).id},
+            data={"enabledAt": datetime.now(timezone.utc)},
+        )
+        assert foreign is not None
+
+        await forget.forget_scheduled_chat(user_id, "job-a")
+
+        kept = await ExpertRoutine.prisma().find_unique(where={"id": foreign.id})
+        assert kept is not None
+        assert kept.scheduleIds == ["job-a", "job-b"]
+        assert kept.enabledAt is not None
+    finally:
+        await _cleanup(user_id)
+        await _cleanup(other_id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
