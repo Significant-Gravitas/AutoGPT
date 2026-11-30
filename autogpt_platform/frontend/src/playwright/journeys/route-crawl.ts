@@ -137,9 +137,11 @@ const API_SETTLE_TIMEOUT_MS = 10_000;
 const STALLED_REQUEST_MS = 15_000;
 const CONTENT_TIMEOUT_MS = 15_000;
 const SHOWS_TIMEOUT_MS = 10_000;
-// The checks before it leave the title in place on a page that names itself
-// right; this is for one whose title arrives late, ending a second before
-// its visit's deadline.
+// How long the title check waits for React to put the tab's title in place,
+// ending a second before its visit's deadline. React does it at its lowest
+// priority: in a second or two after the checks before it on most pages, but
+// later on a busy one, which is then noted, not failed, when its title is
+// right and it set none itself (tab-title.ts).
 const TITLE_TIMEOUT_MS = 5_000;
 const TITLE_DEADLINE_MARGIN_MS = 1_000;
 const POLL_MS = 150;
@@ -476,6 +478,7 @@ async function titleProblems(page: Page, visit: Visit, deadline: number) {
     Date.now() + TITLE_TIMEOUT_MS,
     deadline - TITLE_DEADLINE_MARGIN_MS,
   );
+  const started = Date.now();
   let tab = await tabTitleOf(page);
   while (
     !(typeof tab !== "string" && hasSettledOn(tab, visit.title)) &&
@@ -485,9 +488,15 @@ async function titleProblems(page: Page, visit: Visit, deadline: number) {
     await delay(POLL_MS);
     tab = await tabTitleOf(page);
   }
-  return typeof tab === "string"
-    ? [tab]
-    : tabTitleProblems(tab, visit.title, visit.landsOn);
+  if (typeof tab === "string") return [tab];
+  const problems = tabTitleProblems(tab, visit.title, visit.landsOn);
+  if (problems.length === 0 && !tab.placed) {
+    test.info().annotations.push({
+      type: "tab title not put in place",
+      description: `${visit.path} (${visit.session.who}): after ${((Date.now() - started) / 1000).toFixed(1)} s React still hadn't put its tab's title in place; the server's, which it keeps, was right`,
+    });
+  }
+  return problems;
 }
 
 async function tabTitleOf(page: Page): Promise<TabTitle | string> {

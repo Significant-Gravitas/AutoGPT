@@ -160,11 +160,18 @@ then checks it:
   app's own, "AutoGPT Platform", for a page that isn't listed. A visit that
   sends the user on is checked against the page it lands on. A dynamic
   route's entry is a pattern; its sample can give the exact title;
-- a title the page set through `document.title` itself, on the page it lands
-  on, must still be in the tab. That fails a page that names itself in an
-  effect, listed or not: name it in its metadata instead (a `layout.tsx`
-  beside a client page), or with a `<title>` on a route whose metadata has
-  no title (`title: null`), as the workflow page does.
+- the page must not have named itself through `document.title`, on the page
+  it lands on, unless the title it set is still there after React put
+  Next's in place. That fails a page that names itself in an effect, listed
+  or not: name it in its metadata instead (a `layout.tsx` beside a client
+  page), or with a `<title>` on a route whose metadata has no title
+  (`title: null`), as the workflow page does.
+
+React puts Next's metadata in place at its lowest priority, after the rest
+of the page has hydrated, which on a busy page can take longer than the
+wait. A page whose title is right and that set none itself then passes, as
+the title is the server's and React keeps it, with a "tab title not put in
+place" note.
 
 **At phone width.** A page that passed the checks above is checked again in
 the same tab, resized to 390 × 844 (`phone-layout.ts`). It settles the same

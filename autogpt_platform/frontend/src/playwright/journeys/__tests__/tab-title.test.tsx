@@ -11,6 +11,8 @@ import {
 const FILES = "Files – AutoGPT Platform";
 const APP = "AutoGPT Platform";
 const WORKFLOW = /^.+ - Library - AutoGPT Platform$/;
+const SET_ITSELF =
+  "it set its tab's title to \"Files – AutoGPT Platform\" through document.title, which Next's metadata overwrites once React puts it in place (#17588): give the page its title in its metadata";
 
 function tab(overrides: Partial<TabTitle> = {}): TabTitle {
   return { title: FILES, placed: true, setByPage: [], ...overrides };
@@ -40,12 +42,13 @@ describe("the route crawl's check of a page's tab title", () => {
     ]);
   });
 
-  it("doesn't take a title React hasn't put in place yet as settled", () => {
+  it("waits for React to put a title in place, but passes the server's right one if it hasn't yet", () => {
     const early = tab({ placed: false });
     expect(hasSettledOn(early, FILES)).toBe(false);
-    expect(tabTitleProblems(early, FILES, "/artifacts")).toEqual([
-      "React never put its tab's title in place, so Next's metadata hadn't applied: the tab says \"Files – AutoGPT Platform\"",
-    ]);
+    expect(tabTitleProblems(early, FILES, "/artifacts")).toEqual([]);
+    expect(tabTitleProblems(tab({ placed: false }), APP, "/artifacts")).toEqual(
+      ['its tab says "Files – AutoGPT Platform", not "AutoGPT Platform"'],
+    );
   });
 
   it("fails a title the page set itself and lost, even where the page is expected to keep the app's (#17588)", () => {
@@ -53,8 +56,16 @@ describe("the route crawl's check of a page's tab title", () => {
       title: APP,
       setByPage: [{ title: FILES, path: "/artifacts" }],
     });
-    expect(tabTitleProblems(lost, APP, "/artifacts")).toEqual([
-      "it set its tab's title to \"Files – AutoGPT Platform\", which didn't last the load: a title set in an effect loses to Next's metadata (#17588), so give the page its title there",
+    expect(tabTitleProblems(lost, APP, "/artifacts")).toEqual([SET_ITSELF]);
+  });
+
+  it("fails a title the page set itself before React put Next's in place, which is still to overwrite it", () => {
+    const pending = tab({
+      placed: false,
+      setByPage: [{ title: FILES, path: "/artifacts" }],
+    });
+    expect(tabTitleProblems(pending, FILES, "/artifacts")).toEqual([
+      SET_ITSELF,
     ]);
   });
 

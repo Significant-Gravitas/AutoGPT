@@ -74,7 +74,13 @@ export function hasSettledOn(tab: TabTitle, expected: string | RegExp) {
 /**
  * What is wrong with the title in the tab of a page that should end up
  * showing `expected` on `path`: a title other than that one, and a title
- * the page set on that path itself that its tab no longer shows.
+ * the page set on that path itself through document.title, which its tab
+ * no longer shows, or which Next's metadata is still to overwrite.
+ *
+ * A right title React hasn't put in place yet, on a page that set none
+ * itself, is no problem: it is the server's, which React keeps. React puts
+ * Next's metadata in place at its lowest priority, so on a busy page that
+ * can take seconds.
  */
 export function tabTitleProblems(
   tab: TabTitle,
@@ -82,19 +88,15 @@ export function tabTitleProblems(
   path: string,
 ) {
   const problems: string[] = [];
-  if (!tab.placed) {
-    problems.push(
-      `React never put its tab's title in place, so Next's metadata hadn't applied: the tab says ${JSON.stringify(tab.title)}`,
-    );
-  } else if (!titleMatches(tab.title, expected)) {
+  if (!titleMatches(tab.title, expected)) {
     problems.push(
       `its tab says ${JSON.stringify(tab.title)}, not ${describeTitle(expected)}`,
     );
   }
   const lastSet = tab.setByPage.filter((set) => set.path === path).at(-1);
-  if (lastSet && lastSet.title !== tab.title) {
+  if (lastSet && (!tab.placed || lastSet.title !== tab.title)) {
     problems.push(
-      `it set its tab's title to ${JSON.stringify(lastSet.title)}, which didn't last the load: a title set in an effect loses to Next's metadata (#17588), so give the page its title there`,
+      `it set its tab's title to ${JSON.stringify(lastSet.title)} through document.title, which Next's metadata overwrites once React puts it in place (#17588): give the page its title in its metadata`,
     );
   }
   return problems;
