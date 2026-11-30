@@ -5,8 +5,10 @@ import { expect, test } from "./fixtures";
  * test is expected to fail, and only on that check. CI's report validator
  * (.github/scripts/validate_playwright_json.py) accepts the failure only when
  * every error the test reports is this check, so a cleanup, the journey guard
- * at teardown or any other later failure still fails the run. Anything that
- * must still pass goes above the pin.
+ * at teardown or any other later failure still fails the run. An intermittent
+ * bug the guard notes instead (intermittent-bugs.ts) is an annotation, not an
+ * error, so it is no second failure. Anything that must still pass goes above
+ * the pin.
  *
  * `bug` names the issue ("#123: what goes wrong"); give the returned message
  * to the check:
