@@ -2,7 +2,7 @@ import { errors, expect, type Locator } from "@playwright/test";
 
 // Playwright's isVisible() and isHidden() answer at once and ignore their
 // `timeout`, so they can't wait for something that shows a moment late.
-// These two can.
+// These can.
 
 /**
  * Whether `locator` shows within `timeout` ms, for something optional that
@@ -10,8 +10,25 @@ import { errors, expect, type Locator } from "@playwright/test";
  * of time counts as "no"; any other error is thrown.
  */
 export async function showsWithin(locator: Locator, timeout: number) {
+  return reachesWithin(locator, "visible", timeout);
+}
+
+/**
+ * Whether `locator` hides within `timeout` ms, for something an action should
+ * clear once it settles, such as an error card after Try Again. Only running
+ * out of time counts as "no"; any other error is thrown.
+ */
+export async function hidesWithin(locator: Locator, timeout: number) {
+  return reachesWithin(locator, "hidden", timeout);
+}
+
+async function reachesWithin(
+  locator: Locator,
+  state: "visible" | "hidden",
+  timeout: number,
+) {
   try {
-    await locator.waitFor({ state: "visible", timeout });
+    await locator.waitFor({ state, timeout });
     return true;
   } catch (error) {
     if (error instanceof errors.TimeoutError) return false;

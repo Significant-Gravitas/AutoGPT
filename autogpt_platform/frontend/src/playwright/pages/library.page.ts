@@ -1,7 +1,7 @@
 import { expect, Locator, Page, Response } from "@playwright/test";
 import { getSeededTestUser } from "../credentials/accounts";
 import { getSelectors } from "../utils/selectors";
-import { waitForFirst } from "../utils/waits";
+import { hidesWithin, waitForFirst } from "../utils/waits";
 import { BasePage } from "./base.page";
 
 export interface Agent {
@@ -771,16 +771,18 @@ export async function waitForAgentPageLoad(
   // boundary appears when the library agent page loads before the backend
   // has indexed a newly-cloned agent (race between marketplace "Add to
   // Library" and backend availability). It shows once the page's fetch
-  // fails, so wait for it or the workflow, and retry it up to 3 times.
+  // fails, so wait for it or the workflow, and retry it up to 3 times. The
+  // error wins a tie: the sidebar's New workflow task button stays up beside
+  // a failed page's error card.
   const errorHeading = page
     .getByText("Something went wrong", { exact: false })
     .first();
   for (let retries = 0; ; retries += 1) {
     const shown = await waitForFirst(
       {
+        error: () => errorHeading.isVisible(),
         workflow: async () =>
           (await getVisibleAgentDetailSurface(page)) !== "pending",
-        error: () => errorHeading.isVisible(),
       },
       {
         timeout: 30000,
@@ -801,6 +803,10 @@ export async function waitForAgentPageLoad(
       await page.reload();
     }
     await page.waitForLoadState("domcontentloaded");
+    // The card keeps its heading up while Try Again's request is in flight,
+    // so the next check would count that same retry again. Let it settle
+    // first: the card gone, or still up after 10 s (it failed again).
+    await hidesWithin(errorHeading, 10000);
   }
 
   await waitForAgentDetailShell(page, agentName);
