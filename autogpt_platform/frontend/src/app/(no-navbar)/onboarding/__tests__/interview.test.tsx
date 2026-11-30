@@ -2600,6 +2600,27 @@ describe("onboarding interview: a start sent again that fails", () => {
   });
 });
 
+describe("onboarding interview: an interview that is over whose session cannot be read", () => {
+  it("offers Meet your team under the chat", async () => {
+    returnsClosed();
+    server.use(
+      http.get("/api/proxy/api/chat/sessions/:sessionId", () =>
+        HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
+      ),
+    );
+
+    render(<OnboardingPage />);
+
+    const chat = await screen.findByRole("region", {
+      name: "Interview with Otto",
+    });
+    expect(
+      await within(chat).findByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Is this you?")).toBeNull();
+  });
+});
+
 describe("onboarding interview: replies in the chat", () => {
   it("loads no image a reply names", async () => {
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });

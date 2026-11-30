@@ -167,6 +167,10 @@ export function useInterviewStep() {
   });
   const session =
     sessionQuery.data?.status === 200 ? sessionQuery.data.data : null;
+  const isSessionReadFailed =
+    !!sessionId &&
+    (sessionQuery.isError ||
+      (!!sessionQuery.data && sessionQuery.data.status !== 200));
   const hasActiveStream = !!session?.active_stream;
 
   // A memo, as in the copilot's useChatSession: useCopilotStream's effects
@@ -666,9 +670,10 @@ export function useInterviewStep() {
     : shownArm === "02-profile-card" && !isNarrow;
 
   // Until a read of the interview that is over has answered, its ending
-  // waits: nothing offers the way on without what was heard.
+  // waits: nothing offers the way on without what was heard. A session that
+  // cannot be read leaves nothing to read.
   const hasNothingToRead =
-    !!session &&
+    (!!session || isSessionReadFailed) &&
     turns === 0 &&
     answeredTurns(withoutKickoff(hydratedMessages ?? [])) === 0;
   const isDetailsPending =
