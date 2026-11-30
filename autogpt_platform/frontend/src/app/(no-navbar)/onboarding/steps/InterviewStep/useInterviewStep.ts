@@ -122,7 +122,7 @@ export function useInterviewStep() {
   const handledRefusalRef = useRef<Error | undefined>(undefined);
   const startedRef = useRef(false);
   const startAttemptRef = useRef(0);
-  // The screen's ending the server last heard from a start.
+  // The screen's ending the server last took from a start.
   const sentScreenRef = useRef<EndingArm | null>(null);
   const turnRanRef = useRef(false);
   // A start sent again for a new screen ending is on its way; the next one
@@ -284,12 +284,18 @@ export function useInterviewStep() {
     await openInterview();
   }
 
-  // Every typed start says which ending the screen shows.
-  function typedStart(pick: EndingArm | null, startOverFrom: string | null) {
-    sentScreenRef.current = screenEnding;
-    return startOnboardingInterview(
-      typedStartBody(pick, screenEnding, startOverFrom),
+  // Every typed start says which ending the screen shows; the server has
+  // taken it only once the start answers.
+  async function typedStart(
+    pick: EndingArm | null,
+    startOverFrom: string | null,
+  ) {
+    const sent = screenEnding;
+    const response = await startOnboardingInterview(
+      typedStartBody(pick, sent, startOverFrom),
     );
+    if (response.status === 200) sentScreenRef.current = sent;
+    return response;
   }
 
   async function openInterview() {
@@ -629,10 +635,13 @@ export function useInterviewStep() {
     if (sentScreenRef.current === screenEnding) return;
     isResendingRef.current = true;
     void typedStart(testerPick, null)
-      .catch(() => undefined)
-      .finally(() => {
+      .then((response) => response.status === 200)
+      .catch(() => false)
+      .then((isTaken) => {
         isResendingRef.current = false;
-        setResends((count) => count + 1);
+        // Taken: the screen may have crossed again meanwhile. Not taken: it
+        // is sent again on the next render.
+        if (isTaken) setResends((count) => count + 1);
       });
   });
 

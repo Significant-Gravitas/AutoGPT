@@ -2559,6 +2559,47 @@ describe("onboarding interview: a start sent again for the screen", () => {
   });
 });
 
+describe("onboarding interview: a start sent again that fails", () => {
+  it("sends the screen's ending again after a start that failed, so the server ends on the newest one", async () => {
+    const startBodies: unknown[] = [];
+    const taken: unknown[] = [];
+    server.use(
+      ...interviewHandlers(),
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/interview",
+        async ({ request }) => {
+          const body = JSON.parse(await request.text());
+          startBodies.push(body);
+          if (startBodies.length === 2) {
+            return HttpResponse.json({ detail: "busy" }, { status: 503 });
+          }
+          taken.push(body);
+          return HttpResponse.json({
+            session_id: SESSION_ID,
+            turn_id: null,
+            stage: null,
+          });
+        },
+      ),
+    );
+
+    render(<OnboardingPage />);
+    expect(await screen.findByText(GREETING)).toBeDefined();
+
+    setScreenWidth(PHONE_WIDTH);
+    await waitFor(() => expect(startBodies).toHaveLength(2));
+    await sendAnswer("I run Juniper Print Shop.");
+
+    await waitFor(() => expect(startBodies).toHaveLength(3));
+    expect(startBodies).toEqual([
+      { screen_ending: "02-profile-card" },
+      { screen_ending: "06-coverage-ring" },
+      { screen_ending: "06-coverage-ring" },
+    ]);
+    expect(taken.at(-1)).toEqual({ screen_ending: "06-coverage-ring" });
+  });
+});
+
 describe("onboarding interview: replies in the chat", () => {
   it("loads no image a reply names", async () => {
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
