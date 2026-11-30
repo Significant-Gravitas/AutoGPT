@@ -36,9 +36,9 @@ const SETUP: ModelScript = setupScript;
 const FIRE_TIMEOUT = 150_000;
 // Three runs, a minute apart, the first up to a minute away.
 const PAUSE_TIMEOUT = 4 * 60_000 + FIRE_TIMEOUT - 60_000;
-// How long after its minute the scheduler may take to start a run: it reads
-// the routine, checks the owner may run it, and admits the turn, which
-// stamps the thread. Generous for a loaded CI runner.
+// How long the scheduler may take to admit a run once it has fired: it reads
+// the routine, checks the owner may run it, and admits the turn. Generous for
+// a loaded CI runner.
 const START_SLACK = 20_000;
 
 /** A scheduled chat job, as the Scheduled page lists it. */
@@ -76,6 +76,17 @@ interface Streak {
 interface Alert {
   status: string;
   sent: boolean;
+}
+
+/** A chat's turn, as the dispatcher records it on the chat's row. */
+interface ThreadTurn {
+  /** `idle` with no turn in flight. `queued` or `running` from a turn's
+   * admission, before the dispatcher stamps it and before it streams, until
+   * its slot is released, which comes after its reply is saved. */
+  status: string;
+  /** The turn last stamped on the chat: cleared when the next is admitted,
+   * and set again as that one is dispatched. */
+  turn: string | null;
 }
 
 /** Hires the roster's expert through the API and waits for its setup. */
@@ -219,15 +230,19 @@ async function routineRows(where: string, values: string[], purpose: string) {
 
 /** Waits for the routine's first run to make its thread, and returns it. */
 export async function waitForThread(routineID: string) {
-  let sessionID: string | null = null;
+  const seen: { sessionID?: string | null } = {};
   await expect
-    .poll(async () => (sessionID = (await readRoutine(routineID)).sessionID), {
-      message: "the routine's first run should make its thread",
-      timeout: FIRE_TIMEOUT,
-      intervals: [2_000],
-    })
+    .poll(
+      async () => (seen.sessionID = (await readRoutine(routineID)).sessionID),
+      {
+        message: "the routine's first run should make its thread",
+        timeout: FIRE_TIMEOUT,
+        intervals: [2_000],
+      },
+    )
     .toBeTruthy();
-  return sessionID as unknown as string;
+  expectPresent(seen.sessionID, "the routine's thread");
+  return seen.sessionID;
 }
 
 /** How many runs the thread holds: the expert's messages saying `text`,
@@ -283,15 +298,16 @@ export async function readAlert(routineID: string) {
 /** Waits for the third run in a row that failed the same way, which pauses
  * the routine, and returns its streak. */
 export async function waitForPause(routineID: string) {
-  let streak: Streak | null = null;
+  const seen: { streak?: Streak | null } = {};
   await expect
-    .poll(async () => (streak = await readStreak(routineID))?.paused, {
+    .poll(async () => (seen.streak = await readStreak(routineID))?.paused, {
       message: "three failed runs in a row should pause the routine",
       timeout: PAUSE_TIMEOUT,
       intervals: [2_000],
     })
     .toBe(true);
-  return streak as unknown as Streak;
+  expectPresent(seen.streak, "the paused routine's streak");
+  return seen.streak;
 }
 
 /**
@@ -329,74 +345,104 @@ export async function verifyAddress(page: Page, email: string) {
   await expect(page).toHaveURL(/\/home$/);
 }
 
-/**
- * The turn last started in the thread. The scheduler stamps a run's turn on
- * its thread as it starts the run (`record_chat_session_turn`), within
- * moments of its minute, however long its reply then takes to land. No
- * route shows it, so it's read from the stack's database.
- */
-export async function lastTurn(sessionID: string) {
-  return withJourneyDatabase(
-    "reading the thread's last turn",
-    async (client) => {
-      const { rows } = await client.query(
-        `SELECT metadata->>'_active_turn_id' AS turn
+/** The thread's turn, read from the stack's database: no route shows it. */
+async function threadTurn(sessionID: string) {
+  return withJourneyDatabase("reading the thread's turn", async (client) => {
+    const { rows } = await client.query(
+      `SELECT "chatStatus"::text AS status, metadata->>'_active_turn_id' AS turn
          FROM platform."ChatSession" WHERE id = $1`,
-        [sessionID],
-      );
-      return (rows[0]?.turn as string | null | undefined) ?? null;
-    },
-  );
+      [sessionID],
+    );
+    expect(rows, `chat ${sessionID} should exist`).toHaveLength(1);
+    return {
+      status: rows[0].status as string,
+      turn: (rows[0].turn as string | null) ?? null,
+    } satisfies ThreadTurn;
+  });
 }
 
 /**
- * Checks no run starts in the paused routine's thread through a whole
- * minute, when a run the pause failed to stop would start, and returns the
- * turn last started before. Its baseline waits until a run whose minute
- * came before `pausedAt` has been stamped, so that run can't pass for one
- * that started later; the minute it watches is the next one after the
- * baseline, however late this is called.
+ * Checks no run starts in the paused routine's thread through a whole minute
+ * in which a run the pause failed to stop would start, and returns the turn
+ * last run before. A run that fired before the pause is admitted within
+ * `START_SLACK` of it, and the baseline then waits for it to end, reply and
+ * all, so it can't pass for a run that started later.
  */
-export async function expectNoRunStarts(sessionID: string, pausedAt: number) {
-  await untilPast(nextMinute(pausedAt) - 60_000 + START_SLACK);
-  const takenAt = Date.now();
-  const before = await lastTurn(sessionID);
-  expect(before, "the thread should hold the runs from before").toBeTruthy();
-  await untilPast(nextMinute(takenAt) + START_SLACK);
+export async function expectNoRunStarts(
+  page: Page,
+  sessionID: string,
+  pausedAt: number,
+) {
+  await untilPast(pausedAt + START_SLACK);
+  const before = await waitForQuietThread(page, sessionID);
+  await untilPast(nextMinute(Date.now()) + START_SLACK);
   expect(
-    await lastTurn(sessionID),
+    await threadTurn(sessionID),
     "no run should start while the routine is paused",
-  ).toBe(before);
-  return before as string;
+  ).toEqual({ status: "idle", turn: before });
+  return before;
 }
 
-/** Waits for a run to start in the thread after `turn`. */
+/** Waits for a run to start in the thread after `turn`: admitted, which
+ * clears the turn the thread holds, or dispatched with a new one. */
 export async function waitForRunStart(sessionID: string, turn: string) {
   await expect
-    .poll(() => lastTurn(sessionID), {
-      message: "a run should start in the routine's thread",
-      timeout: FIRE_TIMEOUT,
-      intervals: [2_000],
-    })
-    .not.toBe(turn);
+    .poll(
+      async () => {
+        const now = await threadTurn(sessionID);
+        return now.status !== "idle" || now.turn !== turn;
+      },
+      {
+        message: "a run should start in the routine's thread",
+        timeout: FIRE_TIMEOUT,
+        intervals: [2_000],
+      },
+    )
+    .toBe(true);
 }
 
-/** Waits until no turn runs in the thread: every run that started has
- * saved its reply. */
-export async function waitForQuietThread(page: Page, sessionID: string) {
+/**
+ * Waits until no turn is in flight in the thread, and returns the turn last
+ * run there. A turn counts from its admission until its slot is released,
+ * after its reply is saved, so through the moments before it is stamped and
+ * before it streams, when the chat has no active stream to show for it.
+ */
+async function waitForQuietThread(page: Page, sessionID: string) {
+  const seen: { turn?: string | null } = {};
   await expect
-    .poll(() => hasActiveTurn(page, sessionID), {
-      message: "the routine's thread should have no run left running",
-      timeout: FIRE_TIMEOUT,
-      intervals: [2_000],
-    })
-    .toBe(false);
+    .poll(
+      async () => {
+        const now = await threadTurn(sessionID);
+        seen.turn = now.turn;
+        return (
+          now.status === "idle" &&
+          now.turn !== null &&
+          !(await hasActiveTurn(page, sessionID))
+        );
+      },
+      {
+        message: "the routine's thread should have no run in flight",
+        timeout: FIRE_TIMEOUT,
+        intervals: [2_000],
+      },
+    )
+    .toBe(true);
+  expectPresent(seen.turn, "the turn last run in the thread");
+  return seen.turn;
 }
 
 /** The start of the minute after `ms`: when an every-minute routine next
  * fires. */
 function nextMinute(ms: number) {
   return (Math.floor(ms / 60_000) + 1) * 60_000;
+}
+
+/** Fails unless `value` is set, and narrows it to its set type. */
+function expectPresent<T>(
+  value: T,
+  description: string,
+): asserts value is NonNullable<T> {
+  expect(value ?? null, `${description} should be set`).not.toBeNull();
 }
 
 /** Waits until the clock passes `ms`: a minute a routine would have run in. */

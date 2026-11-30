@@ -25,7 +25,6 @@ import {
   stopRoutines,
   verifyAddress,
   waitForPause,
-  waitForQuietThread,
   waitForRunStart,
   waitForRuns,
   waitForThread,
@@ -96,10 +95,11 @@ test.describe("routines journey", () => {
       instructions: `Report on how the list is going. ${report.marker}`,
     });
     let routine: Routine = setUp.routine;
-    const [job] = await routineJobs(page, routine.id);
+    const jobs = await routineJobs(page, routine.id);
 
     await test.step("the Scheduled page lists it, every minute, and Home lists it under the expert", async () => {
-      expect(job, "the routine should have one job").toBeTruthy();
+      expect(jobs, "the routine should have one job").toHaveLength(1);
+      const [job] = jobs;
       expect(job.cron).toBe("* * * * *");
       await page.goto("/library/followups");
       const row = page.locator(`[data-followup-id="${job.id}"]`);
@@ -138,9 +138,8 @@ test.describe("routines journey", () => {
       routine = await readRoutine(routine.id);
       expect(routine.enabled, "the routine should be off").toBe(false);
       expect(await routineJobs(page, routine.id)).toEqual([]);
-      pausedTurn = await expectNoRunStarts(threadID, pausedAt);
-      // Every run that started before the pause has saved its reply.
-      await waitForQuietThread(page, threadID);
+      pausedTurn = await expectNoRunStarts(page, threadID, pausedAt);
+      // Quiet since: every run from before the pause has saved its reply.
       runs = await countRuns(page, threadID, REPORT_TEXT);
     });
 
@@ -247,7 +246,7 @@ test.describe("routines journey", () => {
     await test.step("it doesn't run while paused, and one email tells the owner and opens the thread", async () => {
       await maturePausedAlert(routine.id);
       // The alert engine's once-a-minute pass sends it meanwhile.
-      await expectNoRunStarts(threadID, pausedAt);
+      await expectNoRunStarts(page, threadID, pausedAt);
       const [email] = await waitForEmails(journeyUser.email, 1, {
         matching: (sent) => sent.subject === `${title} paused itself`,
         timeout: ALERT_EMAIL_TIMEOUT,
@@ -282,6 +281,16 @@ test.describe("routines journey", () => {
         sent: true,
       });
       expect(await routineJobs(page, routine.id)).toHaveLength(1);
+      // Below the card that said it stopped, its thread says it runs again.
+      await page.goto(`/copilot?sessionId=${threadID}`);
+      const notices = page.getByTestId("scheduled-chat-notice");
+      await expect(notices).toHaveCount(2);
+      await expect(
+        notices.last().getByText(`Resumed “${title}”`, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        notices.last().getByText("It runs again at its next scheduled time."),
+      ).toBeVisible();
       await page.goto("/library/followups");
       await expect(
         page.locator(`[data-schedule-key="${routine.id}"]`),
