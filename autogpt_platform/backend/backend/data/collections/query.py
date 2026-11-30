@@ -66,6 +66,9 @@ def where_clause(fields: FieldSet, query: RowQuery | None, params: Params) -> st
             )
         else:
             parts.append("false")
+    if query.waiting_only:
+        # No braces: the statement goes through str.format for its schema.
+        parts.append('r."pending" <> jsonb_build_object()')
     for name, options in query.chips.items():
         field = fields.require(name)
         if not options:

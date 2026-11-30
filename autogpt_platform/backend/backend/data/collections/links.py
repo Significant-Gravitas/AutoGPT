@@ -191,6 +191,32 @@ async def link_refs(
     }
 
 
+async def held_titles(
+    user_id: str, rows: list[CollectionRow], fields: list[CollectionField]
+) -> dict[str, dict[str, list[str]]]:
+    """Per row and link field, the titles of the rows a held value would link."""
+    links = [f for f in fields if f.type is FieldType.LINK]
+    held = {
+        row.id: row.pending if isinstance(row.pending, dict) else {} for row in rows
+    }
+    wanted = {
+        i for row in rows for f in links for i in _as_list(held[row.id].get(f.name))
+    }
+    if not wanted:
+        return {}
+    titles = await titles_by_id(user_id, list(wanted))
+    return {
+        row.id: {
+            f.name: [
+                titles[i].title for i in _as_list(held[row.id][f.name]) if i in titles
+            ]
+            for f in links
+            if f.name in held[row.id]
+        }
+        for row in rows
+    }
+
+
 async def hop_values(
     user_id: str, rows: list[CollectionRow], fields: FieldSet, paths: list[str]
 ) -> dict[str, dict[str, Any]]:

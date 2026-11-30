@@ -41,9 +41,19 @@ async def saved(
     collection: Collection,
     *,
     accepted: bool = False,
+    kept: bool = False,
 ) -> None:
     """The values a save changed, and any newer value it held back."""
     old, new = _data(before.data), _data(after.data)
+    if kept:
+        # The person's value as old and the declined one as new, as a hold reads.
+        was, now = _data(before.pending), _data(after.pending)
+        declined = {k: v for k, v in was.items() if k not in now}
+        mine = {k: new.get(k) for k in declined}
+        changes = await _diff(tx, mine, declined, collection)
+        if changes:
+            await _record(tx, after, collection, after.writtenBy, "kept", changes)
+        return
     changed = await _diff(tx, old, new, collection)
     if changed:
         kind: ChangeKind = "accepted" if accepted else "changed"

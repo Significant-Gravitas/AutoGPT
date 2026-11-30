@@ -336,6 +336,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/collections/{collection_id}",
     "PATCH /api/collections/{collection_id}/rows/{row_id}",
     "POST /api/collections/{collection_id}/rows/{row_id}/accept",
+    "POST /api/collections/{collection_id}/rows/{row_id}/keep",
     "POST /api/collections/{collection_id}/rows/{row_id}/notes",
     "POST /api/pages/{page_id}/restore",
     "PATCH /api/workspace/files/{file_id}",

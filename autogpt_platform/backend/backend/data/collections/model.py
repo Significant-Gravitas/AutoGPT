@@ -111,12 +111,24 @@ class LinkRef(BaseModel):
     title: str
 
 
+class HeldFrom(BaseModel):
+    """Who wrote a held value and when, with the name to show for them."""
+
+    writer: Writer
+    at: datetime
+    writer_name: str | None = None
+    # A held link value by its rows' titles; the value itself holds their ids.
+    titles: list[str] | None = None
+
+
 class CollectionRowRecord(BaseModel):
     id: str
     key: str | None = None
     values: dict[str, Any]
     # Newer automated values held back over a person's edit, by field.
     pending: dict[str, Any] = Field(default_factory=dict)
+    # Where each held value came from; absent for one held before it was recorded.
+    pending_from: dict[str, HeldFrom] = Field(default_factory=dict)
     manual_fields: list[str] = Field(default_factory=list)
     written_by: Writer
     revision: int
@@ -129,7 +141,7 @@ class CollectionRowRecord(BaseModel):
 
 
 ChangeKind = Literal[
-    "created", "changed", "held", "accepted", "link_cleared", "deleted"
+    "created", "changed", "held", "accepted", "kept", "link_cleared", "deleted"
 ]
 
 
@@ -219,6 +231,8 @@ class RowQuery(BaseModel):
     search: str | None = Field(default=None, max_length=200)
     # Field -> options, from the chips a person flips; ORed within a field.
     chips: dict[str, list[Option]] = Field(default_factory=dict)
+    # Only rows holding a newer automated value over a person's edit.
+    waiting_only: bool = False
     limit: int = Field(default=50, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
     today: date | None = Field(
@@ -237,6 +251,8 @@ class RowQuery(BaseModel):
 class RowPage(BaseModel):
     rows: list[CollectionRowRecord]
     total: int
+    # Held values across the rows the query matches, waiting_only aside.
+    waiting: int = 0
 
 
 AggregateOp = Literal["count", "sum", "average", "min", "max"]

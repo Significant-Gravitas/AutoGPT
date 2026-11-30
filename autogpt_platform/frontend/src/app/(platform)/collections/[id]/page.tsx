@@ -96,6 +96,7 @@ function CollectionView() {
         }))}
         rows={view.rows}
         total={view.total}
+        waiting={view.waiting}
         readOnly={false}
       />
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />

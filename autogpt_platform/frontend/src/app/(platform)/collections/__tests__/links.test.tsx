@@ -149,6 +149,44 @@ test("a link cell shows the rows it names and writes the one picked by title", a
   );
 });
 
+test("a held link value names the rows it would link by title", async () => {
+  serve([]);
+  server.use(
+    http.get(`${BASE}/rows`, () =>
+      HttpResponse.json({
+        rows: [
+          {
+            ...ANNUAL,
+            pending: { company: "c2" },
+            pending_from: {
+              company: {
+                writer: "workflow:g1",
+                writer_name: "CRM sync",
+                at: "2026-11-21T10:00:00Z",
+                titles: ["Brightline"],
+              },
+            },
+          },
+        ],
+        total: 1,
+        waiting: 1,
+      }),
+    ),
+  );
+  render(<CollectionViewPage />);
+
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "CRM sync wrote a newer company of Annual plan",
+    }),
+  );
+
+  expect((await screen.findByRole("dialog")).textContent).toContain(
+    "CRM sync linked this to Brightline after you chose Tidewell.",
+  );
+  expect(screen.getByRole("button", { name: "Use Brightline" })).toBeDefined();
+});
+
 test("deleting a row others belong to asks first, then takes them with it", async () => {
   const writes: Write[] = [];
   serve(writes, [

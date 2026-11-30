@@ -57,7 +57,10 @@ export function changeLines(change: RowChange, columns: TableColumn[]) {
     const was = shown(column, values.old);
     const now = shown(column, values.new);
     if (change.kind === "held") {
-      return `${who} has a newer ${field}, waiting for you: ${now}`;
+      return `${who} wrote a newer ${field}: ${now}. Yours (${was}) stayed.`;
+    }
+    if (change.kind === "kept") {
+      return `You kept your ${field} (${was}) over ${now}`;
     }
     if (change.kind === "accepted")
       return `You used the newer ${field}: ${now}`;

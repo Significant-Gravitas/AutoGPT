@@ -6,15 +6,18 @@ import { ArrowExpand01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
 import { RowButtons } from "../../RowButtons/RowButtons";
 import type { useRowButtons } from "../../RowButtons/useRowButtons";
 import {
-  rowText,
   isNumeric,
+  rowLabel as labelOf,
   type TableColumn,
   type TableRow,
 } from "../helpers";
 import type { useCollectionTable } from "../useCollectionTable";
 import { EditableCell } from "./EditableCell";
+import { HeldDot } from "./HeldValue/HeldValue";
+import { hiddenHeld } from "./HeldValue/helpers";
 
 export function TableRowView({
+  collectionID,
   row,
   columns,
   readOnly,
@@ -23,6 +26,7 @@ export function TableRowView({
   runs,
   onOpen,
 }: {
+  collectionID: string;
   row: TableRow;
   columns: TableColumn[];
   readOnly: boolean;
@@ -31,7 +35,7 @@ export function TableRowView({
   runs: ReturnType<typeof useRowButtons>;
   onOpen?(): void;
 }) {
-  const rowLabel = (columns[0] ? rowText(columns[0], row) : "") || "this row";
+  const rowLabel = labelOf(columns, row);
   return (
     <tr className="border-t border-separator">
       {columns.map((column) => (
@@ -47,8 +51,10 @@ export function TableRowView({
             row={row}
             rowLabel={rowLabel}
             readOnly={readOnly}
+            collectionID={collectionID}
             onSave={(value) => table.saveCell(row, column.field, value)}
-            onAccept={() => table.acceptPending(row, column.field)}
+            onAccept={() => table.acceptPending(row, column)}
+            onKeep={() => table.keepMine(row, column)}
           />
         </td>
       ))}
@@ -66,10 +72,17 @@ export function TableRowView({
                 size="icon-xs"
                 shape="sharp"
                 variant="ghost"
-                aria-label={`Open ${rowLabel}`}
+                aria-label={openLabel(rowLabel, hiddenHeld(row, columns))}
                 onClick={onOpen}
               >
-                <Icon icon={ArrowExpand01Icon} size={16} />
+                <span className="relative flex">
+                  <Icon icon={ArrowExpand01Icon} size={16} />
+                  {hiddenHeld(row, columns) ? (
+                    <span className="absolute -top-1 -right-1 flex">
+                      <HeldDot />
+                    </span>
+                  ) : null}
+                </span>
               </Button>
             ) : null}
             {readOnly ? null : (
@@ -88,4 +101,10 @@ export function TableRowView({
       )}
     </tr>
   );
+}
+
+/** "Open INV-2003, 1 update waiting" when a hidden field holds one. */
+function openLabel(rowLabel: string, waiting: number) {
+  if (!waiting) return `Open ${rowLabel}`;
+  return `Open ${rowLabel}, ${waiting} ${waiting === 1 ? "update" : "updates"} waiting`;
 }
