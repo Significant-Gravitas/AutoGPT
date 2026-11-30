@@ -26,8 +26,8 @@ import { serverLogout, type ServerLogoutOptions } from "../actions";
 import { forgetConnectAttempt } from "../connect-attempt";
 import {
   callServerAction,
+  handOffToNewDeployment,
   isUnrecognizedActionError,
-  reloadForNewDeployment,
 } from "../deployment-reload";
 import {
   broadcastLogout,
@@ -424,7 +424,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
   // session, so the user stays signed in. Retry with backoff; the next focus
   // or `online` event also revalidates.
   function handleUnavailable(reason: SessionUnavailableReason): void {
-    if (reason === "deployment-skew" && reloadForNewDeployment()) return;
+    if (reason === "deployment-skew" && handOffToNewDeployment()) return;
 
     const attempt = get().retryAttempt;
     // Once the budget is spent, backoff stops; the next focus or `online`

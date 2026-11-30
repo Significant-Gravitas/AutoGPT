@@ -23,7 +23,7 @@ import {
 
 // Check failures the store handles without the console, which Sentry also
 // counts: a deadline (reported once per page load), a check a sign-in
-// cancelled, and a server without the check (the tab reloads onto its build).
+// cancelled, and a server without the check (the tab is handed to its build).
 function isHandledCheckFailure(error: unknown): boolean {
   return (
     isSessionCheckTimeout(error) ||

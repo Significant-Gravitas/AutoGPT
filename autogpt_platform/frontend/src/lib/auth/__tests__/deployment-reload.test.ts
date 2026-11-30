@@ -121,26 +121,7 @@ describe("reloading onto a new deployment", () => {
   });
 });
 
-describe("two reload requests on one page", () => {
-  it("reload it once, and a deploy a minute later still reloads it", async () => {
-    vi.useFakeTimers();
-    vi.resetModules();
-    const { reloadForNewDeployment } = await import("../deployment-reload");
-    const reload = vi.fn();
-
-    expect(reloadForNewDeployment(reload)).toBe(true);
-    // A second caller before the page unloads, such as another stale action.
-    expect(reloadForNewDeployment(reload)).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
-    expect(toast).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(61_000);
-    expect(await loadPageAndHitDeploySkew(reload)).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("calling a server action the server no longer knows", () => {
+describe("a deploy noticed on an open page", () => {
   const nativeReload = Object.getOwnPropertyDescriptor(
     window.location,
     "reload",
@@ -158,6 +139,7 @@ describe("calling a server action the server no longer knows", () => {
     if (nativeReload) {
       Object.defineProperty(window.location, "reload", nativeReload);
     }
+    vi.restoreAllMocks();
   });
 
   function staleAction() {
@@ -173,46 +155,101 @@ describe("calling a server action the server no longer knows", () => {
     return await import("../deployment-reload");
   }
 
-  it("reloads the page once and leaves the caller waiting for it", async () => {
-    const { callServerAction } = await loadPage();
-    let settled = false;
+  function inView(visibility: DocumentVisibilityState) {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+  }
 
-    void callServerAction(staleAction).finally(() => {
-      settled = true;
+  describe("calling a server action the server no longer knows", () => {
+    it("reloads the page once and leaves the caller waiting for it", async () => {
+      const { callServerAction } = await loadPage();
+      let settled = false;
+
+      void callServerAction(staleAction).finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(settled).toBe(false);
+      expect(toast).not.toHaveBeenCalled();
     });
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(settled).toBe(false);
-    expect(toast).not.toHaveBeenCalled();
+    it("hands the error back, and asks for a refresh, when the reload didn't help", async () => {
+      const first = await loadPage();
+      void first.callServerAction(staleAction);
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+
+      // The reloaded page meets the same error within the minute.
+      const reloaded = await loadPage();
+      await expect(
+        reloaded.callServerAction(staleAction),
+      ).rejects.toMatchObject({
+        name: "UnrecognizedActionError",
+      });
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "A new version of AutoGPT is available",
+        }),
+      );
+    });
+
+    it("passes any other answer or error through untouched", async () => {
+      const { callServerAction } = await loadPage();
+      const failure = new TypeError("Failed to fetch");
+
+      expect(await callServerAction(async () => "answered")).toBe("answered");
+      await expect(
+        callServerAction(() => Promise.reject(failure)),
+      ).rejects.toBe(failure);
+      expect(reload).not.toHaveBeenCalled();
+    });
   });
 
-  it("hands the error back, and asks for a refresh, when the reload didn't help", async () => {
-    const first = await loadPage();
-    void first.callServerAction(staleAction);
-    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  describe("by work the page does on its own", () => {
+    it.each([
+      { tab: "hidden", reloads: 1, asks: 0 },
+      { tab: "visible", reloads: 0, asks: 1 },
+    ] as const)(
+      "moves a $tab tab once, however many parts of the page notice",
+      async ({ tab, reloads, asks }) => {
+        inView(tab);
+        const { handOffToNewDeployment } = await loadPage();
 
-    // The reloaded page meets the same error within the minute.
-    const reloaded = await loadPage();
-    await expect(reloaded.callServerAction(staleAction)).rejects.toMatchObject({
-      name: "UnrecognizedActionError",
+        // The live-updates connection and a session check meet one deploy.
+        expect(handOffToNewDeployment()).toBe(reloads > 0);
+        expect(handOffToNewDeployment()).toBe(reloads > 0);
+
+        expect(reload).toHaveBeenCalledTimes(reloads);
+        expect(toast).toHaveBeenCalledTimes(asks);
+      },
+    );
+
+    it("still reloads a tab in view for a server action the user starts after being asked", async () => {
+      inView("visible");
+      const { callServerAction, handOffToNewDeployment } = await loadPage();
+
+      handOffToNewDeployment();
+      void callServerAction(staleAction);
+
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(toast).toHaveBeenCalledTimes(1);
     });
-    expect(reload).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "A new version of AutoGPT is available",
-      }),
-    );
-  });
 
-  it("passes any other answer or error through untouched", async () => {
-    const { callServerAction } = await loadPage();
-    const failure = new TypeError("Failed to fetch");
+    it("keeps a server action waiting in a hidden tab that is already reloading", async () => {
+      inView("hidden");
+      const { callServerAction, handOffToNewDeployment } = await loadPage();
+      let settled = false;
 
-    expect(await callServerAction(async () => "answered")).toBe("answered");
-    await expect(callServerAction(() => Promise.reject(failure))).rejects.toBe(
-      failure,
-    );
-    expect(reload).not.toHaveBeenCalled();
+      handOffToNewDeployment();
+      void callServerAction(staleAction).finally(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+      expect(toast).not.toHaveBeenCalled();
+    });
   });
 });

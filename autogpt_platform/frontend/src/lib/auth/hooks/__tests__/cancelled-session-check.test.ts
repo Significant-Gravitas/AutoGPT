@@ -13,6 +13,11 @@ vi.mock("@/lib/react-query/queryClient", () => ({
 vi.mock("@/services/analytics/reset-identity", () => ({
   resetAnalyticsIdentity: vi.fn(),
 }));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  toast,
+}));
 
 import { SESSION_CHECK_DEADLINE_MS } from "../session-check-deadline";
 import { useAuthStore } from "../useAuthStore";
@@ -155,41 +160,57 @@ describe("a session check the server takes and never answers", () => {
 });
 
 describe("an answer the store can't trust", () => {
-  it("from a server without the check reloads the tab once, quietly", async () => {
-    const reload = vi.fn();
-    const nativeReload = Object.getOwnPropertyDescriptor(
-      window.location,
-      "reload",
-    );
-    Object.defineProperty(window.location, "reload", {
-      configurable: true,
-      value: reload,
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const router = makeRouter();
-    await signInAt(router);
-    // A rollback to a build without the route: its 404 says nothing about the
-    // session.
-    server.use(
-      http.post("*/api/auth/session/validate", () =>
-        HttpResponse.json({ error: "Not found" }, { status: 404 }),
-      ),
-    );
+  // A rollback to a build without the route: its 404 says nothing about the
+  // session. The tab moves to the build the server runs the way the
+  // live-updates connection moves it: a hidden tab reloads, and one the user
+  // is looking at is asked to refresh.
+  it.each([
+    { tab: "hidden", reloads: 1, asks: 0 },
+    { tab: "visible", reloads: 0, asks: 1 },
+  ] as const)(
+    "from a server without the check moves a $tab tab to the new build once, quietly",
+    async ({ tab, reloads, asks }) => {
+      toast.mockClear();
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue(tab);
+      const reload = vi.fn();
+      const nativeReload = Object.getOwnPropertyDescriptor(
+        window.location,
+        "reload",
+      );
+      Object.defineProperty(window.location, "reload", {
+        configurable: true,
+        value: reload,
+      });
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      const router = makeRouter();
+      await signInAt(router);
+      server.use(
+        http.post("*/api/auth/session/validate", () =>
+          HttpResponse.json({ error: "Not found" }, { status: 404 }),
+        ),
+      );
 
-    try {
-      await validate();
+      try {
+        await validate();
+        // A second check meets the same deploy and changes nothing.
+        await vi.advanceTimersByTimeAsync(1_000);
+        await validate();
 
-      expect(reload).toHaveBeenCalledTimes(1);
-      expect(useAuthStore.getState().user).toBe(member);
-      expect(router.push).not.toHaveBeenCalled();
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      if (nativeReload) {
-        Object.defineProperty(window.location, "reload", nativeReload);
+        expect(reload).toHaveBeenCalledTimes(reloads);
+        expect(toast).toHaveBeenCalledTimes(asks);
+        expect(useAuthStore.getState().user).toBe(member);
+        expect(router.push).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        if (nativeReload) {
+          Object.defineProperty(window.location, "reload", nativeReload);
+        }
+        sessionStorage.clear();
       }
-      sessionStorage.clear();
-    }
-  });
+    },
+  );
 
   it("that isn't the auth backend's keeps the user signed in and retries", async () => {
     const router = makeRouter();

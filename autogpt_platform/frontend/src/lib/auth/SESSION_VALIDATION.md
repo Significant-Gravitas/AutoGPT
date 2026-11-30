@@ -139,7 +139,9 @@ const mediaUrl = await api.uploadStoreSubmissionMedia(file);
 - `getWebSocketToken()` - Mints a backend JWT for WebSocket authentication
 - `serverLogout()` - Logs out the user server-side
 
-A deploy can change the server's action IDs, and a tab left open then calls actions the server no longer knows ("Server Action not found"). The browser's callers of `serverLogout`, the login, sign-up and reset-password actions, the admin actions and the workflow import go through `callServerAction` (`lib/auth/deployment-reload.tsx`): on that error the page reloads once onto the build the server runs, behind a guard. If a reload within the last minute didn't help, the user is asked to refresh instead. `/logout` signs out again once it has reloaded. `getWebSocketToken` has its own handling.
+A deploy can change the server's action IDs, and a tab left open then calls actions the server no longer knows ("Server Action not found"). The browser's callers of `serverLogout`, the login, sign-up and reset-password actions, the admin actions and the workflow import go through `callServerAction` (`lib/auth/deployment-reload.tsx`): on that error the page reloads once onto the build the server runs, behind a guard. The user asked for the action, so this reloads a tab they are looking at too. If a reload within the last minute didn't help, the user is asked to refresh instead. `/logout` signs out again once it has reloaded.
+
+What the page does on its own hands off through `handOffToNewDeployment` instead: the live-updates connection when `getWebSocketToken` meets the same error, and a session check the server has no route for (below). A hidden tab reloads, behind the same guard; a tab the user is looking at is asked to refresh, since a reload could lose what they are typing. A page reloads at most once and asks at most once, whichever part of it notices the deploy first.
 
 ## The Client's Session Checks
 
@@ -165,7 +167,7 @@ Every other failure leaves the user signed in:
 
 - **Auth backend unreachable** (database down, or no answer from it within 10 s): the check answers `isUnavailable: true`.
 - **Check request failed** (offline, aborted fetch, no answer within 10 s, a 5xx, or a reply that isn't the auth backend's answer): the client keeps the current user and retries with backoff (1 s doubling to 30 s, six attempts). The next focus or `online` event also retries.
-- **The server has no such check** (a 404: it runs a build without the route, such as an older one after a rollback): the page reloads once onto the build the server runs, behind the same guard as a stale server action, without a warning on each attempt.
+- **The server has no such check** (a 404: it runs a build without the route, such as an older one after a rollback): the tab is handed to the build the server runs, the way the live-updates connection hands it off (a hidden tab reloads once, one in view is asked to refresh), without a warning on each attempt.
 
 ## Internal Architecture
 
