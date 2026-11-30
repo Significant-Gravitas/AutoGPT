@@ -450,6 +450,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // A refusal the request log saw opens a 10 s window; clear it so no timer
+  // outlives the file.
+  resetClientRequestFailureLog();
 });
 
 describe("onboarding brain dump", () => {
