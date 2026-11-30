@@ -1,7 +1,100 @@
 import type { Page } from "@playwright/test";
 import { createUniqueAgentName } from "../pages/build.page";
-import { LibraryPage } from "../pages/library.page";
-import { expect, test } from "./fixtures";
+import { LibraryPage, waitForAgentPageLoad } from "../pages/library.page";
+import {
+  adminGrantUnavailable,
+  grantAdminRole,
+  revokeAdminRole,
+} from "./admin-role";
+import {
+  createAPIKey,
+  createSchedule,
+  createWorkflow,
+  credentialRef,
+  keyCheckbox,
+  listRunIDs,
+  openIntegrations,
+  removeKeyInIntegrations,
+  uniqueStamp,
+  waitForRunToEnd,
+} from "./credentials";
+import {
+  CAPTURED_EMAIL_DOMAIN,
+  type CapturedEmail,
+  capturedEmails,
+  emailLink,
+  requireCapturedEmail,
+  verifyAddress,
+  waitForEmails,
+} from "./fake-postmark";
+import {
+  asAnotherPerson,
+  expect,
+  test as journeyTest,
+  type Person,
+} from "./fixtures";
+import {
+  finishOttosGreeting,
+  issue,
+  openHome,
+  waitForHomeToList,
+} from "./home-recent-work";
+import { provisionNewJourneyUser } from "./journey-user";
+import { pinKnownFailure } from "./known-failure";
+import {
+  ALERT_EMAIL_TIMEOUT_MS,
+  deleteOpenSchedule,
+  editScheduleDialog,
+  emptyTheBalance,
+  endTheAlertDebounce,
+  EVERY_MINUTE,
+  FAR_OFF_CRON,
+  openScheduleInLibrary,
+  readSchedule,
+  setCron,
+  skipAlertStatuses,
+  skippedRunsNotice,
+  tasksTab,
+  waitForAScheduledRun,
+  waitForASkipAlert,
+  waitForSkippedRuns,
+  waitForTheAlertEngine,
+  waitForTheFireAt,
+} from "./schedule-skips";
+
+const test = journeyTest.extend<{ scheduleIDs: string[]; admin: Person }>({
+  // A schedule left behind fires every minute on a long-lived stack, so each
+  // one a test makes is deleted after it, whatever the test got to.
+  scheduleIDs: async ({ page }, provide) => {
+    const scheduleIDs: string[] = [];
+    await provide(scheduleIDs);
+    const failed: string[] = [];
+    for (const scheduleID of scheduleIDs) {
+      const response = await page.request.delete(
+        `/api/proxy/api/schedules/${scheduleID}`,
+      );
+      if (!response.ok() && response.status() !== 404) {
+        failed.push(`${scheduleID}: ${response.status()}`);
+      }
+    }
+    expect(failed, "teardown should delete every schedule it made").toEqual([]);
+  },
+  // A platform admin, who can take a user's credits, in a browser of their own.
+  admin: async ({ browser, baseURL, flagOverrides }, provide) => {
+    await asAnotherPerson(
+      browser,
+      { baseURL, flagOverrides, who: "the admin" },
+      async (person) => {
+        try {
+          await grantAdminRole(person.page, person.user);
+          await provide(person);
+        } finally {
+          await revokeAdminRole(person.user);
+        }
+      },
+    );
+  },
+});
 
 const TIMEZONE = "America/New_York";
 const STORE_VALUE_BLOCK_ID = "1ff065e9-88e8-4358-9d82-8dc91f622ba9";
@@ -167,7 +260,375 @@ test.describe("schedules journey", () => {
       }
     }
   });
+
+  // A fire that fails the workflow's checks, as one on a removed key does,
+  // keeps the schedule and skips the run (#17489). The schedule's view says
+  // so, its owner is told once, and an edit, a run or a delete ends it.
+  test("a schedule whose key is deleted is kept and skips its runs without adding a task; its owner is emailed once, linking to it; a key picked in Edit Schedule clears its notice and the next fire runs on it; a skipping schedule deleted in the Library leaves no alert", async ({
+    page,
+    scheduleIDs,
+  }) => {
+    await requireCapturedEmail();
+    // Three fires, a minute apart, and the alert engine's pass in between.
+    test.setTimeout(360_000);
+    const owner = await provisionNewJourneyUser(page, {
+      emailDomain: CAPTURED_EMAIL_DOMAIN,
+    });
+    const ownerID = owner.id;
+    if (!ownerID) throw new Error(`no user id for ${owner.email}`);
+    await verifyAddress(page, owner.email);
+
+    // Set up with no page of the app open: a first schedule completes an
+    // onboarding step, and a page left while it reads its onboarding again
+    // logs a console.error, which the guard counts.
+    await page.goto("about:blank");
+    await finishOttosGreeting(page);
+    const stamp = uniqueStamp();
+    const removedKey = await createAPIKey(page, `Journey removed key ${stamp}`);
+    const workflow = await createWorkflow(
+      page,
+      createUniqueAgentName("Journey skipping schedule"),
+      removedKey,
+    );
+    // Far off at first, so no fire runs on the key before it is removed.
+    const kept = await createSchedule(page, workflow, {
+      name: `Kept ${stamp}`,
+      cron: FAR_OFF_CRON,
+      credential: credentialRef(removedKey),
+    });
+    scheduleIDs.push(kept.id);
+    const deleted = await createSchedule(page, workflow, {
+      name: `Deleted ${stamp}`,
+      cron: FAR_OFF_CRON,
+      credential: credentialRef(removedKey),
+    });
+    scheduleIDs.push(deleted.id);
+
+    await test.step("the key both schedules run on is removed in Settings → Integrations, and then they fire every minute", async () => {
+      await openIntegrations(page);
+      await removeKeyInIntegrations(page, removedKey.title);
+      await expect(keyCheckbox(page, removedKey.title)).toHaveCount(0);
+      await setCron(page, kept.id, EVERY_MINUTE);
+      await setCron(page, deleted.id, EVERY_MINUTE);
+    });
+
+    const firstSkip =
+      await test.step("the next fire skips both schedules' runs and keeps them, and raises an alert for each", async () => {
+        const skipped = await waitForSkippedRuns(page, workflow, kept.id);
+        await waitForSkippedRuns(page, workflow, deleted.id);
+        await waitForASkipAlert(ownerID, kept.id);
+        await waitForASkipAlert(ownerID, deleted.id);
+        return skipped;
+      });
+
+    await test.step("the schedule's view says its runs are skipped, why and how to fix it, and names the removed key; no task was added", async () => {
+      await openScheduleInLibrary(page, workflow, kept.name);
+      const notice = skippedRunsNotice(page);
+      await expect(notice).toBeVisible();
+      await expect(
+        notice.getByText(
+          "The key it used was removed. Edit the schedule and choose another key.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(notice.getByText(/^Skipping since /)).toBeVisible();
+      await expect(
+        page.getByText(`${removedKey.title} (deleted)`, { exact: true }),
+        "the schedule's input should name the removed key",
+      ).toBeVisible();
+      expect(
+        await listRunIDs(page, workflow),
+        "a skipped fire should add no task",
+      ).toEqual([]);
+    });
+
+    await test.step("the other schedule, its runs skipped too, is deleted from its view", async () => {
+      await page.getByText(deleted.name, { exact: true }).first().click();
+      await expect(page).toHaveURL(new RegExp(`activeItem=${deleted.id}`));
+      await expect(skippedRunsNotice(page)).toBeVisible();
+      await deleteOpenSchedule(page);
+      await expect
+        .poll(() => readSchedule(page, workflow, deleted.id), {
+          message: "deleting it in the Library should delete the schedule",
+        })
+        .toBeUndefined();
+      scheduleIDs.splice(scheduleIDs.indexOf(deleted.id), 1);
+      await openScheduleInLibrary(page, workflow, kept.name);
+      await expect(
+        page.getByText(deleted.name, { exact: true }),
+        "the Library should no longer list the deleted schedule",
+      ).toHaveCount(0);
+    });
+
+    await test.step("the fire after skips the kept schedule's run again, and it stays listed in the Library and on Home", async () => {
+      // Both alerts are pending; the alert engine's next pass decides both.
+      await endTheAlertDebounce(ownerID, [kept.id, deleted.id]);
+      await waitForTheFireAt(page, workflow, kept.id, firstSkip.next_run_time);
+      const listed = await readSchedule(page, workflow, kept.id);
+      expect(
+        listed?.skipped_runs,
+        "the notice should be the first skip's, since and all",
+      ).toEqual(firstSkip.skipped_runs);
+      expect(
+        await listRunIDs(page, workflow),
+        "a skipped fire should add no task",
+      ).toEqual([]);
+      await openScheduleInLibrary(page, workflow, kept.name);
+      await expect(skippedRunsNotice(page)).toBeVisible();
+      // Home lists a schedule from when it was made, deleted or not (#17360),
+      // so the Library is what shows the schedule was kept.
+      await waitForHomeToList(page, kept);
+      const card = await openHome(page);
+      await expect(
+        card.getByText(kept.name, { exact: true }),
+        "Home should list the schedule",
+      ).toBeVisible();
+    });
+
+    const alert =
+      await test.step("its owner gets one email, naming the removed key and the fix; the deleted schedule's alert is dropped unsent", async () => {
+        const [email] = await waitForEmails(owner.email, 1, {
+          matching: isSkipAlert,
+          timeout: ALERT_EMAIL_TIMEOUT_MS,
+        });
+        expect(email, "the alert email").toMatchObject({
+          subject: `${workflow.name} is skipping its scheduled runs: the key it used was removed`,
+          to: [owner.email],
+          tag: "alert",
+        });
+        const text = (email.text_body ?? "").replace(/\s+/g, " ");
+        expect(text, "the alert should name the removed key").toContain(
+          `The Firecrawl key “${removedKey.title}” that its schedule “${kept.name}” ran on was removed.`,
+        );
+        expect(text, "the alert should say how to fix it").toContain(
+          "The schedule is kept and skips each run until it has another key: edit the schedule and choose one.",
+        );
+        expect(
+          text,
+          "the alert should leave the deleted schedule out",
+        ).not.toContain(deleted.name);
+        expect(
+          await waitForTheAlertEngine(ownerID, deleted.id),
+          "the deleted schedule's alert should be dropped, not sent",
+        ).toEqual(["RESOLVED"]);
+        return email;
+      });
+
+    const newKey = await createAPIKey(page, `Journey new key ${stamp}`);
+    await test.step("the email's link opens the schedule, whose Edit Schedule names the removed key; the key picked there clears the notice", async () => {
+      const link = new URL(
+        emailLink(
+          alert,
+          new RegExp(`/library/agents/${workflow.libraryAgentID}\\?`),
+        ),
+      );
+      expect(
+        Object.fromEntries(link.searchParams),
+        "the email's link should open the schedule",
+      ).toEqual({ activeTab: "scheduled", activeItem: kept.id });
+      await page.goto(link.toString());
+      await waitForAgentPageLoad(page);
+      await expect(skippedRunsNotice(page)).toBeVisible();
+
+      await page
+        .getByRole("button", { name: "Edit schedule", exact: true })
+        .first()
+        .click();
+      const dialog = editScheduleDialog(page);
+      await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue(
+        kept.name,
+      );
+      await expect(
+        dialog.getByText(
+          `A key this schedule uses was deleted: ${removedKey.title}. Choose another key for Firecrawl credentials below.`,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await dialog
+        .getByRole("combobox", {
+          name: "Select Firecrawl credential",
+          exact: true,
+        })
+        .selectOption(newKey.id);
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      // Saving waits on the scheduler service, which is slow on a cold stack.
+      await expect(dialog).toBeHidden({ timeout: 30_000 });
+
+      await page.reload();
+      await waitForAgentPageLoad(page);
+      await expect(
+        page.getByText(newKey.title, { exact: true }),
+        "the schedule's input should show the new key",
+      ).toBeVisible();
+      await expect(
+        skippedRunsNotice(page),
+        "the new key should clear the notice",
+      ).toHaveCount(0);
+      const fixed = await readSchedule(page, workflow, kept.id);
+      expect(fixed?.skipped_runs ?? null).toBeNull();
+      expect(fixed?.input_credentials[workflow.credentialsInput]).toMatchObject(
+        { id: newKey.id },
+      );
+    });
+
+    await test.step("the next fire runs the workflow on the new key; no skipped fire left a task, a notice or another alert", async () => {
+      // A run tells each open page to read the onboarding again.
+      await page.goto("about:blank");
+      const [runID] = await waitForAScheduledRun(page, workflow);
+      // So that no later fire adds a run before the checks below.
+      await setCron(page, kept.id, FAR_OFF_CRON);
+      const run = await waitForRunToEnd(page, workflow, runID);
+      expect(run.status, "the run on the new key should complete").toBe(
+        "COMPLETED",
+      );
+      expect(run.credential_inputs?.[workflow.credentialsInput]).toMatchObject({
+        id: newKey.id,
+      });
+      expect(
+        await listRunIDs(page, workflow),
+        "the skipped fires should have added no task",
+      ).toEqual([runID]);
+      expect(
+        (await readSchedule(page, workflow, kept.id))?.skipped_runs ?? null,
+        "the run should leave no notice",
+      ).toBeNull();
+      expect(
+        await skipAlertStatuses(ownerID, kept.id),
+        "the fires together should raise one alert",
+      ).toEqual(["SENT"]);
+      expect(
+        (await capturedEmails(owner.email)).filter(isSkipAlert).map(subjectOf),
+        "the owner should be emailed once",
+      ).toEqual([alert.subject]);
+      await openScheduleInLibrary(page, workflow, kept.name);
+      await expect(skippedRunsNotice(page)).toHaveCount(0);
+      await expect(
+        tasksTab(page),
+        "the Library should count the one task",
+      ).toHaveText(/^Tasks\s*1$/);
+      await tasksTab(page).click();
+      await expect(
+        page
+          .getByTestId(`library-run-item-${runID}`)
+          .getByRole("img", { name: "Task completed", exact: true }),
+      ).toBeVisible();
+    });
+  });
+
+  test.describe("a schedule whose owner is out of credits", () => {
+    const noAdmin = adminGrantUnavailable();
+    test.skip(Boolean(noAdmin), noAdmin);
+
+    test(
+      "is kept, and a fire skips its run without adding a failed task",
+      { annotation: issue(17497) },
+      async ({ page, journeyUser, admin, scheduleIDs }) => {
+        // Up to two fires, a minute apart.
+        test.setTimeout(240_000);
+        const ownerID = journeyUser.id;
+        if (!ownerID) throw new Error(`no user id for ${journeyUser.email}`);
+        await page.goto("about:blank");
+        const graphID = await createAgent(
+          page,
+          createUniqueAgentName("Journey unpaid schedule"),
+        );
+        const response = await page.request.post(
+          `/api/proxy/api/graphs/${graphID}/schedules`,
+          {
+            data: {
+              name: "Every minute",
+              cron: FAR_OFF_CRON,
+              inputs: {},
+              timezone: TIMEZONE,
+            },
+          },
+        );
+        expect(
+          response.ok(),
+          `creating the schedule failed: ${response.status()}`,
+        ).toBe(true);
+        const schedule = (await response.json()) as Schedule;
+        scheduleIDs.push(schedule.id);
+        // Only now: making a first schedule earns onboarding credits.
+        await emptyTheBalance(admin.page, page, ownerID);
+        await setCron(page, schedule.id, EVERY_MINUTE);
+        const due = (await readSchedule(page, { graphID }, schedule.id))
+          ?.next_run_time;
+        if (!due) throw new Error("the schedule should be listed");
+
+        const runIDs = await runsByTheFireAfter(
+          page,
+          graphID,
+          schedule.id,
+          due,
+        );
+        expect(
+          await readSchedule(page, { graphID }, schedule.id),
+          "the schedule should be kept",
+        ).toBeDefined();
+        const pinned = pinKnownFailure(
+          "#17497: a schedule whose owner is out of credits adds a failed task at every tick",
+          "a fire should skip its run, adding no task, while its owner has no credits",
+        );
+        expect(runIDs, pinned).toEqual([]);
+      },
+    );
+  });
 });
+
+// The skipped-runs alert's subject (backend/notifications/alert_causes.py).
+function isSkipAlert(email: CapturedEmail) {
+  return email.subject.includes(" is skipping its scheduled runs: ");
+}
+
+function subjectOf(email: CapturedEmail) {
+  return email.subject;
+}
+
+/**
+ * The workflow's runs once its schedule's fire at `due` has added one, or
+ * else once the fire after it has started, by when the fire at `due` has had
+ * a minute to add its run. A fire that skips its run leaves no other sign.
+ */
+async function runsByTheFireAfter(
+  page: Page,
+  graphID: string,
+  scheduleID: string,
+  due: string,
+) {
+  const fireAfter = Date.parse(due) + 60_000;
+  let runIDs: string[] = [];
+  await expect
+    .poll(
+      async () => {
+        runIDs = await listRunIDsOf(page, graphID);
+        if (runIDs.length > 0) return "a run";
+        const schedule = await readSchedule(page, { graphID }, scheduleID);
+        if (!schedule) return "not listed";
+        return Date.parse(schedule.next_run_time) > fireAfter
+          ? "the fire after it"
+          : "waiting";
+      },
+      {
+        message: `the fire at ${due} should add a run, or be followed by another`,
+        timeout: 170_000,
+        intervals: [2_000],
+      },
+    )
+    .not.toBe("waiting");
+  return runIDs;
+}
+
+async function listRunIDsOf(page: Page, graphID: string) {
+  const response = await page.request.get(
+    `/api/proxy/api/graphs/${graphID}/executions`,
+  );
+  expect(response.ok(), `listing runs: ${response.status()}`).toBe(true);
+  const { executions } = (await response.json()) as {
+    executions: { id: string }[];
+  };
+  return executions.map((run) => run.id);
+}
 
 async function whileSchedulerIsOut(page: Page, check: () => Promise<void>) {
   await page.route(SCHEDULE_READS, (route) =>

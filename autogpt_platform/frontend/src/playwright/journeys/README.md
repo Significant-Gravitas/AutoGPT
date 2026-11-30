@@ -477,7 +477,15 @@ await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
 - `forgetCapturedEmails(address)` empties the address's inbox.
 - **Product email** (Marketplace reviews, Alerts, Briefings) goes only to an
   address its owner has verified, on a plan: journey users have one; verify
-  the address the way `verifyAddress` in `email-journey.spec.ts` does.
+  the address with `verifyAddress(page, email)`.
+- **An Alert waits out a ten-minute debounce** (`ALERT_DEBOUNCE` in
+  `backend/notifications/alerts.py`) before the alert engine's once-a-minute
+  pass emails it, far longer than a journey can wait.
+  `endTheAlertDebounce` (`schedule-skips.ts`) moves a schedule's pending
+  skipped-runs alert back past it, in the stack's database, so the next pass
+  decides about it; then give the email `timeout: ALERT_EMAIL_TIMEOUT_MS`.
+  The engine compares that time with the schedule's runs, so do it only for
+  a schedule that hasn't run.
 - An absence ("no email once it's switched off") needs a sign that the
   sender has worked past it, and none is exact: a skipped notification
   leaves no trace, and the notification queue runs ten handlers at once, so
@@ -488,7 +496,8 @@ await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
 
 They skip against a deployed app, whose email is real.
 `email-journey.spec.ts` checks a password reset and a Marketplace review's
-email this way.
+email this way, and `schedules-journey.spec.ts` a schedule's skipped-runs
+alert.
 
 ### Projects: `hosted` and `selfhost`
 

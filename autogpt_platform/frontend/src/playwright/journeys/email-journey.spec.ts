@@ -15,8 +15,10 @@ import {
   type CapturedEmail,
   capturedEmails,
   emailLink,
+  isEmailVerified,
   QUEUED_EMAIL_TIMEOUT_MS,
   requireCapturedEmail,
+  verifyAddress,
   waitForEmails,
 } from "./fake-postmark";
 import {
@@ -36,14 +38,10 @@ import {
 } from "./marketplace";
 
 // The email the platform sends lands in the stack's fake Postmark, where these
-// read it (fake-postmark.ts). The subjects are backend/notifications/auth.py's
-// and the verdict template's.
+// read it (fake-postmark.ts). The subject is backend/notifications/auth.py's.
 const RESET_SUBJECT = "Reset your AutoGPT Platform password";
-const VERIFY_SUBJECT = "Verify your AutoGPT Platform email";
-// Better Auth's links: /api/auth/reset-password/<token>?callbackURL=… and
-// /api/auth/verify-email?token=…
+// Better Auth's link: /api/auth/reset-password/<token>?callbackURL=…
 const RESET_LINK = /\/api\/auth\/reset-password\/[^/?]+\?/;
-const VERIFY_LINK = /\/api\/auth\/verify-email\?/;
 const LISTING_LINK = /\/marketplace\/agent\//;
 
 type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
@@ -342,39 +340,6 @@ async function sessionEmail(
   } finally {
     await request.dispose();
   }
-}
-
-// Asks for the verification email a signed-in user can, and opens its link.
-async function verifyAddress(page: Page, email: string) {
-  const response = await page.request.post(
-    "/api/auth/send-verification-email",
-    { headers: authHeaders(), data: { email, callbackURL: "/home" } },
-  );
-  expect(
-    response.ok(),
-    `asking for a verification email: ${response.status()}`,
-  ).toBe(true);
-  const [message] = await waitForEmails(email, 1, {
-    matching: (sent) => sent.subject === VERIFY_SUBJECT,
-  });
-  await page.goto(emailLink(message, VERIFY_LINK));
-  await expect(page).toHaveURL(/\/home$/);
-  expect(
-    await isEmailVerified(page),
-    "the address once its verification link is opened",
-  ).toBe(true);
-}
-
-// Read past the session cookie cache, which keeps the user as they signed in.
-async function isEmailVerified(page: Page) {
-  const response = await page.request.get("/api/auth/get-session", {
-    params: { disableCookieCache: "true" },
-  });
-  expect(response.ok(), `reading the session: ${response.status()}`).toBe(true);
-  const session = (await response.json()) as {
-    user?: { emailVerified?: boolean };
-  } | null;
-  return session?.user?.emailVerified;
 }
 
 async function submitListing(page: Page) {
