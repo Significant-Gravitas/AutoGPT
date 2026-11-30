@@ -445,6 +445,37 @@ def test_the_setup_card_the_proof_and_the_readme_give_one_command() -> None:
     assert "`irm -MaximumRedirection 0 ${shellArgument(powerShellScript)} | iex`" in card
 
 
+def _matches(path: str, pattern: str) -> bool:
+    """Whether a workflow's path filter takes `path`, as GitHub reads the
+    pattern: `*` stops at a `/`, and `**` does not."""
+    parts = re.split(r"(\*\*|\*)", pattern)
+    spelled = "".join({"**": ".*", "*": "[^/]*"}.get(part, re.escape(part)) for part in parts)
+    return re.fullmatch(spelled, path) is not None
+
+
+def test_a_change_to_the_setup_card_alone_runs_these_tests() -> None:
+    """They hold the card's command to the scripts, the proof and the
+    README, so the workflow that runs them starts for the card's files as
+    it does for the others."""
+    repository = ROOT.parent
+    workflow = (repository / ".github" / "workflows" / "local-executor-ci.yml").read_text(
+        encoding="utf-8"
+    )
+    filters = re.findall(r"^    paths:\n((?:      .*\n)+)", workflow, re.MULTILINE)
+    # One for a push and one for a pull request, which name the same paths.
+    on_push, on_pull_request = (
+        re.findall(r'^      - "([^"]+)"', listed, re.M) for listed in filters
+    )
+    assert on_push == on_pull_request
+
+    card = sorted(FRONTEND.glob("src/app/**/LocalExecutorSetup/*.ts*"))
+    assert {"helpers.ts", "LocalExecutorSetup.tsx"} <= {path.name for path in card}
+    for changed in (*card, INSTALL_SH, INSTALL_PS1, Path(__file__).resolve()):
+        named = changed.relative_to(repository).as_posix()
+        assert any(_matches(named, pattern) for pattern in on_push), named
+    assert not any(_matches("autogpt_platform/frontend/package.json", each) for each in on_push)
+
+
 @pytest.mark.parametrize("document", _DOCUMENTS)
 def test_the_docs_name_no_option_the_scripts_no_longer_take(document: str) -> None:
     """Computer use is in every download, so there is nothing to ask the

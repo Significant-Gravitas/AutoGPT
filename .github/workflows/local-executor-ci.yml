@@ -14,6 +14,9 @@ on:
       - ".pre-commit-config.yaml" # the Ruff version the lint job runs
       - "local_executor/**"
       - "autogpt_platform/frontend/public/local-pc/**" # the install scripts
+      # The setup card, whose command tests/test_install_scripts.py holds to
+      # the scripts, the proof and the README.
+      - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
@@ -22,6 +25,7 @@ on:
       - ".pre-commit-config.yaml"
       - "local_executor/**"
       - "autogpt_platform/frontend/public/local-pc/**"
+      - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
   workflow_dispatch:
 
 permissions:
