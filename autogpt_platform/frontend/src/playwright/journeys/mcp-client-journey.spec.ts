@@ -160,8 +160,8 @@ test.describe("MCP client journey", () => {
     const graphID = await saveWorkflow(page, "Journey MCP server down");
 
     // Each server answers its handshake, then fails the tool call: the
-    // run's steps must end on their own, well inside the run's timeout.
-    const run = await runInBuilder(page, graphID, 45_000);
+    // run's steps must end on their own, long before a timeout would.
+    const run = await runInBuilder(page, graphID);
     const steps = await stepsByTool(page, graphID, run);
     const errors = {
       unavailable: `MCP tool call failed: HTTP 503 Error: Service Unavailable, Body: ${UNAVAILABLE}`,

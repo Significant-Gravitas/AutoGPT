@@ -96,7 +96,7 @@ export function oneConnection(era: Era, ...requests: string[]) {
 }
 
 /** The node's title: the server's name and the tool's. */
-export function nodeTitle(era: Era, tool: string) {
+function nodeTitle(era: Era, tool: string) {
   const words = tool
     .split("_")
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1));

@@ -250,3 +250,32 @@ export function parseTruncatedOutput(value: string): TruncatedOutput | null {
     preview: match[2].split("\nFull output (")[0].trim(),
   };
 }
+
+// The backend cuts long text short, but a list or object reaches the chat
+// whole, and printing it adds a line per value.
+const PRINTED_VALUE_PREVIEW_CHARS = 10_000;
+
+interface AnswerText {
+  text: string;
+  /** Set when `text` is only the start of the answer. */
+  cut?: { totalChars: number; savedToWorkspace: boolean };
+}
+
+/** The text a result panel shows for an answer that isn't an object: a
+ *  number, a flag or a list as well as text, such as an MCP tool's 42. */
+export function answerText(value: unknown): AnswerText {
+  if (typeof value === "string") {
+    const truncated = parseTruncatedOutput(value);
+    if (!truncated) return { text: value };
+    return {
+      text: truncated.preview,
+      cut: { totalChars: truncated.totalChars, savedToWorkspace: true },
+    };
+  }
+  const text = JSON.stringify(value, null, 2) ?? "";
+  if (text.length <= PRINTED_VALUE_PREVIEW_CHARS) return { text };
+  return {
+    text: text.slice(0, PRINTED_VALUE_PREVIEW_CHARS),
+    cut: { totalChars: text.length, savedToWorkspace: false },
+  };
+}

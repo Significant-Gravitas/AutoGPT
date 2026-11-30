@@ -12,6 +12,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ChainRow } from "./helpers";
 import { CARD, HALF } from "./ResultCards";
 import {
+  answerText,
   asItems,
   asObject,
   displayValue,
@@ -20,7 +21,6 @@ import {
   NOTHING_FOUND,
   humanizeKey,
   inline,
-  parseTruncatedOutput,
   resultItemKey,
   safeHostname,
   str,
@@ -283,28 +283,22 @@ export function KeyValueList({ value }: ValueProps) {
   if (isBlankOutput(value)) return <KeyValueList value={NOTHING_FOUND} />;
   const obj = asObject(value);
   if (!obj || Object.keys(obj).length === 0) {
-    // An answer can be a number, a flag or a list as well as text, such as
-    // an MCP tool's 42.
-    const text =
-      typeof value === "string"
-        ? value
-        : (JSON.stringify(value, null, 2) ?? "");
+    const { text, cut } = answerText(value);
     if (!text.trim()) return null;
-    const truncated = parseTruncatedOutput(text);
     return (
       <div className={`${CARD} w-full rounded-2xl p-3`}>
         <div className="relative">
           <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
-            {truncated?.preview ?? text}
+            {text}
           </p>
-          {truncated && (
+          {cut && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
           )}
         </div>
-        {truncated && (
+        {cut && (
           <p className="mt-2 text-caption-sm leading-inherit text-foreground-subtle">
-            Preview of {truncated.totalChars.toLocaleString()} characters — full
-            output saved to the workspace
+            Preview of {cut.totalChars.toLocaleString()} characters
+            {cut.savedToWorkspace && " — full output saved to the workspace"}
           </p>
         )}
       </div>

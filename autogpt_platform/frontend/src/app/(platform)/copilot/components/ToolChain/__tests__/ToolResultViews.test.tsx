@@ -243,6 +243,40 @@ describe("KeyValueList", () => {
     expect(container.textContent?.replace(/\s+/g, " ").trim()).toBe(expected);
   });
 
+  // The backend cuts long text short but sends a list whole, and printing it
+  // adds a line per value.
+  it("shows the start of a long list and says how long it is", () => {
+    const value = Array.from({ length: 3_000 }, (_, i) => i);
+    const printed = JSON.stringify(value, null, 2);
+    const { container } = render(<KeyValueList value={value} />);
+
+    expect(container.querySelector("p")?.textContent).toBe(
+      printed.slice(0, 10_000),
+    );
+    expect(
+      screen.getByText(
+        `Preview of ${printed.length.toLocaleString()} characters`,
+      ),
+    ).toBeDefined();
+  });
+
+  it("says the rest of output the backend cut short is in the workspace", () => {
+    render(
+      <KeyValueList
+        value={
+          "<tool-output-truncated total_chars=90000>\nthe start\n</tool-output-truncated>"
+        }
+      />,
+    );
+
+    expect(screen.getByText("the start")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Preview of 90,000 characters — full output saved to the workspace",
+      ),
+    ).toBeDefined();
+  });
+
   // An opened result is never a blank panel.
   it.each([["   "], [{}], [[]], [null]])(
     "says nothing was found for a blank %j",
