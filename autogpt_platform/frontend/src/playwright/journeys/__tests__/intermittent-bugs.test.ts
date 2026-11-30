@@ -5,8 +5,11 @@ import {
   sortVisitProblems,
 } from "../intermittent-bugs";
 import { listAppRoutes } from "../route-table";
+import { listExampleBug } from "./example-intermittent-bug";
 
-// #16925's error, as React throws it.
+listExampleBug();
+
+// The example bug's error, as React throws it.
 const HYDRATION_HTML =
   "Minified React error #418; visit https://react.dev/errors/418?args[]=HTML&args[]= for the full message";
 

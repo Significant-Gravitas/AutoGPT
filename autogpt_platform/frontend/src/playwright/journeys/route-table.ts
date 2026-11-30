@@ -109,14 +109,16 @@ const ADMIN_CUT_OFF = 17502;
 const HOME_COMPOSER_WIDE = 17517;
 
 // The admin pages' filters, and their tables' row actions in every state a
-// row can be in, with the pager.
+// row can be in, with the pager. Which ones a page loses depends on its data:
+// Platform Costs' filter row wraps to the content's width, so with no cost
+// data yet its Path select is cut off too.
 const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
   "/admin/diagnostics":
     /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
   "/admin/marketplace":
     /input\S* "Search agents by[^"]*"|button\S* "(Search|All|Preview|Download|Approve|Reject|Revoke|Previous|Next)"|a\S* "Preview"/,
   "/admin/platform-costs":
-    /input#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
+    /(input|select)#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
   "/admin/spending":
     /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
 };
