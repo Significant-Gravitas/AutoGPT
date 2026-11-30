@@ -6191,6 +6191,124 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/collections/import": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Import Csv",
+        "description": "The file's rows written into a new collection or an existing one.",
+        "operationId": "import_collection_csv",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_collection_csv"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ImportResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/collections/import/preview": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Preview Import",
+        "description": "The file's columns with a guessed type each, and its first rows.",
+        "operationId": "preview_collection_import",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_preview_collection_import"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ImportPreview" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/collections/keep": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Keep Table",
+        "description": "A table Otto showed, kept as a new collection.",
+        "operationId": "keep_table_as_collection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/KeepTable" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ImportResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/collections/runs/{run_id}/rows": {
       "get": {
         "tags": ["collections"],
@@ -6564,10 +6682,10 @@
                 { "type": "string", "maxLength": 120 },
                 { "type": "null" }
               ],
-              "description": "One writer, or a kind: user, otto, expert, workflow or rule.",
+              "description": "One writer, or a kind: user, import, otto, expert, workflow or rule.",
               "title": "Writer"
             },
-            "description": "One writer, or a kind: user, otto, expert, workflow or rule."
+            "description": "One writer, or a kind: user, import, otto, expert, workflow or rule."
           },
           {
             "name": "cursor",
@@ -17533,6 +17651,63 @@
         }
       }
     },
+    "/api/pages/{page_id}/sections/{index}/keep": {
+      "post": {
+        "tags": ["pages"],
+        "summary": "Keep Page Result Table",
+        "description": "Every row of a table the section's latest result shows, kept as a new\ncollection.",
+        "operationId": "keep_page_result_table",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "page_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Page Id" }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 0,
+              "title": "Index"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/KeepResultTable" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ImportResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/platform-config": {
       "get": {
         "tags": ["platform-config"],
@@ -24465,6 +24640,19 @@
         "required": ["option", "rows", "total"],
         "title": "BoardColumn"
       },
+      "Body_import_collection_csv": {
+        "properties": {
+          "file": { "type": "string", "format": "binary", "title": "File" },
+          "settings": {
+            "type": "string",
+            "maxLength": 20000,
+            "title": "Settings"
+          }
+        },
+        "type": "object",
+        "required": ["file", "settings"],
+        "title": "Body_import_collection_csv"
+      },
       "Body_patchOauthUpdateAppStatus": {
         "properties": {
           "is_active": {
@@ -24667,6 +24855,21 @@
         "type": "object",
         "required": ["file"],
         "title": "Body_postV2Upload submission media"
+      },
+      "Body_preview_collection_import": {
+        "properties": {
+          "file": { "type": "string", "format": "binary", "title": "File" },
+          "collection_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Collection Id"
+          }
+        },
+        "type": "object",
+        "required": ["file"],
+        "title": "Body_preview_collection_import"
       },
       "Body_uploadCopilotSkillPackage": {
         "properties": {
@@ -33033,6 +33236,79 @@
         "required": ["alerted"],
         "title": "ImpersonationNotifyResponse"
       },
+      "ImportColumn": {
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "type": { "$ref": "#/components/schemas/FieldType" },
+          "options": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Options"
+          },
+          "unit": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Unit"
+          },
+          "field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Field"
+          }
+        },
+        "type": "object",
+        "required": ["name", "type"],
+        "title": "ImportColumn"
+      },
+      "ImportPreview": {
+        "properties": {
+          "columns": {
+            "items": { "$ref": "#/components/schemas/ImportColumn" },
+            "type": "array",
+            "title": "Columns"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": { "type": "string" },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "total": { "type": "integer", "title": "Total" },
+          "key_candidates": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Key Candidates"
+          },
+          "key_field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Key Field"
+          }
+        },
+        "type": "object",
+        "required": ["columns", "rows", "total"],
+        "title": "ImportPreview"
+      },
+      "ImportResult": {
+        "properties": {
+          "collection": { "$ref": "#/components/schemas/CollectionInfo" },
+          "added": { "type": "integer", "title": "Added", "default": 0 },
+          "updated": { "type": "integer", "title": "Updated", "default": 0 },
+          "held": { "type": "integer", "title": "Held", "default": 0 },
+          "skipped": { "type": "integer", "title": "Skipped", "default": 0 },
+          "skipped_rows": {
+            "items": { "$ref": "#/components/schemas/SkippedRow" },
+            "type": "array",
+            "title": "Skipped Rows"
+          },
+          "stopped": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Stopped"
+          }
+        },
+        "type": "object",
+        "required": ["collection"],
+        "title": "ImportResult"
+      },
       "IngestionDrainStatus": {
         "type": "string",
         "enum": ["not_applied", "unknown", "drained", "skipped", "timed_out"],
@@ -33298,6 +33574,59 @@
         "required": ["job_id", "user_id", "kind", "state", "started_at"],
         "title": "JobTriggerResponse",
         "description": "202 response from a fire-and-forget admin trigger.\n\nFrontend captures ``job_id`` and polls ``GET .../{job_id}`` for\nprogress. ``state`` is always ``\"queued\"`` at this point — the\nscheduler picks the job up within sub-second and flips it to\n``running``."
+      },
+      "KeepResultTable": {
+        "properties": {
+          "block": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Block",
+            "description": "The table's place in the section."
+          },
+          "run_id": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Run Id",
+            "description": "The run the page shows."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": ["block", "run_id", "name"],
+        "title": "KeepResultTable"
+      },
+      "KeepTable": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "columns": {
+            "items": { "type": "string" },
+            "type": "array",
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Columns"
+          },
+          "rows": {
+            "items": { "items": {}, "type": "array" },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": ["name", "columns", "rows"],
+        "title": "KeepTable"
       },
       "LearnedFact": {
         "properties": {
@@ -41863,6 +42192,15 @@
           "description"
         ],
         "title": "SkillVersionSummary"
+      },
+      "SkippedRow": {
+        "properties": {
+          "line": { "type": "integer", "title": "Line" },
+          "reason": { "type": "string", "title": "Reason" }
+        },
+        "type": "object",
+        "required": ["line", "reason"],
+        "title": "SkippedRow"
       },
       "SkippedWebhookPreset": {
         "properties": {

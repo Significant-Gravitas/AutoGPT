@@ -119,6 +119,13 @@ A rule never runs on a change its own run made, and a chain of rules, each runni
 - **Counted per:** rule over the last hour and the last 24 hours, and account over the last hour.
 - Not configurable.
 
+### Collection imports
+
+A CSV file you import into a collection can be up to 5 MB, with up to 5,000 rows and 30 columns; a larger one is refused with the limit named, so split it and import the parts. A table you keep as a collection from a page's latest result keeps up to 5,000 rows. Imported rows count toward the collection's row limit like any other. An import writes in batches of 500 rows, so when the collection fills part way the batches written before keep their rows, the batch that reached the limit writes none, and the import says why it stopped. An import starts no collection rules.
+
+- **Counted per:** file or table.
+- Not configurable.
+
 ### Generated workflow images
 
 The Platform generates a picture for each workflow you add to your library, sub-workflows included, and for a marketplace listing when you ask it to. It generates up to 25 a day.

@@ -10,6 +10,7 @@ import NextLink from "next/link";
 import { useParams } from "next/navigation";
 import { getExportCollectionUrl } from "@/app/api/__generated__/endpoints/collections/collections";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
+import { ImportCSV } from "../components/ImportCSV/ImportCSV";
 import { RecomputingNote } from "../components/RecomputingNote";
 import { columnsOf } from "../components/RowView/helpers";
 import { DeletedRowsPanel } from "./components/DeletedRowsPanel/DeletedRowsPanel";
@@ -67,7 +68,11 @@ function CollectionView() {
             </Text>
           ) : null}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <ImportCSV
+            collectionID={collection.id}
+            collectionName={collection.name}
+          />
           <Button
             size="small"
             variant="outline"

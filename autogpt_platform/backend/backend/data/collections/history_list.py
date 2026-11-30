@@ -17,11 +17,11 @@ from backend.data.db import query_raw_with_schema
 
 from . import history, paging
 from .fields import FieldSet, stored_fields
-from .model import OTTO, OWNER, RowChange, Writer, graph_of
+from .model import IMPORTED, OTTO, OWNER, RowChange, Writer, graph_of
 from .undo import still_held
 from .undo_model import MAX_HISTORY_PAGE, HistoryPage, WriterName
 
-WRITER_KINDS = ("user", "otto", "expert", "workflow", "rule")
+WRITER_KINDS = ("user", "import", "otto", "expert", "workflow", "rule")
 # Writers named in the filter are read from this many newest changes.
 WRITERS_SCANNED = 5_000
 
@@ -105,7 +105,7 @@ async def writers(user_id: str, collection_id: str) -> list[WriterName]:
 
 
 async def _names(user_id: str, writers: list[Writer]) -> dict[Writer, str]:
-    named: dict[Writer, str] = {OWNER: "You", OTTO: "Otto"}
+    named: dict[Writer, str] = {OWNER: "You", IMPORTED: "Your import", OTTO: "Otto"}
     experts = [w.removeprefix("expert:") for w in writers if w.startswith("expert:")]
     rules = [w.removeprefix("rule:") for w in writers if w.startswith("rule:")]
     graphs = [g for w in writers if (g := graph_of(w))]
@@ -128,7 +128,7 @@ async def _names(user_id: str, writers: list[Writer]) -> dict[Writer, str]:
 
 
 def _writer_filter(writer: str) -> Any:
-    if writer in (OWNER, OTTO):
+    if writer in (OWNER, IMPORTED, OTTO):
         return writer
     if writer in WRITER_KINDS:
         return {"startswith": f"{writer}:"}

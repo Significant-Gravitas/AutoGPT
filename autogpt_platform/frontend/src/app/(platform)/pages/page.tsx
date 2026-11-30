@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import { CollectionsList } from "@/app/(platform)/collections/components/CollectionsList/CollectionsList";
+import { ImportCSV } from "@/app/(platform)/collections/components/ImportCSV/ImportCSV";
 import {
   TabsLine,
   TabsLineContent,
@@ -47,9 +48,12 @@ function PagesListPage() {
       </TabsLineContent>
       <TabsLineContent value="collections">
         <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:p-6">
-          <Text variant="h2" as="h1">
-            Collections
-          </Text>
+          <header className="flex flex-wrap items-center justify-between gap-3">
+            <Text variant="h2" as="h1">
+              Collections
+            </Text>
+            <ImportCSV />
+          </header>
           <CollectionsList />
         </main>
       </TabsLineContent>

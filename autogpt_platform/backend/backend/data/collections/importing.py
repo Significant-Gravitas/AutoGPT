@@ -1,0 +1,375 @@
+"""Getting rows in from outside: a CSV file, or a table Otto or a workflow
+showed. Each column's type is guessed from its values, and for a file the owner
+can change it before anything is written."""
+
+import csv
+import io
+import json
+import re
+from typing import Any
+
+from pydantic import BaseModel
+
+from backend.util.csv_delimiter import guess_delimiter
+
+from . import db
+from .fields import FieldSet, check_row_size, infer_type
+from .import_model import (
+    IMPORT_BATCH,
+    IMPORTABLE,
+    MAX_IMPORT_BYTES,
+    MAX_IMPORT_ROWS,
+    PREVIEW_ROWS,
+    ImportColumn,
+    ImportPreview,
+    ImportResult,
+    ImportSettings,
+    SkippedRow,
+)
+from .model import (
+    IMPORTED,
+    MAX_FIELD_NAME_CHARS,
+    MAX_FIELDS,
+    MAX_OPTIONS,
+    CollectionError,
+    CollectionInfo,
+    CollectionNotFoundError,
+    FieldSpec,
+    FieldType,
+)
+from .schema import SchemaChange
+
+# The export puts a ' before a cell a spreadsheet would run as a formula.
+_GUARDED = ("=", "+", "-", "@", "\t", "\r")
+_NUMBER = re.compile(
+    r"(?P<unit>[$€£])?\s*(?P<n>-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|-?\.\d+)\s*(?P<pct>%)?"
+)
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_TRUE, _FALSE = {"true", "yes"}, {"false", "no"}
+_MAX_OPTION_CHARS = 60
+_MAX_CHOICE_CHARS = 100
+SKIPPED_SHOWN = 5
+
+
+class ParsedCsv(BaseModel):
+    columns: list[str]
+    rows: list[list[str]]
+
+
+async def preview(user_id: str, raw: bytes, collection_id: str | None) -> ImportPreview:
+    parsed = parse_csv(raw)
+    existing = await _existing(user_id, collection_id)
+    fields = FieldSet(existing.fields) if existing else None
+    columns = [
+        _column(name, [row[i] for row in parsed.rows], fields)
+        for i, name in enumerate(parsed.columns)
+    ]
+    return ImportPreview(
+        columns=columns,
+        rows=[dict(zip(parsed.columns, row)) for row in parsed.rows[:PREVIEW_ROWS]],
+        total=len(parsed.rows),
+        key_candidates=[
+            name
+            for i, name in enumerate(parsed.columns)
+            if _could_be_key([row[i] for row in parsed.rows])
+        ],
+        key_field=existing.key_field if existing else None,
+    )
+
+
+async def import_csv(
+    user_id: str, raw: bytes, settings: ImportSettings
+) -> ImportResult:
+    """The file's rows written as the owner's: into a new collection with the
+    chosen types and key, or into an existing one, updating the rows whose key
+    matches. An empty cell never clears a value, and a row that doesn't fit is
+    skipped and counted."""
+    parsed = parse_csv(raw)
+    chosen = {c.name: c.type for c in settings.columns}
+    columns = [
+        _column(name, [row[i] for row in parsed.rows], None, chosen.get(name))
+        for i, name in enumerate(parsed.columns)
+    ]
+    if settings.collection_id:
+        info = await _into_existing(user_id, settings.collection_id, columns)
+    else:
+        info = await _new(user_id, settings, columns, parsed)
+    return await _write(user_id, info, columns, parsed)
+
+
+async def keep_table(
+    user_id: str, name: str, headers: list[str], rows: list[list[Any]]
+) -> ImportResult:
+    """A shown table as a new collection, each column's type guessed."""
+    if len(rows) > MAX_IMPORT_ROWS:
+        raise CollectionError(
+            f"That table has {len(rows):,} rows; a collection keeps {MAX_IMPORT_ROWS:,} at a time"
+        )
+    parsed = ParsedCsv(
+        columns=_names(headers),
+        rows=[_padded([_text(cell) for cell in row], len(headers)) for row in rows],
+    )
+    columns = [
+        _column(column, [row[i] for row in parsed.rows], None)
+        for i, column in enumerate(parsed.columns)
+    ]
+    info = await db.create_collection(user_id, name, [_spec(c) for c in columns])
+    return await _write(user_id, info, columns, parsed)
+
+
+def parse_csv(raw: bytes) -> ParsedCsv:
+    if len(raw) > MAX_IMPORT_BYTES:
+        raise CollectionError(
+            f"A CSV file can be up to {MAX_IMPORT_BYTES // (1024 * 1024)} MB"
+        )
+    text = _decode(raw)
+    lines = _rows(text, ",")
+    if lines and len(lines[0]) < 2 and (other := guess_delimiter(text, ",")):
+        lines = _rows(text, other)
+    if len(lines) < 2:
+        raise CollectionError("That file has no rows under its header row")
+    header, body = lines[0], lines[1:]
+    if len(header) > MAX_FIELDS:
+        raise CollectionError(
+            f"That file has {len(header)} columns; a collection takes {MAX_FIELDS}"
+        )
+    if len(body) > MAX_IMPORT_ROWS:
+        raise CollectionError(
+            f"That file has {len(body):,} rows; an import takes {MAX_IMPORT_ROWS:,} at a time"
+        )
+    columns = _names(header)
+    rows = [_padded([_unguarded(c) for c in row], len(columns)) for row in body]
+    return ParsedCsv(columns=columns, rows=rows)
+
+
+def guess(name: str, values: list[str]) -> ImportColumn:
+    """The type every non-empty value fits, most specific first."""
+    filled = [v.strip() for v in values if v.strip()]
+    if not filled:
+        return ImportColumn(name=name, type=FieldType.TEXT)
+    numbers = [_NUMBER.fullmatch(v) for v in filled]
+    if all(numbers):
+        units = {m["unit"] or ("%" if m["pct"] else None) for m in numbers if m}
+        unit = units.pop() if len(units) == 1 else None
+        return ImportColumn(name=name, type=FieldType.NUMBER, unit=unit)
+    if all(v.casefold() in _TRUE | _FALSE for v in filled):
+        return ImportColumn(name=name, type=FieldType.CHECKBOX)
+    for kind in (FieldType.DATE, FieldType.URL):
+        if all(infer_type(v) is kind for v in filled):
+            return ImportColumn(name=name, type=kind)
+    if all(_EMAIL.fullmatch(v) for v in filled):
+        return ImportColumn(name=name, type=FieldType.EMAIL)
+    distinct = list(dict.fromkeys(filled))
+    if (
+        len(distinct) <= MAX_OPTIONS
+        and len(filled) >= 2 * len(distinct)
+        and all(len(v) <= _MAX_OPTION_CHARS for v in distinct)
+    ):
+        return ImportColumn(name=name, type=FieldType.SELECT, options=distinct)
+    return ImportColumn(name=name, type=FieldType.TEXT)
+
+
+def typed(column: ImportColumn, text: str) -> Any:
+    """A cell's text as the value its column's field takes; None when empty."""
+    clean = text.strip()
+    if not clean:
+        return None
+    if column.type is FieldType.NUMBER and (m := _NUMBER.fullmatch(clean)):
+        number = float(m["n"].replace(",", ""))
+        return int(number) if number.is_integer() else number
+    if column.type is FieldType.CHECKBOX and clean.casefold() in _TRUE | _FALSE:
+        return clean.casefold() in _TRUE
+    return clean
+
+
+async def _existing(user_id: str, collection_id: str | None) -> CollectionInfo | None:
+    if not collection_id:
+        return None
+    found = await db.get_collection(user_id, collection_id)
+    if found is None:
+        raise CollectionNotFoundError("That collection is no longer available")
+    return found
+
+
+def _column(
+    name: str,
+    values: list[str],
+    fields: FieldSet | None,
+    chosen: FieldType | None = None,
+) -> ImportColumn:
+    field = fields.find(name) if fields else None
+    if field is not None:
+        return ImportColumn(
+            name=name,
+            type=field.type,
+            options=list(field.options or []),
+            unit=field.unit,
+            field=field.name,
+        )
+    if chosen is not None and chosen not in IMPORTABLE:
+        raise CollectionError(f"A column can't be imported as a {chosen.value} field")
+    guessed = guess(name, values)
+    if chosen is None or chosen is guessed.type:
+        return guessed
+    if chosen is FieldType.SELECT:
+        options = list(dict.fromkeys(v.strip() for v in values if v.strip()))
+        if len(options) > MAX_OPTIONS or any(
+            len(o) > _MAX_CHOICE_CHARS for o in options
+        ):
+            raise CollectionError(
+                f"'{name}' has more than {MAX_OPTIONS} different values, or one over "
+                f"{_MAX_CHOICE_CHARS} characters, so it can't be a choice field"
+            )
+        return ImportColumn(name=name, type=chosen, options=options)
+    return ImportColumn(name=name, type=chosen)
+
+
+async def _into_existing(
+    user_id: str, collection_id: str, columns: list[ImportColumn]
+) -> CollectionInfo:
+    info = await _existing(user_id, collection_id)
+    assert info is not None
+    fields = FieldSet(info.fields)
+    for column in columns:
+        if (field := fields.find(column.name)) is not None:
+            column.field, column.type = field.name, field.type
+    new = [_spec(c) for c in columns if c.field is None]
+    if not new:
+        return info
+    return await db.change_schema(user_id, info.id, SchemaChange(add_fields=new))
+
+
+async def _new(
+    user_id: str,
+    settings: ImportSettings,
+    columns: list[ImportColumn],
+    parsed: ParsedCsv,
+) -> CollectionInfo:
+    if not settings.name or not settings.name.strip():
+        raise CollectionError("Give the new collection a name")
+    if settings.key is not None:
+        if settings.key not in parsed.columns:
+            raise CollectionError(f"The file has no column '{settings.key}'")
+        index = parsed.columns.index(settings.key)
+        if not _could_be_key([row[index] for row in parsed.rows]):
+            raise CollectionError(
+                f"'{settings.key}' is empty or repeated in some rows, so it can't name each row"
+            )
+    return await db.create_collection(
+        user_id, settings.name.strip(), [_spec(c) for c in columns], settings.key
+    )
+
+
+async def _write(
+    user_id: str, info: CollectionInfo, columns: list[ImportColumn], parsed: ParsedCsv
+) -> ImportResult:
+    fields = FieldSet(info.fields)
+    targets = [fields.find(c.field or c.name) for c in columns]
+    key = info.key_field
+    rows: list[dict[str, Any]] = []
+    skipped: list[SkippedRow] = []
+    for line, row in enumerate(parsed.rows, start=2):
+        values = {
+            field.name: typed(column, text)
+            for column, field, text in zip(columns, targets, row)
+            if field is not None and not field.formula and text.strip()
+        }
+        reason = _refusal(fields, values, key)
+        if reason:
+            skipped.append(SkippedRow(line=line, reason=reason))
+        elif values:
+            rows.append(values)
+    result = ImportResult(
+        collection=info, skipped=len(skipped), skipped_rows=skipped[:SKIPPED_SHOWN]
+    )
+    for start in range(0, len(rows), IMPORT_BATCH):
+        try:
+            written = await db.write_rows(
+                user_id,
+                info.id,
+                rows[start : start + IMPORT_BATCH],
+                writer=IMPORTED,
+                match_on_key=key is not None,
+                create=False,
+            )
+        except CollectionError as error:
+            result.stopped = str(error)
+            break
+        result.collection = written.collection
+        result.added += written.added
+        result.updated += written.updated
+        result.held += sum(written.held.values())
+    return result
+
+
+def _refusal(fields: FieldSet, values: dict[str, Any], key: str | None) -> str | None:
+    if key is not None and values.get(key) is None:
+        return f"It has no {key}"
+    try:
+        check_row_size(fields.coerce_row(values, grow=False))
+    except CollectionError as error:
+        return str(error)
+    return None
+
+
+def _spec(column: ImportColumn) -> FieldSpec:
+    return FieldSpec(
+        name=column.name,
+        type=column.type,
+        options=list(column.options),
+        unit=column.unit,
+    )
+
+
+def _could_be_key(values: list[str]) -> bool:
+    clean = [v.strip().casefold() for v in values]
+    return all(clean) and len(set(clean)) == len(clean)
+
+
+def _decode(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def _rows(text: str, delimiter: str) -> list[list[str]]:
+    try:
+        return [
+            row
+            for row in csv.reader(io.StringIO(text), delimiter=delimiter)
+            if any(cell.strip() for cell in row)
+        ]
+    except csv.Error as error:
+        raise CollectionError(f"That file isn't a CSV this can read: {error}") from None
+
+
+def _names(header: list[str]) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(header):
+        base = raw.strip()[:MAX_FIELD_NAME_CHARS] or f"column {index + 1}"
+        name, n = base, 2
+        while name.casefold() in seen:
+            name, n = f"{base[: MAX_FIELD_NAME_CHARS - 4]} {n}", n + 1
+        seen.add(name.casefold())
+        names.append(name)
+    return names
+
+
+def _padded(row: list[str], width: int) -> list[str]:
+    return (row + [""] * width)[:width]
+
+
+def _unguarded(cell: str) -> str:
+    return cell[1:] if cell[:1] == "'" and cell[1:2] in _GUARDED else cell
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float, str)):
+        return str(value)
+    return json.dumps(value, ensure_ascii=False)

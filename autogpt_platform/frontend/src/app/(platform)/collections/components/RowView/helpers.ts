@@ -43,6 +43,7 @@ export function rowTitle(
 /** Who wrote a value, a note or a change, as the owner reads it. */
 export function writerLabel(writer: string) {
   if (writer === "user") return "You";
+  if (writer === "import") return "Your import";
   if (writer === "otto") return "Otto";
   if (writer.startsWith("expert:")) return "Your expert";
   if (writer.startsWith("rule:")) return "A rule";

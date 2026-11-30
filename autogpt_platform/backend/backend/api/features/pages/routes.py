@@ -1,13 +1,15 @@
 from typing import Annotated
 
 import autogpt_libs.auth as autogpt_auth_lib
-from fastapi import APIRouter, Path, Query, Response, Security
+from fastapi import APIRouter, Depends, Path, Query, Response, Security
 from pydantic import BaseModel, Field
 
+from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.collections.import_model import ImportResult
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from . import db, service
+from . import db, keep, service
 from .resolved import ResolvedPage
 from .service import PageListItem
 
@@ -90,6 +92,25 @@ async def remove_page_section(
 ) -> ResolvedPage:
     await _require_flag(user_id)
     return await service.remove_section(user_id, page_id, index)
+
+
+@router.post(
+    "/{page_id}/sections/{index}/keep",
+    operation_id="keep_page_result_table",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def keep_page_result_table(
+    body: keep.KeepResultTable,
+    page_id: PageID,
+    index: int = Path(ge=0, le=20),
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> ImportResult:
+    """Every row of a table the section's latest result shows, kept as a new
+    collection."""
+    await _require_flag(user_id)
+    if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
+        raise NotFoundError("Not found")
+    return await keep.keep_result_table(user_id, page_id, index, body)
 
 
 @router.post("/{page_id}/restore", operation_id="restore_page")

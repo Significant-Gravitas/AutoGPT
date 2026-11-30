@@ -4,7 +4,7 @@ concurrently, and one that fails comes back as a notice, never as empty."""
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -401,15 +401,10 @@ def resolve_result(
     }
     if run is None:
         return PageLatestResult(**base)
-    latest = {name: values[-1] for name, values in run.outputs.items() if values}
     blocks: list[Any] = []
     row_runs: list[RowRun] = []
     shown: set[str] = set()
-    for card in section.cards:
-        built = _card_block(card, latest)
-        if built is None:
-            continue
-        block, rows = built
+    for card, block, rows in _built_cards(section, _latest_outputs(run)):
         if isinstance(card, TableCard) and card.row_action:
             target = sources.workflows.get(card.row_action.workflow)
             if target is not None:
@@ -425,6 +420,43 @@ def resolve_result(
         row_runs=row_runs,
         other_outputs={k: v for k, v in run.outputs.items() if k not in shown},
     )
+
+
+def result_table(
+    section: LatestResultSection, run: GraphExecution, block: int
+) -> tuple[list[str], list[list[Any]]] | None:
+    """The columns and every row of the table *section* shows at *block* for
+    *run*, where the page shows only the first rows; None if it is no table."""
+    latest = _latest_outputs(run)
+    built = list(_built_cards(section, latest))
+    if block >= len(built) or not isinstance(card := built[block][0], TableCard):
+        return None
+    rows = _as_list(latest[card.output])
+    return [column.label for column in card.columns], [
+        [_kept_cell(row, column.key) for column in card.columns] for row in rows
+    ]
+
+
+def _built_cards(
+    section: LatestResultSection, latest: dict[str, Any]
+) -> Iterator[tuple[Card, Any, list[Any]]]:
+    """Each card with the block it builds, skipping those whose value doesn't fit,
+    so a block's index is its place on the page."""
+    for card in section.cards:
+        built = _card_block(card, latest)
+        if built is not None:
+            yield card, *built
+
+
+def _latest_outputs(run: GraphExecution) -> dict[str, Any]:
+    return {name: values[-1] for name, values in run.outputs.items() if values}
+
+
+def _kept_cell(row: Any, key: str | None) -> Any:
+    try:
+        return _cell(row, key)
+    except (KeyError, TypeError, IndexError):
+        return None
 
 
 async def _recent_runs(
