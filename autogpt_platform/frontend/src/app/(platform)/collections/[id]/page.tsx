@@ -186,6 +186,7 @@ function CollectionRows({
           sort={query.spec.sort ?? null}
           readOnly={false}
           selectable
+          keyField={collection.key_field}
         />
       ) : (
         <ViewSection collectionID={collection.id} spec={query.spec} />

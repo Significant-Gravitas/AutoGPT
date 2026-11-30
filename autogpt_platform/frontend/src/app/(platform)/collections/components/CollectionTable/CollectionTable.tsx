@@ -34,6 +34,8 @@ interface Props {
   readOnly: boolean;
   /** A tick per row, and actions on the ticked rows together. */
   selectable?: boolean;
+  /** Left out of "Set a field…": one value on many rows can't stay unique. */
+  keyField?: string | null;
   buttons?: PageButton[];
   /** Absent where nothing runs, as in a chat preview. */
   onRunStarted?(libraryAgentID: string, runID: string): void;
@@ -50,6 +52,7 @@ export function CollectionTable({
   sort = null,
   readOnly,
   selectable = false,
+  keyField = null,
   buttons = [],
   onRunStarted,
 }: Props) {
@@ -124,7 +127,10 @@ export function CollectionTable({
         )}
       </div>
       {selectable && table.selection.selected.length ? (
-        <BulkBar columns={columns} selection={table.selection} />
+        <BulkBar
+          columns={columns.filter((column) => column.field !== keyField)}
+          selection={table.selection}
+        />
       ) : null}
       {adding ? (
         <NewRowForm

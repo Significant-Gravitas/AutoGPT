@@ -304,7 +304,10 @@ test("ticked rows get one field set, then are deleted after asking", async () =>
   );
   expect(bar.getByText("2 rows selected")).toBeDefined();
   await userEvent.click(bar.getByRole("button", { name: "Set a field…" }));
-  await choose("Field", "status");
+  fireEvent.click(screen.getByRole("combobox", { name: "Field" }));
+  await screen.findByRole("option", { name: "amount" });
+  expect(screen.queryByRole("option", { name: "invoice" })).toBeNull();
+  fireEvent.click(screen.getByRole("option", { name: "status" }));
   await choose("Value", "Paid");
   await userEvent.click(screen.getByRole("button", { name: "Set on 2 rows" }));
   await waitFor(() =>
