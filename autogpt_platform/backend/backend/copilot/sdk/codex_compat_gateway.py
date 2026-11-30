@@ -143,6 +143,9 @@ class _Replay(_GatewayState):
     body: bytes
     streamed: bool
     expires_at: float
+    # The failure the response named, so a replay of an error stream leaves
+    # the turn the same reason the first answer did.
+    failure: ProviderFailure | None = None
 
 
 class _Conversation(_GatewayState):
@@ -511,6 +514,8 @@ class CodexAnthropicGateway:
                 "invalid_request_error",
                 "This tool-result request was already accepted",
             )
+        # The replayed answer is this request's answer, failure included.
+        self.last_failure = replay.failure
         if not replay.streamed:
             return web.Response(
                 status=replay.status,
@@ -771,7 +776,7 @@ class CodexAnthropicGateway:
                     },
                 },
             )
-            await self._write_boundary(sink, conversation, first)
+            failure = await self._write_boundary(sink, conversation, first)
             await sink.write_eof()
         except asyncio.CancelledError:
             if conversation.task is not None:
@@ -788,6 +793,7 @@ class CodexAnthropicGateway:
                     body=body,
                     streamed=True,
                     expires_at=_now() + _REPLAY_TTL_SECONDS,
+                    failure=failure,
                 ),
             )
         return response
@@ -797,7 +803,8 @@ class CodexAnthropicGateway:
         sink: _SseSink,
         conversation: _Conversation,
         first: _ConversationEvent,
-    ) -> None:
+    ) -> ProviderFailure | None:
+        """Write events up to the next boundary; the failure it named, if any."""
         index = 0
         text_open = False
         emitted_text = False
@@ -888,7 +895,7 @@ class CodexAnthropicGateway:
                         },
                     },
                 )
-                return
+                return failure
             else:
                 await _write_sse(
                     sink,
