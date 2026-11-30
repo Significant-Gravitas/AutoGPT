@@ -263,12 +263,15 @@
     try {
         $hadInstall = Test-Path -LiteralPath $installed
         # In place already: unpacked from this same archive, with its driver
-        # still there, and it starts.
+        # still there, and it starts. $now is what the install says of
+        # itself, from its place.
         $inPlace = $false
+        $now = $null
         if ($hadInstall -and (Test-Path -LiteralPath (Join-Path $installed $Driver) -PathType Leaf)) {
             $recorded = "$(Get-Content -LiteralPath (Join-Path $installed $InstalledFrom) -TotalCount 1 -ErrorAction SilentlyContinue)"
             if ($recorded -ceq $from) {
-                $inPlace = (Get-Answer $shim).Started
+                $now = Get-Answer $shim
+                $inPlace = $now.Started
             }
         }
 
@@ -339,8 +342,31 @@
                     throw "$Failed the install in $installed could not be replaced, and nothing has changed ($reason). Windows refuses this while a program is running from that folder: stop the executor (Ctrl+C in the window it runs in, and if a scheduled task starts it, schtasks /End /TN `"\AutoGPT\Shim`"), then run the command again."
                 }
             }
+            $problem = ''
+            $advice = "Check the folder's permissions and that the disk is not full, then run the command again."
             $reason = Move-Folder $fresh $installed
             if ($reason) {
+                $problem = "could not put the Local PC executor into $installed ($reason)"
+            }
+            else {
+                # A build that is in place and does not start from there is
+                # one that could not be put in place. It comes out again, so
+                # that the install that was there can go back.
+                $now = Get-Answer $shim
+                if (-not $now.Started) {
+                    $problem = "the Local PC executor was put into $installed and does not start from there (`"autogpt-shim --version`" said `"$($now.Said)`"), so it was taken out again"
+                    $advice = "Run the command again, or install with pipx instead: $ManualInstall"
+                    $reason = Move-Folder $installed (Join-Path $work 'rejected')
+                    if ($reason) {
+                        $state = 'That build is what is in place now'
+                        if ($hadInstall) {
+                            $state = 'That build is what is in place now, and the install that was there is not'
+                        }
+                        throw "$Failed the Local PC executor was put into $installed and does not start from there (`"autogpt-shim --version`" said `"$($now.Said)`"), and it could not be taken out again ($reason). $state. $advice"
+                    }
+                }
+            }
+            if ($problem) {
                 $state = 'Nothing was installed'
                 if ($hadInstall) {
                     $state = 'The install that was there is back in place'
@@ -348,13 +374,8 @@
                         $state = 'The install that was there could not be put back either, so none is in place now'
                     }
                 }
-                throw "$Failed could not put the Local PC executor into $installed ($reason). $state. Check the folder's permissions and that the disk is not full, then run the command again."
+                throw "$Failed $problem. $state. $advice"
             }
-        }
-
-        $now = Get-Answer $shim
-        if (-not $now.Started) {
-            throw "$Failed the Local PC executor was installed but does not start: `"$shim --version`" said `"$($now.Said)`". Run the command again, or install with pipx instead: $ManualInstall"
         }
 
         # For this window, and in the registry for new ones.

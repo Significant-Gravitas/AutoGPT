@@ -1046,6 +1046,81 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
         install.expect_tidy()
 
 
+# A program that starts from a run's working folder and from nowhere else:
+# what a rule of the computer that allows programs by their folder makes of
+# a build. In C#, which every Windows can compile.
+_STARTS_ONLY_IN_A_WORKING_FOLDER = r"""
+class StandIn
+{
+    static int Main()
+    {
+        string here = System.Reflection.Assembly.GetExecutingAssembly().Location;
+        if (here.Contains("\\.install."))
+        {
+            System.Console.WriteLine("autogpt-shim 0.0.0");
+            return 0;
+        }
+        System.Console.Error.WriteLine("it does not start from here");
+        return 1;
+    }
+}
+"""
+
+
+def starts_only_in_a_working_folder(folder: Path) -> bytes:
+    """That program, compiled with the C# compiler Windows comes with."""
+    folder.mkdir()
+    source, program = folder / "stand-in.cs", folder / "stand-in.exe"
+    source.write_text(_STARTS_ONLY_IN_A_WORKING_FOLDER, encoding="ascii")
+    windows = Path(os.environ.get("WINDIR") or r"C:\Windows")
+    compilers = sorted((windows / "Microsoft.NET" / "Framework64").glob("v4*/csc.exe"))
+    if not compilers:
+        raise SystemExit(f"NOT PROVED: {windows} has a C# compiler to make a stand-in with")
+    made = subprocess.run(
+        [str(compilers[-1]), "/nologo", "/target:exe", f"/out:{program}", str(source)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if made.returncode != 0 or not program.is_file():
+        raise SystemExit(
+            f"NOT PROVED: the stand-in compiles ({made.stdout[-600:]} {made.stderr[-600:]})"
+        )
+    return program.read_bytes()
+
+
+def prove_a_build_that_does_not_start_in_place_is_taken_out(
+    address: str, install: Install, there: Build, scratch: Path
+) -> None:
+    """Windows. The script runs a build from where it unpacked it before it
+    touches the install, and again from the install's place. One that
+    starts from the first and not from the second comes out again, and the
+    install that was there goes back."""
+    program = starts_only_in_a_working_folder(scratch / "stand-in-program")
+    archive = stand_in_build(scratch / "starts-elsewhere", there, program=program, driver=True)
+    given = {ARCHIVE_SETTING: str(archive)}
+
+    with stage("A build that does not start from the install's place is taken out again"):
+        fresh = Install(install.terminal.at_home(scratch / "taken-out"))
+        status, said = fresh.terminal.having(**given).install(address)
+        expect_refused(status, said, "does not start from there")
+        said = " ".join(said.split())
+        expect("it does not start from here" in said, "it quotes what the program said")
+        expect("so it was taken out again. Nothing was installed." in said, "it says what is left")
+        fresh.expect_nothing()
+
+    with stage("Over an install, that build is taken out and the install is put back"):
+        status, said = install.terminal.having(**given).install(address, host=POWERSHELLS[1])
+        expect_refused(status, said, "does not start from there")
+        expect(
+            "The install that was there is back in place." in " ".join(said.split()),
+            "it says the install that was there is back",
+        )
+        install.expect_is(there)
+        install.expect_tidy()
+
+
 def prove_a_command_of_their_own_is_kept(
     address: str, terminal: Terminal, build: Build, scratch: Path
 ) -> None:
@@ -1245,7 +1320,9 @@ def prove_build(public: Served, archive: Path, scratch: Path) -> None:
         prove_update_while_running(address, install, third, first, scratch)
         there = first
     prove_refusals(address, install, there, scratch)
-    if not WINDOWS:
+    if WINDOWS:
+        prove_a_build_that_does_not_start_in_place_is_taken_out(address, install, there, scratch)
+    else:
         prove_a_command_of_their_own_is_kept(address, terminal, first, scratch)
     downloaded = prove_pinned_download(terminal, first, scratch)
     prove_packaged(downloaded, first, own)
