@@ -1707,6 +1707,7 @@ _RETRIED_SHARED_ERRORS = {
     "WebhookSetupUnavailableError",
 }
 _ANSWERED_AT_ONCE_SHARED_ERRORS = {
+    "BlockDisabledError",
     "BlockError",
     "BlockExecutionError",
     "BlockInputError",
