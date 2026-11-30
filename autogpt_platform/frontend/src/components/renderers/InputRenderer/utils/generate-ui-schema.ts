@@ -99,6 +99,12 @@ export function generateUiSchemaForCustomFields(
           uiSchema[key] = {
             ...(uiSchema[key] as object),
             "ui:field": JSON_TEXT_FIELD_ID,
+            "ui:options": {
+              ...((uiSchema[key] as Record<string, unknown>)?.[
+                "ui:options"
+              ] as object),
+              fieldReplacesAnyOrOneOf: true,
+            },
           };
           continue;
         }
@@ -153,6 +159,9 @@ export function generateUiSchemaForCustomFields(
                 ...(uiSchema[key] as object),
                 items: {
                   "ui:field": JSON_TEXT_FIELD_ID,
+                  "ui:options": {
+                    fieldReplacesAnyOrOneOf: true,
+                  },
                 },
               };
             } else if (itemsSchema.properties) {
@@ -197,6 +206,9 @@ export function generateUiSchemaForCustomFields(
                         ...(uiSchema[key] as object),
                         items: {
                           "ui:field": JSON_TEXT_FIELD_ID,
+                          "ui:options": {
+                            fieldReplacesAnyOrOneOf: true,
+                          },
                         },
                       };
                     }
