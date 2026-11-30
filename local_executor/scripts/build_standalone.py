@@ -90,9 +90,25 @@ def this_target() -> str:
     return name
 
 
+def own_environment() -> dict[str, str]:
+    """The environment the build's commands run in: this one, without
+    Python's own settings (PYTHONHOME, PYTHONPATH and the rest). The
+    build's Python is started by uv, to build this package, and by
+    PyInstaller, for its own helpers, and each start reads the environment
+    it is given: a setting of the shell the build is run in would mislead
+    it, or reach a release."""
+    return {
+        name: value for name, value in os.environ.items() if not name.upper().startswith("PYTHON")
+    }
+
+
 def run(*command: str | os.PathLike[str], env: dict[str, str] | None = None) -> None:
     print("+", " ".join(str(part) for part in command), flush=True)
-    subprocess.run([str(part) for part in command], check=True, env=env)
+    subprocess.run(
+        [str(part) for part in command],
+        check=True,
+        env=own_environment() if env is None else env,
+    )
 
 
 def environment_python(environment: Path) -> Path:
@@ -182,12 +198,16 @@ def fetch_driver(python: Path, work: Path, target: str) -> Path:
 
 def build(python: Path, work: Path, target: str) -> Path:
     """Run PyInstaller in the build's environment and return the folder."""
-    env = dict(os.environ)
+    env = own_environment()
     env.pop("AUTOGPT_SHIM_MACOS_ARCH", None)
     if "macos_arch" in TARGETS[target]:
         env["AUTOGPT_SHIM_MACOS_ARCH"] = TARGETS[target]["macos_arch"]
+    # -I, as describe() runs it: nothing of the folder the build is run in
+    # is imported either. The environment's packages are still found, since
+    # its pyvenv.cfg is what names them.
     run(
         python,
+        "-I",
         "-m",
         "PyInstaller",
         "--noconfirm",
