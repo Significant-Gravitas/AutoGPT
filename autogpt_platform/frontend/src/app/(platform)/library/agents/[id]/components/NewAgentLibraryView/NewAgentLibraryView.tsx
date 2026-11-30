@@ -57,7 +57,6 @@ export function NewAgentLibraryView() {
     handleCountsChange,
     handleClearSelectedRun,
     handleItemDeleted,
-    handleScheduleDeleted,
     onRunInitiated,
     onTriggerSetup,
     onScheduleCreated,
@@ -284,7 +283,6 @@ export function NewAgentLibraryView() {
             onSelectRun={handleSelectRun}
             onClearSelectedRun={handleClearSelectedRun}
             onItemDeleted={handleItemDeleted}
-            onScheduleDeleted={handleScheduleDeleted}
             onTabChange={setActiveTab}
             onCountsChange={handleCountsChange}
           />
@@ -295,7 +293,7 @@ export function NewAgentLibraryView() {
             <SelectedScheduleView
               agent={agent}
               scheduleId={activeItemId}
-              onScheduleDeleted={handleScheduleDeleted}
+              onScheduleDeleted={handleItemDeleted}
               onSelectRun={(id) => handleSelectRun(id, "runs")}
               banner={renderMarketplaceUpdateBanner()}
             />
