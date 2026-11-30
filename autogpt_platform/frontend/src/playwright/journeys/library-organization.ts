@@ -284,6 +284,11 @@ export function favoritesTab(page: Page) {
   return page.getByRole("tab", { name: /^Favorites\b/ });
 }
 
+/** The Favorites tab's label, which leaves out a count of 0. */
+export function favoritesLabel(count: number) {
+  return count > 0 ? `Favorites ${count}` : "Favorites";
+}
+
 export function workflowCard(page: Page, workflow: Workflow) {
   return page.locator(
     `[data-testid="library-agent-card"][data-agent-id="${workflow.libraryAgentID}"]`,

@@ -4,29 +4,47 @@ import { refetchLibraryAgentLists } from "./refetch-library-agents";
 
 const ALL_LIST = ["/api/library/agents", { page: 1, page_size: 20 }];
 const FAVORITES = ["/api/library/agents/favorites", { page: 1, page_size: 10 }];
+const SEARCHED_FAVORITES = [
+  "/api/library/agents/favorites",
+  { page: 1, page_size: 10, search_term: "inbox" },
+];
 
 describe("refetchLibraryAgentLists", () => {
-  test("reads every Library list and the favorites again", async () => {
-    const queryClient = new QueryClient();
-    const reads: unknown[] = [];
-    for (const queryKey of [ALL_LIST, FAVORITES]) {
-      await queryClient.fetchQuery({
-        queryKey,
-        queryFn: () => {
-          reads.push(queryKey[0]);
-          return reads.length;
-        },
-      });
+  test("reads the Library's lists and the favorites on screen again, and marks the other favorites stale", async () => {
+    // Fresh until something changes them, as the app's lists are for a minute.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity } },
+    });
+    const reads: string[] = [];
+    function read(list: string) {
+      return () => {
+        reads.push(list);
+        return list;
+      };
     }
+    await queryClient.fetchQuery({ queryKey: ALL_LIST, queryFn: read("all") });
+    await queryClient.fetchQuery({
+      queryKey: FAVORITES,
+      queryFn: read("favorites"),
+    });
+    await queryClient.fetchQuery({
+      queryKey: SEARCHED_FAVORITES,
+      queryFn: read("searched favorites"),
+    });
+    // The Favorites tab shows the list without a search.
+    const onScreen = new QueryObserver(queryClient, {
+      queryKey: FAVORITES,
+      queryFn: read("favorites"),
+    });
+    onTestFinished(onScreen.subscribe(() => {}));
+    reads.length = 0;
 
     await refetchLibraryAgentLists(queryClient);
 
-    expect(reads).toEqual([
-      "/api/library/agents",
-      "/api/library/agents/favorites",
-      "/api/library/agents",
-      "/api/library/agents/favorites",
-    ]);
+    expect(reads.sort()).toEqual(["all", "favorites"]);
+    expect(queryClient.getQueryState(SEARCHED_FAVORITES)?.isInvalidated).toBe(
+      true,
+    );
   });
 
   test("a favorites read sent before it, on the list's first load, isn't what the list ends with", async () => {

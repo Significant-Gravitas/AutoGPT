@@ -12,6 +12,7 @@ import {
   editFolderInDialog,
   expectEditDialogShows,
   expectListed,
+  favoritesLabel,
   favoritesTab,
   FOLDER_COLOR,
   folderCard,
@@ -314,12 +315,13 @@ test.describe("Library organization journey", () => {
       .toEqual(orders[2]);
 
     // A deleted favorite leaves Favorites and its count at once (#17604).
-    // The search for this test's workflows still applies to both.
+    // Without the search, the tab counts every favorite, as it did above.
+    await clearSearch(page, folderCard(page, folder.id));
     await setFavorite(page, delta, true);
     await expect(
       favoritesTab(page),
       "the Favorites tab should count the new favorite",
-    ).toHaveText("Favorites 1");
+    ).toHaveText(favoritesLabel(favoritesBefore + 1));
     await favoritesTab(page).click();
     await expectListed(
       page,
@@ -337,7 +339,7 @@ test.describe("Library organization journey", () => {
     await expect(
       favoritesTab(page),
       "the Favorites tab should stop counting a deleted favorite",
-    ).toHaveText("Favorites");
+    ).toHaveText(favoritesLabel(favoritesBefore));
     expect(await readFavoritesCount(page)).toBe(favoritesBefore);
     await page.reload();
     await expect(workflowCard(page, alpha)).toBeVisible();

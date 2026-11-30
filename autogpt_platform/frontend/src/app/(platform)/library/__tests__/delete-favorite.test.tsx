@@ -5,7 +5,6 @@ import {
   getGetV1ListAllExecutionsMockHandler,
   getGetV1ListGraphExecutionsMockHandler,
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
-import { getGetV2ListFavoriteLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getDeleteV2DeleteLibraryAgentMockHandler,
   getGetV2GetLibraryAgentMockHandler,
@@ -29,6 +28,7 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import type { ReactNode } from "react";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { setTabIntroSeen } from "../../components/TabIntroCard/helpers";
 import WorkflowPage from "../agents/[id]/page";
@@ -51,6 +51,13 @@ vi.mock("next/navigation", async (importOriginal) => ({
   usePathname: () => "/library",
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
+}));
+
+// happy-dom never ends an exit, so the All tab's grid would stay on the page,
+// frozen, after a switch to Favorites. Without the exit, it leaves at once.
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("framer-motion")>()),
+  AnimatePresence: ({ children }: { children: ReactNode }) => children,
 }));
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
@@ -83,12 +90,14 @@ const INBOX = makeAgent({
   is_favorite: true,
   folder_id: null,
 });
+// A second favorite, so a count after the delete reads "Favorites 1": never
+// the stale "Favorites 2", nor the "Favorites" of a list still loading.
 const WEEKLY = makeAgent({
   id: "lib-weekly",
   graph_id: "graph-weekly",
   graph_version: 1,
   name: "Weekly report",
-  is_favorite: false,
+  is_favorite: true,
   folder_id: null,
 });
 
@@ -253,7 +262,7 @@ async function deleteThroughCard(user: User, agentID: string) {
 test("deleting a favorite through its card on the Favorites tab takes it off the tab and its count", async () => {
   const user = userEvent.setup();
   render(<LibraryPage />, { queryClient: appQueryClient() });
-  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 1"));
+  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 2"));
   await user.click(screen.getByRole("tab", { name: /^Favorites\b/ }));
 
   await deleteThroughCard(user, INBOX_ID);
@@ -262,25 +271,27 @@ test("deleting a favorite through its card on the Favorites tab takes it off the
     expect(toast).toHaveBeenCalledWith({ title: "Workflow deleted" }),
   );
   await waitFor(() => expect(card(INBOX_ID)).toBeNull());
-  expect(favoritesTabLabel()).toBe("Favorites");
+  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 1"));
+  expect(card("lib-weekly")).not.toBeNull();
 });
 
 test("deleting a favorite through its card on the All tab takes it off the Favorites count", async () => {
   const user = userEvent.setup();
   render(<LibraryPage />, { queryClient: appQueryClient() });
-  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 1"));
+  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 2"));
 
   await deleteThroughCard(user, INBOX_ID);
 
   await waitFor(() =>
     expect(toast).toHaveBeenCalledWith({ title: "Workflow deleted" }),
   );
-  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites"));
-  expect(card(INBOX_ID)).toBeNull();
+  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 1"));
+  await waitFor(() => expect(card(INBOX_ID)).toBeNull());
   expect(card("lib-weekly")).not.toBeNull();
 });
 
 test("a favorites read sent before the delete doesn't bring the deleted favorite back", async () => {
+  // What it reads on arrival: both favorites.
   const releaseFirstRead = holdFirstFavoritesRead();
   const queryClient = appQueryClient();
   const user = userEvent.setup();
@@ -293,15 +304,8 @@ test("a favorites read sent before the delete doesn't bring the deleted favorite
   await waitFor(() =>
     expect(toast).toHaveBeenCalledWith({ title: "Workflow deleted" }),
   );
-  await waitFor(() =>
-    expect(
-      queryClient.isFetching({
-        queryKey: getGetV2ListFavoriteLibraryAgentsQueryKey(),
-      }),
-    ).toBe(0),
-  );
+  await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 1"));
   expect(favoritesReads).toBe(2);
-  expect(favoritesTabLabel()).toBe("Favorites");
 });
 
 const deleteOnWorkflowPage: Record<
@@ -341,7 +345,7 @@ test.each(Object.entries(deleteOnWorkflowPage))(
     const queryClient = appQueryClient();
     const user = userEvent.setup();
     const firstVisit = render(<LibraryPage />, { queryClient });
-    await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 1"));
+    await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 2"));
     firstVisit.unmount();
 
     const workflowPage = render(
@@ -358,7 +362,10 @@ test.each(Object.entries(deleteOnWorkflowPage))(
 
     render(<LibraryPage />, { queryClient });
     await waitFor(() => expect(card("lib-weekly")).not.toBeNull());
+    // Both cards come from the same list, read again before the workflow's
+    // page went back, so its first render already leaves the workflow out.
     expect(card(INBOX_ID)).toBeNull();
-    expect(favoritesTabLabel()).toBe("Favorites");
+    // Favorites were only marked stale, so they are read as the page opens.
+    await waitFor(() => expect(favoritesTabLabel()).toBe("Favorites 1"));
   },
 );
