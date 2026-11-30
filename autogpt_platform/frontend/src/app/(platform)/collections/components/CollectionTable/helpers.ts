@@ -2,6 +2,7 @@ import type { CollectionRowRecord } from "@/app/api/__generated__/models/collect
 import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { FieldType } from "@/app/api/__generated__/models/fieldType";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
+import { withUnit } from "@/lib/number-unit";
 
 export type TableColumn = PageTableColumn;
 export type TableRow = CollectionRowRecord;
@@ -82,13 +83,6 @@ export function chipColumn(columns: TableColumn[]): TableColumn | null {
 
 export function isNumeric(column: TableColumn) {
   return column.type === "number";
-}
-
-function withUnit(text: string, unit: string | null | undefined) {
-  if (!unit) return text;
-  return unit.length === 1 && !/[a-z0-9]/i.test(unit)
-    ? `${unit}${text}`
-    : `${text} ${unit}`;
 }
 
 function hostOf(url: string) {
