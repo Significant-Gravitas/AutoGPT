@@ -62,8 +62,9 @@ const RESUME = /\/api\/proxy\/api\/schedules\/followups\/[^/?]+\/resume$/;
 
 // A hire, three chats and two runs, with a minute in between while paused.
 const LIFECYCLE_TIMEOUT = 480_000;
-// A hire, three failed runs, a minute paused and the run after the fix.
-const FAILING_TIMEOUT = 600_000;
+// A hire, three failed runs, a minute paused with the alert pass after the
+// email, and the run after the fix.
+const FAILING_TIMEOUT = 720_000;
 // The alert engine's pass runs once a minute; its email then waits in the
 // notification queue.
 const ALERT_EMAIL_TIMEOUT = 150_000;
@@ -262,10 +263,16 @@ test.describe("routines journey", () => {
     });
 
     await test.step("it doesn't run while paused, and isn't emailed again", async () => {
-      await expectNoRunStarts(page, threadID, pausedAt);
-      // Until a pass after the email has run, the routine still paused: had
-      // it sent the alert again, that email would be here by now.
-      await waitForAlertPass(passAfterEmail);
+      // Both while the routine stays paused, so side by side: a whole minute
+      // with no run, and the alert pass after the email, which would have sent
+      // any second one by the time this waits out.
+      const waits = await Promise.allSettled([
+        expectNoRunStarts(page, threadID, pausedAt),
+        waitForAlertPass(passAfterEmail),
+      ]);
+      for (const wait of waits) {
+        if (wait.status === "rejected") throw wait.reason;
+      }
       expect(
         (await capturedEmails(journeyUser.email)).filter(
           (sent) => sent.subject === subject,
