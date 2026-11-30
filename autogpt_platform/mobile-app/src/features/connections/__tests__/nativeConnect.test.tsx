@@ -8,6 +8,7 @@ import {
   cancelCodexLogin,
   getAyrshareLink,
   getCodexLoginStatus,
+  listCredentials,
   startProviderLogin,
 } from "@/lib/api/integrations";
 import { queryClient, sessionGeneration } from "@/lib/session";
@@ -32,6 +33,7 @@ jest.mock("@/lib/api/integrations", () => ({
   cancelCodexLogin: jest.fn(),
   getAyrshareLink: jest.fn(),
   getCodexLoginStatus: jest.fn(),
+  listCredentials: jest.fn(),
   startProviderLogin: jest.fn(),
 }));
 jest.mock("expo-web-browser", () => ({
@@ -155,4 +157,40 @@ test("an Ayrshare link from a previous session cannot open a browser", async () 
   await act(async () => finish());
   expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled();
   expect(onConnected).not.toHaveBeenCalled();
+});
+
+test("an Ayrshare connect outside a setup card hands over the managed account on return", async () => {
+  const onConnected = jest.fn();
+  jest
+    .mocked(getAyrshareLink)
+    .mockResolvedValue({ sso_url: "https://ayrshare.example/link" });
+  jest.mocked(WebBrowser.openBrowserAsync).mockResolvedValue({
+    type: WebBrowser.WebBrowserResultType.OPENED,
+  });
+  jest.mocked(listCredentials).mockResolvedValue([
+    {
+      id: "managed",
+      provider: "ayrshare",
+      type: "api_key",
+      title: "Social accounts",
+      username: null,
+      scopes: null,
+      host: null,
+      isSystem: false,
+      serviceName: null,
+      serviceIcon: null,
+    },
+  ]);
+  const { result } = await renderHook(() => useAyrshare(onConnected), {
+    wrapper: Wrapper,
+  });
+  await act(() =>
+    result.current.connectService("social", "Ayrshare", { kind: "ayrshare" }),
+  );
+  await waitFor(() =>
+    expect(onConnected).toHaveBeenCalledWith("social", {
+      id: "managed",
+      title: "Social accounts",
+    }),
+  );
 });

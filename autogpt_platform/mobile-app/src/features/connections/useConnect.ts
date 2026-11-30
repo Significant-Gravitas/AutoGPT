@@ -6,6 +6,7 @@ import { ApiError } from "@/lib/api/client";
 import {
   getAyrshareLink,
   integrationKeys,
+  listCredentials,
   type CredentialMeta,
 } from "@/lib/api/integrations";
 import { queryClient, sessionGeneration } from "@/lib/session";
@@ -15,6 +16,7 @@ import type { SheetTarget } from "./components/CredentialSheet/helpers";
 import type { DeviceCodeTarget } from "./components/DeviceCodeSheet/DeviceCodeSheet";
 import type { PickedCredential } from "./connectedThisRun";
 import {
+  AYRSHARE_PROVIDER,
   CODEX_PROVIDER,
   credentialLabel,
   isHTTPSURL,
@@ -131,8 +133,17 @@ export function useConnect({ origin, onConnected }: Args) {
     }
   }
 
-  // Opening the page can provision a profile, but only the user knows if linking finished.
-  async function linkAyrshare(rowKey: string, providerName: string) {
+  /**
+   * Opening Ayrshare's page provisions the managed account. Only the user
+   * knows whether they linked their networks, so a setup card waits for its
+   * Continue; `reportAccount` hands the account to `onConnected` on return,
+   * for callers that only need it to exist (granting it to an expert).
+   */
+  async function linkAyrshare(
+    rowKey: string,
+    providerName: string,
+    { reportAccount = false }: { reportAccount?: boolean } = {},
+  ) {
     if (isSigningIn.current) return;
     isSigningIn.current = true;
     setBusyKey(rowKey);
@@ -147,8 +158,22 @@ export function useConnect({ origin, onConnected }: Args) {
       }
       await WebBrowser.openBrowserAsync(sso_url);
       if (startedIn !== sessionGeneration()) return;
-      void queryClient.invalidateQueries({ queryKey: integrationKeys.credentials });
       void queryClient.invalidateQueries({ queryKey: integrationKeys.expertSetup });
+      if (!reportAccount) {
+        void queryClient.invalidateQueries({ queryKey: integrationKeys.credentials });
+        return;
+      }
+      const credentials = await queryClient.fetchQuery({
+        queryKey: integrationKeys.credentials,
+        queryFn: listCredentials,
+        staleTime: 0,
+      });
+      if (startedIn !== sessionGeneration()) return;
+      const account = credentials.find(
+        (credential) => credential.provider === AYRSHARE_PROVIDER && !credential.isSystem,
+      );
+      if (account) onConnected(rowKey, toPicked(account));
+      else setError(rowKey, `Couldn't find your ${providerName} account. Try again.`);
     } catch (error) {
       if (startedIn !== sessionGeneration()) return;
       if (error instanceof ApiError && error.status === 402) setNeedsPlan(true);
@@ -244,7 +269,7 @@ export function useConnect({ origin, onConnected }: Args) {
         });
         return;
       case "ayrshare":
-        void linkAyrshare(rowKey, providerName);
+        void linkAyrshare(rowKey, providerName, { reportAccount: true });
         return;
       case "device_code":
         openDeviceLogin({ rowKey, providerName });
