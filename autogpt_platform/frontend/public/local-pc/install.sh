@@ -6,52 +6,45 @@
 # (The setup card shows it with the deployment's address, and without --proto
 # and --tlsv1.2 only for an address on this computer itself over plain HTTP.)
 #
-# Nothing has to be installed first. The script keeps a pinned copy of uv
-# (https://docs.astral.sh/uv/) in a folder of its own, checks the download
-# against the SHA-256 below, and has it install the executor on a Python
-# that uv downloads. A uv or a Python you already have is left alone. Run
-# the command again to update.
+# Nothing has to be installed first, not even a Python. The script downloads
+# one release of the executor for this computer: a folder that holds the
+# program, a Python of its own and cua-driver for computer use. It checks
+# the download against the SHA-256 below and runs it once before it changes
+# anything. Each build gets a folder of its own under
+# ~/.local/share/autogpt-local-executor/standalone/, and
+# ~/.local/bin/autogpt-shim is a link to the one in use. Run the command
+# again to update.
 #
-# Computer use needs more packages. Either of these includes them:
-#
-#     curl ... '<address>/local-pc/install.sh' | sh -s -- --computer-use
-#     curl ... '<address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_COMPUTER_USE=1 sh
-#
-# An update keeps them. --no-computer-use, or the variable set to 0, leaves
-# them out again. AUTOGPT_SHIM_INSTALL_SPEC installs another build of the
-# executor: the package's name, then " @ " and where the build comes from.
+# AUTOGPT_SHIM_INSTALL_ARCHIVE installs a build that is not released, in
+# place of the pinned download: the path of an archive that
+# local_executor/scripts/build_standalone.py made for this computer.
 #
 # install.ps1 beside this file does the same on Windows. The two pin the
-# same uv, the same checksums and the same executor, which
-# local_executor/tests/test_install_scripts.py checks.
+# same release, which local_executor/tests/test_install_scripts.py checks.
 
 set -eu
 
-# What this deployment installs. A release changes this line, and the moment
-# under it: the packages the executor needs are taken as the package index
-# had them then, so that what is installed is what was tried with this pin.
-COMPANION_SPEC='autogpt-local-executor @ https://github.com/Significant-Gravitas/AutoGPT/archive/bc661985c58cbadf785fd07fb0936550d0f0942d.zip#subdirectory=local_executor'
-COMPANION_PACKAGES_AS_OF='2026-11-29T00:00:00Z'
-COMPANION_PYTHON='3.12'
-
-UV_VERSION='0.13.10'
-# Each archive of that release, from its sha256.sum.
-UV_SHA256SUMS='
-e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d  uv-aarch64-apple-darwin.tar.gz
-153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4  uv-x86_64-apple-darwin.tar.gz
-14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2  uv-aarch64-unknown-linux-gnu.tar.gz
-bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c  uv-x86_64-unknown-linux-gnu.tar.gz
-68174084fe40b6300361c5b2038066120dc62c92920c22a0f31f6fc74b066b57  uv-aarch64-unknown-linux-musl.tar.gz
-5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2  uv-x86_64-unknown-linux-musl.tar.gz
-f223bcd3fa010174ffeeb885cc1d5334bb81388640c65baa5b8b42b47017337e  uv-aarch64-pc-windows-msvc.zip
-297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683  uv-x86_64-pc-windows-msvc.zip
+# The release this deployment installs: its version, where its downloads
+# are, and its SHA256SUMS. local_executor/scripts/pin_install_release.py
+# writes these lines, the same in install.ps1. While no version is named
+# here there is nothing to install.
+SHIM_VERSION=''
+SHIM_RELEASES='https://github.com/Significant-Gravitas/AutoGPT/releases/download'
+SHIM_SHA256SUMS='
 '
-UV_RELEASES='https://github.com/astral-sh/uv/releases/download'
 
 COMPANION='autogpt-local-executor'
-MANUAL_INSTALL='https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha'
+MANUAL_INSTALL='https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx'
+# Where a build keeps computer use's driver (DRIVER_FOLDER in
+# local_executor/scripts/build_standalone.py). An install without it is
+# damaged, and is put in place again.
+DRIVER='_internal/cua_driver/bin/cua-driver'
+# Ends the line this script adds to a shell's profile, so that a second run
+# finds it and adds nothing.
+PROFILE_MARK='# Added by the AutoGPT Local PC installer'
 
 work=''
+new_link=''
 
 say() {
     printf '%s\n' "$*"
@@ -63,51 +56,22 @@ fail() {
 }
 
 cleanup() {
+    if [ -n "$new_link" ]; then
+        rm -f "$new_link" 2>/dev/null || true
+    fi
     if [ -n "$work" ]; then
         rm -rf "$work" 2>/dev/null || true
     fi
 }
 
 read_options() {
-    computer_use=keep
-    case "$(printf '%s' "${AUTOGPT_SHIM_INSTALL_COMPUTER_USE:-}" | tr '[:upper:]' '[:lower:]')" in
-        '') ;;
-        1 | true | yes | on) computer_use=yes ;;
-        0 | false | no | off) computer_use=no ;;
-        *) fail "AUTOGPT_SHIM_INSTALL_COMPUTER_USE is \"$AUTOGPT_SHIM_INSTALL_COMPUTER_USE\", which says neither yes nor no. Set it to 1 or 0 and run the command again." ;;
-    esac
     for option in "$@"; do
-        case "$option" in
-            --computer-use) computer_use=yes ;;
-            --no-computer-use) computer_use=no ;;
-            *) fail "\"$option\" is not an option of this installer. Its options are --computer-use and --no-computer-use." ;;
-        esac
+        fail "\"$option\" is not an option of this installer, which has none. Run the command again without it."
     done
-    spec=${AUTOGPT_SHIM_INSTALL_SPEC:-$COMPANION_SPEC}
-    # No release is on PyPI yet, so a bare name there could be anyone's package: relax this when one is.
-    case "$spec" in
-        "$COMPANION"*) from=${spec#"$COMPANION"} ;;
-        *) from='' ;;
-    esac
-    spec_extras=''
-    case "$from" in
-        "["?*"] @ "?*)
-            spec_extras=${from#"["}
-            spec_extras=${spec_extras%%"]"*}
-            from=${from#*"]"}
-            ;;
-    esac
-    case "$spec_extras" in
-        *[!A-Za-z0-9._,-]*) from='' ;;
-    esac
-    case "$from" in
-        " @ "?*) ;;
-        *) fail "AUTOGPT_SHIM_INSTALL_SPEC is \"$spec\", but it has to be the package's name, then \" @ \" and where the package comes from, as in \"$COMPANION @ <address or folder>\". Correct it and run the command again." ;;
-    esac
 }
 
 unsupported() {
-    fail "this installer has no build for $(uname -s) on $(uname -m). Install the Local PC executor with pipx instead: $MANUAL_INSTALL"
+    fail "this installer has no build for ${1:-$(uname -s) on $(uname -m)}. Install the Local PC executor with pipx instead: $MANUAL_INSTALL"
 }
 
 uses_musl() {
@@ -130,19 +94,23 @@ find_target() {
             if [ "$cpu" = x86_64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
                 cpu=aarch64
             fi
-            target=$cpu-apple-darwin
+            if [ "$cpu" = aarch64 ]; then
+                target=macos-arm64
+            else
+                target=macos-x86_64
+            fi
             ;;
         Linux)
-            # Neither build runs on Android, or on a 32-bit system under a
-            # 64-bit kernel.
+            # No build runs on Android, or on a 32-bit system under a 64-bit
+            # kernel.
             if [ "$(uname -o 2>/dev/null || true)" = Android ] || [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" != 64 ]; then
                 unsupported
             fi
+            # The builds are made for glibc.
             if uses_musl; then
-                target=$cpu-unknown-linux-musl
-            else
-                target=$cpu-unknown-linux-gnu
+                unsupported "Linux with the musl C library on $(uname -m)"
             fi
+            target=linux-$cpu
             ;;
         MINGW* | MSYS* | CYGWIN*)
             fail "this is the installer for macOS and Linux. On Windows, run the PowerShell command from AutoGPT's Local PC setup instead."
@@ -168,70 +136,83 @@ sha256_of() {
         shasum -a 256 "$1" | cut -d ' ' -f 1
     elif command -v openssl >/dev/null 2>&1; then
         openssl dgst -sha256 -r "$1" | cut -d ' ' -f 1
+    else
+        fail "this computer has no sha256sum, shasum or openssl to check the download with. Install one of them and run the command again."
     fi
 }
 
 pinned_sha256() {
-    printf '%s\n' "$UV_SHA256SUMS" | while read -r sum name; do
+    printf '%s\n' "$SHIM_SHA256SUMS" | while read -r sum name; do
         if [ "$name" = "$1" ]; then
             printf '%s\n' "$sum"
         fi
     done
 }
 
-uv_runs() {
-    [ -x "$uv" ] && [ "$("$uv" --version 2>/dev/null | cut -d ' ' -f 2)" = "$UV_VERSION" ]
+choose_build() {
+    # What to install: its archive's name, its version and its SHA-256.
+    local_archive=${AUTOGPT_SHIM_INSTALL_ARCHIVE:-}
+    if [ -n "$local_archive" ]; then
+        if [ ! -f "$local_archive" ]; then
+            fail "AUTOGPT_SHIM_INSTALL_ARCHIVE is \"$local_archive\", which is not a file on this computer. Set it to the path of an archive that build_standalone.py made, or unset it, and run the command again."
+        fi
+        archive=${local_archive##*/}
+        version=${archive#autogpt-shim-}
+        version=${version%"-$target.tar.gz"}
+        case "$version" in
+            *[!A-Za-z0-9.+]*) version='' ;;
+        esac
+        if [ -z "$version" ] || [ "$archive" != "autogpt-shim-$version-$target.tar.gz" ]; then
+            fail "AUTOGPT_SHIM_INSTALL_ARCHIVE names \"$archive\", but a build for this computer is named autogpt-shim-<version>-$target.tar.gz. Give it that build, or unset it, and run the command again."
+        fi
+        sha=$(sha256_of "$local_archive") || exit 1
+        if [ -z "$sha" ]; then
+            fail "could not read $local_archive to take its SHA-256. Check the file and run the command again."
+        fi
+    else
+        if [ -z "$SHIM_VERSION" ]; then
+            fail "this AutoGPT has no release of the Local PC executor to install yet. Tell whoever runs your AutoGPT."
+        fi
+        version=$SHIM_VERSION
+        archive=autogpt-shim-$version-$target.tar.gz
+        sha=$(pinned_sha256 "$archive")
+        if [ -z "$sha" ]; then
+            fail "this AutoGPT's install script pins no checksum for $archive, so nothing was installed. Tell whoever runs your AutoGPT."
+        fi
+        # Before the download, which needs one of them.
+        sha256_of /dev/null >/dev/null
+    fi
+    # One folder for each build, by its version and the start of its SHA-256.
+    build=$builds/$version-$(printf '%s' "$sha" | cut -c 1-12)
+    program=$build/autogpt-shim/autogpt-shim
 }
 
-fetch_uv() {
-    archive=uv-$1.tar.gz
-    url=$UV_RELEASES/$UV_VERSION/$archive
-    expected=$(pinned_sha256 "$archive")
-    say "Downloading uv $UV_VERSION ($1)..."
-    download "$url" "$work/$archive" ||
-        fail "could not download $url. Check that this computer can reach github.com, then run the command again."
-    actual=$(sha256_of "$work/$archive")
-    if [ -z "$actual" ]; then
-        fail "this computer has no sha256sum, shasum or openssl to check the download with. Install one of them and run the command again."
-    fi
-    if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
-        fail "the uv download does not match its pinned checksum (expected ${expected:-none}, got $actual), so nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
-    fi
-    tar -xzf "$work/$archive" -C "$work" ||
-        fail "could not unpack $archive. Check that tar and gzip are installed and that the disk is not full, then run the command again."
-    if uv_runs; then
-        # Another run put its copy in place while this one was downloading:
-        # that one is used, and this one goes with the working folder.
-        return
-    fi
-    # File by file, each put in place in one step, so that a uv another run
-    # is executing is never removed from under it.
-    if ! mkdir -p "$uv_dir" || ! mv -f "$work/uv-$1"/* "$uv_dir"/; then
-        fail "could not write to $uv_root. Check its permissions and that the disk is not full, then run the command again."
-    fi
-}
-
-ensure_uv() {
-    if uv_runs; then
-        return
-    fi
-    fetch_uv "$target"
-    if uv_runs; then
-        return
-    fi
-    case "$target" in
-        *-unknown-linux-gnu)
-            # A C library older than that build needs. The musl build is
-            # static, so it runs here too.
-            say "That build does not run on this system. Trying the static one."
-            fetch_uv "${target%-gnu}-musl"
-            if uv_runs; then
+check_command() {
+    # $link is this installer's to replace only when it made it: a link to
+    # a build of its own. $previous is that build's folder.
+    had_install=no
+    previous=''
+    if [ -L "$link" ]; then
+        names=$(readlink "$link" 2>/dev/null || true)
+        case "$names" in
+            "$builds"/?*/autogpt-shim/autogpt-shim)
+                had_install=yes
+                previous=${names#"$builds"/}
+                previous=${previous%%/*}
                 return
-            fi
-            ;;
-    esac
-    rm -rf "$uv_dir" 2>/dev/null || true
-    fail "the uv that was downloaded does not run on this computer. Install the Local PC executor with pipx instead: $MANUAL_INSTALL"
+                ;;
+            */"$COMPANION"/standalone/?*/autogpt-shim/autogpt-shim)
+                # Its own as well, made while XDG_DATA_HOME named another
+                # folder. That folder's builds are left where they are.
+                had_install=yes
+                return
+                ;;
+        esac
+        fail "$link is a link to $names, which is not an install this command made, and installing would replace it. Remove the install it belongs to (pipx uninstall $COMPANION, for one made with pipx) or the link itself, then run the command again."
+    fi
+    if [ -e "$link" ]; then
+        fail "$link is already there and is not an install this command made, and installing would replace it. Remove the install it belongs to (pipx uninstall $COMPANION, for one made with pipx) or the file itself, then run the command again."
+    fi
 }
 
 is_there() {
@@ -263,12 +244,156 @@ clear_working_folders() {
     done
 }
 
-with_computer_use() {
-    case ",$spec_extras," in
-        *,computer-use,*) printf '%s\n' "$spec" ;;
-        ,,) printf '%s\n' "${COMPANION}[computer-use]${spec#"$COMPANION"}" ;;
-        *) printf '%s\n' "${COMPANION}[computer-use,${spec#"${COMPANION}["}" ;;
+is_whole() {
+    # Whether the build in place starts and still has its driver.
+    [ -f "$build/autogpt-shim/$DRIVER" ] && "$program" --version >/dev/null 2>&1
+}
+
+fetch_build() {
+    # Leaves the build unpacked in $work/new, checked and run once. Nothing
+    # that is installed has been touched yet.
+    if [ -n "$local_archive" ]; then
+        packed=$local_archive
+        say "Installing the build in $local_archive..."
+    else
+        packed=$work/$archive
+        url=$SHIM_RELEASES/local-executor-v$version/$archive
+        say "Downloading the Local PC executor $version ($target)..."
+        download "$url" "$packed" ||
+            fail "could not download $url. Check that this computer can reach github.com, then run the command again."
+        actual=$(sha256_of "$packed") || exit 1
+        if [ "$actual" != "$sha" ]; then
+            fail "the download does not match its pinned checksum (expected $sha, got ${actual:-none}), so it was removed and nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
+        fi
+    fi
+    if ! mkdir "$work/new" || ! tar -xzf "$packed" -C "$work/new"; then
+        fail "could not unpack $archive. Check that tar and gzip are installed and that the disk is not full, then run the command again."
+    fi
+    for part in autogpt-shim "$DRIVER"; do
+        if [ ! -f "$work/new/autogpt-shim/$part" ]; then
+            fail "$archive does not hold the Local PC executor as this installer knows it (no autogpt-shim/$part inside), so nothing was installed. Tell whoever runs your AutoGPT."
+        fi
+    done
+    # Before anything already installed is touched: a C library older than
+    # the build needs, say, stops it here.
+    if ! said=$("$work/new/autogpt-shim/autogpt-shim" --version 2>&1); then
+        fail "the Local PC executor in $archive does not start on this computer (\"autogpt-shim --version\" said \"$said\"), so nothing was installed and nothing that was here has changed. Install it with pipx instead: $MANUAL_INSTALL"
+    fi
+}
+
+place_build() {
+    mkdir -p "$builds" ||
+        fail "could not create $builds. Check its permissions and run the command again."
+    if is_whole; then
+        # Another run put the same build in place while this one was
+        # downloading: that one is used, and this one goes with the working
+        # folder.
+        return
+    fi
+    if ! mkdir "$build" 2>/dev/null; then
+        # The folder is there. If another run filled it this moment, that
+        # copy is used. Otherwise what it holds is damaged: that goes out in
+        # one step, and the new copy in.
+        if is_whole; then
+            return
+        fi
+        mv "$build/autogpt-shim" "$work/damaged" 2>/dev/null || true
+    fi
+    # In one step. Where another run's copy has landed since, mv would put
+    # this one inside that folder, at the name of the program that is
+    # there, and so fails: that run's copy stays as it is.
+    if mv "$work/new/autogpt-shim" "$build/autogpt-shim" 2>/dev/null; then
+        placed=yes
+    fi
+}
+
+point_command() {
+    # Makes $link name this build, and removes the builds no shim can be
+    # running from.
+    if [ "$(readlink "$link" 2>/dev/null || true)" = "$program" ]; then
+        return
+    fi
+    mkdir -p "$bin_dir" ||
+        fail "could not create $bin_dir. Check its permissions and run the command again."
+    # Made beside the command and moved over it, which replaces it in one
+    # step: there is no moment at which autogpt-shim is not a command.
+    new_link=$bin_dir/.autogpt-shim.$$
+    rm -f "$new_link" 2>/dev/null || true
+    if ! ln -s "$program" "$new_link" || ! mv -f "$new_link" "$link"; then
+        fail "could not write to $bin_dir. Check its permissions and run the command again."
+    fi
+    new_link=''
+    moved=yes
+    # The build the command named until now stays, since a shim may still
+    # be running from it. The ones before it go.
+    for other in "$builds"/*; do
+        case "${other##*/}" in
+            "${build##*/}" | "$previous") ;;
+            *) rm -rf "$other" 2>/dev/null || true ;;
+        esac
+    done
+}
+
+absolute_or() {
+    # $1 if it is an absolute path, as the XDG specification asks of its
+    # variables; otherwise $2.
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s\n' "$2" ;;
     esac
+}
+
+find_profile() {
+    # The file the person's shell reads when a terminal opens, and the line
+    # that puts the commands' folder on PATH there.
+    profile=''
+    line="export PATH=\"\$HOME/.local/bin:\$PATH\""
+    their_shell=${SHELL:-}
+    case "${their_shell##*/}" in
+        zsh) profile=${ZDOTDIR:-$HOME}/.zshrc ;;
+        bash)
+            profile=$HOME/.bashrc
+            if [ "$(uname -s)" = Darwin ]; then
+                # A terminal's bash is a login shell on macOS: it reads the
+                # first of these that exists, and not .bashrc.
+                profile=$HOME/.bash_profile
+                for login in .bash_profile .bash_login .profile; do
+                    if [ -f "$HOME/$login" ]; then
+                        profile=$HOME/$login
+                        break
+                    fi
+                done
+            fi
+            ;;
+        fish)
+            profile=$(absolute_or "${XDG_CONFIG_HOME:-}" "$HOME/.config")/fish/config.fish
+            line="contains -- \"\$HOME/.local/bin\" \$PATH; or set -gx PATH \"\$HOME/.local/bin\" \$PATH"
+            ;;
+    esac
+}
+
+add_to_profile() {
+    # Whether new terminals get the commands' folder on PATH: because the
+    # profile already has this script's line, or has it now.
+    added=no
+    if [ -f "$profile" ] && grep -F -q -- "$PROFILE_MARK" "$profile" 2>/dev/null; then
+        return 0
+    fi
+    folder=$(dirname "$profile")
+    mkdir -p "$folder" 2>/dev/null || return 1
+    if [ -e "$profile" ]; then
+        [ -w "$profile" ] || return 1
+    else
+        [ -w "$folder" ] || return 1
+    fi
+    # On a line of its own, also after a last line that has no end.
+    before=''
+    if [ -s "$profile" ] && [ -n "$(tail -c 1 "$profile" 2>/dev/null)" ]; then
+        before='
+'
+    fi
+    printf '%s%s %s\n' "$before" "$line" "$PROFILE_MARK" 2>/dev/null >>"$profile" || return 1
+    added=yes
 }
 
 real_folder() {
@@ -277,30 +402,32 @@ real_folder() {
 
 report() {
     say ""
-    say "Installed $version:"
-    say "  $shim"
-    if [ "$computer_use" = yes ]; then
-        say "It includes the packages computer use needs."
+    if [ "$placed" = yes ] || [ "$moved" = yes ]; then
+        say "Installed $said:"
+    else
+        say "$said is already installed:"
     fi
-    if [ "$had_companion" = yes ]; then
+    say "  $link"
+    if [ -n "$local_archive" ]; then
+        say "It is the build in $local_archive (SHA-256 $sha)."
+    fi
+    if [ "$had_install" = yes ] && { [ "$placed" = yes ] || [ "$moved" = yes ]; }; then
         say "If the executor is running, restart it to use this install."
     fi
     say ""
     found=$(command -v autogpt-shim 2>/dev/null || true)
     if [ -z "$found" ]; then
-        if profile=$("$uv" tool update-shell 2>&1); then
-            say "Open a new terminal for the next step: $bin_dir was just added to your PATH, and this terminal does not have it yet."
+        find_profile
+        if [ -z "$profile" ]; then
+            say "$bin_dir is not on your PATH, and this installer does not know the profile of your shell (${their_shell:-SHELL is not set}). Add the folder to your PATH there, then open a new terminal. In sh, bash and zsh the line is:"
+            say "  $line"
+        elif ! add_to_profile; then
+            say "$bin_dir is not on your PATH, and $profile could not be changed to add it. Add this line to that file, then open a new terminal:"
+            say "  $line"
+        elif [ "$added" = yes ]; then
+            say "Open a new terminal for the next step: $bin_dir was just added to your PATH in $profile, and this terminal does not have it yet."
         else
-            case "$profile" in
-                *up-to-date*)
-                    say "Open a new terminal for the next step: your shell's profile already adds $bin_dir to your PATH, and this terminal does not have it yet."
-                    ;;
-                *)
-                    say "$bin_dir is not on your PATH, and your shell's profile could not be changed to add it. Add this line to that profile, then open a new terminal:"
-                    say "  export PATH=\"$bin_dir:\$PATH\""
-                    say "(uv's reason: $(printf '%s' "$profile" | tr '\n' ' '))"
-                    ;;
-            esac
+            say "Open a new terminal for the next step: $profile already adds $bin_dir to your PATH, and this terminal does not have it yet."
         fi
     elif [ "$(real_folder "$(dirname "$found")")" = "$(real_folder "$bin_dir")" ]; then
         say "autogpt-shim is on your PATH, so no new terminal is needed."
@@ -316,75 +443,34 @@ main() {
     if [ -z "${HOME:-}" ]; then
         fail "HOME is not set, so there is no folder to install into. Set it to your home folder and run the command again."
     fi
-    case "${XDG_DATA_HOME:-}" in
-        /*) data_home=$XDG_DATA_HOME ;;
-        *) data_home=$HOME/.local/share ;;
-    esac
-    base=$data_home/$COMPANION
-    uv_root=$base/uv
-    uv_dir=$uv_root/$UV_VERSION
-    uv=$uv_dir/uv
+    base=$(absolute_or "${XDG_DATA_HOME:-}" "$HOME/.local/share")/$COMPANION
+    builds=$base/standalone
+    bin_dir=$HOME/.local/bin
+    link=$bin_dir/autogpt-shim
+    choose_build
+    check_command
 
     trap cleanup EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    mkdir -p "$uv_root" ||
-        fail "could not create $uv_root. Check its permissions and run the command again."
+    mkdir -p "$base" ||
+        fail "could not create $base. Check its permissions and run the command again."
     clear_working_folders
     work=$(mktemp -d "$base/.install.XXXXXX") ||
         fail "could not create a working folder in $base. Check its permissions and that the disk is not full, then run the command again."
     printf '%s\n' "$$" >"$work/pid" ||
         fail "could not write to $work. Check its permissions and that the disk is not full, then run the command again."
-    # A cache of this run's own, removed with the working folder: uv's shared
-    # one would keep everything downloaded here.
-    UV_CACHE_DIR=$work/cache
-    export UV_CACHE_DIR
-    # A setting of the person's own uv, beside which uv refuses --managed-python.
-    unset UV_PYTHON_PREFERENCE
 
-    ensure_uv
-    for other in "$uv_root"/*; do
-        if [ "$other" != "$uv_dir" ]; then
-            rm -rf "$other" 2>/dev/null || true
-        fi
-    done
-
-    listed=$("$uv" tool list --show-extras 2>/dev/null || true)
-    had_companion=no
-    if printf '%s\n' "$listed" | grep -q "^$COMPANION "; then
-        had_companion=yes
+    placed=no
+    moved=no
+    if ! is_whole; then
+        fetch_build
+        place_build
     fi
-    if [ "$computer_use" = keep ]; then
-        computer_use=no
-        if printf '%s\n' "$listed" | grep -q "^$COMPANION .*\[extras:.*computer-use"; then
-            computer_use=yes
-            say "Keeping computer use, which this install already has."
-        fi
-    fi
-    requirement=$spec
-    if [ "$computer_use" = yes ]; then
-        requirement=$(with_computer_use)
-    fi
-    bin_dir=$("$uv" tool dir --bin) ||
-        fail "uv could not say where it installs commands; its own message is above. Run the command again, or install with pipx instead: $MANUAL_INSTALL"
-
-    say "Installing the Local PC executor. This downloads it, its packages and a Python for it, and can take a few minutes."
-    # Copied out of the cache, which goes with the working folder, and resolved
-    # as uv does by default. The person's own uv may be set to link into its
-    # cache, which would leave an install of dangling links, or to take
-    # pre-releases, which the executor's packages have not been run with.
-    # With the commands' folder on PATH, uv has no advice to give about it.
-    PATH="$bin_dir:$PATH" "$uv" tool install \
-        --python "$COMPANION_PYTHON" --managed-python --force --reinstall \
-        --link-mode copy --resolution highest --prerelease if-necessary-or-explicit \
-        --exclude-newer "$COMPANION_PACKAGES_AS_OF" \
-        "$requirement" ||
-        fail "uv could not install the Local PC executor, and its own message above says why. If that is something you can put right, run the command again; otherwise install with pipx instead: $MANUAL_INSTALL"
-
-    shim=$bin_dir/autogpt-shim
-    version=$("$shim" --version 2>&1) ||
-        fail "the Local PC executor was installed but does not start: \"$shim --version\" said \"$version\". Run the command again, or install with pipx instead: $MANUAL_INSTALL"
+    said=$("$program" --version 2>&1) ||
+        fail "the Local PC executor could not be put into $build, or does not start from there (\"autogpt-shim --version\" said \"$said\"). Check the folder's permissions and that the disk is not full, then run the command again."
+    point_command
     report
 }
 

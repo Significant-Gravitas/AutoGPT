@@ -25,6 +25,8 @@ no Python, one for each OS and processor, attached to a GitHub pre-release
 `scripts/build_standalone.py` makes a build for the computer it runs on,
 and `scripts/check_standalone.py` unpacks one and runs it. CI does both
 for every change to the companion, on each OS and processor.
+`scripts/prove_install_script.py` then installs a build with the setup
+card's own command, on Linux, macOS and Windows.
 
 ## Homebrew and Scoop stubs (on hold)
 
@@ -49,20 +51,22 @@ installs the wheel Scoop downloaded and checked into a virtual environment
 of its own; pip then fetches the package's dependencies from PyPI, which
 the manifest's `hash` doesn't cover.
 
-To install the package on a Python today, people use their deployment's
-install script, which pins a commit of the main repository, or pipx from
-that commit by hand, as [the README](../README.md#install-alpha) does:
+People install a release with their deployment's install script, which
+fetches the standalone download for their computer
+([the README](../README.md#install-alpha)). To install the package on a
+Python instead, use pipx with the main repository at that release's tag,
+as [the README](../README.md#with-pipx) does:
 
 ```bash
-pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@<commit>#subdirectory=local_executor"
+pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@local-executor-v<version>#subdirectory=local_executor"
 ```
 
-A release changes one line in each install script: `COMPANION_SPEC` in
-`autogpt_platform/frontend/public/local-pc/install.sh` and `$CompanionSpec`
-in `install.ps1` beside it. The moment under each
-(`COMPANION_PACKAGES_AS_OF`), as of which the packages the shim needs are
-taken from the index, moves with it. See the "Packaging & install" table
-in `docs/CROSS_PLATFORM.md`.
+A release reaches people once the install scripts pin it:
+`scripts/pin_install_release.py <version>` writes its version and its
+`SHA256SUMS` into `autogpt_platform/frontend/public/local-pc/install.sh`
+and `install.ps1` beside it
+([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md#4-point-the-platforms-install-at-the-release)).
+See the "Packaging & install" table in `docs/CROSS_PLATFORM.md`.
 
 ## What the stubs would need after a PyPI release
 

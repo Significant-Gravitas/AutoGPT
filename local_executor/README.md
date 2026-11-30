@@ -50,86 +50,107 @@ curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.s
 Windows, in PowerShell:
 
 ```powershell
-irm '<your AutoGPT address>/local-pc/install.ps1' | iex
+irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
 
 The address is the one you open AutoGPT at. `--proto '=https' --tlsv1.2`
-keeps curl from following a redirect to plain HTTP. For a deployment you
+keeps curl from following a redirect to plain HTTP, and
+`-MaximumRedirection 0` keeps `irm` from following any redirect, which
+Windows PowerShell would follow to plain HTTP too. For a deployment you
 open at this computer's own address over HTTP (`http://localhost:3000`,
-say), leave those two options out, as the card does: with them curl refuses
-that address.
+say), leave curl's two options out, as the card does: with them curl
+refuses that address.
 
 ```bash
 curl -fsSL 'http://localhost:3000/local-pc/install.sh' | sh
 ```
 
-The script does three things:
+The script does four things:
 
-1. It downloads [uv](https://docs.astral.sh/uv/) from uv's GitHub release
-   into a folder of its own (`~/.local/share/autogpt-local-executor/uv/`, or
-   `%LOCALAPPDATA%\autogpt-local-executor\uv\` on Windows) and checks the
-   download against a SHA-256 the script carries. A uv you already have is
-   neither used nor changed.
-2. It has that uv install the shim on a Python 3.12 that uv downloads for
-   it, never the system's Python. The revision it installs is the one your
-   deployment pins, whose protocol that deployment speaks, with the packages
-   it needs as the package index had them at a moment the script pins too.
-3. It puts the folder that holds `autogpt-shim` on your PATH (`~/.local/bin`,
-   or `%USERPROFILE%\.local\bin` on Windows), prints the command's full
-   path, and says whether you need a new terminal.
+1. It downloads one release of the shim for this computer from the AutoGPT
+   repository's GitHub releases: a folder that holds `autogpt-shim`, a
+   Python of its own and cua-driver for computer use, 33 to 43 MB. The
+   release is the one your deployment pins, whose protocol that deployment
+   speaks.
+2. It checks the download against a SHA-256 the script carries, unpacks it
+   and runs `autogpt-shim --version` from the unpacked copy. A download
+   that doesn't match, or a build that doesn't start on this computer, is
+   removed, and an install that was there stays as it was.
+3. It puts the build in place. On macOS and Linux each build has a folder
+   of its own under `~/.local/share/autogpt-local-executor/standalone/`,
+   and `~/.local/bin/autogpt-shim` is a link to the one in use. On Windows
+   the shim is in `%LOCALAPPDATA%\autogpt-local-executor\autogpt-shim\`.
+4. It makes `autogpt-shim` a command. Where `~/.local/bin` is not on your
+   PATH, it adds one line to your shell's profile (zsh, bash or fish); on
+   Windows it adds the shim's folder to your account's Path. It prints the
+   command's full path, and says whether you need a new terminal.
 
-Run the same command again to update. It replaces the install with the
-revision the script pins that day.
+There are builds for macOS (Apple silicon and Intel), for Linux on x86_64
+and ARM with glibc 2.28 or later, and for Windows on x86_64. On any other
+computer (Linux with musl, such as Alpine, or Windows on ARM) the script
+says so and points to [the pipx way](#with-pipx). It also stops, and says
+what to remove, where `~/.local/bin/autogpt-shim` is already there from
+another install, such as one made with pipx.
 
-### Options
+### Updating
 
-Computer use needs a few more packages, which the default install leaves
-out. To include them:
+Run the same command again. It installs the release the script pins that
+day, and changes nothing when that one is already in place and starts.
+
+On macOS and Linux a shim that is running keeps the build it was started
+from: restart it to use the new one. The script keeps that build's folder
+and removes the ones before it.
+
+On Windows the new build takes the place of the shim's folder in one step,
+which Windows refuses while a program is running from that folder. Stop
+the shim first (Ctrl+C in the window it runs in, and
+`schtasks /End /TN "\AutoGPT\Shim"` if a scheduled task starts it), then
+run the command. An update that is refused changes nothing.
+
+### Computer use and the other extras
+
+Computer use needs nothing more installed: cua-driver comes inside every
+download. It stays off until you turn it on
+([COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on)).
+
+The package's other extras (`hardware`, `local-llm`) are not in the
+download. They need an install made with pipx, below, with the extra's
+packages added to it: `pipx inject autogpt-local-executor <package>`.
+
+### A build that is not released
+
+`AUTOGPT_SHIM_INSTALL_ARCHIVE` installs a build from a file in place of the
+pinned download: the path of an archive that `scripts/build_standalone.py`
+made for this computer, under the name the script gave it
+(`autogpt-shim-<version>-<target>.tar.gz`, `.zip` on Windows). The install
+script prints the SHA-256 of what it installed. It takes a file on this
+computer and never an address, and it is no setting of the shim itself.
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
+curl -fsSL 'http://localhost:3000/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_ARCHIVE="$PWD/dist/autogpt-shim-<version>-<target>.tar.gz" sh
 ```
 
 ```powershell
-$env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE = '1'; irm '<your AutoGPT address>/local-pc/install.ps1' | iex
+$env:AUTOGPT_SHIM_INSTALL_ARCHIVE = "$PWD\dist\autogpt-shim-<version>-windows-x86_64.zip"; irm -MaximumRedirection 0 'http://localhost:3000/local-pc/install.ps1' | iex
 ```
-
-Both scripts read `AUTOGPT_SHIM_INSTALL_COMPUTER_USE` (`1` or `0`), and
-`install.sh` takes `--computer-use` and `--no-computer-use` as well. An
-install that has computer use keeps it when you update with the plain
-command. [COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on) has the rest
-of the setup.
-
-`AUTOGPT_SHIM_INSTALL_SPEC` installs another build of the shim in place of
-the pinned one. It has to say where the build comes from: the package's
-name, then ` @ ` and an address or a folder, such as
-`autogpt-local-executor @ file:///path/to/AutoGPT/local_executor` for a
-checkout. A bare name or a version is refused. Either would be fetched from
-PyPI, and until the package has a release there its name is anyone's to
-register. Neither variable is a setting of the shim itself.
-
-The package's other extras (`hardware`, `local-llm`) have no option of
-their own. With the script, name the extra in `AUTOGPT_SHIM_INSTALL_SPEC`:
-the script's `COMPANION_SPEC` line with the extra after the package's name,
-as in `autogpt-local-executor[hardware] @ https://...`. An update keeps
-computer use and no other extra, so name the others again each time you run
-the script. With pipx, add the extra's packages with
-`pipx inject autogpt-local-executor <package>`.
 
 ### With pipx
 
-The manual way, for a computer the script has no build for, or if you would
-rather manage the install yourself. It needs Python 3.11 or later,
+The manual way, for a computer the script has no build for, for the
+`hardware` and `local-llm` extras, or if you would rather manage the
+install yourself. It needs Python 3.11 or later,
 [pipx](https://pipx.pypa.io/latest/how-to/install-pipx.html) and Git.
-`<commit>` is the revision your deployment pins: the 40-character ID in the
-`COMPANION_SPEC` line of `<your AutoGPT address>/local-pc/install.sh`.
+`<version>` is the release your deployment pins: the `SHIM_VERSION` line of
+`<your AutoGPT address>/local-pc/install.sh`.
 
 ```bash
-pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@<commit>#subdirectory=local_executor"
+pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@local-executor-v<version>#subdirectory=local_executor"
 ```
 
 A shim of another revision may speak another protocol version than the
-platform, and the two then refuse each other (close code 4426).
+platform, and the two then refuse each other (close code 4426). An install
+made this way has no cua-driver until you add it:
+[COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on) has the command.
 
 An earlier install from the package's former repository
 (`pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`)
@@ -140,23 +161,37 @@ way, so that `autogpt-shim` names one install.
 ### Removing it
 
 `autogpt-shim uninstall` stops the autostart service and removes its entry,
-if you set one up. Then remove the install. One the script made:
+if you set one up. Stop a shim you started yourself as well. Then remove
+the install. One the script made, on macOS and Linux:
 
 ```bash
-~/.local/share/autogpt-local-executor/uv/*/uv tool uninstall autogpt-local-executor
+rm -f ~/.local/bin/autogpt-shim
 rm -rf ~/.local/share/autogpt-local-executor
 ```
 
+(`$XDG_DATA_HOME` stands in for `~/.local/share` where it is set.) The line
+the script added to your shell's profile stays. It ends in
+`# Added by the AutoGPT Local PC installer`, and all it does is put
+`~/.local/bin` on your PATH, where other commands of yours may be: remove
+it by hand if you want it gone.
+
+On Windows, in PowerShell:
+
 ```powershell
-& (Get-Item "$env:LOCALAPPDATA\autogpt-local-executor\uv\*\uv.exe").FullName tool uninstall autogpt-local-executor
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\autogpt-local-executor"
+$folder = "$env:LOCALAPPDATA\autogpt-local-executor"
+Remove-Item -Recurse -Force $folder
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$kept = @($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';' | Where-Object { $_ -and $_ -ne "$folder\autogpt-shim" })
+$key.SetValue('Path', ($kept -join ';'), $key.GetValueKind('Path'))
+$key.Close()
 ```
 
-(`$XDG_DATA_HOME` stands in for `~/.local/share` where it is set.) On
-Windows that folder also holds the shim's logs, its audit log among them:
-copy the `logs` folder out first if you want to keep it. The Python that uv
-downloaded stays in uv's own folder, where a uv of yours may be using it
-too. One made with pipx: `pipx uninstall autogpt-local-executor`.
+The first two lines remove the shim, and with it the shim's logs, its
+audit log among them: copy the `logs` folder out first if you want to keep
+it. The other four take the shim's folder off your account's Path, and
+leave the rest of it as it was.
+
+One made with pipx: `pipx uninstall autogpt-local-executor`.
 
 ### Running it
 

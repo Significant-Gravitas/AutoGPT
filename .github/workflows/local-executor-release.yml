@@ -201,7 +201,7 @@ jobs:
           {
             echo "The Local PC executor (\`autogpt-shim\`) $VERSION, as downloads that need no Python."
             echo
-            echo "Experimental. Each archive holds one folder: unpack it and run \`autogpt-shim\` inside (\`autogpt-shim.exe\` on Windows). It comes with cua-driver, which computer use runs. \`SHA256SUMS\` lists each file's SHA-256. The AutoGPT platform's \"Connect a Computer\" card does not install these yet."
+            echo "Experimental. Each archive holds one folder: unpack it and run \`autogpt-shim\` inside (\`autogpt-shim.exe\` on Windows). It comes with cua-driver, which computer use runs. \`SHA256SUMS\` lists each file's SHA-256."
             echo
             echo "The builds are not signed with a publisher's certificate yet, so a file downloaded with a browser is held back by macOS Gatekeeper and Windows SmartScreen."
           } > notes.md

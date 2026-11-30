@@ -16,39 +16,28 @@ working.
 
 ## Turning it on
 
-Computer use is off by default. It needs the packages of the computer-use
-extra: the pinned cua-driver binary, and on macOS the three pyobjc packages
-the permission checks use. A shim installed with the plain command from the
-platform's setup card doesn't have them. How you add them depends on how the
-shim was installed.
+Computer use is off by default. It needs cua-driver, at the version the
+shim was reviewed with, and on macOS the three pyobjc packages the
+permission checks use. Whether the shim has them depends on how it was
+installed.
 
 ### An install made with the install script
 
-Run the script again with computer use included. On macOS and Linux:
+It has them. The command on the platform's setup card installs the
+standalone download (one folder with the shim and its own Python), which
+comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
+packages. There is nothing to add, and no environment that packages could
+be added to: go on to [Then, for either](#then-for-either).
 
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- --computer-use
-```
+Should the driver go missing from the install, `doctor` and the shim's
+errors say to install the local executor again. Run the setup card's
+command: it puts the install back in place.
 
-On Windows, in PowerShell:
-
-```powershell
-$env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE = '1'; irm '<your AutoGPT address>/local-pc/install.ps1' | iex
-```
-
-The address is the one you open AutoGPT at. For one at this computer's own
-address over HTTP (`http://localhost:3000`, say), leave
-`--proto '=https' --tlsv1.2` out of the curl command: with them curl refuses
-that address. The script installs the shim
-again, at the revision your deployment pins, with the extra's packages. A
-later update with the plain command keeps them; `--no-computer-use`, or
-`AUTOGPT_SHIM_INSTALL_COMPUTER_USE=0`, leaves them out again. The variable
-works with `install.sh` too, set for the `sh` that runs the script:
-`curl ... | AUTOGPT_SHIM_INSTALL_COMPUTER_USE=1 sh`.
-
-`autogpt-shim doctor` and the shim's own errors still print a `pipx inject`
-command for a missing cua-driver. That command is for an install made with
-pipx, below, and doesn't apply to this one.
+On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
+`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
+system older than the driver's, its file and command work runs, and
+`doctor` reports that the driver doesn't.
 
 ### An install made with pipx
 
@@ -89,18 +78,6 @@ In an install neither the script nor pipx manages, install the same
 packages with the pip of the Python the shim runs under (`python -m pip
 install` and the quoted names above). The commands work as they are in
 Windows `cmd.exe` and PowerShell too: both take the double quotes.
-
-The standalone download (one folder with the shim and its own Python)
-comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
-packages, so it has nothing to add: go on to the next paragraph. It has no
-environment that packages could be added to. Should the driver go missing
-from it, `doctor` and the shim's errors say to install the download again.
-
-On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
-Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
-`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
-system older than the driver's, its file and command work runs, and
-`doctor` reports that the driver doesn't.
 
 ### Then, for either
 

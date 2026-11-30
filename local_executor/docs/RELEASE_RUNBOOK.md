@@ -93,8 +93,8 @@ before approving (step 2 of a release, below).
 
 The builds carry no publisher's signature. Until they do, the downloads
 are for fetching with a script (`curl`, PowerShell), as the setup card's
-install command is to do once it installs them (step 4 of a release), and
-not for a download button in a browser.
+install command does (step 4 of a release), and not for a download button
+in a browser.
 
 - **macOS:** an Apple Developer Program membership covers it. Its
   account holder makes a "Developer ID Application" certificate; the
@@ -208,15 +208,41 @@ compare `Get-FileHash` with `SHA256SUMS`, `Expand-Archive` it, and run
 
 ### 4. Point the platform's install at the release
 
-The platform's Local PC setup names what it installs: the build whose
-protocol that deployment speaks. It does not install these downloads
-yet. It installs the package from its source, which needs a Python or a
-tool that fetches one. Having it fetch a release's archive for the
-computer, checked against its SHA-256 from `SHA256SUMS`, is a change
-still to be made (SECRT-3815); after it, a release is put in front of
-people by moving those names and hashes in a pull request, with the
-README's install section. Until that merges and deploys, people still
-install what the setup card named before.
+The platform's Local PC setup card gives one command, which runs
+`install.sh` or `install.ps1` from
+`autogpt_platform/frontend/public/local-pc/`. Each script names the
+release it installs and carries that release's `SHA256SUMS`, and fetches
+the archive for the computer it runs on. A release is put in front of
+people by moving that pin, in a pull request:
+
+```bash
+cd local_executor
+python scripts/pin_install_release.py <version>
+```
+
+It fetches the release's `SHA256SUMS`, stops unless that names exactly the
+five archives of the version, and writes the version and the five lines
+into both scripts. (`--sums FILE` reads a `SHA256SUMS` you downloaded
+yourself.) Commit the two scripts and open the pull request.
+
+Two kinds of job in `local-executor-ci.yml` then try the scripts:
+
+- `install script (pinned release)` runs the setup card's command with
+  nothing overridden, so it installs the release from GitHub as a
+  person's computer would, and then holds the pin to the release's own
+  `SHA256SUMS` (`pin_install_release.py --check`).
+- `install script (<runner>)` installs the pull request's own build with
+  that command on Linux, macOS and Windows, updates it, and removes it.
+
+Pin a release whose protocol the platform at that commit speaks: the
+deployment serves the scripts, so the pin and the platform's code go out
+together. Until the pull request merges and deploys, people install the
+release the scripts named before.
+
+While the scripts pin no release, as before the first one, the setup
+card's command stops with "this AutoGPT has no release of the Local PC
+executor to install yet", and `install script (pinned release)` fails.
+That is deliberate: it keeps scripts with nothing to install from merging.
 
 ---
 

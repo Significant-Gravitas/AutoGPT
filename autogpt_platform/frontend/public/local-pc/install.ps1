@@ -1,24 +1,24 @@
 # Installs the AutoGPT Local PC executor (`autogpt-shim`) on Windows:
 #
-#     irm '<your AutoGPT address>/local-pc/install.ps1' | iex
+#     irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
 #
-# Nothing has to be installed first. The script keeps a pinned copy of uv
-# (https://docs.astral.sh/uv/) in a folder of its own, checks the download
-# against the SHA-256 below, and has it install the executor on a Python
-# that uv downloads. A uv or a Python you already have is left alone. Run
-# the command again to update.
+# Nothing has to be installed first, not even a Python. The script downloads
+# one release of the executor for this computer: a folder that holds the
+# program, a Python of its own and cua-driver for computer use. It checks
+# the download against the SHA-256 below and runs it once before it changes
+# anything. The executor goes into one folder,
+# %LOCALAPPDATA%\autogpt-local-executor\autogpt-shim\, which is put on your
+# PATH. Run the command again to update: the new build is unpacked beside
+# that folder and takes its place in one step. Windows refuses that step
+# while the executor is running, so stop it first.
 #
-# Computer use needs more packages. This includes them:
-#
-#     $env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE = '1'; irm '<address>/local-pc/install.ps1' | iex
-#
-# An update keeps them. The variable set to 0 leaves them out again.
-# $env:AUTOGPT_SHIM_INSTALL_SPEC installs another build of the executor: the
-# package's name, then " @ " and where the build comes from.
+# $env:AUTOGPT_SHIM_INSTALL_ARCHIVE installs a build that is not released,
+# in place of the pinned download: the path of an archive that
+# local_executor/scripts/build_standalone.py made for this computer.
 #
 # install.sh beside this file does the same on macOS and Linux. The two pin
-# the same uv, the same checksums and the same executor, which
-# local_executor/tests/test_install_scripts.py checks.
+# the same release, which local_executor/tests/test_install_scripts.py
+# checks.
 #
 # This runs inside the PowerShell window it was pasted into, which shapes it:
 # - It never calls `exit`, which would close that window. A failure is thrown.
@@ -36,31 +36,25 @@
     $ErrorActionPreference = 'Continue'
     $ProgressPreference = 'SilentlyContinue'
 
-    # What this deployment installs. A release changes this line, and the
-    # moment under it: the packages the executor needs are taken as the package
-    # index had them then, so that what is installed is what was tried with
-    # this pin.
-    $CompanionSpec = 'autogpt-local-executor @ https://github.com/Significant-Gravitas/AutoGPT/archive/bc661985c58cbadf785fd07fb0936550d0f0942d.zip#subdirectory=local_executor'
-    $CompanionPackagesAsOf = '2026-11-29T00:00:00Z'
-    $CompanionPython = '3.12'
-
-    $UvVersion = '0.13.10'
-    # Each archive of that release, from its sha256.sum.
-    $UvSha256Sums = @(
-        'e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d  uv-aarch64-apple-darwin.tar.gz'
-        '153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4  uv-x86_64-apple-darwin.tar.gz'
-        '14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2  uv-aarch64-unknown-linux-gnu.tar.gz'
-        'bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c  uv-x86_64-unknown-linux-gnu.tar.gz'
-        '68174084fe40b6300361c5b2038066120dc62c92920c22a0f31f6fc74b066b57  uv-aarch64-unknown-linux-musl.tar.gz'
-        '5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2  uv-x86_64-unknown-linux-musl.tar.gz'
-        'f223bcd3fa010174ffeeb885cc1d5334bb81388640c65baa5b8b42b47017337e  uv-aarch64-pc-windows-msvc.zip'
-        '297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683  uv-x86_64-pc-windows-msvc.zip'
+    # The release this deployment installs: its version, where its downloads
+    # are, and its SHA256SUMS. local_executor/scripts/pin_install_release.py
+    # writes these lines, the same in install.sh. While no version is named
+    # here there is nothing to install.
+    $ShimVersion = ''
+    $ShimReleases = 'https://github.com/Significant-Gravitas/AutoGPT/releases/download'
+    $ShimSha256Sums = @(
     )
-    $UvReleases = 'https://github.com/astral-sh/uv/releases/download'
 
     $Companion = 'autogpt-local-executor'
-    $ManualInstall = 'https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha'
+    $ManualInstall = 'https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx'
     $Failed = 'AutoGPT Local PC install failed:'
+    # Where a build keeps computer use's driver (DRIVER_FOLDER in
+    # local_executor/scripts/build_standalone.py). An install without it is
+    # damaged, and is put in place again.
+    $Driver = '_internal\cua_driver\bin\cua-driver.exe'
+    # A file this script adds to the install's folder: the line of SHA256SUMS
+    # for the archive the folder was unpacked from.
+    $InstalledFrom = 'installed-from.txt'
 
     function Invoke-Quietly {
         # Runs a program and returns the lines it wrote, error output included,
@@ -70,82 +64,31 @@
         return , @($lines)
     }
 
-    function Test-Uv {
-        if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
-            return $false
-        }
+    function Get-Answer {
+        # What `autogpt-shim --version` says when $Program is asked, and
+        # whether it started at all.
+        param([string]$Program)
+        $said = ''
+        $started = $false
         try {
-            $reported = Invoke-Quietly $uv @('--version')
+            $said = "$(Invoke-Quietly $Program @('--version'))".Trim()
+            $started = ($LASTEXITCODE -eq 0) -and [bool]$said
         }
         catch {
-            return $false
+            $said = $_.Exception.Message
         }
-        return ($LASTEXITCODE -eq 0) -and ("$reported" -split ' ')[1] -eq $UvVersion
+        return @{ Said = $said; Started = $started }
     }
 
     function Get-PinnedSha256 {
         param([string]$Archive)
-        foreach ($line in $UvSha256Sums) {
+        foreach ($line in $ShimSha256Sums) {
             $sum, $name = $line -split '\s+', 2
             if ($name -eq $Archive) {
                 return $sum
             }
         }
         return ''
-    }
-
-    function Get-Uv {
-        $archive = "uv-$target.zip"
-        $url = "$UvReleases/$UvVersion/$archive"
-        $download = Join-Path $work $archive
-        $expected = Get-PinnedSha256 $archive
-        Write-Host "Downloading uv $UvVersion ($target)..."
-        try {
-            if ($PSVersionTable.PSVersion.Major -lt 6) {
-                # Windows PowerShell can default to a TLS that GitHub refuses.
-                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            }
-            Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing -ErrorAction Stop
-        }
-        catch {
-            throw "$Failed could not download $url ($($_.Exception.Message)). Check that this computer can reach github.com, then run the command again."
-        }
-        $actual = ''
-        try {
-            $actual = (Get-FileHash -LiteralPath $download -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
-        }
-        catch {
-            throw "$Failed could not read the download to check it ($($_.Exception.Message)). Run the command again."
-        }
-        if (-not $expected -or $actual -ne $expected) {
-            throw "$Failed the uv download does not match its pinned checksum (expected $expected, got $actual), so nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
-        }
-        $unpacked = Join-Path $work 'uv'
-        try {
-            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
-            [IO.Compression.ZipFile]::ExtractToDirectory($download, $unpacked)
-        }
-        catch {
-            throw "$Failed could not unpack uv in $work ($($_.Exception.Message)). Check that the disk is not full, then run the command again."
-        }
-        if (Test-Uv) {
-            # Another run put its copy in place while this one was downloading:
-            # that one is used, and this one goes with the working folder.
-            return
-        }
-        try {
-            # File by file, over what is there. A uv another run is executing
-            # is never removed: Windows refuses to replace it, and then that
-            # one is used.
-            New-Item -ItemType Directory -Force -Path $uvDir -ErrorAction Stop | Out-Null
-            Get-ChildItem -LiteralPath $unpacked -Force |
-                Move-Item -Destination $uvDir -Force -ErrorAction Stop
-        }
-        catch {
-            if (-not (Test-Uv)) {
-                throw "$Failed could not put uv into $uvRoot ($($_.Exception.Message)). Check its permissions and that the disk is not full, then run the command again."
-            }
-        }
     }
 
     function Test-InUse {
@@ -163,46 +106,124 @@
         return $Folder.LastWriteTimeUtc -ge [DateTime]::UtcNow.AddHours(-1)
     }
 
+    function Move-Folder {
+        # Renames a folder, which Windows does in one step or not at all, and
+        # returns nothing, or why it could not. A virus scanner that has a
+        # file open for a moment is waited out. A program running from the
+        # folder is not: Windows refuses for as long as it runs.
+        param([string]$From, [string]$To)
+        $reason = ''
+        foreach ($wait in 0, 300, 700, 1500) {
+            Start-Sleep -Milliseconds $wait
+            try {
+                [IO.Directory]::Move($From, $To)
+                return ''
+            }
+            catch {
+                $problem = $_.Exception
+                if ($problem.InnerException) {
+                    $problem = $problem.InnerException
+                }
+                $reason = $problem.Message
+            }
+        }
+        return $reason
+    }
+
+    function Add-ToAccountPath {
+        # Puts $Folder first in the account's Path in the registry, which new
+        # windows read. Returns 'listed' when it was there already, 'added',
+        # or why it could not be added. The value keeps its kind
+        # (REG_EXPAND_SZ or REG_SZ) and its text as the registry holds it,
+        # with each %NAME% in it: [Environment]::SetEnvironmentVariable would
+        # write the expanded text back, as REG_SZ.
+        param([string]$Folder)
+        try {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+            try {
+                $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+                $text = ''
+                if ($key.GetValueNames() -contains 'Path') {
+                    $kind = $key.GetValueKind('Path')
+                    $text = "$($key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))"
+                }
+                if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString -and $kind -ne [Microsoft.Win32.RegistryValueKind]::String) {
+                    return "the account's Path in the registry is a value of kind $kind, which is not text"
+                }
+                $entries = @($text -split ';' | Where-Object { $_ })
+                foreach ($entry in $entries) {
+                    if ([Environment]::ExpandEnvironmentVariables($entry).TrimEnd('\') -eq $Folder.TrimEnd('\')) {
+                        return 'listed'
+                    }
+                }
+                $key.SetValue('Path', ((@($Folder) + $entries) -join ';'), $kind)
+            }
+            finally {
+                $key.Close()
+            }
+            # Windows tells running programs that the environment changed
+            # whenever a variable of the account is set this way, also one
+            # that is not there to remove. Explorer then starts new windows
+            # with the new Path.
+            [Environment]::SetEnvironmentVariable('AUTOGPT_SHIM_INSTALL_PATH_CHANGED', $null, 'User')
+            return 'added'
+        }
+        catch {
+            return $_.Exception.Message
+        }
+    }
+
     if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
         throw "$Failed this is the installer for Windows. On macOS or Linux, run the curl command from AutoGPT's Local PC setup instead."
     }
-
-    $computerUse = 'keep'
-    $setting = "$env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE".Trim().ToLowerInvariant()
-    if (@('1', 'true', 'yes', 'on') -contains $setting) {
-        $computerUse = 'yes'
-    }
-    elseif (@('0', 'false', 'no', 'off') -contains $setting) {
-        $computerUse = 'no'
-    }
-    elseif ($setting) {
-        throw "$Failed AUTOGPT_SHIM_INSTALL_COMPUTER_USE is `"$env:AUTOGPT_SHIM_INSTALL_COMPUTER_USE`", which says neither yes nor no. Set it to 1 or 0 and run the command again."
-    }
-
-    $spec = $CompanionSpec
-    if ($env:AUTOGPT_SHIM_INSTALL_SPEC) {
-        $spec = $env:AUTOGPT_SHIM_INSTALL_SPEC
-    }
-    $named = '^' + [regex]::Escape($Companion)
-    # No release is on PyPI yet, so a bare name there could be anyone's package: relax this when one is.
-    if (-not ($spec -cmatch ($named + '(?:\[(?<extras>[A-Za-z0-9._,-]+)\])? @ .'))) {
-        throw "$Failed AUTOGPT_SHIM_INSTALL_SPEC is `"$spec`", but it has to be the package's name, then `" @ `" and where the package comes from, as in `"$Companion @ <address or folder>`". Correct it and run the command again."
-    }
-    $specExtras = "$($Matches['extras'])"
 
     $cpu = $env:PROCESSOR_ARCHITEW6432
     if (-not $cpu) {
         $cpu = $env:PROCESSOR_ARCHITECTURE
     }
-    if ($cpu -eq 'AMD64') {
-        $target = 'x86_64-pc-windows-msvc'
-    }
-    elseif ($cpu -eq 'ARM64') {
-        $target = 'aarch64-pc-windows-msvc'
-    }
-    else {
+    if ($cpu -ne 'AMD64') {
         throw "$Failed this installer has no build for Windows on $cpu. Install the Local PC executor with pipx instead: $ManualInstall"
     }
+    $target = 'windows-x86_64'
+
+    # What to install: its archive's name, its version and its SHA-256.
+    $localArchive = ''
+    if ($env:AUTOGPT_SHIM_INSTALL_ARCHIVE) {
+        try {
+            # As a path from the folder this window is in, which .NET's own
+            # idea of the current folder is not.
+            $localArchive = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:AUTOGPT_SHIM_INSTALL_ARCHIVE)
+        }
+        catch {
+            $localArchive = ''
+        }
+        if (-not $localArchive -or -not [IO.File]::Exists($localArchive)) {
+            throw "$Failed AUTOGPT_SHIM_INSTALL_ARCHIVE is `"$env:AUTOGPT_SHIM_INSTALL_ARCHIVE`", which is not a file on this computer. Set it to the path of an archive that build_standalone.py made, or remove it, and run the command again."
+        }
+        $archive = [IO.Path]::GetFileName($localArchive)
+        if (-not ($archive -cmatch ('^autogpt-shim-(?<version>[A-Za-z0-9.+]+)-' + [regex]::Escape($target) + '\.zip$'))) {
+            throw "$Failed AUTOGPT_SHIM_INSTALL_ARCHIVE names `"$archive`", but a build for this computer is named autogpt-shim-<version>-$target.zip. Give it that build, or remove it, and run the command again."
+        }
+        $version = $Matches['version']
+        try {
+            $sha = (Get-FileHash -LiteralPath $localArchive -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        }
+        catch {
+            throw "$Failed could not read $localArchive ($($_.Exception.Message)). Check the file and run the command again."
+        }
+    }
+    else {
+        if (-not $ShimVersion) {
+            throw "$Failed this AutoGPT has no release of the Local PC executor to install yet. Tell whoever runs your AutoGPT."
+        }
+        $version = $ShimVersion
+        $archive = "autogpt-shim-$version-$target.zip"
+        $sha = Get-PinnedSha256 $archive
+        if (-not $sha) {
+            throw "$Failed this AutoGPT's install script pins no checksum for $archive, so nothing was installed. Tell whoever runs your AutoGPT."
+        }
+    }
+    $from = "$sha  $archive"
 
     $localAppData = $env:LOCALAPPDATA
     if (-not $localAppData) {
@@ -212,13 +233,14 @@
         throw "$Failed LOCALAPPDATA is not set, so there is no folder to install into. Open a new PowerShell window and run the command again."
     }
     $base = Join-Path $localAppData $Companion
-    $uvRoot = Join-Path $base 'uv'
-    $uvDir = Join-Path $uvRoot $UvVersion
-    $uv = Join-Path $uvDir 'uv.exe'
+    # One folder, whatever the build: the scheduled task and the account's
+    # Path name the program in it.
+    $installed = Join-Path $base 'autogpt-shim'
+    $shim = Join-Path $installed 'autogpt-shim.exe'
     $work = Join-Path $base ('.install.' + [IO.Path]::GetRandomFileName())
 
     try {
-        New-Item -ItemType Directory -Force -Path $uvRoot -ErrorAction Stop | Out-Null
+        New-Item -ItemType Directory -Force -Path $base -ErrorAction Stop | Out-Null
         # What runs that were killed left behind.
         Get-ChildItem -LiteralPath $base -Force -Directory -Filter '.install.*' |
             Where-Object { -not (Test-InUse $_) } |
@@ -234,120 +256,141 @@
         throw "$Failed could not create a working folder in $base ($($_.Exception.Message)). Check its permissions and that the disk is not full, then run the command again."
     }
 
-    # A cache of this run's own, removed with the working folder: uv's shared
-    # one would keep everything downloaded here. And without a setting of the
-    # person's own uv, beside which uv refuses --managed-python. The variables
-    # are this window's, so they get their earlier values back.
-    $cacheBefore = $env:UV_CACHE_DIR
-    $preferenceBefore = $env:UV_PYTHON_PREFERENCE
-    $env:UV_CACHE_DIR = Join-Path $work 'cache'
-    $env:UV_PYTHON_PREFERENCE = $null
     try {
-        if (-not (Test-Uv)) {
-            Get-Uv
-            if (-not (Test-Uv)) {
-                Remove-Item -LiteralPath $uvDir -Recurse -Force -ErrorAction SilentlyContinue
-                throw "$Failed the uv that was downloaded does not run on this computer. Install the Local PC executor with pipx instead: $ManualInstall"
+        $hadInstall = Test-Path -LiteralPath $installed
+        # In place already: unpacked from this same archive, with its driver
+        # still there, and it starts.
+        $inPlace = $false
+        if ($hadInstall -and (Test-Path -LiteralPath (Join-Path $installed $Driver) -PathType Leaf)) {
+            $recorded = "$(Get-Content -LiteralPath (Join-Path $installed $InstalledFrom) -TotalCount 1 -ErrorAction SilentlyContinue)"
+            if ($recorded -ceq $from) {
+                $inPlace = (Get-Answer $shim).Started
             }
         }
-        Get-ChildItem -LiteralPath $uvRoot -Force |
-            Where-Object { $_.FullName -ne $uvDir } |
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
-        $listed = Invoke-Quietly $uv @('tool', 'list', '--show-extras')
-        $hadCompanion = [bool]($listed -match ($named + ' '))
-        if ($computerUse -eq 'keep') {
-            $computerUse = 'no'
-            if ($listed -match ($named + ' .*\[extras:.*computer-use')) {
-                $computerUse = 'yes'
-                Write-Host 'Keeping computer use, which this install already has.'
-            }
-        }
-        $requirement = $spec
-        if ($computerUse -eq 'yes' -and ($specExtras -split ',') -cnotcontains 'computer-use') {
-            $rest = $spec.Substring($Companion.Length)
-            if ($specExtras) {
-                $requirement = $Companion + '[computer-use,' + $rest.Substring(1)
+        if (-not $inPlace) {
+            if ($localArchive) {
+                $packed = $localArchive
+                Write-Host "Installing the build in $localArchive..."
             }
             else {
-                $requirement = $Companion + '[computer-use]' + $rest
+                $packed = Join-Path $work $archive
+                $url = "$ShimReleases/local-executor-v$version/$archive"
+                Write-Host "Downloading the Local PC executor $version ($target)..."
+                try {
+                    if ($PSVersionTable.PSVersion.Major -lt 6) {
+                        # Windows PowerShell can default to a TLS that GitHub refuses.
+                        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                    }
+                    Invoke-WebRequest -Uri $url -OutFile $packed -UseBasicParsing -ErrorAction Stop
+                }
+                catch {
+                    throw "$Failed could not download $url ($($_.Exception.Message)). Check that this computer can reach github.com, then run the command again."
+                }
+                $actual = ''
+                try {
+                    $actual = (Get-FileHash -LiteralPath $packed -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                }
+                catch {
+                    throw "$Failed could not read the download to check it ($($_.Exception.Message)). Run the command again."
+                }
+                if ($actual -ne $sha) {
+                    throw "$Failed the download does not match its pinned checksum (expected $sha, got $actual), so it was removed and nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
+                }
+            }
+
+            # Unpacked beside the install, and so on the same disk.
+            $unpacked = Join-Path $work 'new'
+            try {
+                Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+                [IO.Compression.ZipFile]::ExtractToDirectory($packed, $unpacked)
+            }
+            catch {
+                throw "$Failed could not unpack $archive in $work ($($_.Exception.Message)). Check that the disk is not full, then run the command again."
+            }
+            $fresh = Join-Path $unpacked 'autogpt-shim'
+            foreach ($part in 'autogpt-shim.exe', $Driver) {
+                if (-not (Test-Path -LiteralPath (Join-Path $fresh $part) -PathType Leaf)) {
+                    throw "$Failed $archive does not hold the Local PC executor as this installer knows it (no autogpt-shim\$part inside), so nothing was installed. Tell whoever runs your AutoGPT."
+                }
+            }
+            # Before anything already installed is touched.
+            $tried = Get-Answer (Join-Path $fresh 'autogpt-shim.exe')
+            if (-not $tried.Started) {
+                throw "$Failed the Local PC executor in $archive does not start on this computer (`"autogpt-shim --version`" said `"$($tried.Said)`"), so nothing was installed and nothing that was here has changed. Install it with pipx instead: $ManualInstall"
+            }
+            try {
+                Set-Content -LiteralPath (Join-Path $fresh $InstalledFrom) -Value $from -Encoding Ascii -ErrorAction Stop
+            }
+            catch {
+                throw "$Failed could not write to $work ($($_.Exception.Message)). Check that the disk is not full, then run the command again."
+            }
+
+            # The install that is there goes out in one step and the new one
+            # comes in in one step: no folder ever holds files of two builds.
+            $old = Join-Path $work 'old'
+            if ($hadInstall) {
+                $reason = Move-Folder $installed $old
+                if ($reason) {
+                    throw "$Failed the install in $installed could not be replaced, and nothing has changed ($reason). A program is running from that folder: stop the executor (Ctrl+C in the window it runs in, and if a scheduled task starts it, schtasks /End /TN `"\AutoGPT\Shim`"), then run the command again."
+                }
+            }
+            $reason = Move-Folder $fresh $installed
+            if ($reason) {
+                $state = 'Nothing was installed'
+                if ($hadInstall) {
+                    $state = 'The install that was there is back in place'
+                    if (Move-Folder $old $installed) {
+                        $state = 'The install that was there could not be put back either, so none is in place now'
+                    }
+                }
+                throw "$Failed could not put the Local PC executor into $installed ($reason). $state. Check the folder's permissions and that the disk is not full, then run the command again."
             }
         }
 
-        $binDir = "$(& $uv tool dir --bin)".Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $binDir) {
-            throw "$Failed uv could not say where it installs commands; its own message is above. Run the command again, or install with pipx instead: $ManualInstall"
+        $now = Get-Answer $shim
+        if (-not $now.Started) {
+            throw "$Failed the Local PC executor was installed but does not start: `"$shim --version`" said `"$($now.Said)`". Run the command again, or install with pipx instead: $ManualInstall"
         }
-        # For this window, and so that uv has no advice to give about PATH.
-        $onPathBefore = ($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $binDir.TrimEnd('\')
+
+        # For this window, and in the registry for new ones.
+        $onPathBefore = ($env:Path -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $installed.TrimEnd('\')
         if (-not $onPathBefore) {
-            $env:Path = "$binDir;$env:Path"
+            $env:Path = "$installed;$env:Path"
         }
-
-        Write-Host 'Installing the Local PC executor. This downloads it, its packages and a Python for it, and can take a few minutes.'
-        # Copied out of the cache, which goes with the working folder, and
-        # resolved as uv does by default. The person's own uv may be set to
-        # link into its cache, which would leave an install of dangling links,
-        # or to take pre-releases, which the executor's packages have not been
-        # run with.
-        & $uv tool install --python $CompanionPython --managed-python --force --reinstall --link-mode copy --resolution highest --prerelease if-necessary-or-explicit --exclude-newer $CompanionPackagesAsOf $requirement
-        if ($LASTEXITCODE -ne 0) {
-            throw "$Failed uv could not install the Local PC executor, and its own message above says why. If it says a file is in use, stop the executor first. If that is something you can put right, run the command again; otherwise install with pipx instead: $ManualInstall"
-        }
-
-        $shim = Join-Path $binDir 'autogpt-shim.exe'
-        $version = ''
-        $starts = $false
-        try {
-            $version = "$(Invoke-Quietly $shim @('--version'))".Trim()
-            $starts = ($LASTEXITCODE -eq 0) -and [bool]$version
-        }
-        catch {
-            $version = $_.Exception.Message
-        }
-        if (-not $starts) {
-            throw "$Failed the Local PC executor was installed but does not start: `"$shim --version`" said `"$version`". Run the command again, or install with pipx instead: $ManualInstall"
-        }
-
-        # New windows read PATH from the registry, which uv updates.
-        $reason = "$(Invoke-Quietly $uv @('tool', 'update-shell'))".Trim()
-        $registered = $false
-        foreach ($scope in 'User', 'Machine') {
-            $entries = "$([Environment]::GetEnvironmentVariable('Path', $scope))" -split ';' | ForEach-Object { $_.TrimEnd('\') }
-            if ($entries -contains $binDir.TrimEnd('\')) {
-                $registered = $true
-            }
-        }
+        $registered = Add-ToAccountPath $installed
 
         Write-Host ''
-        Write-Host "Installed ${version}:"
-        Write-Host "  $shim"
-        if ($computerUse -eq 'yes') {
-            Write-Host 'It includes the packages computer use needs.'
+        if ($inPlace) {
+            Write-Host "$($now.Said) is already installed:"
         }
-        if ($hadCompanion) {
+        else {
+            Write-Host "Installed $($now.Said):"
+        }
+        Write-Host "  $shim"
+        if ($localArchive) {
+            Write-Host "It is the build in $localArchive (SHA-256 $sha)."
+        }
+        if ($hadInstall -and -not $inPlace) {
             Write-Host 'If the executor is running, restart it to use this install.'
         }
         Write-Host ''
         $found = Get-Command autogpt-shim -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found -and (Split-Path -Parent $found.Source).TrimEnd('\') -ne $binDir.TrimEnd('\')) {
+        if ($found -and (Split-Path -Parent $found.Source).TrimEnd('\') -ne $installed.TrimEnd('\')) {
             Write-Host "Another autogpt-shim comes first on your PATH: $($found.Source). Remove that one, or the commands AutoGPT shows will run it and not this install."
         }
-        elseif (-not $registered) {
-            Write-Host "autogpt-shim works in this window, but $binDir could not be added to your PATH for new ones. Add it under 'Edit environment variables for your account' in Windows Settings."
-            Write-Host "(uv's reason: $reason)"
+        elseif (@('listed', 'added') -notcontains $registered) {
+            Write-Host "autogpt-shim works in this window, but $installed could not be added to your PATH for new ones ($registered). Add it under 'Edit environment variables for your account' in Windows Settings."
         }
         elseif ($onPathBefore) {
             Write-Host 'autogpt-shim is on your PATH, so no new window is needed.'
         }
         else {
-            Write-Host "autogpt-shim works in this window now: $binDir was added to your PATH. Other terminal windows that are already open have to be reopened to find it."
+            Write-Host "autogpt-shim works in this window now: $installed was added to your PATH. Other terminal windows that are already open have to be reopened to find it."
         }
         Write-Host 'Next, go back to AutoGPT and run the sign-in command it shows.'
     }
     finally {
-        $env:UV_CACHE_DIR = $cacheBefore
-        $env:UV_PYTHON_PREFERENCE = $preferenceBefore
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
