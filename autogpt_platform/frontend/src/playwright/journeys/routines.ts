@@ -1,0 +1,387 @@
+import { expect, type Page } from "@playwright/test";
+import { currentSessionID, isChatStream, savedMessages } from "./copilot-chat";
+import {
+  type Expert,
+  hireThroughAPI,
+  listTemplates,
+  MODEL_TURN_TIMEOUT,
+  scheduledExpert,
+  waitForSetup,
+} from "./experts";
+import { emailLink, waitForEmails } from "./fake-postmark";
+import { withJourneyDatabase } from "./journey-database";
+import { authHeaders } from "./journey-user";
+import {
+  expectEachTurnOnce,
+  type ModelScript,
+  readJournal,
+  scriptedRun,
+} from "./scripted-model";
+import setupScript from "./model-scripts/routine-setup.json";
+
+// The routines journey's steps. A routine is set up the way an owner sets one
+// up: in its expert's chat, where the expert's `schedule_routine` tool switches
+// it on. It runs every minute, so a run lands within a minute of the step
+// that waits for it.
+
+const SETUP: ModelScript = setupScript;
+
+// Up to a minute to the next fire, then a turn that starts a Claude Agent SDK
+// session, which is slow on CI.
+const FIRE_TIMEOUT = 150_000;
+// Three runs, a minute apart, the first up to a minute away.
+const PAUSE_TIMEOUT = 4 * 60_000 + FIRE_TIMEOUT - 60_000;
+
+/** A scheduled chat job, as the Scheduled page lists it. */
+interface Followup {
+  id: string;
+  message: string;
+  cron: string | null;
+  routine_id: string | null;
+  session_id: string | null;
+  expert_id: string | null;
+  next_run_time: string | null;
+}
+
+/** A routine's row, read from the stack's database: no route lists them. */
+export interface Routine {
+  id: string;
+  title: string;
+  enabled: boolean;
+  scheduleIDs: string[];
+  /** The thread its first run made, which every later run continues. */
+  sessionID: string | null;
+}
+
+/** What a routine's failing runs have in common, as the platform counts it. */
+interface Streak {
+  failureKey: string;
+  failureKind: string;
+  provider: string | null;
+  failures: number;
+  told: boolean;
+  paused: boolean;
+}
+
+/** A routine's paused alert: what the owner's email comes from. */
+interface Alert {
+  status: string;
+  sent: boolean;
+}
+
+/** Hires the roster's expert through the API and waits for its setup. */
+export async function hireExpert(page: Page) {
+  const template = scheduledExpert(await listTemplates(page));
+  const expert = await hireThroughAPI(page, template.id);
+  return waitForSetup(page, expert.id);
+}
+
+/**
+ * Asks the expert, in its chat, for a routine that runs every minute, and
+ * waits until it says the routine is on. Returns the routine's row and the
+ * chat it was set up in, where the owner goes on to manage it: the expert's
+ * newest chat, which `/copilot?expertId=` opens, is the routine's own thread
+ * once it has run.
+ */
+export async function setUpRoutine(
+  page: Page,
+  expert: Expert,
+  { title, instructions }: { title: string; instructions: string },
+) {
+  const setup = scriptedRun("routine-setup");
+  await page.goto(`/copilot?expertId=${expert.id}`);
+  await sendAndWait(
+    page,
+    `Set up a routine called "${title}" that runs every minute with these ` +
+      `instructions: <<<${instructions}>>> ${setup.marker}`,
+    SETUP,
+  );
+  const chatID = await currentSessionID(page);
+  expectEachTurnOnce(await readJournal(setup.nonce), SETUP);
+  const routine = await findRoutine(expert.id, title);
+  expect(routine.enabled, "the routine should be on").toBe(true);
+  return { routine, chatID };
+}
+
+/** Sends a message in one of the expert's chats and waits for the script's
+ * last words, the expert's answer. */
+export async function askInChat(
+  page: Page,
+  chatID: string,
+  message: string,
+  script: ModelScript,
+) {
+  await page.goto(`/copilot?sessionId=${chatID}`);
+  await sendAndWait(page, message, script);
+}
+
+async function sendAndWait(page: Page, message: string, script: ModelScript) {
+  const input = page.getByRole("textbox", { name: "Chat message input" });
+  await expect(input).toBeEditable();
+  await input.fill(message);
+  const sent = page.waitForRequest(isChatStream("POST"));
+  await input.press("Enter");
+  await sent;
+  const answer = script.turns.at(-1)?.text ?? "";
+  await expect(page.getByRole("log").getByText(answer)).toBeVisible({
+    timeout: MODEL_TURN_TIMEOUT,
+  });
+}
+
+interface HomeDashboard {
+  recent_work?: {
+    groups?: {
+      actor: { kind: string; name: string };
+      items?: { category: string; title: string }[];
+    }[];
+  } | null;
+}
+
+/** What Home's Recent work lists under the expert, as "category: title". */
+export async function homeRecentWork(page: Page, expert: Expert) {
+  const response = await page.request.get("/api/proxy/api/home");
+  expect(response.ok(), `reading Home: ${response.status()}`).toBe(true);
+  const home = (await response.json()) as HomeDashboard;
+  return (home.recent_work?.groups ?? [])
+    .filter(
+      (group) =>
+        group.actor.kind === "expert" && group.actor.name === expert.name,
+    )
+    .flatMap((group) => group.items ?? [])
+    .map((item) => `${item.category}: ${item.title}`);
+}
+
+/** The scheduled chat jobs the Scheduled page lists. */
+async function listFollowups(page: Page) {
+  const response = await page.request.get("/api/proxy/api/schedules/followups");
+  expect(response.ok(), `listing follow-ups: ${response.status()}`).toBe(true);
+  return (await response.json()) as Followup[];
+}
+
+/** The routine's jobs, as the Scheduled page lists them. */
+export async function routineJobs(page: Page, routineID: string) {
+  return (await listFollowups(page)).filter(
+    (job) => job.routine_id === routineID,
+  );
+}
+
+async function findRoutine(expertID: string, title: string) {
+  const rows = await routineRows(
+    `WHERE "expertId" = $1 AND title = $2`,
+    [expertID, title],
+    "finding the routine",
+  );
+  expect(
+    rows,
+    `the expert should have one routine called ${title}`,
+  ).toHaveLength(1);
+  return rows[0];
+}
+
+export async function readRoutine(routineID: string) {
+  const rows = await routineRows(
+    `WHERE id = $1`,
+    [routineID],
+    "reading the routine",
+  );
+  expect(rows, `routine ${routineID} should exist`).toHaveLength(1);
+  return rows[0];
+}
+
+async function routineRows(where: string, values: string[], purpose: string) {
+  return withJourneyDatabase(purpose, async (client) => {
+    const { rows } = await client.query(
+      `SELECT id, title, "enabledAt" IS NOT NULL AND "firedAt" IS NULL AS enabled,
+              "scheduleIds", "sessionId"
+         FROM platform."ExpertRoutine" ${where}`,
+      values,
+    );
+    return rows.map(
+      (row): Routine => ({
+        id: row.id,
+        title: row.title,
+        enabled: row.enabled,
+        scheduleIDs: row.scheduleIds,
+        sessionID: row.sessionId,
+      }),
+    );
+  });
+}
+
+/** Waits for the routine's first run to make its thread, and returns it. */
+export async function waitForThread(routineID: string) {
+  let sessionID: string | null = null;
+  await expect
+    .poll(async () => (sessionID = (await readRoutine(routineID)).sessionID), {
+      message: "the routine's first run should make its thread",
+      timeout: FIRE_TIMEOUT,
+      intervals: [2_000],
+    })
+    .toBeTruthy();
+  return sessionID as unknown as string;
+}
+
+/** How many runs the thread holds: the expert's messages saying `text`,
+ * which each run ends with. */
+export async function countRuns(page: Page, sessionID: string, text: string) {
+  return (await savedMessages(page, sessionID)).filter(
+    (message) =>
+      message.role === "assistant" && (message.content ?? "").includes(text),
+  ).length;
+}
+
+/** Waits until the thread holds `count` of the expert's `text`: one a run. */
+export async function waitForRuns(
+  page: Page,
+  sessionID: string,
+  text: string,
+  count: number,
+) {
+  await expect
+    .poll(() => countRuns(page, sessionID, text), {
+      message: `the routine's thread should hold ${count} run(s) saying "${text}"`,
+      timeout: FIRE_TIMEOUT,
+      intervals: [2_000],
+    })
+    .toBe(count);
+}
+
+/** The routine's failure streak, or null when it has none. */
+export async function readStreak(routineID: string) {
+  return withJourneyDatabase("reading the streak", async (client) => {
+    const { rows } = await client.query(
+      `SELECT "failureKey", "failureKind", provider, failures,
+              "notifiedAt" IS NOT NULL AS told, "pausedAt" IS NOT NULL AS paused
+         FROM platform."ScheduledChatStreak" WHERE "scheduleKey" = $1`,
+      [routineID],
+    );
+    return (rows[0] as Streak | undefined) ?? null;
+  });
+}
+
+/** The routine's paused alert, or null when it has none. */
+export async function readAlert(routineID: string) {
+  return withJourneyDatabase("reading the alert", async (client) => {
+    const { rows } = await client.query(
+      `SELECT status, "sentAt" IS NOT NULL AS sent
+         FROM platform."AlertCondition" WHERE "causeKey" = $1`,
+      [`scheduled_chat:${routineID}`],
+    );
+    return (rows[0] as Alert | undefined) ?? null;
+  });
+}
+
+/** Waits for the third run in a row that failed the same way, which pauses
+ * the routine, and returns its streak. */
+export async function waitForPause(routineID: string) {
+  let streak: Streak | null = null;
+  await expect
+    .poll(async () => (streak = await readStreak(routineID))?.paused, {
+      message: "three failed runs in a row should pause the routine",
+      timeout: PAUSE_TIMEOUT,
+      intervals: [2_000],
+    })
+    .toBe(true);
+  return streak as unknown as Streak;
+}
+
+/**
+ * Moves the routine's pending alert back an hour, past the ten minutes the
+ * alert engine waits before it emails (`ALERT_DEBOUNCE`), so its once-a-minute
+ * pass decides it now.
+ */
+export async function maturePausedAlert(routineID: string) {
+  const moved = await withJourneyDatabase("maturing the alert", (client) =>
+    client.query(
+      `UPDATE platform."AlertCondition"
+          SET "createdAt" = "createdAt" - interval '1 hour'
+        WHERE "causeKey" = $1 AND status = 'PENDING'`,
+      [`scheduled_chat:${routineID}`],
+    ),
+  );
+  expect(moved.rowCount, "the routine's pause should raise one alert").toBe(1);
+}
+
+/** Verifies the user's address the way they would, from the email it gets:
+ * product email goes only to a verified address. */
+export async function verifyAddress(page: Page, email: string) {
+  const response = await page.request.post(
+    "/api/auth/send-verification-email",
+    { headers: authHeaders(), data: { email, callbackURL: "/home" } },
+  );
+  expect(
+    response.ok(),
+    `asking for a verification email: ${response.status()}`,
+  ).toBe(true);
+  const [message] = await waitForEmails(email, 1, {
+    matching: (sent) => sent.subject === "Verify your AutoGPT Platform email",
+  });
+  await page.goto(emailLink(message, /\/api\/auth\/verify-email\?/));
+  await expect(page).toHaveURL(/\/home$/);
+}
+
+/** The start of the minute after `ms`: when an every-minute routine next
+ * fires. */
+export function nextMinute(ms: number) {
+  return (Math.floor(ms / 60_000) + 1) * 60_000;
+}
+
+/** Waits until the clock passes `ms`: a minute a routine would have run in. */
+export async function untilPast(ms: number) {
+  await expect
+    .poll(() => Date.now() > ms, {
+      message: `waiting for ${new Date(ms).toISOString()} to pass`,
+      timeout: Math.max(0, ms - Date.now()) + 10_000,
+      intervals: [1_000],
+    })
+    .toBe(true);
+}
+
+/**
+ * Stops the routines a test made on the expert, whatever state the test left
+ * them in: their jobs go, paused ones included, and their rows read as off,
+ * so nothing fires into the tests after it. A fixture's teardown: it records
+ * a failure of its own but never throws.
+ */
+export async function stopRoutines(page: Page, expertID: string) {
+  try {
+    const rows = await routineRows(
+      `WHERE "expertId" = $1 AND source = 'OWNER'`,
+      [expertID],
+      "finding the routines to stop",
+    );
+    for (const row of rows) await stopRoutine(page, row);
+  } catch (error) {
+    expect
+      .soft(error, `stopping expert ${expertID}'s routines`)
+      .toBeUndefined();
+  }
+}
+
+async function stopRoutine(
+  page: Page,
+  { id: routineID, scheduleIDs }: Routine,
+) {
+  try {
+    for (const id of scheduleIDs) {
+      const response = await page.request.delete(
+        `/api/proxy/api/schedules/${id}`,
+      );
+      expect
+        .soft(
+          response.ok() || response.status() === 404,
+          `deleting routine job ${id}: ${response.status()}`,
+        )
+        .toBe(true);
+    }
+    await withJourneyDatabase("switching the routine off", (client) =>
+      client.query(
+        `UPDATE platform."ExpertRoutine"
+            SET "enabledAt" = NULL, "scheduleIds" = '{}' WHERE id = $1`,
+        [routineID],
+      ),
+    );
+  } catch (error) {
+    expect.soft(error, `stopping routine ${routineID}`).toBeUndefined();
+  }
+}

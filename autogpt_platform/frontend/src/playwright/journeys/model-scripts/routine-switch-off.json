@@ -1,0 +1,51 @@
+{
+  "description": "Asked to pause its routine, an expert lists its routines and switches off the one the owner made, reading its id from the list: the owner's has no template key, unlike the proposals the hire brought. routines-journey.spec.ts follows it.",
+  "title": "Pause a routine",
+  "turns": [
+    {
+      "text": "Let me find that routine.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": { "id": "tool:list_routines", "input": {} }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3400,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 22000
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "OWNER" }
+      ],
+      "text": "Found it. Switching it off.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:schedule_routine",
+            "input": {
+              "routine_id": {
+                "$from_tool_result": {
+                  "tool": "run_capability",
+                  "pattern": "\\bid\\W+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\W+expert_id\\W+[0-9a-f-]{36}\\W+(?:key\\W+null\\W+)?title\\b"
+                }
+              },
+              "enabled": false
+            }
+          }
+        }
+      ],
+      "usage": { "input_tokens": 3700, "output_tokens": 40 }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "switched off" }
+      ],
+      "text": "It's paused: it won't run again until you switch it back on.",
+      "usage": { "input_tokens": 3900, "output_tokens": 16 }
+    }
+  ]
+}
