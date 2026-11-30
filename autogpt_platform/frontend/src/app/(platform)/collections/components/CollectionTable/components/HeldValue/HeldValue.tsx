@@ -151,9 +151,7 @@ function HeldValueBody({
             </Text>
           ) : null}
           {readOnly && collectionHref ? (
-            <Link href={collectionHref} className="text-caption">
-              Open the collection to choose
-            </Link>
+            <Link href={collectionHref}>Open the collection to choose</Link>
           ) : null}
         </div>
       ) : null}
@@ -178,12 +176,14 @@ function Quoted({ label, text }: { label: string; text: string }) {
       <Text variant="small" tone="secondary">
         {label}
       </Text>
-      <Text
-        variant="body"
-        className="line-clamp-4 rounded-md bg-surface-muted px-2 py-1.5 break-words whitespace-pre-wrap"
-      >
-        {text || "Nothing"}
-      </Text>
+      <div className="rounded-md bg-surface-muted px-2 py-1.5">
+        <Text
+          variant="body"
+          className="line-clamp-4 break-words whitespace-pre-wrap"
+        >
+          {text || "Nothing"}
+        </Text>
+      </div>
     </div>
   );
 }
