@@ -42,7 +42,7 @@ export function UsageExtras({
       )}
       {offer && (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Text variant="small-loose" tone="secondary">
+          <Text variant="small" leading="5" tone="secondary">
             Need to keep going? Reset your daily and weekly limits now.
           </Text>
           <PaidResetOffer offer={offer} weeklyResetsAt={weeklyResetsAt} />
@@ -64,12 +64,14 @@ function UsageLine({
   return (
     <div>
       <div className="mb-1 flex items-baseline justify-between gap-3">
-        <Text variant="small-medium">{label}</Text>
+        <Text variant="small" weight="medium">
+          {label}
+        </Text>
         <Text variant="small" tone="secondary">
           {figure}
         </Text>
       </div>
-      <Text variant="small-loose" tone="secondary">
+      <Text variant="small" leading="5" tone="secondary">
         {note}
       </Text>
     </div>

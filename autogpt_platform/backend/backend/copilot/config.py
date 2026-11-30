@@ -55,6 +55,29 @@ _DEFAULT_SIMULATION_MODEL = "google/gemini-2.5-flash-lite"
 # Ollama's OpenAI shim — no ``anthropic/`` slugs there).
 _DEFAULT_FAST_ADVANCED_MODEL = "anthropic/claude-opus-5-5"
 
+# Vendor prefixes that exist in the OpenRouter catalog (i.e. accepted by the
+# cloud transports and rejected by Ollama's OpenAI shim). Kept as an explicit
+# set rather than detecting any '/' so a custom registry path
+# ('myregistry.io/foo') used as a model name isn't taken for a cloud slug.
+_CLOUD_VENDOR_PREFIXES = (
+    "openai/",
+    "anthropic/",
+    "google/",
+    "meta-llama/",
+    "mistralai/",
+    "deepseek/",
+    "qwen/",
+    "x-ai/",
+    "cohere/",
+)
+
+
+def is_cloud_vendor_slug(model: str) -> bool:
+    """Whether ``model`` names a cloud vendor's model, which a local server
+    doesn't have. Bare tags and custom registry paths don't."""
+    return model.startswith(_CLOUD_VENDOR_PREFIXES)
+
+
 TransportName = Literal["subscription", "openrouter", "direct_anthropic", "local"]
 CopilotLlmAuthProvider = Literal["platform", "codex", "microsoft_365_copilot"]
 
@@ -828,6 +851,14 @@ class ChatConfig(BaseSettings):
         default="pause",
         description="E2B lifecycle action on timeout: 'pause' (default, free) or 'kill'.",
     )
+    e2b_desktop_usd_per_hour: float = Field(
+        default=0.08,
+        ge=0,
+        allow_inf_nan=False,
+        description="What a box's running time costs, charged to the user's usage "
+        "allowance when they open its desktop from the Computer tab or side panel. "
+        "The default is E2B's price for the default template; 0 charges nothing.",
+    )
 
     # --- Local PC executor ---
     local_pc_executor_oauth_client_id: str = Field(
@@ -1298,33 +1329,13 @@ class ChatConfig(BaseSettings):
         if not self.transport.inherit_fast_model_for_aux:
             return self
 
-        # Vendor prefixes that exist in the OpenRouter catalog (i.e.
-        # accepted by the cloud transports and rejected by Ollama's
-        # OpenAI shim). Kept as an explicit set rather than detecting
-        # any '/' so a custom registry path ('myregistry.io/foo') used
-        # as a model name doesn't get silently rewritten.
-        _CLOUD_VENDOR_PREFIXES = (
-            "openai/",
-            "anthropic/",
-            "google/",
-            "meta-llama/",
-            "mistralai/",
-            "deepseek/",
-            "qwen/",
-            "x-ai/",
-            "cohere/",
-        )
-
-        def _is_cloud_default(value: str, default: str) -> bool:
-            return value == default or value.startswith(_CLOUD_VENDOR_PREFIXES)
-
         for field_name, default in (
             ("title_model", _DEFAULT_TITLE_MODEL),
             ("simulation_model", _DEFAULT_SIMULATION_MODEL),
             ("fast_advanced_model", _DEFAULT_FAST_ADVANCED_MODEL),
         ):
             current = getattr(self, field_name)
-            if _is_cloud_default(current, default):
+            if current == default or is_cloud_vendor_slug(current):
                 object.__setattr__(self, field_name, self.fast_standard_model)
             elif "/" in current:
                 logger.warning(

@@ -29,13 +29,13 @@ export function LimitReachedExtras({ window, usage, onBought }: Props) {
   return (
     <div className="flex flex-col gap-3">
       {refills && (
-        <Text tone="muted" variant="small-loose">
+        <Text tone="muted" variant="small" leading="5">
           A small daily reserve refills {refills}.
         </Text>
       )}
       {offer && (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Text variant="small-medium">
+          <Text variant="small" weight="medium">
             Need to keep going? Reset your daily and weekly limits now.
           </Text>
           <PaidResetOffer

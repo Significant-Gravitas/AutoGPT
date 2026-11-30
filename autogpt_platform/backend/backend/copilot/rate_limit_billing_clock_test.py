@@ -3,7 +3,7 @@ does from the launch second, with the clock, the counters and the state
 pinned. The calendar behaviour before launch is ``rate_limit_test.py``."""
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from prisma.enums import SubscriptionTier as PrismaTier

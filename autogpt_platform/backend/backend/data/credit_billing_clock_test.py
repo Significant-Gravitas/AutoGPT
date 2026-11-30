@@ -2,7 +2,7 @@
 the tier sync every subscription event passes through, and an upgrade's own
 answer. Its SQL is tested against Postgres in usage_clock_integration_test.py."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import stripe
@@ -61,6 +61,7 @@ class Sync:
             "build_price_to_tier_map": AsyncMock(return_value=PRICES),
             "replaced_by_newer_plan": AsyncMock(return_value=False),
             "invalidate_billing_lookups": AsyncMock(),
+            "invalidate_subscription_caches": MagicMock(),
             "schedule_posthog_lifecycle_sync": MagicMock(),
             "_cleanup_stale_subscriptions": AsyncMock(),
             "transaction": MagicMock(return_value=context),
@@ -124,7 +125,6 @@ async def test_a_trial_that_converts_gets_its_billing_clock_from_its_webhook(
         "reconcile_trial_subscription",
         AsyncMock(return_value=(sync.subscription, tier)),
     )
-    monkeypatch.setattr(credit, "invalidate_subscription_caches", MagicMock())
 
     await sync.run()
 

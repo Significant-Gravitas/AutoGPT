@@ -170,6 +170,39 @@ def test_aimlapi_effect_map_names_exactly_the_published_tools():
     assert effects.irreversible == []
 
 
+# Every tool the server listed on 2026-11-18 to a caller with a valid key.
+# search, batch_search and extract each spend a call of the key's quota, but
+# searching is what the connection is for, so they run without asking, as the
+# AnySearch blocks do on the same key. score (the one tool its docs leave out)
+# sends ratings of the results back to AnySearch, so it asks first.
+ANYSEARCH_LOOKUP_TOOLS = ["batch_search", "extract", "get_sub_domains", "search"]
+
+
+def test_anysearch_takes_an_api_key_and_only_its_feedback_tool_asks():
+    url = "https://api.anysearch.com/mcp"
+    entry = get_mcp_catalog_entry_for_url(url)
+
+    assert entry is not None
+    assert entry.name == "mcp_anysearch"
+    assert entry.display_name == "AnySearch"
+    assert entry.mcp_server.icon_id == "anysearch"
+    assert entry.mcp_server.provider == "anysearch"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url is False
+    assert entry.mcp_server.auth_methods == ["bearer"]
+    assert (
+        entry.mcp_server.documentation_url
+        == "https://www.anysearch.com/docs/mcp-install"
+    )
+    effects = get_mcp_effect_maps()["mcp_anysearch"]
+    assert sorted(effects.read) == ANYSEARCH_LOOKUP_TOOLS
+    assert effects.external == ["score"]
+    assert effects.irreversible == []
+    assert mcp_tool_effect(url, "search") == "read"
+    assert mcp_tool_effect(url, "score") == "external"
+    assert mcp_tool_effect(url, "unlisted_tool") is None
+
+
 # Every tool Supabase's MCP docs listed on 2026-11-17. The reads run without
 # asking. execute_sql both reads and writes, so it asks like the other changes.
 SUPABASE_READ_TOOLS = [
@@ -225,6 +258,62 @@ def test_supabase_effect_map_names_exactly_the_published_tools():
     assert sorted(effects.read) == SUPABASE_READ_TOOLS
     assert sorted(effects.external) == SUPABASE_CHANGE_TOOLS
     assert sorted(effects.irreversible) == SUPABASE_IRREVERSIBLE_TOOLS
+
+
+# Every tool HubSpot's MCP docs listed on 2026-11-28. manage_aeo_prompts both
+# views and creates, so it asks; manage_onboarding is left out, as its effect is not stated.
+HUBSPOT_READ_TOOLS = [
+    "discover_hubspot_schema",
+    "get_aeo_metrics",
+    "get_campaign_attribution_reports",
+    "get_content_analytics_report",
+    "get_conversation_channel_metadata",
+    "get_crm_objects",
+    "get_marketing_email_analytics",
+    "get_organization_details",
+    "get_properties",
+    "get_social_channels",
+    "get_social_post_analytics",
+    "get_user_details",
+    "query_crm_data",
+    "read_campaign_data",
+    "read_social_posts",
+    "render_asset",
+    "search_communications",
+    "search_conversations",
+    "search_crm_objects",
+    "search_intent_signals",
+    "search_owners",
+    "search_properties",
+    "tool_guidance",
+]
+HUBSPOT_CHANGE_TOOLS = [
+    "manage_aeo_prompts",
+    "manage_aeo_recommendations",
+    "manage_association_labels",
+    "manage_blog_post",
+    "manage_campaign_objects",
+    "manage_crm_objects",
+    "manage_custom_object_types",
+    "manage_custom_pipelines",
+    "manage_custom_properties",
+    "manage_landing_page",
+    "manage_marketing_email",
+    "manage_object_type_activations",
+    "manage_object_type_renames",
+    "manage_segment",
+    "manage_website_page",
+    "submit_feedback",
+]
+
+
+def test_hubspot_effect_map_names_exactly_the_published_tools():
+    effects = get_mcp_effect_maps()["mcp_hubspot"]
+    assert sorted(effects.read) == HUBSPOT_READ_TOOLS
+    assert sorted(effects.external) == HUBSPOT_CHANGE_TOOLS
+    # A published social post cannot be taken back.
+    assert effects.irreversible == ["manage_social_posts"]
+    assert mcp_tool_effect("https://mcp.hubspot.com", "manage_onboarding") is None
 
 
 def test_no_catalogued_server_is_limited_to_read_access():
