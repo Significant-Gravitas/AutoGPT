@@ -41,7 +41,7 @@ export function reloadForNewDeployment(
     }
   }
 
-  promptForRefresh(reload);
+  promptForNewDeployment(reload);
   return false;
 }
 
@@ -72,7 +72,10 @@ function writeReloadGuard(value: string): boolean {
   }
 }
 
-function promptForRefresh(reload: () => void): void {
+/** Asks the user to refresh, once per page load, without reloading the page. */
+export function promptForNewDeployment(
+  reload: () => void = () => window.location.reload(),
+): void {
   if (hasPromptedForRefresh) return;
   hasPromptedForRefresh = true;
   toast({
