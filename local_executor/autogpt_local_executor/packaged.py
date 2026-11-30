@@ -44,7 +44,8 @@ SCRIPTS: dict[str, tuple[str, str, int]] = {
 }
 # What a build is asked after it is made, on each OS it is made for
 # (scripts/check_standalone.py): that the parts PyInstaller can't see the
-# need for are in it, and what the programs it starts would inherit.
+# need for are in it, computer use's driver among them, and what the
+# programs it starts would inherit.
 SELF_CHECK = "self-check"
 
 # Kept for as long as the process runs (_keep_bundled_libraries_findable).
@@ -228,6 +229,7 @@ def _self_check() -> int:
     )
     report["keychain"] = _keychain_backend()
     report["keychain_look"] = _keychain_look()
+    report["driver"] = _driver()
     if sys.platform == "darwin":
         report["macos"] = _macos_frameworks()
     # The shim started again from the restored environment, as the
@@ -266,6 +268,44 @@ def _inherited_by_children() -> dict[str, Any]:
         if buffer.value:
             left["DllDirectory"] = buffer.value
     return left
+
+
+def _driver() -> dict[str, Any]:
+    """The cua-driver the shim runs when no setting names one: where it
+    is, whether that is inside the build, and what it says its version is
+    (or why it didn't start: on Linux it needs the X11 libraries a desktop
+    has)."""
+    from .computer_use.driver import driver_environment, find_driver_binary
+
+    binary = find_driver_binary(None)
+    if binary is None:
+        return {"found": None}
+    bundle = getattr(sys, "_MEIPASS", None)
+    found: dict[str, Any] = {
+        "found": str(binary),
+        "inside": bool(bundle and _is_inside(str(binary), bundle)),
+        "runnable": os.access(binary, os.X_OK),
+    }
+    try:
+        said = subprocess.run(
+            [str(binary), "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            env=driver_environment(None),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        found["version"] = f"{type(exc).__name__}: {exc}"
+    else:
+        found["version"] = (
+            said.stdout.strip()
+            if said.returncode == 0
+            else f"exit {said.returncode}: {said.stderr[-400:]}"
+        )
+    return found
 
 
 def _keychain_look() -> str:

@@ -35,7 +35,7 @@ if ON_LINUX:
     hidden += ["keyring.backends.SecretService", "keyring.backends.libsecret", "secretstorage"]
 if ON_MACOS:
     # The frameworks computer use, recording and `doctor` call
-    # (requirements.in). cua-driver itself is not part of the build.
+    # (requirements.in).
     hidden += ["keyring.backends.macOS", "AppKit", "ApplicationServices", "Quartz"]
 if ON_WINDOWS:
     hidden += ["keyring.backends.Windows", "win32ctypes.core"]
@@ -65,8 +65,12 @@ analysis = Analysis(  # noqa: F821
     hooksconfig={},
     runtime_hooks=[],
     # Build tools, which the environment holds for PyInstaller and cffi's
-    # build-time modules name. Nothing imports them when the shim runs.
-    excludes=["setuptools", "pkg_resources", "_distutils_hack", "pip", "wheel"],
+    # build-time modules name. Nothing imports them when the shim runs. Nor
+    # cua-driver's Python package, which the build's environment doesn't
+    # hold to begin with: the shim runs the driver's program, which
+    # scripts/build_standalone.py copies in after this (add_driver), and
+    # never loads the library the package wraps.
+    excludes=["setuptools", "pkg_resources", "_distutils_hack", "pip", "wheel", "cua_driver"],
     noarchive=False,
     optimize=0,
 )

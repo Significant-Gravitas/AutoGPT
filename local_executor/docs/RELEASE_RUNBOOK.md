@@ -27,16 +27,21 @@ archive's SHA-256:
 
 Each archive holds one folder, `autogpt-shim/`: the program
 (`autogpt-shim`, `autogpt-shim.exe` on Windows), an `_internal` folder
-with the packages it needs and a Python to run them, and the licences of
-everything inside. A download is 18 to 23 MB.
+with the packages it needs, a Python to run them and cua-driver, which
+computer use runs, and the licences of everything inside. A download is
+33 to 43 MB, about half of it the driver.
+
+The driver is the one the package's `computer-use` extra pins
+(`packaging/standalone/driver.in`), and only its programs: they go in as
+their maker built and signed them. Computer use is still off until a
+person turns it on ([COMPUTER_USE.md](COMPUTER_USE.md)). On Linux the
+driver needs more than the shim does: glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and the X11 libraries a desktop has. On an older
+system the shim's file and command work runs, without computer use.
 
 What is not inside:
 
-- **cua-driver**, which computer use runs. It is larger than the rest of
-  the download put together, and computer use is off unless a person
-  turns it on. A standalone shim finds a cua-driver on `PATH`, or the one
-  `cua_driver_path` names ([COMPUTER_USE.md](COMPUTER_USE.md)).
-- **A publisher's signature.** The macOS builds are signed ad hoc, which
+- **A publisher's signature of ours.** The macOS builds are signed ad hoc, which
   Apple silicon needs to run a program at all, and the Windows build is
   not signed. A file fetched by a script (`curl`, PowerShell) runs as it
   is. One downloaded with a browser is held back by macOS Gatekeeper and
@@ -164,9 +169,9 @@ The workflow does three things, one after the other:
   `pyproject.toml`'s version, the commit against `dev` and `master`, and
   that the `local-executor-release` environment has reviewers.
 - `build` — builds each download from what
-  `packaging/standalone/requirements.txt` pins by hash, runs it (the
-  Linux ones also in container images with no Python), and gives its
-  SHA-256.
+  `packaging/standalone/requirements.txt` and `driver.txt` pin by hash,
+  runs it (the Linux ones also in container images with no Python), and
+  gives its SHA-256.
 - `publish the GitHub release` — waits for a reviewer of the
   environment, holds the archives to the hashes the build jobs gave,
   then makes the pre-release with the archives and `SHA256SUMS`.
@@ -233,15 +238,18 @@ python scripts\check_standalone.py dist\autogpt-shim-<version>-windows-x86_64.zi
 
 The first builds for the computer it runs on: uv makes an environment
 on a Python it downloads, with the packages
-`packaging/standalone/requirements.txt` pins by hash, and PyInstaller
-puts them in one folder. The second unpacks the archive and runs the
-program inside it. On Linux, add `--container <image>` to run it in a
-container image as well.
+`packaging/standalone/requirements.txt` pins by hash, PyInstaller puts
+them in one folder, and cua-driver's programs are copied in from the
+wheel `packaging/standalone/driver.txt` pins. The second unpacks the
+archive and runs the program inside it, and the driver. On Linux, add
+`--container <image>` to run it in a container image as well.
 
 To change what a build holds, edit `pyproject.toml` or
 `packaging/standalone/requirements.in` and resolve the pins again; the
-command is at the top of `requirements.in`. The pins are what goes onto
-people's computers, so the change is reviewed like code.
+command is at the top of `requirements.in`. The driver moves in
+`pyproject.toml`'s `computer-use` extra and `driver.in` together, with
+its licence text under `packaging/standalone/notices/`. The pins are
+what goes onto people's computers, so the change is reviewed like code.
 
 Code that starts the shim again, or a short script in a process of its
 own, asks `autogpt_local_executor/packaged.py` for the command. A
@@ -387,6 +395,14 @@ checker) becomes worth the time.
   didn't pass when it was run; the job's log names the check. Nothing
   is released. Fix it in a pull request, whose `standalone` jobs run the
   same build, and release the next version.
+- **`publish the GitHub release` fails on `Check the tag still names
+  the commit that was built`** — the tag was deleted and pushed again on
+  another commit while this run waited. Nothing was published. The run
+  the tag's later push started is the one to approve.
+- **`publish the GitHub release` fails fetching the archives** — the
+  approval came after the run's artifacts had gone (they are kept 30
+  days). Running that job again can't bring them back: run the whole
+  workflow again from the run's page, which builds them afresh.
 - **`publish the GitHub release` never starts** — it is waiting for a
   reviewer of the environment, or the environment's "Deployment
   branches and tags" rule doesn't allow the tag (it should allow

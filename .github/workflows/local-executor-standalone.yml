@@ -2,8 +2,8 @@ name: Local Executor - Standalone build
 
 # Builds the Local PC companion (local_executor/) as a download that runs on
 # a computer with no Python: one folder per OS and processor that holds the
-# shim, the packages it needs and a Python to run them
-# (local_executor/scripts/build_standalone.py). Each build is then run, on
+# shim, the packages it needs, a Python to run them and computer use's
+# driver (local_executor/scripts/build_standalone.py). Each build is then run, on
 # the machine that made it and, for Linux, in container images that hold no
 # Python (local_executor/scripts/check_standalone.py).
 #
@@ -17,6 +17,11 @@ name: Local Executor - Standalone build
 
 on:
   workflow_call:
+    inputs:
+      keep-days:
+        description: "How many days the archives are kept as the run's artifacts"
+        type: number
+        default: 7
     outputs:
       # Each archive's line of `sha256sum`, from the job that built it. The
       # release checks the files it fetched against these: an artifact is
@@ -108,6 +113,15 @@ jobs:
           path=$(find dist -maxdepth 1 -type f -name "autogpt-shim-*-$TARGET.*" ! -name "*.sha256")
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
+      # cua-driver, which the build brings for computer use, links to three
+      # of a desktop's libraries. The check starts the driver, so the build
+      # machine needs them as a person's desktop has them.
+      - name: Install the libraries the driver links to (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libx11-6 libxi6 libxkbcommon0
+
       - name: Run the build (Linux, and in images with no Python)
         if: runner.os == 'Linux'
         env:
@@ -132,4 +146,4 @@ jobs:
           name: local-executor-standalone-${{ matrix.target }}
           path: local_executor/dist/autogpt-shim-*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.keep-days }}

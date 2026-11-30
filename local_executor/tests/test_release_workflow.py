@@ -13,7 +13,10 @@ companion builds each download and runs it
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
+import struct
+import sys
 import tomllib
 from pathlib import Path
 from types import ModuleType
@@ -182,18 +185,22 @@ def test_the_build_installs_only_what_is_pinned_by_hash() -> None:
     assert re.search(r"^uv==\S+ \\\n    --hash=sha256:", tools, re.MULTILINE)
     for option in ('"--require-hashes"', '"--only-binary"', '"--no-build-isolation"'):
         assert option in script
+    # The driver's wheel as well, into a folder of its own.
+    assert script.count('"--require-hashes"') == 2
+    assert 'STANDALONE / "driver.txt"' in script
     # A Python uv downloads and checks, and no uv.toml of the machine's.
-    assert script.count('"--no-config"') == 3
+    assert script.count('"--no-config"') == 4
     assert '"--managed-python"' in script
     assert "cache:" not in build
 
 
-def test_every_package_in_the_build_has_a_hash() -> None:
-    locked = (PINS / "requirements.txt").read_text(encoding="utf-8")
+@pytest.mark.parametrize(("pins", "at_least"), [("requirements.txt", 20), ("driver.txt", 1)])
+def test_every_package_in_the_build_has_a_hash(pins: str, at_least: int) -> None:
+    locked = (PINS / pins).read_text(encoding="utf-8")
 
     packages = re.findall(r"^[A-Za-z0-9._-]+==\S+.*\\$", locked, re.MULTILINE)
     hashed = re.findall(r"^[A-Za-z0-9._-]+==.*\\\n    --hash=sha256:", locked, re.MULTILINE)
-    assert len(packages) > 20
+    assert len(packages) >= at_least
     assert len(hashed) == len(packages)
     # Nothing named without a version, which --require-hashes would refuse
     # only when the build runs.
@@ -202,9 +209,17 @@ def test_every_package_in_the_build_has_a_hash() -> None:
             assert re.match(r"^[A-Za-z0-9._-]+==\S+", line), line
 
 
+def _pinned(pins: str = "requirements.txt") -> dict[str, str]:
+    """Each package a pins file names, lower-cased, with its version."""
+    locked = (PINS / pins).read_text(encoding="utf-8")
+    return {
+        name.lower(): version
+        for name, version in re.findall(r"^([A-Za-z0-9._-]+)==(\S+)", locked, re.MULTILINE)
+    }
+
+
 def _locked_names() -> set[str]:
-    locked = (PINS / "requirements.txt").read_text(encoding="utf-8")
-    return {name.lower() for name in re.findall(r"^([A-Za-z0-9._-]+)==", locked, re.MULTILINE)}
+    return set(_pinned())
 
 
 def test_the_build_holds_what_the_package_needs() -> None:
@@ -235,18 +250,200 @@ def test_the_macos_build_holds_the_frameworks_computer_use_calls() -> None:
     assert {name.lower() for name in names} <= _locked_names()
 
 
-def test_the_download_does_not_carry_computer_uses_driver() -> None:
-    """cua-driver is larger than the rest of the download put together, and
-    only computer use, which is off unless a person turns it on, needs it."""
+# ── Computer use's driver ────────────────────────────────────────────────────
+
+
+def test_the_download_carries_the_driver_the_package_pins() -> None:
+    """A standalone build can't have packages added to it later, so it
+    comes with computer use's driver: the version the computer-use extra
+    pins and the bridge is reviewed against, by hash, for every platform
+    the driver has a wheel for."""
+    assert [f"cua-driver=={version}" for version in _pinned("driver.txt").values()] == list(
+        driver.COMPUTER_USE_PACKAGES
+    )
+    assert f"\n{driver.COMPUTER_USE_PACKAGES[0]}\n" in (PINS / "driver.in").read_text(
+        encoding="utf-8"
+    )
+    locked = (PINS / "driver.txt").read_text(encoding="utf-8")
+    hashes = re.findall(r"--hash=sha256:[0-9a-f]{64}", locked)
+    assert len(hashes) >= 5
+
+
+def test_the_drivers_python_package_stays_out_of_the_build() -> None:
+    """The wheel is half a library for Python programs that load the driver
+    into their own process. The shim starts the driver's program and never
+    imports the package, so the build's environment doesn't hold it, and
+    PyInstaller is told to leave it out should it ever."""
     assert "cua-driver" not in _locked_names()
-    assert "cua_driver" not in (PINS / "autogpt-shim.spec").read_text(encoding="utf-8")
+    spec = (PINS / "autogpt-shim.spec").read_text(encoding="utf-8")
+    assert re.search(r"excludes=\[[^\]]*\"cua_driver\"", spec)
+    package = ROOT / "autogpt_local_executor"
+    importing = [
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if re.search(
+            r"^\s*(import|from) cua_driver\b", path.read_text(encoding="utf-8"), re.MULTILINE
+        )
+    ]
+    assert importing == []
+
+
+def _unpacked_wheel(folder: Path, programs: dict[str, bytes]) -> Path:
+    """A folder as `uv pip install --target` leaves the driver's wheel."""
+    package = folder / "cua_driver"
+    (package / "bin").mkdir(parents=True)
+    for name, data in programs.items():
+        (package / "bin" / name).write_bytes(data)
+    (package / "__init__.py").write_text("raise ImportError\n", encoding="utf-8")
+    (package / "libcua_driver_sdk.so").write_bytes(b"\x7fELF a library the shim never loads")
+    (folder / "cua_driver-9.8.7.dist-info").mkdir()
+    return folder
+
+
+def test_only_the_drivers_programs_go_into_the_build(tmp_path: Path) -> None:
+    build = _build_script()
+    unpacked = _unpacked_wheel(
+        tmp_path / "wheel", {"cua-driver.exe": b"MZ driver", "cua-driver-uia.exe": b"MZ helper"}
+    )
+    folder = tmp_path / "autogpt-shim"
+    (folder / "_internal").mkdir(parents=True)
+
+    wheel, programs = build.add_driver(folder, unpacked, "windows-x86_64")
+
+    assert wheel == "cua-driver-9.8.7"
+    held = folder / build.DRIVER_FOLDER
+    assert sorted(programs) == [held / "cua-driver-uia.exe", held / "cua-driver.exe"]
+    assert (held / "cua-driver.exe").read_bytes() == b"MZ driver"
+    assert (held / "cua-driver-uia.exe").read_bytes() == b"MZ helper"
+    everything = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*"))
+    assert everything == [
+        "_internal",
+        "_internal/cua_driver",
+        "_internal/cua_driver/bin",
+        "_internal/cua_driver/bin/cua-driver-uia.exe",
+        "_internal/cua_driver/bin/cua-driver.exe",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no execute bit")
+def test_the_drivers_program_is_left_runnable(tmp_path: Path) -> None:
+    """A wheel's program can come out of an install without its execute
+    bit, and the archive keeps the modes it finds."""
+    build = _build_script()
+    unpacked = _unpacked_wheel(tmp_path / "wheel", {"cua-driver": b"\x7fELF driver"})
+    (unpacked / "cua_driver" / "bin" / "cua-driver").chmod(0o644)
+    folder = tmp_path / "autogpt-shim"
+    (folder / "_internal").mkdir(parents=True)
+
+    _wheel, (program,) = build.add_driver(folder, unpacked, "linux-x86_64")
+
+    assert os.access(program, os.X_OK)
+    assert program.read_bytes() == b"\x7fELF driver"
+
+
+def test_a_wheel_without_the_driver_stops_the_build(tmp_path: Path) -> None:
+    build = _build_script()
+    unpacked = _unpacked_wheel(tmp_path / "wheel", {"something-else": b"?"})
+    folder = tmp_path / "autogpt-shim"
+    (folder / "_internal").mkdir(parents=True)
+
+    with pytest.raises(SystemExit, match="holds no cua-driver"):
+        build.add_driver(folder, unpacked, "linux-x86_64")
+
+
+def test_the_shim_looks_for_the_driver_where_the_build_puts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build and the shim agree on the place by this test alone: the
+    shim looks in each folder Python imports from, which in a build is the
+    one PyInstaller keeps everything but the program in."""
+    build = _build_script()
+    assert build.DRIVER_FOLDER.parts[0] == "_internal"
+    put = tmp_path / build.DRIVER_FOLDER / driver._executable_name()
+    put.parent.mkdir(parents=True)
+    put.write_bytes(b"driver")
+    monkeypatch.setattr(sys, "path", [str(tmp_path / "_internal" / "base_library.zip")])
+    assert driver.bundled_binary() is None
+
+    monkeypatch.setattr(sys, "path", [*sys.path, str(tmp_path / "_internal")])
+
+    assert driver.bundled_binary() == put
+
+
+def _one_architecture(cpu: int, body: bytes) -> bytes:
+    return bytes.fromhex("cffaedfe") + struct.pack("<I", cpu) + body
+
+
+def _universal(parts: list[tuple[int, bytes]]) -> bytes:
+    """A macOS file for several architectures: the list, then each
+    program where the list says it starts."""
+    header = struct.pack(">II", 0xCAFEBABE, len(parts))
+    offset = 4096
+    table, bodies = b"", b""
+    for cpu, program in parts:
+        table += struct.pack(">IIIII", cpu, 3, offset, len(program), 12)
+        bodies += program.ljust(4096, b"\0")
+        offset += 4096
+    return (header + table).ljust(4096, b"\0") + bodies
+
+
+def test_a_macos_build_keeps_the_drivers_program_for_its_own_architecture() -> None:
+    """The driver's wheel for macOS is one program built for both
+    architectures. Each half is a whole program with its maker's signature
+    in it, so the half is taken as it is: the download is 15 MB smaller,
+    and the signature still holds (scripts/check_standalone.py asks macOS)."""
+    build = _build_script()
+    intel = _one_architecture(0x01000007, b"for Intel, signed")
+    arm = _one_architecture(0x0100000C, b"for Apple silicon, signed")
+    both = _universal([(0x01000007, intel), (0x0100000C, arm)])
+
+    assert build.thin(both, "arm64") == arm
+    assert build.thin(both, "x86_64") == intel
+    # Already for one architecture, as a later wheel might be.
+    assert build.thin(arm, "arm64") == arm
+
+
+@pytest.mark.parametrize(
+    ("program", "arch", "why"),
+    [
+        (_one_architecture(0x01000007, b"for Intel"), "arm64", "not arm64"),
+        (_universal([(0x01000007, _one_architecture(0x01000007, b"x"))]), "arm64", "no part"),
+        (b"\x7fELF and so on, which is no macOS program", "arm64", "not a macOS program"),
+        (struct.pack(">II", 0xCAFEBABE, 400) + b"\0" * 64, "arm64", "not a macOS program"),
+        (
+            struct.pack(">II", 0xCAFEBABE, 1) + struct.pack(">IIIII", 0x0100000C, 0, 64, 9999, 0),
+            "arm64",
+            "not whole",
+        ),
+    ],
+)
+def test_a_drivers_program_the_build_cant_split_stops_it(
+    program: bytes, arch: str, why: str
+) -> None:
+    with pytest.raises(SystemExit, match=why):
+        _build_script().thin(program, arch)
+
+
+def test_a_macos_build_takes_the_half_of_the_driver_it_is_for(tmp_path: Path) -> None:
+    build = _build_script()
+    arm = _one_architecture(0x0100000C, b"for Apple silicon")
+    both = _universal(
+        [(0x01000007, _one_architecture(0x01000007, b"for Intel")), (0x0100000C, arm)]
+    )
+    unpacked = _unpacked_wheel(tmp_path / "wheel", {"cua-driver": both})
+    folder = tmp_path / "autogpt-shim"
+    (folder / "_internal").mkdir(parents=True)
+
+    _wheel, (program,) = build.add_driver(folder, unpacked, "macos-arm64")
+
+    assert program.read_bytes() == arm
 
 
 def test_a_package_with_no_licence_text_stops_the_build(tmp_path: Path) -> None:
     """The download hands every package on, and their licences ask for
-    their notice to go with them. A wheel that ships none (two of pyobjc's)
-    has its text kept beside the pins; a package with neither must not go
-    out with only its name."""
+    their notice to go with them. A wheel that ships none (cua-driver's,
+    two of pyobjc's) has its text kept beside the pins; a package with
+    neither must not go out with only its name."""
     build = _build_script()
     if not (ROOT.parent / "LICENSE").is_file():
         pytest.skip("this copy of the package has no repository around it")
@@ -271,17 +468,18 @@ def test_a_package_with_no_licence_text_stops_the_build(tmp_path: Path) -> None:
 def test_each_kept_licence_text_is_for_a_version_the_build_pins() -> None:
     """Kept by name and version, so that a new version of the package has
     its licence looked at again and an old text isn't handed on with it."""
-    locked = (PINS / "requirements.txt").read_text(encoding="utf-8")
-    pinned = {
-        f"{name.lower()}-{version}"
-        for name, version in re.findall(r"^([A-Za-z0-9._-]+)==(\S+)", locked, re.MULTILINE)
-    }
+    pinned = {f"{name}-{version}" for name, version in (_pinned() | _pinned("driver.txt")).items()}
     kept = sorted(path.name for path in (PINS / "notices").iterdir())
 
     assert kept
     for package in kept:
-        assert package in pinned, f"{package} is not a version requirements.txt pins"
+        assert package in pinned, f"{package} is not a version the build pins"
         assert any((PINS / "notices" / package).iterdir()), package
+    # The driver's wheel ships no licence file, so the build stops without this.
+    (driver_pin,) = (f"cua-driver-{version}" for version in _pinned("driver.txt").values())
+    assert driver_pin in kept
+    licence = (PINS / "notices" / driver_pin / "LICENSE.md").read_text(encoding="utf-8")
+    assert "Cua AI, Inc." in licence
 
 
 def test_a_linux_build_is_run_where_there_is_no_python() -> None:

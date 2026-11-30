@@ -29,12 +29,25 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-from build_standalone import NAME, PYTHON, ROOT, TARGETS
+from build_standalone import DRIVER, DRIVER_FOLDER, NAME, PYTHON, ROOT, TARGETS
 
 # The download's size, which the setup card's command is to fetch. The
-# builds are 18 to 23 MB; computer use's driver, which is larger than that
-# on its own, is not part of them.
-MAX_MEGABYTES = 32.0
+# builds are 33 to 43 MB: the shim and its Python are 18 to 23 MB of that,
+# and computer use's driver the rest.
+MAX_MEGABYTES = 48.0
+
+# The longest path inside the archive, from `autogpt-shim/` down. Windows
+# without its long-path setting stops at 260 characters for a whole path,
+# and an install's folder under a person's profile takes 80 or so of them.
+MAX_PATH_CHARACTERS = 120
+
+# Who made the driver's programs, as their signatures say: the certificate's
+# name on Windows, and the Apple team on macOS.
+DRIVER_MAKER = "Cua AI, Inc."
+DRIVER_MAKER_APPLE_TEAM = "YCK386LBJ7"
+# What else the driver's wheel holds, which a build leaves out: the library
+# for Python programs, and the package that loads it.
+NOT_OF_THE_DRIVER = ("libcua_driver_sdk", "cua_driver_sdk", "_native")
 
 TEMPLATES = ["launchd.plist.template", "systemd.service.template", "taskscheduler.xml.template"]
 KEYCHAINS = {
@@ -195,12 +208,35 @@ def run(command: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.Com
     )
 
 
+def driver_version() -> str:
+    """The cua-driver the package pins for computer use."""
+    with (ROOT / "pyproject.toml").open("rb") as file:
+        extra = tomllib.load(file)["project"]["optional-dependencies"]["computer-use"]
+    (pin,) = (line for line in extra if line.startswith(f"{DRIVER}=="))
+    return pin.split("==")[1].split(";")[0].strip()
+
+
+def driver_programs(system: str) -> list[str]:
+    """The files of the driver a build holds."""
+    if system == "windows":
+        return [f"{DRIVER}-uia.exe", f"{DRIVER}.exe"]
+    return [DRIVER]
+
+
 def check_report(
-    report: dict, version: str, system: str, where: str, inherited: dict[str, str]
+    report: dict,
+    version: str,
+    system: str,
+    where: str,
+    inherited: dict[str, str],
+    *,
+    driver_starts: bool,
 ) -> None:
     """What `--packaged-helper self-check` printed. `inherited` is what a
     program the build starts should still find of the library settings:
-    the ones the build itself was started with."""
+    the ones the build itself was started with. `driver_starts` says
+    whether cua-driver can start where this ran: on Linux it needs the X11
+    libraries of a desktop, which an image with nothing in it lacks."""
     expect(report.get("packaged") is True, f"{where}: it runs as the packaged build")
     expect(report.get("version") == version, f"{where}: its version is {version}")
     expect(report.get("python") == PYTHON, f"{where}: it runs on its own Python {PYTHON}")
@@ -230,6 +266,86 @@ def check_report(
         )
     if system == "macos":
         expect(report.get("macos") == MACOS_NAMES, f"{where}: it holds the macOS frameworks")
+    driver = report.get("driver") or {}
+    expect(
+        driver.get("inside") is True and driver.get("runnable") is True,
+        f"{where}: the {DRIVER} the shim finds is the build's own, and a program ({driver})",
+    )
+    if driver_starts:
+        expect(
+            driver.get("version") == f"{DRIVER} {driver_version()}",
+            f"{where}: that driver starts and is {driver_version()} ({driver.get('version')!r})",
+        )
+
+
+def check_driver_files(folder: Path, target: str, system: str) -> None:
+    """The driver as the archive holds it: its programs and nothing else of
+    its wheel, for this build's architecture, with its maker's signature
+    whole where the OS has one to check."""
+    held = folder / DRIVER_FOLDER
+    names = sorted(path.name for path in held.iterdir()) if held.is_dir() else []
+    expect(
+        names == driver_programs(system),
+        f"{NAME}/{DRIVER_FOLDER.as_posix()} holds the driver's programs and no more ({names})",
+    )
+    strays = sorted(
+        str(path.relative_to(folder))
+        for path in folder.rglob("*")
+        if path.is_file()
+        and path.parent != held
+        and "licenses" not in path.relative_to(folder).parts[:1]
+        and (
+            path.name.startswith(NOT_OF_THE_DRIVER)
+            or path.relative_to(folder).parts[:2] == ("_internal", "cua_driver")
+        )
+    )
+    expect(not strays, f"the build holds none of the driver's library for Python ({strays})")
+    expect(
+        any((folder / "licenses").glob(f"{DRIVER}-{driver_version()}/LICENSE*")),
+        f"{NAME}/licenses holds the licence of {DRIVER} {driver_version()}",
+    )
+    if not held.is_dir():
+        return
+    env = dict(os.environ)
+    if system == "macos":
+        arch = TARGETS[target]["macos_arch"]
+        for name in names:
+            path = str(held / name)
+            archs = run(["lipo", "-archs", path], env=env, cwd=folder)
+            expect(
+                archs.stdout.split() == [arch],
+                f"{name} is for {arch} alone (lipo says {archs.stdout.strip()!r})",
+            )
+            verified = run(["codesign", "--verify", "--strict", path], env=env, cwd=folder)
+            shown = run(["codesign", "--display", "--verbose=2", path], env=env, cwd=folder)
+            expect(
+                verified.returncode == 0
+                and f"TeamIdentifier={DRIVER_MAKER_APPLE_TEAM}" in shown.stderr,
+                f"{name} carries its maker's signature, unbroken "
+                f"({verified.stderr.strip()!r} {shown.stderr[-300:]!r})",
+            )
+    elif system == "windows":
+        for name in names:
+            # Single quotes: the path is PowerShell text, with any quote doubled.
+            quoted = str(held / name).replace("'", "''")
+            signed = run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    f"$s = Get-AuthenticodeSignature -LiteralPath '{quoted}'; "
+                    '"$($s.Status)|$($s.SignerCertificate.Subject)"',
+                ],
+                env=env,
+                cwd=folder,
+            )
+            status, _, subject = signed.stdout.strip().partition("|")
+            expect(
+                status == "Valid" and DRIVER_MAKER in subject,
+                f"{name} carries its maker's signature, unbroken ({signed.stdout.strip()!r} "
+                f"{signed.stderr[-300:]!r})",
+            )
 
 
 def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path) -> None:
@@ -248,12 +364,34 @@ def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path
     if checked.returncode == 0:
         print(checked.stdout, flush=True)
         inherited = {"LD_LIBRARY_PATH": THEIR_LIBRARY_PATH} if system == "linux" else {}
-        check_report(json.loads(checked.stdout), version, system, where, inherited)
+        check_report(
+            json.loads(checked.stdout), version, system, where, inherited, driver_starts=True
+        )
 
     doctor = run([shim, "--allowed-root", str(work), "doctor"], env=at_home, cwd=work)
     expect(
         "folder_browser" in doctor.stdout and "Traceback" not in doctor.stdout + doctor.stderr,
         f"{where}: doctor runs ({doctor.stdout[-300:]!r} {doctor.stderr[-300:]!r})",
+    )
+
+    # With computer use asked for, doctor has the driver report on itself:
+    # the driver it finds with no setting naming one, which is the build's.
+    # (What doctor makes of the rest is the machine's business: a build
+    # machine has no desktop to use.)
+    wanting = dict(at_home, AUTOGPT_SHIM_ENABLE_COMPUTER_USE="true")
+    with_driver = run([shim, "--allowed-root", str(work), "doctor"], env=wanting, cwd=work)
+    held = str(folder / DRIVER_FOLDER / driver_programs(system)[-1])
+    said = f"{driver_version()} at "
+    expect(
+        any(
+            "cua-driver" in line
+            and said in line
+            and os.path.normcase(held) in os.path.normcase(line)
+            for line in with_driver.stdout.splitlines()
+        )
+        and "Traceback" not in with_driver.stdout + with_driver.stderr,
+        f"{where}: doctor finds the build's own {DRIVER} {driver_version()} "
+        f"({with_driver.stdout[-600:]!r} {with_driver.stderr[-300:]!r})",
     )
 
     installed = run([shim, "--allowed-root", str(work), "install"], env=at_home, cwd=work)
@@ -269,8 +407,19 @@ def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path
             os.path.normcase(shim) in os.path.normcase(entry),
             f"{where}: the autostart entry starts this program, with no Python in its command",
         )
+        # The three files spell a command's arguments differently: one
+        # line in the systemd unit, one <string> each in the launchd plist,
+        # and in the Task Scheduler's XML an <Arguments> element that would
+        # begin with it.
         expect(
-            " -m autogpt_local_executor" not in entry,
+            not any(
+                spelled in entry
+                for spelled in (
+                    " -m autogpt_local_executor",
+                    "<string>-m</string>",
+                    ">-m autogpt_local_executor",
+                )
+            ),
             f"{where}: the autostart entry has no `-m autogpt_local_executor`",
         )
     asked = scratch / "service-manager-asked"
@@ -335,7 +484,8 @@ def check_in_container(folder: Path, version: str, image: str) -> None:
     checked = run([*docker, image, shim, "--packaged-helper", "self-check"], env=env, cwd=folder)
     expect(checked.returncode == 0, f"{where}: the self-check runs ({checked.stderr[-800:]!r})")
     if checked.returncode == 0:
-        check_report(json.loads(checked.stdout), version, "linux", where, {})
+        # No X11 libraries in the image, so the driver is there and can't start.
+        check_report(json.loads(checked.stdout), version, "linux", where, {}, driver_starts=False)
 
 
 def main() -> None:
@@ -385,6 +535,16 @@ def main() -> None:
         )
         empty = [path.name for path in (folder / "licenses").iterdir() if not any(path.iterdir())]
         expect(not empty, f"{NAME}/licenses has a licence for every package (none for {empty})")
+        longest = max(
+            (path.relative_to(scratch / "unpacked").as_posix() for path in folder.rglob("*")),
+            key=len,
+        )
+        expect(
+            len(longest) <= MAX_PATH_CHARACTERS,
+            f"no path in the archive is over {MAX_PATH_CHARACTERS} characters "
+            f"(the longest is {len(longest)}: {longest})",
+        )
+        check_driver_files(folder, target, system)
         check_on_this_machine(folder, version, system, scratch)
         for image in args.container:
             check_in_container(folder, version, image)

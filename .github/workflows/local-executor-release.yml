@@ -124,6 +124,10 @@ jobs:
     name: build
     needs: check
     uses: $/.github/workflows/local-executor-standalone.yml
+    with:
+      # As long as the release job's approval can wait (30 days), so that
+      # the archives are still there when it is given.
+      keep-days: 30
 
   release:
     name: publish the GitHub release
@@ -172,6 +176,20 @@ jobs:
           mv ../SHA256SUMS SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
 
+      # This job can wait days for its approval, and a tag can be deleted
+      # and pushed again on another commit meanwhile. The archives are from
+      # the commit this run started for, so they go out only while the tag
+      # still names it; the tag's later run publishes what it built.
+      - name: Check the tag still names the commit that was built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME now names commit ${now:-none}, and these archives were built from $GITHUB_SHA. Nothing was published."
+            exit 1
+          fi
+
       # --verify-tag: the release is for the tag that was pushed, and gh
       # makes none. A release that exists is left as it is, and this fails:
       # a published download is never replaced.
@@ -183,7 +201,7 @@ jobs:
           {
             echo "The Local PC executor (\`autogpt-shim\`) $VERSION, as downloads that need no Python."
             echo
-            echo "Experimental. Each archive holds one folder: unpack it and run \`autogpt-shim\` inside (\`autogpt-shim.exe\` on Windows). \`SHA256SUMS\` lists each file's SHA-256. The AutoGPT platform's \"Connect a Computer\" card does not install these yet."
+            echo "Experimental. Each archive holds one folder: unpack it and run \`autogpt-shim\` inside (\`autogpt-shim.exe\` on Windows). It comes with cua-driver, which computer use runs. \`SHA256SUMS\` lists each file's SHA-256. The AutoGPT platform's \"Connect a Computer\" card does not install these yet."
             echo
             echo "The builds are not signed with a publisher's certificate yet, so a file downloaded with a browser is held back by macOS Gatekeeper and Windows SmartScreen."
           } > notes.md

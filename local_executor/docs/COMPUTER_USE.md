@@ -57,19 +57,17 @@ of the Python the shim runs under (`python -m pip install` and the quoted
 names above). The commands work as they are in Windows `cmd.exe` and
 PowerShell too: both take the double quotes.
 
-The standalone download (one folder with the shim and its own Python) has
-no environment to add packages to, and no cua-driver inside: the driver is
-larger than the rest of the download put together. On macOS it does hold
-the three pyobjc packages. Install cua-driver 0.38.0 so that `cua-driver`
-is on `PATH`, or name it with `cua_driver_path` in the config; `doctor` and
-the shim's errors say the same there.
+The standalone download (one folder with the shim and its own Python)
+comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
+packages, so it has nothing to add: go on to the next paragraph. It has no
+environment that packages could be added to. Should the driver go missing
+from it, `doctor` and the shim's errors say to install the download again.
 
-No command fetches the driver for the standalone download yet. Until one
-does, the driver has to come from somewhere else, and the way this page
-knows needs a Python: the `cua-driver==0.38.0` package holds the program,
-at `cua_driver/bin/cua-driver` (`cua-driver.exe` on Windows) inside it. So
-computer use is not yet something the standalone download gives a computer
-that has no Python.
+On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
+`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
+system older than the driver's, its file and command work runs, and
+`doctor` reports that the driver doesn't.
 
 Then turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run

@@ -435,6 +435,38 @@ def test_a_shim_on_a_python_leaves_its_environment_alone(
     assert os.environ["_PYI_ARCHIVE_FILE"] == "/opt/another-program"
 
 
+def test_the_packaged_shim_restores_its_environment_before_its_commands_run(
+    as_packaged: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What `start`, the supervised daemon, `auth` and cua-driver inherit is
+    what the entry point leaves in the environment. The build's self-check
+    restores it for itself, so only this test fails if the entry point
+    stops doing it, or does it after the command line has run."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "_MEIPASS", "/opt/autogpt-shim/_internal", raising=False)
+    monkeypatch.setattr(sys, "argv", [SHIM, "start"])
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/autogpt-shim/_internal")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/opt/mine")
+    monkeypatch.setenv("TCL_LIBRARY", "/opt/autogpt-shim/_internal/_tcl_data")
+    monkeypatch.setenv("_PYI_ARCHIVE_FILE", SHIM)
+    seen: dict[str, str | None] = {}
+
+    def the_command_line() -> None:
+        for name in ("LD_LIBRARY_PATH", "LD_LIBRARY_PATH_ORIG", "TCL_LIBRARY", "_PYI_ARCHIVE_FILE"):
+            seen[name] = os.environ.get(name)
+
+    monkeypatch.setattr(cli, "main", the_command_line)
+
+    packaged.main()
+
+    assert seen == {
+        "LD_LIBRARY_PATH": "/opt/mine",
+        "LD_LIBRARY_PATH_ORIG": None,
+        "TCL_LIBRARY": None,
+        "_PYI_ARCHIVE_FILE": None,
+    }
+
+
 # ── A packaged shim without cua-driver ───────────────────────────────────────
 
 
@@ -442,7 +474,8 @@ async def test_a_packaged_shim_without_the_driver_names_no_package_manager(
     as_packaged: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`pipx inject` adds packages to an install on a Python. A packaged
-    shim has none to add them to."""
+    shim has none to add them to, and comes with its driver: one that is
+    missing is put back by installing again."""
     monkeypatch.setattr(driver, "find_driver_binary", lambda _explicit=None: None)
     bridge = CuaDriverBridge(tools=frozenset({"click"}), platform="linux")
     try:
@@ -453,6 +486,7 @@ async def test_a_packaged_shim_without_the_driver_names_no_package_manager(
 
     assert driver.COMPUTER_USE_PACKAGED in missing.value.message
     assert "pipx" not in missing.value.message
+    assert "install the local executor again" in missing.value.message
     assert "cua_driver_path" in missing.value.message
     assert "COMPUTER_USE.md#turning-it-on" in missing.value.message
 
@@ -501,6 +535,8 @@ def test_what_the_builds_self_check_reaches_for_is_there() -> None:
     they would fail there and not here."""
     assert install_mod._TEMPLATES_DIR.is_dir()
     assert callable(audit._fresh_keychain_look)
+    assert callable(driver.find_driver_binary)
+    assert driver.driver_environment(None)["DO_NOT_TRACK"] == "1"
 
 
 # ── Nothing else starts a Python ─────────────────────────────────────────────

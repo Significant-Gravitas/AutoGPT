@@ -87,13 +87,16 @@ COMPUTER_USE_GUIDE = (
     "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/docs/"
     "COMPUTER_USE.md#turning-it-on"
 )
-# For a packaged shim (packaged.py), which has no environment to add
-# packages to: the driver is installed on its own, and found on PATH or by
-# the setting. Worded to follow "not installed" in each place that says it.
+# For a packaged shim (packaged.py), which comes with its driver
+# (scripts/build_standalone.py, add_driver) and has no environment to add
+# packages to: the driver is missing only from a download that was unpacked
+# in part, or changed since. Worded to follow "not installed" in each place
+# that says it.
 COMPUTER_USE_PACKAGED = (
-    f"{DRIVER_NAME} {REVIEWED_DRIVER_VERSION} is not part of this download of the local "
-    f"executor: install it so that `{DRIVER_NAME}` is on PATH, or name it with "
-    f"`cua_driver_path` in config.toml ({COMPUTER_USE_GUIDE})"
+    f"{DRIVER_NAME} {REVIEWED_DRIVER_VERSION} comes inside this download of the local "
+    "executor and is missing from it: install the local executor again with the command "
+    "AutoGPT's Local PC setup shows, or name a driver with `cua_driver_path` in "
+    f"config.toml ({COMPUTER_USE_GUIDE})"
 )
 
 

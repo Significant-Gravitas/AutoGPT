@@ -6,15 +6,17 @@ with no Python.
 
 writes `dist/autogpt-shim-<version>-<target>.tar.gz` (`.zip` on Windows) for
 the machine it runs on, and a `.sha256` file beside it. The archive holds
-one folder, `autogpt-shim/`, with the program and everything it runs on.
-scripts/check_standalone.py proves a build.
+one folder, `autogpt-shim/`, with the program and everything it runs on,
+computer use's driver included. scripts/check_standalone.py proves a build.
 
 It needs uv on PATH and nothing else. uv makes the build's environment: a
 Python it downloads and checks itself, the packages
 packaging/standalone/requirements.txt pins by hash, and this package. Then
 PyInstaller, inside that environment, puts them in the folder
-(packaging/standalone/autogpt-shim.spec). Nothing that goes into the folder
-is taken from the machine the build runs on.
+(packaging/standalone/autogpt-shim.spec). cua-driver's programs are copied
+in beside them as their wheel holds them, a wheel that
+packaging/standalone/driver.txt pins by hash too. Nothing that goes into
+the folder is taken from the machine the build runs on.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import os
 import platform
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -40,6 +43,13 @@ NAME = "autogpt-shim"
 # earlier build made it.
 WORK_MARKER = ".autogpt-shim-build"
 
+# Computer use's driver, which the shim runs as a program of its own. It
+# looks for it at `cua_driver/bin/` in each folder Python imports from
+# (computer_use/driver.py, bundled_binary), which in a build is the folder
+# PyInstaller keeps everything but the program in.
+DRIVER = "cua-driver"
+DRIVER_FOLDER = Path("_internal", "cua_driver", "bin")
+
 # The Python inside the build, as uv names it. uv checks the download
 # against a hash built into that uv release (packaging/standalone/tools.txt).
 PYTHON = "3.12.13"
@@ -48,9 +58,13 @@ PYTHON = "3.12.13"
 # packages' files for, and what PyInstaller is told the architecture is.
 # The platform is the oldest the build runs on (glibc 2.28: Debian 10,
 # Ubuntu 18.10, RHEL 8), not the build machine's own, which is newer.
+# `driver` is the platform the driver's wheel is picked for where that
+# differs: on Linux cua-driver needs glibc 2.31 (Debian 11, Ubuntu 20.04,
+# RHEL 9). On an older one the shim runs, and reports that the driver
+# doesn't start.
 TARGETS: dict[str, dict[str, str]] = {
-    "linux-x86_64": {"platform": "x86_64-manylinux_2_28"},
-    "linux-aarch64": {"platform": "aarch64-manylinux_2_28"},
+    "linux-x86_64": {"platform": "x86_64-manylinux_2_28", "driver": "x86_64-manylinux_2_31"},
+    "linux-aarch64": {"platform": "aarch64-manylinux_2_28", "driver": "aarch64-manylinux_2_31"},
     "macos-arm64": {"platform": "aarch64-apple-darwin", "macos_arch": "arm64"},
     "macos-x86_64": {"platform": "x86_64-apple-darwin", "macos_arch": "x86_64"},
     "windows-x86_64": {"platform": "x86_64-pc-windows-msvc"},
@@ -85,14 +99,19 @@ def environment_python(environment: Path) -> Path:
     return environment / "bin" / "python"
 
 
-def make_environment(work: Path, target: str) -> Path:
-    """The environment the build is made from, and its Python."""
+def find_uv() -> str:
     uv = shutil.which("uv")
     if uv is None:
         raise SystemExit(
             "uv is not on PATH. Install the one packaging/standalone/tools.txt pins: "
             "python -m pip install --require-hashes -r packaging/standalone/tools.txt"
         )
+    return uv
+
+
+def make_environment(work: Path, target: str) -> Path:
+    """The environment the build is made from, and its Python."""
+    uv = find_uv()
     environment = work / "environment"
     # --no-config: a uv.toml of the person's own must not reach a release.
     run(uv, "venv", "--no-config", "--managed-python", "--python", PYTHON, environment)
@@ -129,6 +148,34 @@ def make_environment(work: Path, target: str) -> Path:
         ROOT,
     )
     return python
+
+
+def fetch_driver(python: Path, work: Path, target: str) -> Path:
+    """Unpack the driver's wheel into a folder of its own, outside the
+    build's environment, and return the folder: PyInstaller never sees the
+    package, and only add_driver takes anything from it."""
+    unpacked = work / "driver"
+    run(
+        find_uv(),
+        "pip",
+        "install",
+        "--no-config",
+        "--python",
+        python,
+        "--python-platform",
+        TARGETS[target].get("driver", TARGETS[target]["platform"]),
+        "--target",
+        unpacked,
+        "--require-hashes",
+        "--only-binary",
+        ":all:",
+        "--no-deps",
+        "--link-mode",
+        "copy",
+        "-r",
+        STANDALONE / "driver.txt",
+    )
+    return unpacked
 
 
 def build(python: Path, work: Path, target: str) -> Path:
@@ -217,12 +264,87 @@ def describe(python: Path) -> dict:
     return json.loads(answer.stdout)
 
 
+# A macOS file built for several architectures: a list of them, each with
+# where its program starts in the file and how long it is.
+_UNIVERSAL = 0xCAFEBABE
+# A 64-bit program for one architecture, as its first four bytes read.
+_ONE_ARCHITECTURE = bytes.fromhex("cffaedfe")
+_MACOS_CPU = {"x86_64": 0x01000007, "arm64": 0x0100000C}
+
+
+def thin(program: bytes, arch: str) -> bytes:
+    """The program for one architecture out of a macOS file built for
+    several, as `lipo -thin` gives it: that part of the file, unchanged.
+    Each part carries its own signature, which stays valid.
+
+    A file that is already for that architecture alone comes back as it
+    is; one for another architecture stops the build."""
+    wanted = _MACOS_CPU[arch]
+    if program[:4] == _ONE_ARCHITECTURE:
+        (cpu,) = struct.unpack_from("<I", program, 4)
+        if cpu != wanted:
+            raise SystemExit(f"The driver's program is for cpu {cpu:#x}, not {arch}")
+        return program
+    magic, count = struct.unpack_from(">II", program)
+    if magic != _UNIVERSAL or not 0 < count <= 8:
+        raise SystemExit("The driver's program is not a macOS program this build can read")
+    for index in range(count):
+        cpu, _subtype, offset, size, _align = struct.unpack_from(">IIIII", program, 8 + 20 * index)
+        if cpu != wanted:
+            continue
+        part = program[offset : offset + size]
+        if len(part) != size or part[:4] != _ONE_ARCHITECTURE:
+            raise SystemExit(f"The driver's program for {arch} is not whole in its file")
+        return part
+    raise SystemExit(f"The driver's program has no part for {arch}")
+
+
+def add_driver(folder: Path, unpacked: Path, target: str) -> tuple[str, list[Path]]:
+    """Put cua-driver's programs, from its unpacked wheel, in the folder,
+    where the shim looks for them. Returns the wheel's name and version
+    (`cua-driver-0.38.0`, as its licence text is kept under) and the
+    programs.
+
+    Only the programs (on Windows the driver and its accessibility helper,
+    which it starts by name from its own folder). The rest of the wheel is
+    a library for Python programs that load the driver into their own
+    process, as large as the programs again; the shim only ever starts the
+    program.
+
+    They go in after PyInstaller has run, byte for byte as the wheel holds
+    them, which uv checked against driver.txt's hash. Collected by
+    PyInstaller they would be stripped and, on macOS, signed again ad hoc,
+    which would replace the signature their maker gave them (a Developer ID
+    on macOS, Authenticode on Windows). On macOS the wheel's program is
+    built for both architectures, and the build keeps the one it is for
+    (thin)."""
+    (described,) = unpacked.glob("cua_driver-*.dist-info")
+    wheel = described.name.removesuffix(".dist-info").replace("cua_driver-", f"{DRIVER}-")
+    programs = unpacked / "cua_driver" / "bin"
+    found = sorted(path for path in programs.iterdir() if path.is_file())
+    if DRIVER not in {path.stem for path in found}:
+        raise SystemExit(f"{programs} holds no {DRIVER}: {[path.name for path in found]}")
+    into = folder / DRIVER_FOLDER
+    into.mkdir(parents=True)
+    added = []
+    for path in found:
+        data = path.read_bytes()
+        if "macos_arch" in TARGETS[target]:
+            data = thin(data, TARGETS[target]["macos_arch"])
+        copy = into / path.name
+        copy.write_bytes(data)
+        # pip and uv can leave a wheel's program without its execute bit.
+        copy.chmod(0o755)
+        added.append(copy)
+    return wheel, added
+
+
 def add_licences(folder: Path, licences: dict[str, list[str]]) -> None:
     """Put each package's licence files in the folder, as their licences ask
     of a copy handed on in this form.
 
-    A package whose wheel ships none (two of pyobjc's) has its licence
-    text, from its source release, under packaging/standalone/notices/, by
+    A package whose wheel ships none (cua-driver, two of pyobjc's) has its
+    licence text, from its source release, under packaging/standalone/notices/, by
     its name and version: a new version needs the text looked at again.
     With neither, the build stops, since the download would hand the
     package on without the notice its licence requires."""
@@ -313,7 +435,12 @@ def main() -> None:
     python = make_environment(work, target)
     folder = build(python, work, target)
     described = describe(python)
-    add_licences(folder, described["licences"])
+    driver, programs = add_driver(folder, fetch_driver(python, work, target), target)
+    for added in programs:
+        megabytes = added.stat().st_size / 1_000_000
+        print(f"{driver}: {added.name}, {megabytes:.1f} MB", flush=True)
+    # Its wheel ships no licence file: the text comes from notices/.
+    add_licences(folder, {**described["licences"], driver: []})
     packed = archive(folder, args.out.resolve(), described["version"], target)
     digest = sha256(packed)
     # As `sha256sum` writes it, and reads it back with --check.

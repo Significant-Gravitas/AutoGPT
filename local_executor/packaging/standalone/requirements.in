@@ -16,8 +16,8 @@ hatchling==1.33.0
 
 # macOS: the frameworks computer use, recording and `doctor` call, as the
 # computer-use extra lists them. A standalone build can't have packages
-# added to it later, so they are part of it. cua-driver itself is not: it
-# is far larger than the shim, and only computer use needs it.
+# added to it later, so they are part of it, and so is computer use's
+# driver, which driver.in beside this file pins.
 #
 # Two of the wheels these bring (pyobjc-core and
 # pyobjc-framework-ApplicationServices) ship no licence file, and a build

@@ -7,11 +7,18 @@ no Python, one for each OS and processor, attached to a GitHub pre-release
 ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
 
 - `standalone/autogpt-shim.spec` — what PyInstaller builds: one folder
-  with the shim, the packages it needs and a Python to run them.
+  with the shim, the packages it needs and a Python to run them. The
+  build script adds computer use's driver to it.
 - `standalone/entry.py` — the program's entry point.
 - `standalone/requirements.in` and `requirements.txt` — everything that
   goes into a build or makes it, pinned by hash. The command that
   resolves the pins again is at the top of `requirements.in`.
+- `standalone/driver.in` and `driver.txt` — cua-driver, pinned the same
+  way, at the version the package's `computer-use` extra names. Only its
+  programs go into a build, as its maker built and signed them.
+- `standalone/notices/` — the licence text of each package whose wheel
+  ships none (cua-driver, two of pyobjc's), by name and version. A build
+  stops for a package with neither.
 - `standalone/tools.in` and `tools.txt` — uv, which makes the build's
   environment, pinned the same way.
 
