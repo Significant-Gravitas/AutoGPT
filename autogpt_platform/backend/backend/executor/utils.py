@@ -632,10 +632,13 @@ async def _validate_node_input_credentials(
     graph: GraphModel,
     user_id: str,
     nodes_input_masks: Optional[NodesInputMasks] = None,
+    user_credentials: CredentialsSnapshot | None = None,
 ) -> tuple[dict[str, dict[str, str]], set[str]]:
     """
     Checks all credentials for all nodes of the graph and returns structured errors
     and a set of nodes that should be skipped due to optional missing credentials.
+    *user_credentials* is the snapshot to read them from, which a caller passes
+    to learn afterwards whether the store could be read at all.
 
     Returns:
         tuple[
@@ -646,9 +649,8 @@ async def _validate_node_input_credentials(
     credential_errors: dict[str, dict[str, str]] = defaultdict(dict)
     nodes_to_skip: set[str] = set()
     linked_inputs = _linked_inputs(graph)
-    user_credentials = CredentialsSnapshot(
-        lambda: get_integration_credentials_store().get_all_creds(user_id)
-    )
+    if user_credentials is None:
+        user_credentials = _credentials_snapshot(user_id)
     # Read only once an expired key needs dating in the user's own zone.
     user_timezone: str | None = None
 
@@ -997,10 +999,17 @@ def _node_credentials_input(credentials: CredentialsMetaInput) -> dict[str, Json
     return node_input
 
 
+def _credentials_snapshot(user_id: str) -> CredentialsSnapshot:
+    return CredentialsSnapshot(
+        lambda: get_integration_credentials_store().get_all_creds(user_id)
+    )
+
+
 async def validate_graph_with_credentials(
     graph: GraphModel,
     user_id: str,
     nodes_input_masks: Optional[NodesInputMasks] = None,
+    user_credentials: CredentialsSnapshot | None = None,
 ) -> tuple[Mapping[str, Mapping[str, str]], set[str]]:
     """
     Validate graph including credentials and return structured errors per node,
@@ -1021,7 +1030,9 @@ async def validate_graph_with_credentials(
     (
         node_credential_input_errors,
         nodes_to_skip,
-    ) = await _validate_node_input_credentials(graph, user_id, nodes_input_masks)
+    ) = await _validate_node_input_credentials(
+        graph, user_id, nodes_input_masks, user_credentials
+    )
 
     # Merge credential errors with structural errors
     for node_id, field_errors in node_credential_input_errors.items():
@@ -1063,8 +1074,9 @@ async def _construct_starting_node_execution_input(
         ]
     """
     # Use new validation function that includes credentials
+    user_credentials = _credentials_snapshot(user_id)
     validation_errors, nodes_to_skip = await validate_graph_with_credentials(
-        graph, user_id, nodes_input_masks
+        graph, user_id, nodes_input_masks, user_credentials
     )
     # Dry runs simulate every block, and trigger setup runs before credentials are
     # picked: strip credential-only errors so the graph can proceed.
@@ -1084,9 +1096,12 @@ async def _construct_starting_node_execution_input(
     n_error_nodes = len(validation_errors)
     n_errors = sum(len(errors) for errors in validation_errors.values())
     if validation_errors:
+        # Read off the snapshot, not the messages: one that couldn't be read
+        # leaves "Credentials not available" errors that look like a key's.
         raise GraphValidationError(
             f"Workflow validation failed: {n_errors} issues on {n_error_nodes} nodes",
             node_errors=validation_errors,
+            credentials_lookup_failed=user_credentials.failed,
         )
 
     nodes_input = []
