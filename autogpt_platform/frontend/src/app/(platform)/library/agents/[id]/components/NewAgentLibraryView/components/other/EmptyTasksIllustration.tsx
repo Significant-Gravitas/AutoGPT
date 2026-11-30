@@ -11,6 +11,7 @@ export function EmptyTasksIllustration({ className }: Props) {
         viewBox="0 0 400 400"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
+        className="h-auto max-w-full"
       >
         <path
           d="M308.8 232.72L344 313.68H246.88L256.08 214.08H295.44L308.8 232.72Z"
