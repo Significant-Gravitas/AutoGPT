@@ -252,6 +252,7 @@ async def _add(
         writer=writer,
         match_on_key=args.get("match_on_key") is True,
         create_missing_links=args.get("create_missing_links") is True,
+        session=session_id,
     )
     kept = (
         f" A person's edit was kept over your value in: {', '.join(sorted(result.held))}."
@@ -278,6 +279,7 @@ async def _update(
         writer=writer,
         key=args.get("key") or None,
         row_id=args.get("row_id") or None,
+        session=session_id,
     )
     held = (
         f" Kept the person's value in: {', '.join(row.pending)}." if row.pending else ""
@@ -385,7 +387,11 @@ async def _delete_rows(
 ) -> ToolResponseBase:
     ids = [str(i) for i in _list_arg(args, "row_ids")][:MAX_ROWS_PER_CALL]
     deleted = await collections_db().delete_rows(
-        user_id, _required(args, "collection"), row_ids=ids, writer=writer
+        user_id,
+        _required(args, "collection"),
+        row_ids=ids,
+        writer=writer,
+        session=session_id,
     )
     return CollectionsResponse(
         message=f"Deleted {deleted} rows.", session_id=session_id

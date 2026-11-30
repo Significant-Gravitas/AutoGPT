@@ -126,6 +126,7 @@ async def _table(
         dropped_columns=[c for c in section.columns if c.casefold() not in by_name],
         rows=[_only(row, names) for row in page.rows],
         total=page.total,
+        waiting=page.waiting,
         filter=section.filter,
         sort=section.sort,
         read_only=not (section.editable and source.writable),
@@ -338,6 +339,7 @@ def _by_name(fields: list[CollectionField]) -> dict[str, CollectionField]:
 
 
 def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:
+    # pending_from stays whole: a value held in a hidden field marks the Open button.
     return row.model_copy(
         update={
             "values": {k: v for k, v in row.values.items() if k in names},

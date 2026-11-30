@@ -162,9 +162,26 @@ async def test_the_owner_reads_adds_edits_accepts_and_deletes(client, ledger):
         writer=workflow_writer("graph-intake"),
         match_on_key=True,
     )
+    waiting = (await http.get(f"{base}/rows", params={"waiting": "true"})).json()
     accepted = await http.post(
         f"{base}/rows/{row['id']}/accept",
         json={"fields": ["amount"], "based_on": held.rows[0].revision},
+    )
+    await http.patch(
+        f"{base}/rows/{row['id']}",
+        json={"values": {"amount": 66}, "based_on": accepted.json()["revision"]},
+    )
+    again = await collections_db.write_rows(
+        user_id,
+        collection,
+        [{"invoice_no": "INV-1", "amount": 660}],
+        writer=workflow_writer("graph-intake"),
+        match_on_key=True,
+    )
+    keep = f"{base}/rows/{row['id']}/keep"
+    kept_stale = await http.post(keep, json={"fields": ["amount"], "based_on": 1})
+    kept = await http.post(
+        keep, json={"fields": ["amount"], "based_on": again.rows[0].revision}
     )
     deleted = await http.delete(f"{base}/rows/{row['id']}")
     reshaped = await http.patch(base, json={"rename": "Supplier invoices"})
@@ -180,7 +197,13 @@ async def test_the_owner_reads_adds_edits_accepts_and_deletes(client, ledger):
     assert edited.status_code == 200 and edited.json()["values"]["amount"] == 64
     assert stale.status_code == 409 and stale.json()["row"]["values"]["amount"] == 64
     assert held.rows[0].pending == {"amount": 650}
+    assert [r["key"] for r in waiting["rows"]] == ["INV-1"]
+    assert waiting["waiting"] == 1
+    assert waiting["rows"][0]["pending_from"]["amount"]["writer_name"] == "A workflow"
     assert accepted.status_code == 200 and accepted.json()["values"]["amount"] == 650
+    assert kept_stale.status_code == 409
+    assert kept.status_code == 200
+    assert (kept.json()["values"]["amount"], kept.json()["pending"]) == (66, {})
     assert deleted.status_code == 204
     assert reshaped.json()["collection"]["name"] == "Supplier invoices"
     assert gone.status_code == 204
@@ -197,6 +220,7 @@ async def test_another_user_and_a_name_in_place_of_an_id_answer_404(client, ledg
         ("POST", f"{base}/rows", {"values": {"invoice_no": "X"}}),
         ("PATCH", f"{base}/rows/x", {"values": {"amount": 1}, "based_on": 1}),
         ("POST", f"{base}/rows/x/accept", {"fields": ["amount"], "based_on": 1}),
+        ("POST", f"{base}/rows/x/keep", {"fields": ["amount"], "based_on": 1}),
         ("DELETE", f"{base}/rows/x", None),
         ("PATCH", base, {"rename": "Mine now"}),
         ("DELETE", base, None),

@@ -13,6 +13,15 @@ from .rule_model import NO_CAUSE, RuleCause
 RULE_TRIGGER = "collection"
 
 
+async def cause_of_write(
+    tx: Any, user_id: str, run: str | None, session: str | None
+) -> RuleCause:
+    """What made a write: *run*, if it is the user's, and the rule that started
+    it, and *session*, the chat writing, which comes from the server's own session."""
+    cause = await cause_of_run(tx, user_id, run)
+    return cause.model_copy(update={"session_id": session}) if session else cause
+
+
 async def cause_of_run(tx: Any, user_id: str, run: str | None) -> RuleCause:
     """*run*, if it is the user's, and the rule that started it, read from the
     run's own trigger, which is stored before the run starts and outlives a resume."""
