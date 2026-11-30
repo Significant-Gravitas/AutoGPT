@@ -115,15 +115,17 @@ test.describe("builder save journey: an integer beyond 2^53", () => {
     });
 
     expect(
-      await storedValue(page, graphID, graph.version),
+      [STORED, `"${STORED}"`],
       "the saved version should hold every digit",
-    ).toMatch(new RegExp(`^"?${STORED}"?$`));
+    ).toContain(await storedValue(page, graphID, graph.version));
   });
 });
 
 // The Number Input's value in a version of the workflow, as the backend
 // wrote it: a number bare, a string in quotes. Read from the text, since
-// JSON.parse would round a number past 2^53.
+// JSON.parse would round a number past 2^53. Only a whole integer or a whole
+// quoted digit string counts, so an exponent or a suffix can't pass as the
+// digits it starts with.
 async function storedValue(page: Page, graphID: string, version: number) {
   const response = await page.request.get(
     `/api/proxy/api/graphs/${graphID}/versions/${version}`,
@@ -132,7 +134,7 @@ async function storedValue(page: Page, graphID: string, version: number) {
     true,
   );
   const values = [
-    ...(await response.text()).matchAll(/"value":\s*("?-?\d+"?)/g),
+    ...(await response.text()).matchAll(/"value":\s*(-?\d+|"-?\d+")\s*[,}\]]/g),
   ].map((match) => match[1]);
   expect(values, "the workflow should store one value").toHaveLength(1);
   return values[0];
