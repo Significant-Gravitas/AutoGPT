@@ -339,9 +339,12 @@ def test_the_tools_check_catches_a_pin_that_is_not_the_releases(
 
 _MAIN_REPOSITORY = "github.com/Significant-Gravitas/AutoGPT"
 # The release a deployment pins, by its tag, or one commit by its full ID.
+# The tag is written with a placeholder or with a version as the pin tool
+# takes one.
 _PIPX_SOURCE = re.compile(
     rf"git\+https://{re.escape(_MAIN_REPOSITORY)}\.git"
-    r"@(local-executor-v<version>|<commit>|[0-9a-f]{40})#subdirectory=local_executor"
+    rf"@({re.escape(pins.TAG_PREFIX)}(?:<version>|{pins._VERSION.pattern})|<commit>|[0-9a-f]{{40}})"
+    r"#subdirectory=local_executor"
 )
 _DOCUMENTS = [
     "README.md",
@@ -367,6 +370,35 @@ def test_a_pipx_install_from_the_main_repository_names_a_release_or_a_commit(
     for line in (ROOT / document).read_text(encoding="utf-8").splitlines():
         if "pipx install" in line and _MAIN_REPOSITORY in line and "--editable" not in line:
             assert _PIPX_SOURCE.search(line), (document, line.strip())
+
+
+@pytest.mark.parametrize(
+    ("revision", "named"),
+    [
+        ("@local-executor-v<version>", True),
+        ("@local-executor-v1.2.3", True),
+        ("@local-executor-v0.0.1", True),
+        ("@local-executor-v1.2.3rc1", True),
+        ("@<commit>", True),
+        (f"@{'0123456789abcdef' * 2}01234567", True),
+        # A branch, a tag of another kind, a short commit, or nothing.
+        ("@dev", False),
+        ("@master", False),
+        ("@local-executor-v", False),
+        ("@local-executor-vnext", False),
+        ("@v1.2.3", False),
+        ("@0123abc", False),
+        ("", False),
+    ],
+)
+def test_a_release_is_named_by_its_tag_with_a_version_or_the_placeholder(
+    revision: str, named: bool
+) -> None:
+    """The docs may give the tag of a release that is out, as well as the
+    placeholder for whichever one a deployment pins."""
+    source = f"git+https://{_MAIN_REPOSITORY}.git{revision}#subdirectory=local_executor"
+
+    assert bool(_PIPX_SOURCE.search(f'pipx install "{source}"')) is named
 
 
 def test_the_readme_gives_both_commands_and_the_manual_way() -> None:
