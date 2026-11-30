@@ -12,8 +12,9 @@ const SEARCHED_FAVORITES = [
 describe("refetchLibraryAgentLists", () => {
   test("reads the Library's lists and the favorites on screen again, and marks the other favorites stale", async () => {
     // Fresh until something changes them, as the app's lists are for a minute.
+    // Never garbage-collected, so no timer outlives the test.
     const queryClient = new QueryClient({
-      defaultOptions: { queries: { staleTime: Infinity } },
+      defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } },
     });
     const reads: string[] = [];
     function read(list: string) {
@@ -48,7 +49,9 @@ describe("refetchLibraryAgentLists", () => {
   });
 
   test("a favorites read sent before it, on the list's first load, isn't what the list ends with", async () => {
-    const queryClient = new QueryClient();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity } },
+    });
     let releaseFirstRead: (answer: string) => void = () => {};
     let reads = 0;
     // The Favorites tab watches the list, which starts its first read.
