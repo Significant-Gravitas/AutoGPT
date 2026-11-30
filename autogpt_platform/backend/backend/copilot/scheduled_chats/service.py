@@ -144,6 +144,11 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
     Its jobs are resumed before the streak is cleared, all of them or none:
     a failure keeps the row, so the chat still reads as paused and Resume can
     be tried again.
+
+    Its thread is told before the row goes, so whoever finds the pause over
+    finds it told: the card's own Resume after a reconnect races the connect
+    route's, and the one that finds nothing left to resume refreshes the
+    thread at once.
     """
     row = await ScheduledChatStreak.prisma().find_unique(
         where=_key(user_id, schedule_key)
@@ -151,9 +156,9 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
     if row is None or row.pausedAt is None:
         return False
     await resume_jobs(user_id, row.scheduleIds)
+    await tell_resumed(user_id, schedule_key, row)
     await ScheduledChatStreak.prisma().delete(where={"id": row.id})
     await resolve_alert(user_id, schedule_key)
-    await tell_resumed(user_id, schedule_key, row)
     return True
 
 

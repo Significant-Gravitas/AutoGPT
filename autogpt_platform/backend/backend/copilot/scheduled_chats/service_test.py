@@ -665,6 +665,36 @@ async def test_resume_restarts_the_jobs_clears_the_streak_and_says_so(
         await _cleanup(user_id)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_resume_tells_the_thread_before_the_pause_is_gone(
+    server: SpinTestServer, scheduler: MagicMock
+):
+    """Whoever finds the pause over finds the thread told. After a reconnect
+    the card resumes as the connect route does; the one that finds nothing
+    left to resume refreshes the thread at once, and must find the note."""
+    user_id, session_id = await _owner()
+    told_when_cleared: list[str] = []
+    delete = ScheduledChatStreakActions.delete
+
+    async def clearing(self, *args, **kwargs):
+        told_when_cleared.extend(
+            n.metadata["headline"] for n in await _notes(session_id)
+        )
+        return await delete(self, *args, **kwargs)
+
+    try:
+        failed = RunOutcome(failure=_DISCORD, whole_run=True)
+        for _ in range(3):
+            await record_scheduled_run(_run(user_id, session_id, failed))
+
+        with patch.object(ScheduledChatStreakActions, "delete", clearing):
+            assert await resume_scheduled_chat(user_id, "sched-1") is True
+
+        assert told_when_cleared[-1] == "Resumed “Discord monitor”"
+    finally:
+        await _cleanup(user_id)
+
+
 async def _alert(user_id: str) -> AlertCondition | None:
     return await AlertCondition.prisma().find_first(
         where={"userId": user_id, "causeKey": "scheduled_chat:sched-1"}
