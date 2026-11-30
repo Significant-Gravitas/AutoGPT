@@ -31,10 +31,15 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import platform_info
+from . import packaged, platform_info
 from .computer_use import CuaDriverBridge, DriverUnavailable, find_driver_binary, offered_tools
 from .computer_use.catalog import REVIEWED_DRIVER_VERSION, same_minor
-from .computer_use.driver import COMPUTER_USE_INSTALL, driver_environment, ensure_executable
+from .computer_use.driver import (
+    COMPUTER_USE_INSTALL,
+    driver_environment,
+    ensure_executable,
+    without_the_driver,
+)
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowser
@@ -220,8 +225,10 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
             CheckResult(
                 "FAIL",
                 "cua-driver",
-                "not installed — add computer use's packages to this install with "
-                f"`{COMPUTER_USE_INSTALL}`",
+                "not installed — "
+                + without_the_driver(
+                    f"add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+                ),
                 blocking=True,
             )
         ]
@@ -410,19 +417,23 @@ async def _check_macos_permissions(bridge: CuaDriverBridge) -> list[CheckResult]
                     "FAIL",
                     label,
                     f"not granted — System Settings → Privacy & Security → {label}, enable "
-                    f"{MACOS_GRANT_HOLDER}, then restart the local executor",
+                    f"{macos_grant_holder()}, then restart the local executor",
                     blocking=True,
                 )
             )
     return out
 
 
-# Who holds the macOS grants: the driver is a child of the shim, so macOS
-# asks for the app that started the shim.
-MACOS_GRANT_HOLDER = (
-    "the app that runs the local executor (your terminal, or for the autostart "
-    "service, the Python that runs it)"
-)
+def macos_grant_holder() -> str:
+    """Who holds the macOS grants: the driver is a child of the shim, so
+    macOS asks for the app that started the shim. Under launchd that is the
+    program the service starts: a Python, or the packaged shim itself,
+    which has none."""
+    service = "`autogpt-shim` itself" if packaged.is_packaged() else "the Python that runs it"
+    return (
+        "the app that runs the local executor (your terminal, or for the autostart "
+        f"service, {service})"
+    )
 
 
 def _request_macos_grants(missing: list[str]) -> None:

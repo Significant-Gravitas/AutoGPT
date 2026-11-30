@@ -9,12 +9,16 @@ on:
     branches: [master, dev]
     paths:
       - ".github/workflows/local-executor-ci.yml"
+      - ".github/workflows/local-executor-release.yml" # tests/test_release_workflow.py reads it
+      - ".github/workflows/local-executor-standalone.yml" # the standalone job runs it
       - ".pre-commit-config.yaml" # the Ruff version the lint job runs
       - "local_executor/**"
       - "autogpt_platform/frontend/public/local-pc/**" # the install scripts
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
+      - ".github/workflows/local-executor-release.yml"
+      - ".github/workflows/local-executor-standalone.yml"
       - ".pre-commit-config.yaml"
       - "local_executor/**"
       - "autogpt_platform/frontend/public/local-pc/**"
@@ -168,6 +172,14 @@ jobs:
         run: |
           coverage run -m pytest tests/ -v
           coverage report -m
+
+  # The download that needs no Python, built and run on every OS and
+  # processor it is made for. A change that only the packaged shim would
+  # trip over (a new `python -m` start, a package PyInstaller can't see the
+  # need for) fails here, not at the next release.
+  standalone:
+    name: standalone
+    uses: $/.github/workflows/local-executor-standalone.yml
 
   # The setup card's one command, run as a person runs it, against the
   # scripts served as a deployment serves them. It installs the checkout's

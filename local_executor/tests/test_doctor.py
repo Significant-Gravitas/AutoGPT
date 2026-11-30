@@ -566,6 +566,26 @@ async def test_daemon_preflight_stops_for_good_without_cua_driver(tmp_path, monk
 
     assert raised.value.permanent is True
     assert "cua_driver" in (tmp_path / "_audit.log").read_text(encoding="utf-8")
+    assert doctor.COMPUTER_USE_INSTALL in str(raised.value)
+
+
+async def test_a_packaged_daemons_preflight_names_no_package_manager(tmp_path, monkeypatch) -> None:
+    """The standalone download has no environment to add packages to, so
+    `pipx inject` is no answer there (tests/test_packaged.py)."""
+    import sys
+
+    from autogpt_local_executor.computer_use.driver import COMPUTER_USE_PACKAGED
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    config = _config(tmp_path, enable_computer_use=True, cua_driver_path=str(tmp_path / "x"))
+
+    with pytest.raises(DaemonPreflightError) as raised:
+        await _daemon(config)._preflight_or_raise()
+
+    message = str(raised.value)
+    assert COMPUTER_USE_PACKAGED in message
+    assert "pipx" not in message
+    assert message.endswith(", then run `autogpt-shim doctor`.")
 
 
 async def test_daemon_preflight_needs_no_grants_off_macos(tmp_path, monkeypatch, fake_log) -> None:
