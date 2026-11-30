@@ -519,10 +519,14 @@ def main() -> None:
     )
     digest = sha256(archive)
     recorded = Path(f"{archive}.sha256")
-    expect(
-        recorded.is_file() and recorded.read_bytes() == f"{digest}  {archive.name}\n".encode(),
-        f"{recorded.name} gives the archive's SHA-256",
-    )
+    matches = recorded.is_file() and recorded.read_bytes() == f"{digest}  {archive.name}\n".encode()
+    expect(matches, f"{recorded.name} gives the archive's SHA-256")
+    if not matches:
+        # Before anything of it is unpacked or run on this machine.
+        raise SystemExit(
+            f"\n{recorded.name} does not give the SHA-256 of {archive.name} ({digest}), "
+            "so the archive was not unpacked or run."
+        )
 
     # Resolved: the program reports its own path with links followed (macOS
     # keeps its temporary folders behind one) and Windows' short names spelled out.
