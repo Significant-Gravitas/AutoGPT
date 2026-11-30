@@ -629,18 +629,25 @@ async function waitForRunDialog(page: Page): Promise<Locator> {
   return runDialog;
 }
 
-function isOnRunDetail(page: Page): boolean {
+// The page of a run other than the one open before Start Task: a run already
+// selected when the dialog opened must not pass for the run it starts.
+function isOnNewRunDetail(page: Page, previousRunID: string | null): boolean {
   const currentUrl = new URL(page.url());
+  const runID = currentUrl.searchParams.get("activeItem");
   return (
     currentUrl.searchParams.get("activeTab") === "runs" &&
-    currentUrl.searchParams.get("activeItem") !== null
+    runID !== null &&
+    runID !== previousRunID
   );
 }
 
 // Start Task holds the run behind this popup the first time a workflow with
 // safety checks on runs; otherwise the run starts and its page opens. Wait
 // for whichever comes first.
-async function dismissRunSafetyPopup(page: Page): Promise<void> {
+async function dismissRunSafetyPopup(
+  page: Page,
+  previousRunID: string | null,
+): Promise<void> {
   const safetyPopup = page
     .locator("[data-dialog-content]")
     .filter({
@@ -650,7 +657,7 @@ async function dismissRunSafetyPopup(page: Page): Promise<void> {
 
   const first = await waitForFirst(
     {
-      run: () => isOnRunDetail(page),
+      run: () => isOnNewRunDetail(page, previousRunID),
       popup: () => safetyPopup.isVisible(),
     },
     {
@@ -674,14 +681,15 @@ async function clickStartOrSimulateTask(
   // exactly the regression these tests exist to catch.
   await expect(startBtn).toBeVisible({ timeout: 10000 });
   await expect(startBtn).toBeEnabled({ timeout: 10000 });
+  const previousRunID = new URL(page.url()).searchParams.get("activeItem");
   await startBtn.click();
-  await dismissRunSafetyPopup(page);
+  await dismissRunSafetyPopup(page, previousRunID);
 
   await expect
-    .poll(() => isOnRunDetail(page), {
+    .poll(() => isOnNewRunDetail(page, previousRunID), {
       timeout: 15000,
       message:
-        "Start Task click did not navigate to a run detail (?activeTab=runs&activeItem=...)",
+        "Start Task click did not open a new run's page (?activeTab=runs&activeItem=<a new id>)",
     })
     .toBe(true);
 }
