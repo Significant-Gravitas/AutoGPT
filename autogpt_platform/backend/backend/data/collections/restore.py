@@ -83,6 +83,12 @@ async def _insert(
     tx: Any, kept: CollectionDeletedRow, fields: FieldSet, alive: set[str]
 ) -> CollectionRow:
     data = _fit(fields, _dict(kept.data), alive)
+    pending = _fit(fields, _dict(kept.pending), alive)
+    held_from = {
+        field.name: where
+        for name, where in _dict(kept.pendingFrom).items()
+        if (field := fields.find(name)) and field.name in pending
+    }
     taken = (
         await CollectionRow.prisma(tx).find_first(
             where={"collectionId": kept.collectionId, "writeId": kept.writeId}
@@ -99,7 +105,8 @@ async def _insert(
             "writeId": None if taken else kept.writeId,
             "data": SafeJson(data),
             "sourceData": SafeJson(_known(fields, _dict(kept.sourceData))),
-            "pending": SafeJson(_fit(fields, _dict(kept.pending), alive)),
+            "pending": SafeJson(pending),
+            "pendingFrom": SafeJson(held_from),
             "manualFields": [m for m in kept.manualFields if m in data],
             "writtenBy": kept.writtenBy,
             "revision": kept.revision + 1,

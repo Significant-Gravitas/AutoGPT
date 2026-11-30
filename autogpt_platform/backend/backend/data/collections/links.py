@@ -26,7 +26,7 @@ from .model import (
     OwnedRowsError,
     Writer,
 )
-from .rule_model import RuleCause
+from .rule_model import NO_CAUSE, RuleCause
 from .titles import collections_by_id, title_field, titles_by_id
 
 # Rows below a deleted one, and ancestors above a new owner, are walked at most
@@ -127,11 +127,11 @@ async def delete_rows(
     *,
     with_children: bool,
     writer: Writer,
-    run_id: str | None = None,
+    cause: RuleCause = NO_CAUSE,
 ) -> int:
     """Deletes the rows and, with *with_children*, the rows that belong to them;
-    rows elsewhere that link to a deleted row keep their other values. *run_id*
-    is the run deleting, recorded on each change it makes."""
+    rows elsewhere that link to a deleted row keep their other values. *cause*
+    is the run or chat deleting, recorded on each change it makes."""
     found = await CollectionRow.prisma(tx).find_many(
         where={"id": {"in": row_ids}, "userId": user_id, "collectionId": collection_id}
     )
@@ -148,7 +148,7 @@ async def delete_rows(
     doomed = ids | children
     readers = await _readers_of_doomed(tx, user_id, doomed)
     tops = await _tops(tx, user_id, ids, doomed)
-    incoming = await _clear_links_to(tx, user_id, doomed, writer, run_id)
+    incoming = await _clear_links_to(tx, user_id, doomed, writer, cause)
     going = found + (
         await CollectionRow.prisma(tx).find_many(
             where={"id": {"in": list(children)}, "userId": user_id}
@@ -157,7 +157,7 @@ async def delete_rows(
         else []
     )
     owners = await collections_by_id(user_id, {r.collectionId for r in going}, tx)
-    await history.deleted(tx, going, owners, writer, run_id)
+    await history.deleted(tx, going, owners, writer, cause)
     await trash.keep(
         tx,
         going,
@@ -165,12 +165,18 @@ async def delete_rows(
         top_of=tops,
         incoming=incoming,
         writer=writer,
-        run_id=run_id,
+        run_id=cause.run_id,
     )
     deleted = await CollectionRow.prisma(tx).delete_many(
         where={"id": {"in": list(doomed)}, "userId": user_id}
     )
-    await _refresh(tx, user_id, readers, writer, RuleCause(run_id=run_id))
+    await _refresh(
+        tx,
+        user_id,
+        readers,
+        writer,
+        RuleCause(run_id=cause.run_id, session_id=cause.session_id),
+    )
     return deleted
 
 
@@ -212,6 +218,32 @@ async def link_refs(
             f.name: [titles[i] for i in _as_list(_data(row).get(f.name)) if i in titles]
             for f in links
             if _data(row).get(f.name) is not None
+        }
+        for row in rows
+    }
+
+
+async def held_titles(
+    user_id: str, rows: list[CollectionRow], fields: list[CollectionField]
+) -> dict[str, dict[str, list[str]]]:
+    """Per row and link field, the titles of the rows a held value would link."""
+    links = [f for f in fields if f.type is FieldType.LINK]
+    held = {
+        row.id: row.pending if isinstance(row.pending, dict) else {} for row in rows
+    }
+    wanted = {
+        i for row in rows for f in links for i in _as_list(held[row.id].get(f.name))
+    }
+    if not wanted:
+        return {}
+    titles = await titles_by_id(user_id, list(wanted))
+    return {
+        row.id: {
+            f.name: [
+                titles[i].title for i in _as_list(held[row.id][f.name]) if i in titles
+            ]
+            for f in links
+            if f.name in held[row.id]
         }
         for row in rows
     }
@@ -460,7 +492,7 @@ async def _tops(
 
 
 async def _clear_links_to(
-    tx: Any, user_id: str, doomed: set[str], writer: Writer, run_id: str | None
+    tx: Any, user_id: str, doomed: set[str], writer: Writer, cause: RuleCause
 ) -> dict[str, list[dict[str, Any]]]:
     """Each row that stays drops the deleted rows from its link cells; per
     deleted row, the cells that linked to it and what each held before."""
@@ -488,7 +520,7 @@ async def _clear_links_to(
             if name in pending:
                 pending[name] = _without(pending[name], doomed)
         await history.links_cleared(
-            tx, row, data, owners[row.collectionId], writer, run_id
+            tx, row, data, owners[row.collectionId], writer, cause
         )
         await CollectionRow.prisma(tx).update(
             where={"id": row_id},

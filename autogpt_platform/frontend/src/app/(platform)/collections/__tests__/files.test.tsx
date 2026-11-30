@@ -82,7 +82,7 @@ const ROW = {
   updated_at: "2026-11-21T09:00:00Z",
 };
 
-function serve() {
+function serve(row: object = ROW) {
   const saved: unknown[] = [];
   const uploads: string[] = [];
   server.use(
@@ -104,7 +104,7 @@ function serve() {
         limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
       }),
     ),
-    http.get(`${API}/rows`, () => HttpResponse.json({ rows: [ROW], total: 1 })),
+    http.get(`${API}/rows`, () => HttpResponse.json({ rows: [row], total: 1 })),
     http.get(`${API}/rules`, () => HttpResponse.json([])),
     http.patch(`${API}/rows/:rowID`, async ({ request }) => {
       const body = (await request.json()) as { values: unknown };
@@ -188,4 +188,35 @@ test("a row button passes a file field as its first file's reference", () => {
     document: "workspace://f-lunch",
     what: "Lunch",
   });
+});
+
+test("a newer file Otto attached over mine reads as attached", async () => {
+  const taxi = { ...LUNCH, file_id: "f-taxi", name: "taxi.pdf" };
+  serve({
+    ...ROW,
+    pending: { receipt: [taxi] },
+    pending_from: {
+      receipt: {
+        writer: "otto",
+        writer_name: "Otto",
+        at: "2026-11-21T10:00:00Z",
+      },
+    },
+    manual_fields: ["receipt"],
+    written_by: "user",
+  });
+  render(<CollectionViewPage />);
+
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Otto wrote a newer receipt of Lunch",
+    }),
+  );
+  const popover = await screen.findByRole("dialog");
+  expect(popover.textContent).toContain(
+    "Otto attached taxi.pdf after you attached lunch.png, old.pdf.",
+  );
+  expect(
+    within(popover).getByRole("button", { name: "Use taxi.pdf" }),
+  ).toBeDefined();
 });

@@ -52,6 +52,7 @@ async def keep(
                 "data": SafeJson(_dict(row.data)),
                 "sourceData": SafeJson(_dict(row.sourceData)),
                 "pending": SafeJson(_dict(row.pending)),
+                "pendingFrom": SafeJson(_dict(row.pendingFrom)),
                 "manualFields": list(row.manualFields or []),
                 "writtenBy": row.writtenBy,
                 "revision": row.revision,

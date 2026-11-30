@@ -5,7 +5,12 @@ since, and the collection's history listed newest first by writer."""
 import uuid
 
 import pytest
-from prisma.models import AgentGraph, AgentGraphExecution, CollectionDeletedRow
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    CollectionDeletedRow,
+    CollectionRow,
+)
 
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
@@ -198,6 +203,31 @@ async def test_undoing_a_run_takes_back_each_row_nothing_changed_since(
     )
     again = await db.get_row(user_id, "Deals", key="Annual")
     assert again is not None and again.values["amount"] == 1
+
+
+async def test_undoing_a_run_drops_the_value_it_held_and_where_it_came_from(
+    user_id: str, deals: str, graph: str
+):
+    annual = await db.get_row(user_id, "Deals", key="Annual")
+    assert annual is not None
+    await db.edit_row(
+        user_id, deals, annual.id, {"amount": 3300}, based_on=annual.revision
+    )
+    run = await _run(user_id, graph)
+    await db.update_row(
+        user_id,
+        "Deals",
+        {"amount": 1},
+        writer=workflow_writer(graph),
+        key="Annual",
+        run=run,
+    )
+
+    await db.undo_run(user_id, run)
+
+    stored = await CollectionRow.prisma().find_unique(where={"id": annual.id})
+    assert stored is not None
+    assert (stored.pending, stored.pendingFrom) == ({}, {})
 
 
 async def test_a_run_of_someone_else_lists_and_undoes_nothing(

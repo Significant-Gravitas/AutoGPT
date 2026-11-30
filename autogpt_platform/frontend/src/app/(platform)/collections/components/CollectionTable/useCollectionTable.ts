@@ -1,9 +1,11 @@
 import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { Sort } from "@/app/api/__generated__/models/sort";
 import { useState } from "react";
+import { chosenText, heldOf } from "./components/HeldValue/helpers";
 import {
   chipColumn,
   nextSort,
+  rowLabel,
   type TableColumn,
   type TableRow,
   whereParam,
@@ -17,6 +19,7 @@ interface Args {
   rows: TableRow[];
   total: number;
   nextCursor: string | null;
+  waiting: number;
   filter: Condition[];
   sort: Sort | null;
 }
@@ -27,6 +30,7 @@ export function useCollectionTable({
   rows,
   total,
   nextCursor,
+  waiting,
   filter,
   sort,
 }: Args) {
@@ -34,10 +38,12 @@ export function useCollectionTable({
   const [chips, setChips] = useState<string[]>([]);
   // undefined until a header is clicked: the table keeps the order it was given.
   const [picked, setPicked] = useState<Sort | null | undefined>(undefined);
+  const [waitingOnly, setWaitingOnly] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
   const writes = useRowWrites(collectionID);
   const chipField = chipColumn(columns);
   const activeSort = picked === undefined ? sort : picked;
-  const narrowed = Boolean(search.trim()) || chips.length > 0;
+  const narrowed = Boolean(search.trim()) || chips.length > 0 || waitingOnly;
 
   const pages = useRowPages({
     collectionID,
@@ -45,13 +51,26 @@ export function useCollectionTable({
     rows,
     total,
     nextCursor,
+    waiting,
     params: {
       search: search.trim() || undefined,
       where: whereParam(filter, chipField?.field ?? null, chips),
       sort: activeSort?.field,
       direction: activeSort?.direction ?? "asc",
+      waiting: waitingOnly || undefined,
     },
   });
+
+  async function choose(row: TableRow, column: TableColumn, use: boolean) {
+    const held = heldOf(column, row);
+    const write = use ? writes.acceptPending : writes.keepMine;
+    const landed = await write(row, column.field);
+    if (landed && held) {
+      const label = `${column.field} of ${rowLabel(columns, row)}`;
+      setAnnouncement(chosenText(held, label, use));
+    }
+    return landed;
+  }
 
   function toggleChip(option: string) {
     setChips((current) =>
@@ -70,10 +89,20 @@ export function useCollectionTable({
     chipField,
     sort: activeSort,
     sortBy: (field: string) => setPicked(nextSort(activeSort, field)),
+    waitingOnly,
+    toggleWaiting: () => setWaitingOnly((on) => !on),
+    announcement,
     rows: pages.rows,
     total: pages.total,
+    waiting: pages.waiting,
     hasMore: pages.hasMore,
     loadMore: pages.loadMore,
     isNarrowing: pages.isLoading,
+    acceptPending(row: TableRow, column: TableColumn) {
+      return choose(row, column, true);
+    },
+    keepMine(row: TableRow, column: TableColumn) {
+      return choose(row, column, false);
+    },
   };
 }

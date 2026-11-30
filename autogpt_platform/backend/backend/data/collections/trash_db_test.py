@@ -125,6 +125,24 @@ async def test_a_deleted_row_comes_back_with_its_children_links_notes_and_histor
     assert info is not None and (info.row_count, info.deleted_rows) == (2, 0)
 
 
+async def test_a_restored_row_still_holds_its_newer_value_and_who_wrote_it(
+    user_id: str, ledger: dict[str, str]
+):
+    invoice = await db.get_row(user_id, "Invoices", key="INV-7")
+    assert invoice is not None
+    await db.edit_row(
+        user_id, ledger["invoices"], invoice.id, {"amount": 3500}, based_on=1
+    )
+    await db.update_row(user_id, "Invoices", {"amount": 3600}, writer=SYNC, key="INV-7")
+    await db.delete_rows(user_id, "Invoices", keys=["INV-7"], writer=SYNC)
+
+    await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
+
+    back = await db.get_row(user_id, ledger["invoices"], row_id=invoice.id)
+    assert back is not None and back.pending == {"amount": 3600}
+    assert back.pending_from["amount"].writer == SYNC
+
+
 async def test_a_key_taken_since_refuses_the_restore_and_keeps_the_row(
     user_id: str, ledger: dict[str, str]
 ):

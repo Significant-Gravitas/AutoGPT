@@ -9,7 +9,7 @@ record is flagged for the rule dispatcher, unless it is too many runs deep.
 
 from typing import Any
 
-from prisma.models import Collection, CollectionRow, CollectionRowChange, LibraryAgent
+from prisma.models import Collection, CollectionRow, CollectionRowChange
 
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
@@ -27,9 +27,9 @@ from .model import (
     RuleRan,
     StoredChange,
     Writer,
-    graph_of,
 )
 from .rule_model import MAX_RULE_DEPTH, NO_CAUSE, RuleCause
+from .writers import library_entries
 
 
 async def created(
@@ -50,6 +50,17 @@ async def saved(
 ) -> None:
     """The values a save changed, and any newer value it held back."""
     old, new = _data(before.data), _data(after.data)
+    if kind == "kept":
+        # The person's value as old and the declined one as new, as a hold reads.
+        was, now = _data(before.pending), _data(after.pending)
+        declined = {k: v for k, v in was.items() if k not in now}
+        mine = {k: new.get(k) for k in declined}
+        changes = await _diff(tx, mine, declined, collection)
+        if changes:
+            await _record(
+                tx, after, collection, after.writtenBy, "kept", changes, cause
+            )
+        return
     changed = await _diff(tx, old, new, collection)
     if changed:
         await _record(tx, after, collection, after.writtenBy, kind, changed, cause)
@@ -70,7 +81,7 @@ async def links_cleared(
     after: dict[str, Any],
     collection: Collection,
     writer: Writer,
-    run_id: str | None,
+    cause: RuleCause,
 ) -> None:
     changes = await _diff(tx, _data(before.data), after, collection)
     if changes:
@@ -81,7 +92,7 @@ async def links_cleared(
             writer,
             "link_cleared",
             changes,
-            RuleCause(run_id=run_id),
+            RuleCause(run_id=cause.run_id, session_id=cause.session_id),
         )
 
 
@@ -113,7 +124,7 @@ async def deleted(
     rows: list[CollectionRow],
     collections: dict[str, Collection],
     writer: Writer,
-    run_id: str | None,
+    cause: RuleCause,
 ) -> None:
     """One record per deleted row, kept with the row while it is kept."""
     if not rows:
@@ -128,7 +139,8 @@ async def deleted(
                 "kind": "deleted",
                 "changes": SafeJson({}),
                 "rowTitle": titles.row_title(collections[row.collectionId], row),
-                "runId": run_id,
+                "runId": cause.run_id,
+                "sessionId": cause.session_id,
             }
             for row in rows
             if row.collectionId in collections
@@ -198,6 +210,7 @@ async def _record(
             "depth": cause.depth,
             "ruleCheck": watched,
             "runId": ran.run_id if ran else cause.run_id,
+            "sessionId": cause.session_id,
             **({"meta": SafeJson(ran.model_dump())} if ran else {}),
         }
     )
@@ -269,24 +282,17 @@ def as_change(record: CollectionRowChange) -> RowChange:
             "changes": record.changes if isinstance(record.changes, dict) else {},
             "ran": record.meta if isinstance(record.meta, dict) else None,
             "run_id": record.runId,
+            "session_id": record.sessionId,
         }
     )
 
 
 async def with_runs(user_id: str, changes: list[RowChange]) -> list[RowChange]:
     """Each change a workflow's run made, with the library entry that opens the run."""
-    graphs = {g for c in changes if c.run_id and (g := graph_of(c.writer))}
-    if not graphs:
-        return changes
-    agents = await LibraryAgent.prisma().find_many(
-        where={"userId": user_id, "agentGraphId": {"in": sorted(graphs)}}
-    )
-    entry = {a.agentGraphId: a.id for a in agents}
+    entries = await library_entries(user_id, [c.run_id for c in changes if c.run_id])
     return [
         (
-            c.model_copy(
-                update={"library_agent_id": entry.get(graph_of(c.writer) or "")}
-            )
+            c.model_copy(update={"library_agent_id": entries.get(c.run_id)})
             if c.run_id
             else c
         )

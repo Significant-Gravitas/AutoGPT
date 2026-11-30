@@ -96,6 +96,7 @@ function CollectionView() {
         rows={view.rows}
         total={view.total}
         nextCursor={view.nextCursor}
+        waiting={view.waiting}
         readOnly={false}
       />
       <DeletedRowsPanel

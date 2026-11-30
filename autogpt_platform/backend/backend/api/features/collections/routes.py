@@ -153,6 +153,9 @@ async def list_rows(
         str | None,
         Query(max_length=64, description="Only rows that link to this row id."),
     ] = None,
+    waiting: Annotated[
+        bool, Query(description="Only rows with a newer value waiting.")
+    ] = False,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> RowPage:
     await _require_flag(user_id)
@@ -166,6 +169,7 @@ async def list_rows(
         chips=parsed.chips if parsed else {},
         search=search,
         sort=Sort(field=sort, direction=direction) if sort else None,
+        waiting_only=waiting,
         offset=offset,
         cursor=cursor,
         limit=limit,
@@ -287,6 +291,28 @@ async def accept_pending(
     owned = await _owned(user_id, collection_id)
     try:
         return await db.accept_pending_values(
+            user_id, owned.id, row_id, body.fields, based_on=body.based_on
+        )
+    except StaleRowError as e:
+        return _stale(e)
+
+
+@router.post(
+    "/{collection_id}/rows/{row_id}/keep",
+    operation_id="keep_collection_row_values",
+    response_model=CollectionRowRecord,
+    responses={409: {"model": StaleRow}},
+)
+async def keep_mine(
+    collection_id: CollectionID,
+    row_id: RowID,
+    body: AcceptPendingRequest,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> Any:
+    await _require_flag(user_id)
+    owned = await _owned(user_id, collection_id)
+    try:
+        return await db.keep_pending_values(
             user_id, owned.id, row_id, body.fields, based_on=body.based_on
         )
     except StaleRowError as e:

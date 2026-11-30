@@ -68,6 +68,13 @@ const INV7 = {
   key: "INV-7",
   values: { invoice: "INV-7", amount: 340, memo: "Customs\nand freight" },
   pending: { amount: 3500 },
+  pending_from: {
+    amount: {
+      writer: "workflow:g1",
+      writer_name: "Invoice intake",
+      at: "2026-11-21T14:05:00Z",
+    },
+  },
   manual_fields: ["amount"],
   written_by: "workflow:g1",
   revision: 4,
@@ -76,6 +83,25 @@ const INV7 = {
 };
 const LONG_MEMO = "Customs ".repeat(40);
 const HISTORY = [
+  {
+    id: "h7",
+    at: "2026-11-21T14:09:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "otto",
+    kind: "changed",
+    changes: { memo: { old: LONG_MEMO, new: "Customs only" } },
+    session_id: "chat-1",
+  },
+  {
+    id: "h6",
+    at: "2026-11-21T14:08:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "user",
+    kind: "kept",
+    changes: { amount: { old: 340, new: 3600 } },
+  },
   {
     id: "h5",
     at: "2026-11-21T14:07:00Z",
@@ -212,6 +238,10 @@ function serve(writes: Write[]) {
       await record("POST", request);
       return HttpResponse.json({ ...INV7, pending: {}, revision: 5 });
     }),
+    http.post(`${API}/invoices/rows/r1/keep`, async ({ request }) => {
+      await record("POST", request);
+      return HttpResponse.json({ ...INV7, pending: {}, revision: 5 });
+    }),
     http.post(`${API}/invoices/rows/r1/notes`, async ({ request }) => {
       await record("POST", request);
       const added = {
@@ -252,14 +282,17 @@ test("a row opens with every field, its held value and who changed what", async 
 
   expect(await panel.findByRole("heading", { name: "INV-7" })).toBeDefined();
   expect(panel.getByText("Customs and freight")).toBeDefined();
-  expect(
-    panel.getByText("The workflow has a newer value: $3,500"),
-  ).toBeDefined();
+  expect(panel.queryByText(/has a newer value/)).toBeNull();
   expect(
     panel.getByText("You changed amount from $3,400 to $340"),
   ).toBeDefined();
   expect(
-    panel.getByText("A workflow has a newer amount, waiting for you: $3,500"),
+    panel.getByText(
+      "A workflow wrote a newer amount: $3,500. Yours ($340) stayed.",
+    ),
+  ).toBeDefined();
+  expect(
+    panel.getByText("You kept your amount ($340) over $3,600"),
   ).toBeDefined();
   expect(panel.getByText("A workflow added INV-7")).toBeDefined();
   expect(
@@ -274,6 +307,9 @@ test("a row opens with every field, its held value and who changed what", async 
     "/library/agents/lib-remind?activeTab=runs&activeItem=run-9",
   ]);
   expect(
+    panel.getByRole("link", { name: "See the chat" }).getAttribute("href"),
+  ).toBe("/copilot?sessionId=chat-1");
+  expect(
     panel.getByText(
       `A workflow changed memo from nothing to ${LONG_MEMO.slice(0, 200)}\u2026`,
     ),
@@ -282,14 +318,38 @@ test("a row opens with every field, its held value and who changed what", async 
     panel.getByRole("link", { name: "Open as a page" }).getAttribute("href"),
   ).toBe("/collections/invoices/rows/r1");
 
+  const marker = panel.getByRole("button", {
+    name: "Invoice intake wrote a newer amount of INV-7",
+  });
+  expect(marker.textContent).toBe("Newer value");
+  await userEvent.click(marker);
   await userEvent.click(
-    panel.getByRole("button", {
-      name: "Use the newer value for amount of INV-7",
-    }),
+    await screen.findByRole("button", { name: "Use $3,500" }),
   );
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0].url).toContain("/invoices/rows/r1/accept");
   expect(writes[0].body).toEqual({ fields: ["amount"], based_on: 4 });
+});
+
+test("keeping my value from the row view declines the newer one", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  const panel = within(await openInvoice());
+
+  await userEvent.click(
+    await panel.findByRole("button", {
+      name: "Invoice intake wrote a newer amount of INV-7",
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Keep $340" }),
+  );
+
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].url).toContain("/invoices/rows/r1/keep");
+  expect(
+    await screen.findByText("Kept $340 for amount of INV-7"),
+  ).toBeDefined();
 });
 
 test("notes are added and deleted, and a linking row is added already linked", async () => {

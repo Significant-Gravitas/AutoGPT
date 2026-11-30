@@ -7,8 +7,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import type { TableColumn } from "../../../components/CollectionTable/helpers";
 import {
   changeLines,
+  changeSource,
   rowHref,
-  runHref,
 } from "../../../components/RowView/helpers";
 import { EVERYONE, useHistoryPanel } from "./useHistoryPanel";
 
@@ -106,7 +106,7 @@ function HistoryItem({
   onPutBack,
   onRestore,
 }: ItemProps) {
-  const run = runHref(change);
+  const source = changeSource(change);
   return (
     <li className="flex flex-col gap-0.5 px-4 py-2.5">
       {change.row_id && !change.row_gone ? (
@@ -130,7 +130,7 @@ function HistoryItem({
         <Text variant="small" tone="secondary">
           <RelativeTime date={change.at} />
         </Text>
-        {run ? <Link href={run}>See the run</Link> : null}
+        {source ? <Link href={source.href}>{source.label}</Link> : null}
         {change.can_put_back?.length ? (
           <Button
             size="inline"

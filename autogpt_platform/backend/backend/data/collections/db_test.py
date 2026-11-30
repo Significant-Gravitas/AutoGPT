@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 import pytest
+from prisma.models import CollectionRow
 
 from backend.api.model import CreateGraph
 from backend.data.user import get_or_create_user
@@ -26,7 +27,7 @@ from .model import (
     WriteResult,
     workflow_writer,
 )
-from .schema import SchemaChange
+from .schema import FieldRename, SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -431,3 +432,108 @@ async def test_only_the_users_own_workflows_count_as_made_by_them(
 
     assert await db.graph_created_by(user_id, graph.id) is True
     assert await db.graph_created_by(await _user(), graph.id) is False
+
+
+async def test_a_held_value_names_its_workflow_and_keep_mine_declines_it(
+    user_id: str, server: SpinTestServer
+):
+    graph = await server.agent_server.test_create_graph(
+        CreateGraph(graph=create_test_graph()), user_id
+    )
+    intake = workflow_writer(graph.id)
+    collection = await _invoices(user_id)
+    row = (await _upsert(user_id, {"invoice_no": "INV-3", "amount": 3400})).rows[0]
+    await db.edit_row(user_id, collection, row.id, {"amount": 340}, based_on=1)
+    await db.update_row(
+        user_id, "Invoices", {"amount": 3700}, writer=intake, key="INV-3"
+    )
+
+    held = await db.get_row(user_id, collection, key="INV-3")
+    assert held is not None and held.pending == {"amount": 3700}
+    where = held.pending_from["amount"]
+    assert (where.writer, where.writer_name) == (intake, graph.name)
+    with pytest.raises(StaleRowError):
+        await db.keep_pending_values(
+            user_id, collection, row.id, ["amount"], based_on=held.revision - 1
+        )
+    kept = await db.keep_pending_values(
+        user_id, collection, row.id, ["amount"], based_on=held.revision
+    )
+    assert (kept.values["amount"], kept.pending, kept.pending_from) == (340, {}, {})
+    assert kept.revision == held.revision + 1
+
+    again = await db.update_row(
+        user_id, "Invoices", {"amount": 3700}, writer=intake, key="INV-3"
+    )
+    assert again.pending == {} and again.revision == kept.revision
+    newer = await db.update_row(
+        user_id, "Invoices", {"amount": 3900}, writer=intake, key="INV-3"
+    )
+    assert newer.pending == {"amount": 3900}
+    assert newer.pending_from["amount"].writer == intake
+
+
+async def test_waiting_counts_held_values_and_filters_to_their_rows(user_id: str):
+    collection = await _invoices(user_id)
+    for key, supplier in [("A", "Oko"), ("B", "Oko"), ("C", "Brightline")]:
+        await _upsert(
+            user_id,
+            {"invoice_no": key, "supplier": supplier, "amount": 1, "status": None},
+        )
+    for key, edit in [("B", {"amount": 2}), ("C", {"amount": 2, "status": "Booked"})]:
+        row = await db.get_row(user_id, collection, key=key)
+        assert row is not None
+        await db.edit_row(user_id, collection, row.id, edit, based_on=row.revision)
+    await _upsert(user_id, {"invoice_no": "B", "amount": 5})
+    await _upsert(user_id, {"invoice_no": "C", "amount": None, "status": "Paid"})
+
+    everything = await db.query_rows(user_id, collection, RowQuery())
+    waiting = await db.query_rows(user_id, collection, RowQuery(waiting_only=True))
+    oko = await db.query_rows(
+        user_id, collection, RowQuery(search="Oko", waiting_only=True)
+    )
+
+    assert (everything.total, everything.waiting) == (3, 3)
+    assert sorted(r.key for r in waiting.rows) == ["B", "C"]
+    assert (waiting.total, waiting.waiting) == (2, 3)
+    assert [r.key for r in oko.rows] == ["B"] and oko.waiting == 1
+    cleared = next(r for r in waiting.rows if r.key == "C")
+    assert cleared.pending == {"amount": None, "status": "Paid"}
+    assert set(cleared.pending_from) == {"amount", "status"}
+
+
+async def test_dropping_a_field_drops_its_held_value_and_where_it_came_from(
+    user_id: str,
+):
+    collection = await _invoices(user_id)
+    row = (await _upsert(user_id, {"invoice_no": "INV-4", "amount": 1})).rows[0]
+    await db.edit_row(user_id, collection, row.id, {"amount": 2}, based_on=1)
+    await _upsert(user_id, {"invoice_no": "INV-4", "amount": 3})
+
+    await db.change_schema(user_id, collection, SchemaChange(remove_fields=["amount"]))
+
+    stored = await CollectionRow.prisma().find_unique(where={"id": row.id})
+    assert stored is not None
+    assert (stored.pending, stored.pendingFrom) == ({}, {})
+    page = await db.query_rows(user_id, collection, RowQuery(waiting_only=True))
+    assert (page.total, page.waiting) == (0, 0)
+
+
+async def test_renaming_a_field_moves_its_held_value_and_where_it_came_from(
+    user_id: str,
+):
+    collection = await _invoices(user_id)
+    row = (await _upsert(user_id, {"invoice_no": "INV-5", "amount": 1})).rows[0]
+    await db.edit_row(user_id, collection, row.id, {"amount": 2}, based_on=1)
+    await _upsert(user_id, {"invoice_no": "INV-5", "amount": 3})
+
+    await db.change_schema(
+        user_id,
+        collection,
+        SchemaChange(rename_fields=[FieldRename(field="amount", to="total")]),
+    )
+
+    after = await db.get_row(user_id, collection, key="INV-5")
+    assert after is not None
+    assert after.pending == {"total": 3}
+    assert after.pending_from["total"].writer == INTAKE

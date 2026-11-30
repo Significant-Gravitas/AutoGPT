@@ -275,6 +275,28 @@ async def test_the_gin_index_serves_a_status_filter(user_id: str):
     assert any("CollectionRow_data_idx" in line["QUERY PLAN"] for line in plan)
 
 
+async def test_the_waiting_count_reads_only_the_rows_holding_a_value(user_id: str):
+    collection_id = await _tickets(user_id, 30)
+    page = await db.query_rows(user_id, collection_id, RowQuery(limit=1))
+    (first,) = page.rows
+    await db.edit_row(
+        user_id, collection_id, first.id, {"points": 7}, based_on=first.revision
+    )
+    await db.update_row(user_id, "Tickets", {"points": 8}, writer=SYNC, row_id=first.id)
+
+    async with transaction() as tx:
+        await tx.execute_raw("SET LOCAL enable_seqscan = off")
+        plan = await query_raw_with_schema(
+            "EXPLAIN " + db.WAITING_SQL, collection_id, user_id, client=tx
+        )
+    whole = await db.query_rows(user_id, collection_id, RowQuery(limit=1))
+
+    assert any(
+        "CollectionRow_collectionId_held_idx" in line["QUERY PLAN"] for line in plan
+    )
+    assert (whole.total, whole.waiting) == (30, 1)
+
+
 async def test_the_export_streams_every_row_a_page_at_a_time(user_id: str):
     collection_id = await _tickets(user_id, 450)
     listed = await db.get_collection(user_id, collection_id)
