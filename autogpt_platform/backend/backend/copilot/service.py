@@ -225,6 +225,11 @@ MATCHED_SKILLS_TAG = "matched_skills"
 # turn's model input only, never persisted. Server-injected only.
 SEEN_CAPABILITIES_TAG = "seen_capabilities"
 
+# Tag name for the per-turn page suggestion: workflows the user keeps reading or
+# running that no page shows (``backend.copilot.tools.page_suggestion``). Prepended
+# to the current turn's model input only, never persisted. Server-injected only.
+PAGE_SUGGESTION_TAG = "page_suggestion"
+
 # Tag name for a skill the user ran as a slash command (``/fix-issue 123``).
 # The engines prepend the skill's instructions, with the arguments filled in,
 # to that user message and persist them, so the skill stays in context for
@@ -335,6 +340,7 @@ SERVER_INJECTED_BLOCK_TAGS: tuple[str, ...] = (
     SKILL_INVOCATION_TAG,
     MATCHED_SKILLS_TAG,
     SEEN_CAPABILITIES_TAG,
+    PAGE_SUGGESTION_TAG,
     VOICE_TURN_TAG,
     SANDBOX_STATUS_TAG,
     *_EXPERT_BLOCK_TAGS,
