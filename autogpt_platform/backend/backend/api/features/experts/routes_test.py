@@ -467,6 +467,7 @@ def test_create_raised_expert_returns_expert(
         about=None,
         weekly_budget=None,
         attachments=[],
+        category=None,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_raise_default"
@@ -529,6 +530,7 @@ def test_create_raised_expert_passes_role_voice_budget_and_attachments(
                 kind="workflow", source="marketplace", id="listing-version-1"
             )
         ],
+        category=None,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_raise_attachments"
@@ -587,6 +589,7 @@ def test_create_raised_expert_forwards_about(
         about="Always cites a source.",
         weekly_budget=None,
         attachments=[],
+        category=None,
     )
 
 
@@ -643,6 +646,7 @@ def test_create_raised_expert_reports_attachment_installation_failure(
                 kind="workflow", source="marketplace", id="listing-version-1"
             )
         ],
+        category=None,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True),
@@ -703,6 +707,7 @@ def test_create_raised_expert_passes_avatar_and_color(
         about=None,
         weekly_budget=None,
         attachments=[],
+        category=None,
     )
 
 
@@ -779,7 +784,69 @@ def test_create_raised_expert_treats_blank_avatar_and_color_as_unset(
         "about": None,
         "weekly_budget": None,
         "attachments": [],
+        "category": None,
     }
+
+
+def test_create_raised_expert_in_an_area_passes_it_on_and_sends_the_kickoff(
+    mocker: pytest_mock.MockerFixture,
+    mock_kickoff: AsyncMock,
+    test_user_id: str,
+) -> None:
+    mock_create = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.create_raised_expert",
+        new_callable=AsyncMock,
+        return_value=RaiseResult(
+            expert=_make_raised_expert(id="raised-6", name="Invoice Chaser"),
+            failed_attachments=[],
+        ),
+    )
+
+    response = client.post(
+        "/experts/raise",
+        json={"name": "Invoice Chaser", "category": "finance", "kickoff": True},
+    )
+
+    assert response.status_code == 200
+    assert mock_create.await_args.kwargs["category"] == "finance"
+    mock_kickoff.assert_awaited_once_with(
+        test_user_id, "raised-6", organization_id="test-org", team_id="test-team"
+    )
+
+
+def test_create_raised_expert_leaves_the_kickoff_to_the_page_by_default(
+    mocker: pytest_mock.MockerFixture,
+    mock_kickoff: AsyncMock,
+) -> None:
+    mocker.patch(
+        "backend.api.features.experts.routes.experts_db.create_raised_expert",
+        new_callable=AsyncMock,
+        return_value=RaiseResult(
+            expert=_make_raised_expert(id="raised-7", name="Otto"),
+            failed_attachments=[],
+        ),
+    )
+
+    response = client.post("/experts/raise", json={"name": "Otto"})
+
+    assert response.status_code == 200
+    mock_kickoff.assert_not_awaited()
+
+
+def test_create_raised_expert_rejects_an_unknown_area(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_create = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.create_raised_expert",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        "/experts/raise", json={"name": "Otto", "category": "astrology"}
+    )
+
+    assert response.status_code == 422
+    mock_create.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

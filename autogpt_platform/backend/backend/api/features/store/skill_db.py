@@ -310,6 +310,23 @@ async def get_marketplace_skills(
     )
 
 
+async def get_most_installed_skills(
+    *, category: str | None, limit: int
+) -> list[skill_model.MarketplaceSkill]:
+    """The live listings installed most, within *category* when one is given."""
+    version: prisma.types.SkillListingVersionWhereInput = {}
+    if category_values := category_filter_values(category):
+        version["categories"] = {"has_some": category_values}
+    listings = await prisma.models.SkillListing.prisma().find_many(
+        where=_live_listing_where({}, version),
+        include=_LISTING_INCLUDE,
+        # Seeded listings all start at zero installs; the slug settles a tie.
+        order=[{"installCount": "desc"}, {"slug": "asc"}],
+        take=limit,
+    )
+    return [skill_model.MarketplaceSkill.from_db(listing) for listing in listings]
+
+
 async def get_marketplace_skill(slug: str) -> skill_model.MarketplaceSkillDetails:
     listing = await _find_live_listing(slug)
     version = skill_model.active_version(listing)
@@ -617,18 +634,20 @@ async def _find_live_listing(slug: str) -> prisma.models.SkillListing:
 
 def _live_listing_where(
     match: prisma.types.SkillListingWhereInput,
+    version: prisma.types.SkillListingVersionWhereInput | None = None,
 ) -> prisma.types.SkillListingWhereInput:
+    """A live listing matching *match* whose active version matches *version*."""
+    live_version: prisma.types.SkillListingVersionWhereInput = {
+        **(version or {}),
+        "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
+        "isAvailable": True,
+        "isDeleted": False,
+    }
     return {
         **match,
         "isDeleted": False,
         "hasApprovedVersion": True,
-        "ActiveVersion": {
-            "is": {
-                "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
-                "isAvailable": True,
-                "isDeleted": False,
-            }
-        },
+        "ActiveVersion": {"is": live_version},
     }
 
 

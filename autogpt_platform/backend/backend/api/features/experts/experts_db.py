@@ -13,7 +13,13 @@ import prisma.types
 from prisma.enums import ResourceVisibility
 from pydantic import BaseModel, JsonValue
 
-from backend.api.features.experts import raise_attachments, scheduling
+from backend.api.features.experts import (
+    raise_attachments,
+    raise_profile,
+    scheduling,
+    starter_skills,
+)
+from backend.api.features.experts.avatar_generation import GenerationCategory
 
 # Re-exported so `db_accessors.experts_db()` resolves the same attribute name
 # on both branches: the module here, and the RPC client stub in db_manager.
@@ -98,6 +104,7 @@ from backend.api.features.library import model as library_model
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.store import skill_db
 from backend.api.features.store.categories import category_match_values
+from backend.api.features.store.skill_model import MarketplaceSkill
 from backend.blocks import get_output_block_ids
 from backend.copilot.autopilot_mode import AUTOPILOT_MODES, AutopilotMode
 from backend.copilot.briefing.outcome import DEFAULT_AGENT_NAME, run_link
@@ -1520,6 +1527,7 @@ async def create_raised_expert(
     boundaries: str | None = None,
     weekly_budget: int | None = None,
     attachments: list[RaiseAttachment] | None = None,
+    category: GenerationCategory | None = None,
 ) -> RaiseResult:
     """Raise a blank expert owned by *user_id*.
 
@@ -1527,8 +1535,15 @@ async def create_raised_expert(
     NULL. Capacity checks and creation share a per-user advisory lock.
     Attachments are validated before creation. A workflow or marketplace-skill
     install failure remains non-fatal and is reported in the result.
+
+    With a *category* the expert also starts with that area's skills
+    (``starter_skills``) and, when no *about* came with it, a profile written
+    from its name (``raise_profile``).
     """
-    resolved = await raise_attachments.resolve_attachments(user_id, attachments or [])
+    starters = await starter_skills.starter_skills(category) if category else []
+    resolved = await raise_attachments.resolve_attachments(
+        user_id, [*(attachments or []), *starter_skills.as_attachments(starters)]
+    )
     expert = await _create_raised_expert_row(
         user_id,
         name,
@@ -1542,7 +1557,10 @@ async def create_raised_expert(
         boundaries=boundaries,
         weekly_budget=weekly_budget,
         skills=resolved.skill_names,
+        categories=starter_skills.stored_categories(category),
     )
+    if category and not about:
+        expert = await _write_drafted_profile(expert, category, starters)
     _schedule_expert_memory(user_id, expert.id)
     failed_skill_installs = await raise_attachments.install_marketplace_skills(
         user_id, expert.id, resolved.skills
@@ -1582,6 +1600,29 @@ async def create_raised_expert(
     else:
         hydrated = _to_model(expert)
     return RaiseResult(expert=hydrated, failed_attachments=failed_attachments)
+
+
+async def _write_drafted_profile(
+    expert: prisma.models.Expert,
+    category: GenerationCategory,
+    starters: list[MarketplaceSkill],
+) -> prisma.models.Expert:
+    """Replace a just-created expert's default identity with the one its name
+    suggests. Drafted after the row exists, so a create the limits refuse
+    never pays for the model call."""
+    profile = await raise_profile.draft_profile(expert.name, category, starters)
+    if profile is None:
+        return expert
+    updated = await prisma.models.Expert.prisma().update(
+        where={"id": expert.id},
+        data={
+            "jobTitle": expert.jobTitle or profile.job_title,
+            "tagline": profile.tagline,
+            "identity": profile.identity,
+        },
+        include=_WORKFLOW_INCLUDE,
+    )
+    return updated or expert
 
 
 async def _copy_library_skills(
@@ -1628,6 +1669,7 @@ async def _create_raised_expert_row(
     boundaries: str | None = None,
     weekly_budget: int | None = None,
     skills: list[str] | None = None,
+    categories: list[str] | None = None,
 ) -> prisma.models.Expert:
     async with transaction() as tx:
         await _lock_expert_creation(tx, user_id)
@@ -1655,6 +1697,7 @@ async def _create_raised_expert_row(
                 "boundaries": boundaries or "",
                 "weeklyBudget": weekly_budget,
                 "skills": skills or [],
+                "categories": categories or [],
             },
             include=_WORKFLOW_INCLUDE,
         )

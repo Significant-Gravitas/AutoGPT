@@ -38,6 +38,7 @@ from backend.api.features.experts.models import (
     VoiceSample,
     encode_voice_preferences,
 )
+from backend.api.features.experts.raise_profile import DraftedProfile
 from backend.api.features.experts.roster import RosterError, load_roster
 from backend.api.features.graph_executions.review.model import ReviewItem
 from backend.api.features.graph_executions.review.service import process_reviews
@@ -1573,6 +1574,109 @@ async def test_raise_expert_installs_a_marketplace_skill(
     assert raised.failed_attachments == []
     assert installed is not None
     assert installed.description == f"{hub_listing.slug} description"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_in_an_area_starts_with_its_skills_and_a_profile_from_its_name(
+    server: SpinTestServer, hub_listing
+):
+    """The whole of an area-first create: a name and an area go in, and the
+    expert that comes out has the area's skill installed and the job its name
+    suggests."""
+    owner = await _create_seed_user()
+    # The area's starter skills are its most installed, and this database
+    # holds other tests' listings too.
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": hub_listing.id}, data={"installCount": 1_000_000}
+    )
+    drafted = DraftedProfile(
+        job_title="Copy Editor",
+        tagline="Edits your drafts until they read cleanly.",
+        identity="You are Red Pen, an AI Expert for copy editing.",
+    )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.raise_profile,
+            "draft_profile",
+            new_callable=AsyncMock,
+            return_value=drafted,
+        ) as draft,
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id,
+            name="Red Pen",
+            role="Writer",
+            voice_preferences=None,
+            category="content",
+        )
+        installed = await read_user_skill_with_body(
+            owner.id, hub_listing.slug, expert_id=raised.expert.id
+        )
+
+    assert raised.expert.skills[0] == hub_listing.slug
+    assert installed is not None
+    assert raised.expert.categories == ["content"]
+    assert raised.expert.job_title == "Copy Editor"
+    assert raised.expert.tagline == "Edits your drafts until they read cleanly."
+    assert raised.expert.identity == "You are Red Pen, an AI Expert for copy editing."
+    name, category, starters = draft.await_args.args
+    assert (name, category) == ("Red Pen", "content")
+    assert starters[0].slug == hub_listing.slug
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_in_an_area_keeps_the_about_it_was_given(
+    server: SpinTestServer,
+):
+    owner = await _create_seed_user()
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.raise_profile, "draft_profile", new_callable=AsyncMock
+        ) as draft,
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id,
+            name="Red Pen",
+            role=None,
+            voice_preferences=None,
+            about="Edits my newsletter every Friday.",
+            category="general",
+        )
+
+    draft.assert_not_awaited()
+    assert raised.expert.identity == "Edits my newsletter every Friday."
+    assert raised.expert.categories == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_in_an_area_keeps_the_default_identity_when_no_profile_comes(
+    server: SpinTestServer,
+):
+    owner = await _create_seed_user()
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.raise_profile,
+            "draft_profile",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id,
+            name="Nova",
+            role=None,
+            voice_preferences=None,
+            category="general",
+        )
+
+    assert raised.expert.identity == experts_db._raised_identity("Nova")
+    assert raised.expert.job_title is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
