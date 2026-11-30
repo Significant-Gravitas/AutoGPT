@@ -2,7 +2,6 @@
 
 Apart from routes.py because a view is drawn through the page's own sections."""
 
-from datetime import date
 from typing import Annotated, Any
 
 import autogpt_libs.auth as autogpt_auth_lib
@@ -11,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.pages import service as pages
 from backend.api.features.pages.collection_resolve import resolve_collection
+from backend.api.features.pages.resolve import owner_today
 from backend.api.features.pages.resolved import PageSection, ResolvedPage
 from backend.api.features.pages.row_sources import CollectionRowSource
 from backend.api.features.pages.sources import PageSources
@@ -43,7 +43,6 @@ RowIDs = list[Annotated[str, Field(max_length=64)]]
 
 class ResolveViewRequest(BaseModel):
     view: ViewSpec
-    today: date | None = Field(default=None, description="The reader's date.")
 
 
 class AddViewToPageRequest(BaseModel):
@@ -55,7 +54,6 @@ class AddViewToPageRequest(BaseModel):
 
 class FilterFromTextRequest(BaseModel):
     text: str = Field(min_length=1, max_length=filter_text.MAX_TEXT_CHARS)
-    today: date | None = Field(default=None, description="The reader's date.")
 
 
 class DeleteRowsRequest(BaseModel):
@@ -137,7 +135,7 @@ async def resolve_view(
         CollectionRowSource(info),
         PageSources(collections={info.id: info}),
         user_id,
-        body.today or date.today(),
+        await owner_today(user_id),
     )
 
 
@@ -199,7 +197,7 @@ async def filter_from_text(
     info = await _owned(user_id, collection_id)
     await filter_text.limiter.check(user_id)
     return await filter_text.filter_from_text(
-        user_id, info, body.text, body.today or date.today()
+        user_id, info, body.text, await owner_today(user_id)
     )
 
 

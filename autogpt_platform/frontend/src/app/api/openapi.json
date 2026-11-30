@@ -31907,14 +31907,6 @@
             "maxLength": 300,
             "minLength": 1,
             "title": "Text"
-          },
-          "today": {
-            "anyOf": [
-              { "type": "string", "format": "date" },
-              { "type": "null" }
-            ],
-            "title": "Today",
-            "description": "The reader's date."
           }
         },
         "type": "object",
@@ -40794,17 +40786,7 @@
         "description": "Response model for requeue execution operations"
       },
       "ResolveViewRequest": {
-        "properties": {
-          "view": { "$ref": "#/components/schemas/ViewSpec" },
-          "today": {
-            "anyOf": [
-              { "type": "string", "format": "date" },
-              { "type": "null" }
-            ],
-            "title": "Today",
-            "description": "The reader's date."
-          }
-        },
+        "properties": { "view": { "$ref": "#/components/schemas/ViewSpec" } },
         "type": "object",
         "required": ["view"],
         "title": "ResolveViewRequest"

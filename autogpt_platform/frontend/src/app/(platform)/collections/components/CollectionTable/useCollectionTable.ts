@@ -11,6 +11,7 @@ import {
   whereParam,
 } from "./helpers";
 import { useRowPages } from "./useRowPages";
+import { useRowSelection } from "./useRowSelection";
 import { useRowWrites } from "./useRowWrites";
 
 interface Args {
@@ -41,6 +42,7 @@ export function useCollectionTable({
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const writes = useRowWrites(collectionID);
+  const selection = useRowSelection(collectionID, writes.refresh);
   const chipField = chipColumn(columns);
   const activeSort = picked === undefined ? sort : picked;
   const narrowed = Boolean(search.trim()) || chips.length > 0 || waitingOnly;
@@ -82,15 +84,25 @@ export function useCollectionTable({
 
   return {
     ...writes,
+    selection,
     search,
-    setSearch,
+    setSearch(text: string) {
+      setSearch(text);
+      selection.clear();
+    },
     chips,
-    toggleChip,
+    toggleChip(option: string) {
+      toggleChip(option);
+      selection.clear();
+    },
     chipField,
     sort: activeSort,
     sortBy: (field: string) => setPicked(nextSort(activeSort, field)),
     waitingOnly,
-    toggleWaiting: () => setWaitingOnly((on) => !on),
+    toggleWaiting() {
+      setWaitingOnly((on) => !on);
+      selection.clear();
+    },
     announcement,
     rows: pages.rows,
     total: pages.total,

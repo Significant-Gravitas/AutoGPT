@@ -4,15 +4,17 @@ import {
   useGetCollection,
   useListCollectionRows,
 } from "@/app/api/__generated__/endpoints/collections/collections";
+import type { ViewSpec } from "@/app/api/__generated__/models/viewSpec";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { whereParam } from "../components/CollectionTable/helpers";
 
 export const COLLECTIONS_LIST_HREF = "/pages?tab=collections";
 
-export function useCollectionView(collectionID: string) {
+export function useCollectionView(collectionID: string, spec: ViewSpec) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -23,8 +25,20 @@ export function useCollectionView(collectionID: string) {
   });
   const rows = useListCollectionRows(
     collectionID,
-    { limit: 50 },
-    { query: { retry: false, select: okData } },
+    {
+      limit: 50,
+      where: whereParam(spec.conditions ?? [], null, []),
+      sort: spec.sort?.field,
+      direction: spec.sort?.direction ?? "asc",
+    },
+    // A new filter keeps the rows on screen until the narrowed ones arrive.
+    {
+      query: {
+        retry: false,
+        select: okData,
+        placeholderData: keepPreviousData,
+      },
+    },
   );
   const remove = useDeleteCollection({
     mutation: {
