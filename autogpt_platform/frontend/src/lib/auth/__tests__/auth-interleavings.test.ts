@@ -8,11 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *
  * Everything runs for real (auth store, auth helpers, impersonation storage,
  * header builder, beginImpersonation) except the edges of the browser: the
- * server actions, the audit request, timers and other tabs. Those are driven
- * by a seeded scheduler that completes requests in random order, fails some
- * in transit, fires timers late, reloads tabs and delivers cross-tab storage
- * events. Server answers are computed when a request is made, so an answer
- * that arrives late is as stale as it would be in a browser.
+ * requests to the server, the audit request, timers and other tabs. Those are
+ * driven by a seeded scheduler that completes requests in random order, fails
+ * some in transit, fires timers late, reloads tabs and delivers cross-tab
+ * storage events. Server answers are computed when a request is made, so an
+ * answer that arrives late is as stale as it would be in a browser. Each
+ * request stands alone, as the session checks' requests do in a browser, and
+ * one that is cancelled is withdrawn, never answered.
  *
  * After every step, in every tab:
  *  (a) X-Act-As-User-Id is only built for a signed-in admin who owns the
@@ -26,6 +28,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *  (e) the target a tab sends matches the shared cookie the server checks.
  *  (f) every session check in flight has a deadline, so none can hold that
  *      one-check slot for good.
+ *  (g) a session check that misses its deadline is cancelled, so no request
+ *      outlives it.
  */
 
 type Kind =
@@ -48,13 +52,16 @@ const harness = vi.hoisted(() => ({
   navigate: (_path: string): void => undefined,
 }));
 
-vi.mock("@/lib/auth/actions", () => ({
+vi.mock("@/lib/auth/session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/session-checks")>()),
   getCurrentUser: (...args: unknown[]) =>
     harness.request("getCurrentUser", args),
   validateSession: (...args: unknown[]) =>
     harness.request("validateSession", args),
   refreshSession: (...args: unknown[]) =>
     harness.request("refreshSession", args),
+}));
+vi.mock("@/lib/auth/actions", () => ({
   serverLogout: (...args: unknown[]) => harness.request("serverLogout", args),
 }));
 vi.mock("@/lib/auth/helpers", async (importOriginal) => ({
@@ -293,7 +300,7 @@ class World {
 
   // ---- the edges ------------------------------------------------------------
 
-  request(kind: Kind): Promise<unknown> {
+  request(kind: Kind, args: unknown[] = []): Promise<unknown> {
     const tab = this.current;
     if (!tab) throw new Error(`${kind} requested outside a tab`);
     const user = this.server.session ? { ...this.server.session } : null;
@@ -311,13 +318,19 @@ class World {
       answer = user ? { user } : { user: null, error: "No active session" };
     else answer = { success: true };
     const epoch = tab.store.getState().sessionEpoch;
+    const signal = args.find((arg) => arg instanceof AbortSignal);
     return new Promise((resolve, reject) => {
-      this.pending.push({ tab, kind, epoch, answer, resolve, reject });
+      const request: Pending = { tab, kind, epoch, answer, resolve, reject };
+      this.pending.push(request);
+      signal?.addEventListener("abort", () => {
+        this.pending = this.pending.filter((p) => p !== request);
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+      });
     });
   }
 
   install() {
-    harness.request = (kind) => this.request(kind as Kind);
+    harness.request = (kind, args) => this.request(kind as Kind, args);
     harness.navigate = () => {
       const tab = this.current;
       if (tab) this.reloadRequests.push(tab);
@@ -404,10 +417,15 @@ class World {
     if (roll < 0.1) {
       const person = this.pick(PEOPLE);
       this.log.push(`${tab.name}: sign in as ${person.id}`);
-      // What the login page does before the session exists.
+      // What the login page does before the session exists. The sign-in
+      // runs through the store, as the login and sign-up pages run it.
       await this.inTab(tab, () => tab.imp.clearImpersonationEverywhere());
-      this.server.session = { ...person };
-      this.signedOutForGood = false;
+      await this.inTab(tab, () =>
+        tab.store.getState().runSignIn(async () => {
+          this.server.session = { ...person };
+          this.signedOutForGood = false;
+        }),
+      );
       // Signing in lands back in the app, which initializes the store.
       await this.inTab(tab, () =>
         tab.store.getState().initialize({
@@ -614,6 +632,15 @@ class World {
         expect(
           unbounded,
           `${tab.name} waits on session checks with no deadline`,
+        ).toEqual([]);
+
+        // (g) a check past its deadline was cancelled, not left open.
+        const abandoned = checks
+          .filter((p) => p.deadline === "passed")
+          .map((p) => p.kind);
+        expect(
+          abandoned,
+          `${tab.name} left session checks open past their deadline`,
         ).toEqual([]);
         const headers = tab.imp.getSystemHeaders();
         const actingAs = headers[IMPERSONATION_HEADER_NAME];

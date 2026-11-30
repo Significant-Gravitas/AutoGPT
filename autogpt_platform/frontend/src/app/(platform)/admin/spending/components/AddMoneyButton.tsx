@@ -16,6 +16,7 @@ import { BaseInput } from "@/components/atoms/Input/BaseInput";
 import { useRouter } from "next/navigation";
 import { addDollars } from "@/app/(platform)/admin/spending/actions";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 
 export function AdminAddMoneyButton({
   userId,
@@ -41,7 +42,7 @@ export function AdminAddMoneyButton({
   const handleApproveSubmit = async (formData: FormData) => {
     setIsSubmitting(true);
     try {
-      await addDollars(formData);
+      await callServerAction(() => addDollars(formData));
       setIsAddMoneyDialogOpen(false);
       toast({
         title: "Success",

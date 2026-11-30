@@ -322,8 +322,11 @@ describe("SkillsPage", () => {
 
   test("a picked .zip goes to the package endpoint and a .md to the single-file one", async () => {
     const posted: string[] = [];
+    // Only the uploads: the page's session checks are POSTs too.
     const record = ({ request }: { request: Request }) => {
-      if (request.method === "POST") posted.push(new URL(request.url).pathname);
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST" && path.startsWith("/api/proxy/api/skills"))
+        posted.push(path);
     };
     server.events.on("request:start", record);
 

@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { providerCallbackPath } from "@/lib/auth/provider-callback";
 import { type FormEvent, useEffect, useState } from "react";
 import {
@@ -27,7 +28,10 @@ export function useCodeForm({ next, onEnded, onWaitlisted }: Args) {
     if (!code.trim() || isVerifying) return;
     setIsVerifying(true);
     setError(null);
-    const outcome = await submitSignInCode(code).catch(() => null);
+    const outcome = await useAuthStore
+      .getState()
+      .runSignIn(() => submitSignInCode(code))
+      .catch(() => null);
     if (outcome?.kind === "signed-in") {
       // A full navigation, as after any provider sign-in, so the new
       // session's cookie reaches the callback page.

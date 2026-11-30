@@ -1,8 +1,7 @@
 import { getWebSocketToken } from "@/lib/auth/actions";
 import {
+  handOffToNewDeployment,
   isUnrecognizedActionError,
-  promptForNewDeployment,
-  reloadForNewDeployment,
 } from "@/lib/auth/deployment-reload";
 import { hasWebSocketDisconnectIntent } from "@/lib/auth/helpers";
 import { environment } from "@/services/environment";
@@ -444,13 +443,6 @@ export class BackendWebSocket {
       void this.open(this.generation);
     }
   };
-}
-
-// A reload could lose what the user is typing or building in a tab they can
-// see, so that tab is only asked to refresh.
-function handOffToNewDeployment() {
-  if (document.visibilityState === "visible") promptForNewDeployment();
-  else reloadForNewDeployment();
 }
 
 function hasDisconnectIntent(): boolean {

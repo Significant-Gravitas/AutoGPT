@@ -20,8 +20,8 @@ vi.mock("next/link", () => ({
   useLinkStatus: () => ({ pending: false }),
 }));
 
-vi.mock("@/lib/auth/actions", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/auth/actions")>()),
+vi.mock("@/lib/auth/session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/session-checks")>()),
   getCurrentUser: vi.fn().mockResolvedValue({ user: null }),
 }));
 

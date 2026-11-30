@@ -1,24 +1,52 @@
 import type { BrowserContext, Page, Request } from "@playwright/test";
 import { expect, test } from "../coverage-fixture";
 import { skipOnboardingIfPresent } from "../utils/onboarding";
+import { getSelectors } from "../utils/selectors";
 import { signupTestUser } from "../utils/signup";
 
 // Journey: a signed-in user stays signed in through the network trouble a
 // real laptop sees (waking up offline, a server hiccup, a deploy landing while
-// the tab is open), and is still signed out when the auth backend says the
-// session is gone. Sentry: BUILDER-3J3, BUILDER-3QH (forced logouts) and
-// BUILDER-7MC/5BH/59A (false onboarding error toast).
+// the tab is open), can still log out of a tab left open across that deploy,
+// and is still signed out when the auth backend says the session is gone.
+// Sentry: BUILDER-3J3, BUILDER-3QH (forced logouts), BUILDER-7MC/5BH/59A
+// (false onboarding error toast) and BUILDER-9E1 (session checks that get no
+// answer).
 
 const ONBOARDING_ERROR = "Failed to initialize onboarding";
 
-// The session check is the `validateSession` server action: a POST carrying a
-// `next-action` header whose only argument is the current path.
+// The session check on refocus: a POST to /api/auth/session/validate. The same
+// check sent as a server action (a `next-action` header and the current path
+// as its only argument) is matched too, so a check moved onto Next's action
+// queue is still held below and fails the hold test.
 function isSessionCheck(request: Request) {
+  if (request.method() !== "POST") return false;
+  if (new URL(request.url()).pathname === "/api/auth/session/validate")
+    return true;
   return (
-    request.method() === "POST" &&
     Boolean(request.headers()["next-action"]) &&
     (request.postData() ?? "").startsWith('["/')
   );
+}
+
+// From now on the server takes the next session check and never answers it.
+// `held` resolves with that request once it has gone out, and fails if none
+// does within 20 s; `dispose` stops that wait when the caller gives up first.
+async function holdNextSessionCheck(page: Page) {
+  const held = Promise.withResolvers<Request>();
+  // Handled here too, so a hold its caller abandoned never rejects unwatched.
+  void held.promise.catch(() => undefined);
+  const noCheck = setTimeout(
+    () => held.reject(new Error("No session check went out to hold")),
+    20_000,
+  );
+  let holding = false;
+  await page.route("**/*", (route) => {
+    if (holding || !isSessionCheck(route.request())) return route.fallback();
+    holding = true;
+    clearTimeout(noCheck);
+    held.resolve(route.request());
+  });
+  return { held: held.promise, dispose: () => clearTimeout(noCheck) };
 }
 
 function journeyEmail(baseURL: string | undefined) {
@@ -86,6 +114,30 @@ function recordOnboardingErrors(page: Page) {
       errors.push(message.text());
   });
   return errors;
+}
+
+// From now on the server runs a newer build. Every server action this page
+// knows is gone, and is answered the way Next answers an action ID it doesn't
+// have, until a page load brings in the new build.
+async function landDeploy(page: Page) {
+  const deploy = { pageLoads: 0, refusedActions: 0, sessionChecks: 0 };
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame())
+      deploy.pageLoads += 1;
+    if (isSessionCheck(request)) deploy.sessionChecks += 1;
+    if (deploy.pageLoads === 0 && request.headers()["next-action"]) {
+      deploy.refusedActions += 1;
+      return route.fulfill({
+        status: 404,
+        headers: { "x-nextjs-action-not-found": "1" },
+        contentType: "text/plain",
+        body: "Server action not found.",
+      });
+    }
+    return route.fallback();
+  });
+  return deploy;
 }
 
 async function openSecondTab(context: BrowserContext) {
@@ -175,38 +227,34 @@ test("session resilience journey: network trouble never signs the user out", asy
     await recovered;
   });
 
-  await test.step("a deploy landing while the tab is open reloads instead of signing out", async () => {
-    let stale = 0;
-    await page.route("**/*", (route) => {
-      if (!isSessionCheck(route.request()) || stale > 0)
-        return route.fallback();
-      stale += 1;
-      // What Next answers when this bundle's server action IDs are gone.
-      return route.fulfill({
-        status: 404,
-        headers: { "x-nextjs-action-not-found": "1" },
-        contentType: "text/plain",
-        body: "Server action not found.",
-      });
-    });
-    await page.evaluate(() => {
-      (window as unknown as { __beforeDeploy?: boolean }).__beforeDeploy = true;
-    });
+  const deploy = await landDeploy(page);
 
-    const reloaded = page.waitForEvent("load", { timeout: 20_000 });
-    await refocusUntil(page, () => stale > 0);
-    await reloaded;
-    const survivedReload = await page.evaluate(
-      () =>
-        (window as unknown as { __beforeDeploy?: boolean }).__beforeDeploy ??
-        false,
-    );
-    expect(survivedReload, "the page should reload onto the new deploy").toBe(
-      false,
-    );
-    await page.unrouteAll({ behavior: "ignoreErrors" });
+  await test.step("a deploy landing while the tab is open neither reloads it nor signs the user out", async () => {
+    // The session checks aren't server actions, so the new build answers
+    // them as the old one did, and none of them reloads the tab.
+    const answered = nextSuccessfulSessionCheck(page);
+    await refocusUntil(page, () => deploy.sessionChecks > 0);
+    await answered;
 
     await expectStillSignedIn(page, loginVisits);
+    expect(deploy.pageLoads, "a session check reloaded the tab").toBe(0);
+  });
+
+  await test.step("Log out in that tab reloads it once onto the new build, which signs the user out", async () => {
+    const refusedBefore = deploy.refusedActions;
+    await page.getByTestId("profile-popout-menu-trigger").click();
+    await page.getByRole("button", { name: "Log out" }).click();
+
+    await expect(page).toHaveURL(/\/login/, { timeout: 20_000 });
+    await expect(page.getByTestId("profile-popout-menu-trigger")).toBeHidden();
+    // The old page's sign-out was refused, and one reload fixed it.
+    expect(deploy.refusedActions).toBeGreaterThan(refusedBefore);
+    expect(deploy.pageLoads).toBe(1);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    // The server ended the session, so the app no longer lets this browser in.
+    await page.goto("/library");
+    await expect(page).toHaveURL(/\/login\?next=%2Flibrary/);
   });
 });
 
@@ -271,4 +319,66 @@ test("session resilience journey: signing out in one tab signs out the others, e
   await expect(
     otherTab.getByTestId("profile-popout-menu-trigger"),
   ).toBeHidden();
+});
+
+// A session check the server takes and never answers must hold up nothing:
+// not the tab's other server actions, the sign-up included, and not the next
+// check (BUILDER-9E1). That's why the checks aren't server actions, which Next
+// runs one at a time.
+test("session resilience journey: a session check the server never answers holds up nothing else", async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(120_000);
+  const { getButton, getField } = getSelectors(page);
+
+  await test.step("signing up goes through while the page's first check waits", async () => {
+    const hold = await holdNextSessionCheck(page);
+    try {
+      await page.goto("/signup");
+      await hold.held;
+      await expect(getButton("Sign up")).toBeEnabled({ timeout: 15_000 });
+      const email = journeyEmail(baseURL);
+      await getField("Email").fill(email);
+      await expect(getField("Email")).toHaveValue(email);
+      await page.locator("#password").fill(`Journey-${Date.now()}-pass`);
+      await getButton("Sign up").click();
+
+      // The sign-up is a server action, and nothing holds it up.
+      await expect(page).toHaveURL(/\/onboarding/, { timeout: 20_000 });
+    } finally {
+      hold.dispose();
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await skipOnboardingIfPresent(page, "/library");
+    await expect(page.getByTestId("profile-popout-menu-trigger")).toBeVisible();
+  });
+
+  await test.step("a check that gets no answer is cancelled, and the next one reaches the server", async () => {
+    const loginVisits = recordLoginVisits(page);
+    const hold = await holdNextSessionCheck(page);
+    let heldCheck: Request | null = null;
+    try {
+      void hold.held.then(
+        (request) => {
+          heldCheck = request;
+        },
+        () => undefined,
+      );
+      await refocusUntil(page, () => heldCheck !== null);
+
+      // Cancelled at its deadline; the retry after it is a request of its own.
+      const answered = nextSuccessfulSessionCheck(page);
+      const cancelled = await page.waitForEvent("requestfailed", {
+        predicate: (request) => request === heldCheck,
+        timeout: 30_000,
+      });
+      expect(cancelled.failure()?.errorText).toBeTruthy();
+      await answered;
+    } finally {
+      hold.dispose();
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await expectStillSignedIn(page, loginVisits);
+  });
 });

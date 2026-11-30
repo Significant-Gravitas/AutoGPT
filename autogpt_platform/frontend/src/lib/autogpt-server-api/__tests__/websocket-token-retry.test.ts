@@ -1,17 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/auth/actions", () => ({ getWebSocketToken: vi.fn() }));
+// Whether a hand-off reloads the tab or asks is deployment-reload's call
+// (lib/auth/__tests__/deployment-reload.test.ts).
 vi.mock("@/lib/auth/deployment-reload", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth/deployment-reload")>()),
-  promptForNewDeployment: vi.fn(),
-  reloadForNewDeployment: vi.fn(() => true),
+  handOffToNewDeployment: vi.fn(() => false),
 }));
 
 import { getWebSocketToken } from "@/lib/auth/actions";
-import {
-  promptForNewDeployment,
-  reloadForNewDeployment,
-} from "@/lib/auth/deployment-reload";
+import { handOffToNewDeployment } from "@/lib/auth/deployment-reload";
 import {
   clearWebSocketDisconnectIntent,
   setWebSocketDisconnectIntent,
@@ -33,8 +31,7 @@ describe("WebSocket token issuance recovery", () => {
     vi.mocked(getWebSocketToken)
       .mockReset()
       .mockResolvedValue({ token: "token" });
-    vi.mocked(promptForNewDeployment).mockClear();
-    vi.mocked(reloadForNewDeployment).mockClear();
+    vi.mocked(handOffToNewDeployment).mockClear();
     api = new BackendAPI("http://test", "ws://test/ws");
   });
   afterEach(() => {
@@ -123,41 +120,25 @@ describe("WebSocket token issuance recovery", () => {
     },
   );
 
-  it.each([
-    {
-      visibility: "hidden",
-      handOff: reloadForNewDeployment,
-      notCalled: promptForNewDeployment,
-    },
-    {
-      visibility: "visible",
-      handOff: promptForNewDeployment,
-      notCalled: reloadForNewDeployment,
-    },
-  ] as const)(
-    "hands a $visibility tab left on a replaced deployment to the new build instead of retrying",
-    async ({ visibility, handOff, notCalled }) => {
-      vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
-      const warn = vi.spyOn(console, "warn");
-      vi.mocked(getWebSocketToken).mockRejectedValue(
-        Object.assign(new Error("Server Action was not found"), {
-          name: "UnrecognizedActionError",
-        }),
-      );
-      const outcome = api.subscribeToGraphExecution(executionID).then(
-        () => "sent",
-        () => "rejected",
-      );
-      await vi.advanceTimersByTimeAsync(120_000);
-      expect(getWebSocketToken).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
-      expect(handOff).toHaveBeenCalledTimes(1);
-      expect(notCalled).not.toHaveBeenCalled();
-      expect(warn).not.toHaveBeenCalled();
-      expect(await outcome).toBe("rejected");
-      expect(FakeWebSocket.instances).toHaveLength(0);
-    },
-  );
+  it("hands a tab left on a replaced deployment to the new build instead of retrying", async () => {
+    const warn = vi.spyOn(console, "warn");
+    vi.mocked(getWebSocketToken).mockRejectedValue(
+      Object.assign(new Error("Server Action was not found"), {
+        name: "UnrecognizedActionError",
+      }),
+    );
+    const outcome = api.subscribeToGraphExecution(executionID).then(
+      () => "sent",
+      () => "rejected",
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(getWebSocketToken).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(handOffToNewDeployment).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(await outcome).toBe("rejected");
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
 
   it("caps token-error retries at thirty seconds and cancels them on disconnect", async () => {
     vi.mocked(getWebSocketToken).mockRejectedValue(
@@ -202,8 +183,7 @@ describe("WebSocket token issuance recovery", () => {
       expect(getWebSocketToken).toHaveBeenCalledTimes(1);
       expect(FakeWebSocket.instances).toHaveLength(0);
       expect(vi.getTimerCount()).toBe(0);
-      expect(promptForNewDeployment).not.toHaveBeenCalled();
-      expect(reloadForNewDeployment).not.toHaveBeenCalled();
+      expect(handOffToNewDeployment).not.toHaveBeenCalled();
     },
   );
 });

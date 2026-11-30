@@ -10,16 +10,22 @@ import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { User } from "../../types";
 
-// Only the server actions are faked. The store, both auth helper modules, the
+// Only the requests to the server are faked. The store, both auth helper modules, the
 // impersonation state and the request header builder all run for real, so
 // these tests see exactly the header the next backend request would carry.
-const actions = vi.hoisted(() => ({
+const fakeServer = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
   validateSession: vi.fn(),
   refreshSession: vi.fn(),
   serverLogout: vi.fn(),
 }));
-vi.mock("../../actions", () => actions);
+vi.mock("../../actions", () => ({ serverLogout: fakeServer.serverLogout }));
+vi.mock("../../session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../session-checks")>()),
+  getCurrentUser: fakeServer.getCurrentUser,
+  validateSession: fakeServer.validateSession,
+  refreshSession: fakeServer.refreshSession,
+}));
 const reloadPage = vi.hoisted(() => vi.fn());
 vi.mock("../../helpers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../helpers")>()),
@@ -63,7 +69,7 @@ function makeRouter() {
 }
 
 function validateAs(result: { user: User | null; isValid: boolean }) {
-  actions.validateSession.mockResolvedValue({
+  fakeServer.validateSession.mockResolvedValue({
     ...result,
     redirectPath: result.isValid ? undefined : "/login?next=%2Flibrary",
   });
@@ -73,7 +79,7 @@ function validateAs(result: { user: User | null; isValid: boolean }) {
 }
 
 async function signInTab(user: User) {
-  actions.getCurrentUser.mockResolvedValue({ user });
+  fakeServer.getCurrentUser.mockResolvedValue({ user });
   await useAuthStore.getState().initialize({
     api: { disconnectWebSocket: vi.fn() } as unknown as BackendAPI,
     router: makeRouter(),
@@ -123,7 +129,7 @@ describe("admin impersonation follows the session that chose it", () => {
   it("is dropped when a session refresh finds no session", async () => {
     useAuthStore.setState({ user: admin, hasLoadedUser: true });
     ImpersonationState.set("user-a", admin.id);
-    actions.refreshSession.mockResolvedValue({
+    fakeServer.refreshSession.mockResolvedValue({
       user: null,
       error: "No active session",
     });
@@ -176,7 +182,7 @@ describe("admin impersonation follows the session that chose it", () => {
   it("is dropped everywhere on an explicit sign-out", async () => {
     await signInTab(admin);
     ImpersonationState.set("user-a", admin.id);
-    actions.serverLogout.mockResolvedValue({ success: true });
+    fakeServer.serverLogout.mockResolvedValue({ success: true });
 
     await useAuthStore.getState().logOut();
 
@@ -235,8 +241,8 @@ describe("admin impersonation follows the session that chose it", () => {
 
   it("is dropped when a tab starts up and finds no session", async () => {
     ImpersonationState.set("user-a", admin.id);
-    actions.getCurrentUser.mockResolvedValue({ user: null });
-    actions.validateSession.mockResolvedValue({
+    fakeServer.getCurrentUser.mockResolvedValue({ user: null });
+    fakeServer.validateSession.mockResolvedValue({
       user: null,
       isValid: false,
       redirectPath: "/login?next=%2Flibrary",
@@ -255,8 +261,8 @@ describe("admin impersonation follows the session that chose it", () => {
 describe("starting up with a session the backend no longer accepts", () => {
   async function startUpOn(path: string, redirectPath?: string) {
     const router = makeRouter();
-    actions.getCurrentUser.mockResolvedValue({ user: null });
-    actions.validateSession.mockResolvedValue({
+    fakeServer.getCurrentUser.mockResolvedValue({ user: null });
+    fakeServer.validateSession.mockResolvedValue({
       user: null,
       isValid: false,
       redirectPath,
@@ -300,12 +306,12 @@ describe("answers that arrive after a sign-out", () => {
   it("a refresh started before the sign-out can't sign the tab back in", async () => {
     await signInTab(admin);
     let answer!: (value: unknown) => void;
-    actions.refreshSession.mockReturnValue(
+    fakeServer.refreshSession.mockReturnValue(
       new Promise((resolve) => {
         answer = resolve;
       }),
     );
-    actions.serverLogout.mockResolvedValue({ success: true });
+    fakeServer.serverLogout.mockResolvedValue({ success: true });
 
     const refreshing = useAuthStore.getState().refreshSession();
     await useAuthStore.getState().logOut();
@@ -318,12 +324,12 @@ describe("answers that arrive after a sign-out", () => {
   it("a validation started before the sign-out can't sign the tab back in", async () => {
     await signInTab(admin);
     let answer!: (value: unknown) => void;
-    actions.validateSession.mockReturnValue(
+    fakeServer.validateSession.mockReturnValue(
       new Promise((resolve) => {
         answer = resolve;
       }),
     );
-    actions.serverLogout.mockResolvedValue({ success: true });
+    fakeServer.serverLogout.mockResolvedValue({ success: true });
 
     const validating = useAuthStore
       .getState()
@@ -353,14 +359,14 @@ describe("signing out", () => {
   it("tells other tabs only once the server has ended the session", async () => {
     await signInTab(admin);
     let finishServerLogout!: () => void;
-    actions.serverLogout.mockReturnValue(
+    fakeServer.serverLogout.mockReturnValue(
       new Promise<{ success: boolean }>((resolve) => {
         finishServerLogout = () => resolve({ success: true });
       }),
     );
 
     const loggingOut = useAuthStore.getState().logOut();
-    await vi.waitFor(() => expect(actions.serverLogout).toHaveBeenCalled());
+    await vi.waitFor(() => expect(fakeServer.serverLogout).toHaveBeenCalled());
     // A tab told now would reload into the still-live session.
     expect(localStorage.getItem(LOGOUT_SIGNAL)).toBeNull();
 
@@ -374,14 +380,14 @@ describe("signing out", () => {
   it("keeps the user signed in, and tells no other tab, when the sign-out never reaches the server", async () => {
     await signInTab(admin);
     vi.useFakeTimers();
-    actions.serverLogout.mockRejectedValue(new TypeError("Failed to fetch"));
+    fakeServer.serverLogout.mockRejectedValue(new TypeError("Failed to fetch"));
 
     const loggingOut = useAuthStore.getState().logOut();
     const outcome = loggingOut.catch((error: unknown) => error);
     await vi.runAllTimersAsync();
 
     expect(await outcome).toBeInstanceOf(TypeError);
-    expect(actions.serverLogout).toHaveBeenCalledTimes(3);
+    expect(fakeServer.serverLogout).toHaveBeenCalledTimes(3);
     expect(localStorage.getItem(LOGOUT_SIGNAL)).toBeNull();
     expect(useAuthStore.getState().user).toBe(admin);
   });
@@ -389,7 +395,7 @@ describe("signing out", () => {
   it("retries a sign-out that didn't get through, then completes", async () => {
     await signInTab(admin);
     vi.useFakeTimers();
-    actions.serverLogout
+    fakeServer.serverLogout
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockResolvedValueOnce({ success: true });
 
@@ -397,7 +403,7 @@ describe("signing out", () => {
     await vi.runAllTimersAsync();
     await loggingOut;
 
-    expect(actions.serverLogout).toHaveBeenCalledTimes(2);
+    expect(fakeServer.serverLogout).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem(LOGOUT_SIGNAL)).not.toBeNull();
     expect(useAuthStore.getState().user).toBeNull();
   });
@@ -414,7 +420,7 @@ describe("signing out", () => {
     const consoleError = vi
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
-    actions.serverLogout.mockResolvedValue({ success: true });
+    fakeServer.serverLogout.mockResolvedValue({ success: true });
 
     await useAuthStore.getState().logOut();
 

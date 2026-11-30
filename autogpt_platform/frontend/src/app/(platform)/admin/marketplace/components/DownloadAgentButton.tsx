@@ -2,6 +2,7 @@
 
 import { downloadAsAdmin } from "@/app/(platform)/admin/marketplace/actions";
 import { Button } from "@/components/atoms/Button/Button";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 import { agentGraphExportFilename, exportAsJSONFile } from "@/lib/utils";
 import { LinkSquare01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -18,7 +19,9 @@ export function DownloadAgentAdminButton({
     try {
       setIsLoading(true);
       // Call the server action to get the data
-      const fileData = await downloadAsAdmin(storeListingVersionId);
+      const fileData = await callServerAction(() =>
+        downloadAsAdmin(storeListingVersionId),
+      );
 
       exportAsJSONFile(fileData as object, agentGraphExportFilename(fileData));
     } catch (error) {

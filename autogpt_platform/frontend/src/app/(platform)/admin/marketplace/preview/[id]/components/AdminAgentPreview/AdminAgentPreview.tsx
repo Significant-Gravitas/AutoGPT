@@ -10,6 +10,7 @@ import {
   addToLibraryAsAdmin,
 } from "@/app/(platform)/admin/marketplace/actions";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 import { ArrowLeft02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -25,7 +26,7 @@ export function AdminAgentPreview() {
   useEffect(() => {
     async function load() {
       try {
-        const result = await previewAsAdmin(params.id);
+        const result = await callServerAction(() => previewAsAdmin(params.id));
         setData(result as StoreAgentDetails);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to load preview");
@@ -39,7 +40,7 @@ export function AdminAgentPreview() {
   async function handleAddToLibrary() {
     setIsAddingToLibrary(true);
     try {
-      await addToLibraryAsAdmin(params.id);
+      await callServerAction(() => addToLibraryAsAdmin(params.id));
       toast({
         title: "Added to Library",
         description: "Agent has been added to your library for review.",

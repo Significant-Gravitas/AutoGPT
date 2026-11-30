@@ -1,7 +1,6 @@
 import { APIError } from "better-auth/api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const getServerSessionMock = vi.fn();
 const getServerAuthTokenMock = vi.fn();
 const signOutMock = vi.fn();
 const { cookieJar, setCalls } = vi.hoisted(() => ({
@@ -19,12 +18,6 @@ vi.mock("../auth", () => ({
       signOut: (...args: unknown[]) => signOutMock(...args),
     },
   },
-}));
-
-vi.mock("../server/getServerSession", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../server/getServerSession")>()),
-  getServerSession: () => getServerSessionMock(),
-  readServerSession: () => getServerSessionMock(),
 }));
 
 vi.mock("@/lib/auth/server/getServerAuthToken", () => ({
@@ -65,24 +58,9 @@ vi.mock("@sentry/nextjs", () => ({
   captureException: captureExceptionMock,
 }));
 
-import {
-  getCurrentUser,
-  getWebSocketToken,
-  refreshSession,
-  serverLogout,
-  validateSession,
-} from "../actions";
-
-const sessionUser = {
-  id: "user-1",
-  email: "user@example.com",
-  name: "Test User",
-  role: "user",
-  createdAt: new Date("2026-01-02T03:04:05.000Z"),
-};
+import { getWebSocketToken, serverLogout } from "../actions";
 
 beforeEach(() => {
-  getServerSessionMock.mockReset();
   getServerAuthTokenMock.mockReset();
   signOutMock.mockReset();
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -90,128 +68,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-});
-
-describe("validateSession", () => {
-  it("returns the mapped user and marks the session valid", async () => {
-    getServerSessionMock.mockResolvedValue({ user: sessionUser });
-
-    const result = await validateSession("/copilot");
-
-    expect(result.isValid).toBe(true);
-    expect(result.redirectPath).toBeUndefined();
-    expect(result.user).toEqual({
-      id: "user-1",
-      email: "user@example.com",
-      role: "authenticated",
-      created_at: "2026-01-02T03:04:05.000Z",
-      user_metadata: { name: "Test User", email: "user@example.com" },
-    });
-  });
-
-  it("redirects protected paths to login when there is no session", async () => {
-    getServerSessionMock.mockResolvedValue(null);
-
-    const result = await validateSession("/copilot");
-
-    expect(result.isValid).toBe(false);
-    expect(result.user).toBeNull();
-    expect(result.redirectPath).toBe(
-      `/login?next=${encodeURIComponent("/copilot")}`,
-    );
-  });
-
-  it("omits the redirect for public paths when there is no session", async () => {
-    getServerSessionMock.mockResolvedValue(null);
-
-    const result = await validateSession("/marketplace");
-
-    expect(result.isValid).toBe(false);
-    expect(result.redirectPath).toBeUndefined();
-  });
-
-  it("reports the session as unavailable, not invalid, when the lookup throws", async () => {
-    getServerSessionMock.mockRejectedValue(new Error("db unavailable"));
-
-    const result = await validateSession("/library");
-
-    expect(result.isUnavailable).toBe(true);
-    expect(result.redirectPath).toBeUndefined();
-  });
-
-  it("treats an auth-backend 401 as an invalid session", async () => {
-    getServerSessionMock.mockRejectedValue(new APIError("UNAUTHORIZED"));
-
-    const result = await validateSession("/library");
-
-    expect(result.isValid).toBe(false);
-    expect(result.isUnavailable).toBeUndefined();
-    expect(result.redirectPath).toBe(
-      `/login?next=${encodeURIComponent("/library")}`,
-    );
-  });
-
-  it("returns an invalid session instead of throwing when the path is missing", async () => {
-    const warnSpy = vi
-      .spyOn(console, "warn")
-      .mockImplementation(() => undefined);
-    getServerSessionMock.mockResolvedValue(null);
-
-    const result = await validateSession(undefined);
-
-    expect(result).toEqual({
-      user: null,
-      isValid: false,
-      redirectPath: undefined,
-    });
-    expect(warnSpy).toHaveBeenCalledWith(
-      "validateSession called without a valid currentPath:",
-      undefined,
-    );
-  });
-
-  it("does not rethrow from the catch block when the path is missing", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    getServerSessionMock.mockRejectedValue(new Error("db unavailable"));
-
-    const result = await validateSession(null);
-
-    expect(result.isValid).toBe(false);
-    expect(result.user).toBeNull();
-    expect(result.redirectPath).toBeUndefined();
-  });
-});
-
-describe("getCurrentUser", () => {
-  it("maps the session user", async () => {
-    getServerSessionMock.mockResolvedValue({ user: sessionUser });
-
-    const result = await getCurrentUser();
-
-    expect(result.error).toBeUndefined();
-    expect(result.user?.id).toBe("user-1");
-    expect(result.user?.user_metadata).toEqual({
-      name: "Test User",
-      email: "user@example.com",
-    });
-  });
-
-  it("returns a null user without an error when there is no session", async () => {
-    getServerSessionMock.mockResolvedValue(null);
-
-    const result = await getCurrentUser();
-
-    expect(result).toEqual({ user: null });
-  });
-
-  it("surfaces the error message when the session lookup throws", async () => {
-    getServerSessionMock.mockRejectedValue(new Error("session store down"));
-
-    const result = await getCurrentUser();
-
-    expect(result.user).toBeNull();
-    expect(result.error).toBe("session store down");
-  });
 });
 
 describe("getWebSocketToken", () => {
@@ -336,43 +192,5 @@ describe("serverLogout", () => {
     );
     expect(plainExpiry?.options?.maxAge).toBe(0);
     expect(plainExpiry?.options?.secure).toBe(false);
-  });
-});
-
-describe("refreshSession", () => {
-  it("returns the mapped user when the session is still active", async () => {
-    getServerSessionMock.mockResolvedValue({ user: sessionUser });
-
-    const result = await refreshSession();
-
-    expect(result).toEqual({
-      user: {
-        id: "user-1",
-        email: "user@example.com",
-        role: "authenticated",
-        created_at: "2026-01-02T03:04:05.000Z",
-        user_metadata: { name: "Test User", email: "user@example.com" },
-      },
-    });
-  });
-
-  it("returns an error when there is no active session", async () => {
-    getServerSessionMock.mockResolvedValue(null);
-
-    const result = await refreshSession();
-
-    expect(result).toEqual({ user: null, error: "No active session" });
-  });
-
-  it("returns the error message when the session lookup throws", async () => {
-    getServerSessionMock.mockRejectedValue(new Error("connection reset"));
-
-    const result = await refreshSession();
-
-    expect(result).toEqual({
-      user: null,
-      error: "connection reset",
-      isUnavailable: true,
-    });
   });
 });

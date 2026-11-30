@@ -5,6 +5,7 @@ import { AuthCard } from "@/components/auth/AuthCard";
 import { CookieSettingsLink } from "@/components/molecules/CookieSettingsLink/CookieSettingsLink";
 import { ExpiredLinkMessage } from "@/components/auth/ExpiredLinkMessage";
 import { FormField } from "@/components/molecules/Form/Form";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useServerRenderedForm } from "@/hooks/useServerRenderedForm";
@@ -109,7 +110,7 @@ function ResetPasswordContent() {
         return;
       }
 
-      const error = await sendResetEmail(data.email);
+      const error = await callServerAction(() => sendResetEmail(data.email));
       setIsLoading(false);
       if (error) {
         toast({
@@ -145,7 +146,9 @@ function ResetPasswordContent() {
         return;
       }
 
-      const error = await changePassword(data.password, resetToken);
+      const error = await callServerAction(() =>
+        changePassword(data.password, resetToken),
+      );
       setIsLoading(false);
       if (error) {
         toast({

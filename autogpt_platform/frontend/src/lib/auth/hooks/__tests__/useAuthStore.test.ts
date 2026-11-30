@@ -15,8 +15,9 @@ vi.mock("../../helpers", () => ({
   setWebSocketDisconnectIntent: vi.fn(),
   setupSessionEventListeners: vi.fn(() => ({ cleanup: vi.fn() })),
 }));
-vi.mock("../../deployment-reload", () => ({
-  reloadForNewDeployment: vi.fn(() => true),
+vi.mock("../../deployment-reload", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../deployment-reload")>()),
+  handOffToNewDeployment: vi.fn(() => true),
 }));
 vi.mock("@/lib/react-query/queryClient", () => ({
   getQueryClient: () => ({ clear: vi.fn() }),
@@ -48,7 +49,7 @@ import { IMPERSONATION_STORAGE_KEY } from "@/lib/constants";
 import { ImpersonationState } from "@/lib/impersonation";
 import { teardownPushSubscriptionBeforeLogout } from "@/services/push-notifications/helpers";
 import { serverLogout } from "../../actions";
-import { reloadForNewDeployment } from "../../deployment-reload";
+import { handOffToNewDeployment } from "../../deployment-reload";
 import {
   navigateWithFullLoad,
   setupSessionEventListeners,
@@ -253,7 +254,7 @@ describe("useAuthStore.validateSession", () => {
     expect(router.push).toHaveBeenCalledWith("/login?next=%2Fbuild");
   });
 
-  it("reloads onto the new deployment instead of logging out on deploy skew", async () => {
+  it("hands the tab to the new deployment instead of logging out on deploy skew", async () => {
     const router = makeRouter();
     const user = { id: "user-1" } as User;
     vi.mocked(validateSessionHelper).mockResolvedValue({
@@ -269,7 +270,7 @@ describe("useAuthStore.validateSession", () => {
       force: true,
     });
 
-    expect(reloadForNewDeployment).toHaveBeenCalled();
+    expect(handOffToNewDeployment).toHaveBeenCalledOnce();
     expect(useAuthStore.getState().user).toBe(user);
     expect(router.push).not.toHaveBeenCalled();
   });

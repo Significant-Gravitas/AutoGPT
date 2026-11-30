@@ -89,3 +89,43 @@ export function promptForNewDeployment(
     ),
   });
 }
+
+/**
+ * Moves the tab onto the deployment the server now runs, when something the
+ * page does on its own (the live-updates connection, a session check) finds
+ * this build gone. A hidden tab reloads, behind reloadForNewDeployment's guard.
+ * A tab the user is looking at is only asked to refresh, since a reload could
+ * lose what they are typing or building. Every part of the page that notices
+ * a deploy hands off here, so one deploy reloads the tab or asks once,
+ * whichever part notices it first. Returns whether the page is reloading.
+ */
+export function handOffToNewDeployment(): boolean {
+  if (environment.isServerSide()) return false;
+  if (document.visibilityState === "visible") {
+    promptForNewDeployment();
+    return false;
+  }
+  return reloadForNewDeployment();
+}
+
+/**
+ * Calls a server action. When the server no longer knows it, because a deploy
+ * changed this build's action IDs, the page reloads once onto the build the
+ * server runs, behind reloadForNewDeployment's guard. Unlike a hand-off, this
+ * reloads a tab the user is looking at: they asked for the action, and it
+ * can't succeed on this build. The returned promise then never settles, as the
+ * page is going away. If the guard asks the user to refresh instead, the
+ * action's error is thrown for the caller to handle.
+ */
+export async function callServerAction<T>(
+  action: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await action();
+  } catch (error) {
+    if (isUnrecognizedActionError(error) && reloadForNewDeployment()) {
+      return await new Promise<never>(() => {});
+    }
+    throw error;
+  }
+}

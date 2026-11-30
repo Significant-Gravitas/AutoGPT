@@ -252,6 +252,8 @@ Each path counts on its own. A path allows that many requests in a row, and star
 
 Opening an admin page reads your role from your signed session cookie and counts toward none of these. Once that cookie has expired (it lasts five minutes), the frontend asks `/get-session` on your behalf, and that request is counted the same way as your own, by your IP address, when the authentication API can tell it. Where it can't (behind a proxy not listed in `TRUSTED_PROXIES`, or on a direct install whose browsers send no `X-Forwarded-For`), every visitor's lookups share one count; see [Client IP Addresses](client-ip.md). If that lookup is refused, for example past this limit, the admin page sends you to Home until a lookup is allowed again.
 
+The app's own session checks, `POST /api/auth/session/current-user`, `/validate` and `/refresh`, aren't part of the authentication API and count toward none of these. Each answers from your session cookie with at most one database lookup, which it gives up on after 10 seconds, and the app sends one at a time per tab.
+
 These limits apply to production builds of the frontend and aren't configurable. On a self-hosted install behind a reverse proxy, see [Client IP Addresses](client-ip.md).
 
 ## Closing your account

@@ -1,12 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const actions = vi.hoisted(() => ({
+const fakeServer = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
   validateSession: vi.fn(),
   refreshSession: vi.fn(),
   serverLogout: vi.fn(),
 }));
-vi.mock("@/lib/auth/actions", () => actions);
+vi.mock("@/lib/auth/actions", () => ({
+  serverLogout: fakeServer.serverLogout,
+}));
+vi.mock("@/lib/auth/session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/session-checks")>()),
+  getCurrentUser: fakeServer.getCurrentUser,
+  validateSession: fakeServer.validateSession,
+  refreshSession: fakeServer.refreshSession,
+}));
 vi.mock("@/lib/react-query/queryClient", () => ({
   getQueryClient: () => ({ clear() {}, invalidateQueries: async () => {} }),
 }));
@@ -34,7 +42,7 @@ beforeEach(() => {
   localStorage.clear();
   ImpersonationState.clear();
   useAuthStore.setState({ user: admin, hasLoadedUser: true, apiRef: null });
-  actions.serverLogout.mockResolvedValue({ success: true });
+  fakeServer.serverLogout.mockResolvedValue({ success: true });
 });
 
 describe("beginImpersonation", () => {
@@ -61,7 +69,7 @@ describe("beginImpersonation", () => {
     const audit = auditThatWaits();
     const starting = beginImpersonation("target-a", audit.send);
 
-    actions.validateSession.mockResolvedValue({
+    fakeServer.validateSession.mockResolvedValue({
       user: { ...admin, role: "authenticated" },
       isValid: true,
     });

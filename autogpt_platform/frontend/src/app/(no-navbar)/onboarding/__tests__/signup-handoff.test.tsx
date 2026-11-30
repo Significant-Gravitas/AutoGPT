@@ -13,6 +13,7 @@ import {
   disposeRouterQueue,
 } from "@/tests/integrations/next-router-queue";
 import { render, screen } from "@/tests/integrations/test-utils";
+import { http, HttpResponse } from "msw";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -21,40 +22,21 @@ import { useOnboardingWizardStore } from "../store";
 
 // #16965. Signed out, `/` lands on `/login?next=/home`, and the login page's
 // sign-in check is still waiting on its first answer when "Sign up" is
-// clicked. The check's second question then went out while that navigation
-// was running, and Next's router queue dropped it: the check never finished,
-// and every later page's check joined it, so after signing up onboarding sat
-// on "Loading your setup…" for good.
+// clicked. While the checks were server actions, the check's second question
+// went out during that navigation and Next's router queue dropped it: the
+// check never finished, and every later page's check joined it, so after
+// signing up onboarding sat on "Loading your setup…" for good. The checks are
+// requests of their own now (#17028), outside that queue.
 //
-// Only the server actions are faked, and they go through Next's own router
-// queue the way the browser sends them.
+// The navigation goes through Next's own router queue, and only the server's
+// answers are faked.
 
 const auth = vi.hoisted(() => ({
-  queue: null as null | {
-    callServer: <T>(run: () => Promise<T>) => Promise<T>;
-  },
   signedIn: null as User | null,
   firstAnswer: Promise.resolve(),
 }));
 
-function serverAction<T>(run: () => Promise<T>) {
-  if (!auth.queue) throw new Error("No router queue");
-  return auth.queue.callServer(run);
-}
-
 vi.mock("@/lib/auth/actions", () => ({
-  getCurrentUser: () =>
-    serverAction(async () => {
-      await auth.firstAnswer;
-      return { user: auth.signedIn };
-    }),
-  validateSession: () =>
-    serverAction(async () =>
-      auth.signedIn
-        ? { user: auth.signedIn, isValid: true }
-        : { user: null, isValid: false },
-    ),
-  refreshSession: () => serverAction(async () => ({ user: auth.signedIn })),
   serverLogout: vi.fn(),
   getWebSocketToken: () => Promise.resolve({ token: null }),
 }));
@@ -90,6 +72,20 @@ beforeEach(() => {
   useOnboardingWizardStore.getState().reset();
   auth.signedIn = null;
   server.use(
+    http.post("*/api/auth/session/current-user", async () => {
+      await auth.firstAnswer;
+      return HttpResponse.json({ user: auth.signedIn });
+    }),
+    http.post("*/api/auth/session/validate", () =>
+      HttpResponse.json(
+        auth.signedIn
+          ? { user: auth.signedIn, isValid: true }
+          : { user: null, isValid: false },
+      ),
+    ),
+    http.post("*/api/auth/session/refresh", () =>
+      HttpResponse.json({ user: auth.signedIn }),
+    ),
     getGetV1OnboardingStateMockHandler200(
       getGetV1OnboardingStateResponseMock({
         userId: NEW_USER.id,
@@ -120,7 +116,6 @@ afterEach(() => {
     apiRef: null,
     currentPath: "",
   });
-  auth.queue = null;
   disposeRouterQueue();
 });
 
@@ -131,13 +126,12 @@ function afterAnswersArrive() {
 describe("signing up right after landing on the login page", () => {
   test("onboarding loads its first step once the account exists", async () => {
     const queue = createRouterQueue();
-    auth.queue = queue;
     let answerFirstCheck = () => {};
     auth.firstAnswer = new Promise((resolve) => {
       answerFirstCheck = resolve;
     });
 
-    void useAuthStore.getState().initialize({
+    const loginPageStartUp = useAuthStore.getState().initialize({
       api: {} as BackendAPI,
       router: router as unknown as AppRouterInstance,
       path: "/login?next=%2Fhome",
@@ -145,7 +139,7 @@ describe("signing up right after landing on the login page", () => {
     await afterAnswersArrive();
     const toSignup = queue.navigate();
     answerFirstCheck();
-    await afterAnswersArrive();
+    await loginPageStartUp;
     toSignup.arrive();
     await afterAnswersArrive();
 

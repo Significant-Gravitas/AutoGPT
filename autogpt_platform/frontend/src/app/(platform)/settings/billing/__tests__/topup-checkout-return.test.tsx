@@ -12,7 +12,7 @@ import { getGetV1CheckIfOnboardingIsCompletedMockHandler200 } from "@/app/api/__
 import { getGetTrialsGetTrialStatusMockHandler200 } from "@/app/api/__generated__/endpoints/trials/trials.msw";
 import type { CreditTransactionItem } from "@/app/api/__generated__/models/creditTransactionItem";
 import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
-import { getCurrentUser } from "@/lib/auth/actions";
+import { getCurrentUser } from "@/lib/auth/session-checks";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
@@ -32,8 +32,8 @@ import SettingsBillingPage from "../page";
 const realSetTimeout = globalThis.setTimeout;
 
 // Sign-in's start-up lookup, which a test holds to keep sign-in loading.
-vi.mock("@/lib/auth/actions", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/auth/actions")>()),
+vi.mock("@/lib/auth/session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/session-checks")>()),
   getCurrentUser: vi.fn(),
 }));
 

@@ -67,6 +67,25 @@ export const mockHandlers = [
   http.get("*/api/auth/sign-in-providers", () =>
     HttpResponse.json({ providers: ["credential"] }),
   ),
+  // Nobody is signed in unless a test signs someone in: the session checks
+  // answer as the server does for a request without a session.
+  http.post("*/api/auth/session/current-user", () =>
+    HttpResponse.json({ user: null }),
+  ),
+  http.post("*/api/auth/session/validate", async ({ request }) => {
+    const { path } = (await request.json()) as { path?: string };
+    // Imported here, not at the top: this file loads in every test file's
+    // setup, before that file's own mocks are in place.
+    const { getRedirectPath } = await import("@/lib/auth/helpers");
+    return HttpResponse.json({
+      user: null,
+      isValid: false,
+      redirectPath: getRedirectPath(path) ?? undefined,
+    });
+  }),
+  http.post("*/api/auth/session/refresh", () =>
+    HttpResponse.json({ user: null, error: "No active session" }),
+  ),
   ...getAdminMock(),
   ...getAnalyticsMock(),
   ...getApiKeysMock(),

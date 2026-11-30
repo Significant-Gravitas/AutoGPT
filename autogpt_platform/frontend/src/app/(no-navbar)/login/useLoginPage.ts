@@ -9,7 +9,9 @@ import {
   EMAIL_VERIFICATION_NOTICE_PARAM,
   getEmailVerificationNotice,
 } from "@/lib/auth/email-verification";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import {
   getSocialSignInError,
   isWaitlistSignInError,
@@ -162,7 +164,13 @@ export function useLoginPage() {
     clearImpersonationEverywhere();
 
     try {
-      const result = await loginAction(data.email, data.password, safeNext);
+      const result = await useAuthStore
+        .getState()
+        .runSignIn(() =>
+          callServerAction(() =>
+            loginAction(data.email, data.password, safeNext),
+          ),
+        );
 
       if (result.error === "email_not_verified" && result.email) {
         setVerificationEmail(result.email);

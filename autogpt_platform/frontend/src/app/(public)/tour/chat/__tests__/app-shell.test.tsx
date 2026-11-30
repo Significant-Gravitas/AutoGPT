@@ -20,8 +20,8 @@ vi.mock("@/app/(platform)/copilot/useIsMobile", () => ({
 // A signed-out visitor, answered at once: the auth store's session checks
 // settle before their deadlines are armed, so teardown's timer sweep never
 // fires one.
-vi.mock("@/lib/auth/actions", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/auth/actions")>()),
+vi.mock("@/lib/auth/session-checks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/session-checks")>()),
   getCurrentUser: async () => ({ user: null }),
   validateSession: async () => ({ user: null, isValid: false }),
 }));
