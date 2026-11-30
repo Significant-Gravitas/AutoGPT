@@ -126,6 +126,10 @@ download() {
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then
+        # wget can't be held to HTTPS past a redirect as curl is: GNU wget's
+        # --https-only is for recursive downloads and lets a redirect to
+        # plain HTTP through, and BusyBox wget stops at the option. The
+        # pinned SHA-256 is what holds the download.
         wget -q -O "$2" "$1"
     else
         fail "this computer has neither curl nor wget to download with. Install one of them and run the command again."
