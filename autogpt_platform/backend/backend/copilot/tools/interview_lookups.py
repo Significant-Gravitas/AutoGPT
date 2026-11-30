@@ -2,7 +2,9 @@
 
 The typed interview may read a public page the person names as their own
 (``web_fetch``) and check whether the platform connects to a tool they named
-(``find_capability``). Neither costs a model call or a paid API. The limits
+(``find_capability``). Neither costs a model call or a paid API: the
+capability search ranks the catalog locally, and the read screen hands an
+interview's page read over without judging it (``gate.reads``). The limits
 are held here in code, per interview, never in the prompt: a call past a
 limit is answered with a short refusal telling Otto to carry on without it.
 Other chats are unaffected.

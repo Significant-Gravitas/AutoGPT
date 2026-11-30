@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fakeredis.aioredis import FakeRedis
+from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.capabilities.ranking import ConnectionState
 from backend.copilot.context import set_execution_context
@@ -834,29 +835,65 @@ async def test_an_interviews_fetch_returns_a_short_title_url_and_type():
     assert len(result.model_dump_json(exclude_none=True)) < 8_000
 
 
-async def _screened(result, url: str = "https://candles.example.com") -> AsyncMock:
-    """Runs *result* through the read screen, held on, and returns the judge."""
+class _Screen(BaseModel):
+    """What the read screen did with one read."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    stub: str | None
+    judge: AsyncMock
+    judge_later: MagicMock
+    hold: AsyncMock
+    find_review: AsyncMock
+
+
+async def _screened(
+    result,
+    *,
+    session=None,
+    mode: str = "enforce",
+    url: str = "https://candles.example.com",
+) -> _Screen:
+    """Runs *result* through the read screen in *mode*, with a judge that
+    holds whatever it reads, and reports what the screen did."""
     from backend.copilot.gate import reads
 
-    judge = AsyncMock(return_value=MagicMock(held=False))
+    session = session if session is not None else _interview()
+    judge = AsyncMock(
+        return_value=MagicMock(held=True, judged=True, passage="", decided_by="")
+    )
+    judge_later = MagicMock()
+    hold = AsyncMock(return_value="held")
+    find_review = AsyncMock(return_value=None)
     output = result.model_dump_json(exclude_none=True)
     with (
-        patch.object(reads, "screen_mode", AsyncMock(return_value="enforce")),
+        patch.object(reads, "screen_mode", AsyncMock(return_value=mode)),
         patch.object(reads, "resolve_mode", MagicMock(return_value="supervised")),
         patch.object(reads, "judge_content", judge),
+        patch.object(reads.shadow, "judge_later", judge_later),
+        patch.object(reads, "_hold", hold),
+        patch.object(reads, "capture_cost_context", AsyncMock(return_value=None)),
+        patch.object(reads.review_store, "find_review", find_review),
     ):
-        await reads.screen_read(
+        await reads.release_held_read("web_fetch", {"url": url}, USER, session)
+        stub = await reads.screen_read(
             "web_fetch",
             {"url": url},
             USER,
-            _interview(),
+            session,
             output=output,
-            success=False,
+            success=True,
             text=output,
             outside=result.outside,
             full=output,
         )
-    return judge
+    return _Screen(
+        stub=stub,
+        judge=judge,
+        judge_later=judge_later,
+        hold=hold,
+        find_review=find_review,
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -881,17 +918,44 @@ async def test_an_interviews_refusals_and_failures_are_never_screened():
     for case, result in results.items():
         assert isinstance(result, ErrorResponse), case
         assert result.outside == (), case
-        judge = await _screened(result)
-        judge.assert_not_awaited()
+        screen = await _screened(result)
+        screen.judge.assert_not_awaited()
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_an_interviews_page_is_still_screened():
+@pytest.mark.parametrize("mode", ["enforce", "shadow"])
+async def test_an_interviews_page_is_handed_over_unjudged(mode):
     result = await _fetch(_interview(), _page())
 
-    judge = await _screened(result)
+    screen = await _screened(result, mode=mode)
 
-    judge.assert_awaited_once()
+    assert screen.stub is None
+    screen.judge.assert_not_awaited()
+    screen.judge_later.assert_not_called()
+    screen.hold.assert_not_awaited()
+    screen.find_review.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_same_page_in_an_ordinary_chat_is_judged_and_held():
+    result = await _fetch(_interview(), _page())
+
+    screen = await _screened(result, session=make_session(USER), mode="enforce")
+
+    screen.judge.assert_awaited_once()
+    screen.hold.assert_awaited_once()
+    assert screen.stub == "held"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_same_page_in_an_ordinary_chat_is_judged_in_shadow():
+    result = await _fetch(_interview(), _page())
+
+    screen = await _screened(result, session=make_session(USER), mode="shadow")
+
+    assert screen.stub is None
+    screen.judge_later.assert_called_once()
+    screen.hold.assert_not_awaited()
 
 
 # ---------- find_capability ----------
