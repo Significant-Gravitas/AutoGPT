@@ -442,8 +442,11 @@ async def websocket_router(
     finally:
         # Always release subscription pumps + Redis connections, regardless of how
         # the loop exited — otherwise non-WebSocketDisconnect failures leak both.
-        await manager.disconnect_socket(websocket, user_id=user_id)
-        update_websocket_connections(user_id, -1)
+        try:
+            await manager.disconnect_socket(websocket, user_id=user_id)
+        finally:
+            # Also when the disconnect raises the server's shutdown cancel.
+            update_websocket_connections(user_id, -1)
 
 
 async def _handle_request(

@@ -69,6 +69,29 @@ def failure(check: str) -> str:
     )
 
 
+# What the journey guard notes, instead of failing, when a page throws an open
+# intermittent bug's error (noteIntermittentBug() in
+# src/playwright/journeys/intermittent-bugs.ts): the page by its path.
+KNOWN_BUG_SEEN = {
+    "type": "known bug seen",
+    "description": (
+        "#16925 on /build: Minified React error #418; visit "
+        "https://react.dev/errors/418?args[]=HTML&args[]= for the full message"
+    ),
+}
+# The first line of the guard's failure in asAnotherPerson() (fixtures.ts).
+MEMBER_GUARD = "the member hit 1 unexpected error(s):"
+
+
+def noting_a_known_bug(report: dict[str, object]) -> dict[str, object]:
+    """*report* with its test noting a known bug, where Playwright reports a
+    test's annotations: on the test and on its result."""
+    test = report["suites"][0]["specs"][0]["tests"][0]
+    test["annotations"] = [*test.get("annotations", []), dict(KNOWN_BUG_SEEN)]
+    test["results"][0]["annotations"] = copy.deepcopy(test["annotations"])
+    return report
+
+
 class ValidatePlaywrightJSONTests(unittest.TestCase):
     def test_accepts_clean_single_attempt_report(self):
         self.assertEqual(validate_report(valid_report()), 1)
@@ -130,6 +153,46 @@ class ValidatePlaywrightJSONTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "reported no error"):
             validate_report(known_failure_report(), allow_known_failures=True)
+
+    def test_a_test_that_only_noted_a_known_bug_passes(self):
+        # The guard noted the bug's error rather than failing on it.
+        report = noting_a_known_bug(valid_report())
+        self.assertEqual(validate_report(report), 1)
+        self.assertEqual(validate_report(report, allow_known_failures=True), 1)
+
+    def test_a_noted_known_bug_is_no_second_failure_on_a_pinned_test(self):
+        # The organizations journey's pinned member test once also failed on
+        # the member's guard, which had seen #16925, and CI rejected the pin.
+        # Noted instead, it fails on its pin alone.
+        report = noting_a_known_bug(known_failure_report(failure(PINNED)))
+        self.assertEqual(validate_report(report, allow_known_failures=True), 1)
+
+    def test_a_noted_known_bug_excuses_no_error(self):
+        # A pinned test's guard failing too is still a second failure...
+        with self.assertRaisesRegex(ValueError, "but it also failed on"):
+            validate_report(
+                noting_a_known_bug(
+                    known_failure_report(failure(PINNED), failure(MEMBER_GUARD))
+                ),
+                allow_known_failures=True,
+            )
+        # ...and any error fails an unpinned test, noted or not.
+        report = noting_a_known_bug(valid_report())
+        report["suites"][0]["specs"][0]["tests"][0]["results"][0]["errors"] = [
+            {"message": failure(MEMBER_GUARD)}
+        ]
+        with self.assertRaisesRegex(ValueError, "contains 1 errors"):
+            validate_report(report, allow_known_failures=True)
+        # A note is no pin, either: it can't stand in for a missing one.
+        report = noting_a_known_bug(known_failure_report(failure(PINNED)))
+        test = report["suites"][0]["specs"][0]["tests"][0]
+        test["annotations"] = [
+            annotation
+            for annotation in test["annotations"]
+            if annotation["type"] != "known-failure"
+        ]
+        with self.assertRaisesRegex(ValueError, "with 0 pinned checks, not one"):
+            validate_report(report, allow_known_failures=True)
 
     def test_a_known_failure_that_passed_is_rejected(self):
         report = valid_report()
