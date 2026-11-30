@@ -157,4 +157,38 @@ describe("anyOf through the real InputRenderer registry", () => {
     );
     expect(() => renderInput(property, {})).toThrow(/properties/);
   });
+
+  it("selects array for untyped inputs storing numbers without joining as a string", () => {
+    const onChange = renderInput({}, [1, 2]);
+    expect(
+      screen.getByRole("combobox", { name: "Payload — variant" }).textContent,
+    ).toContain("array");
+    expect(screen.queryByDisplayValue("1,2")).toBeNull();
+    expect(screen.getByDisplayValue("1")).toBeDefined();
+    expect(screen.getByDisplayValue("2")).toBeDefined();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("selects array for untyped inputs storing mixed numbers and objects", () => {
+    const value = [1, -2, { x: 3, y: [4] }];
+    const onChange = renderInput({}, value);
+    expect(
+      screen.getByRole("combobox", { name: "Payload — variant" }).textContent,
+    ).toContain("array");
+    expect(document.body.textContent).not.toContain("[object Object]");
+    const fields = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+    expect(fields.map((field) => JSON.parse(field.value))).toEqual(value);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("selects array for untyped inputs storing strings", () => {
+    const value = ["alpha", "beta"];
+    const onChange = renderInput({}, value);
+    expect(
+      screen.getByRole("combobox", { name: "Payload — variant" }).textContent,
+    ).toContain("array");
+    const fields = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+    expect(fields.map((field) => JSON.parse(field.value))).toEqual(value);
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });
