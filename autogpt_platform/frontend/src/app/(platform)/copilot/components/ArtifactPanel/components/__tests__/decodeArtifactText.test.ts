@@ -18,6 +18,9 @@ describe("decodeArtifactText", () => {
     const encoded = new TextEncoder().encode("Employee,Note\r\nZoë,Café\r\n");
     const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...encoded]).buffer;
     expect(decodeArtifactText(bom)).toBe("Employee,Note\r\nZoë,Café\r\n");
+
+    const truncatedBom = fromHex("efbbbf436166c3a920e282");
+    expect(decodeArtifactText(truncatedBom)).toBe("Café \ufffd");
   });
 
   it("falls back to Windows-1252 when bytes are not valid UTF-8", () => {

@@ -14,11 +14,7 @@ export function decodeArtifactText(buffer: ArrayBuffer): string {
     bytes[1] === 0xbb &&
     bytes[2] === 0xbf
   ) {
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      // Fall through to legacy single-byte decoding below.
-    }
+    return new TextDecoder("utf-8").decode(bytes);
   }
 
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
