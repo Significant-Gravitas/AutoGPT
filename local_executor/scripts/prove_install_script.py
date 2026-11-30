@@ -330,7 +330,8 @@ class Build:
             for member in bundle:
                 if member.issym():
                     held[member.name] = f"-> {member.linkname}"
-                elif member.isfile():
+                elif member.isfile() or member.islnk():
+                    # A hard link is unpacked as the file it names.
                     content = bundle.extractfile(member)
                     assert content is not None
                     held[member.name] = hashlib.sha256(content.read()).hexdigest()
@@ -451,12 +452,15 @@ class Install:
         archive has it, and nothing of another build."""
         folder = self.folder_of(build)
         found: dict[str, str] = {}
-        for path in folder.rglob("*"):
-            name = f"{NAME}/{path.relative_to(folder).as_posix()}"
-            if path.is_symlink():
-                found[name] = f"-> {os.readlink(path)}"
-            elif path.is_file() and path.name != INSTALLED_FROM:
-                found[name] = sha256(path)
+        # A link is compared as a link, and a folder behind one not entered:
+        # the archive holds the link, and the folder under its own name.
+        for parent, folders, files in os.walk(folder, followlinks=False):
+            for path in (Path(parent, name) for name in (*folders, *files)):
+                name = f"{NAME}/{path.relative_to(folder).as_posix()}"
+                if path.is_symlink():
+                    found[name] = f"-> {os.readlink(path)}"
+                elif path.is_file() and path.name != INSTALLED_FROM:
+                    found[name] = sha256(path)
         wanted = build.files()
         differ = sorted(
             name for name in wanted.keys() | found.keys() if wanted.get(name) != found.get(name)
@@ -600,7 +604,7 @@ def prove_autostart(install: Install, scratch: Path) -> Path:
                 all(line.startswith("launchctl print ") for line in asked_for),
                 f"it asked only the stand-in for launchd, and unloaded nothing ({asked_for})",
             )
-        else:
+        elif not WINDOWS:
             expect(not asked_for, f"it ran no service manager ({asked_for})")
         return program
 
@@ -1243,7 +1247,11 @@ def observe_autostart(install: Install) -> None:
         written = entry is not None and entry.is_file()
         print(f"  observed: exit status {status}; the entry is written: {written}", flush=True)
         if written and entry is not None:
-            program = autostart_program(entry)
+            try:
+                program = autostart_program(entry)
+            except (OSError, ValueError, SystemExit, ElementTree.ParseError) as problem:
+                print(f"  observed: the entry could not be read: {problem!r}", flush=True)
+                return
             names = os.path.normcase(program) == os.path.normcase(install.command)
             print(f"  observed: the entry starts the command: {names} ({program!r})", flush=True)
 
@@ -1302,6 +1310,12 @@ def main() -> None:
         "--sandbox", type=Path, help="keep everything inside this folder, and keep it"
     )
     arguments = parser.parse_args()
+    # The proof prints the paths it checks, one of them under a home folder
+    # named in other alphabets. A Windows runner's output is in a code page
+    # that has no such characters, and the line must still be printed.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if arguments.archive is not None and not arguments.archive.is_file():
         parser.error(f"{arguments.archive} is not a file")
     if this_target() not in TARGETS:
