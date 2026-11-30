@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -185,7 +186,7 @@ def _no_service_manager(scratch: Path) -> Path:
         stand_in = folder / name
         stand_in.write_text(
             "#!/bin/sh\n"
-            f"printf '%s\\n' \"{name} $*\" >> '{asked}'\n"
+            f"printf '%s\\n' \"{name} $*\" >> {shlex.quote(str(asked))}\n"
             "echo 'Could not find service' >&2\n"
             "exit 113\n",
             encoding="utf-8",
