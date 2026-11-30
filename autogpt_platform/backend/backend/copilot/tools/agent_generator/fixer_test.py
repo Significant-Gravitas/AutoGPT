@@ -464,7 +464,7 @@ class TestFixAiModelParameter:
                 "id": block_id,
                 "categories": [{"category": "AI"}],
                 "inputSchema": {
-                    "properties": {"model": {"type": "string"}},
+                    "properties": {"model": {"type": "string", "llm_model": True}},
                 },
             }
         ]
