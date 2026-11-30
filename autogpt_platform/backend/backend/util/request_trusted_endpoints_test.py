@@ -179,8 +179,10 @@ def test_an_entry_no_url_can_match_is_refused(entry: str):
     [
         ("https://mcp.internal", "mcp.internal:443"),
         ("http://mcp.internal", "mcp.internal:80"),
+        # The URL check reads a backslash as a slash.
+        (r"https:\\mcp.internal", "mcp.internal:443"),
     ],
-    ids=["https", "http"],
+    ids=["https", "http", "https-with-backslashes"],
 )
 def test_an_entry_that_names_its_scheme_means_that_schemes_port(
     entry: str, read_as: str

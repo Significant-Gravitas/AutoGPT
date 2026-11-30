@@ -507,16 +507,21 @@ async def resolve_and_check_blocked(hostname: str) -> list[str]:
 
 def parse_url(url: str) -> URL:
     """Canonicalizes and parses a URL string."""
+    return urlparse(_with_scheme(url)[0])
+
+
+def _with_scheme(url: str) -> tuple[str, bool]:
+    """*url* as `parse_url` parses it, with `http://` added when it names no
+    scheme, and whether it named one."""
     url = url.lstrip("/ ").rstrip(" ").replace("\\", "/")
 
     # Ensure scheme is present for proper parsing.
     # Avoid regex to sidestep CodeQL py/polynomial-redos on user-controlled
     # input.  We only need to detect "scheme://"; urlparse() and the
     # ALLOWED_SCHEMES check downstream handle full validation.
-    if "://" not in url:
-        url = f"http://{url}"
-
-    return urlparse(url)
+    if "://" in url:
+        return url, True
+    return f"http://{url}", False
 
 
 def parse_trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
@@ -545,7 +550,9 @@ def parse_trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
                 f"TRUST_ENDPOINTS_FOR_REQUESTS: {entry!r} has {extra}; "
                 "list each host as host or host:port"
             )
-        if canonical.port is None and "://" in entry:
+        # Read as the URL check reads it, so `https:\\mcp.internal` names its
+        # scheme too.
+        if canonical.port is None and _with_scheme(entry)[1]:
             trusted.append(f"{canonical.netloc}:{DEFAULT_PORTS[canonical.scheme]}")
         else:
             trusted.append(canonical.netloc)
