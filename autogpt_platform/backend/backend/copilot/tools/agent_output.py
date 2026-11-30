@@ -12,6 +12,7 @@ from backend.api.features.library.model import LibraryAgent
 from backend.copilot.constants import MAX_TOOL_WAIT_SECONDS
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
 from backend.copilot.model import ChatSession
+from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import execution_db, library_db
 from backend.data.execution import (
     ExecutionStatus,
@@ -201,6 +202,20 @@ class AgentOutputTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    def activity_event(
+        self, session: ChatSession, result: ToolResponseBase, **kwargs
+    ) -> ActivityEventDraft | None:
+        # Counted to suggest a page for a workflow the user keeps checking; Home lists no reads.
+        if not isinstance(result, AgentOutputResponse) or not result.library_agent_id:
+            return None
+        return ActivityEventDraft(
+            category="READ",
+            event_type="workflow.results_read",
+            title=f"Read the results of {result.agent_name}",
+            object_id=result.library_agent_id,
+            data={"graph_id": result.agent_id},
+        )
 
     async def _resolve_agent(
         self,
