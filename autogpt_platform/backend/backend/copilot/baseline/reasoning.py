@@ -25,8 +25,8 @@ This module keeps the wire-level concerns in one place:
 from __future__ import annotations
 
 import logging
-import time
 import uuid
+from time import monotonic
 from typing import Any
 
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
@@ -365,7 +365,7 @@ class BaselineReasoningEmitter:
         # Sample the monotonic clock exactly once per chunk — at ~4,700
         # chunks per turn, folding the two calls into one cuts ~4,700
         # syscalls off the hot path without changing semantics.
-        now = time.monotonic()
+        now = monotonic()
         if not self._open:
             events.append(StreamReasoningStart(id=self._block_id))
             events.append(StreamReasoningDelta(id=self._block_id, delta=text))

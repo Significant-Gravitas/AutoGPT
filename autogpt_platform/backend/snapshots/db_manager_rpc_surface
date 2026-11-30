@@ -166,6 +166,7 @@
   "get_reviews_by_node_exec_ids": "get_reviews_by_node_exec_ids",
   "get_root_agent_summaries": "get_root_agent_summaries",
   "get_routine": "get_routine",
+  "get_schedules_run_since": "get_schedules_run_since",
   "get_scope_schedule": "get_scope_schedule",
   "get_session_background_state": "get_session_background_state",
   "get_sessions_with_pending_question": "get_sessions_with_pending_question",
@@ -1802,6 +1803,13 @@
     "routine_id: str"
    ],
    "returns": "backend.api.features.experts.models.ExpertRoutine | None"
+  },
+  "get_schedules_run_since": {
+   "params": [
+    "user_id: str",
+    "since: list[tuple[str, datetime.datetime]]"
+   ],
+   "returns": "list[bool]"
   },
   "get_scope_schedule": {
    "params": [
