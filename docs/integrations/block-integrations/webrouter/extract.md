@@ -1,6 +1,6 @@
 # WebRouter Extract
 <!-- MANUAL: file_description -->
-Blocks for web search and page extraction through [WebRouter](https://github.com/Nimbleway/webrouter), an open-source (Apache-2.0) Python library that puts one interface in front of several search and extraction providers. These blocks need no API key and no credential: they use the providers' keyless tiers, and if one fails or is rate-limited the next one answers.
+Blocks for web search and page extraction through [WebRouter](https://github.com/Nimbleway/webrouter), an open-source (Apache-2.0) Python library that puts one interface in front of several search and extraction providers. These blocks need no API key and no credential: they use the providers' keyless tiers, and if one fails the next one answers.
 <!-- END MANUAL -->
 
 ## WebRouter Extract
@@ -45,9 +45,9 @@ Each page that was read becomes a WebRouterPage (url, title, content as markdown
 <!-- MANUAL: additional_content -->
 ## Credentials and keys
 
-These blocks take no credential. WebRouter normally also uses any provider key it finds in the environment, and this server keeps its own Tavily, Exa, Jina and Parallel keys there for those providers' blocks. So the blocks pass WebRouter a fixed chain of keyless tiers, and never use those keys. Exa and Parallel are reached through their keyless MCP servers. A keyless tier would still use its provider's own key if one were set, so when `NIMBLE_API_KEY`, `FIRECRAWL_API_KEY` or `KEENABLE_API_KEY` is set in the environment, that provider is left out of the chain.
+These blocks take no credential. They require WebRouter 0.17 or later and construct each router with `use_environment=False`, so provider credentials and settings in the server's environment are ignored. The fixed keyless chains remain available even when the server has keys for other blocks. No provider keys are copied into the router configuration.
 
 ## Billing and cost tracking
 
-The keyless tiers are free, so the blocks report no provider_cost and no base_cost is registered. Each provider applies its own rate limit to keyless calls; when one is reached, WebRouter falls back to the next provider in the chain.
+The keyless tiers are free, so the blocks report no provider_cost and no base_cost is registered. When a keyless provider is unavailable, WebRouter falls back to the next provider in the chain.
 <!-- END MANUAL -->

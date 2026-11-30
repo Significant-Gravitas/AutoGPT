@@ -8185,14 +8185,14 @@ files = [
 
 [[package]]
 name = "webrouter"
-version = "0.16.0"
+version = "0.17.0"
 description = "WebRouter is an open source standard that connects your agent to the web"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "webrouter-0.16.0-py3-none-any.whl", hash = "sha256:3ee89bae0fd054501914447e42ace2d93f239295c3e1a9b01b3eeead204f311d"},
-    {file = "webrouter-0.16.0.tar.gz", hash = "sha256:26adcd03503a5f7459f495f84735992c2720951932d986004eeeb99d8dd747f9"},
+    {file = "webrouter-0.17.0-py3-none-any.whl", hash = "sha256:01e6465642c0ad24303424720e135692cabf152799b32e1761bea98fdcd54eb9"},
+    {file = "webrouter-0.17.0.tar.gz", hash = "sha256:019e78759eb39cc8283574b0f75e1309ca5cd0740a730dba3f0949fe8220c276"},
 ]
 
 [package.dependencies]
@@ -8203,13 +8203,14 @@ tavily-python = ">=0.5.0"
 typing-extensions = ">=4.10"
 
 [package.extras]
-all = ["botocore (>=1.35)", "httpx (>=0.27)", "mcp (>=2.2,<3)", "pillow (>=10)", "playwright (>=1.63,<1.66)", "python-dotenv (>=1.0)"]
+all = ["botocore (>=1.35)", "httpx (>=0.27)", "mcp (>=2.2,<3)", "pillow (>=10)", "playwright (>=1.63,<1.66)", "python-dotenv (>=1.0)", "pywin32 (>=311) ; sys_platform == \"win32\""]
 aws = ["botocore (>=1.35)"]
 browser = ["pillow (>=10)", "playwright (>=1.63,<1.66)"]
 evals = ["anthropic (>=1.8,<3)", "openai (>=1.0,<4)", "pyarrow (>=15)"]
 evals-litellm = ["anthropic (>=1.8,<3)", "litellm (==1.110.2)", "openai (>=1.0,<4)", "pyarrow (>=15)"]
-langchain = ["langchain-core (>=1.0,<2)"]
-mcp = ["httpx (>=0.27)", "mcp (>=2.2,<3)", "pillow (>=10)", "playwright (>=1.63,<1.66)", "python-dotenv (>=1.0)"]
+extract = ["pywin32 (>=311) ; sys_platform == \"win32\""]
+langchain = ["langchain-core (>=1.0,<2)", "pywin32 (>=311) ; sys_platform == \"win32\""]
+mcp = ["httpx (>=0.27)", "mcp (>=2.2,<3)", "pillow (>=10)", "playwright (>=1.63,<1.66)", "python-dotenv (>=1.0)", "pywin32 (>=311) ; sys_platform == \"win32\""]
 remote = ["httpx (>=0.27)"]
 vendors = ["httpx (>=0.27)"]
 
@@ -8808,4 +8809,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "ef5128546f9ce28917cc1ab29f1a0439ce9da56bee72ed3da4954ed394dd5f3a"
+content-hash = "4c65044d50743211a6b1933d41743deede96b5b0bf9b70462877cc81b2fbc169"
