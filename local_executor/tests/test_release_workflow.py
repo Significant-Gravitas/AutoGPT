@@ -78,10 +78,15 @@ def test_only_the_release_job_can_write_to_the_repository() -> None:
 
     assert re.search(r"^      contents: write\b", _job(release, "release"), re.MULTILINE)
     assert len(re.findall(r"^\s*contents\s*:\s*write", release, re.MULTILINE)) == 1
+    # The one scope any job may write with, whatever the scope is called.
+    assert re.findall(r"^\s*([\w-]+)\s*:\s*write\b", release, re.MULTILINE) == ["contents"]
     for workflow in (release, standalone):
         top_level = re.search(r"^permissions:\n((?:  .*\n)+)", workflow, re.MULTILINE)
         assert top_level and top_level.group(1).split() == ["contents:", "read"]
         assert not re.search(r"^\s*id-token\s*:", workflow, re.MULTILINE)
+        # Scope by scope, on the lines under it: `permissions: write-all`
+        # (or read-all) grants every scope and names none.
+        assert not re.search(r"^\s*permissions\s*:[ \t]*[^\s#]", workflow, re.MULTILINE)
     assert ": write" not in standalone
     assert "secrets" not in standalone
 
