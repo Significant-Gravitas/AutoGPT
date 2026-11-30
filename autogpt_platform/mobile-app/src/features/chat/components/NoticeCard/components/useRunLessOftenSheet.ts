@@ -23,7 +23,7 @@ function shouldRetry(failureCount: number, error: unknown) {
   return cadenceErrorText(statusOf(error)) === null && failureCount < 1;
 }
 
-export function cadenceSaveKey(scheduleKey: string, generation: number) {
+function cadenceSaveKey(scheduleKey: string, generation: number) {
   return ["saveCadence", scheduleKey, generation];
 }
 

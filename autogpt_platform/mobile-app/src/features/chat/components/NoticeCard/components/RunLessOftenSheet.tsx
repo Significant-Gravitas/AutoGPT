@@ -1,16 +1,14 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
-import { useQueryClient } from "@tanstack/react-query";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import { BottomSheet } from "@/features/connections/components/BottomSheet";
 import type { ScheduledChatCadence } from "@/lib/api/scheduledChats";
-import { sessionGeneration } from "@/lib/session";
 import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
 import { lowerFirst } from "../../../notice";
-import { cadenceSaveKey, useRunLessOftenSheet } from "./useRunLessOftenSheet";
+import { useRunLessOftenSheet } from "./useRunLessOftenSheet";
 
 interface Props {
   scheduleKey: string;
@@ -21,15 +19,10 @@ interface Props {
 }
 
 export function RunLessOftenSheet({ scheduleKey, isOpen, onClose, onSaved }: Props) {
-  const queryClient = useQueryClient();
-
-  function close() {
-    const mutationKey = cadenceSaveKey(scheduleKey, sessionGeneration());
-    if (!queryClient.isMutating({ mutationKey })) onClose();
-  }
-
+  // Closing never waits on a save: it keeps running, its key stops a second
+  // one, and reopening shows it still in progress.
   return (
-    <BottomSheet isOpen={isOpen} onClose={close}>
+    <BottomSheet isOpen={isOpen} onClose={onClose}>
       {/* Mounted only while open, so each opening loads afresh. */}
       {isOpen ? <SheetBody scheduleKey={scheduleKey} onSaved={onSaved} /> : null}
     </BottomSheet>
