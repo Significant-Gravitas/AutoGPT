@@ -14,7 +14,7 @@ from prisma.models import (
     CollectionRowNote,
 )
 
-from backend.data.db import execute_raw_with_schema, query_raw_with_schema
+from backend.data.db import query_raw_with_schema
 from backend.util.json import SafeJson
 
 from . import paging, titles
@@ -129,12 +129,15 @@ async def batch(tx: Any, user_id: str, row_id: str) -> list[CollectionDeletedRow
 
 async def forget(tx: Any, user_id: str, ids: list[str], *, keep_record: bool) -> None:
     """Deletes kept rows for good, with their history and notes; with
-    *keep_record* the record of the deletion stays until it expires."""
+    *keep_record* the record of the deletion stays, no longer naming the row,
+    until it expires."""
     if not ids:
         return
     where: dict[str, Any] = {"userId": user_id, "rowId": {"in": ids}}
     if keep_record:
-        where["kind"] = {"not": "deleted"}
+        await CollectionRowChange.prisma(tx).update_many(
+            where={**where, "kind": "deleted"}, data={"rowId": None}
+        )
     await CollectionRowChange.prisma(tx).delete_many(where=where)
     await CollectionRowNote.prisma(tx).delete_many(
         where={"userId": user_id, "rowId": {"in": ids}}
@@ -158,13 +161,10 @@ async def purge(now: datetime | None = None) -> int:
         purged += await CollectionDeletedRow.prisma().delete_many(
             where={"id": {"in": ids}}
         )
-    await execute_raw_with_schema(
-        'DELETE FROM {schema_prefix}"CollectionRowChange" c WHERE c."kind" = '
-        "'deleted' AND c.\"at\" < now() - make_interval(days => $1::int) AND NOT EXISTS "
-        '(SELECT 1 FROM {schema_prefix}"CollectionRow" r WHERE r."id" = c."rowId") '
-        'AND NOT EXISTS (SELECT 1 FROM {schema_prefix}"CollectionDeletedRow" d '
-        'WHERE d."id" = c."rowId")',
-        DELETED_RECORD_DAYS,
+    # Records of rows deleted for good, or before rows were kept; the (rowId, at)
+    # index serves this.
+    await CollectionRowChange.prisma().delete_many(
+        where={"rowId": None, "kind": "deleted", "at": {"lt": cutoff}}
     )
     return purged
 

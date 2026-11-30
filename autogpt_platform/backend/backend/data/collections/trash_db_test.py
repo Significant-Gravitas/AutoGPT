@@ -166,8 +166,17 @@ async def test_a_row_deleted_for_good_takes_its_notes_and_history_with_it(
     ids = [r.id for r in lines]
     assert await CollectionDeletedRow.prisma().count(where={"id": {"in": ids}}) == 0
     assert await CollectionRowNote.prisma().count(where={"rowId": invoice.id}) == 0
-    left = await CollectionRowChange.prisma().find_many(where={"rowId": invoice.id})
-    assert [c.kind for c in left] == ["deleted"]
+    assert await CollectionRowChange.prisma().count(where={"rowId": invoice.id}) == 0
+    (record,) = await CollectionRowChange.prisma().find_many(
+        where={"collectionId": ledger["invoices"], "rowTitle": "INV-7"}
+    )
+    assert (record.kind, record.rowId) == ("deleted", None)
+    await CollectionRowChange.prisma().update(
+        where={"id": record.id},
+        data={"at": datetime.now(UTC) - timedelta(days=31)},
+    )
+    await trash.purge()
+    assert await CollectionRowChange.prisma().count(where={"id": record.id}) == 0
     assert await db.forget_deleted(user_id, ledger["invoices"], invoice.id) is False
     with pytest.raises(CollectionError, match="isn't among"):
         await db.restore_deleted(user_id, ledger["invoices"], invoice.id)
