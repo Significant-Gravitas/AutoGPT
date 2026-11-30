@@ -158,7 +158,6 @@ export async function waitForTheFireOutcome(
   page: Page,
   workflow: Graph,
   scheduleID: string,
-  { timeout = FIRE_OUTCOME_TIMEOUT_MS, interval = 2_000 } = {},
 ) {
   let outcome: { runs: ListedRun[]; notice: SkippedRuns | null } = {
     runs: [],
@@ -188,8 +187,8 @@ export async function waitForTheFireOutcome(
       .poll(async () => (seen = await look()), {
         message:
           "the schedule's next fire should add a run, or skip it with a notice",
-        timeout,
-        intervals: [interval],
+        timeout: FIRE_OUTCOME_TIMEOUT_MS,
+        intervals: [2_000],
       })
       .toMatch(/^(a run|a skip)$/);
   } catch (error) {

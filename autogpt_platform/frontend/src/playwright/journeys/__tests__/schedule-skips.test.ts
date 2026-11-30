@@ -1,16 +1,19 @@
 // @vitest-environment node
 import type { APIResponse, Page } from "@playwright/test";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ListedRun } from "../credentials";
 import { type ListedSchedule, waitForTheFireOutcome } from "../schedule-skips";
 
 // waitForTheFireOutcome against a fake schedules and runs API: each step is
 // what the two lists answer, and the fake moves to the next step after each
 // read of the schedules, so the runs read that follows sees the next step.
+// The wait keeps its own timeout and interval, on a fake clock each test runs
+// to the end. Playwright's expect.poll reads its deadline from
+// performance.now() and waits with setTimeout, so a runner that pauses can't
+// run the deadline out.
 
 const GRAPH = { graphID: "graph-1" };
 const SCHEDULE_ID = "schedule-1";
-const QUICK = { timeout: 1_000, interval: 5 };
 const NOTICE = { problem: "out_of_credits", since: "2026-11-30T06:00:00Z" };
 const RUN: ListedRun = { id: "run-1", status: "FAILED" };
 
@@ -18,6 +21,14 @@ interface Step {
   schedules: ListedSchedule[];
   runs: ListedRun[];
 }
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function schedule(notice: typeof NOTICE | null = null): ListedSchedule {
   return {
@@ -60,6 +71,16 @@ function fakeListing(steps: Step[]) {
   return { page, reads };
 }
 
+/** Runs the wait to its end on the fake clock, and says how it ended. */
+async function waitItOut(page: Page) {
+  const ended = waitForTheFireOutcome(page, GRAPH, SCHEDULE_ID).then(
+    (outcome) => ({ outcome, failure: null }),
+    (error: unknown) => ({ outcome: null, failure: String(error) }),
+  );
+  await vi.runAllTimersAsync();
+  return ended;
+}
+
 describe("waitForTheFireOutcome", () => {
   it("waits on past a look that doesn't find the schedule, for the notice its fire leaves", async () => {
     const { page, reads } = fakeListing([
@@ -68,13 +89,9 @@ describe("waitForTheFireOutcome", () => {
       { schedules: [schedule(NOTICE)], runs: [] },
     ]);
 
-    const outcome = await waitForTheFireOutcome(
-      page,
-      GRAPH,
-      SCHEDULE_ID,
-      QUICK,
-    );
+    const { outcome, failure } = await waitItOut(page);
 
+    expect(failure).toBeNull();
     expect(outcome).toEqual({ runs: [], notice: NOTICE });
     expect(reads.schedules).toBe(3);
   });
@@ -82,12 +99,9 @@ describe("waitForTheFireOutcome", () => {
   it("fails, saying so, when the schedule stays unlisted until the deadline", async () => {
     const { page } = fakeListing([{ schedules: [], runs: [] }]);
 
-    await expect(
-      waitForTheFireOutcome(page, GRAPH, SCHEDULE_ID, {
-        timeout: 200,
-        interval: 5,
-      }),
-    ).rejects.toThrow(
+    const { failure } = await waitItOut(page);
+
+    expect(failure).toContain(
       `schedule ${SCHEDULE_ID} not listed while waiting for its fire`,
     );
   });
@@ -98,13 +112,9 @@ describe("waitForTheFireOutcome", () => {
       { schedules: [schedule()], runs: [RUN] },
     ]);
 
-    const outcome = await waitForTheFireOutcome(
-      page,
-      GRAPH,
-      SCHEDULE_ID,
-      QUICK,
-    );
+    const { outcome, failure } = await waitItOut(page);
 
+    expect(failure).toBeNull();
     expect(outcome).toEqual({ runs: [RUN], notice: null });
   });
 
@@ -114,28 +124,18 @@ describe("waitForTheFireOutcome", () => {
       { schedules: [schedule(NOTICE)], runs: [RUN] },
     ]);
 
-    const outcome = await waitForTheFireOutcome(
-      page,
-      GRAPH,
-      SCHEDULE_ID,
-      QUICK,
-    );
+    const { outcome, failure } = await waitItOut(page);
 
+    expect(failure).toBeNull();
     expect(outcome).toEqual({ runs: [RUN], notice: NOTICE });
   });
 
   it("fails with its own message, not the unlisted one, when the fire shows nothing", async () => {
     const { page } = fakeListing([{ schedules: [schedule()], runs: [] }]);
 
-    const failure = await waitForTheFireOutcome(page, GRAPH, SCHEDULE_ID, {
-      timeout: 200,
-      interval: 5,
-    }).then(
-      () => null,
-      (error: unknown) => String(error),
-    );
+    const { failure } = await waitItOut(page);
 
-    expect(failure).not.toBeNull();
+    expect(failure).toMatch(/Timeout \d+ms exceeded/);
     expect(failure).not.toContain("not listed");
   });
 });
