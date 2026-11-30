@@ -21,6 +21,7 @@ export function CollectionSection({ section, canEdit }: Props) {
         columns={section.columns}
         rows={section.rows}
         total={section.total}
+        waiting={section.waiting ?? 0}
         filter={section.filter ?? []}
         sort={section.sort ?? null}
         readOnly={section.read_only || !canEdit}

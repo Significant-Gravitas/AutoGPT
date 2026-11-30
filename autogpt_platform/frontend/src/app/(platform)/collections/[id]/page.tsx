@@ -79,6 +79,7 @@ function CollectionView() {
         }))}
         rows={view.rows}
         total={view.total}
+        waiting={view.waiting}
         readOnly={false}
       />
       <Dialog

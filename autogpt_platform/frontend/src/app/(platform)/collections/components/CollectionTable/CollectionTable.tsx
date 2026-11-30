@@ -10,12 +10,14 @@ import { cn } from "@/lib/utils";
 import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { EditableCell } from "./components/EditableCell";
+import { HeldDot } from "./components/HeldValue/HeldValue";
 import { NewRowForm } from "./components/NewRowForm";
 import {
-  cellText,
   isNumeric,
+  rowLabel,
   type TableColumn,
   type TableRow,
+  waitingText,
 } from "./helpers";
 import { useCollectionTable } from "./useCollectionTable";
 
@@ -24,6 +26,8 @@ interface Props {
   columns: TableColumn[];
   rows: TableRow[];
   total: number;
+  /** Held values across the rows, before this table's own narrowing. */
+  waiting?: number;
   filter?: Condition[];
   sort?: Sort | null;
   readOnly: boolean;
@@ -34,6 +38,7 @@ export function CollectionTable({
   columns,
   rows,
   total,
+  waiting = 0,
   filter = [],
   sort = null,
   readOnly,
@@ -43,6 +48,7 @@ export function CollectionTable({
     columns,
     rows,
     total,
+    waiting,
     filter,
     sort,
   });
@@ -76,6 +82,18 @@ export function CollectionTable({
             </Button>
           );
         })}
+        {table.waiting > 0 || table.waitingOnly ? (
+          <Button
+            size="xs"
+            shape="sharp"
+            variant={table.waitingOnly ? "secondary" : "ghost"}
+            aria-pressed={table.waitingOnly}
+            onClick={table.toggleWaiting}
+          >
+            <HeldDot />
+            {waitingText(table.waiting)}
+          </Button>
+        ) : null}
         {readOnly || adding ? null : (
           <Button
             size="small"
@@ -129,6 +147,7 @@ export function CollectionTable({
             {table.rows.map((row) => (
               <TableRowView
                 key={row.id}
+                collectionID={collectionID}
                 row={row}
                 columns={columns}
                 readOnly={readOnly}
@@ -138,12 +157,24 @@ export function CollectionTable({
           </tbody>
         </table>
         {table.rows.length ? null : (
-          <div className="px-4 py-6">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-6">
             <Text variant="body" tone="secondary">
-              {table.isNarrowing ? "Looking…" : "No rows."}
+              {table.isNarrowing
+                ? "Looking…"
+                : table.waitingOnly
+                  ? "No updates waiting."
+                  : "No rows."}
             </Text>
+            {table.waitingOnly && !table.isNarrowing ? (
+              <Button size="xs" variant="outline" onClick={table.toggleWaiting}>
+                Show all rows
+              </Button>
+            ) : null}
           </div>
         )}
+      </div>
+      <div aria-live="polite" className="sr-only">
+        {table.announcement}
       </div>
       {table.total > table.rows.length ? (
         <Text variant="small" tone="secondary">
@@ -155,18 +186,19 @@ export function CollectionTable({
 }
 
 function TableRowView({
+  collectionID,
   row,
   columns,
   readOnly,
   table,
 }: {
+  collectionID: string;
   row: TableRow;
   columns: TableColumn[];
   readOnly: boolean;
   table: ReturnType<typeof useCollectionTable>;
 }) {
-  const rowLabel =
-    cellText(columns[0], row.values[columns[0]?.field ?? ""]) || "this row";
+  const label = rowLabel(columns, row);
   return (
     <tr className="border-t border-separator">
       {columns.map((column) => (
@@ -180,10 +212,12 @@ function TableRowView({
           <EditableCell
             column={column}
             row={row}
-            rowLabel={rowLabel}
+            rowLabel={label}
             readOnly={readOnly}
+            collectionID={collectionID}
             onSave={(value) => table.saveCell(row, column.field, value)}
-            onAccept={() => table.acceptPending(row, column.field)}
+            onAccept={() => table.acceptPending(row, column)}
+            onKeep={() => table.keepMine(row, column)}
           />
         </td>
       ))}
@@ -193,7 +227,7 @@ function TableRowView({
             size="icon-xs"
             shape="sharp"
             variant="ghost"
-            aria-label={`Delete ${rowLabel}`}
+            aria-label={`Delete ${label}`}
             onClick={() => table.deleteRow(row)}
           >
             <Icon icon={Delete02Icon} size={16} />

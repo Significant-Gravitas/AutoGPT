@@ -6,6 +6,7 @@ parallel writers to one collection take turns: two upserts of one key make one
 row, and parallel adds cannot pass the row limit together.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 
 from prisma.models import AgentGraph, Collection, CollectionRow
@@ -14,7 +15,15 @@ from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
 from .fields import FieldSet, check_field_name, check_row_size, coerce, key_text
-from .merge import RowState, accept_pending, automated_write, new_row, person_edit
+from .merge import (
+    HeldBy,
+    RowState,
+    accept_pending,
+    automated_write,
+    keep_mine,
+    new_row,
+    person_edit,
+)
 from .model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_NAME_CHARS,
@@ -28,6 +37,7 @@ from .model import (
     CollectionRowRecord,
     Condition,
     FieldSpec,
+    HeldFrom,
     RowNotFoundError,
     RowPage,
     RowQuery,
@@ -37,6 +47,7 @@ from .model import (
 )
 from .query import Params, aggregate_expr, order_clause, where_clause, where_conditions
 from .schema import SchemaChange, apply_schema_change
+from .writers import name_held
 
 
 async def list_collections(user_id: str) -> list[CollectionInfo]:
@@ -106,7 +117,7 @@ async def write_rows(
                     raise CollectionError(
                         f"A row with {key_field} '{key}' exists; match on key to update it"
                     )
-                merged = automated_write(_state(existing), values)
+                merged = automated_write(_state(existing), values, _by(writer))
                 for name in merged.held:
                     result.held[name] = result.held.get(name, 0) + 1
                 saved = (
@@ -147,7 +158,7 @@ async def update_row(
         fields = FieldSet(_fields(locked))
         row = await _one(tx, locked, key=key, row_id=row_id)
         coerced = fields.coerce_row(values, grow=True)
-        merged = automated_write(_state(row), coerced)
+        merged = automated_write(_state(row), coerced, _by(writer))
         key_field = _key_field(fields, locked.keyField)
         saved = row
         if merged.changed:
@@ -167,7 +178,11 @@ async def get_row(
     row = await CollectionRow.prisma().find_first(
         where=_row_where(user_id, found.id, key=_lookup_key(found, key), row_id=row_id)
     )
-    return _record(row) if row else None
+    if row is None:
+        return None
+    record = _record(row)
+    await name_held(user_id, [record])
+    return record
 
 
 async def delete_rows(
@@ -206,7 +221,7 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
         f"ORDER BY {order} LIMIT {limit} OFFSET {offset}",
         *params.values,
     )
-    total = await _count_where(fields, query, user_id, found.id)
+    total, waiting = await _count_where(fields, query, user_id, found.id)
     ordered = [row["id"] for row in ids]
     rows = (
         await CollectionRow.prisma().find_many(
@@ -216,7 +231,9 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
         else []
     )
     by_id = {row.id: row for row in rows}
-    return RowPage(rows=[_record(by_id[i]) for i in ordered if i in by_id], total=total)
+    records = [_record(by_id[i]) for i in ordered if i in by_id]
+    await name_held(user_id, records)
+    return RowPage(rows=records, total=total, waiting=waiting)
 
 
 async def aggregate_rows(
@@ -313,6 +330,25 @@ async def accept_pending_values(
         key = key_text(merged.state.data.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, row.id)
         saved = await _save(tx, row, merged.state, OWNER, key=key)
+    return _record(saved)
+
+
+async def keep_pending_values(
+    user_id: str, collection_id: str, row_id: str, names: list[str], *, based_on: int
+) -> CollectionRowRecord:
+    """Decline the newer automated values held back on *names*: the owner's stay."""
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection_id, create=False)
+        row = await _one(tx, locked, row_id=row_id)
+        if row.revision != based_on:
+            raise StaleRowError(
+                "This row changed since you opened it; it shows the new values now",
+                _record(row),
+            )
+        merged = keep_mine(_state(row), names)
+        if not merged.changed:
+            return _record(row)
+        saved = await _save(tx, row, merged.state, OWNER, key=row.key)
     return _record(saved)
 
 
@@ -499,6 +535,7 @@ async def _insert(
             "data": SafeJson(state.data),
             "sourceData": SafeJson(state.source),
             "pending": SafeJson(state.pending),
+            "pendingFrom": SafeJson(state.pending_from),
             "manualFields": state.manual,
             "writtenBy": writer,
         }
@@ -516,6 +553,7 @@ async def _save(
             "data": SafeJson(state.data),
             "sourceData": SafeJson(state.source),
             "pending": SafeJson(state.pending),
+            "pendingFrom": SafeJson(state.pending_from),
             "manualFields": state.manual,
             "writtenBy": writer,
             "revision": {"increment": 1},
@@ -541,14 +579,18 @@ async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collec
 
 async def _count_where(
     fields: FieldSet, query: RowQuery, user_id: str, collection_id: str
-) -> int:
+) -> tuple[int, int]:
+    """The rows *query* matches, and the held values on them."""
     params = Params(user_id, collection_id)
     where = where_clause(fields, query, params)
     (row,) = await query_raw_with_schema(
-        f'SELECT count(*)::int AS n FROM {{schema_prefix}}"CollectionRow" r WHERE {where}',
+        "SELECT count(*)::int AS n, coalesce(sum(held.n), 0)::int AS waiting "
+        f'FROM {{schema_prefix}}"CollectionRow" r CROSS JOIN LATERAL '
+        '(SELECT count(*) AS n FROM jsonb_object_keys(r."pending")) held '
+        f"WHERE {where}",
         *params.values,
     )
-    return int(row["n"])
+    return int(row["n"]), int(row["waiting"])
 
 
 async def _row_counts(user_id: str, ids: list[str]) -> dict[str, int]:
@@ -593,6 +635,7 @@ def _state(row: CollectionRow) -> RowState:
         data=_as_dict(row.data),
         source=_as_dict(row.sourceData),
         pending=_as_dict(row.pending),
+        pending_from=_as_dict(row.pendingFrom),
         manual=list(row.manualFields or []),
     )
 
@@ -615,12 +658,26 @@ def _record(row: CollectionRow) -> CollectionRowRecord:
         key=row.key,
         values=_as_dict(row.data),
         pending=_as_dict(row.pending),
+        pending_from=_held_from(row),
         manual_fields=list(row.manualFields or []),
         written_by=row.writtenBy,
         revision=row.revision,
         created_at=row.createdAt,
         updated_at=row.updatedAt,
     )
+
+
+def _held_from(row: CollectionRow) -> dict[str, HeldFrom]:
+    held = _as_dict(row.pending)
+    return {
+        name: HeldFrom.model_validate(where)
+        for name, where in _as_dict(row.pendingFrom).items()
+        if name in held and isinstance(where, dict)
+    }
+
+
+def _by(writer: Writer) -> HeldBy:
+    return HeldBy(writer=writer, at=datetime.now(timezone.utc))
 
 
 def _as_dict(value: Any) -> dict[str, Any]:

@@ -3,6 +3,7 @@ import {
   useAddCollectionRow,
   useDeleteCollectionRow,
   useEditCollectionRow,
+  useKeepCollectionRowValues,
   useListCollectionRows,
 } from "@/app/api/__generated__/endpoints/collections/collections";
 import type { Condition } from "@/app/api/__generated__/models/condition";
@@ -12,8 +13,10 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { chosenText, heldOf } from "./components/HeldValue/helpers";
 import {
   chipColumn,
+  rowLabel,
   type TableColumn,
   type TableRow,
   whereParam,
@@ -24,6 +27,7 @@ interface Args {
   columns: TableColumn[];
   rows: TableRow[];
   total: number;
+  waiting: number;
   filter: Condition[];
   sort: Sort | null;
 }
@@ -33,15 +37,18 @@ export function useCollectionTable({
   columns,
   rows,
   total,
+  waiting,
   filter,
   sort,
 }: Args) {
   const [search, setSearch] = useState("");
   const [chips, setChips] = useState<string[]>([]);
+  const [waitingOnly, setWaitingOnly] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const chipField = chipColumn(columns);
-  const narrowed = Boolean(search.trim()) || chips.length > 0;
+  const narrowed = Boolean(search.trim()) || chips.length > 0 || waitingOnly;
 
   const narrowedRows = useListCollectionRows(
     collectionID,
@@ -50,6 +57,7 @@ export function useCollectionTable({
       where: whereParam(filter, chipField?.field ?? null, chips),
       sort: sort?.field,
       direction: sort?.direction ?? "asc",
+      waiting: waitingOnly || undefined,
       limit: 50,
     },
     {
@@ -94,6 +102,24 @@ export function useCollectionTable({
   const add = useAddCollectionRow({ mutation });
   const remove = useDeleteCollectionRow({ mutation });
   const accept = useAcceptCollectionRowValues({ mutation });
+  const keep = useKeepCollectionRowValues({ mutation });
+
+  async function choose(row: TableRow, column: TableColumn, use: boolean) {
+    const held = heldOf(column, row);
+    const write = use ? accept : keep;
+    const landed = await settled(
+      write.mutateAsync({
+        collectionId: collectionID,
+        rowId: row.id,
+        data: { fields: [column.field], based_on: row.revision },
+      }),
+    );
+    if (landed && held) {
+      const label = `${column.field} of ${rowLabel(columns, row)}`;
+      setAnnouncement(chosenText(held, label, use));
+    }
+    return landed;
+  }
 
   function toggleChip(option: string) {
     setChips((current) =>
@@ -109,11 +135,19 @@ export function useCollectionTable({
     chips,
     toggleChip,
     chipField,
+    waitingOnly,
+    toggleWaiting: () => setWaitingOnly((on) => !on),
+    announcement,
     rows: narrowed ? (narrowedRows.data?.rows ?? []) : rows,
     total: narrowed ? (narrowedRows.data?.total ?? 0) : total,
+    waiting: narrowed ? (narrowedRows.data?.waiting ?? 0) : waiting,
     isNarrowing: narrowed && narrowedRows.isFetching,
     isSaving:
-      edit.isPending || add.isPending || remove.isPending || accept.isPending,
+      edit.isPending ||
+      add.isPending ||
+      remove.isPending ||
+      accept.isPending ||
+      keep.isPending,
     saveCell(row: TableRow, field: string, value: unknown) {
       return settled(
         edit.mutateAsync({
@@ -133,14 +167,11 @@ export function useCollectionTable({
         remove.mutateAsync({ collectionId: collectionID, rowId: row.id }),
       );
     },
-    acceptPending(row: TableRow, field: string) {
-      return settled(
-        accept.mutateAsync({
-          collectionId: collectionID,
-          rowId: row.id,
-          data: { fields: [field], based_on: row.revision },
-        }),
-      );
+    acceptPending(row: TableRow, column: TableColumn) {
+      return choose(row, column, true);
+    },
+    keepMine(row: TableRow, column: TableColumn) {
+      return choose(row, column, false);
     },
   };
 }

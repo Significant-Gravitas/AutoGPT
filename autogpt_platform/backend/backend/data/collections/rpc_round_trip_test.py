@@ -15,6 +15,7 @@ from .model import (
     CollectionInfo,
     CollectionRowRecord,
     FieldType,
+    HeldFrom,
     RowPage,
     WriteResult,
 )
@@ -37,6 +38,11 @@ ROW = CollectionRowRecord(
     key="INV-7",
     values={"invoice_no": "INV-7", "amount": 340, "status": "Booked"},
     pending={"amount": 3500},
+    pending_from={
+        "amount": HeldFrom(
+            writer="workflow:graph-1", at=WHEN, writer_name="Invoice intake"
+        )
+    },
     manual_fields=["amount"],
     written_by="workflow:graph-1",
     revision=4,
@@ -56,7 +62,7 @@ ROW = CollectionRowRecord(
         (db.get_row, CollectionRowRecord | None, ROW),
         (db.edit_row, CollectionRowRecord, ROW),
         (db.add_row, CollectionRowRecord, ROW),
-        (db.query_rows, RowPage, RowPage(rows=[ROW], total=1)),
+        (db.query_rows, RowPage, RowPage(rows=[ROW], total=1, waiting=1)),
         (
             db.write_rows,
             WriteResult,
