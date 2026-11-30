@@ -295,12 +295,20 @@ place_build() {
     fi
     if ! mkdir "$build" 2>/dev/null; then
         # The folder is there. If another run filled it this moment, that
-        # copy is used. Otherwise what it holds is damaged: that goes out in
-        # one step, and the new copy in.
+        # copy is used. Otherwise what it held when this run looked is
+        # damaged: that goes out in one step, and the new copy in. A folder
+        # that held nothing then has nothing taken out of it, so a copy
+        # another run puts there after the look is never moved away.
+        held=no
+        if [ -e "$build/autogpt-shim" ] || [ -L "$build/autogpt-shim" ]; then
+            held=yes
+        fi
         if is_whole; then
             return
         fi
-        mv "$build/autogpt-shim" "$work/damaged" 2>/dev/null || true
+        if [ "$held" = yes ]; then
+            mv "$build/autogpt-shim" "$work/damaged" 2>/dev/null || true
+        fi
     fi
     # In one step. Where another run's copy has landed since, mv would put
     # this one inside that folder, at the name of the program that is

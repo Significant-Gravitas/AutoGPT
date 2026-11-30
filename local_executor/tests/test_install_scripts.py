@@ -650,6 +650,13 @@ def _refused(run: subprocess.CompletedProcess[str], why: str) -> None:
 _SHELLS = ["/bin/sh"] + (["bash --posix"] if shutil.which("bash") else [])
 
 
+def _real(program: str) -> str:
+    """The computer's own program of that name, for a stand-in to hand on to."""
+    found = shutil.which(program, path="/usr/bin:/bin")
+    assert found, program
+    return found
+
+
 @posix
 @pytest.mark.parametrize("shell", _SHELLS)
 def test_it_installs_the_release_it_pins(computer: Computer, shell: str) -> None:
@@ -1086,6 +1093,37 @@ def test_a_build_folder_a_killed_run_left_empty_is_filled(computer: Computer) ->
 
     assert computer.says() == f"autogpt-shim {VERSION} (one)"
     assert computer.builds() == [computer.build(archive).name]
+
+
+@posix
+def test_a_copy_that_lands_in_a_build_folder_found_empty_is_not_moved_away(
+    computer: Computer,
+) -> None:
+    """Two first runs of one build at the same instant. One finds the
+    build's folder made and still empty, and the other's copy lands in it
+    before the first one's next step. Nothing was there to be damaged when
+    it looked, so it takes nothing out, and that copy stays in place."""
+    archive = _archive(computer.folder / "dist")
+    build = computer.build(archive)
+    build.mkdir(parents=True)
+    # The other run's copy lands as this one makes its first move.
+    landed = computer.folder / "landed"
+    computer.stand_in(
+        "mv",
+        f'if [ ! -e "{landed}" ]; then\n'
+        f'    : > "{landed}"\n'
+        f'    tar -xzf "{archive}" -C "{build}" && : > "{build}/autogpt-shim/theirs"\n'
+        "fi\n"
+        f'exec {_real("mv")} "$@"',
+    )
+
+    computer.installed(archive)
+
+    assert landed.exists()
+    assert (build / "autogpt-shim" / "theirs").is_file()
+    assert (build / "autogpt-shim" / "autogpt-shim").is_file()
+    assert computer.says() == f"autogpt-shim {VERSION} (one)"
+    assert computer.working_folders() == []
 
 
 def _theirs(computer: Computer, kind: str) -> None:
