@@ -108,7 +108,7 @@ async def _rename_in_rows(tx: Any, collection_id: str, old: str, new: str) -> No
     )
     columns = ", ".join(
         f'"{c}" = {moved.replace("{column}", c)}'
-        for c in ("data", "sourceData", "pending")
+        for c in ("data", "sourceData", "pending", "pendingFrom")
     )
     await execute_raw_with_schema(
         f'UPDATE {{schema_prefix}}"CollectionRow" SET {columns}, '
@@ -166,7 +166,7 @@ async def _strip_field(tx: Any, collection_id: str, name: str) -> None:
     await execute_raw_with_schema(
         'UPDATE {schema_prefix}"CollectionRow" SET '
         '"data" = "data" - $2, "sourceData" = "sourceData" - $2, '
-        '"pending" = "pending" - $2, '
+        '"pending" = "pending" - $2, "pendingFrom" = "pendingFrom" - $2, '
         '"manualFields" = array_remove("manualFields", $2) '
         'WHERE "collectionId" = $1',
         collection_id,

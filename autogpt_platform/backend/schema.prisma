@@ -1566,6 +1566,8 @@ model CollectionRow {
   sourceData   Json     @default("{}")
   // Per field, a newer automated value held back because a person edited the cell.
   pending      Json     @default("{}")
+  // Per held field, who wrote the held value and when.
+  pendingFrom  Json     @default("{}")
   manualFields String[] @default([])
   // "workflow:<graph id>", "expert:<expert id>", "otto" or "user".
   writtenBy    String

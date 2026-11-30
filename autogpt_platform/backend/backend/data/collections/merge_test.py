@@ -1,6 +1,18 @@
 """The rule for a person's edit against the next automated write, cell by cell."""
 
-from .merge import RowState, accept_pending, automated_write, new_row, person_edit
+from datetime import UTC, datetime
+
+import pytest
+
+from .merge import (
+    HeldBy,
+    RowState,
+    accept_pending,
+    automated_write,
+    keep_mine,
+    new_row,
+    person_edit,
+)
 
 
 def _priya_corrected() -> RowState:
@@ -84,3 +96,56 @@ def test_a_row_a_person_adds_is_theirs_until_a_source_writes_it() -> None:
 
     assert row.manual == ["done", "what"]
     assert automated_write(row, {"done": True}).state.pending == {"done": True}
+
+
+BY = HeldBy(writer="workflow:g1", at=datetime(2026, 11, 30, 9, tzinfo=UTC))
+
+
+def test_a_held_value_records_who_wrote_it_and_loses_it_with_the_value() -> None:
+    held = automated_write(_priya_corrected(), {"amount": 3500}, BY).state
+
+    assert held.pending_from == {
+        "amount": {"writer": "workflow:g1", "at": "2026-11-30T09:00:00Z"}
+    }
+    assert accept_pending(held, ["amount"]).state.pending_from == {}
+    assert person_edit(held, {"amount": 345}).state.pending_from == {}
+    assert automated_write(held, {"amount": 340}, BY).state.pending_from == {}
+
+
+@pytest.mark.parametrize(
+    "next_value, data, pending, manual",
+    [
+        # The declined value again: source already holds it, so nothing is offered.
+        (3700, 340, {}, ["amount"]),
+        # A different value: held again.
+        (3900, 340, {"amount": 3900}, ["amount"]),
+        # The person's own value: the writer caught up and the field is automated.
+        (340, 340, {}, []),
+        # Emptied: held, as an empty value.
+        (None, 340, {"amount": None}, ["amount"]),
+    ],
+)
+def test_after_keeping_mine_the_next_write(
+    next_value: object, data: object, pending: dict, manual: list[str]
+) -> None:
+    held = automated_write(_priya_corrected(), {"amount": 3700}, BY).state
+    kept = keep_mine(held, ["amount"])
+    assert kept.changed is True
+    assert (kept.state.data, kept.state.pending, kept.state.pending_from) == (
+        {"invoice_no": "INV-7", "amount": 340},
+        {},
+        {},
+    )
+    assert kept.state.manual == ["amount"]
+
+    after = automated_write(kept.state, {"amount": next_value}, BY).state
+
+    assert (after.data["amount"], after.pending, after.manual) == (
+        data,
+        pending,
+        manual,
+    )
+
+
+def test_keeping_a_field_with_nothing_held_changes_nothing() -> None:
+    assert keep_mine(_priya_corrected(), ["amount"]).changed is False
