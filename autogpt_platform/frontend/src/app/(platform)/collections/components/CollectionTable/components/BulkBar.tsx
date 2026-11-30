@@ -120,6 +120,8 @@ function SetField({ columns, selection }: Props) {
             id="bulk-field"
             label="Field"
             size="small"
+            labelVariant="small"
+            wrapperClassName="!mb-0"
             value={field}
             onValueChange={(next) => {
               setField(next);
@@ -132,6 +134,8 @@ function SetField({ columns, selection }: Props) {
               id="bulk-value"
               label="Value"
               size="small"
+              labelVariant="small"
+              wrapperClassName="!mb-0"
               value={value}
               onValueChange={setValue}
               options={
@@ -148,6 +152,7 @@ function SetField({ columns, selection }: Props) {
               id="bulk-value"
               label="Value"
               size="small"
+              labelVariant="small"
               wrapperClassName="!mb-0"
               type={inputType(column.type)}
               value={value}

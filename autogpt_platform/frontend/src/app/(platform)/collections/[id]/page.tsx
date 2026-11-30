@@ -155,22 +155,24 @@ function CollectionRows({
   const kind = query.spec.kind ?? "table";
   return (
     <section aria-label="Rows" className="flex flex-col gap-3">
-      <ViewTabs
-        collectionID={collection.id}
-        collectionName={collection.name}
-        views={query.views}
-        spec={query.spec}
-        view={query.view}
-        changed={query.changed}
-        open={query.open}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ViewTabs
+          collectionID={collection.id}
+          collectionName={collection.name}
+          views={query.views}
+          spec={query.spec}
+          view={query.view}
+          changed={query.changed}
+          open={query.open}
+        />
+        <ViewKind columns={columns} spec={query.spec} onChange={query.update} />
+      </div>
       <FilterBar
         collectionID={collection.id}
         columns={columns}
         spec={query.spec}
         onChange={query.update}
       />
-      <ViewKind columns={columns} spec={query.spec} onChange={query.update} />
       {kind === "table" ? (
         <CollectionTable
           key={query.key}

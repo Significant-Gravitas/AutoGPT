@@ -65,6 +65,8 @@ export function AddFilter({ columns, onAdd }: Props) {
             id="filter-field"
             label="Field"
             size="small"
+            labelVariant="small"
+            wrapperClassName="!mb-0"
             value={field}
             onValueChange={pickField}
             options={[
@@ -76,6 +78,8 @@ export function AddFilter({ columns, onAdd }: Props) {
             id="filter-op"
             label="Condition"
             size="small"
+            labelVariant="small"
+            wrapperClassName="!mb-0"
             value={op}
             onValueChange={(next) => setOp(next as ConditionOp)}
             options={ops.map((o) => ({ value: o, label: opWords(o, type) }))}
@@ -85,6 +89,8 @@ export function AddFilter({ columns, onAdd }: Props) {
               id="filter-value"
               label="Value"
               size="small"
+              labelVariant="small"
+              wrapperClassName="!mb-0"
               value={value}
               onValueChange={setValue}
               options={choices}
@@ -96,6 +102,7 @@ export function AddFilter({ columns, onAdd }: Props) {
                 op === "last_days" || op === "next_days" ? "Days" : "Value"
               }
               size="small"
+              labelVariant="small"
               wrapperClassName="!mb-0"
               type={
                 op === "last_days" || op === "next_days"
