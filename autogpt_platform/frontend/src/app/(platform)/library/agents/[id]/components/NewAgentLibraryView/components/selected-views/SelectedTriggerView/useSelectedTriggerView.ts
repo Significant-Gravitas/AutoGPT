@@ -15,8 +15,8 @@ import { retryUnlessClientError } from "../../../helpers";
 import {
   emptyRequiredNumbers,
   missingInputsToast,
+  readFormValues,
   withCalendarDates,
-  withNumbersRead,
 } from "../../modals/RunAgentInputs/helpers";
 import { mergeTriggerPresetInputs, splitTriggerPresetInputs } from "./helpers";
 import { useQueryClient } from "@tanstack/react-query";
@@ -146,10 +146,11 @@ export function useSelectedTriggerView({
     }
 
     // Send back the stored shape, so update_triggered_preset finds the trigger
-    // config where it keeps it, with each number read from its text.
+    // config where it keeps it, read as `readFormValues` reads a form's.
+    // Saving replaces every stored input, so nothing is merged over.
     const mergedInputs = mergeTriggerPresetInputs({
-      inputs: withNumbersRead(inputSchema, inputs),
-      triggerConfig: withNumbersRead(triggerConfigSchema, triggerConfig),
+      inputs: readFormValues(inputSchema, inputs),
+      triggerConfig: readFormValues(triggerConfigSchema, triggerConfig),
       maskKey,
     });
 

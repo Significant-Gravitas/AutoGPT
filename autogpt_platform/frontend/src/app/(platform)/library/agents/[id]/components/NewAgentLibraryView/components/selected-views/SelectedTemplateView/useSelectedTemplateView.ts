@@ -19,8 +19,8 @@ import { useEffect, useState } from "react";
 import {
   emptyRequiredNumbers,
   missingInputsToast,
+  readFormValues,
   withCalendarDates,
-  withNumbersRead,
 } from "../../modals/RunAgentInputs/helpers";
 import {
   mergePresetInputs,
@@ -134,9 +134,10 @@ export function useSelectedTemplateView({
     },
   });
 
-  // The inputs to store or send, each number read from its text; null, once
-  // the user is asked for it, if a required number was left empty.
-  function readInputs() {
+  // The inputs to store or send, read as `readFormValues` reads a form's;
+  // null, once the user is asked for it, if a required number was left
+  // empty. `mergedOver` is what they are merged over, if anything.
+  function readInputs(mergedOver?: Record<string, unknown>) {
     const missing = [
       ...emptyRequiredNumbers(inputSchema, inputs),
       ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
@@ -146,8 +147,10 @@ export function useSelectedTemplateView({
       return null;
     }
     return mergePresetInputs({
-      inputs: withNumbersRead(inputSchema, inputs),
-      triggerConfig: withNumbersRead(triggerConfigSchema, triggerConfig),
+      inputs: readFormValues(inputSchema, inputs, mergedOver),
+      // A trigger's config is sent whole, under its mask key, so nothing of
+      // the stored config is merged back into it.
+      triggerConfig: readFormValues(triggerConfigSchema, triggerConfig),
       maskKey,
     });
   }
@@ -188,7 +191,11 @@ export function useSelectedTemplateView({
   function handleStartTask() {
     if (!query.data) return;
 
-    const storedInputs = readInputs();
+    // The backend merges what a task is started with over what the template
+    // stores, so an emptied input it stores must be sent to clear it.
+    const storedInputs = readInputs(
+      splitPresetInputs(query.data.inputs).inputs,
+    );
     if (!storedInputs) return;
 
     const inputsChanged =

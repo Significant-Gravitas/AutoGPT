@@ -47,6 +47,28 @@ describe("RunAgentInputs integer input", () => {
     expect(onChange).toHaveBeenLastCalledWith("");
   });
 
+  it.each([
+    { schema: { ...integerSchema, default: 10 }, shown: "10" },
+    { schema: integerSchema, shown: "How many" },
+  ])(
+    "shows $shown as its placeholder, the default an emptied field sends if it has one",
+    ({ schema, shown }) => {
+      render(
+        <RunAgentInputs
+          schema={schema as BlockIOSubSchema}
+          value=""
+          placeholder="How many"
+          onChange={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("spinbutton")).toHaveProperty(
+        "placeholder",
+        shown,
+      );
+    },
+  );
+
   it("shows a stored digit string unchanged", () => {
     render(
       <RunAgentInputs

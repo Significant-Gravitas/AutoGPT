@@ -27,9 +27,10 @@ import {
 } from "react";
 import { getVisibleFields } from "../AgentInputsReadOnly/helpers";
 import {
+  emptyRequiredNumbers,
   missingInputsToast,
+  readFormValues,
   withCalendarDates,
-  withNumbersRead,
 } from "../RunAgentInputs/helpers";
 import { showExecutionErrorToast } from "./errorHelpers";
 import {
@@ -363,7 +364,12 @@ export function useAgentRunModal(
       values: Record<string, any>,
     ) => {
       const required = (schema?.required as string[]) || [];
-      return required.filter((field) => !isFilled(values[field]));
+      // A number's text that reads as no number, such as 1e309, is missing
+      // too: it would be sent as the field's default, or not at all.
+      const noNumber = emptyRequiredNumbers(schema, values);
+      return required.filter(
+        (field) => !isFilled(values[field]) || noNumber.includes(field),
+      );
     };
 
     const missing = [
@@ -426,7 +432,7 @@ export function useAgentRunModal(
       notifyMissingRequirements();
       return;
     }
-    const inputs = withNumbersRead(agentInputSchema, inputValues);
+    const inputs = readFormValues(agentInputSchema, inputValues);
 
     if (
       defaultRunType === "automatic-trigger" ||
@@ -447,7 +453,7 @@ export function useAgentRunModal(
           description: presetDescription || `Trigger for ${agent.name}`,
           graph_id: agent.graph_id,
           graph_version: agent.graph_version,
-          trigger_config: withNumbersRead(
+          trigger_config: readFormValues(
             triggerConfigSchema,
             triggerConfigValues,
           ),
@@ -492,7 +498,7 @@ export function useAgentRunModal(
       graphId: agent.graph_id,
       graphVersion: agent.graph_version,
       data: {
-        inputs: withNumbersRead(agentInputSchema, inputValues),
+        inputs: readFormValues(agentInputSchema, inputValues),
         credentials_inputs: {},
         source: "library",
         dry_run: true,
@@ -520,7 +526,7 @@ export function useAgentRunModal(
     handleCredentialChange,
     handleCredentialAutoSelect,
     clearedFields,
-    scheduleInputs: withNumbersRead(agentInputSchema, inputValues),
+    scheduleInputs: readFormValues(agentInputSchema, inputValues),
     scheduleCredentials: getScheduleCredentials({
       properties: credentialProperties,
       requiredFields: requiredCredentialFields,

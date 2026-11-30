@@ -100,12 +100,14 @@ function mockLibrary({
   inputs = DEFAULTED_INPUTS,
   required = [],
   triggerConfig,
+  triggerRequired = [],
   presets = [],
 }: {
   inputs?: Record<string, unknown>;
   required?: string[];
   // The trigger block's own config fields, for a workflow a webhook starts.
   triggerConfig?: Record<string, unknown>;
+  triggerRequired?: string[];
   presets?: LibraryAgentPreset[];
 } = {}) {
   const sent = {
@@ -129,7 +131,7 @@ function mockLibrary({
           config_schema: {
             type: "object",
             properties: triggerConfig,
-            required: [],
+            required: triggerRequired,
           },
           credentials_input_name: null,
         }
@@ -257,6 +259,12 @@ async function openNewTaskForm(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole("dialog");
 }
 
+// Until the form has handled the run's answer and closed, so the test leaves
+// nothing open.
+async function formCloses() {
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
 // A number field as select all and Backspace leave it.
 function empty(field: HTMLInputElement) {
   fireEvent.change(field, { target: { value: "" } });
@@ -289,6 +297,7 @@ test.each([
     await waitFor(() =>
       expect(sent.task).toHaveBeenCalledWith({ [name]: got }),
     );
+    await formCloses();
   },
 );
 
@@ -296,16 +305,18 @@ test.each([
   { name: "count", got: 10 },
   { name: "big", got: BIG },
 ])(
-  "a task started with $name emptied gets its default, $got",
+  "a task started with $name emptied gets its default, $got, which the field shows",
   async ({ name, got }) => {
     const sent = mockLibrary();
     const user = renderPage();
     const dialog = await openNewTaskForm(user);
+    const field = await within(dialog).findByTestId<HTMLInputElement>(
+      `agent-input-${name}`,
+    );
 
-    empty(
-      await within(dialog).findByTestId<HTMLInputElement>(
-        `agent-input-${name}`,
-      ),
+    empty(field);
+    expect(field.placeholder, "the field should show what it sends").toBe(
+      String(got),
     );
     await user.click(
       within(dialog).getByRole("button", { name: "Start Task" }),
@@ -314,6 +325,7 @@ test.each([
     await waitFor(() =>
       expect(sent.task).toHaveBeenCalledWith({ [name]: got }),
     );
+    await formCloses();
   },
 );
 
@@ -340,6 +352,40 @@ test("emptying a required number input disables Start Task and Schedule Task aga
   );
   expect(button("Schedule Task")).toHaveProperty("disabled", true);
 });
+
+// A number input reads such text as a number, but no JavaScript number holds
+// it: sent, it would become the field's default, or nothing.
+test.each([
+  { label: "1e309", text: "1e309" },
+  { label: "a decimal of 310 digits", text: `${"9".repeat(310)}.5` },
+])(
+  "a required number holding $label, which reads as no number, keeps Start Task and Schedule Task disabled",
+  async ({ text }) => {
+    const sent = mockLibrary({
+      inputs: { needed: numberInput("needed") },
+      required: ["needed"],
+    });
+    const user = renderPage();
+    const dialog = await openNewTaskForm(user);
+    const button = (name: string) =>
+      within(dialog).getByRole("button", { name });
+    const field =
+      await within(dialog).findByTestId<HTMLInputElement>("agent-input-needed");
+    await expectTypingKept(field, "7");
+    await waitFor(() =>
+      expect(button("Start Task")).toHaveProperty("disabled", false),
+    );
+
+    fireEvent.change(field, { target: { value: text } });
+
+    expect(field.value).toBe(text);
+    await waitFor(() =>
+      expect(button("Start Task")).toHaveProperty("disabled", true),
+    );
+    expect(button("Schedule Task")).toHaveProperty("disabled", true);
+    expect(sent.task).not.toHaveBeenCalled();
+  },
+);
 
 test("a schedule made from the run form gets the number typed over a default", async () => {
   const sent = mockLibrary();
@@ -400,6 +446,37 @@ test("setting up a trigger sends the number typed over a default in its config",
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
+test("setting up a trigger sends an emptied number with no default as null where its schema takes null, and leaves it out where it doesn't", async () => {
+  const sent = mockLibrary({
+    inputs: {},
+    triggerConfig: {
+      maybe: numberInput("maybe"),
+      plain: { type: "integer", title: "plain" },
+    },
+  });
+  const user = renderPage();
+  const dialog = await openNewTaskForm(user);
+  await user.type(
+    within(dialog).getByRole("textbox", { name: "Trigger Name" }),
+    "Large orders",
+  );
+  for (const name of ["maybe", "plain"]) {
+    const field = await within(dialog).findByTestId<HTMLInputElement>(
+      `trigger-config-${name}`,
+    );
+    await expectTypingKept(field, "4");
+    empty(field);
+  }
+  await user.click(
+    within(dialog).getByRole("button", { name: "Set up Trigger" }),
+  );
+
+  await waitFor(() =>
+    expect(sent.trigger).toHaveBeenCalledWith({ maybe: null }),
+  );
+  await formCloses();
+});
+
 test("a task started from a template with its number emptied gets the workflow's default, not the number the template stores", async () => {
   const sent = mockLibrary({ presets: [makePreset({ count: 3 })] });
   const user = renderPage("activeTab=templates&activeItem=tpl-1");
@@ -417,7 +494,43 @@ test("a task started from a template with its number emptied gets the workflow's
   await waitFor(() =>
     expect(sent.templateTask).toHaveBeenCalledWith({ count: 10 }),
   );
+  expect(await screen.findByText("Task started")).toBeDefined();
 });
+
+// A plain number field takes no null, and a template's are no different: an
+// emptied one is left out when the template is saved, which replaces every
+// stored input, and sent as null when a task starts from it, which merges
+// what it sends over what the template stores.
+test.each([
+  {
+    action: "Save changes",
+    call: "savedPreset",
+    sent: {},
+    toast: "Template updated",
+  },
+  {
+    action: "Start task from template",
+    call: "templateTask",
+    sent: { limit: null },
+    toast: "Task started",
+  },
+] as const)(
+  "$action on a template whose plain number with no default was emptied sends $sent",
+  async ({ action, call, sent: inputs, toast }) => {
+    const sent = mockLibrary({
+      inputs: { limit: { type: "integer", title: "limit" } },
+      presets: [makePreset({ limit: 3 })],
+    });
+    const user = renderPage("activeTab=templates&activeItem=tpl-1");
+    await screen.findByDisplayValue("Order template");
+
+    empty(screen.getByRole<HTMLInputElement>("spinbutton", { name: "limit" }));
+    await user.click(screen.getByRole("button", { name: action }));
+
+    await waitFor(() => expect(sent[call]).toHaveBeenCalledWith(inputs));
+    expect(await screen.findByText(toast)).toBeDefined();
+  },
+);
 
 test("a template saved with -5 typed over its number stores -5", async () => {
   const sent = mockLibrary({ presets: [makePreset({ count: 3 })] });
@@ -434,6 +547,7 @@ test("a template saved with -5 typed over its number stores -5", async () => {
   await waitFor(() =>
     expect(sent.savedPreset).toHaveBeenCalledWith({ count: -5 }),
   );
+  expect(await screen.findByText("Template updated")).toBeDefined();
 });
 
 test("a template whose required number was emptied asks for it, and starts no task until it is filled", async () => {
@@ -462,6 +576,7 @@ test("a template whose required number was emptied asks for it, and starts no ta
     expect(sent.templateTask).toHaveBeenCalledWith({ needed: 4 }),
   );
   expect(sent.templateTask).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("Task started")).toBeDefined();
 });
 
 test("a trigger saved with -5 typed over a number in its config stores -5", async () => {
@@ -490,4 +605,35 @@ test("a trigger saved with -5 typed over a number in its config stores -5", asyn
       [TRIGGER_MASK]: { threshold: -5 },
     }),
   );
+  expect(await screen.findByText("Trigger updated")).toBeDefined();
+});
+
+test("a trigger whose required number in its config was emptied asks for it, and saves nothing until it is filled", async () => {
+  const sent = mockLibrary({
+    inputs: {},
+    triggerConfig: { needed: { type: "integer", title: "needed" } },
+    triggerRequired: ["needed"],
+    presets: [makePreset({ [TRIGGER_MASK]: { needed: 3 } }, { webhook: true })],
+  });
+  const user = renderPage("activeTab=triggers&activeItem=preset:trg-1");
+  await screen.findByDisplayValue("Order hook");
+  const field = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "needed",
+  });
+  const save = screen.getByRole("button", { name: "Save changes" });
+
+  empty(field);
+  await user.click(save);
+  expect(await screen.findByText('Please provide: "needed"')).toBeDefined();
+
+  // The trigger saved now is the only save: the click above saved nothing.
+  await expectTypingKept(field, "4");
+  await user.click(save);
+  await waitFor(() =>
+    expect(sent.savedPreset).toHaveBeenCalledWith({
+      [TRIGGER_MASK]: { needed: 4 },
+    }),
+  );
+  expect(sent.savedPreset).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("Trigger updated")).toBeDefined();
 });
