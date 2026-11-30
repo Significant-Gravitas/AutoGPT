@@ -28,6 +28,7 @@ import logging
 import posixpath
 import re
 import uuid
+from asyncio import sleep
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1377,7 +1378,7 @@ async def _acquire_skill_write_lock(
         for _ in range(10):
             if (await lock.try_acquire()) == lock.owner_id:
                 return lock
-            await asyncio.sleep(0.1)
+            await sleep(0.1)
     except Exception:
         logger.warning(
             "[skills] failed to acquire write lock for user %s",
