@@ -21,7 +21,7 @@ vi.mock("@sentry/nextjs", () => {
 
   return {
     init: initMock,
-    isInitialized: () => false,
+    getClient: () => undefined,
     reportingObserverIntegration: reportingObserverIntegrationMock,
     captureConsoleIntegration: stubIntegration("CaptureConsole"),
     extraErrorDataIntegration: stubIntegration("ExtraErrorData"),

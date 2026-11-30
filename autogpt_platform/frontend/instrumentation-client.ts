@@ -139,10 +139,14 @@ export function onRouterTransitionStart(
 }
 
 // A crawler can write a page it loaded back into the same window, where every
-// bundle, this one included, runs again. Sentry is still running there, and a
-// second init would start a second client beside it: both send a pageload, and
-// the first reports the SDK's warning about the second (BUILDER-9B0).
+// bundle, this one included, runs again. Our client is still running there, and
+// a second init would start a second client beside it: both send a pageload,
+// and the first reports the SDK's warning about the second (BUILDER-9B0).
+// Only a client with our DSN counts, so one another script started never keeps
+// our init, and its beforeSend scrubbing, from running. In `next dev`, a Fast
+// Refresh that re-runs this file keeps the first init's options until a reload.
 function initSentryOnce(options: Parameters<typeof Sentry.init>[0]) {
-  if (Sentry.isInitialized()) return;
+  const running = Sentry.getClient();
+  if (running && running.getOptions().dsn === options.dsn) return;
   Sentry.init(options);
 }
