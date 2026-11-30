@@ -31,7 +31,7 @@ from pathlib import Path
 
 from build_standalone import DRIVER, DRIVER_FOLDER, NAME, PYTHON, ROOT, TARGETS
 
-# The download's size, which the setup card's command is to fetch. The
+# The download's size, which the setup card's command fetches. The
 # builds are 33 to 43 MB: the shim and its Python are 18 to 23 MB of that,
 # and computer use's driver the rest.
 MAX_MEGABYTES = 48.0

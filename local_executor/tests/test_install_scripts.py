@@ -140,6 +140,18 @@ def test_the_scripts_look_for_the_driver_where_a_build_keeps_it() -> None:
     assert f"$Driver = '{in_windows}'" in _text(INSTALL_PS1)
 
 
+def test_the_shim_looks_for_its_link_where_install_sh_puts_it() -> None:
+    """`autogpt-shim install` names the link in the autostart entry, so
+    that the service follows an update. Straight after a first install the
+    link's folder is on no PATH yet, and the shim finds the link by where
+    this script keeps it: the two hold the place in common by this test."""
+    from autogpt_local_executor import install as shim_install
+
+    script = _text(INSTALL_SH)
+    assert shim_install.INSTALLER_LINK == (".local", "bin", "autogpt-shim")
+    assert "    bin_dir=$HOME/.local/bin\n    link=$bin_dir/autogpt-shim\n" in script
+
+
 @pytest.mark.parametrize("script", [INSTALL_SH, INSTALL_PS1], ids=lambda script: script.name)
 def test_the_scripts_are_plain_ascii(script: Path) -> None:
     """`irm` reads a file served without a charset as Latin-1 in Windows
