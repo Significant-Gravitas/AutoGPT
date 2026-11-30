@@ -362,7 +362,9 @@ describe("ExecutionTargetPicker", () => {
     ).toBeDefined();
     expect(screen.getByText("Windows (PowerShell)")).toBeDefined();
     expect(
-      screen.getByText(`irm '${origin}/local-pc/install.ps1' | iex`),
+      screen.getByText(
+        `irm -MaximumRedirection 0 '${origin}/local-pc/install.ps1' | iex`,
+      ),
     ).toBeDefined();
     // Nothing has to be installed first, so the card names nothing to install.
     expect(screen.queryByText(/Python|Git required|pipx install/)).toBeNull();
@@ -371,7 +373,7 @@ describe("ExecutionTargetPicker", () => {
         .getByRole("link", { name: "Install with pipx instead" })
         .getAttribute("href"),
     ).toBe(
-      "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha",
+      "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx",
     );
     expect(
       screen.getByText(
@@ -402,7 +404,7 @@ describe("ExecutionTargetPicker", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "irm 'https://autogpt.example.com/local-pc/install.ps1' | iex",
+        "irm -MaximumRedirection 0 'https://autogpt.example.com/local-pc/install.ps1' | iex",
       ),
     ).toBeDefined();
     expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();

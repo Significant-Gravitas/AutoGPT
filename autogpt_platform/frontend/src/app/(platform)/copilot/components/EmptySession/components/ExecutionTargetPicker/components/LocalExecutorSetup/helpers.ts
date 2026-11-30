@@ -18,9 +18,12 @@ function installCommandsFrom(frontendOrigin: string) {
     page.protocol === "https:"
       ? "curl --proto '=https' --tlsv1.2 -fsSL"
       : "curl -fsSL";
+  // Windows PowerShell follows a redirect to plain HTTP, and irm has no way
+  // to hold it to HTTPS: the deployment serves the script itself, so none is
+  // followed.
   return {
     unix: `${curl} ${shellArgument(script)} | sh`,
-    powerShell: `irm ${shellArgument(powerShellScript)} | iex`,
+    powerShell: `irm -MaximumRedirection 0 ${shellArgument(powerShellScript)} | iex`,
   };
 }
 

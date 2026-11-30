@@ -26,7 +26,8 @@ describe("localExecutorDeployment", () => {
     );
     expect(deployment.installCommands).toEqual({
       unix: "curl --proto '=https' --tlsv1.2 -fsSL 'https://app.example.com/local-pc/install.sh' | sh",
-      powerShell: "irm 'https://app.example.com/local-pc/install.ps1' | iex",
+      powerShell:
+        "irm -MaximumRedirection 0 'https://app.example.com/local-pc/install.ps1' | iex",
     });
   });
 
@@ -48,7 +49,7 @@ describe("localExecutorDeployment", () => {
     (origin) => {
       expect(localExecutorDeployment("/api", origin).installCommands).toEqual({
         unix: `curl -fsSL '${origin}/local-pc/install.sh' | sh`,
-        powerShell: `irm '${origin}/local-pc/install.ps1' | iex`,
+        powerShell: `irm -MaximumRedirection 0 '${origin}/local-pc/install.ps1' | iex`,
       });
     },
   );

@@ -9,7 +9,7 @@ import { RefreshIcon, ComputerIcon } from "@hugeicons/core-free-icons";
 import { useLocalExecutorSetup } from "./useLocalExecutorSetup";
 
 const MANUAL_INSTALL_URL =
-  "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha";
+  "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx";
 const HTTPS_NEEDED =
   "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.";
 
