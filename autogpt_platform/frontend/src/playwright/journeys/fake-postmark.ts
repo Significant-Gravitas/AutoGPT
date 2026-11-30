@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { isLocalStack } from "./journey-user";
+import { expect, type Page, test } from "@playwright/test";
+import { authHeaders, isLocalStack } from "./journey-user";
 
 /**
  * The journeys stack's Postmark is a fake in the scripted_model service
@@ -163,6 +163,48 @@ export function emailLink(email: CapturedEmail, pattern: RegExp) {
     `links matching ${pattern} in the HTML of "${email.subject}"`,
   ).toEqual(inText);
   return inText[0];
+}
+
+// Better Auth's verification email (backend/notifications/auth.py) and its
+// link, /api/auth/verify-email?token=…
+const VERIFY_SUBJECT = "Verify your AutoGPT Platform email";
+const VERIFY_LINK = /\/api\/auth\/verify-email\?/;
+
+/**
+ * Asks for the verification email a signed-in user can, and opens its link.
+ * Product email, such as an alert, goes only to an address its owner has
+ * verified.
+ */
+export async function verifyAddress(page: Page, email: string) {
+  const response = await page.request.post(
+    "/api/auth/send-verification-email",
+    { headers: authHeaders(), data: { email, callbackURL: "/home" } },
+  );
+  expect(
+    response.ok(),
+    `asking for a verification email: ${response.status()}`,
+  ).toBe(true);
+  const [message] = await waitForEmails(email, 1, {
+    matching: (sent) => sent.subject === VERIFY_SUBJECT,
+  });
+  await page.goto(emailLink(message, VERIFY_LINK));
+  await expect(page).toHaveURL(/\/home$/);
+  expect(
+    await isEmailVerified(page),
+    "the address once its verification link is opened",
+  ).toBe(true);
+}
+
+/** Read past the session cookie cache, which keeps the user as they signed in. */
+export async function isEmailVerified(page: Page) {
+  const response = await page.request.get("/api/auth/get-session", {
+    params: { disableCookieCache: "true" },
+  });
+  expect(response.ok(), `reading the session: ${response.status()}`).toBe(true);
+  const session = (await response.json()) as {
+    user?: { emailVerified?: boolean };
+  } | null;
+  return session?.user?.emailVerified;
 }
 
 const URL_IN_TEXT = /https?:\/\/[^\s<>"')\]]+/g;

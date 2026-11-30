@@ -477,7 +477,15 @@ await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
 - `forgetCapturedEmails(address)` empties the address's inbox.
 - **Product email** (Marketplace reviews, Alerts, Briefings) goes only to an
   address its owner has verified, on a plan: journey users have one; verify
-  the address the way `verifyAddress` in `email-journey.spec.ts` does.
+  the address with `verifyAddress(page, email)`.
+- **An Alert waits out a ten-minute debounce** (`ALERT_DEBOUNCE` in
+  `backend/notifications/alerts.py`) before the alert engine's once-a-minute
+  pass emails it, far longer than a journey can wait.
+  `endTheAlertDebounce` (`skip-alerts.ts`) moves a schedule's pending
+  skipped-runs alert back past it, in the stack's database, so the next pass
+  decides about it; then give the email `timeout: ALERT_EMAIL_TIMEOUT_MS`.
+  The engine compares that time with the schedule's runs, so do it only for
+  a schedule that hasn't run.
 - An absence ("no email once it's switched off") needs a sign that the
   sender has worked past it, and none is exact: a skipped notification
   leaves no trace, and the notification queue runs ten handlers at once, so
@@ -488,7 +496,8 @@ await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
 
 They skip against a deployed app, whose email is real.
 `email-journey.spec.ts` checks a password reset and a Marketplace review's
-email this way.
+email this way, and `schedules-journey.spec.ts` a schedule's skipped-runs
+alert.
 
 ### Calling an MCP server: the fake MCP server
 
@@ -562,6 +571,12 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   listings, which stay on that stack. The role is taken back at teardown, but
   tokens already issued keep it until they expire, within an hour
   (`admin-role.ts`). Without the variable, that journey skips.
+- The schedules journey's out-of-credits test makes a temporary admin too, to
+  take the credits of a user it signs up for the purpose, never a reused
+  account. It is pinned to #17497, so it fails on every run, and each
+  failure's trace keeps that admin's password and session; until #17497 is
+  fixed it runs against a local stack only. It also skips where credits are
+  off (`ENABLE_CREDIT`).
 
 ## In CI
 
