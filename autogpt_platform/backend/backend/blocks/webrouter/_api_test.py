@@ -68,20 +68,28 @@ async def test_block_requests_do_not_use_environment_credentials(
         )
 
     transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(
-        httpx.AsyncClient, "_transport_for_url", lambda self, url: transport
-    )
-    if method == "search":
-        block = WebRouterSearchBlock()
-        outputs = {k: v async for k, v in block.run(block.Input(query="example"))}
-    else:
-        extract_block = WebRouterExtractBlock()
-        outputs = {
-            k: v
-            async for k, v in extract_block.run(
-                extract_block.Input(urls=["https://example.com"])
-            )
-        }
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            httpx.AsyncClient, "_transport_for_url", lambda self, url: transport
+        )
+        if method == "search":
+            block = WebRouterSearchBlock()
+            outputs = {k: v async for k, v in block.run(block.Input(query="example"))}
+        else:
+            extract_block = WebRouterExtractBlock()
+            outputs = {
+                k: v
+                async for k, v in extract_block.run(
+                    extract_block.Input(urls=["https://example.com"])
+                )
+            }
     assert outputs["provider"] == "nimble"
     assert outputs["results"]
     assert len(requests) == 1
+
+    cleanup_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": {"result": []}})
+    )
+    async with httpx.AsyncClient(transport=cleanup_transport) as cleanup_client:
+        response = await cleanup_client.post("https://cleanup.example/query")
+    assert response.json() == {"data": {"result": []}}
