@@ -179,6 +179,7 @@ from backend.copilot.tools.e2b_sandbox import (
     get_or_create_sandbox,
     pause_sandbox_direct,
 )
+from backend.copilot.tools.page_suggestion import build_page_suggestion_notice
 from backend.copilot.tools.render_ui import RENDER_UI_TOOL, shows_cards
 from backend.copilot.tools.seen_capabilities import build_seen_capabilities_notice
 from backend.copilot.tools.session_context import build_session_context
@@ -2657,6 +2658,9 @@ async def stream_chat_completion_baseline(
         # _maybe_prepend_seen_capabilities in sdk/service.py.
         _prepend_skills_notice_to_current_message(
             openai_messages, build_seen_capabilities_notice(session)
+        )
+        _prepend_skills_notice_to_current_message(
+            openai_messages, await build_page_suggestion_notice(user_id, session)
         )
 
     # Append user message to transcript.

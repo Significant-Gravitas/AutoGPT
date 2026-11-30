@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { axisText } from "../helpers";
+import { axisText, valueText } from "../helpers";
 
 test.each([
   [10000, "$", "$10K"],
@@ -11,4 +11,13 @@ test.each([
   [1500000, "kg", "1.5M kg"],
 ])("%s with %s reads %s", (value, unit, shown) => {
   expect(axisText(value, unit)).toBe(shown);
+});
+
+test.each([
+  [10000, "$", "$10,000"],
+  [1234.567, null, "1,234.57"],
+  [40, "%", "40%"],
+  [12.5, "h", "12.5 h"],
+])("a tooltip shows %s with %s as %s", (value, unit, shown) => {
+  expect(valueText(value, unit)).toBe(shown);
 });
