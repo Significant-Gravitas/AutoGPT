@@ -27,6 +27,7 @@ import importlib.util
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -518,6 +519,8 @@ class Computer:
         self.runs_on("Linux", "x86_64")
         self.stand_in("curl", _STAND_IN_CURL)
         self.process = 0
+        # How long a run of the script may take, in seconds.
+        self.patience = 120.0
 
     @property
     def base(self) -> Path:
@@ -595,9 +598,20 @@ class Computer:
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            # A group of its own, so that it can be ended with whatever it
+            # started.
+            start_new_session=True,
         )
         self.process = process.pid
-        out, err = process.communicate(timeout=120)
+        try:
+            out, err = process.communicate(timeout=self.patience)
+        except subprocess.TimeoutExpired:
+            # Left running, it would go on writing into this test's folders
+            # while the next tests run. communicate() returns once every
+            # program that held its pipes has gone.
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            raise
         return subprocess.CompletedProcess(process.args, process.returncode, out, err)
 
     def installed(self, archive: Path, **settings: str | None) -> subprocess.CompletedProcess[str]:
@@ -641,6 +655,29 @@ class Computer:
 @pytest.fixture
 def computer(tmp_path: Path) -> Computer:
     return Computer(tmp_path)
+
+
+@posix
+def test_a_run_that_outlasts_the_tests_patience_is_ended_with_what_it_started(
+    computer: Computer,
+) -> None:
+    """A run left going would write into the test's folders, and hold the
+    test's pipes, long after the test had failed."""
+    # A download that never ends.
+    computer.stand_in("curl", "exec sleep 600")
+    computer.patience = 3.0
+    began = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        computer.install(script=computer.pinning(_archive(computer.release)))
+
+    # The run's pipes were read to their end, which comes only once the
+    # download that held them has gone as well. Left alone it had ten
+    # minutes to go.
+    assert time.monotonic() - began < 60
+    # The installer itself is gone, and collected.
+    with pytest.raises(ProcessLookupError):
+        os.kill(computer.process, 0)
 
 
 def _refused(run: subprocess.CompletedProcess[str], why: str) -> None:
