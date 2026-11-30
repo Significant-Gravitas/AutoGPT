@@ -9,7 +9,9 @@ the machine it runs on, and a `.sha256` file beside it. The archive holds
 one folder, `autogpt-shim/`, with the program and everything it runs on,
 computer use's driver included. scripts/check_standalone.py proves a build.
 
-It needs uv on PATH and nothing else. uv makes the build's environment: a
+It needs uv on PATH. On Linux PyInstaller also runs `objdump` and `objcopy`
+(the binutils package) and `ldd` (which comes with the C library): a bare
+container image may lack the first two. uv makes the build's environment: a
 Python it downloads and checks itself, the packages
 packaging/standalone/requirements.txt pins by hash, and this package. Then
 PyInstaller, inside that environment, puts them in the folder
