@@ -4,6 +4,7 @@ interview, and what each returns there. Other chats are unchanged."""
 import asyncio
 import threading
 import time
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1102,7 +1103,14 @@ def test_a_host_in_a_long_reply_is_still_found():
 def test_a_rows_hosts_are_read_once_however_often_the_interview_looks():
     session = _interview()
     session.messages.insert(
-        0, ChatMessage(role="assistant", content="See candles.example.com today.")
+        0,
+        ChatMessage(
+            id="reply-1",
+            role="assistant",
+            content="See candles.example.com today.",
+            sequence=1,
+            created_at=datetime(2026, 1, 2, 3, 4, 5, 260000, tzinfo=timezone.utc),
+        ),
     )
     interview_lookups._hosts_in_text.cache_clear()
 
@@ -1113,6 +1121,8 @@ def test_a_rows_hosts_are_read_once_however_often_the_interview_looks():
     read = interview_lookups._hosts_in_text.cache_info()
     assert read.misses == 1
     assert read.hits >= 2
+    # The row's time holds no host, so it takes no place among those kept.
+    assert read.currsize == 1
 
 
 def test_a_long_interview_of_hyphenated_text_is_scanned_quickly():

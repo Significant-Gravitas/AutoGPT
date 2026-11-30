@@ -222,7 +222,9 @@ def _hosts_in_text(text: str) -> frozenset[str]:
 def _hosts_in(message: ChatMessage) -> set[str]:
     hosts: set[str] = set()
     for text in _strings(message.model_dump(mode="json")):
-        if "." in text or "%" in text:
+        # Only a string that can hold a host is read, or kept: a row's time
+        # and its ids hold none.
+        if "%" in text or _HAS_ENDING_RE.search(text):
             hosts |= _hosts_in_text(text)
     return hosts
 
