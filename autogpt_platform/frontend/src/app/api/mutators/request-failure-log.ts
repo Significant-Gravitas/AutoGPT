@@ -125,6 +125,10 @@ interface ExpectedAnswer {
   detail: string;
 }
 
+// The parts route's refusal of a part whose take was thrown away. The upload
+// queue matches the same detail, so only this answer is read as a discard.
+export const DISCARDED_RECORDING_DETAIL = "This recording was discarded";
+
 // One feature's answers that it asks for and handles, each named by route,
 // status and the server's detail. The same status elsewhere, or another
 // detail on the route, is still reported.
@@ -137,7 +141,7 @@ const EXPECTED_ANSWERS: ExpectedAnswer[] = [
     method: "POST",
     route: "/api/onboarding/brain-dump/parts",
     status: 409,
-    detail: "This recording was discarded",
+    detail: DISCARDED_RECORDING_DETAIL,
   },
 ];
 

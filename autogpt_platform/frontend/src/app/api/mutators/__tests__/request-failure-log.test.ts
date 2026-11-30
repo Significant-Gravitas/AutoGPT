@@ -90,10 +90,13 @@ function partRefusalDetails() {
     ),
     "utf8",
   );
-  const handler = routes.slice(
-    routes.indexOf("async def upload_brain_dump_part"),
-    routes.indexOf('@router.post("/finalize"'),
+  const start = routes.indexOf("async def upload_brain_dump_part");
+  const end = routes.indexOf('@router.post("/finalize"');
+  expect(start, "upload_brain_dump_part in routes.py").toBeGreaterThanOrEqual(
+    0,
   );
+  expect(end, "the /finalize route after it").toBeGreaterThan(start);
+  const handler = routes.slice(start, end);
   return Array.from(
     handler.matchAll(/status_code=409,\s*detail="([^"]+)"/g),
     (match) => match[1],

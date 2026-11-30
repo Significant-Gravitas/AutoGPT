@@ -1075,11 +1075,16 @@ describe("onboarding brain dump — a part still on its way when the take is thr
       expect(partRefusalsLeftAsBreadcrumbs()).toHaveLength(1),
     );
     await waitFor(() => expect(parts.accepted).toHaveLength(1));
-    const send = screen.getByRole("button", { name: "Send recording" });
     await waitFor(() =>
-      expect(send.getAttribute("aria-disabled")).toBe("false"),
+      expect(
+        screen
+          .getByRole("button", { name: "Send recording" })
+          .getAttribute("aria-disabled"),
+      ).toBe("false"),
     );
-    await userEvent.click(send);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Send recording" }),
+    );
 
     expect(await screen.findByTestId("step-plan")).toBeDefined();
     const sent = (finalized[0] as { recording_id: string }).recording_id;
@@ -1165,6 +1170,22 @@ describe("onboarding brain dump — a part still on its way when the take is thr
     // Sending tried the part again; the take is still reported once.
     expect(attempts.length).toBeGreaterThan(1);
     expect(partRefusalsReported()).toEqual([TAKE_DISCARDED_WHILE_RECORDING]);
+  });
+
+  it("reports another 409 on a part as a failed request, not as a discarded take", async () => {
+    server.use(
+      http.post("/api/proxy/api/onboarding/brain-dump/parts", () =>
+        HttpResponse.json(
+          { detail: "Another conflict on this part" },
+          { status: 409 },
+        ),
+      ),
+    );
+    await pressTalk();
+    await waitFor(() => expect(partRefusalsReported()).toContain(PART_REFUSED));
+    expect(partRefusalsReported()).not.toContain(
+      TAKE_DISCARDED_WHILE_RECORDING,
+    );
   });
 });
 

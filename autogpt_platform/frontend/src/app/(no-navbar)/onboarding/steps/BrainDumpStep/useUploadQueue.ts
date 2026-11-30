@@ -7,6 +7,7 @@
 // the queue until the browser says it is back.
 
 import { uploadBrainDumpPart } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import { DISCARDED_RECORDING_DETAIL } from "@/app/api/mutators/request-failure-log";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import * as Sentry from "@sentry/nextjs";
 import { useEffect, useRef, useState } from "react";
@@ -204,7 +205,11 @@ async function uploadWithRetries(
 
 // The parts route answers 409 only for a part of a discarded take.
 function isDiscardedRefusal(error: unknown) {
-  return error instanceof ApiError && error.status === 409;
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    error.message === DISCARDED_RECORDING_DETAIL
+  );
 }
 
 function isPermanentFailure(error: unknown) {
