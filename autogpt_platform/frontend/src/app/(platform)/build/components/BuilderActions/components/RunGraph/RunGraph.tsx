@@ -33,6 +33,11 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
   );
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
+  const runLabel = isLoading
+    ? "Processing..."
+    : isGraphRunning
+      ? "Stop workflow"
+      : "Run workflow";
 
   // Determine which icon to show with proper animation
   const renderIcon = () => {
@@ -59,6 +64,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
               size="icon"
               variant="ghost"
               tone="quiet-warning"
+              aria-label="Simulate workflow"
               data-id="simulate-graph-button"
               onClick={() => void handleRunGraph({ dryRun: true })}
               disabled={!flowID || isLoading}
@@ -83,6 +89,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
           <Button
             size="icon"
             variant={isGraphRunning ? "destructive" : "primary"}
+            aria-label={runLabel}
             data-id={isGraphRunning ? "stop-graph-button" : "run-graph-button"}
             onClick={
               isGraphRunning ? handleStopGraph : () => void handleRunGraph()
@@ -93,13 +100,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             {renderIcon()}
           </Button>
         </TooltipTrigger>
-        <TooltipContent>
-          {isLoading
-            ? "Processing..."
-            : isGraphRunning
-              ? "Stop workflow"
-              : "Run workflow"}
-        </TooltipContent>
+        <TooltipContent>{runLabel}</TooltipContent>
       </Tooltip>
       <RunInputDialog
         isOpen={openRunInputDialog}
