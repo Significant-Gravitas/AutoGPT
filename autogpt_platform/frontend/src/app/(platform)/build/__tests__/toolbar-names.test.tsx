@@ -179,12 +179,17 @@ function renderSavedWorkflow() {
   );
 }
 
+// Waits that span the workflow's requests get room for a slow CI runner
+const LOAD_WAIT = { timeout: 10_000 };
+
 // Once the workflow has loaded, Run is enabled
 async function findRunButton() {
-  const run = await screen.findByRole("button", { name: "Run workflow" });
-  await waitFor(() => expect(run).toHaveProperty("disabled", false), {
-    timeout: 10_000,
-  });
+  const run = await screen.findByRole(
+    "button",
+    { name: "Run workflow" },
+    LOAD_WAIT,
+  );
+  await waitFor(() => expect(run).toHaveProperty("disabled", false), LOAD_WAIT);
   return run;
 }
 
