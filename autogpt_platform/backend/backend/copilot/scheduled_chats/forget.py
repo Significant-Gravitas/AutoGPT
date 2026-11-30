@@ -1,6 +1,7 @@
 """Dropping a scheduled chat's failure streak once its owner deletes it or
 switches it off, and withdrawing its pause alert; ending a routine's pause
-once it is switched on again, and taking a deleted job off its routine.
+once it is switched on again, telling its thread as Resume does, and taking a
+deleted job off its routine.
 
 Apart from ``service`` and ``alerts`` so the routines layer and the copilot's
 own tools can call it: both reach the copilot's tools, and the tools reach the
@@ -13,6 +14,8 @@ from prisma.models import ExpertRoutine, ScheduledChatStreak
 from prisma.types import ExpertRoutineWhereInput
 
 from backend.api.features.experts.routine_jobs import take_job_off_routine
+from backend.copilot.scheduled_chats.failure_notices import resumed_notice
+from backend.copilot.scheduled_chats.notices import post_notice
 from backend.data.alerts import resolve_alert_condition
 
 logger = logging.getLogger(__name__)
@@ -80,17 +83,53 @@ async def end_routine_pause(user_id: str, routine_id: str) -> None:
     """A routine switched on again runs on new jobs, which fire whatever its
     failure streak says, so a pause it left is over, as Resume ends one. Kept,
     it would stay listed as paused, under Needs you, until a run cleared it,
-    and its alert could still email that the routine had stopped. A streak
-    that only told its owner stays: the next run decides it."""
-    ended = await ScheduledChatStreak.prisma().delete_many(
+    and its alert could still email that the routine had stopped. Its thread
+    is told too, as Resume tells it, or the last card there would still say it
+    stopped and offer to resume it. A streak that only told its owner stays:
+    the next run decides it."""
+    paused = await ScheduledChatStreak.prisma().find_first(
         where={
             "userId": user_id,
             "scheduleKey": routine_id,
             "NOT": [{"pausedAt": None}],
         }
     )
-    if ended:
-        await resolve_alert(user_id, routine_id)
+    if paused is None:
+        return
+    # Only while it is still paused: a Resume that got there first ended the
+    # pause, and told the thread, itself.
+    ended = await ScheduledChatStreak.prisma().delete_many(
+        where={"id": paused.id, "NOT": [{"pausedAt": None}]}
+    )
+    if not ended:
+        return
+    await resolve_alert(user_id, routine_id)
+    await tell_resumed(user_id, routine_id, paused)
+
+
+async def tell_resumed(
+    user_id: str, schedule_key: str, streak: ScheduledChatStreak
+) -> None:
+    """Say in the chat's thread, below the card that said it stopped, that the
+    pause *streak* recorded is over. Best effort: the chat runs again either
+    way. The note's id is the streak's, so a second telling writes nothing."""
+    if streak.sessionId is None:
+        return
+    try:
+        await post_notice(
+            resumed_notice(title=streak.title, streak_id=streak.id),
+            user_id=user_id,
+            schedule_key=schedule_key,
+            title=streak.title,
+            session_id=streak.sessionId,
+            expert_id=None,
+        )
+    except Exception:
+        logger.warning(
+            "Could not post the resumed note for scheduled chat %s",
+            schedule_key,
+            exc_info=True,
+        )
 
 
 async def forget_routine(user_id: str, routine_id: str) -> None:

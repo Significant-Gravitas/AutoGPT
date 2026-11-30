@@ -162,6 +162,8 @@ async def take_job_off_routine(
         scope, value = _BY_OWNER, owner_id
     else:
         raise ValueError("Name the routine or its owner.")
+    # query_raw, though it writes: the rows RETURNING gives back are how a
+    # caller learns what each routine has left. execute_raw keeps only a count.
     return await query_raw_with_schema(
         _take_job_off_sql(scope), schedule_id, value, model=RoutineJobs
     )

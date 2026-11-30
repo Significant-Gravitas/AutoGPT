@@ -23,9 +23,12 @@ from backend.copilot.scheduled_chats.failure_notices import (
     failing_notice,
     pause_summary,
     paused_notice,
-    resumed_notice,
 )
-from backend.copilot.scheduled_chats.forget import owned_routines, resolve_alert
+from backend.copilot.scheduled_chats.forget import (
+    owned_routines,
+    resolve_alert,
+    tell_resumed,
+)
 from backend.copilot.scheduled_chats.jobs import (
     jobs_paused,
     pause_jobs,
@@ -150,22 +153,7 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
     await resume_jobs(user_id, row.scheduleIds)
     await ScheduledChatStreak.prisma().delete(where={"id": row.id})
     await resolve_alert(user_id, schedule_key)
-    if row.sessionId is not None:
-        try:
-            await post_notice(
-                resumed_notice(title=row.title, streak_id=row.id),
-                user_id=user_id,
-                schedule_key=schedule_key,
-                title=row.title,
-                session_id=row.sessionId,
-                expert_id=None,
-            )
-        except Exception:
-            logger.warning(
-                "Could not post the resumed note for scheduled chat %s",
-                schedule_key,
-                exc_info=True,
-            )
+    await tell_resumed(user_id, schedule_key, row)
     return True
 
 
