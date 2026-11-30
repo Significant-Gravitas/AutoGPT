@@ -1015,6 +1015,40 @@ def test_an_update_moves_the_command_and_keeps_the_build_it_named(computer: Comp
 
 
 @posix
+def test_a_build_another_run_moved_the_command_to_is_not_removed(computer: Computer) -> None:
+    """Two updates to different builds that overlap. Each keeps its own
+    build and the one the command named when it started, and the other's
+    is neither. So the command is read again before a build is removed,
+    and the one it names then stays."""
+    first, second, third = (
+        _archive(computer.folder / label, label) for label in ("first", "second", "third")
+    )
+    computer.installed(first)
+    theirs = computer.build(third)
+    # The other run puts its build in place and moves the command to it,
+    # straight after this run has moved the command to its own.
+    mv = _real("mv")
+    computer.stand_in(
+        "mv",
+        f'{mv} "$@" || exit\n'
+        'if [ "$1" = -f ]; then\n'
+        f'    mkdir -p "{theirs}" && tar -xzf "{third}" -C "{theirs}" &&\n'
+        f'        ln -s "{theirs}/autogpt-shim/autogpt-shim" "{computer.link}.theirs" &&\n'
+        f'        {mv} -f "{computer.link}.theirs" "{computer.link}"\n'
+        "fi",
+    )
+
+    computer.installed(second)
+
+    assert os.readlink(computer.link) == str(theirs / "autogpt-shim" / "autogpt-shim")
+    assert computer.says() == f"autogpt-shim {VERSION} (third)"
+    assert computer.builds() == sorted(
+        build.name for build in (computer.build(first), computer.build(second), theirs)
+    )
+    assert sorted(path.name for path in computer.commands.iterdir()) == ["autogpt-shim"]
+
+
+@posix
 def test_going_back_to_a_build_that_is_still_there_unpacks_nothing(computer: Computer) -> None:
     first, second = (_archive(computer.folder / label, label) for label in ("first", "second"))
     computer.installed(first)

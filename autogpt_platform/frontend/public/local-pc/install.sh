@@ -318,6 +318,18 @@ place_build() {
     fi
 }
 
+named_build() {
+    # The folder, by its name under $builds, of the build $link names now.
+    # Nothing where it names none of them.
+    names=$(readlink "$link" 2>/dev/null || true)
+    case "$names" in
+        "$builds"/?*/autogpt-shim/autogpt-shim)
+            names=${names#"$builds"/}
+            printf '%s\n' "${names%%/*}"
+            ;;
+    esac
+}
+
 point_command() {
     # Makes $link name this build, and removes the builds no shim can be
     # running from.
@@ -336,12 +348,16 @@ point_command() {
     new_link=''
     moved=yes
     # The build the command named until now stays, since a shim may still
-    # be running from it. The ones before it go.
+    # be running from it. The ones before it go, but never the one the
+    # command names: it is read again at each, since another run may have
+    # moved the command to a build of its own after this one did.
     for other in "$builds"/*; do
         case "${other##*/}" in
-            "${build##*/}" | "$previous") ;;
-            *) rm -rf "$other" 2>/dev/null || true ;;
+            "${build##*/}" | "$previous") continue ;;
         esac
+        if [ "${other##*/}" != "$(named_build)" ]; then
+            rm -rf "$other" 2>/dev/null || true
+        fi
     done
 }
 
