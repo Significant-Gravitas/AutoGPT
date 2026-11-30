@@ -25,8 +25,8 @@ in `HELLO.capabilities` and the platform degrades gracefully.
 | Ubuntu / Debian | arm64 | **Tier 2** | Same code path; not all hardware features tested. |
 | Fedora 39+ / RHEL 9+ | x86_64 | **Tier 2** | Same code path as Ubuntu. Wayland is the default; computer use goes through XWayland. |
 | WSL2 (Ubuntu/Debian on Windows) | x86_64 | **Tier 2** | Treated as Linux. `/mnt/c/...` paths work but cross the Windows/Linux permission boundary; see [WSL2 section](#wsl2). No computer use (no display). |
-| Windows on ARM | arm64 | **Best-effort** | Untested. Python 3.11+ runs natively; cua-driver ships a `win_arm64` wheel. |
-| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via the install script, which has a build for musl as well as glibc (run on Alpine), or via pipx. cua-driver ships no wheel for musl, so no computer use on Alpine. Keychain backend depends on installed Secret Service implementation. |
+| Windows on ARM | arm64 | **Best-effort** | Untested. Python 3.11+ runs natively; cua-driver ships a `win_arm64` wheel. The install script has no build for it and points to pipx. |
+| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via the install script on a distro with glibc 2.28 or later, or via pipx. Where the script's build doesn't start, the script says so, changes nothing and points to pipx. Alpine has musl, for which there is no build: the script sends it to pipx, and cua-driver ships no wheel for musl, so no computer use there. Keychain backend depends on installed Secret Service implementation. |
 | FreeBSD, OpenBSD, illumos | any | **Unsupported** | Out of scope. |
 
 **Tier definitions**:
