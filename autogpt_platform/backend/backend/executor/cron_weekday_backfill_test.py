@@ -388,7 +388,13 @@ def _add_graph(store, cron: str, trigger: CronTrigger, next_run_time=_UNSET) -> 
 
 
 def _add(
-    store, trigger, kwargs: dict, job_id: str, *, func=execute_graph, next_run_time=_UNSET
+    store,
+    trigger,
+    kwargs: dict,
+    job_id: str,
+    *,
+    func=execute_graph,
+    next_run_time=_UNSET,
 ) -> str:
     if next_run_time is _UNSET:
         next_run_time = trigger.get_next_fire_time(None, NOW)

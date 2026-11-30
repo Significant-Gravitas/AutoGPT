@@ -203,13 +203,16 @@ def repaired_state(state: dict[str, Any], *, now: datetime) -> dict[str, Any] | 
 def corrected_trigger(cron: str, stored: CronTrigger) -> CronTrigger | None:
     """The trigger today's code builds for *cron*, when *stored* is the one an
     older build made from it and the two fire on different weekdays."""
+    tz = stored.timezone
+    if tz is None:
+        return None
     try:
-        current = validate_cron(cron, stored.timezone)
+        current = validate_cron(cron, tz)
     except ValueError:
         return None
     current_days = _weekdays(current)
     for build in LEGACY_BUILDS:
-        legacy = _built(build, cron, stored.timezone)
+        legacy = _built(build, cron, tz)
         if (
             legacy is not None
             and _same_build(stored, legacy)
