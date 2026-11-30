@@ -77,7 +77,7 @@ from backend.copilot.pending_message_recovery import (
     restore_pending_messages,
 )
 from backend.copilot.pending_message_reconciliation import partition_pending_by_history
-from backend.copilot.provider_failure import ProviderFailure
+from backend.copilot.provider_failure import STOP_KINDS, ProviderFailure
 from backend.copilot.segments import Segment, stamp_segment
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
@@ -377,6 +377,8 @@ class _SDKLoopState:
     # error context would be silently dropped.
     stream_error_msg: str | None = None
     stream_error_code: str | None = None
+    # False for a failure no retry can clear: the card offers no Try Again.
+    stream_error_retryable: bool = True
     # A billing refusal was seen; the loop reads on only to the
     # ``ResultMessage``, which carries the usage of the rounds already served.
     provider_refused: bool = False
@@ -611,7 +613,13 @@ async def _consume_sdk_until_done(
         if isinstance(sdk_msg, AssistantMessage) and sdk_error:
             error_text = str(sdk_error)
             error_preview = str(sdk_msg.content)[:500]
-            logger.error(
+            named = _named_stop(ctx)
+            logger.log(
+                (
+                    logging.WARNING
+                    if named is not None and named.expected
+                    else logging.ERROR
+                ),
                 "[SDK] [%s] AssistantMessage has error=%s, "
                 "content_blocks=%d, content_preview=%s",
                 ctx.session_id[:12],
@@ -641,6 +649,17 @@ async def _consume_sdk_until_done(
                 )
                 raise RuntimeError("Prompt is too long")
 
+            # A failure the gateway named and no retry can clear (a spent
+            # quota, an expired login) ends the turn under its own name.
+            # Judged before the transient check, which reads its 429 as a
+            # passing glitch and relaunches the turn to ask again.
+            if named is not None:
+                loop_state.stream_error_msg = named.message
+                loop_state.stream_error_code = named.kind.value
+                loop_state.stream_error_retryable = False
+                loop_state.ended_with_stream_error = True
+                break
+
             # Intercept transient API errors (5xx, overloaded, 429,
             # socket closed, ECONNRESET) — replace the raw message with
             # a user-friendly error text and use the retryable error
@@ -666,8 +685,8 @@ async def _consume_sdk_until_done(
             # Our own gateway refusing a request is a defect on our side, so
             # its sentence is not an answer: forwarded, the turn reads as a
             # successful reply of "API Error: 409 …" and nothing retries it.
-            # Judged after the transient check, which owns a provider failure
-            # the gateway relayed.
+            # Judged after the checks above, which own a provider failure the
+            # gateway relayed.
             refusal = (
                 ctx.codex_gateway.last_refusal
                 if ctx.codex_gateway is not None
@@ -1358,6 +1377,7 @@ _EXPECTED_STOP_CODES: frozenset[str] = frozenset(
 # after it has persisted the history marker, rather than the attempt.
 _OUTER_LOOP_YIELDS_ERROR_CODES: frozenset[str] = frozenset(
     {"transient_api_error", PROVIDER_UNAVAILABLE_CODE, GATEWAY_REFUSED_CODE}
+    | {kind.value for kind in STOP_KINDS}
 )
 
 
@@ -1822,6 +1842,18 @@ def _provider_failure_for(ctx: "_StreamContext") -> ProviderFailure | None:
     """
     gateway = ctx.codex_gateway
     return gateway.last_failure if gateway is not None else None
+
+
+def _named_stop(ctx: "_StreamContext") -> ProviderFailure | None:
+    """The gateway's named failure, when no retry can clear it.
+
+    Read before anything that retries an attempt. By the time a spent quota
+    or an expired login reaches the CLI's error text it reads like a passing
+    glitch, a 429 or "rate limit", and a retry only asks again for something
+    that won't change for hours or days.
+    """
+    failure = _provider_failure_for(ctx)
+    return None if failure is None or failure.retryable else failure
 
 
 def _is_error_marker(msg: ChatMessage) -> bool:
@@ -4652,6 +4684,7 @@ async def _run_stream_attempt(
             "Stream error handled",
             error_msg=loop_state.stream_error_msg,
             code=loop_state.stream_error_code,
+            retryable=loop_state.stream_error_retryable,
             already_yielded=(
                 loop_state.stream_error_code not in _OUTER_LOOP_YIELDS_ERROR_CODES
             ),
@@ -6912,6 +6945,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     transcript_snap,
                     pre_attempt_msg_count,
                 )
+                # However the attempt surfaced it, a failure the gateway named
+                # and no retry or compaction can clear ends the turn as itself.
+                named = _named_stop(stream_ctx)
+                if named is not None:
+                    interrupted.handled_error = _HandledErrorInfo(
+                        error_msg=named.message,
+                        code=named.kind.value,
+                        retryable=False,
+                        already_yielded=False,
+                    )
+                    skip_transcript_upload = True
+                    ended_with_stream_error = True
+                    break
                 if events_yielded > 0:
                     # Events were already sent to the frontend and cannot be
                     # unsent.  Retrying would produce duplicate/inconsistent
@@ -7030,6 +7076,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     and interrupted.handled_error.already_yielded
                 )
                 if not already_yielded:
+                    # A turn that stopped on the gateway's named failure sends
+                    # the envelope just ahead of the error it explains, as an
+                    # attempt's own error does.
+                    if (
+                        provider_failure is not None
+                        and failure.code == provider_failure.kind.value
+                    ):
+                        yield StreamProviderFailure(failure=provider_failure.as_part())
                     yield StreamError(errorText=failure.display_msg, code=failure.code)
 
         # Copy token usage from retry state to outer-scope accumulators

@@ -7,6 +7,7 @@ from enum import Enum
 from types import TracebackType
 from typing import Any
 
+from openai import RateLimitError
 from pydantic import BaseModel, ConfigDict, SecretStr
 from sentry_sdk._init_implementation import init as _sentry_init
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
@@ -585,6 +586,22 @@ def _is_internal_service_auth_error(exc_value: BaseException | None) -> bool:
     )
 
 
+def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
+    """A ChatGPT plan whose quota is spent: the person's own state, not ours.
+
+    Sentry's OpenAI integration captures it as unhandled inside
+    ``responses.create`` before the Codex gateway has even seen it
+    (AUTOGPT-SERVER-9RQ). Only ChatGPT's own ``usage_limit_reached`` is
+    dropped: any other rate limit, the platform key's ``insufficient_quota``
+    included, still reaches Sentry.
+    """
+    if not isinstance(exc_value, RateLimitError):
+        return False
+    body = exc_value.body
+    error = body.get("error", body) if isinstance(body, dict) else None
+    return isinstance(error, dict) and error.get("type") == "usage_limit_reached"
+
+
 def _before_send(event, hint):
     """Filter out expected/transient errors from Sentry to reduce noise."""
     internal_auth_error = False
@@ -622,6 +639,11 @@ def _before_send(event, hint):
         # Expected business logic — exhausted wallet, or a plan that does
         # not include the feature. Neither is a platform bug.
         if get_execution_failure_reason(exc_value) is not None:
+            return None
+
+        # A ChatGPT plan's spent quota, which the Codex gateway names and
+        # tells the person about.
+        if _is_spent_chatgpt_quota(exc_value):
             return None
 
         # Expected security check — blocked IP access
