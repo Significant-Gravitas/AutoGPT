@@ -166,9 +166,7 @@ async def test_run_eval_reports_which_model_produced_the_transcript(
         transcription,
         "transcribe",
         AsyncMock(
-            return_value=TranscriptionResult(
-                text="the quick brown fox", model=fallback
-            )
+            return_value=TranscriptionResult(text="the quick brown fox", model=fallback)
         ),
     )
 
