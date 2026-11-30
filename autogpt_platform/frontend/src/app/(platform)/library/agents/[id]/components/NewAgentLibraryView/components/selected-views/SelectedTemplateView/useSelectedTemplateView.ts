@@ -16,7 +16,12 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { withCalendarDates } from "../../modals/RunAgentInputs/helpers";
+import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  withCalendarDates,
+  withNumbersRead,
+} from "../../modals/RunAgentInputs/helpers";
 import {
   mergePresetInputs,
   splitPresetInputs,
@@ -129,10 +134,29 @@ export function useSelectedTemplateView({
     },
   });
 
+  // The inputs to store or send, each number read from its text; null, once
+  // the user is asked for it, if a required number was left empty.
+  function readInputs() {
+    const missing = [
+      ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+    ];
+    if (missing.length > 0) {
+      toast(missingInputsToast(missing));
+      return null;
+    }
+    return mergePresetInputs({
+      inputs: withNumbersRead(inputSchema, inputs),
+      triggerConfig: withNumbersRead(triggerConfigSchema, triggerConfig),
+      maskKey,
+    });
+  }
+
   function handleSaveChanges() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    const storedInputs = readInputs();
+    if (!storedInputs) return;
 
     const updateData: LibraryAgentPresetUpdatable = {};
     if (name !== (query.data.name || "")) {
@@ -164,7 +188,8 @@ export function useSelectedTemplateView({
   function handleStartTask() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    const storedInputs = readInputs();
+    if (!storedInputs) return;
 
     const inputsChanged =
       JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});

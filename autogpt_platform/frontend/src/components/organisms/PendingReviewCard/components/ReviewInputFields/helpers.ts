@@ -1,4 +1,9 @@
-import type { BlockIOSubSchema } from "@/lib/autogpt-server-api/types";
+import { parseNumberInput } from "@/lib/integer-input";
+import {
+  type BlockIOSubSchema,
+  DataType,
+  resolveDataType,
+} from "@/lib/autogpt-server-api/types";
 import { beautifyString } from "@/lib/utils";
 
 type Schema = Record<string, unknown>;
@@ -64,6 +69,14 @@ function toField(key: string, value: unknown, schema?: Schema): ReviewField {
       title: label,
     } as BlockIOSubSchema,
   };
+}
+
+/** What a field's edit puts in the payload: a number field sends its text,
+ *  and the payload holds the number it reads as, or none once emptied. */
+export function payloadValue(schema: BlockIOSubSchema, value: unknown) {
+  if (typeof value !== "string") return value;
+  if (resolveDataType(schema).type !== DataType.NUMBER) return value;
+  return parseNumberInput(value);
 }
 
 function isCredentials(key: string, value: unknown, schema?: Schema) {

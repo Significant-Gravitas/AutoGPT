@@ -26,7 +26,11 @@ import {
   useState,
 } from "react";
 import { getVisibleFields } from "../AgentInputsReadOnly/helpers";
-import { withCalendarDates } from "../RunAgentInputs/helpers";
+import {
+  missingInputsToast,
+  withCalendarDates,
+  withNumbersRead,
+} from "../RunAgentInputs/helpers";
 import { showExecutionErrorToast } from "./errorHelpers";
 import {
   getDefaultRunCredentials,
@@ -407,11 +411,7 @@ export function useAgentRunModal(
         : [],
     );
 
-    toast({
-      title: "⚠️ Missing required inputs",
-      description: `Please provide: ${allMissingFields.map((k) => `"${k}"`).join(", ")}`,
-      variant: "destructive",
-    });
+    toast(missingInputsToast(allMissingFields));
   }, [
     missingInputs,
     toast,
@@ -426,6 +426,7 @@ export function useAgentRunModal(
       notifyMissingRequirements();
       return;
     }
+    const inputs = withNumbersRead(agentInputSchema, inputValues);
 
     if (
       defaultRunType === "automatic-trigger" ||
@@ -446,8 +447,11 @@ export function useAgentRunModal(
           description: presetDescription || `Trigger for ${agent.name}`,
           graph_id: agent.graph_id,
           graph_version: agent.graph_version,
-          trigger_config: triggerConfigValues,
-          constant_inputs: inputValues,
+          trigger_config: withNumbersRead(
+            triggerConfigSchema,
+            triggerConfigValues,
+          ),
+          constant_inputs: inputs,
           agent_credentials: inputCredentials,
         },
       });
@@ -460,7 +464,7 @@ export function useAgentRunModal(
         graphId: agent.graph_id,
         graphVersion: agent.graph_version,
         data: {
-          inputs: inputValues,
+          inputs,
           credentials_inputs: validCredentials,
           source: "library",
         },
@@ -469,7 +473,9 @@ export function useAgentRunModal(
   }, [
     allRequiredInputsAreSet,
     defaultRunType,
+    agentInputSchema,
     inputValues,
+    triggerConfigSchema,
     triggerConfigValues,
     inputCredentials,
     agent,
@@ -486,13 +492,13 @@ export function useAgentRunModal(
       graphId: agent.graph_id,
       graphVersion: agent.graph_version,
       data: {
-        inputs: inputValues,
+        inputs: withNumbersRead(agentInputSchema, inputValues),
         credentials_inputs: {},
         source: "library",
         dry_run: true,
       },
     });
-  }, [agent, inputValues, executeGraphMutation]);
+  }, [agent, agentInputSchema, inputValues, executeGraphMutation]);
 
   const hasInputFields = useMemo(() => {
     return (
@@ -514,6 +520,7 @@ export function useAgentRunModal(
     handleCredentialChange,
     handleCredentialAutoSelect,
     clearedFields,
+    scheduleInputs: withNumbersRead(agentInputSchema, inputValues),
     scheduleCredentials: getScheduleCredentials({
       properties: credentialProperties,
       requiredFields: requiredCredentialFields,

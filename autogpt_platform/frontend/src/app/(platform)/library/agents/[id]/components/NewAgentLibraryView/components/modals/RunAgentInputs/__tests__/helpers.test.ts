@@ -1,6 +1,11 @@
 import type { BlockIOSubSchema } from "@/lib/autogpt-server-api/types";
 import { afterEach, describe, expect, it } from "vitest";
-import { toCalendarDate, withCalendarDates } from "../helpers";
+import {
+  emptyRequiredNumbers,
+  toCalendarDate,
+  withCalendarDates,
+  withNumbersRead,
+} from "../helpers";
 
 // Deleting TZ leaves Node in the last zone set, so restore the zone by name.
 const START_ZONE =
@@ -130,5 +135,71 @@ describe("withCalendarDates", () => {
     expect(withCalendarDates(schema, { date: value })).toStrictEqual({
       date: value,
     });
+  });
+});
+
+// A workflow's inputs as its schema has them: AgentNumberInputBlock's, an
+// optional integer with its default beside the anyOf (the second written as
+// the exact digits the API client reads it as), and two without one.
+const numbers = {
+  properties: {
+    count: {
+      anyOf: [{ type: "integer" }, { type: "null" }],
+      title: "count",
+      default: 10,
+    },
+    big: {
+      anyOf: [{ type: "integer" }, { type: "null" }],
+      title: "big",
+      default: "9007199254740993",
+    },
+    ratio: { type: "number", title: "ratio" },
+    needed: { type: "integer", title: "needed" },
+    note: { type: "string", title: "note" },
+  } as Record<string, BlockIOSubSchema>,
+  required: ["needed"],
+};
+
+describe("withNumbersRead", () => {
+  it.each([
+    { key: "count", text: "25", sent: 25 },
+    { key: "count", text: "-5", sent: -5 },
+    { key: "ratio", text: "0.5", sent: 0.5 },
+    { key: "big", text: "-9007199254740993", sent: "-9007199254740993" },
+    // Left empty: the default, or null, which keeps a template's stored
+    // number from being merged back in.
+    { key: "count", text: "", sent: 10 },
+    { key: "big", text: "", sent: "9007199254740993" },
+    { key: "ratio", text: "", sent: null },
+  ])("sends $key typed as $text as $sent", ({ key, text, sent }) => {
+    expect(withNumbersRead(numbers, { [key]: text })).toStrictEqual({
+      [key]: sent,
+    });
+  });
+
+  it("sends what the form didn't type as it is", () => {
+    const values = {
+      count: 3,
+      big: "9007199254740993",
+      note: "25",
+      unknown: "7",
+      cleared: undefined,
+    };
+
+    expect(withNumbersRead(numbers, values)).toStrictEqual(values);
+  });
+});
+
+describe("emptyRequiredNumbers", () => {
+  it.each([
+    { values: { needed: "" }, empty: ["needed"] },
+    { values: { needed: "7" }, empty: [] },
+    { values: { needed: 7 }, empty: [] },
+    // Never typed in: the form's own check, or the backend's, has it.
+    { values: {}, empty: [] },
+    // Optional: its default is sent.
+    { values: { count: "" }, empty: [] },
+  ])("finds $empty empty in $values", ({ values, empty }) => {
+    expect(emptyRequiredNumbers(numbers, values)).toStrictEqual(empty);
   });
 });

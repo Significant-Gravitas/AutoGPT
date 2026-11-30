@@ -12,7 +12,12 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { retryUnlessClientError } from "../../../helpers";
-import { withCalendarDates } from "../../modals/RunAgentInputs/helpers";
+import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  withCalendarDates,
+  withNumbersRead,
+} from "../../modals/RunAgentInputs/helpers";
 import { mergeTriggerPresetInputs, splitTriggerPresetInputs } from "./helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -122,6 +127,15 @@ export function useSelectedTriggerView({
       return;
     }
 
+    const missing = [
+      ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+    ];
+    if (missing.length > 0) {
+      toast(missingInputsToast(missing));
+      return;
+    }
+
     const updateData: LibraryAgentPresetUpdatable = {};
     if (name !== (query.data.name || "")) {
       updateData.name = name;
@@ -132,10 +146,10 @@ export function useSelectedTriggerView({
     }
 
     // Send back the stored shape, so update_triggered_preset finds the trigger
-    // config where it keeps it.
+    // config where it keeps it, with each number read from its text.
     const mergedInputs = mergeTriggerPresetInputs({
-      inputs,
-      triggerConfig,
+      inputs: withNumbersRead(inputSchema, inputs),
+      triggerConfig: withNumbersRead(triggerConfigSchema, triggerConfig),
       maskKey,
     });
 

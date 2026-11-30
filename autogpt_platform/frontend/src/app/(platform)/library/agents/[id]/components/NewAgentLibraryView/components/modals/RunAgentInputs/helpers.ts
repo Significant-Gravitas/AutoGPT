@@ -4,6 +4,7 @@ import {
   DataType,
   resolveDataType,
 } from "@/lib/autogpt-server-api/types";
+import { parseNumberInput } from "@/lib/integer-input";
 
 export function getSelectOptions(schema: BlockIOSubSchema) {
   if (!("enum" in schema) || !Array.isArray(schema.enum)) return [];
@@ -43,9 +44,10 @@ function existingDay(day: string) {
 }
 
 // The part of an object schema, such as a workflow's input schema, that names
-// its fields.
+// its fields and the ones a run needs.
 interface ObjectSchema {
   properties?: Record<string, BlockIOSubSchema>;
+  required?: unknown;
 }
 
 /**
@@ -65,7 +67,9 @@ export function withCalendarDates(
   return Object.fromEntries(
     Object.entries(values ?? {}).flatMap(
       ([key, value]): [string, unknown][] => {
-        if (!isDateField(fields, key) || isEmpty(value)) return [[key, value]];
+        if (!isFieldOf(DataType.DATE, fields, key) || isEmpty(value)) {
+          return [[key, value]];
+        }
         const day = toCalendarDate(value);
         return [[key, day || null]];
       },
@@ -73,10 +77,68 @@ export function withCalendarDates(
   );
 }
 
-function isDateField(fields: Record<string, BlockIOSubSchema>, key: string) {
+/**
+ * Inputs as they are sent. A number field keeps its text as typed, so an
+ * emptied one stays empty and a lone minus stays a minus; only here is the
+ * text read as the number it stands for (`parseNumberInput`, which keeps the
+ * exact digits of an integer a JavaScript number can't hold). A number field
+ * left empty sends its default, or null if it has none, and is never left
+ * out: what a template sends is merged over what it stores, so a number left
+ * out would come back. The form refuses a required number left empty first
+ * (`emptyRequiredNumbers`). Other values, a number a template stores among
+ * them, are sent as they are.
+ */
+export function withNumbersRead(
+  schema: ObjectSchema | null | undefined,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const fields = schema?.properties ?? {};
+  return Object.fromEntries(
+    Object.entries(values).map(([key, value]): [string, unknown] => {
+      if (typeof value !== "string" || !isFieldOf(DataType.NUMBER, fields, key))
+        return [key, value];
+      const { default: fallback } = fields[key] as { default?: unknown };
+      return [key, parseNumberInput(value) ?? fallback ?? null];
+    }),
+  );
+}
+
+/** The required number fields whose text reads as no number. */
+export function emptyRequiredNumbers(
+  schema: ObjectSchema | null | undefined,
+  values: Record<string, unknown>,
+): string[] {
+  const fields = schema?.properties ?? {};
+  const required: unknown[] = Array.isArray(schema?.required)
+    ? schema.required
+    : [];
+  return required.filter((key): key is string => {
+    if (typeof key !== "string") return false;
+    const value = values[key];
+    return (
+      typeof value === "string" &&
+      isFieldOf(DataType.NUMBER, fields, key) &&
+      parseNumberInput(value) === undefined
+    );
+  });
+}
+
+/** The toast that asks for the required inputs a form left empty. */
+export function missingInputsToast(fields: string[]) {
+  return {
+    title: "⚠️ Missing required inputs",
+    description: `Please provide: ${fields.map((field) => `"${field}"`).join(", ")}`,
+    variant: "destructive" as const,
+  };
+}
+
+function isFieldOf(
+  type: DataType,
+  fields: Record<string, BlockIOSubSchema>,
+  key: string,
+) {
   return (
-    Object.hasOwn(fields, key) &&
-    resolveDataType(fields[key]).type === DataType.DATE
+    Object.hasOwn(fields, key) && resolveDataType(fields[key]).type === type
   );
 }
 
