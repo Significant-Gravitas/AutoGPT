@@ -32,6 +32,15 @@ async def start_rule_runs() -> int:
     return len(starts)
 
 
+async def start_date_rule_runs() -> int:
+    """Start the runs date rules claimed in their owners' mornings."""
+    db = get_database_manager_async_client()
+    starts = await db.claim_date_rule_starts()
+    for start in starts:
+        await _start(start)
+    return len(starts)
+
+
 async def _start(start: RuleStart) -> None:
     db = get_database_manager_async_client()
     try:

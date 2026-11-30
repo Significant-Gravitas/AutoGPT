@@ -48,6 +48,7 @@ async def set_rule(
         fields = FieldSet(stored_fields(locked.fields))
         field = _event_field(spec, fields)
         value = _event_value(spec, field)
+        days = _event_days(spec)
         inputs = await _inputs(tx, user_id, spec.inputs, fields, workflow)
         existing = await CollectionRule.prisma(tx).find_first(
             where={"collectionId": locked.id, "name": spec.name.strip()}
@@ -58,6 +59,7 @@ async def set_rule(
             "event": spec.event,
             "field": field.name if field else None,
             "value": SafeJson(value),
+            "days": days,
             "libraryAgentId": workflow.library_agent_id,
             "inputs": SafeJson(inputs),
             "credentials": SafeJson(workflow.credentials),
@@ -141,7 +143,22 @@ def _event_field(spec: RuleSpec, fields: FieldSet) -> CollectionField | None:
         return None
     if not spec.field:
         raise CollectionError(f"A rule on {_EVENT_WORDS[spec.event]} names its field")
-    return fields.require(spec.field)
+    field = fields.require(spec.field)
+    if spec.event == "date_reached" and field.type is not FieldType.DATE:
+        raise CollectionError(f"'{field.name}' isn't a date field")
+    return field
+
+
+def _event_days(spec: RuleSpec) -> int | None:
+    if spec.event != "date_reached":
+        if spec.days is not None:
+            raise CollectionError("Only a rule on a date says how many days")
+        return None
+    if spec.days is None:
+        raise CollectionError(
+            "Say how many days before (negative) or after the date it runs, 0 for on it"
+        )
+    return spec.days
 
 
 def _event_value(spec: RuleSpec, field: CollectionField | None) -> RuleValue | None:
@@ -233,6 +250,7 @@ async def _infos(
                 "event": r.event,
                 "field": r.field,
                 "value": r.value,
+                "days": r.days,
                 "library_agent_id": r.libraryAgentId,
                 "workflow_name": names.get(r.libraryAgentId, GONE_WORKFLOW),
                 "inputs": r.inputs if isinstance(r.inputs, dict) else {},
@@ -304,4 +322,8 @@ async def _lock(tx: Any, user_id: str, ref: str) -> Collection:
     return row
 
 
-_EVENT_WORDS = {"field_changed": "a field changing", "field_set_to": "a field's value"}
+_EVENT_WORDS = {
+    "field_changed": "a field changing",
+    "field_set_to": "a field's value",
+    "date_reached": "a date",
+}

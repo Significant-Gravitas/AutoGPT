@@ -157,6 +157,7 @@ from backend.data.collections.db import (
     write_rows,
 )
 from backend.data.collections.rule_dispatch import (
+    claim_date_rule_starts,
     claim_rule_starts,
     rule_start_failed,
     rule_started,
@@ -686,6 +687,7 @@ class DatabaseManager(AppService):
     delete_rule = _(delete_rule)
     paused_rules = _(paused_rules)
     claim_rule_starts = _(claim_rule_starts)
+    claim_date_rule_starts = _(claim_date_rule_starts)
     purge_collection_trash = _(purge_collection_trash)
     rule_started = _(rule_started)
     rule_start_failed = _(rule_start_failed)
@@ -1358,6 +1360,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     delete_rule = d.delete_rule
     paused_rules = d.paused_rules
     claim_rule_starts = d.claim_rule_starts
+    claim_date_rule_starts = d.claim_date_rule_starts
     purge_collection_trash = d.purge_collection_trash
     rule_started = d.rule_started
     rule_start_failed = d.rule_start_failed
