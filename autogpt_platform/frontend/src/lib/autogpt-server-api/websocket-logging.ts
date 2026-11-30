@@ -110,7 +110,7 @@ export function logWebSocketIssue(
 }
 
 /** Keeps the auth token out of anything we report. */
-function stripQuery(url: string): string {
+export function stripQuery(url: string): string {
   const queryStart = url.indexOf("?");
   return queryStart === -1 ? url : url.slice(0, queryStart);
 }
@@ -123,6 +123,15 @@ export function isAuthenticationClose(code: number): boolean {
 // still expects it in the URL: retried, and not reported, until it updates.
 export function isTokenInURLClose(code: number): boolean {
   return code === 4001;
+}
+
+// The server asking the client to come back: its sign-in message came late,
+// the server had no room for its streams, or an account check timed out
+// (backend/api/ws_api.py, conn_manager.py). Logged below warn, since the
+// client reconnects; attempts that keep failing are reported once
+// (websocket-failed-attempts.ts).
+export function isTryAgainLaterClose(code: number): boolean {
+  return code === 1013;
 }
 
 export function logWebSocketClose(
@@ -143,6 +152,10 @@ export function logWebSocketClose(
   } else if (isTokenInURLClose(event.code)) {
     console.info(
       `[BackendAPI] WebSocket sign-in not read; retrying: ${summary}`,
+    );
+  } else if (isTryAgainLaterClose(event.code)) {
+    console.debug(
+      `[BackendAPI] WebSocket asked to try again later; reconnecting: ${summary}`,
     );
   } else {
     logWebSocketIssue(

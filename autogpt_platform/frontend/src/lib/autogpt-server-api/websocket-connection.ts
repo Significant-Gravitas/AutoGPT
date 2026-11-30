@@ -1,6 +1,7 @@
 import { getWebSocketToken } from "@/lib/auth/actions";
 import { hasWebSocketDisconnectIntent } from "@/lib/auth/helpers";
 import { environment } from "@/services/environment";
+import { FailedAttempts } from "./websocket-failed-attempts";
 import {
   describeErrorEvent,
   isAuthenticationClose,
@@ -57,6 +58,7 @@ export class BackendWebSocket {
   private stopped = false;
   private hasConnected = false;
   private retryDelay = FIRST_RETRY_DELAY_MS;
+  private failedAttempts = new FailedAttempts();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private healthyTimer: ReturnType<typeof setTimeout> | undefined;
   private resubscribedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,6 +121,7 @@ export class BackendWebSocket {
     this.cancelRetry();
     // Signing out ends the session: the next connection is a first one.
     this.retryDelay = FIRST_RETRY_DELAY_MS;
+    this.failedAttempts.clear();
     this.hasConnected = false;
     this.stopHealthChecks();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
@@ -256,6 +259,7 @@ export class BackendWebSocket {
   // A pong follows backend authentication; transport open alone does not.
   private authenticated(socket: WebSocket, generation: number) {
     this.authenticatedSocket = socket;
+    this.failedAttempts.clear();
     this.heartbeatTimer = setInterval(() => {
       // One check at a time: another ping would push its deadline back.
       if (this.pongsOwed === 0) this.ping(socket, generation);
@@ -319,6 +323,7 @@ export class BackendWebSocket {
     else this.pendingConnection();
     if (!intentional && connected) this.handlers.onDisconnect();
     if (terminal || generation !== this.generation || this.stopped) return;
+    if (!connected) this.failedAttempts.add(event.code, this.url);
     this.scheduleRetry(generation);
   }
 
