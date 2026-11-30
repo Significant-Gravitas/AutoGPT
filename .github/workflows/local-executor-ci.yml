@@ -182,37 +182,69 @@ jobs:
     uses: $/.github/workflows/local-executor-standalone.yml
 
   # The setup card's one command, run as a person runs it, against the
-  # scripts served as a deployment serves them. It installs the checkout's
-  # own package, so a change to the package is proved with the scripts too.
+  # scripts served as a deployment serves them. It installs the build the
+  # standalone job just made from this checkout for the runner's OS, so a
+  # change to the package is proved with the scripts too. The runners are
+  # the ones those builds are made on.
   install-script:
-    name: install script (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: install script (${{ matrix.runner }})
+    needs: standalone
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: macos-15
+            target: macos-arm64
+          - runner: windows-2025
+            target: windows-x86_64
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
-      # For the proof alone. What the script installs runs on a Python that
-      # uv downloads, which the proof checks.
+      # For the proof alone. What the script installs brings its own
+      # Python, and the proof runs it with this one out of reach.
       - name: Set up Python 3.12
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
-      - name: Install with the setup card's command and check the install
-        run: python scripts/prove_install_script.py
+      - name: Fetch the build the standalone job made for this runner
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: local-executor-standalone-${{ matrix.target }}
+          path: local_executor/dist-standalone
 
-  # The same command with nothing overridden: the companion the scripts pin
-  # can still be fetched and built.
+      - name: Install it with the setup card's command and check the install
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          count=$(find dist-standalone -maxdepth 1 -type f -name "autogpt-shim-*-$TARGET.*" ! -name "*.sha256" | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::Expected one archive for $TARGET from the standalone job, found $count."
+            exit 1
+          fi
+          archive=$(find dist-standalone -maxdepth 1 -type f -name "autogpt-shim-*-$TARGET.*" ! -name "*.sha256")
+          python scripts/prove_install_script.py --archive "$archive" --sandbox "$RUNNER_TEMP/prove"
+
+  # The same command with nothing overridden: it downloads the release the
+  # scripts pin from GitHub, and installs it.
+  #
+  # This job FAILS while the scripts pin no release, and is meant to. It is
+  # the gate that keeps the install scripts from merging before the release
+  # they are to install exists: until then the setup card's command has
+  # nothing to install, and says so. Once a release is out,
+  # local_executor/scripts/pin_install_release.py pins it
+  # (local_executor/docs/RELEASE_RUNBOOK.md, step 4), and this job installs
+  # it as a person's computer would.
   install-script-pinned:
-    name: install script (pinned companion)
-    runs-on: ubuntu-latest
+    name: install script (pinned release)
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -225,45 +257,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      # GitHub serves archive/<commit>.zip for any commit in the repository's
-      # fork network, so a pin could name a commit that only someone's fork
-      # has, and the install below would still pass.
-      - name: Check that dev or master holds the pinned commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          spec=$(sed -n "s/^COMPANION_SPEC='\(.*\)'$/\1/p" ../autogpt_platform/frontend/public/local-pc/install.sh)
-          if [ -z "$spec" ]; then
-            echo "::error::install.sh has no COMPANION_SPEC line to read the pin from."
-            exit 1
-          fi
-          case "$spec" in
-            *"/archive/"*) ;;
-            *)
-              echo "The pinned companion names no commit to check: $spec"
-              exit 0
-              ;;
-          esac
-          commit=$(printf '%s\n' "$spec" | sed -n 's|.*/archive/\([0-9a-f]\{40\}\)\.zip#.*|\1|p')
-          if [ -z "$commit" ]; then
-            echo "::error::install.sh pins an archive that is not one full commit: $spec"
-            exit 1
-          fi
-          for branch in dev master; do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$commit?per_page=1" --jq .status) || status="no answer"
-            echo "$branch...$commit: $status"
-            case "$status" in
-              identical | behind)
-                echo "$branch holds the pinned commit."
-                exit 0
-                ;;
-            esac
-          done
-          echo "::error::Neither dev nor master holds the pinned commit $commit. Pin a commit that one of them holds."
-          exit 1
-
-      - name: Install the pinned companion with the setup card's command
+      - name: Install the pinned release with the setup card's command
         run: python scripts/prove_install_script.py --pinned
+
+      # The install proved this runner's archive. This holds the other
+      # four checksums, and install.ps1's copy of all five, to the
+      # release's own SHA256SUMS.
+      - name: Check the pin against the release's SHA256SUMS
+        run: python scripts/pin_install_release.py --check
 
   lint-install-scripts:
     name: lint (install scripts)
