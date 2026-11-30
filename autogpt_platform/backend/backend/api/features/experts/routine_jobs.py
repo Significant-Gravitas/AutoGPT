@@ -12,9 +12,10 @@ import logging
 from datetime import datetime, timezone
 
 import prisma.models
-import prisma.types
+from pydantic import BaseModel
 
 from backend.copilot.permissions import CopilotPermissions
+from backend.data.db import query_raw_with_schema
 from backend.util.clients import get_scheduler_client
 
 logger = logging.getLogger(__name__)
@@ -127,18 +128,65 @@ async def mark_routine_unscheduled(routine_id: str, schedule_id: str) -> None:
     13:00 and lost one of them is still running, and a reader has the remaining
     ``scheduleIds`` to say so.
     """
-    row = await prisma.models.ExpertRoutine.prisma().find_unique(
-        where={"id": routine_id}
+    await take_job_off_routine(schedule_id, routine_id=routine_id)
+
+
+class RoutineJobs(BaseModel):
+    """A routine's jobs, as taking one off it left them."""
+
+    id: str
+    schedule_ids: list[str]
+
+
+async def take_job_off_routine(
+    schedule_id: str, *, routine_id: str | None = None, owner_id: str | None = None
+) -> list[RoutineJobs]:
+    """Take a job off the routine that names it, switching the routine off once
+    it has no job left, and return each routine changed with the jobs it has
+    left. A routine that no longer names the job is left as it is.
+
+    One statement rather than a read and a write: a read leaves room for
+    another write to land before the routine is written back. Two deletes of
+    a routine's jobs would each write back a list still holding the other's
+    job, and a delete beside ``enable_routine`` would write the old list over
+    the new jobs and switch the routine off under them. As one statement, a
+    write that waits on another's lock works on what that one left.
+
+    *routine_id* names the routine, for a job the scheduler removed;
+    *owner_id* finds it among the owner's own routines and their experts',
+    for a job the owner deleted.
+    """
+    if routine_id is not None:
+        scope, value = _BY_ROUTINE, routine_id
+    elif owner_id is not None:
+        scope, value = _BY_OWNER, owner_id
+    else:
+        raise ValueError("Name the routine or its owner.")
+    return await query_raw_with_schema(
+        _take_job_off_sql(scope), schedule_id, value, model=RoutineJobs
     )
-    if row is None or schedule_id not in row.scheduleIds:
-        return
-    remaining = [sid for sid in row.scheduleIds if sid != schedule_id]
-    data: prisma.types.ExpertRoutineUpdateInput = {"scheduleIds": remaining}
-    if not remaining:
-        data["enabledAt"] = None
-    await prisma.models.ExpertRoutine.prisma().update(
-        where={"id": routine_id}, data=data
-    )
+
+
+_BY_ROUTINE = 'routine."id" = $2'
+# ``owned_routines``'s rule: the account's own routines and its experts'.
+_BY_OWNER = (
+    '(routine."userId" = $2 OR routine."expertId" IN '
+    '(SELECT "id" FROM {schema_prefix}"Expert" WHERE "ownerUserId" = $2))'
+)
+
+
+def _take_job_off_sql(scope: str) -> str:
+    return f"""
+        UPDATE {{schema_prefix}}"ExpertRoutine" AS routine
+        SET "scheduleIds" = array_remove(routine."scheduleIds", $1),
+            "enabledAt" = CASE
+                WHEN cardinality(array_remove(routine."scheduleIds", $1)) = 0
+                THEN NULL
+                ELSE routine."enabledAt"
+            END
+        WHERE $1 = ANY(routine."scheduleIds") AND {scope}
+        RETURNING routine."id", routine."scheduleIds" AS "schedule_ids"
+    """
 
 
 def spread_cron(cron: str, *, seed: str) -> str:

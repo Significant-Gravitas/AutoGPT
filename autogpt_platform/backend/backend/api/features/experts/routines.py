@@ -337,7 +337,7 @@ async def enable_routine(
     await delete_routine_schedules(user_id, row)
     # Its new jobs fire, so a pause its failures left is over. The routine is
     # on whatever this does, so a failure is logged, not raised: the paused
-    # row then ends on its next run, as it did before.
+    # row then ends on its next run.
     try:
         await end_routine_pause(user_id, row.id)
     except Exception:

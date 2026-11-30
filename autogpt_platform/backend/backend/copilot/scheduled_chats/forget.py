@@ -10,8 +10,9 @@ routines layer.
 import logging
 
 from prisma.models import ExpertRoutine, ScheduledChatStreak
-from prisma.types import ExpertRoutineUpdateInput, ExpertRoutineWhereInput
+from prisma.types import ExpertRoutineWhereInput
 
+from backend.api.features.experts.routine_jobs import take_job_off_routine
 from backend.data.alerts import resolve_alert_condition
 
 logger = logging.getLogger(__name__)
@@ -68,19 +69,11 @@ async def _drop_routine_job(user_id: str, schedule_id: str) -> bool:
     to its expert too, and never run again. So, as when the scheduler drops a
     job itself (``mark_routine_unscheduled``), the routine is switched off
     once it has no job left, and forgotten as a switched-off one is."""
-    routine = await ExpertRoutine.prisma().find_first(
-        where={"scheduleIds": {"has": schedule_id}, **owned_routines(user_id)}
-    )
-    if routine is None:
-        return False
-    remaining = [sid for sid in routine.scheduleIds if sid != schedule_id]
-    data: ExpertRoutineUpdateInput = {"scheduleIds": remaining}
-    if not remaining:
-        data["enabledAt"] = None
-    await ExpertRoutine.prisma().update(where={"id": routine.id}, data=data)
-    if not remaining:
-        await forget_routine(user_id, routine.id)
-    return True
+    changed = await take_job_off_routine(schedule_id, owner_id=user_id)
+    for routine in changed:
+        if not routine.schedule_ids:
+            await forget_routine(user_id, routine.id)
+    return bool(changed)
 
 
 async def end_routine_pause(user_id: str, routine_id: str) -> None:
