@@ -274,7 +274,9 @@ def _resets_at(exc: BaseException, auth_provider: str | None = None) -> int | No
         return None
     try:
         return _to_unix_seconds(str(raw))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
+        # OverflowError: a duration too long for a float is infinite, which
+        # no int (and no date) can hold.
         logger.debug("Unparseable rate-limit reset header: %r", raw)
         return None
 

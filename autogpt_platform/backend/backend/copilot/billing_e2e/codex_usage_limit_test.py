@@ -4,10 +4,9 @@ The bundled CLI, the gateway in front of ChatGPT and the turn's own retry loop
 all run for real; only ChatGPT is played, by a server that answers the way it
 does once a plan's weekly quota is spent.
 
-Every layer used to retry that answer as a passing glitch: the CLI asked the
-gateway eleven times and the turn relaunched the CLI three more times, so one
-turn here asked 44 times in thirteen minutes for a quota that resets days
-later, and then told the person the Anthropic connection had been interrupted.
+Each layer must treat a spent quota as final: the CLI must not ask the gateway
+again, and the turn must not relaunch the CLI, since the quota resets days
+later. The person is told which limit it is and when it lifts.
 
 The tests run the bundled Claude Code CLI, so they skip where there is none
 (the Windows wheel ships without one); CI runs them on Linux.

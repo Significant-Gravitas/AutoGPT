@@ -223,7 +223,9 @@ class CodexAnthropicGateway:
         # The last failure this gateway named, kept so the service layer can
         # report *what* went wrong. By the time a failure reaches the CLI it
         # is an HTTP status and a sentence; the typed exception only exists
-        # in here.
+        # in here. One value per gateway, so it assumes one request at a
+        # time: a side request running alongside the turn's can clear it, and
+        # the turn then falls back to retrying, which is safe.
         self.last_failure: ProviderFailure | None = None
         # The last request this gateway refused itself, as opposed to a
         # provider failure it relays. The service layer only ever sees the

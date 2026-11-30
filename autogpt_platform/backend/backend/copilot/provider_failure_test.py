@@ -126,6 +126,16 @@ class TestWhenTheLimitLifts:
     def test_no_reset_is_invented_when_the_provider_reported_none(self) -> None:
         assert classify(_api_error(RateLimitError, 429)).resets_at is None
 
+    def test_a_duration_too_long_for_a_float_is_dropped(self) -> None:
+        # 400 digits of seconds is infinite as a float, and int() of that
+        # raises; the failure must still be named, with no reset time.
+        exc = _api_error(
+            RateLimitError, 429, {"x-ratelimit-reset-requests": "9" * 400 + "s"}
+        )
+        failure = classify(exc)
+        assert failure is not None
+        assert failure.resets_at is None
+
     def test_a_reset_no_date_can_hold_is_dropped(self) -> None:
         # Epoch milliseconds where seconds belong: a date tens of thousands of
         # years away, which the browser would count down to.
