@@ -159,7 +159,7 @@ async def test_a_deleted_row_keeps_its_history_for_30_days(user_id: str, ledger:
     await CollectionRowChange.prisma().update_many(
         where={"rowId": row.id}, data={"at": month_ago}
     )
-    await trash.purge()
+    await trash.purge_collection_trash()
     activity = await db.collection_activity(user_id, ledger)
     assert [(c.kind, c.row_title) for c in activity] == [("created", "INV-8")]
 

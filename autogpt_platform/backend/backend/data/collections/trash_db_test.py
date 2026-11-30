@@ -175,7 +175,7 @@ async def test_a_row_deleted_for_good_takes_its_notes_and_history_with_it(
         where={"id": record.id},
         data={"at": datetime.now(UTC) - timedelta(days=31)},
     )
-    await trash.purge()
+    await trash.purge_collection_trash()
     assert await CollectionRowChange.prisma().count(where={"id": record.id}) == 0
     assert await db.forget_deleted(user_id, ledger["invoices"], invoice.id) is False
     with pytest.raises(CollectionError, match="isn't among"):
@@ -211,7 +211,7 @@ async def test_rows_kept_past_30_days_are_purged_with_their_history(
         data={"at": datetime.now(UTC) - timedelta(days=31)},
     )
 
-    assert await trash.purge() >= 1
+    assert await trash.purge_collection_trash() >= 1
 
     assert await CollectionDeletedRow.prisma().count(where={"id": invoice.id}) == 0
     assert await CollectionRowChange.prisma().count(where={"rowId": invoice.id}) == 0

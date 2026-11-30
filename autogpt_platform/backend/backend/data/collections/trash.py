@@ -147,7 +147,7 @@ async def forget(tx: Any, user_id: str, ids: list[str], *, keep_record: bool) ->
     )
 
 
-async def purge(now: datetime | None = None) -> int:
+async def purge_collection_trash(now: datetime | None = None) -> int:
     """Rows kept past ``DELETED_RECORD_DAYS``, for every user, deleted for good with their
     history and notes, and the deletion records whose rows are gone; how many."""
     cutoff = (now or datetime.now(UTC)) - timedelta(days=DELETED_RECORD_DAYS)

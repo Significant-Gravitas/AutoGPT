@@ -168,7 +168,7 @@ from backend.data.collections.rule_store import (
     set_rule,
     update_rule,
 )
-from backend.data.collections.trash import purge as purge_collection_trash
+from backend.data.collections.trash import purge_collection_trash
 from backend.data.credit import (
     UsageTransactionMetadata,
     get_recent_daily_spend,
