@@ -57,13 +57,15 @@ describe("adding an MCP Tool step from the block menu", () => {
       </ReactFlowProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /MCP Tool/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^MCP Tool/ }));
     fireEvent.change(await screen.findByLabelText("Server URL"), {
       target: { value: SERVER_URL },
     });
     fireEvent.click(screen.getByRole("button", { name: "Discover Tools" }));
-    fireEvent.click(await screen.findByRole("button", { name: /get_weather/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Add Block" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^get_weather/ }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Add Block" }));
 
     const [step] = useNodeStore.getState().nodes;
     expect(step.data.hardcodedValues.server_url).toBe(SERVER_URL);

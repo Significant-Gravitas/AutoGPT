@@ -261,6 +261,10 @@ interface AnswerText {
   cut?: { totalChars: number; savedToWorkspace: boolean };
 }
 
+// A panel renders again on every update to its chat, so each list or object
+// is printed once.
+const printedAnswers = new WeakMap<object, AnswerText>();
+
 /** The text a result panel shows for an answer that isn't an object: a
  *  number, a flag or a list as well as text, such as an MCP tool's 42. */
 export function answerText(value: unknown): AnswerText {
@@ -272,6 +276,15 @@ export function answerText(value: unknown): AnswerText {
       cut: { totalChars: truncated.totalChars, savedToWorkspace: true },
     };
   }
+  if (typeof value !== "object" || value === null) return printedAnswer(value);
+  const known = printedAnswers.get(value);
+  if (known) return known;
+  const answer = printedAnswer(value);
+  printedAnswers.set(value, answer);
+  return answer;
+}
+
+function printedAnswer(value: unknown): AnswerText {
   const text = JSON.stringify(value, null, 2) ?? "";
   if (text.length <= PRINTED_VALUE_PREVIEW_CHARS) return { text };
   return {
