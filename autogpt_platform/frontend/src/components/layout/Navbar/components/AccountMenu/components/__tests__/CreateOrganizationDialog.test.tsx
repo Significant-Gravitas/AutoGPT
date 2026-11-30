@@ -1,0 +1,231 @@
+import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
+import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AccountMenu } from "../../AccountMenu";
+import { AccountMenuOrgList } from "../AccountMenuOrgList";
+import { slugifyOrgName } from "../CreateOrganizationDialog";
+
+const PERSONAL_ORG: OrgResponse = {
+  id: "org-personal",
+  name: "Personal",
+  slug: "personal",
+  avatar_url: null,
+  description: null,
+  is_personal: true,
+  member_count: 1,
+  created_at: new Date("2025-01-01T00:00:00Z"),
+};
+
+const CREATED_ORG: OrgResponse = {
+  id: "org-new",
+  name: "Acme Robotics",
+  slug: "acme-robotics",
+  avatar_url: null,
+  description: "Autonomous systems workspace",
+  is_personal: false,
+  member_count: 1,
+  created_at: new Date("2026-01-01T00:00:00Z"),
+};
+
+describe("CreateOrganizationDialog", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useOrgTeamStore.setState({
+      activeOrgID: PERSONAL_ORG.id,
+      activeTeamID: null,
+      orgs: [PERSONAL_ORG],
+      teams: [],
+      isLoaded: true,
+    });
+  });
+
+  afterEach(() => {
+    resetClientRequestFailureLog();
+  });
+
+  it("derives valid slugs from organization names", () => {
+    expect(slugifyOrgName("Acme Corp")).toBe("acme-corp");
+    expect(slugifyOrgName("  Hello, World!! 2026  ")).toBe("hello-world-2026");
+    expect(slugifyOrgName("---Team Alpha---")).toBe("team-alpha");
+    expect(slugifyOrgName("!!!")).toBe("");
+  });
+
+  it("opens the Create organization dialog from AccountMenuOrgList and switches to the created org", async () => {
+    const user = userEvent.setup();
+    let capturedBody: Record<string, unknown> | null = null;
+
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        capturedBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(CREATED_ORG);
+      }),
+      http.get("*/api/orgs", () => {
+        return HttpResponse.json([PERSONAL_ORG, CREATED_ORG]);
+      }),
+    );
+
+    render(<AccountMenuOrgList />);
+
+    await user.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create organization",
+    });
+    const inDialog = within(dialog);
+
+    const nameInput = inDialog.getByLabelText("Name");
+    const slugInput = inDialog.getByLabelText("Slug");
+    const descriptionInput = inDialog.getByLabelText("Description (optional)");
+
+    await user.type(nameInput, "Acme Robotics");
+    expect((slugInput as HTMLInputElement).value).toBe("acme-robotics");
+
+    await user.type(descriptionInput, "Autonomous systems workspace");
+    await user.click(
+      inDialog.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Create organization" }),
+      ).toBeNull();
+    });
+
+    expect(capturedBody).toEqual({
+      name: "Acme Robotics",
+      slug: "acme-robotics",
+      description: "Autonomous systems workspace",
+    });
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(CREATED_ORG.id);
+    expect(useOrgTeamStore.getState().orgs.map((o) => o.id)).toContain(
+      CREATED_ORG.id,
+    );
+  });
+
+  it("keeps the dialog open and usable when launched from the full AccountMenu nested popovers", async () => {
+    const user = userEvent.setup();
+    let capturedBody: Record<string, unknown> | null = null;
+
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        capturedBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({
+          ...CREATED_ORG,
+          name: "Custom Org",
+          slug: "custom-slug",
+        });
+      }),
+      http.get("*/api/orgs", () => {
+        return HttpResponse.json([
+          PERSONAL_ORG,
+          { ...CREATED_ORG, name: "Custom Org", slug: "custom-slug" },
+        ]);
+      }),
+    );
+
+    render(
+      <AccountMenu
+        userName="Ada Lovelace"
+        userEmail="ada@example.com"
+        menuItemGroups={[]}
+      />,
+    );
+
+    await user.click(screen.getByTestId("profile-popout-menu-trigger"));
+    await user.click(await screen.findByTestId("account-menu-org-trigger"));
+    await user.click(
+      await screen.findByRole("button", { name: "Create organization" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create organization",
+    });
+    const inDialog = within(dialog);
+
+    const nameInput = inDialog.getByLabelText("Name");
+    const slugInput = inDialog.getByLabelText("Slug");
+
+    await user.type(nameInput, "Custom Org");
+    await user.clear(slugInput);
+    await user.type(slugInput, "custom-slug");
+    await user.click(
+      inDialog.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() => {
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(CREATED_ORG.id);
+    });
+
+    expect(capturedBody).toEqual({
+      name: "Custom Org",
+      slug: "custom-slug",
+    });
+  });
+
+  it("shows validation feedback for invalid slugs and keeps server errors visible without closing", async () => {
+    const user = userEvent.setup();
+
+    server.use(
+      http.post("*/api/orgs", () => {
+        return HttpResponse.json(
+          { detail: "Slug 'acme-robotics' is already in use" },
+          { status: 400 },
+        );
+      }),
+    );
+
+    render(<AccountMenuOrgList />);
+    await user.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create organization",
+    });
+    const inDialog = within(dialog);
+
+    const nameInput = inDialog.getByLabelText("Name");
+    const slugInput = inDialog.getByLabelText("Slug");
+    const submitButton = inDialog.getByRole("button", {
+      name: "Create organization",
+    });
+
+    await user.type(nameInput, "Acme Robotics");
+    await user.clear(slugInput);
+    await user.type(slugInput, "Bad Slug!");
+
+    expect(
+      inDialog.getByText(
+        "Start with a lowercase letter or number, then lowercase letters, numbers, or hyphens",
+      ),
+    ).toBeDefined();
+    expect((submitButton as HTMLButtonElement).disabled).toBe(true);
+
+    await user.clear(slugInput);
+    await user.type(slugInput, "acme-robotics");
+    expect((submitButton as HTMLButtonElement).disabled).toBe(false);
+
+    await user.click(submitButton);
+
+    const alert = await inDialog.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "Slug 'acme-robotics' is already in use",
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Create organization" }),
+    ).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
+  });
+});

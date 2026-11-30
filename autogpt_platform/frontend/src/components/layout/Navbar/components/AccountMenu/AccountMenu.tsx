@@ -12,8 +12,19 @@ import { AccountMenuFeedbackRow } from "./components/AccountMenuFeedbackRow";
 import { AccountMenuHeader } from "./components/AccountMenuHeader";
 import { AccountMenuRow } from "./components/AccountMenuRow";
 import { AccountMenuTourRow } from "./components/AccountMenuTourRow";
+import {
+  AccountMenuCreateOrgProvider,
+  CreateOrganizationDialog,
+} from "./components/CreateOrganizationDialog";
 import { InitialAvatar } from "./components/InitialAvatar";
 import { getAccountMenuIcon } from "./helpers";
+
+function isInsideOrgSubmenu(event: Event): boolean {
+  return (
+    event.target instanceof Element &&
+    event.target.closest('[data-testid="account-menu-org-popover"]') !== null
+  );
+}
 
 interface Props {
   userName?: string;
@@ -37,9 +48,18 @@ export function AccountMenu({
   align = "start",
 }: Props) {
   const popupId = React.useId();
+  const [isMenuOpen, setIsMenuOpen] = React.useState(false);
+  const [isCreateOrgOpen, setIsCreateOrgOpen] = React.useState(false);
+  const openingDialogRef = React.useRef(false);
+
+  function handleOpenCreateOrg() {
+    openingDialogRef.current = true;
+    setIsMenuOpen(false);
+    setIsCreateOrgOpen(true);
+  }
 
   return (
-    <Popover>
+    <Popover open={isMenuOpen} onOpenChange={setIsMenuOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -66,16 +86,29 @@ export function AccountMenu({
         variant="menu"
         className="w-72 overflow-hidden"
         data-testid="account-menu-popover"
+        onCloseAutoFocus={(event) => {
+          if (openingDialogRef.current) {
+            openingDialogRef.current = false;
+            event.preventDefault();
+          }
+        }}
+        onInteractOutside={(event) => {
+          if (isInsideOrgSubmenu(event)) {
+            event.preventDefault();
+          }
+        }}
       >
         <div className="py-2">
           <div className="px-2">
-            <AccountMenuHeader
-              userName={userName}
-              userHandle={userHandle}
-              userEmail={userEmail}
-              avatarSrc={avatarSrc}
-              isLoading={isLoading}
-            />
+            <AccountMenuCreateOrgProvider value={handleOpenCreateOrg}>
+              <AccountMenuHeader
+                userName={userName}
+                userHandle={userHandle}
+                userEmail={userEmail}
+                avatarSrc={avatarSrc}
+                isLoading={isLoading}
+              />
+            </AccountMenuCreateOrgProvider>
           </div>
 
           {menuItemGroups.map((group, groupIndex) => {
@@ -154,6 +187,10 @@ export function AccountMenu({
           })}
         </div>
       </PopoverContent>
+      <CreateOrganizationDialog
+        open={isCreateOrgOpen}
+        onOpenChange={setIsCreateOrgOpen}
+      />
     </Popover>
   );
 }
