@@ -1467,17 +1467,38 @@ def test_the_line_puts_the_command_on_path_in_that_shell(computer: Computer, she
 
 
 @posix
-@pytest.mark.parametrize("shell", ["/bin/tcsh", "/usr/bin/nu", "/bin/sh", None])
+@pytest.mark.parametrize("shell", ["/bin/tcsh", "/usr/bin/nu", "/bin/sh"])
 def test_for_a_shell_it_does_not_know_it_prints_the_line_to_add(
-    computer: Computer, shell: str | None
+    computer: Computer, shell: str
 ) -> None:
     run = computer.installed(_archive(computer.folder / "dist"), SHELL=shell)
 
     assert f"{computer.commands} is not on your PATH" in run.stdout
-    assert "does not know the profile of your shell" in run.stdout
+    assert f"does not know the profile of your shell ({shell})" in run.stdout
     assert '\n  export PATH="$HOME/.local/bin:$PATH"\n' in run.stdout
     assert "open a new terminal" in run.stdout
     assert "go back to AutoGPT" in run.stdout
+    assert sorted(path.name for path in computer.home.iterdir()) == [".local"]
+
+
+@posix
+def test_with_no_shell_named_it_prints_the_line_to_add(computer: Computer) -> None:
+    named = subprocess.run(
+        ["/bin/sh", "-c", 'printf %s "${SHELL:-}"'],
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    if named:
+        # bash, which is macOS's sh, sets SHELL to the account's login shell
+        # where it is not set, and the script then goes by that.
+        pytest.skip(f"this computer's sh names the login shell itself ({named})")
+
+    run = computer.installed(_archive(computer.folder / "dist"), SHELL=None)
+
+    assert "does not know the profile of your shell (SHELL is not set)" in run.stdout
+    assert '\n  export PATH="$HOME/.local/bin:$PATH"\n' in run.stdout
     assert sorted(path.name for path in computer.home.iterdir()) == [".local"]
 
 
