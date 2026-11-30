@@ -1,0 +1,124 @@
+import { render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  hasSettledOn,
+  readTabTitle,
+  recordTitlesSet,
+  type TabTitle,
+  tabTitleProblems,
+} from "../tab-title";
+
+const FILES = "Files – AutoGPT Platform";
+const APP = "AutoGPT Platform";
+const WORKFLOW = /^.+ - Library - AutoGPT Platform$/;
+
+function tab(overrides: Partial<TabTitle> = {}): TabTitle {
+  return { title: FILES, placed: true, setByPage: [], ...overrides };
+}
+
+describe("the route crawl's check of a page's tab title", () => {
+  it("passes the page's own title once React has put it in place", () => {
+    expect(hasSettledOn(tab(), FILES)).toBe(true);
+    expect(tabTitleProblems(tab(), FILES, "/artifacts")).toEqual([]);
+  });
+
+  it("fails a tab that ended up with another title", () => {
+    const generic = tab({ title: APP });
+    expect(hasSettledOn(generic, FILES)).toBe(false);
+    expect(tabTitleProblems(generic, FILES, "/artifacts")).toEqual([
+      'its tab says "AutoGPT Platform", not "Files – AutoGPT Platform"',
+    ]);
+  });
+
+  it("matches a title that names the page's data by its pattern", () => {
+    const named = tab({ title: "Adder - Library - AutoGPT Platform" });
+    const loading = tab({ title: "Library – AutoGPT Platform" });
+    expect(hasSettledOn(named, WORKFLOW)).toBe(true);
+    expect(tabTitleProblems(named, WORKFLOW, "/library/agents/1")).toEqual([]);
+    expect(tabTitleProblems(loading, WORKFLOW, "/library/agents/1")).toEqual([
+      'its tab says "Library – AutoGPT Platform", not one matching /^.+ - Library - AutoGPT Platform$/',
+    ]);
+  });
+
+  it("doesn't take a title React hasn't put in place yet as settled", () => {
+    const early = tab({ placed: false });
+    expect(hasSettledOn(early, FILES)).toBe(false);
+    expect(tabTitleProblems(early, FILES, "/artifacts")).toEqual([
+      "React never put its tab's title in place, so Next's metadata hadn't applied: the tab says \"Files – AutoGPT Platform\"",
+    ]);
+  });
+
+  it("fails a title the page set itself and lost, even where the page is expected to keep the app's (#17588)", () => {
+    const lost = tab({
+      title: APP,
+      setByPage: [{ title: FILES, path: "/artifacts" }],
+    });
+    expect(tabTitleProblems(lost, APP, "/artifacts")).toEqual([
+      "it set its tab's title to \"Files – AutoGPT Platform\", which didn't last the load: a title set in an effect loses to Next's metadata (#17588), so give the page its title there",
+    ]);
+  });
+
+  it("judges only the last title the page set on the page it lands on", () => {
+    const kept = tab({
+      setByPage: [
+        { title: "Loading…", path: "/artifacts" },
+        { title: FILES, path: "/artifacts" },
+      ],
+    });
+    const beforeRedirect = tab({
+      title: APP,
+      setByPage: [{ title: FILES, path: "/profile/dashboard" }],
+    });
+    expect(tabTitleProblems(kept, FILES, "/artifacts")).toEqual([]);
+    expect(
+      tabTitleProblems(beforeRedirect, APP, "/settings/creator-dashboard"),
+    ).toEqual([]);
+  });
+});
+
+describe("reading the tab's title in the page", () => {
+  let owner: object;
+  let original: PropertyDescriptor;
+
+  beforeEach(() => {
+    let candidate: object | null = Object.getPrototypeOf(document);
+    while (candidate && !Object.getOwnPropertyDescriptor(candidate, "title")) {
+      candidate = Object.getPrototypeOf(candidate);
+    }
+    if (!candidate) throw new Error("the document has no title property");
+    owner = candidate;
+    original = Object.getOwnPropertyDescriptor(owner, "title")!;
+  });
+
+  afterEach(() => {
+    Object.defineProperty(owner, "title", original);
+    delete (window as { __routeCrawlTitlesSet?: unknown })
+      .__routeCrawlTitlesSet;
+    document.querySelectorAll("title").forEach((element) => element.remove());
+  });
+
+  it("notes each title the page's code sets, and where, and still sets it", () => {
+    recordTitlesSet();
+    document.title = FILES;
+
+    expect(document.title).toBe(FILES);
+    expect(readTabTitle()).toEqual({
+      title: FILES,
+      placed: false,
+      setByPage: [{ title: FILES, path: location.pathname }],
+    });
+  });
+
+  it("sees a title React rendered as one it put in place", async () => {
+    const { unmount } = render(<title>{FILES}</title>);
+
+    await waitFor(() =>
+      expect(readTabTitle()).toEqual({
+        title: FILES,
+        placed: true,
+        setByPage: [],
+      }),
+    );
+    unmount();
+  });
+});

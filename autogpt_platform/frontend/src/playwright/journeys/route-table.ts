@@ -328,6 +328,41 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   },
 };
 
+/** What a page's tab says when the page doesn't name itself. */
+export const APP_TITLE = "AutoGPT Platform";
+
+/**
+ * What the tab says once a page that names itself has loaded; every other
+ * page's says APP_TITLE. A visit that sends the person on is checked
+ * against the page it lands on. A dynamic route's title names what the page
+ * shows, so it is a pattern here, which the route's sample can make exact.
+ */
+export const PAGE_TITLES: Record<string, string | RegExp> = {
+  "/artifacts": "Files – AutoGPT Platform",
+  "/library": "Library – AutoGPT Platform",
+  "/library/agents/[id]": /^.+ - Library - AutoGPT Platform$/,
+  "/library/followups": "Scheduled – AutoGPT Platform",
+  "/library/skills": "Skills – AutoGPT Platform",
+  "/marketplace": "Marketplace - AutoGPT Platform",
+  "/marketplace/agent/[creator]/[slug]": /^.+ - AutoGPT Marketplace$/,
+  "/marketplace/creator/[creator]": /^.+ - AutoGPT Store$/,
+  "/marketplace/experts/[expertId]":
+    /^.+, .+ · AI Expert - AutoGPT Marketplace$/,
+  "/marketplace/skills": "Skills - AutoGPT Marketplace",
+  "/marketplace/skills/[slug]": /^.+ - AutoGPT Marketplace$/,
+  "/profile/oauth-apps": "OAuth Apps - AutoGPT Platform",
+  "/profile/settings": "Settings – AutoGPT Platform",
+  "/settings/account": "Account – AutoGPT Platform",
+  "/settings/billing": "Billing – AutoGPT Platform",
+  "/settings/creator-dashboard": "Creator dashboard – AutoGPT Platform",
+  "/settings/memory": "Memory – AutoGPT Platform",
+  "/share/[token]": "Shared Workflow Run - AutoGPT",
+  // The share layout's title, which a shared chat has too.
+  "/share/chat/[token]": "Shared Workflow Run - AutoGPT",
+  "/tour": "Watch AutoGPT build a working agent in 60 seconds",
+  "/tour/chat": "Watch AutoGPT build a working agent in 60 seconds",
+};
+
 /** The route crawl's test that samples a page with a dynamic segment. */
 export type Sampler = "marketplace" | "own data" | "shared" | "admin";
 

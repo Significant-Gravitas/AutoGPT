@@ -27,7 +27,14 @@ import {
   inAPublicFolder,
   missingPublicImage,
 } from "./public-images";
-import { ROUTE_RULES, type Who } from "./route-table";
+import { APP_TITLE, PAGE_TITLES, ROUTE_RULES, type Who } from "./route-table";
+import {
+  hasSettledOn,
+  readTabTitle,
+  recordTitlesSet,
+  type TabTitle,
+  tabTitleProblems,
+} from "./tab-title";
 import { JOURNEY_USER_AGENT } from "./user-agent";
 
 // The route crawl's visits. Each page opens in a tab of its own, watched by
@@ -53,6 +60,9 @@ export interface Sample {
   expectedResponses?: ExpectedResponse[];
   /** The browser's clock runs this far ahead of the server's. */
   clockAheadMs?: number;
+  /** The tab's title, exact, where the route's PAGE_TITLES entry is a
+   *  pattern. */
+  title?: string;
 }
 
 export interface Visit {
@@ -61,6 +71,8 @@ export interface Visit {
   session: Session;
   landsOn: string;
   shows?: string;
+  /** What its tab says once it has loaded (route-table.ts's PAGE_TITLES). */
+  title: string | RegExp;
   showsErrorCard: boolean;
   expectedResponses: ExpectedResponse[];
   ownSession: boolean;
@@ -76,6 +88,8 @@ export interface VisitResult {
   ms: number;
   /** How long its phone check took, of `ms`; null when it had none. */
   phoneMs: number | null;
+  /** How long its title check took, of `ms`; null when it had none. */
+  titleMs: number | null;
   /** False for a page the crawl ran out of time for: it has no problems
    *  and took no time, as it was never opened. */
   reached: boolean;
@@ -123,6 +137,11 @@ const API_SETTLE_TIMEOUT_MS = 10_000;
 const STALLED_REQUEST_MS = 15_000;
 const CONTENT_TIMEOUT_MS = 15_000;
 const SHOWS_TIMEOUT_MS = 10_000;
+// The checks before it leave the title in place on a page that names itself
+// right; this is for one whose title arrives late, ending a second before
+// its visit's deadline.
+const TITLE_TIMEOUT_MS = 5_000;
+const TITLE_DEADLINE_MARGIN_MS = 1_000;
 const POLL_MS = 150;
 // The phone check settles the page again, its API wait capped shorter, then
 // reads its layout and, when that's wrong, takes a screenshot. Its waits end
@@ -148,15 +167,19 @@ export function planVisit(
   const rule = ROUTE_RULES[route];
   const path = sample?.path ?? rule?.visit ?? route;
   const signedIn = session.who !== "visitor";
+  const landsOn =
+    (signedIn ? rule?.signedInLandsOn : undefined) ??
+    rule?.landsOn ??
+    pathnameOf(path);
   return {
     route,
     path,
     session,
-    landsOn:
-      (signedIn ? rule?.signedInLandsOn : undefined) ??
-      rule?.landsOn ??
-      pathnameOf(path),
+    landsOn,
     shows: sample?.shows ?? rule?.shows,
+    // A sample's path fills in its route; any other visit is checked
+    // against the page it lands on.
+    title: sample?.title ?? PAGE_TITLES[sample ? route : landsOn] ?? APP_TITLE,
     showsErrorCard: rule?.showsErrorCard ?? false,
     expectedResponses: [
       ...(rule?.expectedResponses ?? []),
@@ -195,7 +218,14 @@ export async function crawl(
       results[index] =
         Date.now() < visitCutoff(env.startedAt, timeout, visit)
           ? await visitOnce(env, visit, sharedContext)
-          : { visit, problems: [], ms: 0, phoneMs: null, reached: false };
+          : {
+              visit,
+              problems: [],
+              ms: 0,
+              phoneMs: null,
+              titleMs: null,
+              reached: false,
+            };
     }
   }
   try {
@@ -236,14 +266,16 @@ export function describeFailures(results: VisitResult[]) {
 }
 
 /** Each visit's page, whom it was for, whether the crawl reached it, how
- *  long it and its phone check took and what it got wrong. */
+ *  long it, its title check and its phone check took and what it got
+ *  wrong. */
 export function summarize(results: VisitResult[]) {
-  return results.map(({ visit, problems, ms, phoneMs, reached }) => ({
+  return results.map(({ visit, problems, ms, phoneMs, titleMs, reached }) => ({
     route: visit.route,
     path: visit.path,
     who: visit.session.who,
     reached,
     ms,
+    titleMs,
     phoneMs,
     problems,
   }));
@@ -260,6 +292,7 @@ async function visitOnce(
   const ownContext = visit.ownSession || Boolean(visit.clockAheadMs);
   const checks: string[] = [];
   let phoneMs: number | null = null;
+  let titleMs: number | null = null;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
   let guard: ReturnType<typeof watchPageForUnexpectedErrors> | undefined;
@@ -276,6 +309,7 @@ async function visitOnce(
     const checked = await checkWithinTimeout(page, visit);
     checks.push(...checked.problems);
     phoneMs = checked.phoneMs;
+    titleMs = checked.titleMs ?? null;
   } catch (error) {
     checks.push(`the visit broke off: ${firstLine(error)}`);
   }
@@ -291,14 +325,22 @@ async function visitOnce(
     collected,
   });
   test.info().annotations.push(...notes);
-  return { visit, problems, ms: Date.now() - started, phoneMs, reached: true };
+  return {
+    visit,
+    problems,
+    ms: Date.now() - started,
+    phoneMs,
+    titleMs,
+    reached: true,
+  };
 }
 
-/** What a visit's checks found, and how long its phone check took: null
- *  when it had none. */
+/** What a visit's checks found, and how long its phone and title checks
+ *  took: null, or no title time, when it had none. */
 interface Checked {
   problems: string[];
   phoneMs: number | null;
+  titleMs?: number | null;
 }
 
 // The checks, after signing in again for a page that ends its session, are
@@ -339,6 +381,7 @@ async function openContext(
     storageState: session.storageState ?? { cookies: [], origins: [] },
   });
   try {
+    await context.addInitScript(recordTitlesSet);
     await markChangelogSeen(context);
     await serveHostedFlags(context, env.flagOverrides);
     await context.route(/[?&]_rsc=/, answerPrefetchesEmpty);
@@ -354,15 +397,16 @@ async function openContext(
 }
 
 // What "loads cleanly" means, in order: the document answers, the page ends
-// up where it should, its requests settle, its content shows, and none of
-// the app's error UI does. A page that does all that is then checked at
-// phone width. The guard adds what the browser saw.
+// up where it should, its requests settle, its content shows, none of the
+// app's error UI does, and its tab has its title. A page that does all that
+// is then checked at phone width. The guard adds what the browser saw.
 async function checkPage(
   page: Page,
   visit: Visit,
   deadline: number,
 ): Promise<Checked> {
   const problems: string[] = [];
+  let titleMs: number | null = null;
   const failedDocuments = recordFailedDocuments(page);
   const failedImages = recordFailedImages(page);
   const requests = trackAPIRequests(page);
@@ -395,6 +439,11 @@ async function checkPage(
     problems.push(`it doesn't show "${visit.shows}"`);
   }
   problems.push(...(await errorUIProblems(page, visit)));
+  if (landed) {
+    const started = Date.now();
+    problems.push(...(await titleProblems(page, visit, deadline)));
+    titleMs = Date.now() - started;
+  }
 
   if (landed && pathnameOf(page.url()) !== visit.landsOn) {
     problems.push(
@@ -410,8 +459,44 @@ async function checkPage(
       `its request ${request} was still open after ${STALLED_REQUEST_MS / 1000} s`,
     );
   }
-  if (problems.length > 0) return { problems, phoneMs: null };
-  return checkAtPhoneWidthInTime(page, visit, requests, deadline);
+  if (problems.length > 0) return { problems, phoneMs: null, titleMs };
+  const atPhoneWidth = await checkAtPhoneWidthInTime(
+    page,
+    visit,
+    requests,
+    deadline,
+  );
+  return { ...atPhoneWidth, titleMs };
+}
+
+// The title in the page's tab, read once React has put it in place: Next's
+// metadata, or the page's own <title>, has applied by then (tab-title.ts).
+async function titleProblems(page: Page, visit: Visit, deadline: number) {
+  const giveUpAt = Math.min(
+    Date.now() + TITLE_TIMEOUT_MS,
+    deadline - TITLE_DEADLINE_MARGIN_MS,
+  );
+  let tab = await tabTitleOf(page);
+  while (
+    !(typeof tab !== "string" && hasSettledOn(tab, visit.title)) &&
+    Date.now() < giveUpAt &&
+    !page.isClosed()
+  ) {
+    await delay(POLL_MS);
+    tab = await tabTitleOf(page);
+  }
+  return typeof tab === "string"
+    ? [tab]
+    : tabTitleProblems(tab, visit.title, visit.landsOn);
+}
+
+async function tabTitleOf(page: Page): Promise<TabTitle | string> {
+  try {
+    return await page.evaluate(readTabTitle);
+  } catch (error) {
+    // Mid-navigation the page has no document to read.
+    return `its tab's title couldn't be read (${firstLine(error)})`;
+  }
 }
 
 // The phone check, stopped PHONE_STOP_EARLY_MS before its visit's deadline.
