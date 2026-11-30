@@ -352,7 +352,7 @@ remember_request_credentials(app)
 add_auth_responses_to_openapi(app)
 
 # Sort OpenAPI schema to eliminate diff on refactors
-sort_openapi(app)
+sort_openapi(app, drops_expected=True)
 
 # Add Prometheus instrumentation. The metrics are served by AgentServer.run on
 # their own port, never on this public app.

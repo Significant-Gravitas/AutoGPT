@@ -111,13 +111,13 @@ product does what the user expects.
     from whichever tab: an error the browser reported both as a page error
     and as a `console.error` would make two. A hydration error is reported as
     a page error alone (Next's production build hands it to `reportError`),
-    so each #16925 note is one occurrence.
+    so each note of one is one occurrence.
   - A note is not an error, and CI's report validator counts only errors: a
     pinned test that also notes one still fails on its pin alone, and a note
     excuses no other error.
-  - #16925, React's hydration error #418 (`args[]=HTML`), is on the list,
-    for `/`, `/home`, `/tour` and `/build`. When the fix lands, drop the
-    entry.
+  - The list holds open bugs only. The guard's and the crawl's tests don't
+    depend on it: they note an example entry, #16925's former one
+    (`__tests__/example-intermittent-bug.ts`).
 - **Keep each journey under ~60 s.** The test timeout is 90 s.
 - **Reuse page objects** from `../pages/` and helpers from `../utils/`. Put
   helpers only journeys need (credits, users) in this folder.
@@ -247,6 +247,43 @@ page it opened and found broken still fails.
   came from. On any other
   page it still fails, until that page is added with the run that showed it
   there.
+
+## What people type, and one-time links' secrets
+
+`url-privacy-journey.spec.ts` keeps both out of URLs and out of analytics.
+
+**Forms before a page is ready.** Until a page hydrates, a form in its server
+HTML has no submit handler: a submit is the browser's own, a GET unless the
+form says POST, which puts every named field in the URL, and from there in
+history, request logs and what analytics record. The journey opens every page
+in `src/app` (`route-table.ts`) with JavaScript off, signed out, signed in
+and as an admin, as the route crawl picks them. Pages rendered in the browser
+are opened at any id; the Marketplace's and the admin preview use real
+samples. In each form it types a value of its own into every field a person
+types in (`forms-before-hydration.ts`), then sends it the two ways it can be
+sent before the page is ready:
+
+- **as a person:** the first enabled submit button, or Enter in the form's
+  only typed field. A disabled button stops both;
+- **as a script:** the form's own `submit()`, as a password manager's
+  auto-submit can call it. No disabled button stops it, so a form whose
+  fields would go in a URL says `method="post"`.
+
+No typed value may reach the page's URL or any URL the browser requested. A
+form whose fields refuse the journey's values fails too: where a person's
+would go is unknown. The report (`forms.json`, attached) lists every form,
+who sent it and where it went.
+
+**A reset link's token and analytics.** The journey points the browser's
+PostHog at a host its context answers (`analytics-capture.ts`): a
+`NEXT_PUBLIC_PW_TEST=true` build reads `autogpt-pw-analytics` from local
+storage and runs PostHog against that host, with analytics allowed
+(`services/analytics/pw-analytics.ts`). A signed-in user opens
+`/reset-password?token=…`, types a new password, sends it, and follows a link
+on. Every page view must carry the link masked (`token=[REDACTED]`), as its
+URL and as the next page's referrer, and so must the person's initial URL in
+their sign-in and their flag requests. No request to analytics may carry the
+token or the password.
 
 ## Run locally
 
@@ -502,8 +539,8 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
 
 ## In CI
 
-Journeys run as two Playwright shards, jobs `end-to-end tests (journeys 1/2)`
-and `end-to-end tests (journeys 2/2)` in
+Journeys run as three Playwright shards, jobs `end-to-end tests (journeys 1/3)`
+to `end-to-end tests (journeys 3/3)` in
 `.github/workflows/platform-fullstack-ci.yml`. Each is a matrix leg beside the
 smoke suite with its own runner and stack, so they add no wall clock. They're
 **advisory** for now (`ADVISORY_CHECK_RUN_PREFIXES` in
@@ -511,13 +548,12 @@ smoke suite with its own runner and stack, so they add no wall clock. They're
 PR but doesn't block merging. They become blocking once they have proven
 stable.
 
-- **Shards:** the two legs are identical except `shard_index`; Playwright
+- **Shards:** the three legs are identical except `shard_index`; Playwright
   gets `--shard=<shard_index>/<shard_total>`. The journeys config inherits
   `fullyParallel: true` from `playwright.config.ts`, so Playwright cuts the
   listed tests, not files, in file order, into slices of equal count: shard 1
-  runs the first half of the list. The slices hold equal counts, not equal
-  times: the long journeys
-  aren't spread evenly through the list.
+  runs the first third of the list. The slices hold equal counts, not equal
+  times: the long journeys aren't spread evenly through the list.
 - **The floor:** `min_tests` on the journeys legs is the pinned inventory of
   the whole suite, the same number on every leg, not a per-shard count. Raise
   it when you add journeys (`.github/scripts/test_e2e_seed_cache_contract.py`
@@ -533,24 +569,25 @@ stable.
   `playwright-report-journeys-<shard_index>` and
   `playwright-test-results-journeys-<shard_index>`. A test's trace and
   `results.json` entry are in the artifact of the shard that ran it; download
-  both with
+  them all with
   `gh run download <run> -p 'playwright-test-results-journeys-*'`.
 - Check a new journey for flakiness before relying on it: dispatch the
   workflow on your branch with `journeys_repeat_each`, e.g.
   `gh workflow run platform-fullstack-ci.yml --ref <branch> -f journeys_repeat_each=10`.
   The repeated list is split the same way, so each journey still runs 10
   times across the shards.
-- **When to add a shard:** keep each shard's Playwright step under ~200 s at
-  4 workers. When the slower one goes past that, add a shard rather than
-  lengthening it: copy a journeys leg with the next `shard_index`, and set
+- **When to add a shard:** no journeys leg should be the run's slowest job.
+  When the slowest one keeps finishing after the smoke leg, add a shard rather
+  than lengthening it: copy a journeys leg with the next `shard_index`, and set
   `shard_total` on every leg to the new count. Every leg's name changes
-  (`journeys 1/2` becomes `journeys 1/3`); the status check treats any
+  (`journeys 1/3` becomes `journeys 1/4`); the status check treats any
   `end-to-end tests (journeys …` check as advisory, so it needs no edit. Then
   update `.github/scripts/test_e2e_seed_cache_contract.py`, which pins the
   shard legs and their arguments (`test_journeys_run_as_identical_shards`)
   and their job and artifact names
-  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a runner that builds its own stack, about
-  10 minutes before the first test.
+  (`test_each_leg_has_its_own_job_and_artifact_names`). Each shard costs a
+  runner that builds its own stack, 10 to 15 minutes before the first test,
+  so a shard shortens a leg's Playwright step but never its setup.
 
 ## Hosted vs self-hosted configuration
 

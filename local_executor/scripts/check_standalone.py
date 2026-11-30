@@ -500,6 +500,12 @@ def main() -> None:
         help="also run the build in this image with docker (Linux; may be given more than once)",
     )
     args = parser.parse_args()
+    # A check's line quotes what the program printed. On Windows that can
+    # hold a character this console's code page has none for, and the line
+    # must still be printed.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     archive: Path = args.archive.resolve()
     version = pyproject_version()
     target = target_of(archive, version)

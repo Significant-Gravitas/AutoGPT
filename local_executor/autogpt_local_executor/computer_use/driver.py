@@ -90,13 +90,13 @@ COMPUTER_USE_GUIDE = (
 # For a packaged shim (packaged.py), which comes with its driver
 # (scripts/build_standalone.py, add_driver) and has no environment to add
 # packages to: the driver is missing only from a download that was unpacked
-# in part, or changed since. Worded to follow "not installed" in each place
-# that says it.
+# in part, or changed since. However the download got onto the computer,
+# putting it there again brings the driver back. Worded to follow "not
+# installed" in each place that says it.
 COMPUTER_USE_PACKAGED = (
     f"{DRIVER_NAME} {REVIEWED_DRIVER_VERSION} comes inside this download of the local "
-    "executor and is missing from it: install the local executor again with the command "
-    "AutoGPT's Local PC setup shows, or name a driver with `cua_driver_path` in "
-    f"config.toml ({COMPUTER_USE_GUIDE})"
+    "executor and is missing from it: install this download again, or name a driver "
+    f"with `cua_driver_path` in config.toml ({COMPUTER_USE_GUIDE})"
 )
 
 
