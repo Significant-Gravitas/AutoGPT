@@ -227,6 +227,60 @@ def test_a_link_on_path_to_the_packaged_shim_is_kept(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege there")
+def test_the_installers_link_is_kept_when_path_doesnt_have_it_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Straight after a first install, the terminal that ran the install
+    script doesn't have the link's folder on PATH. A person who runs the
+    shim there by its full path gets a service that starts the link, which
+    the next update moves, and not this one build's folder, which a later
+    update removes."""
+    shim = _a_program(tmp_path / "standalone" / "1.0-0123abcd" / "autogpt-shim" / "autogpt-shim")
+    home = tmp_path / "home"
+    link = home.joinpath(*install_mod.INSTALLER_LINK)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(shim)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(shim))
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+
+    assert install_mod.resolve_shim_command() == (str(link),)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege there")
+def test_an_installers_link_to_another_build_is_not_the_autostart_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link names the build an update put in place. A shim run from
+    another folder is not that one, and its service starts the file that
+    was run."""
+    shim = _a_program(tmp_path / "tried-by-hand" / "autogpt-shim")
+    installed = _a_program(tmp_path / "standalone" / "1.0-0123abcd" / "autogpt-shim")
+    home = tmp_path / "home"
+    link = home.joinpath(*install_mod.INSTALLER_LINK)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(installed)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(shim))
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing-here"))
+
+    assert install_mod.resolve_shim_command() == (str(shim),)
+
+
+def test_an_account_with_no_home_folder_still_gets_an_autostart_command(
+    as_packaged: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_home(cls: type[Path]) -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setenv("PATH", "")
+
+    assert install_mod.resolve_shim_command() == (SHIM,)
+
+
 def test_a_name_on_path_that_cant_be_looked_at_is_not_the_autostart_command(
     as_packaged: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -239,6 +293,7 @@ def test_a_name_on_path_that_cant_be_looked_at_is_not_the_autostart_command(
     assert install_mod.resolve_shim_command() == (SHIM,)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege there")
 def test_a_link_found_through_a_relative_path_entry_is_made_absolute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

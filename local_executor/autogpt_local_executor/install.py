@@ -199,15 +199,40 @@ def _packaged_shim() -> str:
     build's at an update, where the file's own path names one build. An
     `autogpt-shim` on PATH that is another program (an earlier install on a
     Python, say) is not the one the person ran `install` with, so the
-    running file's own path is used."""
-    found = shutil.which("autogpt-shim")
-    if found:
+    running file's own path is used.
+
+    The link is looked for where the install script puts it as well
+    (INSTALLER_LINK), on PATH or not: straight after a first install the
+    terminal that ran the script doesn't have that folder on PATH yet, and
+    a person who runs the shim there by its full path would otherwise get
+    a service that names one build's folder, which an update or two later
+    is gone."""
+    for candidate in (shutil.which("autogpt-shim"), _installer_link()):
+        if not candidate:
+            continue
         try:
-            if os.path.samefile(found, sys.executable):
-                return _absolute_as_given(found)
+            if os.path.samefile(candidate, sys.executable):
+                return _absolute_as_given(candidate)
         except OSError:
             pass
     return sys.executable
+
+
+# Where the setup card's install script links the command on macOS and
+# Linux (frontend/public/local-pc/install.sh), under the home folder. On
+# Windows the script keeps the program in one folder that never moves, so
+# the running file's own path is already the one that lasts.
+INSTALLER_LINK = (".local", "bin", "autogpt-shim")
+
+
+def _installer_link() -> str | None:
+    if sys.platform == "win32":
+        return None
+    try:
+        return str(Path.home().joinpath(*INSTALLER_LINK))
+    except RuntimeError:
+        # No home folder to be found for this account.
+        return None
 
 
 def default_stdout_log() -> Path:
