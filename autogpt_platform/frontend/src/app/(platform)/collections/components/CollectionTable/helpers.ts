@@ -3,6 +3,7 @@ import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { FieldType } from "@/app/api/__generated__/models/fieldType";
 import type { LinkRef } from "@/app/api/__generated__/models/linkRef";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
+import { withUnit } from "@/lib/number-unit";
 import { fileRefs } from "./components/FileCell/helpers";
 
 export type TableColumn = PageTableColumn;
@@ -101,13 +102,6 @@ export function chipColumn(columns: TableColumn[]): TableColumn | null {
 
 export function isNumeric(column: TableColumn) {
   return column.type === "number";
-}
-
-function withUnit(text: string, unit: string | null | undefined) {
-  if (!unit) return text;
-  return unit.length === 1 && !/[a-z0-9]/i.test(unit)
-    ? `${unit}${text}`
-    : `${text} ${unit}`;
 }
 
 function hostOf(url: string) {
