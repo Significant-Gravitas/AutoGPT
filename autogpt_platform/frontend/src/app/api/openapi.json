@@ -6655,6 +6655,56 @@
         }
       }
     },
+    "/api/collections/{collection_id}/filter-from-text": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Filter From Text",
+        "description": "Otto's reading of a sentence as filter conditions, for the person to edit.",
+        "operationId": "filter_collection_from_text",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FilterFromTextRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FilterFromText" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/collections/{collection_id}/history": {
       "get": {
         "tags": ["collections"],
@@ -6971,6 +7021,106 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/CollectionRowRecord" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rows/delete": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Delete Rows",
+        "description": "The rows chosen, and the rows they own, moved to Deleted rows.",
+        "operationId": "delete_collection_rows",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeleteRowsRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeleteRowsResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rows/set": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Set Field",
+        "description": "One field set on every row chosen, as the owner's own edit.",
+        "operationId": "set_collection_rows_field",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SetFieldRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetFieldResponse" }
               }
             }
           },
@@ -7918,6 +8068,344 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/RestoreResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/views": {
+      "get": {
+        "tags": ["collections"],
+        "summary": "List Views",
+        "operationId": "list_collection_views",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/CollectionView" },
+                  "title": "Response List Collection Views"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["collections"],
+        "summary": "Save View",
+        "operationId": "save_collection_view",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ViewSpec" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CollectionView" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/views/add-to-page": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Add View To Page",
+        "description": "The view as a section at the end of one of your pages, or a new page.",
+        "operationId": "add_collection_view_to_page",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AddViewToPageRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ResolvedPage" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/views/resolve": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Resolve View",
+        "description": "The rows a board, cards or chart view shows, drawn as on a page.",
+        "operationId": "resolve_collection_view",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ResolveViewRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/PageText" },
+                    { "$ref": "#/components/schemas/PageCards" },
+                    { "$ref": "#/components/schemas/PageRunForm" },
+                    { "$ref": "#/components/schemas/PageQuickRuns" },
+                    { "$ref": "#/components/schemas/PageLatestResult" },
+                    { "$ref": "#/components/schemas/PageRecentRuns" },
+                    { "$ref": "#/components/schemas/PageRunHistory" },
+                    { "$ref": "#/components/schemas/PageRunNumbers" },
+                    { "$ref": "#/components/schemas/PageSchedule" },
+                    { "$ref": "#/components/schemas/PageRunTrend" },
+                    { "$ref": "#/components/schemas/PageExpertStatus" },
+                    { "$ref": "#/components/schemas/PageExpertWork" },
+                    { "$ref": "#/components/schemas/PageExpertLearned" },
+                    { "$ref": "#/components/schemas/PageExpertActivity" },
+                    { "$ref": "#/components/schemas/PageWaiting" },
+                    { "$ref": "#/components/schemas/PageCollectionTable" },
+                    { "$ref": "#/components/schemas/PageCollectionNumbers" },
+                    { "$ref": "#/components/schemas/PageCollectionBoard" },
+                    { "$ref": "#/components/schemas/PageCollectionCards" },
+                    { "$ref": "#/components/schemas/PageCollectionChart" },
+                    { "$ref": "#/components/schemas/PageCollectionActivity" },
+                    { "$ref": "#/components/schemas/PageNotice" }
+                  ],
+                  "discriminator": {
+                    "propertyName": "kind",
+                    "mapping": {
+                      "text": "#/components/schemas/PageText",
+                      "cards": "#/components/schemas/PageCards",
+                      "run_form": "#/components/schemas/PageRunForm",
+                      "quick_runs": "#/components/schemas/PageQuickRuns",
+                      "latest_result": "#/components/schemas/PageLatestResult",
+                      "recent_runs": "#/components/schemas/PageRecentRuns",
+                      "run_history": "#/components/schemas/PageRunHistory",
+                      "run_numbers": "#/components/schemas/PageRunNumbers",
+                      "schedule": "#/components/schemas/PageSchedule",
+                      "run_trend": "#/components/schemas/PageRunTrend",
+                      "expert_status": "#/components/schemas/PageExpertStatus",
+                      "expert_work": "#/components/schemas/PageExpertWork",
+                      "expert_learned": "#/components/schemas/PageExpertLearned",
+                      "expert_activity": "#/components/schemas/PageExpertActivity",
+                      "waiting": "#/components/schemas/PageWaiting",
+                      "collection_table": "#/components/schemas/PageCollectionTable",
+                      "collection_numbers": "#/components/schemas/PageCollectionNumbers",
+                      "collection_board": "#/components/schemas/PageCollectionBoard",
+                      "collection_cards": "#/components/schemas/PageCollectionCards",
+                      "collection_chart": "#/components/schemas/PageCollectionChart",
+                      "collection_activity": "#/components/schemas/PageCollectionActivity",
+                      "notice": "#/components/schemas/PageNotice"
+                    }
+                  },
+                  "title": "Response Resolve Collection View"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/views/{view_id}": {
+      "delete": {
+        "tags": ["collections"],
+        "summary": "Delete View",
+        "operationId": "delete_collection_view",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "view_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "View Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["collections"],
+        "summary": "Update View",
+        "operationId": "update_collection_view",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "view_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "View Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ViewSpec" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CollectionView" }
               }
             }
           },
@@ -23549,6 +24037,22 @@
         "required": ["new_balance", "transaction_key"],
         "title": "AddUserCreditsResponse"
       },
+      "AddViewToPageRequest": {
+        "properties": {
+          "view": { "$ref": "#/components/schemas/ViewSpec" },
+          "page_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Page Id",
+            "description": "Unset makes a new page."
+          }
+        },
+        "type": "object",
+        "required": ["view"],
+        "title": "AddViewToPageRequest"
+      },
       "AgentDetails": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -26301,6 +26805,80 @@
         "type": "object",
         "title": "CollectionUpdateRequest"
       },
+      "CollectionView": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["table", "board", "cards", "chart"],
+            "title": "Kind",
+            "default": "table"
+          },
+          "conditions": {
+            "items": { "$ref": "#/components/schemas/Condition" },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Conditions"
+          },
+          "sort": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/Sort" },
+              { "type": "null" }
+            ]
+          },
+          "hidden": {
+            "items": { "type": "string", "maxLength": 60, "minLength": 1 },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Hidden",
+            "description": "Fields left out."
+          },
+          "group_by": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Group By",
+            "description": "A board's select field; a chart's select or date."
+          },
+          "card_title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Card Title"
+          },
+          "value": {
+            "type": "string",
+            "enum": ["count", "sum", "average", "min", "max"],
+            "title": "Value",
+            "default": "count"
+          },
+          "value_field": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Value Field",
+            "description": "A chart's number field, for any value but count."
+          },
+          "bucket": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "title": "Bucket",
+            "default": "week"
+          },
+          "id": { "type": "string", "title": "Id" }
+        },
+        "type": "object",
+        "required": ["name", "id"],
+        "title": "CollectionView"
+      },
       "CommunityListResponse": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -28052,6 +28630,32 @@
         "type": "object",
         "required": ["success"],
         "title": "DeleteLinkResponse"
+      },
+      "DeleteRowsRequest": {
+        "properties": {
+          "row_ids": {
+            "items": { "type": "string", "maxLength": 64 },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Row Ids"
+          }
+        },
+        "type": "object",
+        "required": ["row_ids"],
+        "title": "DeleteRowsRequest"
+      },
+      "DeleteRowsResponse": {
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted",
+            "description": "Rows deleted, the rows they own included."
+          }
+        },
+        "type": "object",
+        "required": ["deleted"],
+        "title": "DeleteRowsResponse"
       },
       "DeletedRow": {
         "properties": {
@@ -31272,6 +31876,50 @@
         "required": ["file_id", "name", "mime", "size"],
         "title": "FileRef",
         "description": "One file in a file cell: a reference to the owner's workspace file."
+      },
+      "FilterFromText": {
+        "properties": {
+          "conditions": {
+            "items": { "$ref": "#/components/schemas/Condition" },
+            "type": "array",
+            "title": "Conditions"
+          },
+          "sort": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/Sort" },
+              { "type": "null" }
+            ]
+          },
+          "left_out": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Left Out",
+            "description": "Parts of the answer the table can't use."
+          }
+        },
+        "type": "object",
+        "title": "FilterFromText"
+      },
+      "FilterFromTextRequest": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "today": {
+            "anyOf": [
+              { "type": "string", "format": "date" },
+              { "type": "null" }
+            ],
+            "title": "Today",
+            "description": "The reader's date."
+          }
+        },
+        "type": "object",
+        "required": ["text"],
+        "title": "FilterFromTextRequest"
       },
       "FinalizeRequest": {
         "properties": {
@@ -40145,6 +40793,22 @@
         "title": "RequeueExecutionResponse",
         "description": "Response model for requeue execution operations"
       },
+      "ResolveViewRequest": {
+        "properties": {
+          "view": { "$ref": "#/components/schemas/ViewSpec" },
+          "today": {
+            "anyOf": [
+              { "type": "string", "format": "date" },
+              { "type": "null" }
+            ],
+            "title": "Today",
+            "description": "The reader's date."
+          }
+        },
+        "type": "object",
+        "required": ["view"],
+        "title": "ResolveViewRequest"
+      },
       "ResolvedPage": {
         "properties": {
           "id": {
@@ -41605,6 +42269,33 @@
         "type": "object",
         "title": "SetDefaultTransportRequest",
         "description": "The connection new chats should start on.\n\n``auth_provider: null`` clears the choice and hands the decision back to\nthe server. A user-backed provider requires naming the credential, so the\ndefault keeps pointing at one account rather than whichever account exists."
+      },
+      "SetFieldRequest": {
+        "properties": {
+          "row_ids": {
+            "items": { "type": "string", "maxLength": 64 },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Row Ids"
+          },
+          "field": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "value": { "title": "Value" }
+        },
+        "type": "object",
+        "required": ["row_ids", "field"],
+        "title": "SetFieldRequest"
+      },
+      "SetFieldResponse": {
+        "properties": { "changed": { "type": "integer", "title": "Changed" } },
+        "type": "object",
+        "required": ["changed"],
+        "title": "SetFieldResponse"
       },
       "SetGraphActiveVersion": {
         "properties": {
@@ -47044,6 +47735,79 @@
         "type": "object",
         "required": ["public_key"],
         "title": "VapidPublicKeyResponse"
+      },
+      "ViewSpec": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["table", "board", "cards", "chart"],
+            "title": "Kind",
+            "default": "table"
+          },
+          "conditions": {
+            "items": { "$ref": "#/components/schemas/Condition" },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Conditions"
+          },
+          "sort": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/Sort" },
+              { "type": "null" }
+            ]
+          },
+          "hidden": {
+            "items": { "type": "string", "maxLength": 60, "minLength": 1 },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Hidden",
+            "description": "Fields left out."
+          },
+          "group_by": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Group By",
+            "description": "A board's select field; a chart's select or date."
+          },
+          "card_title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Card Title"
+          },
+          "value": {
+            "type": "string",
+            "enum": ["count", "sum", "average", "min", "max"],
+            "title": "Value",
+            "default": "count"
+          },
+          "value_field": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Value Field",
+            "description": "A chart's number field, for any value but count."
+          },
+          "bucket": {
+            "type": "string",
+            "enum": ["day", "week", "month"],
+            "title": "Bucket",
+            "default": "week"
+          }
+        },
+        "type": "object",
+        "required": ["name"],
+        "title": "ViewSpec"
       },
       "VoiceSample": {
         "properties": {

@@ -30,6 +30,7 @@ from . import (
     titles,
     trash,
     undo,
+    views,
 )
 from .fields import (
     FieldSet,
@@ -65,6 +66,7 @@ from .model import (
     CollectionRowRecord,
     Condition,
     FieldSpec,
+    FieldType,
     GroupValue,
     HeldFrom,
     LinkRef,
@@ -714,26 +716,37 @@ async def edit_row(
                 "This row changed since you opened it; it shows the new values now",
                 _record(row),
             )
-        typed = await links.resolve(
-            tx,
-            locked,
-            fields,
-            fields.coerce_row(values, grow=False),
-            writer=OWNER,
-            row_id=row.id,
-        )
-        typed = await files.resolve(tx, user_id, fields, typed, _as_dict(row.data))
-        merged = person_edit(_state(row), typed)
-        key_field = _key_field(fields, locked.keyField)
-        key = key_text(merged.state.data.get(key_field)) if key_field else None
-        await _refuse_duplicate_key(tx, locked, key, row.id)
         formulas = await computed.formulas(tx, user_id, locked, fields)
-        saved = await _save(
-            tx, locked, row, merged.state, OWNER, fields, key=key, formulas=formulas
-        )
+        saved = await _person_edit(tx, locked, fields, row, values, formulas)
         await formulas.finish(OWNER)
         await _store_fields(tx, locked, fields)
     return (await _with_links(user_id, [saved], fields.fields))[0]
+
+
+async def edit_rows(
+    user_id: str, collection_id: str, row_ids: list[str], field: str, value: Any
+) -> int:
+    """The owner setting one field on many rows; no version check, since that
+    is the point. A formula, file or key field is refused."""
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection_id, create=False)
+        fields = FieldSet(_fields(locked))
+        target = fields.require(field)
+        if (
+            target.formula
+            or target.type is FieldType.FILE
+            or target.name == _key_field(fields, locked.keyField)
+        ):
+            raise CollectionError(f"'{target.name}' can't be set on many rows at once")
+        rows = await CollectionRow.prisma(tx).find_many(
+            where={"collectionId": locked.id, "id": {"in": row_ids}}
+        )
+        formulas = await computed.formulas(tx, user_id, locked, fields)
+        for row in rows:
+            await _person_edit(tx, locked, fields, row, {target.name: value}, formulas)
+        await formulas.finish(OWNER)
+        await _store_fields(tx, locked, fields)
+    return len(rows)
 
 
 async def accept_pending_values(
@@ -844,6 +857,28 @@ async def change_schema(
     if change.recomputes():
         await computed.recompute(user_id, updated.id)
     return _info(updated, updated.rowCount)
+
+
+async def list_views(user_id: str, collection: str) -> list[views.CollectionView]:
+    found = await _find(user_id, collection)
+    if found is None:
+        raise CollectionNotFoundError(f"No collection named '{collection}'")
+    return views.stored_views(found.views)
+
+
+async def save_view(
+    user_id: str, collection: str, spec: views.ViewSpec, view_id: str | None = None
+) -> views.CollectionView:
+    """A new saved view, or *view_id*'s replaced by *spec*."""
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection, create=False)
+        return await views.save(tx, locked, spec, view_id)
+
+
+async def delete_view(user_id: str, collection: str, view_id: str) -> bool:
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection, create=False)
+        return await views.delete(tx, locked, view_id)
 
 
 async def graph_created_by(user_id: str, graph_id: str) -> bool:
@@ -1113,6 +1148,32 @@ async def _undo_row(
             state.drop_held(name)
     await _put_back(tx, locked, row, state, fields)
     return result.model_copy(update={"put_back": result.put_back + 1})
+
+
+async def _person_edit(
+    tx: Any,
+    locked: Collection,
+    fields: FieldSet,
+    row: CollectionRow,
+    values: dict[str, Any],
+    formulas: computed.Formulas,
+) -> CollectionRow:
+    typed = await links.resolve(
+        tx,
+        locked,
+        fields,
+        fields.coerce_row(values, grow=False),
+        writer=OWNER,
+        row_id=row.id,
+    )
+    typed = await files.resolve(tx, locked.userId, fields, typed, _as_dict(row.data))
+    merged = person_edit(_state(row), typed)
+    key_field = _key_field(fields, locked.keyField)
+    key = key_text(merged.state.data.get(key_field)) if key_field else None
+    await _refuse_duplicate_key(tx, locked, key, row.id)
+    return await _save(
+        tx, locked, row, merged.state, OWNER, fields, key=key, formulas=formulas
+    )
 
 
 async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collection:

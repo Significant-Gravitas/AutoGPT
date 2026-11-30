@@ -240,6 +240,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/collections/{collection_id}/rules",
     "GET /api/collections/{collection_id}/history",
     "GET /api/collections/{collection_id}/trash",
+    "GET /api/collections/{collection_id}/views",
+    # Draws a view the way a page draws it; a read.
+    "POST /api/collections/{collection_id}/views/resolve",
     "GET /api/collections/runs/{run_id}/rows",
     "GET /api/library/agents",
     "GET /api/library/agents/batch",
@@ -306,6 +309,8 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/collections/{collection_id}/rows/{row_id}/notes/{note_id}",
     "DELETE /api/collections/{collection_id}/rules/{rule_id}",
     "DELETE /api/collections/{collection_id}/trash/{row_id}",
+    "DELETE /api/collections/{collection_id}/views/{view_id}",
+    "POST /api/collections/{collection_id}/rows/delete",
     "DELETE /api/pages/{page_id}/sections/{index}",
     "DELETE /api/schedules/{schedule_id}",
     "POST /api/skill-learning/sources/{source_kind}/{source_ref}/exclude",
@@ -347,6 +352,10 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/collections/{collection_id}/history/{change_id}/put-back",
     "POST /api/collections/{collection_id}/trash/{row_id}/restore",
     "POST /api/collections/runs/{run_id}/undo",
+    "POST /api/collections/{collection_id}/rows/set",
+    "POST /api/collections/{collection_id}/views",
+    "PUT /api/collections/{collection_id}/views/{view_id}",
+    "POST /api/collections/{collection_id}/views/add-to-page",
     # Switching a rule off must work for a paywalled account; on, its runs
     # meet the paywall when they start.
     "PATCH /api/collections/{collection_id}/rules/{rule_id}",

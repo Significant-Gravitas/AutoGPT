@@ -47,6 +47,7 @@ import backend.api.features.collections.history_routes as collection_history_rou
 import backend.api.features.collections.import_routes as collection_import_routes
 import backend.api.features.collections.routes as collections_routes
 import backend.api.features.collections.rule_routes as collection_rule_routes
+import backend.api.features.collections.view_routes as collection_view_routes
 import backend.api.features.desktop_preview
 import backend.api.features.experiments
 import backend.api.features.experts.routes as experts_routes
@@ -554,6 +555,7 @@ app.include_router(collections_routes.router, prefix="/api")
 app.include_router(collection_rule_routes.router, prefix="/api")
 app.include_router(collection_history_routes.router, prefix="/api")
 app.include_router(collection_import_routes.router, prefix="/api")
+app.include_router(collection_view_routes.router, prefix="/api")
 app.include_router(feature_flags_routes.router, prefix="/api")
 app.include_router(platform_config_routes.router, prefix="/api")
 app.include_router(anthropic_relay_routes.router, prefix="/api")

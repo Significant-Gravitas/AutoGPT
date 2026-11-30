@@ -126,6 +126,13 @@ A CSV file you import into a collection can be up to 5 MB, with up to 5,000 rows
 - **Counted per:** file or table.
 - Not configurable.
 
+### Filters from a sentence
+
+On a collection's page you can describe the rows you want and Otto fills in the filters, which you can then change. You can do this 60 times an hour; after that the page says so, and you can still set filters yourself.
+
+- **Counted per:** account, over a fixed hour.
+- Not configurable.
+
 ### Generated workflow images
 
 The Platform generates a picture for each workflow you add to your library, sub-workflows included, and for a marketplace listing when you ask it to. It generates up to 25 a day.

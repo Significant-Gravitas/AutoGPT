@@ -11,6 +11,8 @@ from typing import Any
 
 from .fields import FieldSet, coerce
 from .model import (
+    WRITER_KINDS_WITH_IDS,
+    WRITTEN_BY,
     Aggregate,
     CollectionError,
     CollectionField,
@@ -144,6 +146,8 @@ def group_expr(field: CollectionField, bucket: str | None, params: Params) -> st
 
 
 def _condition(fields: FieldSet, condition: Condition, params: Params) -> str:
+    if condition.field == WRITTEN_BY:
+        return _written_by(condition, params)
     field = fields.require(condition.field)
     op = condition.op
     if op in ("empty", "not_empty"):
@@ -160,6 +164,21 @@ def _condition(fields: FieldSet, condition: Condition, params: Params) -> str:
     if op == "contains":
         return _contains(field, condition.value, params)
     return _compare(field, op, condition.value, params)
+
+
+def _written_by(condition: Condition, params: Params) -> str:
+    writer = condition.value
+    if (
+        condition.op not in ("is", "is_not")
+        or not isinstance(writer, str)
+        or not writer
+    ):
+        raise CollectionError("'written by' takes is or is_not and a writer")
+    if writer in WRITER_KINDS_WITH_IDS:
+        match = f'r."writtenBy" LIKE {params.add(f"{writer}:%")}'
+    else:
+        match = f'r."writtenBy" = {params.add(writer)}'
+    return match if condition.op == "is" else f"NOT {match}"
 
 
 def _equals(field: CollectionField, value: Any, params: Params) -> str:
