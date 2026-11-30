@@ -54,8 +54,8 @@ _EXPECTED_SUBSTRINGS: dict[str, list[str]] = {
     "WRITE_UNCONFIRMED": ["FILE_WRITE", "FILE_STAT"],
     "FILE_TOO_LARGE": ["exceeded", "Chunk", "offset+length"],
     "DEPENDENCY_MISSING": [
-        "install the local executor again",
-        "local_executor/README.md#install-alpha",
+        "need the local executor installed with pipx",
+        "local_executor/README.md#with-pipx",
     ],
     "RECORDING_NOT_FOUND": ["No recording", "list_recordings"],
     "RECORDING_CHANNEL_UNAVAILABLE": [
@@ -309,17 +309,27 @@ class TestPlaceholderSubstitution:
         assert "pyserial" in out
         assert "the `hardware` extra" in out
         assert "SERIAL_OPEN" in out
-        assert "local_executor/README.md#install-alpha" in out
+        # The setup command's install is a download with no environment to
+        # add an extra's packages to, so it can't be installed "again with
+        # that extra": the extras other than computer use need pipx.
+        assert "can't have it added" in out
+        assert "install the local executor again" not in out
+        assert "local_executor/README.md#with-pipx" in out
 
-    def test_dependency_missing_for_cua_driver_says_how_to_add_computer_use(self):
+    def test_dependency_missing_for_cua_driver_tells_the_two_installs_apart(self):
         out = translate_shim_error(
             "DEPENDENCY_MISSING",
             "cua-driver is not installed.",
             {"dependency": "cua-driver"},
             _make_shim(),
         )
-        # For an install made with the setup card's command, and for pipx.
-        assert "that command again with computer use included" in out
+        # The setup command's install comes with the driver: without it the
+        # install is damaged, and the same command puts it back.
+        assert "has cua-driver inside it, so one without it is damaged" in out
+        assert "they run that command again" in out
+        # There is no computer use to ask the command for any more.
+        assert "computer use included" not in out
+        # An install made with pipx has to have it added.
         assert "`pipx inject`" in out
         assert "local_executor/docs/COMPUTER_USE.md#turning-it-on" in out
         assert "autogpt-shim doctor" in out
@@ -337,7 +347,8 @@ class TestPlaceholderSubstitution:
         self, details: dict
     ):
         """The local executor is on no package index, so `pipx install
-        autogpt-local-executor[...]` fails, and a script install has no pipx."""
+        autogpt-local-executor[...]` fails, and the setup command's install
+        has no pipx."""
         out = translate_shim_error(
             "DEPENDENCY_MISSING", "missing some package", details, _make_shim()
         )
@@ -354,7 +365,7 @@ class TestPlaceholderSubstitution:
         )
         # No dep → passthrough message, but still says where to look.
         assert "missing some package" in out
-        assert "local_executor/README.md#install-alpha" in out
+        assert "local_executor/README.md#with-pipx" in out
 
     def test_dependency_missing_without_extra_uses_placeholder(self):
         out = translate_shim_error(
