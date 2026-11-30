@@ -345,7 +345,6 @@ def test_rss_feed_block_has_finite_wall_clock_timeout():
     )
 
 
-
 async def test_rss_feed_block_times_out_one_shot_fetch(monkeypatch):
     async def parse_feed(url):
         await asyncio.sleep(1)
