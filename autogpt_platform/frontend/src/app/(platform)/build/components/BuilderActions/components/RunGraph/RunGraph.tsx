@@ -33,6 +33,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
   );
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
+  const simulateLabel = "Simulate workflow";
   const runLabel = isLoading
     ? "Processing..."
     : isGraphRunning
@@ -64,7 +65,8 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
               size="icon"
               variant="ghost"
               tone="quiet-warning"
-              aria-label="Simulate workflow"
+              aria-label={simulateLabel}
+              withTooltip={false}
               data-id="simulate-graph-button"
               onClick={() => void handleRunGraph({ dryRun: true })}
               disabled={!flowID || isLoading}
@@ -78,7 +80,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             </Button>
           </TooltipTrigger>
           <TooltipContent>
-            Simulate workflow (no real execution — LLM-generated outputs)
+            {simulateLabel} (no real execution — LLM-generated outputs)
           </TooltipContent>
         </Tooltip>
       )}
@@ -90,6 +92,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             size="icon"
             variant={isGraphRunning ? "destructive" : "primary"}
             aria-label={runLabel}
+            withTooltip={false}
             data-id={isGraphRunning ? "stop-graph-button" : "run-graph-button"}
             onClick={
               isGraphRunning ? handleStopGraph : () => void handleRunGraph()
