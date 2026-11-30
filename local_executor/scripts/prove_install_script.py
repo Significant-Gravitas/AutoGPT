@@ -483,7 +483,10 @@ class Install:
         )
 
     def expect_nothing(self) -> None:
-        expect(not self.command.exists(), f"there is no {self.command}")
+        expect(
+            not self.command.exists() and not self.command.is_symlink(),
+            f"there is no {self.command}, nor a link of that name to nothing",
+        )
         files = (
             [path for path in self.data.rglob("*") if path.is_file()] if self.data.exists() else []
         )
