@@ -314,11 +314,7 @@ async def disable_execution_sharing(
 async def _require_run_in_graph(
     *, user_id: str, graph_id: str, graph_exec_id: str
 ) -> None:
-    """Reject a run id that is not the graph's, as reading the run already does.
-
-    Both ids come from the path while the run is loaded by its id alone, so
-    without this a share request naming any graph shares or revokes the run.
-    """
+    """Reject a run id that is not the graph's, as reading the run already does."""
     execution = await execution_db.get_graph_execution(
         user_id=user_id, execution_id=graph_exec_id
     )

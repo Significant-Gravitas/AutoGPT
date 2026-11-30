@@ -563,9 +563,6 @@ def test_disable_sharing_revokes_the_token_and_the_file_allowlist(
 def test_sharing_a_run_is_refused_for_a_graph_id_it_does_not_belong_to(
     mocker: pytest_mock.MockFixture, method: str
 ) -> None:
-    """Both ids come from the path but the run is loaded by its id alone, so a
-    stale graph id would rotate or revoke a live link. Reading the run on the
-    same path already answers 404 for the mismatch."""
     mocker.patch(
         "backend.api.features.graph_executions.routes.execution_db.get_graph_execution",
         AsyncMock(return_value=Mock(graph_id="graph-2", outputs={})),
