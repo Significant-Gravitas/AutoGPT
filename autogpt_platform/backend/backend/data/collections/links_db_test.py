@@ -420,3 +420,24 @@ async def _cell_triples(collection_id: str) -> set[tuple[str, str, str]]:
         for name in names
         for to_id in links._as_list(dict(row.data).get(name))
     }
+
+
+async def test_a_held_link_value_reads_back_by_its_rows_titles(
+    user_id: str, crm: dict[str, str]
+):
+    deal = await _deal(user_id, {"deal": "Renewal", "company": "tidewell.com"})
+    await db.edit_row(
+        user_id,
+        crm["deals"],
+        deal.id,
+        {"company": crm["brightline.io"]},
+        based_on=deal.revision,
+    )
+    await _deal(user_id, {"deal": "Renewal", "company": "oko.studio"})
+
+    held = await db.get_row(user_id, "Deals", key="Renewal")
+
+    assert held is not None
+    assert held.links["company"][0].title == "Brightline"
+    assert held.pending == {"company": crm["oko.studio"]}
+    assert held.pending_from["company"].titles == ["Oko Studio"]

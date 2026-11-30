@@ -7,7 +7,7 @@ row, and parallel adds cannot pass the row limit together.
 """
 
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from prisma.models import AgentGraph, Collection, CollectionRow
@@ -25,7 +25,15 @@ from .fields import (
     key_text,
     stored_fields,
 )
-from .merge import RowState, accept_pending, automated_write, new_row, person_edit
+from .merge import (
+    HeldBy,
+    RowState,
+    accept_pending,
+    automated_write,
+    keep_mine,
+    new_row,
+    person_edit,
+)
 from .model import (
     MAX_CHANGES_PER_ROW,
     MAX_COLLECTIONS_PER_USER,
@@ -43,6 +51,7 @@ from .model import (
     Condition,
     FieldSpec,
     GroupValue,
+    HeldFrom,
     LinkRef,
     RelatedRows,
     RowChange,
@@ -65,6 +74,7 @@ from .query import (
 )
 from .rule_model import NO_CAUSE, RuleCause
 from .schema import SchemaChange, apply_schema_change
+from .writers import name_held
 
 MAX_GROUPS = 100
 TITLE_RESULTS = 10
@@ -114,15 +124,17 @@ async def write_rows(
     create: bool = True,
     create_missing_links: bool = False,
     run: str | None = None,
+    session: str | None = None,
 ) -> WriteResult:
     """Add *rows*, or with *match_on_key* update the row each key names and
     add the rest. A field no row had before is added with an inferred type;
     *write_id* makes a retried add of a keyless row a no-op. A link names a
     row by key or id; with *create_missing_links* a key no row has is added.
-    *run* is the workflow run writing, so a rule's run is known by its writes."""
+    *run* is the workflow run writing, so a rule's run is known by its writes;
+    *session* is the chat writing, for Otto and experts."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=create)
-        cause = await rules.cause_of_run(tx, user_id, run)
+        cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked))
         formulas = await computed.formulas(tx, user_id, locked, fields)
         key_field = _key_field(fields, locked.keyField)
@@ -163,7 +175,7 @@ async def write_rows(
                     raise CollectionError(
                         f"A row with {key_field} '{key}' exists; match on key to update it"
                     )
-                merged = automated_write(_state(existing), values)
+                merged = automated_write(_state(existing), values, _by(writer, cause))
                 for name in merged.held:
                     result.held[name] = result.held.get(name, 0) + 1
                 saved = (
@@ -218,11 +230,12 @@ async def update_row(
     key: str | None = None,
     row_id: str | None = None,
     run: str | None = None,
+    session: str | None = None,
 ) -> CollectionRowRecord:
     """An automated change to the named fields of one row, found by key or id."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
-        cause = await rules.cause_of_run(tx, user_id, run)
+        cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked))
         formulas = await computed.formulas(tx, user_id, locked, fields)
         row = await _one(tx, locked, key=key, row_id=row_id)
@@ -235,7 +248,7 @@ async def update_row(
             row_id=row.id,
         )
         coerced = await files.resolve(tx, user_id, fields, coerced, _as_dict(row.data))
-        merged = automated_write(_state(row), coerced)
+        merged = automated_write(_state(row), coerced, _by(writer, cause))
         key_field = _key_field(fields, locked.keyField)
         saved = row
         if merged.changed:
@@ -361,13 +374,14 @@ async def delete_rows(
     with_children: bool = True,
     writer: Writer,
     run: str | None = None,
+    session: str | None = None,
 ) -> int:
     """Deletes the rows named, and the rows that belong to them; without
     *with_children* a row with children is refused, saying how many. *run* is
     the workflow run deleting."""
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
-        cause = await rules.cause_of_run(tx, user_id, run)
+        cause = await rules.cause_of_write(tx, user_id, run, session)
         ids = list(row_ids or [])
         if keys:
             keyed = await CollectionRow.prisma(tx).find_many(
@@ -386,7 +400,7 @@ async def delete_rows(
             ids,
             with_children=with_children,
             writer=writer,
-            run_id=cause.run_id,
+            cause=cause,
         )
 
 
@@ -404,7 +418,7 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
         f"ORDER BY {order} LIMIT {limit} OFFSET {offset}",
         *params.values,
     )
-    total = await _count_where(fields, query, user_id, found.id)
+    total, waiting = await _count_where(fields, query, user_id, found.id)
     ordered = [row["id"] for row in ids]
     rows = (
         await CollectionRow.prisma().find_many(
@@ -416,7 +430,9 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
     by_id = {row.id: row for row in rows}
     shown = [by_id[i] for i in ordered if i in by_id]
     return RowPage(
-        rows=await _with_links(user_id, shown, fields.fields, query.hops), total=total
+        rows=await _with_links(user_id, shown, fields.fields, query.hops),
+        total=total,
+        waiting=waiting,
     )
 
 
@@ -597,6 +613,38 @@ async def accept_pending_values(
                 fields,
                 key=key,
                 accepted=True,
+                formulas=formulas,
+            )
+            await formulas.finish(OWNER)
+    return (await _with_links(user_id, [saved], fields.fields))[0]
+
+
+async def keep_pending_values(
+    user_id: str, collection_id: str, row_id: str, names: list[str], *, based_on: int
+) -> CollectionRowRecord:
+    """Decline the newer automated values held back on *names*: the owner's stay."""
+    async with transaction() as tx:
+        locked = await _lock(tx, user_id, collection_id, create=False)
+        row = await _one(tx, locked, row_id=row_id)
+        if row.revision != based_on:
+            raise StaleRowError(
+                "This row changed since you opened it; it shows the new values now",
+                _record(row),
+            )
+        merged = keep_mine(_state(row), names)
+        fields = FieldSet(_fields(locked))
+        saved = row
+        if merged.changed:
+            formulas = await computed.formulas(tx, user_id, locked, fields)
+            saved = await _save(
+                tx,
+                locked,
+                row,
+                merged.state,
+                OWNER,
+                fields,
+                key=row.key,
+                kept=True,
                 formulas=formulas,
             )
             await formulas.finish(OWNER)
@@ -820,6 +868,7 @@ async def _insert(
             "data": SafeJson(state.data),
             "sourceData": SafeJson(state.source),
             "pending": SafeJson(state.pending),
+            "pendingFrom": SafeJson(state.pending_from),
             "manualFields": state.manual,
             "writtenBy": writer,
         }
@@ -842,6 +891,7 @@ async def _save(
     accepted: bool = False,
     cause: RuleCause = NO_CAUSE,
     formulas: computed.Formulas,
+    kept: bool = False,
 ) -> CollectionRow:
     state = state.model_copy(update={"data": await formulas.row(row.id, state.data)})
     check_row_size(state.data)
@@ -852,6 +902,7 @@ async def _save(
             "data": SafeJson(state.data),
             "sourceData": SafeJson(state.source),
             "pending": SafeJson(state.pending),
+            "pendingFrom": SafeJson(state.pending_from),
             "manualFields": state.manual,
             "writtenBy": writer,
             "revision": {"increment": 1},
@@ -859,7 +910,7 @@ async def _save(
     )
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
-    await history.saved(tx, row, saved, locked, cause, accepted=accepted)
+    await history.saved(tx, row, saved, locked, cause, accepted=accepted, kept=kept)
     formulas.saved(row, saved)
     return saved
 
@@ -880,14 +931,18 @@ async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collec
 
 async def _count_where(
     fields: FieldSet, query: RowQuery, user_id: str, collection_id: str
-) -> int:
+) -> tuple[int, int]:
+    """The rows *query* matches, and the held values on them."""
     params = await _params(user_id, collection_id, fields, query.today)
     where = where_clause(fields, query, params)
     (row,) = await query_raw_with_schema(
-        f'SELECT count(*)::int AS n FROM {{schema_prefix}}"CollectionRow" r WHERE {where}',
+        "SELECT count(*)::int AS n, coalesce(sum(held.n), 0)::int AS waiting "
+        f'FROM {{schema_prefix}}"CollectionRow" r CROSS JOIN LATERAL '
+        '(SELECT count(*) AS n FROM jsonb_object_keys(r."pending")) held '
+        f"WHERE {where}",
         *params.values,
     )
-    return int(row["n"])
+    return int(row["n"]), int(row["waiting"])
 
 
 async def _params(
@@ -919,6 +974,7 @@ async def _with_links(
     hops: list[str] | None = None,
 ) -> list[CollectionRowRecord]:
     refs = await links.link_refs(user_id, rows, fields)
+    held = await links.held_titles(user_id, rows, fields)
     reached = (
         await links.hop_values(user_id, rows, FieldSet(fields), hops) if hops else {}
     )
@@ -929,6 +985,11 @@ async def _with_links(
         for row in rows
     ]
     await files.mark_removed(user_id, records, FieldSet(fields))
+    for record in records:
+        for name, linked in held.get(record.id, {}).items():
+            if name in record.pending_from:
+                record.pending_from[name].titles = linked
+    await name_held(user_id, records)
     return records
 
 
@@ -1007,6 +1068,7 @@ def _state(row: CollectionRow) -> RowState:
         data=_as_dict(row.data),
         source=_as_dict(row.sourceData),
         pending=_as_dict(row.pending),
+        pending_from=_as_dict(row.pendingFrom),
         manual=list(row.manualFields or []),
     )
 
@@ -1031,11 +1093,30 @@ def _record(row: CollectionRow) -> CollectionRowRecord:
         key=row.key,
         values=_as_dict(row.data),
         pending=_as_dict(row.pending),
+        pending_from=_held_from(row),
         manual_fields=list(row.manualFields or []),
         written_by=row.writtenBy,
         revision=row.revision,
         created_at=row.createdAt,
         updated_at=row.updatedAt,
+    )
+
+
+def _held_from(row: CollectionRow) -> dict[str, HeldFrom]:
+    held = _as_dict(row.pending)
+    return {
+        name: HeldFrom.model_validate(where)
+        for name, where in _as_dict(row.pendingFrom).items()
+        if name in held and isinstance(where, dict)
+    }
+
+
+def _by(writer: Writer, cause: RuleCause) -> HeldBy:
+    return HeldBy(
+        writer=writer,
+        at=datetime.now(timezone.utc),
+        run_id=cause.run_id,
+        session_id=cause.session_id,
     )
 
 

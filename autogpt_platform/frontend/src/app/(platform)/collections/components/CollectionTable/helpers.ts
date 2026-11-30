@@ -44,6 +44,17 @@ export function cellText(column: TableColumn, value: unknown): string {
   return String(value);
 }
 
+/** "INV-2003": the row as its first column names it. */
+export function rowLabel(columns: TableColumn[], row: TableRow) {
+  return (columns[0] ? rowText(columns[0], row) : "") || "this row";
+}
+
+/** "1 update waiting", "7 updates waiting". */
+export function waitingText(count: number) {
+  if (count === 0) return "No updates waiting";
+  return `${count.toLocaleString("en-US")} ${count === 1 ? "update" : "updates"} waiting`;
+}
+
 /** What a person typed, as the value the store converts. */
 export function parseInput(type: FieldType, text: string): unknown {
   const trimmed = text.trim();

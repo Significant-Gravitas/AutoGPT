@@ -1,6 +1,7 @@
 import type { CollectionField } from "@/app/api/__generated__/models/collectionField";
 import type { CollectionInfo } from "@/app/api/__generated__/models/collectionInfo";
 import type { RowChange } from "@/app/api/__generated__/models/rowChange";
+import { sourceLink } from "../CollectionTable/components/HeldValue/helpers";
 import {
   cellText,
   rowText,
@@ -50,11 +51,13 @@ export function writerLabel(writer: string) {
 }
 
 /** The page of the run that made a change, or that a rule started. */
-export function runHref(change: RowChange) {
-  const agent = change.ran?.library_agent_id ?? change.library_agent_id;
-  const run = change.ran?.run_id ?? change.run_id;
-  if (!agent || !run) return null;
-  return `/library/agents/${agent}?activeTab=runs&activeItem=${run}`;
+/** The run a change came from, or the rule's run on a rule_ran record, or its chat. */
+export function changeSource(change: RowChange) {
+  return sourceLink({
+    run_id: change.ran?.run_id ?? change.run_id,
+    library_agent_id: change.ran?.library_agent_id ?? change.library_agent_id,
+    session_id: change.session_id,
+  });
 }
 
 /** One line per field a change touched, or one line for the whole row. */
@@ -71,7 +74,10 @@ export function changeLines(change: RowChange, columns: TableColumn[]) {
     const was = shown(column, values.old);
     const now = shown(column, values.new);
     if (change.kind === "held") {
-      return `${who} has a newer ${field}, waiting for you: ${now}`;
+      return `${who} wrote a newer ${field}: ${now}. Yours (${was}) stayed.`;
+    }
+    if (change.kind === "kept") {
+      return `You kept your ${field} (${was}) over ${now}`;
     }
     if (change.kind === "accepted")
       return `You used the newer ${field}: ${now}`;
