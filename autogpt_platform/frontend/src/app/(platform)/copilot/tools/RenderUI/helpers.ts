@@ -118,6 +118,14 @@ export function axisText(value: number, unit: string | null | undefined) {
   return withUnit(text, unit);
 }
 
+/** A value in full where there is room for it, as in a tooltip: "$10,000", "12.5 h". */
+export function valueText(value: number, unit: string | null | undefined) {
+  return withUnit(
+    value.toLocaleString("en-US", { maximumFractionDigits: 2 }),
+    unit,
+  );
+}
+
 // A number, money or a percentage, optionally signed: "1,240", "$3.5k", "-12%".
 const NUMERIC_CELL = /^[-+]?[$€£]?\d[\d,.]*\s?(%|[kKmMbB])?$/;
 
