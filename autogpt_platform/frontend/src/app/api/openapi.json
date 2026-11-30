@@ -25213,7 +25213,17 @@
             "type": "array",
             "title": "Rows"
           },
-          "total": { "type": "integer", "title": "Total" }
+          "total": { "type": "integer", "title": "Total" },
+          "drill": {
+            "anyOf": [
+              {
+                "items": { "$ref": "#/components/schemas/Condition" },
+                "type": "array"
+              },
+              { "type": "null" }
+            ],
+            "title": "Drill"
+          }
         },
         "type": "object",
         "required": ["option", "rows", "total"],
@@ -37624,6 +37634,20 @@
               { "type": "null" }
             ],
             "description": "None while nothing matches."
+          },
+          "drills": {
+            "items": {
+              "anyOf": [
+                {
+                  "items": { "$ref": "#/components/schemas/Condition" },
+                  "type": "array"
+                },
+                { "type": "null" }
+              ]
+            },
+            "type": "array",
+            "title": "Drills",
+            "description": "One per bar."
           }
         },
         "type": "object",
@@ -37650,7 +37674,21 @@
             "const": "collection_numbers",
             "title": "Kind"
           },
-          "block": { "$ref": "#/components/schemas/StatsBlock" }
+          "block": { "$ref": "#/components/schemas/StatsBlock" },
+          "drills": {
+            "items": {
+              "anyOf": [
+                {
+                  "items": { "$ref": "#/components/schemas/Condition" },
+                  "type": "array"
+                },
+                { "type": "null" }
+              ]
+            },
+            "type": "array",
+            "title": "Drills",
+            "description": "One per number."
+          }
         },
         "type": "object",
         "required": [

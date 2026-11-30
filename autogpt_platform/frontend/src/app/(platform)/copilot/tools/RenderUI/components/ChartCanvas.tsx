@@ -13,6 +13,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { useRouter } from "next/navigation";
 import { useId } from "react";
 import { getChartData } from "../helpers";
 
@@ -25,9 +26,12 @@ const ANNOTATION_COLOR = "#68686f";
 
 interface Props {
   block: ChartBlock;
+  /** Per point, the page listing the rows it counts; a click opens it. */
+  hrefs?: (string | null)[];
 }
 
-export function ChartCanvas({ block }: Props) {
+export function ChartCanvas({ block, hrefs }: Props) {
+  const router = useRouter();
   const annotation = block.annotation;
   // SVG ids inside url(#…) must be plain, and useId returns colons.
   const gradientPrefix = `render-ui-fill-${useId().replace(/[^a-zA-Z0-9-]/g, "")}`;
@@ -37,6 +41,11 @@ export function ChartCanvas({ block }: Props) {
       <ComposedChart
         data={getChartData(block)}
         margin={{ top: 16, right: 8, bottom: 0, left: -16 }}
+        className={hrefs?.some(Boolean) ? "cursor-pointer" : undefined}
+        onClick={(state) => {
+          const href = hrefs?.[Number(state.activeTooltipIndex)];
+          if (href) router.push(href);
+        }}
       >
         <defs>
           {block.series.map((_series, index) => (
