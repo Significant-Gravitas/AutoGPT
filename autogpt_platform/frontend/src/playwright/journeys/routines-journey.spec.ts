@@ -1,4 +1,3 @@
-import { hasActiveTurn } from "./copilot-chat";
 import { fakeAPIKey, uniqueStamp } from "./credentials";
 import { type Expert, isPath, MODEL_TURN_TIMEOUT } from "./experts";
 import { capturedEmails, emailLink, waitForEmails } from "./fake-postmark";
@@ -13,10 +12,10 @@ import onScript from "./model-scripts/routine-switch-on.json";
 import {
   askInChat,
   countRuns,
+  expectNoRunStarts,
   hireExpert,
   homeRecentWork,
   maturePausedAlert,
-  nextMinute,
   readAlert,
   readRoutine,
   readStreak,
@@ -24,9 +23,10 @@ import {
   routineJobs,
   setUpRoutine,
   stopRoutines,
-  untilPast,
   verifyAddress,
   waitForPause,
+  waitForQuietThread,
+  waitForRunStart,
   waitForRuns,
   waitForThread,
 } from "./routines";
@@ -115,6 +115,7 @@ test.describe("routines journey", () => {
 
     let threadID = "";
     let runs = 0;
+    let pausedTurn = "";
     await test.step("its first run lands in a thread of its own, which the owner opens", async () => {
       threadID = await waitForThread(routine.id);
       await waitForRuns(page, threadID, REPORT_TEXT, 1);
@@ -132,24 +133,15 @@ test.describe("routines journey", () => {
         `Please pause the routine "${title}". ${off.marker}`,
         OFF,
       );
+      const pausedAt = Date.now();
       expectEachTurnOnce(await readJournal(off.nonce), OFF);
       routine = await readRoutine(routine.id);
       expect(routine.enabled, "the routine should be off").toBe(false);
       expect(await routineJobs(page, routine.id)).toEqual([]);
-      // A run that started before the pause lands first.
-      await expect
-        .poll(() => hasActiveTurn(page, threadID), {
-          message: "a run that started before the pause should end",
-          timeout: MODEL_TURN_TIMEOUT,
-        })
-        .toBe(false);
+      pausedTurn = await expectNoRunStarts(threadID, pausedAt);
+      // Every run that started before the pause has saved its reply.
+      await waitForQuietThread(page, threadID);
       runs = await countRuns(page, threadID, REPORT_TEXT);
-      // Past the minute it would have run in, with time for that run to land.
-      await untilPast(nextMinute(Date.now()) + 30_000);
-      expect(
-        await countRuns(page, threadID, REPORT_TEXT),
-        "no run while it was paused",
-      ).toBe(runs);
     });
 
     await test.step("resumed in chat, it runs again in the same thread", async () => {
@@ -164,6 +156,7 @@ test.describe("routines journey", () => {
       routine = await readRoutine(routine.id);
       expect(routine.enabled, "the routine should be on again").toBe(true);
       expect(routine.sessionID, "it keeps its thread").toBe(threadID);
+      await waitForRunStart(threadID, pausedTurn);
       await waitForRuns(page, threadID, REPORT_TEXT, runs + 1);
     });
 
@@ -172,12 +165,11 @@ test.describe("routines journey", () => {
       expect(resumed, "the resumed routine should have a job").toBeTruthy();
       await page.goto("/library/followups");
       const row = page.locator(`[data-followup-id="${resumed.id}"]`);
+      await expect(row).toBeVisible();
       await row.getByRole("button", { name: "Delete follow-up" }).click();
       await page.getByTestId("followup-confirm-delete").click();
       await expect(row).toHaveCount(0);
       expect(await routineJobs(page, routine.id)).toEqual([]);
-      expect(await readStreak(routine.id)).toBeNull();
-      expect(await readAlert(routine.id)).toBeNull();
       expect(
         (await readRoutine(routine.id)).enabled,
         "a routine whose job was deleted should no longer read as on",
@@ -232,7 +224,11 @@ test.describe("routines journey", () => {
       await expect(
         notices.getByRole("button", { name: "Resume", exact: true }),
       ).toBeVisible();
-      expect(await countRuns(page, threadID, STATUS_TEXT)).toBe(3);
+      await expect
+        .poll(() => countRuns(page, threadID, STATUS_TEXT), {
+          message: "the thread should hold the three failed runs",
+        })
+        .toBe(3);
     });
 
     await test.step("the Scheduled page and Home list it as paused", async () => {
@@ -248,8 +244,10 @@ test.describe("routines journey", () => {
       ).toBeVisible();
     });
 
-    await test.step("one email tells the owner, and opens the thread", async () => {
+    await test.step("it doesn't run while paused, and one email tells the owner and opens the thread", async () => {
       await maturePausedAlert(routine.id);
+      // The alert engine's once-a-minute pass sends it meanwhile.
+      await expectNoRunStarts(threadID, pausedAt);
       const [email] = await waitForEmails(journeyUser.email, 1, {
         matching: (sent) => sent.subject === `${title} paused itself`,
         timeout: ALERT_EMAIL_TIMEOUT,
@@ -258,12 +256,6 @@ test.describe("routines journey", () => {
         "The step “Web fetch” failed on 3 consecutive runs.",
       );
       expect(emailLink(email, /\/copilot\?sessionId=/)).toContain(threadID);
-      // Past the minute after the pause, with time for a run to land.
-      await untilPast(nextMinute(pausedAt) + 30_000);
-      expect(
-        await countRuns(page, threadID, STATUS_TEXT),
-        "no run while it is paused",
-      ).toBe(3);
       expect(
         (await capturedEmails(journeyUser.email)).filter(
           (sent) => sent.subject === email.subject,

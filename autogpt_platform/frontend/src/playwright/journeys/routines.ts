@@ -1,5 +1,10 @@
 import { expect, type Page } from "@playwright/test";
-import { currentSessionID, isChatStream, savedMessages } from "./copilot-chat";
+import {
+  currentSessionID,
+  hasActiveTurn,
+  isChatStream,
+  savedMessages,
+} from "./copilot-chat";
 import {
   type Expert,
   hireThroughAPI,
@@ -31,6 +36,10 @@ const SETUP: ModelScript = setupScript;
 const FIRE_TIMEOUT = 150_000;
 // Three runs, a minute apart, the first up to a minute away.
 const PAUSE_TIMEOUT = 4 * 60_000 + FIRE_TIMEOUT - 60_000;
+// How long after its minute the scheduler may take to start a run: it reads
+// the routine, checks the owner may run it, and admits the turn, which
+// stamps the thread. Generous for a loaded CI runner.
+const START_SLACK = 20_000;
 
 /** A scheduled chat job, as the Scheduled page lists it. */
 interface Followup {
@@ -320,14 +329,78 @@ export async function verifyAddress(page: Page, email: string) {
   await expect(page).toHaveURL(/\/home$/);
 }
 
+/**
+ * The turn last started in the thread. The scheduler stamps a run's turn on
+ * its thread as it starts the run (`record_chat_session_turn`), within
+ * moments of its minute, however long its reply then takes to land. No
+ * route shows it, so it's read from the stack's database.
+ */
+export async function lastTurn(sessionID: string) {
+  return withJourneyDatabase(
+    "reading the thread's last turn",
+    async (client) => {
+      const { rows } = await client.query(
+        `SELECT metadata->>'_active_turn_id' AS turn
+         FROM platform."ChatSession" WHERE id = $1`,
+        [sessionID],
+      );
+      return (rows[0]?.turn as string | null | undefined) ?? null;
+    },
+  );
+}
+
+/**
+ * Checks no run starts in the paused routine's thread through a whole
+ * minute, when a run the pause failed to stop would start, and returns the
+ * turn last started before. Its baseline waits until a run whose minute
+ * came before `pausedAt` has been stamped, so that run can't pass for one
+ * that started later; the minute it watches is the next one after the
+ * baseline, however late this is called.
+ */
+export async function expectNoRunStarts(sessionID: string, pausedAt: number) {
+  await untilPast(nextMinute(pausedAt) - 60_000 + START_SLACK);
+  const takenAt = Date.now();
+  const before = await lastTurn(sessionID);
+  expect(before, "the thread should hold the runs from before").toBeTruthy();
+  await untilPast(nextMinute(takenAt) + START_SLACK);
+  expect(
+    await lastTurn(sessionID),
+    "no run should start while the routine is paused",
+  ).toBe(before);
+  return before as string;
+}
+
+/** Waits for a run to start in the thread after `turn`. */
+export async function waitForRunStart(sessionID: string, turn: string) {
+  await expect
+    .poll(() => lastTurn(sessionID), {
+      message: "a run should start in the routine's thread",
+      timeout: FIRE_TIMEOUT,
+      intervals: [2_000],
+    })
+    .not.toBe(turn);
+}
+
+/** Waits until no turn runs in the thread: every run that started has
+ * saved its reply. */
+export async function waitForQuietThread(page: Page, sessionID: string) {
+  await expect
+    .poll(() => hasActiveTurn(page, sessionID), {
+      message: "the routine's thread should have no run left running",
+      timeout: FIRE_TIMEOUT,
+      intervals: [2_000],
+    })
+    .toBe(false);
+}
+
 /** The start of the minute after `ms`: when an every-minute routine next
  * fires. */
-export function nextMinute(ms: number) {
+function nextMinute(ms: number) {
   return (Math.floor(ms / 60_000) + 1) * 60_000;
 }
 
 /** Waits until the clock passes `ms`: a minute a routine would have run in. */
-export async function untilPast(ms: number) {
+async function untilPast(ms: number) {
   await expect
     .poll(() => Date.now() > ms, {
       message: `waiting for ${new Date(ms).toISOString()} to pass`,
@@ -363,25 +436,43 @@ async function stopRoutine(
   { id: routineID, scheduleIDs }: Routine,
 ) {
   try {
-    for (const id of scheduleIDs) {
-      const response = await page.request.delete(
-        `/api/proxy/api/schedules/${id}`,
-      );
-      expect
-        .soft(
-          response.ok() || response.status() === 404,
-          `deleting routine job ${id}: ${response.status()}`,
-        )
-        .toBe(true);
-    }
+    // A delete that fails is tried again until the deadline: the jobs left
+    // are those whose delete never went through.
+    let left = scheduleIDs;
+    await expect
+      .configure({ soft: true })
+      .poll(async () => (left = await deleteJobs(page, left)), {
+        message: `deleting routine ${routineID}'s jobs`,
+        timeout: 30_000,
+        intervals: [1_000, 2_000, 5_000],
+      })
+      .toEqual([]);
+    // Only what was deleted leaves the row. Switched off, a job that is left
+    // removes itself when it next fires (the fire-time lookup
+    // `disable_routine` relies on), so it can't run into the tests after.
     await withJourneyDatabase("switching the routine off", (client) =>
       client.query(
         `UPDATE platform."ExpertRoutine"
-            SET "enabledAt" = NULL, "scheduleIds" = '{}' WHERE id = $1`,
-        [routineID],
+            SET "enabledAt" = NULL, "scheduleIds" = $2 WHERE id = $1`,
+        [routineID, left],
       ),
     );
   } catch (error) {
     expect.soft(error, `stopping routine ${routineID}`).toBeUndefined();
   }
+}
+
+/** Deletes each job, and returns those whose delete failed. One that is gone
+ * already (404) counts as deleted. */
+async function deleteJobs(page: Page, ids: string[]) {
+  const failed: string[] = [];
+  for (const id of ids) {
+    const response = await page.request
+      .delete(`/api/proxy/api/schedules/${id}`)
+      .catch(() => null);
+    if (!response || !(response.ok() || response.status() === 404)) {
+      failed.push(id);
+    }
+  }
+  return failed;
 }
