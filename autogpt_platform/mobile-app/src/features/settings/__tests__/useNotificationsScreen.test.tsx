@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react-native";
 import type { ReactNode } from "react";
+import { AccessibilityInfo } from "react-native";
 
 import {
   getNotificationPreferences,
@@ -37,6 +38,7 @@ function Wrapper({ children }: { children: ReactNode }) {
 }
 
 beforeEach(() => {
+  jest.spyOn(AccessibilityInfo, "announceForAccessibility").mockImplementation(() => {});
   client = new QueryClient({
     defaultOptions: {
       queries: { gcTime: Infinity },
@@ -124,9 +126,15 @@ test("a save error is visible after returning to notifications", async () => {
   await first.unmount();
 
   const second = await renderHook(useNotificationsScreen, { wrapper: Wrapper });
-  expect(second.result.current.isSaveError).toBe(false);
+  expect(second.result.current.saveError).toBeNull();
   await act(async () => fail());
 
-  await waitFor(() => expect(second.result.current.isSaveError).toBe(true));
+  await waitFor(() =>
+    expect(second.result.current.saveError).toBe("Couldn't save. Try again."),
+  );
+  // jest-expo renders as iOS, where only an announcement reaches VoiceOver.
+  expect(AccessibilityInfo.announceForAccessibility).toHaveBeenCalledWith(
+    "Couldn't save. Try again.",
+  );
   expect(second.result.current.preferences).toEqual(saved);
 });

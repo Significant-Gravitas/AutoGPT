@@ -30,9 +30,9 @@ export default function NotificationsScreen() {
             { paddingBottom: insets.bottom + spacing.xxl },
           ]}
         >
-          {screen.isSaveError ? (
+          {screen.saveError ? (
             <Text accessibilityLiveRegion="polite" style={styles.error}>
-              {"Couldn't save. Try again."}
+              {screen.saveError}
             </Text>
           ) : null}
           <SettingsGroup

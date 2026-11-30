@@ -1,5 +1,6 @@
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
+import { AccessibilityInfo, Platform } from "react-native";
 
 import {
   type BriefingFrequency,
@@ -14,6 +15,8 @@ import {
 import { sessionGeneration } from "@/lib/session";
 
 import { phoneTimezone, timezoneOffer, withChange } from "./notificationHelpers";
+
+const SAVE_FAILED = "Couldn't save. Try again.";
 
 function usePreferenceSave<T>(
   queryKey: readonly string[],
@@ -43,6 +46,12 @@ function usePreferenceSave<T>(
         queryClient.setQueryData<T>(queryKey, previous);
         void queryClient.invalidateQueries({ queryKey });
         throw error;
+      }
+    },
+    onError() {
+      // The screen's banner is a live region, which only Android reads out.
+      if (generation === sessionGeneration() && Platform.OS === "ios") {
+        AccessibilityInfo.announceForAccessibility(SAVE_FAILED);
       }
     },
   });
@@ -113,7 +122,7 @@ export function useNotificationsScreen() {
     isRetrying: preferences.isFetching || timezone.isFetching,
     isSavingPreferences: preferencesSave.isSaving,
     isSavingTimezone: timezoneSave.isSaving,
-    isSaveError: preferencesSave.isSaveError || timezoneSave.isSaveError,
+    saveError: preferencesSave.isSaveError || timezoneSave.isSaveError ? SAVE_FAILED : null,
     retry,
     goBack,
     chooseBriefing,
