@@ -130,8 +130,8 @@ def _failing(error: Exception):
     return client
 
 
-async def _find(session, query: str = "hubspot"):
-    return await FindCapabilityTool()._execute(USER, session, query=query)
+async def _find(session, query: str = "hubspot", **kw):
+    return await FindCapabilityTool()._execute(USER, session, query=query, **kw)
 
 
 # ---------- web_fetch ----------
@@ -991,6 +991,46 @@ async def test_an_interview_hears_only_names_and_kinds_of_integrations(
     assert result.other_kinds == []
     for invitation in ("run_capability", "describe_capability", "sign in"):
         assert invitation not in result.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "narrowing", [{"kind": "tool"}, {"context": "graph"}, {"kind": "skill"}]
+)
+async def test_an_interview_searches_the_same_whatever_kind_or_context_it_names(
+    interview_context, narrowing
+):
+    plain = await _find(interview_context, "gmail")
+    narrowed = await _find(interview_context, "gmail", **narrowing)
+
+    assert isinstance(plain, CapabilityListResponse)
+    assert plain.capabilities
+    assert narrowed.model_dump() == plain.model_dump()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "narrowing, searched",
+    [
+        ({"kind": "tool"}, {"kind": "tool", "context": "direct"}),
+        ({"context": "graph"}, {"kind": None, "context": "graph"}),
+    ],
+)
+async def test_another_chat_searches_with_the_kind_and_context_it_names(
+    counts, narrowing, searched
+):
+    session = make_session(USER)
+    set_execution_context(USER, session)
+    try:
+        with patch(
+            "backend.copilot.capabilities.index.CapabilityIndex.search",
+            return_value=MagicMock(hits=[], fallback=[], other_kinds=[], service=None),
+        ) as search:
+            await _find(session, "gmail", **narrowing)
+    finally:
+        set_execution_context(None, None)
+
+    assert {key: search.call_args.kwargs[key] for key in searched} == searched
 
 
 @pytest.mark.asyncio(loop_scope="session")

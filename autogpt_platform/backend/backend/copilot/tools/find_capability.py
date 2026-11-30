@@ -119,7 +119,10 @@ class FindCapabilityTool(BaseTool):
         query = (query or "").strip()
         interview = is_interview(session)
         if interview:
+            # It asks only whether a service connects, so it searches the
+            # whole catalog and keeps the integrations afterwards.
             query = query[:INTERVIEW_CAPABILITY_QUERY_CHARS].strip()
+            context, kind = "direct", None
         session_id = session.session_id
         if not query:
             return ErrorResponse(
