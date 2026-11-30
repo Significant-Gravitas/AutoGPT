@@ -23,6 +23,7 @@ directly (suffix: leading ``\\n\\n``; message blocks: trailing ``\\n\\n``).
 
 import asyncio
 import logging
+from asyncio import sleep
 
 from backend.api.features.experts.copy_policy import EXPERT_COPY_POLICY
 from backend.api.features.experts.models import PROTECTED_SOUL_RULES, Expert
@@ -151,7 +152,7 @@ async def _load_expert_identity(user_id: str, expert_id: str) -> Expert | None:
                     "Expert identity lookup failed; retrying once",
                     exc_info=True,
                 )
-                await asyncio.sleep(_EXPERT_LOOKUP_RETRY_DELAY_SECONDS)
+                await sleep(_EXPERT_LOOKUP_RETRY_DELAY_SECONDS)
                 continue
             logger.warning("Expert identity lookup failed after retry", exc_info=True)
             raise ExpertSessionUnavailableError(

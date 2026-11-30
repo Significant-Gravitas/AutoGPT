@@ -432,6 +432,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_graph_execution = _(execution.get_graph_execution)
     get_graph_execution_meta = _(execution.get_graph_execution_meta)
     get_graph_executions = _(execution.get_graph_executions)
+    get_schedules_run_since = _(execution.get_schedules_run_since)
     get_node_execution = _(execution.get_node_execution)
     get_node_executions = _(execution.get_node_executions)
     update_graph_execution_stats = _(execution.update_graph_execution_stats)

@@ -8,10 +8,12 @@ on:
     paths:
       - .github/workflows/copilot-setup-steps.yml
       - .github/scripts/apt_refresh.py
+      - .github/workflows/scripts/install_poetry.sh
   pull_request:
     paths:
       - .github/workflows/copilot-setup-steps.yml
       - .github/scripts/apt_refresh.py
+      - .github/workflows/scripts/install_poetry.sh
 
 jobs:
   # The job MUST be called `copilot-setup-steps` or it will not be picked up by Copilot.
@@ -55,7 +57,7 @@ jobs:
           echo "Found Poetry version ${HEAD_POETRY_VERSION} in backend/poetry.lock"
           
           # Install Poetry
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$HEAD_POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
           
           # Add Poetry to PATH
           echo "$HOME/.local/bin" >> $GITHUB_PATH

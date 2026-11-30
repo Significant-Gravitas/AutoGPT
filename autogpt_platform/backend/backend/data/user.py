@@ -4,9 +4,9 @@ import contextvars
 import hashlib
 import hmac
 import logging
-import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from time import time
 from typing import TYPE_CHECKING, Literal, Optional, cast
 from urllib.parse import quote_plus
 
@@ -584,7 +584,7 @@ async def get_near_expiry_oauth_credentials(
     rows = await prisma.integrationcredential.find_many(
         where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
     )
-    now = int(time.time())
+    now = int(time())
     cryptor = JSONCryptor()
     candidates: list[tuple[str, OAuth2Credentials]] = []
 
