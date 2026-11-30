@@ -99,7 +99,7 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "x-ai/grok-4-fast": "x-ai/grok-4.7",
     "x-ai/grok-4.1-fast": "x-ai/grok-4.7",
     "x-ai/grok-code-fast-1": "x-ai/grok-4.7",
-    "google/gemini-2.0-flash-001": "google/gemini-3.5-flash",
+    "google/gemini-2.0-flash-001": "google/gemini-3.5-flash-lite",
     "google/gemini-2.0-flash-lite-001": "google/gemini-3.1-flash-lite",
     "cohere/command-a-reasoning-08-2025": "cohere/command-a-03-2025",
     "cohere/command-a-translate-08-2025": "cohere/command-a-03-2025",

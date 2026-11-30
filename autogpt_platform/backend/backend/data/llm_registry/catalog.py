@@ -714,9 +714,9 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=8192,
                 price_tier=1,
                 # Shut down by Google 2026-06-01; no OpenRouter endpoint serves it
-                # (checked 2026-11-30).
+                # (checked 2026-11-30). Gemini 3.5 Flash Lite keeps its per-run price.
                 is_enabled=False,
-                fallback_model_slug="google/gemini-3.5-flash",
+                fallback_model_slug="google/gemini-3.5-flash-lite",
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=15.0, output_credits_per_1m=60.0
                 ),
