@@ -8,7 +8,8 @@ ALTER TABLE "CollectionRowChange" ADD COLUMN     "causeRuleId" TEXT,
 ADD COLUMN     "depth" INTEGER NOT NULL DEFAULT 0,
 ADD COLUMN     "meta" JSONB,
 ADD COLUMN     "ruleCheck" BOOLEAN NOT NULL DEFAULT false,
-ADD COLUMN     "runId" TEXT;
+ADD COLUMN     "runId" TEXT,
+ADD COLUMN     "sessionId" TEXT;
 
 -- CreateTable
 CREATE TABLE "CollectionRule" (

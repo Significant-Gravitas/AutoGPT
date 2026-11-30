@@ -120,6 +120,36 @@ async def test_every_change_a_run_makes_names_the_run(
     assert (deleted.kind, deleted.runId) == ("deleted", run)
 
 
+async def test_a_held_value_opens_the_run_under_the_graph_that_ran(
+    user_id: str, deals: str, workflow: RuleWorkflow
+):
+    run, _ = await _run(user_id, workflow)
+    # A block in a sub-workflow writes as its own graph, inside the parent's run.
+    inner = workflow_writer("graph-inner-step")
+    await _add(user_id, "Annual plan", score=10)
+    row = await db.get_row(user_id, deals, key="Annual plan")
+    assert row is not None
+    await db.edit_row(user_id, deals, row.id, {"score": 20}, based_on=row.revision)
+
+    await db.update_row(
+        user_id, "Deals", {"score": 30}, writer=inner, key="Annual plan", run=run
+    )
+
+    held = await db.get_row(user_id, deals, key="Annual plan")
+    assert held is not None
+    where = held.pending_from["score"]
+    assert (where.writer, where.run_id, where.library_agent_id) == (
+        inner,
+        run,
+        workflow.library_agent_id,
+    )
+    newest = (await db.row_history(user_id, deals, row.id))[0]
+    assert (newest.kind, newest.library_agent_id) == (
+        "held",
+        workflow.library_agent_id,
+    )
+
+
 async def test_a_run_that_is_not_the_users_is_not_recorded(
     user_id: str, deals: str, workflow: RuleWorkflow
 ):

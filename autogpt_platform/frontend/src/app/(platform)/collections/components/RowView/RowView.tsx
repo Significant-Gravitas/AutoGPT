@@ -62,6 +62,7 @@ export function RowView({
         ) : null}
       </header>
       <RowFields
+        collectionID={collectionID}
         row={detail.row}
         columns={view.columns}
         title={title}

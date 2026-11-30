@@ -1578,6 +1578,8 @@ model CollectionRow {
   sourceData   Json     @default("{}")
   // Per field, a newer automated value held back because a person edited the cell.
   pending      Json     @default("{}")
+  // Per held field, who wrote the held value and when.
+  pendingFrom  Json     @default("{}")
   manualFields String[] @default([])
   // "workflow:<graph id>", "expert:<expert id>", "otto" or "user".
   writtenBy    String
@@ -1658,6 +1660,8 @@ model CollectionRowChange {
   ruleCheck    Boolean        @default(false)
   // The run that made the change; on a rule_ran record, the run the rule started.
   runId        String?
+  // The chat that made the change, for Otto and experts.
+  sessionId    String?
   meta         Json?
 
   @@index([rowId, at])

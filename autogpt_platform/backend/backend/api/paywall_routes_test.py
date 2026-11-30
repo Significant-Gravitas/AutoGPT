@@ -338,6 +338,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/collections/{collection_id}",
     "PATCH /api/collections/{collection_id}/rows/{row_id}",
     "POST /api/collections/{collection_id}/rows/{row_id}/accept",
+    "POST /api/collections/{collection_id}/rows/{row_id}/keep",
     "POST /api/collections/{collection_id}/rows/{row_id}/notes",
     # Switching a rule off must work for a paywalled account; on, its runs
     # meet the paywall when they start.

@@ -12,9 +12,15 @@ import { useRowButtons } from "../RowButtons/useRowButtons";
 import { RowSheet } from "../RowSheet/RowSheet";
 import { useRowSheet } from "../RowSheet/useRowSheet";
 import { DeleteOwnedDialog } from "./components/DeleteOwnedDialog";
+import { HeldDot } from "./components/HeldValue/HeldValue";
 import { TableRowView } from "./components/TableRowView";
 import { NewRowForm } from "./components/NewRowForm";
-import { isNumeric, type TableColumn, type TableRow } from "./helpers";
+import {
+  isNumeric,
+  type TableColumn,
+  type TableRow,
+  waitingText,
+} from "./helpers";
 import { useCollectionTable } from "./useCollectionTable";
 
 interface Props {
@@ -22,6 +28,8 @@ interface Props {
   columns: TableColumn[];
   rows: TableRow[];
   total: number;
+  /** Held values across the rows, before this table's own narrowing. */
+  waiting?: number;
   filter?: Condition[];
   sort?: Sort | null;
   readOnly: boolean;
@@ -35,6 +43,7 @@ export function CollectionTable({
   columns,
   rows,
   total,
+  waiting = 0,
   filter = [],
   sort = null,
   readOnly,
@@ -46,6 +55,7 @@ export function CollectionTable({
     columns,
     rows,
     total,
+    waiting,
     filter,
     sort,
   });
@@ -86,6 +96,18 @@ export function CollectionTable({
             </Button>
           );
         })}
+        {table.waiting > 0 || table.waitingOnly ? (
+          <Button
+            size="xs"
+            shape="sharp"
+            variant={table.waitingOnly ? "secondary" : "ghost"}
+            aria-pressed={table.waitingOnly}
+            onClick={table.toggleWaiting}
+          >
+            <HeldDot />
+            {waitingText(table.waiting)}
+          </Button>
+        ) : null}
         {readOnly || adding ? null : (
           <Button
             size="small"
@@ -139,6 +161,7 @@ export function CollectionTable({
             {table.rows.map((row) => (
               <TableRowView
                 key={row.id}
+                collectionID={collectionID}
                 row={row}
                 columns={columns}
                 readOnly={readOnly}
@@ -153,12 +176,24 @@ export function CollectionTable({
           </tbody>
         </table>
         {table.rows.length ? null : (
-          <div className="px-4 py-6">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-6">
             <Text variant="body" tone="secondary">
-              {table.isNarrowing ? "Looking…" : "No rows."}
+              {table.isNarrowing
+                ? "Looking…"
+                : table.waitingOnly
+                  ? "No updates waiting."
+                  : "No rows."}
             </Text>
+            {table.waitingOnly && !table.isNarrowing ? (
+              <Button size="xs" variant="outline" onClick={table.toggleWaiting}>
+                Show all rows
+              </Button>
+            ) : null}
           </div>
         )}
+      </div>
+      <div aria-live="polite" className="sr-only">
+        {table.announcement}
       </div>
       {table.total > table.rows.length ? (
         <Text variant="small" tone="secondary">

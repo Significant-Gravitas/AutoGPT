@@ -238,6 +238,8 @@ class PageCollectionTable(_CollectionSourced):
     )
     rows: list[CollectionRowRecord]
     total: int
+    # Held values across the section's rows, in any field.
+    waiting: int = 0
     filter: list[Condition] = Field(default_factory=list)
     sort: Sort | None = None
     read_only: bool
