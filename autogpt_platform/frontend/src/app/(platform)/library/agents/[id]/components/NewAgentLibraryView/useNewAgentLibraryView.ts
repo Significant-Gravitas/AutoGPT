@@ -23,6 +23,7 @@ import {
   SelectedTriggerKind,
 } from "./helpers";
 import { useAgentPresetsQuery } from "./hooks/useAgentPresetsQuery";
+import { useDropGoneSchedule } from "./hooks/useDropGoneSchedule";
 
 function parseTab(
   value: string | null,
@@ -193,20 +194,16 @@ export function useNewAgentLibraryView() {
   // Unknown, not none: a workflow with schedules but no runs yet isn't empty.
   const schedulesUnavailable = useSchedulerOutage(schedulesQuery);
 
-  // A selected schedule the list no longer holds is gone: deleted, here or
-  // elsewhere, or named by an old link. Dropping it lets the page fall back as
-  // it does with nothing selected. A list that is still being read may not
-  // hold a schedule just made yet.
-  const selectedScheduleGone =
-    activeTab === "scheduled" &&
-    !!activeItemId &&
-    schedulesQuery.isSuccess &&
-    !schedulesQuery.isFetching &&
-    !schedules?.some((schedule) => schedule.id === activeItemId);
-
-  useEffect(() => {
-    if (selectedScheduleGone) setQueryStates({ activeItem: null });
-  }, [selectedScheduleGone, setQueryStates]);
+  useDropGoneSchedule({
+    scheduleID: activeTab === "scheduled" ? activeItemId : null,
+    schedules,
+    // A read in flight, such as the one a schedule's creation starts, may
+    // hold the schedule: wait for it rather than read the list again.
+    listSettled: schedulesQuery.isSuccess && !schedulesQuery.isFetching,
+    listReadAt: schedulesQuery.dataUpdatedAt,
+    readList: schedulesQuery.refetch,
+    onGone: handleClearSelectedRun,
+  });
 
   function handleSetActiveTab(
     tab: "runs" | "scheduled" | "templates" | "triggers",

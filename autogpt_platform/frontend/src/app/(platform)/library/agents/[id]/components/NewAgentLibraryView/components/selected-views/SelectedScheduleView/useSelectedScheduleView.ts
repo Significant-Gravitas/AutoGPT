@@ -23,7 +23,7 @@ export function useSelectedScheduleView(graphId: string, scheduleId: string) {
   );
 
   // A schedule the list doesn't hold is no error: the page drops it from the
-  // selection (useNewAgentLibraryView).
+  // selection (useDropGoneSchedule).
   return {
     schedule,
     unavailable,

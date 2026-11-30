@@ -8,6 +8,7 @@ import {
   getGetV2GetLibraryAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { getGetV2ListPresetsMockHandler } from "@/app/api/__generated__/endpoints/presets/presets.msw";
+import { getGetV1ListExecutionSchedulesForAGraphQueryKey } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import {
   getDeleteV1DeleteExecutionScheduleMockHandler,
   getGetV1ListExecutionSchedulesForAGraphMockHandler,
@@ -24,6 +25,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
@@ -103,11 +105,13 @@ const EVENING = makeSchedule("sched-2", "Every evening");
 const WEEKLY = makeSchedule("sched-3", "Every week");
 
 let listedSchedules: GraphExecutionJobInfo[] = [];
+let scheduleReads = 0;
 let scheduleReadsHeld: Promise<void> | null = null;
 
 beforeEach(() => {
   toast.mockClear();
   listedSchedules = [];
+  scheduleReads = 0;
   scheduleReadsHeld = null;
   server.use(
     getGetV2GetLibraryAgentMockHandler(
@@ -141,6 +145,7 @@ beforeEach(() => {
       node_executions: [],
     })),
     getGetV1ListExecutionSchedulesForAGraphMockHandler(async () => {
+      scheduleReads += 1;
       if (scheduleReadsHeld) await scheduleReadsHeld;
       return listedSchedules;
     }),
@@ -163,7 +168,7 @@ beforeEach(() => {
   );
 });
 
-function renderPage(searchParams: string) {
+function renderPage(searchParams: string, queryClient?: QueryClient) {
   const user = userEvent.setup();
   const onUrlUpdate = vi.fn<(event: UrlUpdateEvent) => void>();
   render(
@@ -174,6 +179,7 @@ function renderPage(searchParams: string) {
     >
       <AgentLibraryPage />
     </NuqsTestingAdapter>,
+    { queryClient },
   );
   return {
     user,
@@ -372,6 +378,26 @@ test("a link to a schedule that no longer exists opens the first schedule left",
   expect(screen.queryByText("Something went wrong")).toBeNull();
 });
 
+test("a link to a schedule made since the list was last read opens it", async () => {
+  // As the app's client keeps it: read in the last minute, so still fresh.
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  queryClient.setQueryData(
+    getGetV1ListExecutionSchedulesForAGraphQueryKey(GRAPH_ID),
+    { status: 200, data: [EVENING], headers: new Headers() },
+  );
+  listedSchedules = [MORNING, EVENING];
+  const page = renderPage(
+    "activeTab=scheduled&activeItem=sched-1",
+    queryClient,
+  );
+
+  expect(await screen.findAllByText("Every morning")).toHaveLength(2);
+  expect(page.urlParam("activeItem")).toBe("sched-1");
+  expect(page.selectedSince(0)).toEqual([]);
+});
+
 test("a link to a schedule that no longer exists shows the empty Scheduled tab when none is left", async () => {
   const page = renderPage("activeTab=scheduled&activeItem=sched-1");
 
@@ -394,6 +420,7 @@ test("a new schedule stays selected while the schedule list catches up", async (
   await clickWhenEnabled(page.user, "Schedule Task");
 
   const releaseReads = holdScheduleReads();
+  const readsBeforeSchedule = scheduleReads;
   await clickWhenEnabled(page.user, "Schedule");
 
   await waitFor(() => expect(page.urlParam("activeItem")).toBe("sched-new"));
@@ -406,4 +433,6 @@ test("a new schedule stays selected while the schedule list catches up", async (
   expect(await screen.findAllByText("Hourly digest")).toHaveLength(2);
   expect(page.urlParam("activeItem")).toBe("sched-new");
   expect(screen.queryByText("Something went wrong")).toBeNull();
+  // The read the schedule's creation started is the one the page waits for.
+  expect(scheduleReads - readsBeforeSchedule).toBe(1);
 });
