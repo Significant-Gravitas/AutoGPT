@@ -37,9 +37,13 @@ export const test = base.extend<JourneyOptions & JourneyFixtures>({
   grantJourneyTier: [true, { option: true }],
 
   journeyGuard: [
-    async ({ context, expectedResponses, flagOverrides }, use) => {
+    async ({ context, expectedResponses, flagOverrides }, use, testInfo) => {
       await serveHostedFlags(context, flagOverrides);
-      const guard = watchForUnexpectedErrors(context, expectedResponses);
+      const guard = watchForUnexpectedErrors(
+        context,
+        expectedResponses,
+        testInfo.annotations,
+      );
 
       await use();
 
@@ -94,9 +98,10 @@ export interface Person {
  * Hands `body` another person: a brand-new user, signed in, in a browser
  * context of their own that gets what the journey's context gets. That is
  * its user agent and flags, the changelog and the day's out-of-credits prompt
- * marked seen, and a guard whose findings fail the journey, naming `who`.
- * Call it from a `test.extend` fixture, so the context is closed after the
- * test.
+ * marked seen, and a guard whose findings fail the journey, naming `who`, and
+ * whose known bugs are noted on the test, as the journey's own guard notes
+ * them. Call it from a `test.extend` fixture, so the context is closed after
+ * the test.
  */
 export async function asAnotherPerson(
   browser: Browser,
@@ -107,6 +112,8 @@ export async function asAnotherPerson(
     who: string;
     /** API responses of 400 or more their browser gets on purpose. */
     expectedResponses?: ExpectedResponse[];
+    /** The domain their address is at (`ProvisionOptions.emailDomain`). */
+    emailDomain?: string;
   },
   body: (person: Person) => Promise<void>,
 ) {
@@ -119,6 +126,7 @@ export async function asAnotherPerson(
   const guard = watchForUnexpectedErrors(
     context,
     options.expectedResponses ?? [],
+    test.info().annotations,
   );
   let failure: unknown;
   try {
@@ -126,7 +134,10 @@ export async function asAnotherPerson(
     await markTopUpPromptSeen(context);
     await serveHostedFlags(context, options.flagOverrides);
     const page = await context.newPage();
-    await body({ page, user: await provisionNewJourneyUser(page) });
+    const user = await provisionNewJourneyUser(page, {
+      emailDomain: options.emailDomain,
+    });
+    await body({ page, user });
   } catch (error) {
     failure = error;
   }

@@ -153,6 +153,13 @@ export const CredentialsActionsContext = createContext<{
   ) => void;
 } | null>(null);
 
+/**
+ * Whether the saved keys couldn't be read: the last read of them, or of the
+ * providers they belong to, failed. `CredentialsProvidersContext` stays null
+ * meanwhile, as while they load, and the actions' `reload` reads them again.
+ */
+export const CredentialsLoadFailedContext = createContext(false);
+
 export default function CredentialsProvider({
   children,
 }: {
@@ -164,6 +171,10 @@ export default function CredentialsProvider({
   const [systemProviders, setSystemProviders] = useState<Set<string>>(
     new Set(),
   );
+  const [loadFailed, setLoadFailed] = useState(false);
+  // A failed read of the provider names is read again on the next reload
+  const [providerNamesAttempt, setProviderNamesAttempt] = useState(0);
+  const providerNamesFailedRef = useRef(false);
   const { isLoggedIn, isUserLoading } = useAuth();
   const api = useBackendAPI();
   const onFailToast = useToastOnFail();
@@ -456,6 +467,7 @@ export default function CredentialsProvider({
     }
 
     const generation = ++loadGenerationRef.current;
+    setLoadFailed(false);
 
     api
       .listCredentials()
@@ -563,7 +575,10 @@ export default function CredentialsProvider({
           return unchanged ? prev : { ...prev, ...loadedEntries };
         });
       })
-      .catch(onFailToast("load credentials"));
+      .catch((error) => {
+        if (generation === loadGenerationRef.current) setLoadFailed(true);
+        onFailToast("load credentials")(error);
+      });
   }, [
     api,
     isLoggedIn,
@@ -585,10 +600,15 @@ export default function CredentialsProvider({
     if (!isLoggedIn) {
       setProviderNames([]);
       setSystemProviders(new Set());
+      // A failure belongs to the account that saw it
+      providerNamesFailedRef.current = false;
+      setLoadFailed(false);
       return;
     }
 
     let isCurrent = true;
+    providerNamesFailedRef.current = false;
+    setLoadFailed(false);
     Promise.all([api.listProviders(), api.listSystemProviders()])
       .then(([names, systemList]) => {
         if (!isCurrent) return;
@@ -596,13 +616,16 @@ export default function CredentialsProvider({
         setSystemProviders(new Set(systemList));
       })
       .catch((error) => {
-        if (isCurrent) onFailToast("Load provider names")(error);
+        if (!isCurrent) return;
+        providerNamesFailedRef.current = true;
+        setLoadFailed(true);
+        onFailToast("Load provider names")(error);
       });
 
     return () => {
       isCurrent = false;
     };
-  }, [api, isLoggedIn, onFailToast]);
+  }, [api, isLoggedIn, onFailToast, providerNamesAttempt]);
 
   useEffect(() => {
     loadCredentials();
@@ -633,16 +656,26 @@ export default function CredentialsProvider({
     return unsubscribe;
   }, [queryClient, loadCredentials]);
 
+  const reload = useCallback(() => {
+    if (providerNamesFailedRef.current) {
+      setProviderNamesAttempt((attempt) => attempt + 1);
+    } else {
+      loadCredentials();
+    }
+  }, [loadCredentials]);
+
   const actions = useMemo(
-    () => ({ reload: loadCredentials, upsert: upsertFromApi }),
-    [loadCredentials, upsertFromApi],
+    () => ({ reload, upsert: upsertFromApi }),
+    [reload, upsertFromApi],
   );
 
   return (
     <CredentialsActionsContext.Provider value={actions}>
-      <CredentialsProvidersContext.Provider value={providers}>
-        {children}
-      </CredentialsProvidersContext.Provider>
+      <CredentialsLoadFailedContext.Provider value={loadFailed}>
+        <CredentialsProvidersContext.Provider value={providers}>
+          {children}
+        </CredentialsProvidersContext.Provider>
+      </CredentialsLoadFailedContext.Provider>
     </CredentialsActionsContext.Provider>
   );
 }

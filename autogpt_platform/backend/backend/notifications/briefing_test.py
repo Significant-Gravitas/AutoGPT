@@ -6,6 +6,7 @@ email instead of padding it.
 """
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -13,7 +14,7 @@ from prisma.enums import AlertCause, AlertConditionStatus, BriefingFrequency
 
 from backend.data.alerts import AlertConditionDTO
 from backend.data.briefing_data import AgentPeriodStats, ScoredRun
-from backend.notifications.alert_causes import AuthExpiredCause
+from backend.notifications.alert_causes import AuthExpiredCause, ScheduleSkippedCause
 from backend.notifications.briefing import (
     MAX_ATTENTION_ITEMS,
     MAX_HIGHLIGHTS,
@@ -86,6 +87,90 @@ async def _built(agents, **kwargs):
 async def _build(agents, **kwargs):
     built = await _built(agents, **kwargs)
     return built.data if built else None
+
+
+def _skipped_condition(generation: str) -> AlertConditionDTO:
+    cause = ScheduleSkippedCause(
+        cta_path="/library/agents/lib-1?activeTab=scheduled&activeItem=sched-1",
+        agent=f"Digest {generation}",
+        problem="key_removed",
+        schedule="Morning run",
+    )
+    return AlertConditionDTO(
+        id=f"c-{generation}",
+        user_id=USER,
+        cause=AlertCause.SCHEDULE_SKIPPED,
+        cause_key=f"schedule_skipped:sched-1:{generation}",
+        data=cause.model_dump(mode="json"),
+        status=AlertConditionStatus.SENT,
+        created_at=NOW,
+        sent_at=NOW,
+        briefed_at=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_attention_leaves_out_a_skipped_runs_alert_no_longer_current():
+    """Checked as the alert email is: a schedule edited, started or deleted
+    since its alert went out isn't put in front of its owner again, and its
+    condition is resolved."""
+    stale, current = _skipped_condition("g1"), _skipped_condition("g2")
+    resolve = AsyncMock(return_value=True)
+    scheduler = SimpleNamespace(
+        skipped_runs_alerts_current=AsyncMock(
+            side_effect=lambda user_id, alerts: [a.generation == "g2" for a in alerts]
+        )
+    )
+    with patch(
+        "backend.notifications.alerts._db",
+        return_value=make_db_client(resolve_alert_condition=resolve),
+    ), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ):
+        built = await _built([], conditions=[stale, current])
+
+    assert built is not None
+    assert [item.agent for item in built.data.attention] == ["Digest g2"]
+    assert built.attention_condition_ids == ["c-g2"]
+    resolve.assert_awaited_once_with(USER, stale.cause_key)
+
+
+@pytest.mark.asyncio
+async def test_the_briefing_checks_its_skipped_runs_alerts_after_its_other_lookups():
+    """Right before it is built, so a schedule edited, started or deleted
+    while the period's highlights and totals were read isn't in it."""
+    order: list[str] = []
+    scheduler = SimpleNamespace(
+        skipped_runs_alerts_current=AsyncMock(
+            side_effect=lambda user_id, alerts: order.append("asked")
+            or [True] * len(alerts)
+        )
+    )
+    client = make_db_client(
+        get_agent_period_stats=AsyncMock(return_value=_agents(("A", 1, 0, 1.0))),
+        get_top_scored_runs=AsyncMock(
+            side_effect=lambda *_, **__: order.append("highlights") or []
+        ),
+        count_active_agents=AsyncMock(
+            side_effect=lambda *_: order.append("active") or 1
+        ),
+        get_briefing_credit_balance=AsyncMock(
+            side_effect=lambda *_: order.append("balance") or 10.0
+        ),
+        get_briefing_alert_conditions=AsyncMock(
+            return_value=[_skipped_condition("g1")]
+        ),
+    )
+    with patch("backend.notifications.briefing._db", return_value=client), patch(
+        "backend.notifications.alerts._db", return_value=client
+    ), patch(
+        "backend.notifications.alerts.get_scheduler_client", return_value=scheduler
+    ):
+        built = await build_briefing(USER, BriefingFrequency.WEEKLY, "UTC", NOW)
+
+    assert built is not None and built.attention_condition_ids == ["c-g1"]
+    assert order[-1] == "asked"
+    assert sorted(order[:-1]) == ["active", "balance", "highlights"]
 
 
 @pytest.mark.asyncio
