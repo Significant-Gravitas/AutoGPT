@@ -260,8 +260,9 @@ flows to every backend helper that needs an LLM, so a single
 - **Onboarding business-understanding extraction** — the post-signup
   Tally form is extracted into structured suggestions via the LLM.
   Uses `ChatConfig.title_model`.
-- **Onboarding brain dump** — the check on a short answer, the greeting,
-  and the suggested integrations and team. `BRAIN_DUMP_QUALITY_MODEL`,
+- **Onboarding brain dump** — the local quality gate uses deterministic checks. To
+  also judge short answers, set `BRAIN_DUMP_QUALITY_MODEL` to a local model.
+  For the greeting and the suggested integrations and team,
   `BRAIN_DUMP_GREETING_MODEL`, `BRAIN_DUMP_GREETING_BACKUP_MODEL` and
   `BRAIN_DUMP_RECOMMEND_MODEL` default to cloud models, so under local
   they use `fast_standard_model` unless set to a local model name. So

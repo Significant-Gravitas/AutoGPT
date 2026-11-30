@@ -55,6 +55,10 @@ def _llm_client(content: str, finish_reason: str = "stop") -> MagicMock:
 
 @pytest.fixture
 def llm(mocker: MockerFixture):
+    from backend.copilot.config import ChatConfig
+
+    mocker.patch("backend.copilot.sdk.env.config", ChatConfig(use_local=False))
+
     def install(client: MagicMock | None) -> MagicMock:
         return mocker.patch.object(
             quality, "get_openai_client", MagicMock(return_value=client)
@@ -296,6 +300,19 @@ _PINNED_ARTIFACTS = [
     "music",
     "applause",
     "subtitles by the amara org community",
+    "vielen dank fürs zuschauen",
+    "danke fürs zuschauen",
+    "谢谢观看",
+    "感謝收看",
+    "感谢观看",
+    "中文字幕由 amara org 社区提供",
+    "おやすみなさい",
+    "ご視聴ありがとうございました",
+    "dziękuję za uwagę",
+    "merci d avoir regardé",
+    "gracias por ver el video",
+    "grazie per la visione",
+    "시청해 주셔서 감사합니다",
 ]
 
 _ARTIFACT_SPELLINGS = [
