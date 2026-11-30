@@ -134,6 +134,8 @@ def served(folder: Path, *, certificate: tuple[Path, Path] | None = None) -> Ite
     scheme = "http"
     if certificate is not None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        # Nothing older, which Python's default still allows a server.
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(*certificate)
         server.socket = context.wrap_socket(server.socket, server_side=True)
         scheme = "https"
