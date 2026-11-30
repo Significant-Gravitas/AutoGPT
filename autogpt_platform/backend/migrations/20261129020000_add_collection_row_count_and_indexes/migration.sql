@@ -42,5 +42,8 @@ FOR EACH STATEMENT EXECUTE FUNCTION collection_rows_removed();
 -- The default order (newest first) and paging by position in it.
 CREATE INDEX "CollectionRow_collectionId_createdAt_id_idx" ON "CollectionRow"("collectionId", "createdAt" DESC, "id");
 
+-- The rows holding a newer value, so a page's count of them reads only those.
+CREATE INDEX "CollectionRow_collectionId_held_idx" ON "CollectionRow"("collectionId") WHERE "pending" <> '{}'::jsonb;
+
 -- Equality filters written as containment (data @> {field: value}).
 CREATE INDEX "CollectionRow_data_idx" ON "CollectionRow" USING GIN ("data" jsonb_path_ops);

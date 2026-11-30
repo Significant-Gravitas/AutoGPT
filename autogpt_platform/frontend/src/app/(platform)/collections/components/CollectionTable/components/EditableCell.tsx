@@ -1,4 +1,3 @@
-import { Button } from "@/components/atoms/Button/Button";
 import { Checkbox } from "@/components/atoms/Checkbox/Checkbox";
 import { Input } from "@/components/atoms/Input/Input";
 import { Link } from "@/components/atoms/Link/Link";
@@ -6,7 +5,7 @@ import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { isKey } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   cellText,
   editText,
@@ -17,6 +16,8 @@ import {
 } from "../helpers";
 import { FileCell } from "./FileCell/FileCell";
 import { LinkCell } from "./LinkCell/LinkCell";
+import { HeldValue } from "./HeldValue/HeldValue";
+import { focusControl, heldOf } from "./HeldValue/helpers";
 
 interface Props {
   column: TableColumn;
@@ -25,10 +26,14 @@ interface Props {
   readOnly: boolean;
   /** Text edits on several lines, as in the row view. */
   multiline?: boolean;
-  /** Where a file field uploads an added file. */
+  /** Where a file field uploads an added file, and a read-only table sends the
+   * person to choose a held value. */
   collectionID?: string;
+  /** The row view puts the marker on the field's label line itself. */
+  hideHeld?: boolean;
   onSave(value: unknown): Promise<boolean>;
   onAccept(): Promise<boolean>;
+  onKeep(): Promise<boolean>;
 }
 
 export function EditableCell({
@@ -38,71 +43,74 @@ export function EditableCell({
   readOnly,
   multiline = false,
   collectionID,
+  hideHeld = false,
   onSave,
   onAccept,
+  onKeep,
 }: Props) {
+  const cell = useRef<HTMLDivElement>(null);
   const value = row.values[column.field];
   const label = `${column.field} of ${rowLabel}`;
-  const pending = row.pending?.[column.field];
-  const numeric = column.type === "number";
   const formula = column.formula;
+  // A formula refuses every write, so nothing is ever held on it.
+  const held = hideHeld || formula ? null : heldOf(column, row);
+  const numeric = column.type === "number";
+  const marker = held ? (
+    <HeldValue
+      held={held}
+      field={column.field}
+      label={label}
+      readOnly={readOnly}
+      collectionHref={collectionID ? `/collections/${collectionID}` : undefined}
+      align={numeric ? "end" : "start"}
+      onUse={onAccept}
+      onKeep={onKeep}
+      onChosen={() => focusControl(cell.current)}
+    />
+  ) : null;
   return (
+    // The marker sits on the value's ragged side, so the aligned edge never moves.
     <div
-      className={cn("flex flex-col gap-1", numeric && "items-end")}
+      ref={cell}
+      className={cn("flex items-center gap-1", numeric && "justify-end")}
       title={formula ? `= ${formula}` : undefined}
     >
-      {column.type === "file" ? (
-        <FileCell
-          value={value}
-          label={label}
-          readOnly={readOnly}
-          collectionID={collectionID}
-          large={multiline}
-          onSave={onSave}
-        />
-      ) : column.type === "link" ? (
-        <LinkCell
-          column={column}
-          row={row}
-          label={label}
-          readOnly={readOnly}
-          onSave={onSave}
-        />
-      ) : (
-        <CellValue
-          column={column}
-          value={value}
-          label={label}
-          readOnly={readOnly || Boolean(formula)}
-          multiline={multiline && column.type === "text"}
-          onSave={onSave}
-        />
-      )}
-      {pending !== undefined && pending !== null ? (
-        <div
-          className={cn(
-            "flex max-w-56 flex-wrap items-center gap-x-1.5",
-            numeric && "justify-end text-right",
-          )}
-        >
-          <Text variant="small" tone="secondary">
-            {column.type === "link"
-              ? `${writerName(row.written_by)} links it elsewhere`
-              : `${writerName(row.written_by)} has a newer value: ${cellText(column, pending)}`}
-          </Text>
-          {readOnly ? null : (
-            <Button
-              size="xs"
-              shape="sharp"
-              variant="ghost"
-              aria-label={`Use the newer value for ${label}`}
-              onClick={() => onAccept()}
-            >
-              Use it
-            </Button>
-          )}
-        </div>
-      ) : null}
+      {numeric ? marker : null}
+      <div
+        className={cn(
+          "min-w-0",
+          (!held || column.type === "select") && "flex-1",
+        )}
+      >
+        {column.type === "file" ? (
+          <FileCell
+            value={value}
+            label={label}
+            readOnly={readOnly}
+            collectionID={collectionID}
+            large={multiline}
+            onSave={onSave}
+          />
+        ) : column.type === "link" ? (
+          <LinkCell
+            column={column}
+            row={row}
+            label={label}
+            readOnly={readOnly}
+            onSave={onSave}
+          />
+        ) : (
+          <CellValue
+            column={column}
+            value={value}
+            label={label}
+            readOnly={readOnly || Boolean(formula)}
+            multiline={multiline && column.type === "text"}
+            onSave={onSave}
+          />
+        )}
+      </div>
+      {numeric ? null : marker}
     </div>
   );
 }
@@ -235,10 +243,4 @@ function Display({
       {text}
     </Text>
   );
-}
-
-function writerName(writtenBy: string) {
-  if (writtenBy.startsWith("expert:")) return "Your expert";
-  if (writtenBy === "otto") return "Otto";
-  return "The workflow";
 }

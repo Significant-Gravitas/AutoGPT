@@ -87,7 +87,7 @@ def undo_write(state: RowState, values: dict[str, Any]) -> RowState:
     for name, value in values.items():
         undone.data[name] = value
         undone.source[name] = value
-        undone.pending.pop(name, None)
+        undone.drop_held(name)
     return undone
 
 

@@ -19,6 +19,7 @@ interface Args {
   rows: TableRow[];
   total: number;
   nextCursor: string | null;
+  waiting: number;
 }
 
 /** The given rows and the pages after them by cursor, or, once searched,
@@ -30,6 +31,7 @@ export function useRowPages({
   rows,
   total,
   nextCursor,
+  waiting,
 }: Args) {
   const asked = {
     ...params,
@@ -70,6 +72,7 @@ export function useRowPages({
   return {
     rows: shown,
     total: custom ? (pages.data?.pages[0]?.total ?? 0) : total,
+    waiting: custom ? (pages.data?.pages[0]?.waiting ?? 0) : waiting,
     hasMore,
     loadMore,
     isLoading: pages.isFetching,

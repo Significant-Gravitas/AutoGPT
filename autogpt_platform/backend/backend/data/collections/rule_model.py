@@ -82,12 +82,13 @@ class PausedRule(BaseModel):
 
 
 class RuleCause(BaseModel):
-    """The run that made a write, the rule that started that run, and how many
-    rule runs deep it is."""
+    """The run or chat that made a write, the rule that started that run, and
+    how many rule runs deep it is."""
 
     rule_id: str | None = None
     depth: int = 0
     run_id: str | None = None
+    session_id: str | None = None
 
 
 class RuleStart(BaseModel):

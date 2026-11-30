@@ -17,6 +17,7 @@ CREATE TABLE "CollectionDeletedRow" (
     "data" JSONB NOT NULL DEFAULT '{}',
     "sourceData" JSONB NOT NULL DEFAULT '{}',
     "pending" JSONB NOT NULL DEFAULT '{}',
+    "pendingFrom" JSONB NOT NULL DEFAULT '{}',
     "manualFields" TEXT[] DEFAULT ARRAY[]::TEXT[],
     "writtenBy" TEXT NOT NULL,
     "revision" INTEGER NOT NULL,

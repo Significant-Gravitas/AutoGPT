@@ -87,6 +87,31 @@ async def test_each_write_path_records_its_kind_with_the_old_and_new_values(
     assert edited.revision > row.revision
 
 
+async def test_keeping_my_value_records_kept_with_mine_and_the_declined_one(
+    user_id: str, ledger: str
+):
+    row = await db.get_row(user_id, ledger, key="INV-7")
+    assert row is not None
+    await db.edit_row(user_id, ledger, row.id, {"amount": 340}, based_on=row.revision)
+    await db.write_rows(
+        user_id,
+        "Invoices",
+        [{"invoice": "INV-7", "amount": 3700}],
+        writer=SYNC,
+        match_on_key=True,
+    )
+    held = await db.get_row(user_id, ledger, row_id=row.id)
+    assert held is not None
+
+    await db.keep_pending_values(
+        user_id, ledger, row.id, ["amount"], based_on=held.revision
+    )
+
+    newest = (await db.row_history(user_id, ledger, row.id))[0]
+    assert (newest.kind, newest.writer) == ("kept", "user")
+    assert _values(newest) == {"amount": (340, 3700)}
+
+
 async def test_a_write_that_changes_nothing_records_nothing(user_id: str, ledger: str):
     for _ in range(3):
         await db.write_rows(

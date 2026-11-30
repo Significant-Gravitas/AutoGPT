@@ -140,6 +140,8 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     }
     assert by_key["INV-2"].values["amount"] == 222
     assert by_key["INV-2"].pending == {"amount": 20}
+    held = by_key["INV-2"].pending_from["amount"]
+    assert (held.writer, held.writer_name) == ("import", "Your import")
     assert by_key["INV-9"].values["city"] == "Delft"
     history = await db.collection_history(user_id, created.id, writer="import")
     assert {c.row_title for c in history.changes} == {"INV-1", "INV-2", "INV-9"}
