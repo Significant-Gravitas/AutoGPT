@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
+import { stubLocationReload } from "@/tests/integrations/location-reload";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const toast = vi.hoisted(() => vi.fn());
@@ -122,23 +123,15 @@ describe("reloading onto a new deployment", () => {
 });
 
 describe("a deploy noticed on an open page", () => {
-  const nativeReload = Object.getOwnPropertyDescriptor(
-    window.location,
-    "reload",
-  );
   const reload = vi.fn();
+  let restoreReload = () => {};
 
   beforeEach(() => {
-    Object.defineProperty(window.location, "reload", {
-      configurable: true,
-      value: reload,
-    });
+    restoreReload = stubLocationReload(reload);
   });
 
   afterEach(() => {
-    if (nativeReload) {
-      Object.defineProperty(window.location, "reload", nativeReload);
-    }
+    restoreReload();
     vi.restoreAllMocks();
   });
 

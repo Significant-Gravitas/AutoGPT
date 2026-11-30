@@ -1,6 +1,7 @@
 import type BackendAPI from "@/lib/autogpt-server-api/client";
 import { getSystemHeaders, ImpersonationState } from "@/lib/impersonation";
 import { SessionKey } from "@/services/storage/session-storage";
+import { stubLocationReload } from "@/tests/integrations/location-reload";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { User } from "../../types";
@@ -155,23 +156,15 @@ describe("a session check that can't get an answer changes nothing", () => {
 
 describe("a deploy skew the reload didn't fix", () => {
   const reload = vi.fn();
-  const nativeReload = Object.getOwnPropertyDescriptor(
-    window.location,
-    "reload",
-  );
+  let restoreReload = () => {};
 
   beforeEach(() => {
     vi.useFakeTimers();
-    Object.defineProperty(window.location, "reload", {
-      configurable: true,
-      value: reload,
-    });
+    restoreReload = stubLocationReload(reload);
   });
 
   afterEach(() => {
-    if (nativeReload) {
-      Object.defineProperty(window.location, "reload", nativeReload);
-    }
+    restoreReload();
     vi.useRealTimers();
   });
 

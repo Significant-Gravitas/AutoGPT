@@ -1,4 +1,4 @@
-import { waitFor } from "@testing-library/react";
+import { stubLocationReload } from "@/tests/integrations/location-reload";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 // A tab left open across a deploy that changed the server's action IDs: its
@@ -31,8 +31,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/logout",
 }));
 
-const nativeReload = Object.getOwnPropertyDescriptor(window.location, "reload");
 const reload = vi.fn();
+let restoreReload = () => {};
 
 function notFoundOnTheServer() {
   return Object.assign(new Error("Server Action was not found"), {
@@ -53,19 +53,21 @@ async function loadLogoutPage() {
 }
 
 beforeEach(() => {
+  // vi.waitFor steps this clock on each check, so /logout's pause before it
+  // moves on takes no real time.
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
   sessionStorage.clear();
   window.history.replaceState({}, "", "/logout");
-  Object.defineProperty(window.location, "reload", {
-    configurable: true,
-    value: reload,
-  });
+  restoreReload = stubLocationReload(reload);
 });
 
 afterEach(() => {
-  if (nativeReload) {
-    Object.defineProperty(window.location, "reload", nativeReload);
-  }
+  restoreReload();
   window.history.replaceState({}, "", "/");
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
@@ -74,7 +76,7 @@ describe("signing out of a tab left open across a deploy", () => {
     serverLogout.mockRejectedValue(notFoundOnTheServer());
     const leaveOldPage = await loadLogoutPage();
 
-    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
     // Not retried: the same action won't start working on a second try.
     expect(serverLogout).toHaveBeenCalledTimes(1);
     expect(replace).not.toHaveBeenCalled();
@@ -85,8 +87,8 @@ describe("signing out of a tab left open across a deploy", () => {
     serverLogout.mockResolvedValue({ success: true });
     await loadLogoutPage();
 
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/login"), {
-      timeout: 3_000,
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/login"), {
+      timeout: 5_000,
     });
     expect(serverLogout).toHaveBeenCalledTimes(2);
     expect(reload).toHaveBeenCalledTimes(1);

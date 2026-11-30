@@ -1,5 +1,6 @@
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { stubLocationReload } from "@/tests/integrations/location-reload";
 import {
   fireEvent,
   render,
@@ -41,8 +42,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/login",
 }));
 
-const nativeReload = Object.getOwnPropertyDescriptor(window.location, "reload");
 const reload = vi.fn();
+let restoreReload = () => {};
 let slowAnswer = Promise.withResolvers<void>();
 let validations: Request[] = [];
 
@@ -51,10 +52,7 @@ beforeEach(() => {
   validations = [];
   sessionStorage.clear();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  Object.defineProperty(window.location, "reload", {
-    configurable: true,
-    value: reload,
-  });
+  restoreReload = stubLocationReload(reload);
   // Start-up's fallback check is still out when the user signs in.
   server.use(
     http.post("*/api/auth/session/validate", async ({ request }) => {
@@ -67,9 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
   slowAnswer.resolve();
-  if (nativeReload) {
-    Object.defineProperty(window.location, "reload", nativeReload);
-  }
+  restoreReload();
   vi.restoreAllMocks();
   vi.clearAllMocks();
   useAuthStore.getState().cleanup();

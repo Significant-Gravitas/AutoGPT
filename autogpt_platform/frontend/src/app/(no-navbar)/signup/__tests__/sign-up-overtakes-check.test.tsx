@@ -69,11 +69,14 @@ vi.mock("next/navigation", () => ({
 }));
 
 let slowAnswer = Promise.withResolvers<void>();
+// Holds the store's own request for the new session, where a test needs it.
+let refreshAnswer = Promise.withResolvers<void>();
 let validations: Request[] = [];
 let lookups = 0;
 
 beforeEach(() => {
   slowAnswer = Promise.withResolvers<void>();
+  refreshAnswer = Promise.withResolvers<void>();
   validations = [];
   lookups = 0;
   world.session = null;
@@ -126,6 +129,7 @@ beforeEach(() => {
 
 afterEach(() => {
   slowAnswer.resolve();
+  refreshAnswer.resolve();
   vi.restoreAllMocks();
   useAuthStore.getState().cleanup();
   useAuthStore.setState({
@@ -142,20 +146,24 @@ afterEach(() => {
   });
 });
 
+async function signUpWhileTheStartUpCheckIsOut() {
+  render(<SignupPage />);
+  // Start-up's lookup answered nobody, and its fallback is still out.
+  await waitFor(() => expect(validations).toHaveLength(1));
+
+  fireEvent.change(screen.getByLabelText("Email"), {
+    target: { value: NEW_USER.email },
+  });
+  fireEvent.change(screen.getByLabelText("Password", { selector: "input" }), {
+    target: { value: "validpassword123" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/onboarding"));
+}
+
 describe("a sign-up that finishes before /signup's own check answers", () => {
   test("onboarding starts from the new account", async () => {
-    render(<SignupPage />);
-    // Start-up's lookup answered nobody, and its fallback is still out.
-    await waitFor(() => expect(validations).toHaveLength(1));
-
-    fireEvent.change(screen.getByLabelText("Email"), {
-      target: { value: NEW_USER.email },
-    });
-    fireEvent.change(screen.getByLabelText("Password", { selector: "input" }), {
-      target: { value: "validpassword123" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/onboarding"));
+    await signUpWhileTheStartUpCheckIsOut();
 
     // Cancelled, so the browser drops its answer and any cookies with it.
     expect(validations[0].signal.aborted).toBe(true);
@@ -171,5 +179,74 @@ describe("a sign-up that finishes before /signup's own check answers", () => {
     expect(useAuthStore.getState().user).toEqual(NEW_USER);
     // Onboarding started from that answer, without a lookup of its own.
     expect(lookups).toBe(1);
+  });
+
+  test("onboarding still starts from the new account when the store's request for it gets no answer", async () => {
+    // As in a browser, onboarding mounts while that request is still out.
+    server.use(
+      http.post("*/api/auth/session/refresh", async () => {
+        await refreshAnswer.promise;
+        return HttpResponse.json(
+          { error: "Service Unavailable" },
+          { status: 503 },
+        );
+      }),
+    );
+
+    await signUpWhileTheStartUpCheckIsOut();
+    expect(validations[0].signal.aborted).toBe(true);
+
+    render(<OnboardingPage />);
+    refreshAnswer.resolve();
+    slowAnswer.resolve();
+
+    expect(await screen.findByTestId("intro-stage")).toBeDefined();
+    expect(useAuthStore.getState().user).toEqual(NEW_USER);
+    // Onboarding's own start-up waited for that request, then looked again.
+    expect(lookups).toBe(2);
+    expect(replace).not.toHaveBeenCalledWith(expect.stringContaining("/login"));
+  });
+
+  test("and when onboarding's own lookup gets no answer either, the store's retry finds the new account", async () => {
+    const unavailable = () =>
+      HttpResponse.json({ error: "Service Unavailable" }, { status: 503 });
+    server.use(
+      http.post("*/api/auth/session/refresh", async () => {
+        await refreshAnswer.promise;
+        return unavailable();
+      }),
+      http.post("*/api/auth/session/current-user", () => {
+        lookups += 1;
+        // /signup's start-up answers; onboarding's start-up gets nothing.
+        return lookups === 1
+          ? HttpResponse.json({ user: world.session })
+          : unavailable();
+      }),
+      http.post("*/api/auth/session/validate", async ({ request }) => {
+        const sentWith = world.session;
+        validations.push(request);
+        if (validations.length === 1) await slowAnswer.promise;
+        // Onboarding's start-up fallback gets nothing too.
+        if (validations.length === 2) return unavailable();
+        return HttpResponse.json(
+          sentWith
+            ? { user: sentWith, isValid: true }
+            : { user: null, isValid: false },
+        );
+      }),
+    );
+
+    await signUpWhileTheStartUpCheckIsOut();
+    render(<OnboardingPage />);
+    refreshAnswer.resolve();
+    slowAnswer.resolve();
+
+    // The retry goes out a second after the fallback got no answer.
+    expect(
+      await screen.findByTestId("intro-stage", {}, { timeout: 5_000 }),
+    ).toBeDefined();
+    expect(useAuthStore.getState().user).toEqual(NEW_USER);
+    expect(validations).toHaveLength(3);
+    expect(replace).not.toHaveBeenCalledWith(expect.stringContaining("/login"));
   });
 });

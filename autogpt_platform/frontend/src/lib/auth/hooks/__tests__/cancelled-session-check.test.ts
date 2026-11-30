@@ -1,5 +1,6 @@
 import type BackendAPI from "@/lib/autogpt-server-api/client";
 import { server } from "@/mocks/mock-server";
+import { stubLocationReload } from "@/tests/integrations/location-reload";
 import { http, HttpResponse } from "msw";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -173,26 +174,19 @@ describe("an answer the store can't trust", () => {
       toast.mockClear();
       vi.spyOn(document, "visibilityState", "get").mockReturnValue(tab);
       const reload = vi.fn();
-      const nativeReload = Object.getOwnPropertyDescriptor(
-        window.location,
-        "reload",
-      );
-      Object.defineProperty(window.location, "reload", {
-        configurable: true,
-        value: reload,
-      });
+      const restoreReload = stubLocationReload(reload);
       const warn = vi
         .spyOn(console, "warn")
         .mockImplementation(() => undefined);
       const router = makeRouter();
-      await signInAt(router);
-      server.use(
-        http.post("*/api/auth/session/validate", () =>
-          HttpResponse.json({ error: "Not found" }, { status: 404 }),
-        ),
-      );
 
       try {
+        await signInAt(router);
+        server.use(
+          http.post("*/api/auth/session/validate", () =>
+            HttpResponse.json({ error: "Not found" }, { status: 404 }),
+          ),
+        );
         await validate();
         // A second check meets the same deploy and changes nothing.
         await vi.advanceTimersByTimeAsync(1_000);
@@ -204,9 +198,7 @@ describe("an answer the store can't trust", () => {
         expect(router.push).not.toHaveBeenCalled();
         expect(warn).not.toHaveBeenCalled();
       } finally {
-        if (nativeReload) {
-          Object.defineProperty(window.location, "reload", nativeReload);
-        }
+        restoreReload();
         sessionStorage.clear();
       }
     },
