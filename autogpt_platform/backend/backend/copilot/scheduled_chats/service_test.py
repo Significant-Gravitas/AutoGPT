@@ -6,9 +6,10 @@ way the DatabaseManager writes them.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -1150,10 +1151,10 @@ async def test_deleting_a_job_leaves_another_accounts_routine_alone(
 
 # Taking a job off a routine races other writes to its row: the owner's
 # expert can delete two jobs in parallel tool calls, or delete one while the
-# owner switches the routine on again. Each test below forces the bad order:
-# a write on a connection of its own holds the routine's row until the
-# database reports every racing statement waiting behind it, so each has
-# already looked at the row it is about to write.
+# owner switches the routine on again. Each test below forces the bad order
+# (``_raced``): a write on a connection of its own holds the routine's row
+# until the database reports every racing statement waiting behind it, so
+# each has already looked at the row it is about to write.
 _RACE_SECONDS = 30
 
 
@@ -1166,12 +1167,11 @@ async def test_two_deletes_of_a_routines_jobs_both_land(
     user_id, _ = await _owner()
     try:
         routine = await _switched_on(await _routine(user_id))
-        async with _row_held(routine.id) as holder:
-            first = asyncio.create_task(forget.forget_scheduled_chat(user_id, "job-a"))
-            await _until_waiting(holder, 1)
-            second = asyncio.create_task(forget.forget_scheduled_chat(user_id, "job-b"))
-            await _until_waiting(holder, 2)
-        await _settled(first, second)
+        await _raced(
+            routine.id,
+            lambda: forget.forget_scheduled_chat(user_id, "job-a"),
+            lambda: forget.forget_scheduled_chat(user_id, "job-b"),
+        )
 
         row = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
         assert row is not None
@@ -1190,16 +1190,11 @@ async def test_a_job_the_scheduler_drops_and_one_the_owner_deletes_both_land(
     user_id, _ = await _owner()
     try:
         routine = await _switched_on(await _routine(user_id))
-        async with _row_held(routine.id) as holder:
-            dropped = asyncio.create_task(
-                routine_jobs.mark_routine_unscheduled(routine.id, "job-a")
-            )
-            await _until_waiting(holder, 1)
-            deleted = asyncio.create_task(
-                forget.forget_scheduled_chat(user_id, "job-b")
-            )
-            await _until_waiting(holder, 2)
-        await _settled(dropped, deleted)
+        await _raced(
+            routine.id,
+            lambda: routine_jobs.mark_routine_unscheduled(routine.id, "job-a"),
+            lambda: forget.forget_scheduled_chat(user_id, "job-b"),
+        )
 
         row = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
         assert row is not None
@@ -1225,16 +1220,11 @@ async def test_a_delete_waiting_behind_a_switch_on_leaves_its_new_jobs(
         )
         assert routine is not None
         routine = await _switched_on(routine)
-        async with _row_held(routine.id) as holder:
-            switched_on = asyncio.create_task(
-                routines.enable_routine(user_id, None, routine.id)
-            )
-            await _until_waiting(holder, 1)
-            deleted = asyncio.create_task(
-                forget.forget_scheduled_chat(user_id, "job-a")
-            )
-            await _until_waiting(holder, 2)
-        await _settled(switched_on, deleted)
+        await _raced(
+            routine.id,
+            lambda: routines.enable_routine(user_id, None, routine.id),
+            lambda: forget.forget_scheduled_chat(user_id, "job-a"),
+        )
 
         row = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
         assert row is not None
@@ -1277,6 +1267,26 @@ async def _switched_on(routine: ExpertRoutine) -> ExpertRoutine:
     return switched_on
 
 
+async def _raced(
+    routine_id: str, *writes: Callable[[], Coroutine[Any, Any, object]]
+) -> None:
+    """Start each write once those before it wait behind the routine's held
+    row, then let the row go and wait for them all to land, in that order."""
+    started: list[asyncio.Task] = []
+    try:
+        async with _row_held(routine_id) as holder:
+            for write in writes:
+                started.append(asyncio.create_task(write()))
+                await _until_waiting(holder, len(started))
+    finally:
+        # Awaited even when no race was forced, so none runs on into the
+        # tests after this one.
+        landed = await asyncio.wait_for(
+            asyncio.gather(*started, return_exceptions=True), timeout=_RACE_SECONDS
+        )
+    assert [error for error in landed if isinstance(error, BaseException)] == []
+
+
 @asynccontextmanager
 async def _row_held(routine_id: str) -> AsyncIterator[Prisma]:
     """Hold the routine's row behind an uncommitted write, on a client of its
@@ -1297,19 +1307,17 @@ async def _row_held(routine_id: str) -> AsyncIterator[Prisma]:
 
 
 async def _until_waiting(holder: Prisma, count: int) -> None:
-    """Until *count* statements wait on a lock the holder's transaction holds,
-    not just on some lock."""
+    """Until *count* statements wait behind the holder's transaction, not just
+    on some lock. Only the first waits on the holder itself: the next waits on
+    the lock the first took on the row, so a statement counts when what it
+    waits on leads back to the holder."""
 
     async def waiting() -> None:
         while True:
             # Inside a transaction, pg_stat_activity is frozen at first access
             # until the snapshot is cleared, so clear it before every look.
             await holder.execute_raw("SELECT pg_stat_clear_snapshot()")
-            rows = await holder.query_raw(
-                "SELECT count(*)::int AS waiting FROM pg_stat_activity "
-                "WHERE datname = current_database() "
-                "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-            )
+            rows = await holder.query_raw(_WAITING_BEHIND_ME)
             if rows and rows[0]["waiting"] >= count:
                 return
             await asyncio.sleep(0.05)
@@ -1323,11 +1331,18 @@ async def _until_waiting(holder: Prisma, count: int) -> None:
         )
 
 
-async def _settled(*writes: asyncio.Task) -> None:
-    done = await asyncio.wait_for(
-        asyncio.gather(*writes, return_exceptions=True), timeout=_RACE_SECONDS
+_WAITING_BEHIND_ME = """
+    WITH RECURSIVE behind(pid) AS (
+        SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        UNION
+        SELECT waiting.pid FROM pg_stat_activity AS waiting
+        JOIN behind ON behind.pid = ANY(pg_blocking_pids(waiting.pid))
+        WHERE waiting.datname = current_database()
     )
-    assert [error for error in done if isinstance(error, BaseException)] == []
+    SELECT count(*)::int AS waiting FROM behind
+"""
 
 
 @pytest.mark.asyncio(loop_scope="session")
