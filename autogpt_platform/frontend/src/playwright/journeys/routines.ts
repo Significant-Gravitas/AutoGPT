@@ -13,7 +13,11 @@ import {
   scheduledExpert,
   waitForSetup,
 } from "./experts";
-import { emailLink, waitForEmails } from "./fake-postmark";
+import {
+  emailLink,
+  QUEUED_EMAIL_TIMEOUT_MS,
+  waitForEmails,
+} from "./fake-postmark";
 import { withJourneyDatabase } from "./journey-database";
 import { authHeaders } from "./journey-user";
 import {
@@ -364,16 +368,18 @@ async function threadTurn(sessionID: string) {
 /**
  * Checks no run starts in the paused routine's thread through a whole minute
  * in which a run the pause failed to stop would start, and returns the turn
- * last run before. A run that fired before the pause is admitted within
- * `START_SLACK` of it, and the baseline then waits for it to end, reply and
- * all, so it can't pass for a run that started later.
+ * last run before. A run fired before the pause fired at its minute or an
+ * earlier one, so the baseline waits a minute and `START_SLACK` on from that
+ * minute, for the thread to be quiet: such a run has been admitted by then,
+ * however slow the runner, and has ended, reply and all, so it can't pass for
+ * a run that started later.
  */
 export async function expectNoRunStarts(
   page: Page,
   sessionID: string,
   pausedAt: number,
 ) {
-  await untilPast(pausedAt + START_SLACK);
+  await untilPast(nextMinute(pausedAt) + START_SLACK);
   const before = await waitForQuietThread(page, sessionID);
   await untilPast(nextMinute(Date.now()) + START_SLACK);
   expect(
@@ -435,6 +441,53 @@ async function waitForQuietThread(page: Page, sessionID: string) {
  * fires. */
 function nextMinute(ms: number) {
   return (Math.floor(ms / 60_000) + 1) * 60_000;
+}
+
+/** When the alert engine's next once-a-minute pass starts: the scheduler
+ * keeps it on the pass's job, in the stack's database. */
+export async function nextAlertPass() {
+  return withJourneyDatabase(
+    "reading the alert pass's next start",
+    async (client) => {
+      const { rows } = await client.query(
+        `SELECT next_run_time
+           FROM platform.apscheduler_jobs_batched_notifications
+          WHERE id = 'flush_matured_alerts'`,
+      );
+      expect(rows, "the alert pass should be scheduled").toHaveLength(1);
+      return Number(rows[0].next_run_time) * 1_000;
+    },
+  );
+}
+
+/** Waits until the alert pass due at `due` has run: until its job's next
+ * start moves on, which it does as the pass starts, and then for as long as
+ * an email that pass sent could wait in the queue. */
+export async function waitForAlertPass(due: number) {
+  const seen: { startedBy?: number } = {};
+  await expect
+    .poll(
+      async () => {
+        if (seen.startedBy === undefined && (await nextAlertPass()) > due) {
+          seen.startedBy = Date.now();
+        }
+        return (
+          seen.startedBy !== undefined &&
+          Date.now() > seen.startedBy + QUEUED_EMAIL_TIMEOUT_MS
+        );
+      },
+      {
+        message: "the alert engine's next pass should run",
+        // Its minute, one more should the scheduler be late, then the queue.
+        timeout:
+          Math.max(0, due - Date.now()) +
+          60_000 +
+          QUEUED_EMAIL_TIMEOUT_MS +
+          15_000,
+        intervals: [2_000],
+      },
+    )
+    .toBe(true);
 }
 
 /** Fails unless `value` is set, and narrows it to its set type. */

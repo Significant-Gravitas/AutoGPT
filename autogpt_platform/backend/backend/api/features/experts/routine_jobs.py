@@ -171,6 +171,9 @@ async def take_job_off_routine(
 
 _BY_ROUTINE = 'routine."id" = $2'
 # ``owned_routines``'s rule: the account's own routines and its experts'.
+# One brace, unlike the template's doubled ones: the f-string below inserts
+# this as a value without reading it, so the placeholder reaches
+# ``query_raw_with_schema`` intact, which fills it in.
 _BY_OWNER = (
     '(routine."userId" = $2 OR routine."expertId" IN '
     '(SELECT "id" FROM {schema_prefix}"Expert" WHERE "ownerUserId" = $2))'

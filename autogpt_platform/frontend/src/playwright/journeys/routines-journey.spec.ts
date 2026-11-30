@@ -16,6 +16,7 @@ import {
   hireExpert,
   homeRecentWork,
   maturePausedAlert,
+  nextAlertPass,
   readAlert,
   readRoutine,
   readStreak,
@@ -24,6 +25,7 @@ import {
   setUpRoutine,
   stopRoutines,
   verifyAddress,
+  waitForAlertPass,
   waitForPause,
   waitForRunStart,
   waitForRuns,
@@ -243,21 +245,30 @@ test.describe("routines journey", () => {
       ).toBeVisible();
     });
 
-    await test.step("it doesn't run while paused, and one email tells the owner and opens the thread", async () => {
+    const subject = `${title} paused itself`;
+    let passAfterEmail = 0;
+    await test.step("one email tells the owner and opens the thread", async () => {
       await maturePausedAlert(routine.id);
-      // The alert engine's once-a-minute pass sends it meanwhile.
-      await expectNoRunStarts(page, threadID, pausedAt);
+      // The alert engine's once-a-minute pass sends it.
       const [email] = await waitForEmails(journeyUser.email, 1, {
-        matching: (sent) => sent.subject === `${title} paused itself`,
+        matching: (sent) => sent.subject === subject,
         timeout: ALERT_EMAIL_TIMEOUT,
       });
       expect(email.text_body).toContain(
         "The step “Web fetch” failed on 3 consecutive runs.",
       );
       expect(emailLink(email, /\/copilot\?sessionId=/)).toContain(threadID);
+      passAfterEmail = await nextAlertPass();
+    });
+
+    await test.step("it doesn't run while paused, and isn't emailed again", async () => {
+      await expectNoRunStarts(page, threadID, pausedAt);
+      // Until a pass after the email has run, the routine still paused: had
+      // it sent the alert again, that email would be here by now.
+      await waitForAlertPass(passAfterEmail);
       expect(
         (await capturedEmails(journeyUser.email)).filter(
-          (sent) => sent.subject === email.subject,
+          (sent) => sent.subject === subject,
         ),
         "one email, however long it stays paused",
       ).toHaveLength(1);
