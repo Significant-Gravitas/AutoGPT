@@ -490,6 +490,32 @@ They skip against a deployed app, whose email is real.
 `email-journey.spec.ts` checks a password reset and a Marketplace review's
 email this way.
 
+### Calling an MCP server: the fake MCP server
+
+The scripted model is also an MCP server (its "Fake MCP server" section) that
+speaks both eras of the protocol the platform's client does, with a few
+tools that answer, fail with a tool error, answer 503 or hang up. The stack
+trusts its host the way an operator trusts a server on their own network
+(`TRUST_ENDPOINTS_FOR_REQUESTS`), so a workflow or AutoPilot reaches it.
+`mcp-client.ts` has the helpers:
+
+- `fakeMCPServer(era, { secure })` gives a server no other test uses: its
+  URL, plain http for a workflow, https for AutoPilot, which reaches an MCP
+  server only over https. A person types that URL; give the chat's script a
+  `$from_user_text` read for it.
+- `sentToServer(server)` lists what the platform sent it, a request an entry
+  (`server/discover`, `tools/call add`); `oneConnection(era, ...requests)` is
+  what one connection of the client sends that era's server around them.
+  `fakeMCPCalls(server)` has each request's arguments, session, TLS and how
+  the fake answered.
+- `addMCPTool(page, server, tool)` adds the MCP Tool block in the builder
+  through its connect dialog; `runInBuilder` runs the saved workflow and reads
+  its steps back; `expectNodeShows` checks a node's status and output.
+
+`mcp-client-journey.spec.ts` runs a tool from a workflow on each era, a tool
+error and a server going down mid-run, and asks AutoPilot to run one, which
+waits for the person's approval first. They skip against a deployed app.
+
 ### Projects: `hosted` and `selfhost`
 
 `selfhost-journey.spec.ts` asserts that nothing hosted-only exists (no
@@ -620,6 +646,6 @@ Differences from hosted that are still open:
 | `BEHAVE_AS`        | `LOCAL` on both sides; the frontend's is build time                                                                                                                                                                                       | `CLOUD`                                                                        |
 | Pods               | One `executor`, one `copilot_executor`                                                                                                                                                                                                    | Many                                                                           |
 | Frontend runtime   | Next.js standalone server in Docker                                                                                                                                                                                                       | Vercel (body size limits, edge routing)                                        |
-| External services  | No OAuth providers or E2B; Stripe and Postmark are fakes in the scripted model; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                                                                             | Real                                                                           |
+| External services  | No OAuth providers or E2B; Stripe, Postmark and an MCP server are fakes in the scripted model, whose host is the one internal host trusted; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                 | Real                                                                           |
 | LLM keys           | None; blocks that need platform credentials fail. Anthropic clients point at the scripted model, so a block run with the user's own Anthropic key reaches it                                                                              | Platform keys                                                                  |
 | Origin             | `http://localhost:3000`                                                                                                                                                                                                                   | HTTPS                                                                          |
