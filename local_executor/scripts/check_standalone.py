@@ -480,7 +480,9 @@ def check_in_container(folder: Path, version: str, image: str) -> None:
     docker = ["docker", "run", "--rm", "--network", "none", "-v", f"{folder}:/opt/{NAME}:ro"]
     env = dict(os.environ)
     python = run(
-        [*docker, image, "sh", "-c", "command -v python3 python || echo none"], env=env, cwd=folder
+        [*docker, image, "sh", "-c", "command -v python3 || command -v python || echo none"],
+        env=env,
+        cwd=folder,
     )
     expect(python.stdout.strip() == "none", f"{where}: the image holds no Python")
     shim = f"/opt/{NAME}/{NAME}"
