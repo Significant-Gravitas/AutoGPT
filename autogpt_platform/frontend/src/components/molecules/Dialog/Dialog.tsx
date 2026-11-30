@@ -45,8 +45,7 @@ function Dialog({
   onClose,
   controlled,
 }: Props) {
-  const config = useDialogInternal({ controlled });
-  const isOpen = forceOpen || config.isOpen;
+  const config = useDialogInternal({ controlled, forceOpen });
 
   return (
     <DialogCtx.Provider
@@ -56,19 +55,21 @@ function Dialog({
         styling,
         className,
 
-        isOpen,
+        isOpen: config.isOpen,
         isForceOpen: forceOpen,
         isLargeScreen: config.isLgScreenUp,
+        setContentMounted: config.setIsContentMounted,
         handleOpen: config.handleOpen,
         handleClose: async () => {
           await config.handleClose();
           onClose?.();
         },
+        handleCloseAutoFocus: config.handleCloseAutoFocus,
       }}
     >
       {config.isLgScreenUp ? (
         <RXDialog.Root
-          open={isOpen}
+          open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {
               config.handleClose();
@@ -82,7 +83,7 @@ function Dialog({
         <Drawer.Root
           shouldScaleBackground
           autoFocus={autoFocus}
-          open={isOpen}
+          open={config.isOpen}
           onOpenChange={(open) => {
             if (!open && !forceOpen) {
               config.handleClose();

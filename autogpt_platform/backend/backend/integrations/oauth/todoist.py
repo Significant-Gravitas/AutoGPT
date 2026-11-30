@@ -1,5 +1,5 @@
-import time
 import urllib.parse
+from time import time
 from typing import ClassVar, Optional
 
 from pydantic import SecretStr
@@ -103,7 +103,7 @@ class TodoistOAuthHandler(BaseOAuthHandler):
             update={
                 "access_token": SecretStr(tokens["access_token"]),
                 "refresh_token": SecretStr(refresh_token) if refresh_token else None,
-                "access_token_expires_at": int(time.time()) + int(tokens["expires_in"]),
+                "access_token_expires_at": int(time()) + int(tokens["expires_in"]),
                 "scopes": parse_granted_scopes(
                     tokens.get("scope"), fallback=credentials.scopes
                 ),
@@ -118,4 +118,4 @@ def _access_token_expires_at(tokens: dict) -> int | None:
     # Legacy apps send a 10-year placeholder expiry and no refresh token.
     if not tokens.get("refresh_token") or not tokens.get("expires_in"):
         return None
-    return int(time.time()) + int(tokens["expires_in"])
+    return int(time()) + int(tokens["expires_in"])
