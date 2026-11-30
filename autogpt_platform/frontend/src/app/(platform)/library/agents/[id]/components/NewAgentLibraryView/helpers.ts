@@ -2,6 +2,7 @@ import {
   getGetV2ListPresetsQueryKey,
   type getV2ListPresetsResponse,
 } from "@/app/api/__generated__/endpoints/presets/presets";
+import { getGetV1ListExecutionSchedulesForAGraphQueryKey } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { unpaginate } from "@/app/api/helpers";
@@ -80,6 +81,20 @@ export async function refetchPresets(args: {
   return args.queryClient
     .getQueriesData<InfiniteData<getV2ListPresetsResponse>>({ queryKey })
     .flatMap(([, data]) => (data?.pages ? unpaginate(data, "presets") : []));
+}
+
+/**
+ * Refetch the workflow's schedules, so that a delete hands the selection on
+ * only once the list no longer holds the deleted schedule: the sidebar opens
+ * the first schedule listed when nothing is selected.
+ */
+export async function refetchSchedules(args: {
+  queryClient: QueryClient;
+  graphID: string;
+}) {
+  await args.queryClient.refetchQueries({
+    queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey(args.graphID),
+  });
 }
 
 /**

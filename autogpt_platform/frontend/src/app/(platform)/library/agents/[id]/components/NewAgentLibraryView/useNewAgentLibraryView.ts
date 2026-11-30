@@ -8,6 +8,7 @@ import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecu
 import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { okData } from "@/app/api/helpers";
+import { useStableCallback } from "@/hooks/useStableCallback";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useSchedulerOutage } from "@/services/schedules/useSchedulerOutage";
 import { useSchedulerRetryOptions } from "@/services/schedules/useSchedulerQueryOptions";
@@ -171,9 +172,11 @@ export function useNewAgentLibraryView() {
   }
 
   // A trigger's selection carries a kind prefix, so compare the parsed ID.
-  function handleItemDeleted(deletedID: string) {
+  // Stable, so a delete that finishes after the selection changed checks the
+  // current selection, not the one from when it started.
+  const handleItemDeleted = useStableCallback((deletedID: string) => {
     if (activeItemId === deletedID) handleClearSelectedRun();
-  }
+  });
 
   const schedulerRetryOptions = useSchedulerRetryOptions();
   const schedulesQuery = useGetV1ListExecutionSchedulesForAGraph(
@@ -190,26 +193,20 @@ export function useNewAgentLibraryView() {
   // Unknown, not none: a workflow with schedules but no runs yet isn't empty.
   const schedulesUnavailable = useSchedulerOutage(schedulesQuery);
 
-  function handleScheduleDeleted(deletedScheduleId: string) {
-    if (activeItem !== deletedScheduleId) {
-      return;
-    }
+  // A selected schedule the list no longer holds is gone: deleted, here or
+  // elsewhere, or named by an old link. Dropping it lets the page fall back as
+  // it does with nothing selected. A list that is still being read may not
+  // hold a schedule just made yet.
+  const selectedScheduleGone =
+    activeTab === "scheduled" &&
+    !!activeItemId &&
+    schedulesQuery.isSuccess &&
+    !schedulesQuery.isFetching &&
+    !schedules?.some((schedule) => schedule.id === activeItemId);
 
-    if (!schedules) {
-      handleClearSelectedRun();
-      return;
-    }
-
-    const remainingSchedules = schedules.filter(
-      (s) => s.id !== deletedScheduleId,
-    );
-
-    if (remainingSchedules.length > 0) {
-      handleSelectRun(remainingSchedules[0].id, "scheduled");
-    } else {
-      handleClearSelectedRun();
-    }
-  }
+  useEffect(() => {
+    if (selectedScheduleGone) setQueryStates({ activeItem: null });
+  }, [selectedScheduleGone, setQueryStates]);
 
   function handleSetActiveTab(
     tab: "runs" | "scheduled" | "templates" | "triggers",
@@ -323,7 +320,6 @@ export function useNewAgentLibraryView() {
     setActiveTab: handleSetActiveTab,
     handleClearSelectedRun,
     handleItemDeleted,
-    handleScheduleDeleted,
     handleCountsChange,
     handleSelectRun,
     handleSelectSettings,

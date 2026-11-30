@@ -24,6 +24,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { refetchSchedules } from "../../../../helpers";
 
 interface Props {
   agent: LibraryAgent;
@@ -53,11 +54,13 @@ export function ScheduleActionsDropdown({
       await deleteSchedule({ scheduleId: schedule.id });
 
       toast({ title: "Schedule deleted" });
+      // The other lists; the workflow's own is read again before the
+      // selection moves on.
+      invalidateAllScheduleQueries(queryClient);
+      await refetchSchedules({ queryClient, graphID: agent.graph_id });
+
       setShowDeleteDialog(false);
-
       onDeleted?.();
-
-      invalidateAllScheduleQueries(queryClient, agent.graph_id);
     } catch (error: unknown) {
       toast({
         title: "Failed to delete schedule",
