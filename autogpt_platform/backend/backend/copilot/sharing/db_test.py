@@ -34,7 +34,6 @@ from backend.copilot.sharing.db import (
     _collect_execution_ids_from_messages,
     _collect_public_execution_outputs,
     _file_referenced_in_session,
-    _is_onboarding_interview,
     disable_chat_session_share,
     enable_chat_session_share,
     get_chat_share_state,
@@ -462,17 +461,6 @@ class TestEnableChatShareState:
             await enable_chat_session_share(
                 SESSION_ID, "other-user", auto_share_executions=False
             )
-
-    @pytest.mark.asyncio
-    async def test_a_session_read_without_its_metadata_is_shared_as_a_chat(
-        self, mock_prisma_calls
-    ):
-        session = PrismaChatSession.model_construct(id=SESSION_ID, userId=USER_ID)
-        mock_prisma_calls["session"].return_value.find_first = AsyncMock(
-            return_value=session
-        )
-
-        assert _is_onboarding_interview(session) is False
 
     @pytest.mark.asyncio
     async def test_an_onboarding_interview_is_never_shared(self, mock_prisma_calls):

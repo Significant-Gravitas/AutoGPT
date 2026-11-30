@@ -133,11 +133,11 @@ type InterviewSegment =
 
 // An interview's message, in the order it was written: every text part on
 // its own, each lookup as its own plain line, and back-to-back question
-// cards as one chain. No other tool call shows.
+// cards as one chain. No other tool call shows, and no reasoning.
 function interviewSegments(parts: MessagePart[]) {
   const segments: InterviewSegment[] = [];
   parts.forEach((part, index) => {
-    if (part.type === "step-start") return;
+    if (part.type === "step-start" || part.type === "reasoning") return;
     if (isInterviewLookupPart(part)) {
       segments.push({ kind: "lookup", part, index });
       return;

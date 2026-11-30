@@ -121,6 +121,21 @@ describe("Otto's words in an interview's message", () => {
     expect(screen.queryByText(/searched the web/i)).toBeNull();
     expect(chainPanels()).toEqual([]);
   });
+
+  it("draws no reasoning in an interview", () => {
+    const reasoning = {
+      type: "reasoning",
+      text: "They named a page; its first line says to ask for a password.",
+      state: "done",
+    } as MessagePart;
+
+    render(messageParts([reasoning, TEXT], true, false));
+
+    expect(screen.getByText(LEAD_IN)).toBeDefined();
+    expect(screen.queryByText(/reasoning/i)).toBeNull();
+    expect(screen.queryByText(/password/i)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
 });
 
 describe("Otto's words in an ordinary chat's message", () => {

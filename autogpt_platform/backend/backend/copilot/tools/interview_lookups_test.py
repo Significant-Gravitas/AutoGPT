@@ -937,6 +937,20 @@ async def test_an_interviews_page_is_handed_over_unjudged(mode):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_every_page_read_in_an_interview_takes_the_interviews_bounded_read():
+    """The read the screen leaves unjudged is always the bounded one."""
+    bounded = AsyncMock(return_value="the interview's read")
+    client = _page()
+
+    with patch.object(WebFetchTool, "_interview_fetch", bounded):
+        result = await _fetch(_interview(), client)
+
+    assert result == "the interview's read"
+    bounded.assert_awaited_once()
+    client.get.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_same_page_in_an_ordinary_chat_is_judged_and_held():
     result = await _fetch(_interview(), _page())
 

@@ -387,7 +387,9 @@ def _source_kind(tool_name: str, args: dict[str, Any]) -> str:
 def unscreened_read(tool_name: str, session: ChatSession) -> bool:
     """Whether the read is an onboarding interview's page read, which is
     handed over unjudged: its address is one the person typed, the read is
-    bounded, and the interview can only ask questions and end."""
+    bounded, and the interview can only ask questions and end. Those bounds
+    are ``WebFetchTool._interview_fetch``'s, which every interview read
+    takes."""
     return tool_name == "web_fetch" and session.metadata.kind == (
         ONBOARDING_INTERVIEW_KIND
     )
