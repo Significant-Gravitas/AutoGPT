@@ -186,9 +186,11 @@ class ConnectionManager:
     async def _stop_streams(
         self, user_id: str, streams: dict[Shard, "_ShardStream"]
     ) -> None:
-        """Stop each stream and free its slot, then raise the first cancel a
-        stop raised: a stream left running would read Redis for a socket
-        that is gone, and hold its slot on the shard."""
+        """Stop each stream and free its slot, past a stop that fails or
+        raises a cancel, then raise the first cancel: a stream left running
+        would read Redis for a socket that is gone, and hold its slot on the
+        shard. A stop cancelled while it closes the connection waits for the
+        close to end first (``ShardedSubscription.aclose``)."""
         cancelled: asyncio.CancelledError | None = None
         for shard, stream in streams.items():
             try:
@@ -196,6 +198,8 @@ class ConnectionManager:
             except asyncio.CancelledError as e:
                 if cancelled is None:
                     cancelled = e
+            except Exception:
+                logger.exception("Failed to stop a disconnected socket's stream")
             finally:
                 self._release_stream(user_id, shard)
         if cancelled is not None:
@@ -324,8 +328,10 @@ class ConnectionManager:
             try:
                 await stream.remove(full_channel)
             finally:
-                # Also when stopping it raised the caller's cancel.
-                if not stream.handlers:
+                # Also when stopping it raised the caller's cancel, but only
+                # once it is closed: a close still running keeps the stream,
+                # and its slot, for the socket's disconnect to wait out.
+                if not stream.handlers and stream.closed:
                     streams.pop(shard, None)
                     self._release_stream(user_id, shard)
             return
@@ -365,6 +371,8 @@ class ConnectionManager:
             for stream in list(self._ws_streams.get(websocket, {}).values()):
                 try:
                     await stream.stop()
+                # Not BaseException: only disconnect_socket cancels this, and
+                # it stops the streams a cancel leaves here itself.
                 except Exception:
                     logger.warning(
                         "Failed to stop a slow client's stream", exc_info=True
@@ -664,10 +672,23 @@ class _ShardStream:
             # Closing the connection drops every SSUBSCRIBE it carried.
             await self._close_quietly()
 
+    @property
+    def closed(self) -> bool:
+        """Whether it holds no connection: none opened, or one whose close
+        has ended."""
+        return self._subscription is None
+
     async def _close_quietly(self) -> None:
-        if self._subscription is not None:
-            await self._subscription.aclose()
-            self._subscription = None
+        subscription = self._subscription
+        if subscription is None:
+            return
+        try:
+            await subscription.aclose()
+        finally:
+            # Kept until the close has ended, which a cancel's wait can stop
+            # short of: a later stop() then waits for the same close.
+            if subscription.closed and self._subscription is subscription:
+                self._subscription = None
 
     async def _pump(self, subscription: ShardedSubscription) -> None:
         try:
