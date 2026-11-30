@@ -126,12 +126,6 @@ export function useNewAgentLibraryView() {
   const showSidebarLayout =
     sidebarLoading || hasAnyItems || activeItem === "settings";
 
-  useEffect(() => {
-    if (agent) {
-      document.title = `${agent.name} - Library - AutoGPT Platform`;
-    }
-  }, [agent]);
-
   // Leave the Triggers tab when it becomes empty — but never while an item
   // is still selected: a stale selection must keep its detail pane (showing
   // the not-found state) instead of being re-routed to Runs as a bogus run ID.
