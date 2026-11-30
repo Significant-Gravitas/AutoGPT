@@ -4,7 +4,7 @@ Building a FalkorDB client sends a synchronous INFO (falkordb's cluster
 probe). Built on the event loop, a server that does not answer stalls the
 whole loop, deadline timers included, so a refresh overruns its budget and
 every other coroutine on the loop waits with it. These run the real refresh
-path with a loop heartbeat: the loop must keep ticking, the refresh must
+path: client construction must stay off the loop, the refresh must
 return within its budget with no block, and the build it gave up on must
 still end (its transport deadlines) or, when the server does answer, serve
 the next turn from the cache. A query slower than the refresh's budget ends
@@ -26,13 +26,14 @@ from collections.abc import AsyncIterator, Iterator
 from unittest.mock import AsyncMock
 
 import pytest
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from . import client, context, context_refresh
 from .config import graphiti_config
 from .falkordb_driver import open_driver
 from .recall_integration_fixtures import ALICE, ingest_facts
 
-# A refresh's budget in these tests, and what scheduling may add to it. The
+# The live proxy tests allow scheduling slack on top of this budget. The
 # bound stays in wall time and under a second: the refresh races real socket
 # deadlines and proxy delays of 0.5 to 2.5 s that each test then waits out,
 # so a longer one would need longer delays and a slower test.
@@ -91,30 +92,65 @@ def silent_falkordb(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.setattr(graphiti_config, "falkordb_port", port)
         monkeypatch.setattr(graphiti_config, "falkordb_socket_connect_timeout", 0.5)
         monkeypatch.setattr(graphiti_config, "falkordb_socket_timeout", 1.0)
-        monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
         yield
 
 
 @pytest.mark.asyncio
-async def test_a_silent_falkordb_neither_stalls_the_loop_nor_outlasts_the_budget(
-    silent_falkordb: None,
+@pytest.mark.parametrize(
+    ("delay", "expected"),
+    [(_BUDGET - 0.05, "context"), (_BUDGET + 0.05, None)],
+)
+async def test_refresh_only_uses_a_result_within_its_budget(
+    delay: float,
+    expected: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with _heartbeat() as heartbeat:
-        started = time.perf_counter()
-        block = await context_refresh.refresh_warm_context("user-silent", _MESSAGE)
-        elapsed = time.perf_counter() - started
-        build = client._get_loop_state().building["user_user-silent"]
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
+    monkeypatch.setattr(loop, "time", lambda: now)
 
-    assert block is None
-    # wall-clock: races the 0.5 s probe and 1 s socket deadlines; see _SLACK.
-    assert elapsed < _BUDGET + _SLACK, f"the refresh took {elapsed:.3f}s"
-    assert heartbeat.max_gap < _MAX_STALL, f"the loop stalled {heartbeat.max_gap:.3f}s"
-    # The build the refresh stopped waiting for ends at its socket deadline
-    # (a second here), with the server's silence as the error; it is not left
-    # holding a thread.
-    done, _ = await asyncio.wait({build}, timeout=3)
-    assert build in done, "the abandoned build is still waiting on the server"
-    assert build.exception() is not None
+    def advance_clock() -> None:
+        nonlocal now
+        now += delay
+
+    async def delayed_fetch(*args, **kwargs) -> str:
+        # Once the fetch is waiting, jump directly to its reply time. The
+        # loop runs any earlier refresh deadline first.
+        loop.call_soon(advance_clock)
+        await asyncio.sleep(delay)
+        return "context"
+
+    monkeypatch.setattr(context, "_fetch", delayed_fetch)
+    result = await context_refresh.refresh_warm_context("user-silent", _MESSAGE)
+    assert result == expected
+
+
+@pytest.mark.asyncio
+async def test_abandoned_falkordb_build_times_out_off_the_loop(
+    silent_falkordb: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.current_thread()
+    new_client = client._new_graphiti_client
+
+    def abandon_waiter_and_build(group_id: str):
+        assert threading.current_thread() is not loop_thread
+        loop.call_soon_threadsafe(waiter.cancel)
+        return new_client(group_id)
+
+    monkeypatch.setattr(client, "_new_graphiti_client", abandon_waiter_and_build)
+    group_id = "user_user-silent"
+    waiter = asyncio.create_task(client.get_graphiti_client(group_id))
+    observer = asyncio.create_task(client.get_graphiti_client(group_id))
+    # Both callers observe the same build. Its socket deadline still fires
+    # after the first caller leaves. The outer timeout only guards against a hang.
+    cancelled, failed = await asyncio.wait_for(
+        asyncio.gather(waiter, observer, return_exceptions=True), timeout=30
+    )
+    assert isinstance(cancelled, asyncio.CancelledError)
+    assert isinstance(failed, RedisTimeoutError)
 
 
 class _DelayingProxy:
