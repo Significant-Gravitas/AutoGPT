@@ -9,6 +9,24 @@ interface useInfiniteScrollProps {
   hasNextPage: boolean;
 }
 
+export function findScrollParent(
+  element: HTMLElement | null,
+): HTMLElement | null {
+  let current = element?.parentElement ?? null;
+  while (
+    current &&
+    current !== document.body &&
+    current !== document.documentElement
+  ) {
+    const { overflowY, overflow } = window.getComputedStyle(current);
+    if (/auto|scroll|overlay/.test(overflowY || overflow)) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
 export const useInfiniteScroll = ({
   onLoadMore,
   hasNextPage,
@@ -34,42 +52,30 @@ export const useInfiniteScroll = ({
   }, [hasNextPage, isFetchingNextPage, fetchNextPage, onLoadMore]);
 
   useEffect(() => {
-    if (!hasNextPage || !endOfListRef.current || environment.isServerSide())
+    if (!hasNextPage || !endOfListRef.current || environment.isServerSide()) {
+      setIsInView(false);
       return;
+    }
 
+    const root = findScrollParent(endOfListRef.current);
     const observer = new IntersectionObserver(
       (entries) => {
         const [entry] = entries;
-        setIsInView(entry.isIntersecting);
+        if (entry) {
+          setIsInView(entry.isIntersecting);
+        }
       },
       {
+        root,
         rootMargin: `${scrollThreshold}px`,
       },
     );
 
     observer.observe(endOfListRef.current);
 
-    // Check if element is initially in view after a short delay to ensure DOM is ready
-    const checkInitialView = () => {
-      if (endOfListRef.current) {
-        const rect = endOfListRef.current.getBoundingClientRect();
-        const isInitiallyInView =
-          rect.top <= window.innerHeight + scrollThreshold &&
-          rect.bottom >= -scrollThreshold;
-
-        if (isInitiallyInView) {
-          setIsInView(true);
-        }
-      }
-    };
-
-    // Check immediately and after a short delay to catch cases where DOM updates
-    checkInitialView();
-    const timeoutId = setTimeout(checkInitialView, 100);
-
     return () => {
-      clearTimeout(timeoutId);
       observer.disconnect();
+      setIsInView(false);
     };
   }, [hasNextPage, scrollThreshold]);
 
