@@ -7,9 +7,7 @@ import pytest_asyncio
 
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.mcp.test_server import create_test_mcp_app
-from backend.util import request as request_module
-from backend.util.request import _trusted_endpoints
-from backend.util.request_test_helpers import serve
+from backend.util.request_test_helpers import serve, trust_endpoints
 
 ADD_NUMBERS_SCHEMA = {
     "type": "object",
@@ -45,7 +43,7 @@ async def test_the_block_is_refused_a_private_server_nothing_trusts(
     mcp_server, monkeypatch: pytest.MonkeyPatch
 ):
     url, received = mcp_server
-    monkeypatch.setattr(request_module, "TRUSTED_ENDPOINTS", ())
+    trust_endpoints(monkeypatch)
 
     outputs = await run_add_numbers(url)
 
@@ -64,9 +62,7 @@ async def test_the_block_runs_a_tool_on_a_trusted_private_server(
     mcp_server, monkeypatch: pytest.MonkeyPatch
 ):
     url, received = mcp_server
-    monkeypatch.setattr(
-        request_module, "TRUSTED_ENDPOINTS", _trusted_endpoints(["127.0.0.1"])
-    )
+    trust_endpoints(monkeypatch, "127.0.0.1")
 
     outputs = await run_add_numbers(url)
 

@@ -112,6 +112,7 @@ BLOCKED_IP_NETWORKS = [
 ]
 
 ALLOWED_SCHEMES = ["http", "https"]
+DEFAULT_PORTS = {"http": 80, "https": 443}
 HOSTNAME_REGEX = re.compile(r"^[A-Za-z0-9.-]+$")  # Basic DNS-safe hostname pattern
 
 # The longest name DNS allows, checked before IDNA encoding.
@@ -483,7 +484,10 @@ def matches_allowed_host(url: URL, allowed: URL) -> bool:
     if allowed.port is None:
         return True
 
-    return url.port == allowed.port
+    # A URL that names no port is on its scheme's, so `mcp.internal:443`
+    # allows `https://mcp.internal/mcp`.
+    port = url.port if url.port is not None else DEFAULT_PORTS.get(url.scheme)
+    return port == allowed.port
 
 
 async def resolve_and_check_blocked(hostname: str) -> list[str]:
@@ -515,12 +519,16 @@ def parse_url(url: str) -> URL:
     return urlparse(url)
 
 
-def _trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
+def parse_trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
     """The operator's TRUST_ENDPOINTS_FOR_REQUESTS as the host[:port] the URL
-    check compares a URL's with. An entry no URL could match (no host, a
-    scheme or host the check refuses, such as one with an underscore, or a
-    port that isn't a number) stops the service at startup: skipped, it would
-    leave the host refused with nothing saying why."""
+    check compares a URL's with. An entry that isn't one stops the service at
+    startup, rather than leaving the operator to find out by a refused host:
+    - one no URL could match: no host, a scheme or host the check refuses
+      (such as one with an underscore or a wildcard), or a port that isn't a
+      number;
+    - one with more than a host and port, which the check would read as its
+      host alone: a network such as `10.0.0.0/8`, a path, a query, a
+      fragment or a user name."""
     trusted = []
     for entry in entries:
         try:
@@ -529,8 +537,26 @@ def _trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
             raise ValueError(
                 f"TRUST_ENDPOINTS_FOR_REQUESTS: no URL can match {entry!r}: {error}"
             ) from error
+        if extra := _beyond_host_and_port(parse_url(entry)):
+            raise ValueError(
+                f"TRUST_ENDPOINTS_FOR_REQUESTS: {entry!r} has {extra}; "
+                "list each host as host or host:port"
+            )
         trusted.append(canonical.netloc)
     return tuple(trusted)
+
+
+def _beyond_host_and_port(entry: URL) -> str | None:
+    """What an allowlist entry holds besides its host and port, if anything."""
+    if entry.username is not None:
+        return "a user name"
+    if entry.path or entry.params:
+        return "a path (a network such as 10.0.0.0/8 can't be listed)"
+    if entry.query:
+        return "a query"
+    if entry.fragment:
+        return "a fragment"
+    return None
 
 
 # Hosts the operator trusts though they resolve to private or loopback
@@ -538,7 +564,7 @@ def _trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
 # host:port (TRUST_ENDPOINTS_FOR_REQUESTS). A URL check, or a `Requests`, that
 # names no trusted hosts of its own trusts these. Empty unless the operator
 # sets it, so by default every host is resolved and checked.
-TRUSTED_ENDPOINTS: tuple[str, ...] = _trusted_endpoints(
+TRUSTED_ENDPOINTS: tuple[str, ...] = parse_trusted_endpoints(
     Config().trust_endpoints_for_requests
 )
 

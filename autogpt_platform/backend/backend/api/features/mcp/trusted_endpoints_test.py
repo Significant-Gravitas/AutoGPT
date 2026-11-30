@@ -15,9 +15,7 @@ from autogpt_libs.auth import get_user_id
 from backend.api.features.mcp.routes import router
 from backend.blocks.mcp.protocol import era_cache
 from backend.blocks.mcp.test_server import TEST_TOOLS, create_test_mcp_app
-from backend.util import request as request_module
-from backend.util.request import _trusted_endpoints
-from backend.util.request_test_helpers import serve
+from backend.util.request_test_helpers import serve, trust_endpoints
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -52,9 +50,7 @@ async def mcp_server():
 @pytest.fixture
 def trust(monkeypatch: pytest.MonkeyPatch):
     def set_trusted(*entries: str) -> None:
-        monkeypatch.setattr(
-            request_module, "TRUSTED_ENDPOINTS", _trusted_endpoints(entries)
-        )
+        trust_endpoints(monkeypatch, *entries)
 
     return set_trusted
 

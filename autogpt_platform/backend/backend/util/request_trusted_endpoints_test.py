@@ -8,6 +8,7 @@ trusted.
 """
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -16,9 +17,8 @@ import pytest
 from aiohttp import web
 from dotenv import dotenv_values
 
-from backend.util import request as request_module
-from backend.util.request import Requests, _trusted_endpoints, validate_url_host
-from backend.util.request_test_helpers import serve
+from backend.util.request import Requests, parse_trusted_endpoints, validate_url_host
+from backend.util.request_test_helpers import serve, trust_endpoints
 from backend.util.settings import Config
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -46,9 +46,7 @@ def trust(monkeypatch: pytest.MonkeyPatch):
     """Sets the operator's list for one test, read as the setting is."""
 
     def set_trusted(*entries: str) -> None:
-        monkeypatch.setattr(
-            request_module, "TRUSTED_ENDPOINTS", _trusted_endpoints(entries)
-        )
+        trust_endpoints(monkeypatch, *entries)
 
     return set_trusted
 
@@ -63,7 +61,7 @@ def test_the_setting_is_empty_unless_an_operator_sets_it(
     assert shipped["TRUST_ENDPOINTS_FOR_REQUESTS"] == "[]"
     monkeypatch.setenv("TRUST_ENDPOINTS_FOR_REQUESTS", "[]")
     assert Config(_env_file=None).trust_endpoints_for_requests == []
-    assert _trusted_endpoints([]) == ()
+    assert parse_trusted_endpoints([]) == ()
 
 
 @pytest.mark.asyncio
@@ -121,20 +119,79 @@ async def test_a_caller_that_names_its_own_trusted_hosts_keeps_them(
         await Requests(trusted_origins=["api.example.com"]).get(local_url)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry, url",
+    [
+        ("mcp.internal:443", "https://mcp.internal/mcp"),
+        ("mcp.internal:443", "https://mcp.internal:443/mcp"),
+        ("mcp.internal:80", "http://mcp.internal/mcp"),
+        ("mcp.internal", "https://mcp.internal:8443/mcp"),
+    ],
+    ids=["https-unnamed", "https-named", "http-unnamed", "entry-without-port"],
+)
+async def test_an_entry_trusts_a_url_on_its_port(entry: str, url: str, trust):
+    """A URL that names no port is on its scheme's: 443 for https, 80 for
+    http. An entry that names none trusts every port."""
+    trust(entry)
+
+    _, is_trusted, addresses = await validate_url_host(url)
+    assert (is_trusted, addresses) == (True, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry, url",
+    [
+        ("127.0.0.1:443", "http://127.0.0.1/mcp"),
+        ("127.0.0.1:80", "https://127.0.0.1/mcp"),
+        ("127.0.0.1:443", "https://127.0.0.1:8443/mcp"),
+    ],
+    ids=["http-is-on-80", "https-is-on-443", "another-port"],
+)
+async def test_an_entry_does_not_trust_a_url_on_another_port(
+    entry: str, url: str, trust
+):
+    trust(entry)
+
+    with pytest.raises(ValueError, match=REFUSED):
+        await validate_url_host(url)
+
+
 def test_entries_are_read_as_the_url_check_reads_a_host():
-    assert _trusted_endpoints(
-        ["MCP.Internal", "http://10.0.0.5:8080/mcp", "Bücher.example"]
+    assert parse_trusted_endpoints(
+        ["MCP.Internal", "http://10.0.0.5:8080", "Bücher.example"]
     ) == ("mcp.internal", "10.0.0.5:8080", "xn--bcher-kva.example")
 
 
 @pytest.mark.parametrize(
     "entry",
-    ["", "http://", "my_mcp", "ftp://mcp.internal", "mcp.internal:port"],
-    ids=["empty", "no-host", "underscore", "scheme", "port"],
+    ["", "http://", "my_mcp", "*.internal", "ftp://mcp.internal", "mcp.internal:port"],
+    ids=["empty", "no-host", "underscore", "wildcard", "scheme", "port"],
 )
 def test_an_entry_no_url_can_match_is_refused(entry: str):
-    with pytest.raises(ValueError, match="TRUST_ENDPOINTS_FOR_REQUESTS"):
-        _trusted_endpoints([entry])
+    with pytest.raises(ValueError, match="TRUST_ENDPOINTS_FOR_REQUESTS: no URL"):
+        parse_trusted_endpoints([entry])
+
+
+@pytest.mark.parametrize(
+    "entry, held",
+    [
+        ("10.0.0.0/8", "a path"),
+        ("mcp.internal/mcp", "a path"),
+        ("mcp.internal:8080/", "a path"),
+        ("mcp.internal?team=1", "a query"),
+        ("mcp.internal#top", "a fragment"),
+        ("admin@mcp.internal", "a user name"),
+    ],
+    ids=["network", "path", "slash", "query", "fragment", "user"],
+)
+def test_an_entry_with_more_than_a_host_and_port_is_refused(entry: str, held: str):
+    """The check compares a URL's host and port alone, so it would read each
+    of these as its host: trusting a whole host for a path, say, or one
+    address for a network."""
+    with pytest.raises(ValueError, match=f"{re.escape(repr(entry))} has {held}"):
+        parse_trusted_endpoints([entry])
 
 
 @pytest.mark.parametrize(
