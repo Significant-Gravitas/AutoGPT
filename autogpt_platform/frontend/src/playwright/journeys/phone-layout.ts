@@ -152,7 +152,7 @@ export async function readPhoneLayout({
     return moving;
   }
 
-  // As "ol[data-sonner-toaster]'s transform transition".
+  // As `div[data-testid="drawer"]'s slide-in animation`.
   function describeAnimation(animation: Animation) {
     const { effect } = animation;
     const target = effect instanceof KeyframeEffect ? effect.target : null;
