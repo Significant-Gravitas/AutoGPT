@@ -476,6 +476,60 @@ def test_a_change_to_the_setup_card_alone_runs_these_tests() -> None:
     assert not any(_matches("autogpt_platform/frontend/package.json", each) for each in on_push)
 
 
+def _anchors(markdown: str) -> set[str]:
+    """The anchors GitHub gives a document's headings: the heading in
+    lower case, without its punctuation, with a hyphen for each space."""
+    anchors: set[str] = set()
+    fenced = False
+    for line in markdown.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        heading = None if fenced else re.match(r"#{1,6}\s+(.+?)\s*$", line)
+        if heading:
+            kept = re.sub(r"[^\w\- ]", "", heading.group(1).lower())
+            anchors.add(kept.replace(" ", "-"))
+    return anchors
+
+
+def test_every_link_to_the_readmes_pipx_section_names_a_heading_it_has() -> None:
+    """The scripts, the setup card and the backend's hint send a person to
+    one section of the README, by its address. A heading renamed there
+    would leave each of them pointing at the top of the page."""
+    readme = ROOT / "README.md"
+    anchors = _anchors(readme.read_text(encoding="utf-8"))
+    section = MANUAL_INSTALL.rsplit("#", 1)[1]
+    assert section in anchors, sorted(anchors)
+
+    # Each file that carries the address. The backend's hint holds it in
+    # two pieces.
+    carriers = [
+        INSTALL_SH,
+        INSTALL_PS1,
+        ROOT / "scripts" / "prove_install_script.py",
+        Path(__file__),
+        next(FRONTEND.glob("src/app/**/LocalExecutorSetup/LocalExecutorSetup.tsx")),
+        FRONTEND.parent / "backend" / "backend" / "copilot" / "tools" / "local_pc_errors.py",
+    ]
+    for carrier in carriers:
+        # As one string, where the source splits the address over two.
+        joined = re.sub(r'"\s*\n\s*"', "", carrier.read_text(encoding="utf-8"))
+        named = re.findall(r"local_executor/README\.md#([\w-]+)", joined)
+        assert named, f"{carrier.name} no longer links to the README"
+        assert set(named) == {section}, (carrier.name, named)
+        whole = re.findall(r"https://[^\s\"'`<>)]*README\.md#[\w-]+", joined)
+        assert set(whole) <= {f"https://{_MAIN_REPOSITORY}/{MANUAL_INSTALL}"}, (carrier.name, whole)
+
+    # The package's own documents link to the README's sections by a path
+    # from where they are.
+    for document in _DOCUMENTS:
+        here = ROOT / document
+        links = re.findall(r"\]\(([^)#\s]*)#([\w-]+)\)", here.read_text(encoding="utf-8"))
+        for target, anchor in links:
+            linked = (here.parent / target).resolve() if target else here
+            if linked == readme:
+                assert anchor in anchors, (document, anchor)
+
+
 @pytest.mark.parametrize("document", _DOCUMENTS)
 def test_the_docs_name_no_option_the_scripts_no_longer_take(document: str) -> None:
     """Computer use is in every download, so there is nothing to ask the
