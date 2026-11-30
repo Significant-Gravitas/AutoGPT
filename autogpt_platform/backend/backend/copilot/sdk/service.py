@@ -254,6 +254,7 @@ from ..tools.local_pc_machine import (
 )
 from ..tools.local_pc_shim import LocalPCShim, get_shim_manager
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
+from ..tools.page_suggestion import build_page_suggestion_notice
 from ..tools.seen_capabilities import build_seen_capabilities_notice
 from ..tools.session_context import build_session_context
 from ..tools.skills import build_skills_context, build_skills_update_notice
@@ -2690,7 +2691,7 @@ def _scrub_resumed_memory_for_retry(
     except OSError as exc:
         raise RuntimeError("Cannot read the session for retry") from exc
     scrubbed = _strip_ephemeral_memory_from_cli_jsonl(content)
-    if b"matched_skills" in scrubbed:
+    if b"matched_skills" in scrubbed or b"page_suggestion" in scrubbed:
         scrubbed = strip_for_upload(scrubbed.decode("utf-8")).encode("utf-8")
     if scrubbed != content and not _write_cli_session_to_disk(
         scrubbed, sdk_cwd, session_id, log_prefix
@@ -5251,6 +5252,18 @@ def _maybe_prepend_seen_capabilities(
     return notice + query_message if notice else query_message
 
 
+async def _maybe_prepend_page_suggestion(
+    session: ChatSession,
+    user_id: str | None,
+    is_user_message: bool,
+    query_message: str,
+) -> str:
+    """Prepend the per-turn ``<page_suggestion>``, if any; query-only like the notices above."""
+    if not is_user_message:
+        return query_message
+    return await build_page_suggestion_notice(user_id, session) + query_message
+
+
 async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues]
     session_id: str,
     message: str | None = None,
@@ -6517,6 +6530,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         query_message = _maybe_prepend_seen_capabilities(
             session, is_user_message, query_message
         )
+        query_message = await _maybe_prepend_page_suggestion(
+            session, user_id, is_user_message, query_message
+        )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
         # turn (see ``_append_warm_context``): the block the first turn's
@@ -6748,6 +6764,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 )
                 state.query_message = _maybe_prepend_seen_capabilities(
                     session, is_user_message, state.query_message
+                )
+                state.query_message = await _maybe_prepend_page_suggestion(
+                    session, user_id, is_user_message, state.query_message
                 )
                 state.warm_context_base = state.query_message
                 await _resend_with_fresh_warm_context(state, append_warm_context)
