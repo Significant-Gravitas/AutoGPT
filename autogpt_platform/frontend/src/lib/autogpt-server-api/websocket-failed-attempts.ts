@@ -1,38 +1,60 @@
 import { logWebSocketIssue, stripQuery } from "./websocket-logging";
 
-// The reconnect backoff (websocket-connection.ts) waits 1, 2, 4, 8 and 16 s
-// (each jittered down by up to half) after the first five failures: the time
-// it gives a drop that clears by itself (a deploy, a network change, a page
-// too busy to sign in) to pass. The sixth failure in a row comes after all of
-// those, at least 15.5 s of waiting in unless the page coming back into view
-// retried early, and every retry after it waits the capped 15 to 30 s.
-// Counted in attempts, not time: a hidden tab's timers and a sleeping laptop
-// stretch the time between attempts, not their number.
+// A failed attempt is a connection that closed before it lasted (see
+// HEALTHY_AFTER_MS in websocket-connection.ts), signed in or not. The count
+// starts over when a connection lasts, as the reconnect backoff does. The
+// backoff starts at FIRST_RETRY_DELAY_MS and doubles after each failure up
+// to MAX_RETRY_DELAY_MS, each wait jittered down by up to half: its doubling
+// is the time it gives a drop that clears by itself (a deploy, a network
+// change, a page too busy to sign in) to pass. By the sixth failure in a row
+// it has finished doubling, and every retry from there waits the capped
+// delay. Counted in attempts, not time: a hidden tab's timers and a sleeping
+// laptop stretch the time between attempts, not their number.
 export const FAILED_ATTEMPTS_REPORTED_AT = 6;
 
+interface FailedAttempt {
+  code: number;
+  reason: string;
+  signedIn: boolean;
+}
+
 /**
- * The attempts closed before they signed in, since the last one that did.
+ * The failed attempts since the last connection that lasted.
  * logWebSocketClose logs each close as it happens, a 1013 below warn; a run
  * that reaches FAILED_ATTEMPTS_REPORTED_AT is also reported once, at error
- * level, with the close codes it saw, so what keeps failing stays visible.
+ * level, so what keeps failing stays visible. Its title names the close
+ * codes alone, so Sentry groups the reports by the kind of failure.
  */
 export class FailedAttempts {
-  private codes: number[] = [];
+  private attempts: FailedAttempt[] = [];
 
-  add(code: number, url: string) {
-    if (this.codes.length >= FAILED_ATTEMPTS_REPORTED_AT) return;
-    this.codes.push(code);
-    if (this.codes.length < FAILED_ATTEMPTS_REPORTED_AT) return;
-    const seen = [...new Set(this.codes)].sort((a, b) => a - b);
+  add(
+    close: Pick<CloseEvent, "code" | "reason">,
+    url: string,
+    signedIn: boolean,
+  ) {
+    if (this.attempts.length >= FAILED_ATTEMPTS_REPORTED_AT) return;
+    this.attempts.push({ code: close.code, reason: close.reason, signedIn });
+    if (this.attempts.length < FAILED_ATTEMPTS_REPORTED_AT) return;
+    const codes = this.attempts.map((attempt) => attempt.code);
+    const reasons = this.attempts.map((attempt) => attempt.reason);
+    const seen = [...new Set(codes)].sort((a, b) => a - b);
     logWebSocketIssue(
       "error",
-      `[BackendAPI] WebSocket failed to connect ${this.codes.length} times in a row (close codes ${seen.join(", ")})`,
-      { ws_close_codes: [...this.codes], ws_url: stripQuery(url) },
+      `[BackendAPI] WebSocket failed ${this.attempts.length} connection attempts in a row (close codes ${seen.join(", ")})`,
+      {
+        ws_close_codes: codes,
+        ws_close_reasons: [...new Set(reasons.filter(Boolean))],
+        ws_attempts_signed_in: this.attempts.filter(
+          (attempt) => attempt.signedIn,
+        ).length,
+        ws_url: stripQuery(url),
+      },
     );
   }
 
-  /** An attempt signed in, or the session ended: counting starts over. */
+  /** A connection lasted, or the session ended: counting starts over. */
   clear() {
-    this.codes = [];
+    this.attempts = [];
   }
 }

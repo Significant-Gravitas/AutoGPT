@@ -6,12 +6,13 @@ import { getWebSocketToken } from "@/lib/auth/actions";
 import BackendAPI from "../client";
 import { FakeWebSocket } from "./websocket-fake";
 
-// The server closes a socket with 1013, "Try again later", when its sign-in
-// message comes late, when it has no room for the socket's streams, and when
-// an open connection's account check times out. The client reconnects, so a
-// 1013 stays below warn: Sentry turns every console.error and console.warn
-// into an event, and the journeys fail any page that logs a console.error.
-// Attempts that keep failing are reported, once.
+// The server closes a socket with 1013, "Try again later", to make the client
+// come back: a sign-in message that came late, no room for the socket, an
+// account check that timed out (websocket-logging.ts lists every case). The
+// client reconnects, so a 1013 stays below warn: Sentry turns every
+// console.error and console.warn into an event, and the journeys fail any
+// page that logs a console.error. Attempts that keep failing are reported
+// once (websocket-failed-attempts.test.ts).
 describe("BackendAPI WebSocket closed with 1013", () => {
   let api: BackendAPI;
   let logs: ReturnType<typeof spyOnConsole>;
@@ -42,22 +43,6 @@ describe("BackendAPI WebSocket closed with 1013", () => {
       { interval: 1 },
     );
     return FakeWebSocket.instances[index];
-  }
-
-  // Attempt `index` opens and is closed before it signs in; then the retry
-  // after it is due: with Math.random at 0 a retry waits half its backoff
-  // step, 15 s at most.
-  async function failToConnect(index: number, code = 1013) {
-    const socket = await socketAt(index);
-    socket.open();
-    socket.serverClose(code, code === 1013 ? "Try again later" : "");
-    await vi.advanceTimersByTimeAsync(15_000);
-  }
-
-  function reports() {
-    return logs.error.mock.calls
-      .map(([message]) => String(message))
-      .filter((message) => message.includes("times in a row"));
   }
 
   it("reconnects after a 1013 while connecting, logging it at debug only", async () => {
@@ -97,46 +82,6 @@ describe("BackendAPI WebSocket closed with 1013", () => {
     second.open();
     second.pong();
     expect(connected).toHaveBeenCalledTimes(2);
-  });
-
-  it("reports attempts that keep failing once, at error level, with the close codes they saw", async () => {
-    void api.connectWebSocket();
-    const codes = [1013, 1013, 1006, 1013, 1011, 1013];
-    for (const [index, code] of codes.entries()) {
-      await failToConnect(index, code);
-    }
-
-    expect(reports()).toEqual([
-      "[BackendAPI] WebSocket failed to connect 6 times in a row (close codes 1006, 1011, 1013)",
-    ]);
-    await failToConnect(6);
-    await failToConnect(7, 1006);
-    expect(reports()).toHaveLength(1);
-  });
-
-  it("does not report 1013s that a connection got through after", async () => {
-    void api.connectWebSocket();
-    for (let index = 0; index < 5; index++) await failToConnect(index);
-    const recovered = await socketAt(5);
-    recovered.open();
-    recovered.pong();
-    recovered.serverClose(1013, "Try again");
-    await vi.advanceTimersByTimeAsync(15_000);
-    for (let index = 6; index < 11; index++) await failToConnect(index);
-
-    expect(logs.error).not.toHaveBeenCalled();
-    expect(logs.warn).not.toHaveBeenCalled();
-  });
-
-  it("counts again from the first attempt of the next session", async () => {
-    void api.connectWebSocket();
-    for (let index = 0; index < 5; index++) await failToConnect(index);
-    // Signed out, then in again.
-    api.disconnectWebSocket();
-    void api.connectWebSocket();
-    for (let index = 6; index < 11; index++) await failToConnect(index);
-
-    expect(logs.error).not.toHaveBeenCalled();
   });
 
   it.each([

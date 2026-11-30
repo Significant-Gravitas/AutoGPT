@@ -120,15 +120,20 @@ export function isAuthenticationClose(code: number): boolean {
 }
 
 // This client always sends its token, so a 4001 comes from a backend that
-// still expects it in the URL: retried, and not reported, until it updates.
+// still expects it in the URL. Each one is retried and logged at info; a run
+// of them is reported once, as any run of failed attempts is
+// (websocket-failed-attempts.ts).
 export function isTokenInURLClose(code: number): boolean {
   return code === 4001;
 }
 
-// The server asking the client to come back: its sign-in message came late,
-// the server had no room for its streams, or an account check timed out
-// (backend/api/ws_api.py, conn_manager.py). Logged below warn, since the
-// client reconnects; attempts that keep failing are reported once
+// The server asking the client to come back (backend/api/ws_api.py,
+// conn_manager.py): the sign-in message came late, the session token needs
+// renewing, the auth service is unavailable, the user already holds as many
+// sockets as one server takes or a shard has no room for their streams, the
+// room went between admitting the socket and opening its stream, or an open
+// connection's account check timed out. Logged at debug, since the client
+// reconnects; a run of failed attempts is reported once
 // (websocket-failed-attempts.ts).
 export function isTryAgainLaterClose(code: number): boolean {
   return code === 1013;

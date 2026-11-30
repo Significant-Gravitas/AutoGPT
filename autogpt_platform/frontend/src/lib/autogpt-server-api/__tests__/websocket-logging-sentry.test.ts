@@ -98,21 +98,43 @@ describe("websocket logging reaching Sentry", () => {
     expect(events).toHaveLength(0);
   });
 
-  it("sends one error for attempts that keep failing, with their close codes", async () => {
+  it("sends one error for attempts that keep failing, titled by their close codes alone", async () => {
     const attempts = new FailedAttempts();
-    const codes = [1013, 1006, 1013, 1013, 1013, 1013, 1013, 1006];
+    const closes = [
+      { code: 1013, reason: "Try again later", signedIn: false },
+      { code: 1006, reason: "", signedIn: false },
+      { code: 1013, reason: "Try again", signedIn: true },
+      { code: 1013, reason: "Try again later", signedIn: false },
+      { code: 1013, reason: "Session token requires renewal", signedIn: false },
+      { code: 1013, reason: "Try again", signedIn: true },
+      // Past the report: not in it.
+      { code: 1011, reason: "Event stream interrupted", signedIn: false },
+    ];
 
-    for (const code of codes) attempts.add(code, "wss://ws.example.com/ws");
+    for (const { code, reason, signedIn } of closes) {
+      attempts.add(
+        { code, reason },
+        "wss://ws.example.com/ws?token=secret-token",
+        signedIn,
+      );
+    }
     await Sentry.flush(2000);
 
     expect(events).toHaveLength(1);
     expect(events[0].level).toBe("error");
     expect(events[0].message).toBe(
-      `[BackendAPI] WebSocket failed to connect ${FAILED_ATTEMPTS_REPORTED_AT} times in a row (close codes 1006, 1013)`,
+      `[BackendAPI] WebSocket failed ${FAILED_ATTEMPTS_REPORTED_AT} connection attempts in a row (close codes 1006, 1013)`,
     );
     expect(events[0].extra).toMatchObject({
-      ws_close_codes: codes.slice(0, FAILED_ATTEMPTS_REPORTED_AT),
+      ws_close_codes: [1013, 1006, 1013, 1013, 1013, 1013],
+      ws_close_reasons: [
+        "Try again later",
+        "Try again",
+        "Session token requires renewal",
+      ],
+      ws_attempts_signed_in: 2,
       ws_url: "wss://ws.example.com/ws",
     });
+    expect(JSON.stringify(events[0])).not.toContain("secret-token");
   });
 });

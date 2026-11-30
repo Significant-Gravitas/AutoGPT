@@ -29,7 +29,7 @@ const FIRST_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 30_000;
 // The server can accept a socket and close it again at once (its event
 // stream keeps failing), so only a connection that stays up this long
-// resets the backoff.
+// resets the backoff and the count of failed attempts.
 const HEALTHY_AFTER_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 100_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
@@ -59,6 +59,8 @@ export class BackendWebSocket {
   private hasConnected = false;
   private retryDelay = FIRST_RETRY_DELAY_MS;
   private failedAttempts = new FailedAttempts();
+  // The open socket whose connection has lasted HEALTHY_AFTER_MS.
+  private lastingSocket: WebSocket | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private healthyTimer: ReturnType<typeof setTimeout> | undefined;
   private resubscribedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -122,6 +124,7 @@ export class BackendWebSocket {
     // Signing out ends the session: the next connection is a first one.
     this.retryDelay = FIRST_RETRY_DELAY_MS;
     this.failedAttempts.clear();
+    this.lastingSocket = null;
     this.hasConnected = false;
     this.stopHealthChecks();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
@@ -259,7 +262,6 @@ export class BackendWebSocket {
   // A pong follows backend authentication; transport open alone does not.
   private authenticated(socket: WebSocket, generation: number) {
     this.authenticatedSocket = socket;
-    this.failedAttempts.clear();
     this.heartbeatTimer = setInterval(() => {
       // One check at a time: another ping would push its deadline back.
       if (this.pongsOwed === 0) this.ping(socket, generation);
@@ -301,9 +303,12 @@ export class BackendWebSocket {
   }
 
   private startHealthyTimer() {
+    const socket = this.socket;
     clearTimeout(this.healthyTimer);
     this.healthyTimer = setTimeout(() => {
       this.retryDelay = FIRST_RETRY_DELAY_MS;
+      this.failedAttempts.clear();
+      this.lastingSocket = socket;
     }, HEALTHY_AFTER_MS);
   }
 
@@ -315,15 +320,19 @@ export class BackendWebSocket {
       !this.current(socket, generation);
     logWebSocketClose(event, this.url, connected, intentional);
     if (!this.current(socket, generation)) return;
+    const lasted = this.lastingSocket === socket;
     this.socket = null;
     this.authenticatedSocket = null;
+    this.lastingSocket = null;
     this.stopHealthChecks();
     const terminal = intentional || isAuthenticationClose(event.code);
     if (terminal) this.finishConnecting();
     else this.pendingConnection();
     if (!intentional && connected) this.handlers.onDisconnect();
     if (terminal || generation !== this.generation || this.stopped) return;
-    if (!connected) this.failedAttempts.add(event.code, this.url);
+    // Signed in or not: a server that signs a socket in and closes it again
+    // at once fails each attempt as surely as one that turns it away.
+    if (!lasted) this.failedAttempts.add(event, this.url, connected);
     this.scheduleRetry(generation);
   }
 
