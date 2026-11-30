@@ -11,7 +11,9 @@ import offScript from "./model-scripts/routine-switch-off.json";
 import onScript from "./model-scripts/routine-switch-on.json";
 import {
   askInChat,
+  awaitingAfter,
   countRuns,
+  expectNoRunSince,
   expectNoRunStarts,
   hireExpert,
   homeRecentWork,
@@ -20,6 +22,7 @@ import {
   readAlert,
   readRoutine,
   readStreak,
+  REQUEST_TIMEOUT,
   type Routine,
   routineJobs,
   setUpRoutine,
@@ -27,6 +30,7 @@ import {
   verifyAddress,
   waitForAlertPass,
   waitForPause,
+  waitForQuietThread,
   waitForRunStart,
   waitForRuns,
   waitForThread,
@@ -62,8 +66,8 @@ const RESUME = /\/api\/proxy\/api\/schedules\/followups\/[^/?]+\/resume$/;
 
 // A hire, three chats and two runs, with a minute in between while paused.
 const LIFECYCLE_TIMEOUT = 480_000;
-// A hire, three failed runs, a minute paused with the alert pass after the
-// email, and the run after the fix.
+// A hire, three failed runs, the alert pass after the email while paused, and
+// the run after the fix.
 const FAILING_TIMEOUT = 720_000;
 // The alert engine's pass runs once a minute; its email then waits in the
 // notification queue.
@@ -136,12 +140,13 @@ test.describe("routines journey", () => {
         `Please pause the routine "${title}". ${off.marker}`,
         OFF,
       );
-      const pausedAt = Date.now();
+      // Watched from the moment the pause is in: a run at the first minute
+      // after it fails this.
+      pausedTurn = await expectNoRunStarts(page, threadID, Date.now());
       expectEachTurnOnce(await readJournal(off.nonce), OFF);
       routine = await readRoutine(routine.id);
       expect(routine.enabled, "the routine should be off").toBe(false);
       expect(await routineJobs(page, routine.id)).toEqual([]);
-      pausedTurn = await expectNoRunStarts(page, threadID, pausedAt);
       // Quiet since: every run from before the pause has saved its reply.
       runs = await countRuns(page, threadID, REPORT_TEXT);
     });
@@ -194,10 +199,9 @@ test.describe("routines journey", () => {
     });
 
     let threadID = "";
-    let pausedAt = 0;
+    let pausedTurn = "";
     await test.step("its third failed run pauses it", async () => {
       const streak = await waitForPause(routine.id);
-      pausedAt = Date.now();
       expect(streak).toMatchObject({
         failureKind: "error",
         failureKey: "tool:web_fetch:url_blocked",
@@ -209,6 +213,9 @@ test.describe("routines journey", () => {
         await routineJobs(page, routine.id),
         "a paused routine has no job due",
       ).toEqual([]);
+      // The run that paused it was the last: the pause comes as it ends, so
+      // no other is in flight or due before the next minute.
+      pausedTurn = await waitForQuietThread(page, threadID);
     });
 
     await test.step("its thread says so once, with the way back", async () => {
@@ -263,16 +270,11 @@ test.describe("routines journey", () => {
     });
 
     await test.step("it doesn't run while paused, and isn't emailed again", async () => {
-      // Both while the routine stays paused, so side by side: a whole minute
-      // with no run, and the alert pass after the email, which would have sent
-      // any second one by the time this waits out.
-      const waits = await Promise.allSettled([
-        expectNoRunStarts(page, threadID, pausedAt),
-        waitForAlertPass(passAfterEmail),
-      ]);
-      for (const wait of waits) {
-        if (wait.status === "rejected") throw wait.reason;
-      }
+      // Until a pass after the email has run, the routine still paused: had
+      // it sent the alert again, that email would be here by now.
+      await waitForAlertPass(passAfterEmail);
+      // Minutes since the pause, every one a minute it would have run in.
+      await expectNoRunSince(threadID, pausedTurn);
       expect(
         (await capturedEmails(journeyUser.email)).filter(
           (sent) => sent.subject === subject,
@@ -401,11 +403,17 @@ test.describe("routines journey", () => {
           await dialog
             .getByRole("textbox", { name: "API key", exact: true })
             .fill(newKey.key);
-          const saved = page.waitForResponse(
-            isPath("POST", "/api/proxy/api/integrations/anthropic/credentials"),
+          const saved = await awaitingAfter(
+            page.waitForResponse(
+              isPath(
+                "POST",
+                "/api/proxy/api/integrations/anthropic/credentials",
+              ),
+              { timeout: REQUEST_TIMEOUT },
+            ),
+            () => dialog.getByRole("button", { name: "Save API key" }).click(),
           );
-          await dialog.getByRole("button", { name: "Save API key" }).click();
-          expect((await saved).ok(), "saving the key").toBe(true);
+          expect(saved.ok(), "saving the key").toBe(true);
           await expect(dialog).toBeHidden();
           await expect.poll(() => readStreak(routine.id)).toBeNull();
           await expect(

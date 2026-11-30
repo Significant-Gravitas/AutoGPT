@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { expect, type Page } from "@playwright/test";
 import {
   currentSessionID,
@@ -40,10 +41,15 @@ const SETUP: ModelScript = setupScript;
 const FIRE_TIMEOUT = 150_000;
 // Three runs, a minute apart, the first up to a minute away.
 const PAUSE_TIMEOUT = 4 * 60_000 + FIRE_TIMEOUT - 60_000;
-// How long the scheduler may take to admit a run once it has fired: it reads
-// the routine, checks the owner may run it, and admits the turn. Generous for
-// a loaded CI runner.
+// How long past a minute a run that fired at it is still looked for: the
+// scheduler reads the routine, checks the owner may run it, and admits the
+// turn within moments. Generous for a loaded CI runner.
 const START_SLACK = 20_000;
+// How long a waiter listens for the request or response an action sends.
+export const REQUEST_TIMEOUT = 30_000;
+// How long a test's teardown spends deleting its routines' jobs, retries and
+// all.
+const DELETE_BUDGET = 30_000;
 
 /** A scheduled chat job, as the Scheduled page lists it. */
 interface Followup {
@@ -143,9 +149,10 @@ async function sendAndWait(page: Page, message: string, script: ModelScript) {
   const input = page.getByRole("textbox", { name: "Chat message input" });
   await expect(input).toBeEditable();
   await input.fill(message);
-  const sent = page.waitForRequest(isChatStream("POST"));
-  await input.press("Enter");
-  await sent;
+  await awaitingAfter(
+    page.waitForRequest(isChatStream("POST"), { timeout: REQUEST_TIMEOUT }),
+    () => input.press("Enter"),
+  );
   const answer = script.turns.at(-1)?.text ?? "";
   await expect(page.getByRole("log").getByText(answer)).toBeVisible({
     timeout: MODEL_TURN_TIMEOUT,
@@ -258,7 +265,9 @@ export async function countRuns(page: Page, sessionID: string, text: string) {
   ).length;
 }
 
-/** Waits until the thread holds `count` of the expert's `text`: one a run. */
+/** Waits until the thread holds at least `count` of the expert's `text`:
+ * one a run. At least, as an every-minute routine may have run again by the
+ * time it is read. */
 export async function waitForRuns(
   page: Page,
   sessionID: string,
@@ -267,11 +276,11 @@ export async function waitForRuns(
 ) {
   await expect
     .poll(() => countRuns(page, sessionID, text), {
-      message: `the routine's thread should hold ${count} run(s) saying "${text}"`,
+      message: `the routine's thread should hold at least ${count} run(s) saying "${text}"`,
       timeout: FIRE_TIMEOUT,
       intervals: [2_000],
     })
-    .toBe(count);
+    .toBeGreaterThanOrEqual(count);
 }
 
 /** The routine's failure streak, or null when it has none. */
@@ -366,27 +375,71 @@ async function threadTurn(sessionID: string) {
 }
 
 /**
- * Checks no run starts in the paused routine's thread through a whole minute
- * in which a run the pause failed to stop would start, and returns the turn
- * last run before. A run fired before the pause fired at its minute or an
- * earlier one, so the baseline waits a minute and `START_SLACK` on from that
- * minute, for the thread to be quiet: such a run has been admitted by then,
- * however slow the runner, and has ended, reply and all, so it can't pass for
- * a run that started later.
+ * Checks no run starts in the paused routine's thread at the first minute
+ * after the pause, when a run the pause failed to stop would start, and
+ * returns the turn last run there once the thread is quiet. Called right
+ * after the pause, it looks at the thread every second until `START_SLACK`
+ * past that minute, and tells runs apart by when they began.
+ * - One begun before that minute fired at the pause's minute or earlier:
+ *   before the pause. It is let through however late it was admitted, short
+ *   of a whole minute late, when the routine's cadence itself breaks down.
+ * - One begun at that minute or after fired after the pause, and fails this,
+ *   the first such run included.
  */
 export async function expectNoRunStarts(
   page: Page,
   sessionID: string,
   pausedAt: number,
 ) {
-  await untilPast(nextMinute(pausedAt) + START_SLACK);
-  const before = await waitForQuietThread(page, sessionID);
-  await untilPast(nextMinute(Date.now()) + START_SLACK);
+  const firstMinute = nextMinute(pausedAt);
+  const begunAfter = await watchRunStarts(sessionID, firstMinute + START_SLACK);
+  expect(
+    begunAfter
+      .filter((after) => after >= firstMinute)
+      .map((after) => new Date(after).toISOString()),
+    "no run should start while the routine is paused",
+  ).toEqual([]);
+  return waitForQuietThread(page, sessionID);
+}
+
+/** Checks no run has begun in the thread since `turn` was the last there:
+ * none is in flight, and no turn has been stamped on it since. */
+export async function expectNoRunSince(sessionID: string, turn: string) {
   expect(
     await threadTurn(sessionID),
     "no run should start while the routine is paused",
-  ).toEqual({ status: "idle", turn: before });
-  return before;
+  ).toEqual({ status: "idle", turn });
+}
+
+/**
+ * Looks at the thread every second until `until`, and returns, for each run
+ * that began meanwhile, a time it began after: when the look before the one
+ * that saw it started. A run is in flight from its admission until its slot
+ * is released, seconds at the least, so none comes and goes between looks.
+ */
+async function watchRunStarts(sessionID: string, until: number) {
+  const begunAfter: number[] = [];
+  let lookedAt = Date.now();
+  let before = await threadTurn(sessionID);
+  while (lookedAt < until) {
+    await sleep(1_000);
+    const looking = Date.now();
+    const now = await threadTurn(sessionID);
+    if (runBegan(before, now)) begunAfter.push(lookedAt);
+    before = now;
+    lookedAt = looking;
+  }
+  return begunAfter;
+}
+
+/** Whether a run began between two looks at the thread: it went busy, or the
+ * turn stamped on it changed, which a new admission clears. */
+function runBegan(before: ThreadTurn, now: ThreadTurn) {
+  const busy = (look: ThreadTurn) => look.status !== "idle";
+  return (
+    (busy(now) && !busy(before)) ||
+    (before.turn !== null && now.turn !== before.turn)
+  );
 }
 
 /** Waits for a run to start in the thread after `turn`: admitted, which
@@ -413,7 +466,7 @@ export async function waitForRunStart(sessionID: string, turn: string) {
  * after its reply is saved, so through the moments before it is stamped and
  * before it streams, when the chat has no active stream to show for it.
  */
-async function waitForQuietThread(page: Page, sessionID: string) {
+export async function waitForQuietThread(page: Page, sessionID: string) {
   const seen: { turn?: string | null } = {};
   await expect
     .poll(
@@ -498,17 +551,6 @@ function expectPresent<T>(
   expect(value ?? null, `${description} should be set`).not.toBeNull();
 }
 
-/** Waits until the clock passes `ms`: a minute a routine would have run in. */
-async function untilPast(ms: number) {
-  await expect
-    .poll(() => Date.now() > ms, {
-      message: `waiting for ${new Date(ms).toISOString()} to pass`,
-      timeout: Math.max(0, ms - Date.now()) + 10_000,
-      intervals: [1_000],
-    })
-    .toBe(true);
-}
-
 /**
  * Stops the routines a test made on the expert, whatever state the test left
  * them in: their jobs go, paused ones included, and their rows read as off,
@@ -535,17 +577,9 @@ async function stopRoutine(
   { id: routineID, scheduleIDs }: Routine,
 ) {
   try {
-    // A delete that fails is tried again until the deadline: the jobs left
-    // are those whose delete never went through.
-    let left = scheduleIDs;
-    await expect
-      .configure({ soft: true })
-      .poll(async () => (left = await deleteJobs(page, left)), {
-        message: `deleting routine ${routineID}'s jobs`,
-        timeout: 30_000,
-        intervals: [1_000, 2_000, 5_000],
-      })
-      .toEqual([]);
+    // The jobs left are those whose delete never went through.
+    const left = await deleteJobs(page, scheduleIDs);
+    expect.soft(left, `deleting routine ${routineID}'s jobs`).toEqual([]);
     // Only what was deleted leaves the row. Switched off, a job that is left
     // removes itself when it next fires (the fire-time lookup
     // `disable_routine` relies on), so it can't run into the tests after.
@@ -561,17 +595,61 @@ async function stopRoutine(
   }
 }
 
-/** Deletes each job, and returns those whose delete failed. One that is gone
- * already (404) counts as deleted. */
+/**
+ * Deletes each job, trying a failed one again while `DELETE_BUDGET` lasts,
+ * and returns those whose delete it could not confirm. Every request is
+ * awaited and capped by what is left of the budget, and none starts once it
+ * is spent, so no delete goes out after teardown.
+ */
 async function deleteJobs(page: Page, ids: string[]) {
-  const failed: string[] = [];
-  for (const id of ids) {
-    const response = await page.request
-      .delete(`/api/proxy/api/schedules/${id}`)
-      .catch(() => null);
-    if (!response || !(response.ok() || response.status() === 404)) {
-      failed.push(id);
+  const deadline = Date.now() + DELETE_BUDGET;
+  let left = ids;
+  let wait = 1_000;
+  while (left.length > 0) {
+    const failed: string[] = [];
+    for (const id of left) {
+      if (!(await deleteJob(page, id, deadline - Date.now()))) failed.push(id);
     }
+    left = failed;
+    const rest = deadline - Date.now();
+    if (left.length === 0 || rest <= 0) break;
+    await sleep(Math.min(wait, rest));
+    wait = Math.min(wait * 2, 5_000);
   }
-  return failed;
+  return left;
+}
+
+/** Deletes one job within `budget`, and says whether it is gone: deleted, or
+ * gone already (404). */
+async function deleteJob(page: Page, id: string, budget: number) {
+  if (budget <= 0) return false;
+  const response = await page.request
+    .delete(`/api/proxy/api/schedules/${id}`, { timeout: budget })
+    .catch(() => null);
+  return response !== null && (response.ok() || response.status() === 404);
+}
+
+/**
+ * Does `act` while `waiting`, a waiter started before it, listens, and
+ * returns what the waiter gets. The waiter is settled however `act` ends, so
+ * it can't reject later with no one to hear it: if `act` throws, the waiter,
+ * which is bounded, is waited out before the error goes on.
+ */
+export async function awaitingAfter<T>(
+  waiting: Promise<T>,
+  act: () => Promise<unknown>,
+) {
+  const outcome = waiting.then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
+  try {
+    await act();
+  } catch (error) {
+    await outcome;
+    throw error;
+  }
+  const settled = await outcome;
+  if (!settled.ok) throw settled.error;
+  return settled.value;
 }
