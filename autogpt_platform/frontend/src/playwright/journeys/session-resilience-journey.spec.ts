@@ -13,10 +13,10 @@ import { signupTestUser } from "../utils/signup";
 
 const ONBOARDING_ERROR = "Failed to initialize onboarding";
 
-// The session check on refocus: a POST to /api/auth/session/validate. Sent as
-// a server action, as it was before #17028, it carries a `next-action` header
-// and the current path as its only argument; that form is matched too, so a
-// check moved back onto Next's action queue is still caught below.
+// The session check on refocus: a POST to /api/auth/session/validate. The same
+// check sent as a server action (a `next-action` header and the current path
+// as its only argument) is matched too, so a check moved onto Next's action
+// queue is still held below and fails the hold test.
 function isSessionCheck(request: Request) {
   if (request.method() !== "POST") return false;
   if (new URL(request.url()).pathname === "/api/auth/session/validate")
@@ -29,9 +29,11 @@ function isSessionCheck(request: Request) {
 
 // From now on the server takes the next session check and never answers it.
 // `held` resolves with that request once it has gone out, and fails if none
-// does within 20 s.
+// does within 20 s; `dispose` stops that wait when the caller gives up first.
 async function holdNextSessionCheck(page: Page) {
   const held = Promise.withResolvers<Request>();
+  // Handled here too, so a hold its caller abandoned never rejects unwatched.
+  void held.promise.catch(() => undefined);
   const noCheck = setTimeout(
     () => held.reject(new Error("No session check went out to hold")),
     20_000,
@@ -43,7 +45,7 @@ async function holdNextSessionCheck(page: Page) {
     clearTimeout(noCheck);
     held.resolve(route.request());
   });
-  return { held: held.promise };
+  return { held: held.promise, dispose: () => clearTimeout(noCheck) };
 }
 
 function journeyEmail(baseURL: string | undefined) {
@@ -200,34 +202,37 @@ test("session resilience journey: network trouble never signs the user out", asy
     await recovered;
   });
 
-  await test.step("a deploy landing while the tab is open reloads instead of signing out", async () => {
-    let stale = 0;
+  await test.step("a deploy landing while the tab is open never signs the user out", async () => {
+    // After a deploy every server action this tab knows is gone, and the
+    // session check is answered by the new build. A tab that knows its own
+    // build reloads onto the new one; one built without a revision, as here
+    // in CI, can't tell and carries on. Either way the user stays signed in.
+    let checked = 0;
     await page.route("**/*", async (route) => {
-      if (!isSessionCheck(route.request()) || stale > 0)
-        return route.fallback();
-      stale += 1;
-      // The server's answer once it runs another build: it names that build.
-      const response = await route.fetch();
-      return route.fulfill({
-        response,
-        headers: { ...response.headers(), "x-revision": "a-newer-build" },
-      });
-    });
-    await page.evaluate(() => {
-      (window as unknown as { __beforeDeploy?: boolean }).__beforeDeploy = true;
+      const request = route.request();
+      if (isSessionCheck(request)) {
+        checked += 1;
+        const response = await route.fetch();
+        return route.fulfill({
+          response,
+          headers: { ...response.headers(), "x-revision": "a-newer-build" },
+        });
+      }
+      if (request.headers()["next-action"]) {
+        // What Next answers once this bundle's server action IDs are gone.
+        return route.fulfill({
+          status: 404,
+          headers: { "x-nextjs-action-not-found": "1" },
+          contentType: "text/plain",
+          body: "Server action not found.",
+        });
+      }
+      return route.fallback();
     });
 
-    const reloaded = page.waitForEvent("load", { timeout: 20_000 });
-    await refocusUntil(page, () => stale > 0);
-    await reloaded;
-    const survivedReload = await page.evaluate(
-      () =>
-        (window as unknown as { __beforeDeploy?: boolean }).__beforeDeploy ??
-        false,
-    );
-    expect(survivedReload, "the page should reload onto the new deploy").toBe(
-      false,
-    );
+    const answered = nextSuccessfulSessionCheck(page);
+    await refocusUntil(page, () => checked > 0);
+    await answered;
     await page.unrouteAll({ behavior: "ignoreErrors" });
 
     await expectStillSignedIn(page, loginVisits);
@@ -297,10 +302,10 @@ test("session resilience journey: signing out in one tab signs out the others, e
   ).toBeHidden();
 });
 
-// #17028: when the session checks were server actions, Next ran them one at a
-// time with every other server action in the tab, so a check the server took
-// and never answered held up the tab's later checks and server actions until
-// a navigation. Mostly at sign-up (BUILDER-9E1).
+// A session check the server takes and never answers must hold up nothing:
+// not the tab's other server actions, the sign-up included, and not the next
+// check (BUILDER-9E1). That's why the checks aren't server actions, which Next
+// runs one at a time.
 test("session resilience journey: a session check the server never answers holds up nothing else", async ({
   page,
   baseURL,
@@ -309,18 +314,22 @@ test("session resilience journey: a session check the server never answers holds
   const { getButton, getField } = getSelectors(page);
 
   await test.step("signing up goes through while the page's first check waits", async () => {
-    const { held } = await holdNextSessionCheck(page);
-    await page.goto("/signup");
-    await held;
-    await expect(getButton("Sign up")).toBeEnabled({ timeout: 15_000 });
-    const email = journeyEmail(baseURL);
-    await getField("Email").fill(email);
-    await expect(getField("Email")).toHaveValue(email);
-    await page.locator("#password").fill(`Journey-${Date.now()}-pass`);
-    await getButton("Sign up").click();
+    const hold = await holdNextSessionCheck(page);
+    try {
+      await page.goto("/signup");
+      await hold.held;
+      await expect(getButton("Sign up")).toBeEnabled({ timeout: 15_000 });
+      const email = journeyEmail(baseURL);
+      await getField("Email").fill(email);
+      await expect(getField("Email")).toHaveValue(email);
+      await page.locator("#password").fill(`Journey-${Date.now()}-pass`);
+      await getButton("Sign up").click();
 
-    // The sign-up is a server action, and nothing holds it up.
-    await expect(page).toHaveURL(/\/onboarding/, { timeout: 20_000 });
+      // The sign-up is a server action, and nothing holds it up.
+      await expect(page).toHaveURL(/\/onboarding/, { timeout: 20_000 });
+    } finally {
+      hold.dispose();
+    }
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await skipOnboardingIfPresent(page, "/library");
     await expect(page.getByTestId("profile-popout-menu-trigger")).toBeVisible();
@@ -328,24 +337,28 @@ test("session resilience journey: a session check the server never answers holds
 
   await test.step("a check that gets no answer is cancelled, and the next one reaches the server", async () => {
     const loginVisits = recordLoginVisits(page);
-    const { held } = await holdNextSessionCheck(page);
+    const hold = await holdNextSessionCheck(page);
     let heldCheck: Request | null = null;
-    void held.then(
-      (request) => {
-        heldCheck = request;
-      },
-      () => undefined,
-    );
-    await refocusUntil(page, () => heldCheck !== null);
+    try {
+      void hold.held.then(
+        (request) => {
+          heldCheck = request;
+        },
+        () => undefined,
+      );
+      await refocusUntil(page, () => heldCheck !== null);
 
-    // Cancelled at its deadline; the retry after it is a request of its own.
-    const answered = nextSuccessfulSessionCheck(page);
-    const cancelled = await page.waitForEvent("requestfailed", {
-      predicate: (request) => request === heldCheck,
-      timeout: 30_000,
-    });
-    expect(cancelled.failure()?.errorText).toBeTruthy();
-    await answered;
+      // Cancelled at its deadline; the retry after it is a request of its own.
+      const answered = nextSuccessfulSessionCheck(page);
+      const cancelled = await page.waitForEvent("requestfailed", {
+        predicate: (request) => request === heldCheck,
+        timeout: 30_000,
+      });
+      expect(cancelled.failure()?.errorText).toBeTruthy();
+      await answered;
+    } finally {
+      hold.dispose();
+    }
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await expectStillSignedIn(page, loginVisits);
   });

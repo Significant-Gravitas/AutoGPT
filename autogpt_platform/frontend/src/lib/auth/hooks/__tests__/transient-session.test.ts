@@ -7,18 +7,18 @@ import type { User } from "../../types";
 
 // Only the requests to the server are faked; the store, auth helpers,
 // impersonation state and header builder run as shipped.
-const server = vi.hoisted(() => ({
+const fakeServer = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
   validateSession: vi.fn(),
   refreshSession: vi.fn(),
   serverLogout: vi.fn(),
 }));
-vi.mock("../../actions", () => ({ serverLogout: server.serverLogout }));
+vi.mock("../../actions", () => ({ serverLogout: fakeServer.serverLogout }));
 vi.mock("../../session-checks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../session-checks")>()),
-  getCurrentUser: server.getCurrentUser,
-  validateSession: server.validateSession,
-  refreshSession: server.refreshSession,
+  getCurrentUser: fakeServer.getCurrentUser,
+  validateSession: fakeServer.validateSession,
+  refreshSession: fakeServer.refreshSession,
 }));
 vi.mock("@/lib/react-query/queryClient", () => ({
   getQueryClient: () => ({ clear: vi.fn() }),
@@ -91,7 +91,7 @@ describe("a session check that can't get an answer changes nothing", () => {
   it("keeps the admin and their target when the check never reaches the server", async () => {
     useAuthStore.setState({ user: admin, hasLoadedUser: true });
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    server.validateSession.mockRejectedValue(new TypeError("Load failed"));
+    fakeServer.validateSession.mockRejectedValue(new TypeError("Load failed"));
     const router = makeRouter();
 
     await validate(router);
@@ -103,7 +103,7 @@ describe("a session check that can't get an answer changes nothing", () => {
 
   it("keeps them when the auth backend reports itself unavailable", async () => {
     useAuthStore.setState({ user: admin, hasLoadedUser: true });
-    server.validateSession.mockResolvedValue({
+    fakeServer.validateSession.mockResolvedValue({
       user: null,
       isValid: false,
       isUnavailable: true,
@@ -116,8 +116,8 @@ describe("a session check that can't get an answer changes nothing", () => {
   });
 
   it("keeps the target when a tab starts up while the backend is unavailable", async () => {
-    server.getCurrentUser.mockResolvedValue({ user: null });
-    server.validateSession.mockResolvedValue({
+    fakeServer.getCurrentUser.mockResolvedValue({ user: null });
+    fakeServer.validateSession.mockResolvedValue({
       user: null,
       isValid: false,
       isUnavailable: true,
@@ -140,7 +140,7 @@ describe("a session check that can't get an answer changes nothing", () => {
 
   it("keeps the admin signed in when a refresh can't reach the backend", async () => {
     useAuthStore.setState({ user: admin, hasLoadedUser: true });
-    server.refreshSession.mockResolvedValue({
+    fakeServer.refreshSession.mockResolvedValue({
       user: null,
       error: "connection reset",
       isUnavailable: true,
@@ -188,7 +188,7 @@ describe("a deploy skew the reload didn't fix", () => {
       routerRef: makeRouter(),
       currentPath: "/library",
     });
-    server.validateSession.mockRejectedValue(
+    fakeServer.validateSession.mockRejectedValue(
       Object.assign(new Error("The server now runs another deployment"), {
         name: "DeploymentSkewError",
       }),
@@ -198,7 +198,7 @@ describe("a deploy skew the reload didn't fix", () => {
     // Every retry of the backoff (1 + 2 + 4 + 8 + 16 + 30 s) meets the skew.
     await vi.advanceTimersByTimeAsync(120_000);
 
-    expect(server.validateSession).toHaveBeenCalledTimes(7);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(7);
     expect(reload).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -229,8 +229,11 @@ describe("a session check that never gets an answer (#16988)", () => {
       path: "/library",
     });
     // The first check never gets an answer.
-    server.validateSession.mockReturnValueOnce(new Promise(() => {}));
-    server.validateSession.mockResolvedValue({ user: admin, isValid: true });
+    fakeServer.validateSession.mockReturnValueOnce(new Promise(() => {}));
+    fakeServer.validateSession.mockResolvedValue({
+      user: admin,
+      isValid: true,
+    });
 
     void validate();
     await vi.advanceTimersByTimeAsync(SESSION_CHECK_DEADLINE_MS);
@@ -240,9 +243,9 @@ describe("a session check that never gets an answer (#16988)", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     // The refocus checked at once, in place of that retry, which never fires.
-    expect(server.validateSession).toHaveBeenCalledTimes(2);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(server.validateSession).toHaveBeenCalledTimes(2);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(2);
     expect(useAuthStore.getState().user).toBe(admin);
   });
 
@@ -261,12 +264,12 @@ describe("a session check that never gets an answer (#16988)", () => {
       redirectPath: "/login?next=%2Flibrary",
     };
     let answerLate: (value: unknown) => void = () => {};
-    server.validateSession.mockReturnValueOnce(
+    fakeServer.validateSession.mockReturnValueOnce(
       new Promise((resolve) => {
         answerLate = resolve;
       }),
     );
-    server.validateSession.mockResolvedValue(signedOut);
+    fakeServer.validateSession.mockResolvedValue(signedOut);
 
     void validate(router);
     await vi.advanceTimersByTimeAsync(SESSION_CHECK_DEADLINE_MS);
@@ -279,7 +282,7 @@ describe("a session check that never gets an answer (#16988)", () => {
 
     // The backoff retry a second later is the next check, and it signs out.
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(server.validateSession).toHaveBeenCalledTimes(2);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(2);
     expect(useAuthStore.getState().user).toBeNull();
     expect(router.push).toHaveBeenCalledWith(signedOut.redirectPath);
   });
@@ -293,7 +296,7 @@ describe("a session check that never gets an answer (#16988)", () => {
       redirectPath: "/login?next=%2Flibrary",
     };
     let answer: (value: unknown) => void = () => {};
-    server.validateSession.mockReturnValueOnce(
+    fakeServer.validateSession.mockReturnValueOnce(
       new Promise((resolve) => {
         answer = resolve;
       }),
@@ -309,8 +312,11 @@ describe("a session check that never gets an answer (#16988)", () => {
   });
 
   it("finishes start-up when its first lookup never answers", async () => {
-    server.getCurrentUser.mockReturnValueOnce(new Promise(() => {}));
-    server.validateSession.mockResolvedValue({ user: admin, isValid: true });
+    fakeServer.getCurrentUser.mockReturnValueOnce(new Promise(() => {}));
+    fakeServer.validateSession.mockResolvedValue({
+      user: admin,
+      isValid: true,
+    });
 
     void useAuthStore.getState().initialize({
       api: { disconnectWebSocket: vi.fn() } as unknown as BackendAPI,
@@ -327,13 +333,16 @@ describe("a session check that never gets an answer (#16988)", () => {
     });
     document.dispatchEvent(new Event("visibilitychange"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(server.validateSession).toHaveBeenCalledTimes(2);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(2);
   });
 
   it("lets the next check go out when a refresh never answers", async () => {
     useAuthStore.setState({ user: admin, hasLoadedUser: true });
-    server.refreshSession.mockReturnValueOnce(new Promise(() => {}));
-    server.validateSession.mockResolvedValue({ user: admin, isValid: true });
+    fakeServer.refreshSession.mockReturnValueOnce(new Promise(() => {}));
+    fakeServer.validateSession.mockResolvedValue({
+      user: admin,
+      isValid: true,
+    });
     let refreshed: unknown;
     void useAuthStore
       .getState()
@@ -351,13 +360,13 @@ describe("a session check that never gets an answer (#16988)", () => {
       isValidating: false,
     });
     await validate();
-    expect(server.validateSession).toHaveBeenCalledTimes(1);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(1);
   });
 
   it("runs its deadline only while a check waits for its answer", async () => {
     useAuthStore.setState({ user: admin, hasLoadedUser: true });
     let answer: (value: unknown) => void = () => {};
-    server.validateSession.mockReturnValueOnce(
+    fakeServer.validateSession.mockReturnValueOnce(
       new Promise((resolve) => {
         answer = resolve;
       }),
@@ -396,11 +405,11 @@ describe("telling Sentry about session checks that never get an answer", () => {
     const warn = vi.spyOn(console, "warn");
     const error = vi.spyOn(console, "error");
     const never = () => new Promise<never>(() => {});
-    server.validateSession
+    fakeServer.validateSession
       .mockImplementationOnce(never)
       .mockImplementationOnce(never);
-    server.getCurrentUser.mockImplementationOnce(never);
-    server.refreshSession.mockImplementationOnce(never);
+    fakeServer.getCurrentUser.mockImplementationOnce(never);
+    fakeServer.refreshSession.mockImplementationOnce(never);
 
     const checks = Promise.all([
       helpers.validateSession({ path: "/library", currentUser: admin }),

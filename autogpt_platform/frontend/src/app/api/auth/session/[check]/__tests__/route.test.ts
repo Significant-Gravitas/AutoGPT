@@ -13,6 +13,7 @@ vi.mock("@/lib/auth/server/getServerSession", async (importOriginal) => ({
   readServerSession: () => readSession(),
 }));
 
+import { SESSION_LOOKUP_TIMEOUT_MS } from "@/lib/auth/server/session-checks";
 import { POST } from "../route";
 
 const sessionUser = {
@@ -112,21 +113,40 @@ describe("POST /api/auth/session/validate", () => {
   });
 
   it.each([
-    ["no path", "{}", undefined],
-    ["a path that isn't a string", JSON.stringify({ path: 42 }), 42],
-    ["a body that isn't JSON", "not json", undefined],
-  ])("answers invalid without a redirect for %s", async (_, body, sentPath) => {
+    ["no path", "{}", "undefined"],
+    ["a path that isn't a string", JSON.stringify({ path: 42 }), "number"],
+    ["a body that isn't JSON", "not json", "undefined"],
+  ])(
+    "answers invalid without a redirect for %s",
+    async (_, body, loggedType) => {
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      readSession.mockResolvedValue(null);
+
+      expect(await answer("validate", body)).toEqual({
+        user: null,
+        isValid: false,
+      });
+      expect(warn).toHaveBeenCalledWith(
+        "validateSession called without a valid currentPath:",
+        loggedType,
+      );
+    },
+  );
+
+  it("logs only the type of a path it can't use, never what was sent", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     readSession.mockResolvedValue(null);
+    const sent = { padding: "x".repeat(100_000) };
 
-    expect(await answer("validate", body)).toEqual({
-      user: null,
-      isValid: false,
-    });
-    expect(warn).toHaveBeenCalledWith(
+    await validate(sent);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]).toEqual([
       "validateSession called without a valid currentPath:",
-      sentPath,
-    );
+      "object",
+    ]);
   });
 
   it("answers unavailable when the lookup throws and there is no path", async () => {
@@ -154,12 +174,12 @@ describe("POST /api/auth/session/current-user", () => {
     expect(await answer("current-user")).toEqual({ user: null });
   });
 
-  it("surfaces the error message when the session lookup throws", async () => {
+  it("answers a fixed error when the session lookup throws", async () => {
     readSession.mockRejectedValue(new Error("session store down"));
 
     expect(await answer("current-user")).toEqual({
       user: null,
-      error: "session store down",
+      error: "Session lookup failed",
     });
   });
 });
@@ -189,22 +209,25 @@ describe("POST /api/auth/session/refresh", () => {
     });
   });
 
-  it("returns the error message when the session lookup throws", async () => {
+  it("answers a fixed error, as unavailable, when the session lookup throws", async () => {
     readSession.mockRejectedValue(new Error("connection reset"));
 
     expect(await answer("refresh")).toEqual({
       user: null,
-      error: "connection reset",
+      error: "Session lookup failed",
       isUnavailable: true,
     });
   });
 });
 
 describe("POST /api/auth/session/[check]", () => {
-  it("answers 404 for a check it doesn't know", async () => {
+  it("answers 404, naming its build, for a check it doesn't know", async () => {
+    vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
+
     const response = await ask("everything");
 
     expect(response.status).toBe(404);
+    expect(response.headers.get("x-revision")).toBe("0123abcd");
     expect(readSession).not.toHaveBeenCalled();
   });
 
@@ -219,6 +242,49 @@ describe("POST /api/auth/session/[check]", () => {
 
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.headers.get("x-revision")).toBe("0123abcd");
+    },
+  );
+});
+
+describe("a session lookup the auth database never finishes", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    readSession.mockReturnValue(new Promise(() => {}));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [
+      "validate",
+      JSON.stringify({ path: "/library" }),
+      { user: null, isValid: false, isUnavailable: true },
+    ],
+    [
+      "refresh",
+      "{}",
+      { user: null, error: "Session lookup failed", isUnavailable: true },
+    ],
+    ["current-user", "{}", { user: null, error: "Session lookup failed" }],
+  ])(
+    "stops waiting at the deadline, and %s answers that it couldn't tell",
+    async (check, body, unanswered) => {
+      let settled = false;
+      const response = ask(check, body).then((reply) => {
+        settled = true;
+        return reply;
+      });
+
+      await vi.advanceTimersByTimeAsync(SESSION_LOOKUP_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+
+      const reply = await response;
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toEqual(unanswered);
     },
   );
 });

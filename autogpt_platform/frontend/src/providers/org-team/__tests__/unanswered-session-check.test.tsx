@@ -27,20 +27,20 @@ import OrgTeamProvider from "../OrgTeamProvider";
 
 // Only the requests to the server are faked: the auth store, its session
 // checks and their deadlines, and the provider run as shipped.
-const authServer = vi.hoisted(() => ({
+const fakeServer = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
   validateSession: vi.fn(),
   refreshSession: vi.fn(),
   serverLogout: vi.fn(),
 }));
 vi.mock("@/lib/auth/actions", () => ({
-  serverLogout: authServer.serverLogout,
+  serverLogout: fakeServer.serverLogout,
 }));
 vi.mock("@/lib/auth/session-checks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/auth/session-checks")>()),
-  getCurrentUser: authServer.getCurrentUser,
-  validateSession: authServer.validateSession,
-  refreshSession: authServer.refreshSession,
+  getCurrentUser: fakeServer.getCurrentUser,
+  validateSession: fakeServer.validateSession,
+  refreshSession: fakeServer.refreshSession,
 }));
 
 const member: User = {
@@ -158,7 +158,7 @@ function expectNoContext() {
 }
 
 async function signIn(user: User) {
-  authServer.getCurrentUser.mockResolvedValue({ user });
+  fakeServer.getCurrentUser.mockResolvedValue({ user });
   await run(renderApp);
   await waitForOrgs();
 }
@@ -179,7 +179,7 @@ function recordOrgSwitches() {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  Object.values(authServer).forEach((action) => action.mockReset());
+  Object.values(fakeServer).forEach((action) => action.mockReset());
   localStorage.clear();
   // A member working in a team org's team, the context a tab comes back to.
   storage.set(Key.ACTIVE_ORG, TEAM_ORG.id);
@@ -220,13 +220,13 @@ afterEach(() => {
 
 describe("the active org and team at start-up (#17104)", () => {
   it("survive a lookup that can't reach the server, once the fallback finds the user", async () => {
-    authServer.getCurrentUser.mockRejectedValue(networkError);
-    const answerFallback = holdNextAnswer(authServer.validateSession);
+    fakeServer.getCurrentUser.mockRejectedValue(networkError);
+    const answerFallback = holdNextAnswer(fakeServer.validateSession);
 
     await run(renderApp);
 
     // The fallback is out; until it answers, nobody is known to be signed out.
-    expect(authServer.validateSession).toHaveBeenCalledTimes(1);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(1);
     expectTeamContext();
     expect(useAuthStore.getState().isUserLoading).toBe(true);
 
@@ -238,13 +238,13 @@ describe("the active org and team at start-up (#17104)", () => {
   });
 
   it("survive a lookup that misses its deadline, once the fallback finds the user", async () => {
-    authServer.getCurrentUser.mockImplementation(never);
-    const answerFallback = holdNextAnswer(authServer.validateSession);
+    fakeServer.getCurrentUser.mockImplementation(never);
+    const answerFallback = holdNextAnswer(fakeServer.validateSession);
 
     await run(renderApp);
     await advance(SESSION_CHECK_DEADLINE_MS);
 
-    expect(authServer.validateSession).toHaveBeenCalledTimes(1);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(1);
     expectTeamContext();
     expect(useAuthStore.getState().isUserLoading).toBe(true);
 
@@ -256,8 +256,8 @@ describe("the active org and team at start-up (#17104)", () => {
   });
 
   it("survive a start-up that nothing answers, until a retry finds the user", async () => {
-    authServer.getCurrentUser.mockImplementation(never);
-    authServer.validateSession
+    fakeServer.getCurrentUser.mockImplementation(never);
+    fakeServer.validateSession
       .mockImplementationOnce(never)
       .mockResolvedValue(signedIn);
 
@@ -279,14 +279,14 @@ describe("the active org and team at start-up (#17104)", () => {
     await advance(1_000);
     await waitForOrgs();
 
-    expect(authServer.validateSession).toHaveBeenCalledTimes(2);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(2);
     expect(useAuthStore.getState().user).toEqual(member);
     expectTeamContext();
   });
 
   it("go once a retry after such a start-up finds the session ended", async () => {
-    authServer.getCurrentUser.mockRejectedValue(networkError);
-    authServer.validateSession
+    fakeServer.getCurrentUser.mockRejectedValue(networkError);
+    fakeServer.validateSession
       .mockRejectedValueOnce(networkError)
       .mockResolvedValue(signedOut);
 
@@ -294,13 +294,13 @@ describe("the active org and team at start-up (#17104)", () => {
     expectTeamContext();
     await advance(1_000);
 
-    expect(authServer.validateSession).toHaveBeenCalledTimes(2);
+    expect(fakeServer.validateSession).toHaveBeenCalledTimes(2);
     expectNoContext();
   });
 
   it("go when a later start-up's fallback finds no session", async () => {
-    authServer.getCurrentUser.mockRejectedValue(networkError);
-    authServer.validateSession
+    fakeServer.getCurrentUser.mockRejectedValue(networkError);
+    fakeServer.validateSession
       .mockRejectedValueOnce(networkError)
       .mockResolvedValue(signedOut);
 
@@ -308,13 +308,13 @@ describe("the active org and team at start-up (#17104)", () => {
     expectTeamContext();
     await run(app.openAnotherPage);
 
-    expect(authServer.getCurrentUser).toHaveBeenCalledTimes(2);
+    expect(fakeServer.getCurrentUser).toHaveBeenCalledTimes(2);
     expectNoContext();
   });
 
   it("still go as soon as the lookup answers that nobody is signed in", async () => {
-    authServer.getCurrentUser.mockResolvedValue({ user: null });
-    const answerFallback = holdNextAnswer(authServer.validateSession);
+    fakeServer.getCurrentUser.mockResolvedValue({ user: null });
+    const answerFallback = holdNextAnswer(fakeServer.validateSession);
 
     await run(renderApp);
 
@@ -330,8 +330,8 @@ describe("the active org and team at start-up (#17104)", () => {
   });
 
   it("still go when the lookup can't reach the server and the fallback finds no session", async () => {
-    authServer.getCurrentUser.mockRejectedValue(networkError);
-    authServer.validateSession.mockResolvedValue(signedOut);
+    fakeServer.getCurrentUser.mockRejectedValue(networkError);
+    fakeServer.validateSession.mockResolvedValue(signedOut);
 
     await run(renderApp);
 
@@ -355,7 +355,7 @@ describe("the active org and team when a signed-in session ends", () => {
     {
       ending: "a refresh finds no session",
       end: () => {
-        authServer.refreshSession.mockResolvedValue({
+        fakeServer.refreshSession.mockResolvedValue({
           user: null,
           error: "No active session",
         });
@@ -365,7 +365,7 @@ describe("the active org and team when a signed-in session ends", () => {
     {
       ending: "a check on refocus finds the session ended",
       end: () => {
-        authServer.validateSession.mockResolvedValue(signedOut);
+        fakeServer.validateSession.mockResolvedValue(signedOut);
         document.dispatchEvent(new Event("visibilitychange"));
       },
     },
@@ -382,8 +382,8 @@ describe("the active org and team when a signed-in session ends", () => {
 
 describe("a stored active org the signed-in user isn't in", () => {
   it("gives way to their personal org when someone else signs in after a session nobody could check", async () => {
-    authServer.getCurrentUser.mockRejectedValue(networkError);
-    authServer.validateSession
+    fakeServer.getCurrentUser.mockRejectedValue(networkError);
+    fakeServer.validateSession
       .mockRejectedValueOnce(networkError)
       .mockResolvedValue({ user: otherUser, isValid: true });
     // Their first membership is a team org; the personal org comes second.
@@ -440,14 +440,14 @@ describe("start-up when the session changes while it waits", () => {
   it.each([
     {
       check: "lookup",
-      hold: () => holdNextAnswer(authServer.getCurrentUser),
+      hold: () => holdNextAnswer(fakeServer.getCurrentUser),
       answer: { user: member },
     },
     {
       check: "fallback",
       hold: () => {
-        authServer.getCurrentUser.mockRejectedValue(networkError);
-        return holdNextAnswer(authServer.validateSession);
+        fakeServer.getCurrentUser.mockRejectedValue(networkError);
+        return holdNextAnswer(fakeServer.validateSession);
       },
       answer: signedIn,
     },
@@ -455,8 +455,8 @@ describe("start-up when the session changes while it waits", () => {
     "still ends when a sign-out that can't reach the server lands while the $check waits",
     async ({ hold, answer }) => {
       const answerCheck = hold();
-      authServer.validateSession.mockResolvedValue(signedIn);
-      authServer.serverLogout.mockRejectedValue(networkError);
+      fakeServer.validateSession.mockResolvedValue(signedIn);
+      fakeServer.serverLogout.mockRejectedValue(networkError);
 
       await run(renderApp);
       let signOut: Promise<unknown> = Promise.resolve();
@@ -487,8 +487,8 @@ describe("start-up when the session changes while it waits", () => {
   );
 
   it("ends signed out when this tab signs out while the fallback waits", async () => {
-    authServer.getCurrentUser.mockRejectedValue(networkError);
-    const answerFallback = holdNextAnswer(authServer.validateSession);
+    fakeServer.getCurrentUser.mockRejectedValue(networkError);
+    const answerFallback = holdNextAnswer(fakeServer.validateSession);
 
     await run(renderApp);
     await run(() => useAuthStore.getState().logOut());
@@ -502,8 +502,8 @@ describe("start-up when the session changes while it waits", () => {
   });
 
   it("ends signed out when another tab signs out while the fallback waits, without taking the next session's answer", async () => {
-    authServer.getCurrentUser.mockRejectedValue(networkError);
-    const answerFallback = holdNextAnswer(authServer.validateSession);
+    fakeServer.getCurrentUser.mockRejectedValue(networkError);
+    const answerFallback = holdNextAnswer(fakeServer.validateSession);
 
     await run(renderApp);
     await run(signOutInAnotherTab);

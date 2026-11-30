@@ -7,8 +7,9 @@ import { REVISION_HEADER } from "@/lib/auth/session-checks";
 import { environment } from "@/services/environment";
 import { NextResponse, type NextRequest } from "next/server";
 
-// The auth store's session checks (lib/auth/session-checks.ts). Each answer
-// is the one the server action of the same name gave before #17028.
+// The auth store's session checks (lib/auth/session-checks.ts), answered by
+// lib/auth/server/session-checks.ts. Every response names the build that gave
+// it, so a tab left open across a deploy can tell.
 
 export const dynamic = "force-dynamic";
 
@@ -18,19 +19,18 @@ interface Context {
 
 export async function POST(request: NextRequest, { params }: Context) {
   const { check } = await params;
+  const headers = {
+    "Cache-Control": "no-store",
+    [REVISION_HEADER]: environment.getRevision(),
+  };
   const answer = await answerCheck(check, request);
   if (!answer) {
     return NextResponse.json(
       { error: "Unknown session check" },
-      { status: 404 },
+      { status: 404, headers },
     );
   }
-  return NextResponse.json(answer, {
-    headers: {
-      "Cache-Control": "no-store",
-      [REVISION_HEADER]: environment.getRevision(),
-    },
-  });
+  return NextResponse.json(answer, { headers });
 }
 
 async function answerCheck(check: string, request: NextRequest) {

@@ -71,13 +71,17 @@ describe("the session checks' requests", () => {
     );
     const controller = new AbortController();
 
-    const answer = getCurrentUser(controller.signal);
-    await vi.waitFor(() => expect(reached).not.toBeNull());
-    controller.abort();
+    try {
+      const answer = getCurrentUser(controller.signal);
+      await vi.waitFor(() => expect(reached).not.toBeNull());
+      controller.abort();
 
-    await expect(answer).rejects.toMatchObject({ name: "AbortError" });
-    expect(reached!.signal.aborted).toBe(true);
-    release.resolve();
+      await expect(answer).rejects.toMatchObject({ name: "AbortError" });
+      expect(reached!.signal.aborted).toBe(true);
+    } finally {
+      controller.abort();
+      release.resolve();
+    }
   });
 });
 
@@ -107,14 +111,21 @@ describe("what doesn't count as the server's answer", () => {
 });
 
 describe("telling a tab left open across a deploy", () => {
-  function answerFrom(revision: string) {
+  function answerFrom(revision: string, status = 200) {
     server.use(
       http.post("*/api/auth/session/validate", () =>
         HttpResponse.json(
-          { user, isValid: true },
-          { headers: { "x-revision": revision } },
+          status === 200 ? { user, isValid: true } : { error: "Unknown" },
+          { status, headers: { "x-revision": revision } },
         ),
       ),
+    );
+  }
+
+  function skewOf(answer: Promise<unknown>) {
+    return answer.then(
+      () => false,
+      (thrown: unknown) => isDeploymentSkew(thrown),
     );
   }
 
@@ -122,11 +133,7 @@ describe("telling a tab left open across a deploy", () => {
     vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
     answerFrom("4567ef01");
 
-    const error = await validateSession("/library", signal()).catch(
-      (thrown: unknown) => thrown,
-    );
-
-    expect(isDeploymentSkew(error)).toBe(true);
+    expect(await skewOf(validateSession("/library", signal()))).toBe(true);
   });
 
   it("takes an answer from this tab's own build", async () => {
@@ -147,5 +154,24 @@ describe("telling a tab left open across a deploy", () => {
       user,
       isValid: true,
     });
+  });
+
+  // A local or self-hosted build often has no revision; it must never take
+  // the server's for a newer one, or it would reload for nothing.
+  it("takes the answer when this tab's own build doesn't know its revision", async () => {
+    vi.stubEnv("NEXT_PUBLIC_REVISION", "");
+    answerFrom("4567ef01");
+
+    expect(await validateSession("/library", signal())).toEqual({
+      user,
+      isValid: true,
+    });
+  });
+
+  it("treats a 404 from another build as deployment skew, not as no answer", async () => {
+    vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
+    answerFrom("4567ef01", 404);
+
+    expect(await skewOf(validateSession("/library", signal()))).toBe(true);
   });
 });

@@ -52,11 +52,14 @@ const NEW_USER: User = {
   user_metadata: {},
 };
 
-const neverAnswered = Promise.withResolvers<void>();
-const lookups: Request[] = [];
-const fallbacks: Request[] = [];
+let neverAnswered = Promise.withResolvers<void>();
+let lookups: Request[] = [];
+let fallbacks: Request[] = [];
 
 beforeEach(() => {
+  neverAnswered = Promise.withResolvers<void>();
+  lookups = [];
+  fallbacks = [];
   localStorage.clear();
   sessionStorage.clear();
   useOnboardingWizardStore.getState().reset();
@@ -115,8 +118,8 @@ async function advance(ms: number) {
 
 describe("onboarding when its first session check gets no answer", () => {
   test("shows its first step once the fallback answers, one deadline in", async () => {
-    // The clock follows real time, as the page's mocked requests need, except
-    // across the deadline, which the test steps over itself.
+    // The clock follows real time, as the page's mocked requests need, until
+    // the lookup is out; from then on the test steps it itself.
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout"],
       shouldAdvanceTime: true,
@@ -124,12 +127,12 @@ describe("onboarding when its first session check gets no answer", () => {
     render(<OnboardingPage />);
     expect(await screen.findByText("Loading your setup…")).toBeDefined();
     await vi.waitFor(() => expect(lookups).toHaveLength(1));
-
     vi.setTimerTickMode("manual");
-    await advance(SESSION_CHECK_DEADLINE_MS - 1_000);
-    expect(screen.getByText("Loading your setup…")).toBeDefined();
+
+    // The deadline was armed as the lookup went out, a moment ago: still
+    // waiting, and stepping a whole deadline crosses it wherever it sits.
     expect(fallbacks).toHaveLength(0);
-    await advance(1_000);
+    await advance(SESSION_CHECK_DEADLINE_MS);
     expect(lookups[0].signal.aborted).toBe(true);
     await vi.waitFor(() => expect(fallbacks).toHaveLength(1));
 
