@@ -59,25 +59,22 @@ export function ChainMessageParts({
   // compiler on, which would rebuild this with the rows below whenever any
   // prop or the outcomes context changes.
   const segments = useMemo(
-    () => buildChainSegments(parts, isChainableToolPart),
-    [parts],
+    () =>
+      isInterview
+        ? interviewSegments(parts)
+        : buildChainSegments(parts, isChainableToolPart),
+    [parts, isInterview],
   );
   const lastChainSegmentIndex = segments.findLastIndex(
     (segment) => segment.kind === "chain",
   );
 
   return segments.map((segment, segmentIndex) => {
-    if (segment.kind === "chain" && isInterview) {
+    if (segment.kind === "lookup") {
       return (
-        <InterviewChain
-          key={`${messageID}-chain-${segment.index}`}
-          parts={segment.parts}
-          messageID={messageID}
-          isStreaming={
-            isCurrentlyStreaming && segmentIndex === lastChainSegmentIndex
-          }
-          readOnly={readOnly}
-          isLatestAnswer={isLatestAnswer}
+        <InterviewLookupRow
+          key={`${messageID}-lookup-${segment.index}`}
+          part={segment.part}
         />
       );
     }
@@ -94,7 +91,6 @@ export function ChainMessageParts({
         />
       );
     }
-    if (isInterview && !isShownInInterview(segment)) return null;
     // Outside the chain a part renders from its held call's outcome; chain rows
     // keep the stub, which applyHeldOutcome words.
     if (segment.kind === "experts") {
@@ -131,65 +127,29 @@ export function ChainMessageParts({
   });
 }
 
-interface InterviewChainProps {
-  parts: MessagePart[];
-  messageID: string;
-  isStreaming: boolean;
-  readOnly?: boolean;
-  isLatestAnswer: boolean;
-}
+type InterviewSegment =
+  | ChainSegment
+  | { kind: "lookup"; part: MessagePart; index: number };
 
-// An interview's chain: each lookup as its own plain line, and its question
-// cards as a chain of their own. No other tool call shows.
-function InterviewChain({
-  parts,
-  messageID,
-  isStreaming,
-  readOnly,
-  isLatestAnswer,
-}: InterviewChainProps) {
-  const runs = splitLookups(parts);
-  return runs.map((run, index) =>
-    run.kind === "lookup" ? (
-      <InterviewLookupRow
-        key={`${messageID}-lookup-${index}`}
-        part={run.part}
-      />
-    ) : (
-      <ToolChain
-        key={`${messageID}-chain-run-${index}`}
-        parts={run.parts}
-        isStreaming={isStreaming && index === runs.length - 1}
-        readOnly={readOnly}
-        isLatestAnswer={isLatestAnswer}
-      />
-    ),
-  );
-}
-
-type ChainRun =
-  | { kind: "lookup"; part: MessagePart }
-  | { kind: "chain"; parts: MessagePart[] };
-
-function splitLookups(parts: MessagePart[]) {
-  const runs: ChainRun[] = [];
-  for (const part of parts) {
+// An interview's message, in the order it was written: every text part on
+// its own, each lookup as its own plain line, and back-to-back question
+// cards as one chain. No other tool call shows.
+function interviewSegments(parts: MessagePart[]) {
+  const segments: InterviewSegment[] = [];
+  parts.forEach((part, index) => {
+    if (part.type === "step-start") return;
     if (isInterviewLookupPart(part)) {
-      runs.push({ kind: "lookup", part });
-      continue;
+      segments.push({ kind: "lookup", part, index });
+      return;
     }
-    if (part.type.startsWith("tool-") && !isInterviewQuestionPart(part)) {
-      continue;
+    if (isInterviewQuestionPart(part)) {
+      const last = segments.at(-1);
+      if (last?.kind === "chain") last.parts.push(part);
+      else segments.push({ kind: "chain", parts: [part], index });
+      return;
     }
-    const last = runs.at(-1);
-    if (last?.kind === "chain") last.parts.push(part);
-    else runs.push({ kind: "chain", parts: [part] });
-  }
-  return runs;
-}
-
-function isShownInInterview(segment: ChainSegment) {
-  if (segment.kind !== "part") return false;
-  const { part } = segment;
-  return !part.type.startsWith("tool-") || isInterviewQuestionPart(part);
+    if (part.type.startsWith("tool-")) return;
+    segments.push({ kind: "part", part, index });
+  });
+  return segments;
 }
