@@ -125,11 +125,21 @@ export function isTokenInURLClose(code: number): boolean {
   return code === 4001;
 }
 
+// 1013 ("try again later") during connect means the server turned the socket
+// away transiently (auth timeout or stream capacity) and expects a retry.
+export function isTryAgainLaterClose(
+  code: number,
+  connected: boolean,
+): boolean {
+  return !connected && code === 1013;
+}
+
 export function logWebSocketClose(
   event: CloseEvent,
   url: string,
   connected: boolean,
   intentional: boolean,
+  options?: { escalateTryAgainLater?: boolean },
 ): void {
   const { summary, extra } = describeCloseEvent(
     event,
@@ -143,6 +153,13 @@ export function logWebSocketClose(
   } else if (isTokenInURLClose(event.code)) {
     console.info(
       `[BackendAPI] WebSocket sign-in not read; retrying: ${summary}`,
+    );
+  } else if (
+    isTryAgainLaterClose(event.code, connected) &&
+    !options?.escalateTryAgainLater
+  ) {
+    console.info(
+      `[BackendAPI] WebSocket asked client to try again later; retrying: ${summary}`,
     );
   } else {
     logWebSocketIssue(

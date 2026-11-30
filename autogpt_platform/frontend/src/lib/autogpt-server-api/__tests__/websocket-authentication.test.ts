@@ -192,4 +192,47 @@ describe("WebSocket authentication and recovery", () => {
     expect(socket.close).not.toHaveBeenCalled();
     expect(connected).toHaveBeenCalledTimes(1);
   });
+
+  it("retries initial 1013 closes quietly at info level and escalates after repeated 1013 failures (#17575)", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const consoleInfo = vi
+      .spyOn(console, "info")
+      .mockImplementation(() => undefined);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+
+    void api.connectWebSocket();
+
+    const first = await socketAt(0);
+    first.open();
+    first.serverClose(1013);
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(consoleInfo).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(500);
+    const second = await socketAt(1);
+    second.open();
+    second.serverClose(1013);
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(consoleInfo).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    const third = await socketAt(2);
+    third.open();
+    third.serverClose(1013);
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining("code 1013 (try again later)"),
+    );
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const fourth = await socketAt(3);
+    fourth.open();
+    fourth.pong();
+    await vi.advanceTimersByTimeAsync(0);
+    fourth.serverClose(1013);
+    // Connected close logs warn, not error, and resets the connecting streak.
+    expect(consoleError).toHaveBeenCalledTimes(1);
+  });
 });

@@ -9,6 +9,7 @@ vi.mock("@sentry/nextjs", () => ({
 import {
   describeCloseEvent,
   describeErrorEvent,
+  logWebSocketClose,
   logWebSocketIssue,
 } from "../websocket-logging";
 
@@ -174,5 +175,45 @@ describe("logWebSocketIssue", () => {
     logWebSocketIssue("warn", "[BackendAPI] closed", {});
 
     expect(consoleWarn).toHaveBeenCalledWith("[BackendAPI] closed");
+  });
+});
+
+describe("logWebSocketClose (#17575)", () => {
+  it("logs code 1013 while connecting at info level instead of error", () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const consoleInfo = vi
+      .spyOn(console, "info")
+      .mockImplementation(() => undefined);
+
+    logWebSocketClose(
+      { code: 1013, reason: "Try again later", wasClean: true } as CloseEvent,
+      "wss://ws.example.com/ws",
+      false,
+      false,
+    );
+
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(consoleInfo).toHaveBeenCalledWith(
+      expect.stringContaining("code 1013 (try again later)"),
+    );
+  });
+
+  it("logs code 1013 while connected at warn level", () => {
+    const consoleWarn = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
+
+    logWebSocketClose(
+      { code: 1013, reason: "Try again later", wasClean: true } as CloseEvent,
+      "wss://ws.example.com/ws",
+      true,
+      false,
+    );
+
+    expect(consoleWarn).toHaveBeenCalledWith(
+      expect.stringContaining("code 1013 (try again later)"),
+    );
   });
 });

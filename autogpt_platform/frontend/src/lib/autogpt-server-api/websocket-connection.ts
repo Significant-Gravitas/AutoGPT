@@ -42,6 +42,9 @@ const RESUBSCRIBED_TIMEOUT_MS = 30_000;
 // After a mass disconnect (a deploy) every tab reconnects in the same retry
 // window, so each waits a random part of this before its views refetch.
 const RECONNECT_REFETCH_SPREAD_MS = 2000;
+// Log initial 1013 closes during connect at info level, and escalate to
+// Sentry only after consecutive 1013 rejections show retries are failing.
+const MAX_QUIET_TRY_AGAIN_LATER_CLOSES = 2;
 const PING = JSON.stringify({
   method: "heartbeat",
   data: "ping",
@@ -57,6 +60,7 @@ export class BackendWebSocket {
   private stopped = false;
   private hasConnected = false;
   private retryDelay = FIRST_RETRY_DELAY_MS;
+  private tryAgainLaterCloses = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private healthyTimer: ReturnType<typeof setTimeout> | undefined;
   private resubscribedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,6 +123,7 @@ export class BackendWebSocket {
     this.cancelRetry();
     // Signing out ends the session: the next connection is a first one.
     this.retryDelay = FIRST_RETRY_DELAY_MS;
+    this.tryAgainLaterCloses = 0;
     this.hasConnected = false;
     this.stopHealthChecks();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
@@ -256,6 +261,7 @@ export class BackendWebSocket {
   // A pong follows backend authentication; transport open alone does not.
   private authenticated(socket: WebSocket, generation: number) {
     this.authenticatedSocket = socket;
+    this.tryAgainLaterCloses = 0;
     this.heartbeatTimer = setInterval(() => {
       // One check at a time: another ping would push its deadline back.
       if (this.pongsOwed === 0) this.ping(socket, generation);
@@ -309,7 +315,17 @@ export class BackendWebSocket {
       this.stopped ||
       hasDisconnectIntent() ||
       !this.current(socket, generation);
-    logWebSocketClose(event, this.url, connected, intentional);
+    const tryAgainLaterCount =
+      !connected && !intentional && event.code === 1013
+        ? this.tryAgainLaterCloses + 1
+        : 0;
+    if (this.current(socket, generation)) {
+      this.tryAgainLaterCloses = tryAgainLaterCount;
+    }
+    logWebSocketClose(event, this.url, connected, intentional, {
+      escalateTryAgainLater:
+        tryAgainLaterCount > MAX_QUIET_TRY_AGAIN_LATER_CLOSES,
+    });
     if (!this.current(socket, generation)) return;
     this.socket = null;
     this.authenticatedSocket = null;
