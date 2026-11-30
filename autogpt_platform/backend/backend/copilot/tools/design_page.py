@@ -62,10 +62,11 @@ class DesignPageTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Compose a page the user opens from Pages, built from any of their "
-            "workflows and experts: forms to run workflows, latest results, run "
-            "history, schedules, what an expert is doing and has learned, and "
-            "approvals waiting on them. Call with no arguments first for the "
+            "Compose a page the user opens from Pages, from any mix of their "
+            "workflows, experts and collections: forms to run workflows, latest "
+            "results, run history, schedules, what an expert is doing and has "
+            "learned, approvals waiting on them, and a collection shown as a table, board, cards, numbers or a chart. "
+            "Call with no arguments first for the "
             "section catalogue; with page_id alone to read a stored page. Show a "
             "preview (save false) and save only once the user applies it, passing "
             "the revision you previewed as based_on. Say 'workflow' in page text, "
@@ -243,6 +244,12 @@ def catalogue() -> dict[str, Any]:
             "{type: 'collection', id}, naming its fields exactly. A board groups "
             "by a select field. A row button runs a workflow on this page with "
             "the row's fields as its inputs.",
+            "Lead with what the user checks most: the result or number they asked "
+            "about, then what they act on.",
+            "Put a run form or a row button beside the result or rows it changes.",
+            "One page per job. A second job is a second page.",
+            'Title sections in the user\'s own words ("Unpaid invoices"), not by the '
+            "section's kind.",
         ],
         "page": compact_schema(PageDesign),
     }
