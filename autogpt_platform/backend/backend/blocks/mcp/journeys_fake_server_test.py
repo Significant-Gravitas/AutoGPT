@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,13 +22,13 @@ import aiohttp
 import pytest
 
 from backend.blocks.mcp.client import MCPClient
-from backend.util import request as request_module
-from backend.util.request import HTTPServerError, _trusted_endpoints
+from backend.util.request import HTTPServerError
+from backend.util.request_test_helpers import trust_endpoints
 
 SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[4] / "scripted_model"
 STARTUP_DEADLINE_S = 30
-# scripted_model/__main__.py names the port it bound.
-SERVING_ON = re.compile(rb"serving on :(\d+) ")
+# scripted_model/__main__.py names the address and port it bound.
+SERVING_ON = re.compile(rb"serving on ([^ ]+):(\d+) ")
 
 HANDSHAKES = {
     "modern": ["server/discover"],
@@ -39,6 +40,11 @@ VERSIONS = {"modern": "2026-07-28", "legacy": "2025-03-26"}
 @pytest.fixture(scope="module")
 def fake_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """The fake's root URL, served on 127.0.0.1 by a free port."""
+    if not SCRIPTED_MODEL_DIR.is_dir():
+        pytest.skip(
+            "the fake MCP server is in autogpt_platform/scripted_model, which "
+            "this checkout doesn't have beside the backend"
+        )
     work = tmp_path_factory.mktemp("scripted_model")
     log = work / "scripted_model.log"
     with log.open("wb") as output:
@@ -49,6 +55,9 @@ def fake_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
                 **os.environ,
                 "PYTHONPATH": str(SCRIPTED_MODEL_DIR),
                 "PYTHONUNBUFFERED": "1",
+                # Not every address, as in its container: nothing else on
+                # this machine has any business with it.
+                "SCRIPTED_MODEL_HOST": "127.0.0.1",
                 "SCRIPTED_MODEL_PORT": "0",
                 "SCRIPTED_MODEL_SCRIPTS_DIR": str(work),
             },
@@ -68,9 +77,13 @@ def fake_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 
 @pytest.fixture(autouse=True)
 def _trust_the_fake(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(
-        request_module, "TRUSTED_ENDPOINTS", _trusted_endpoints(["127.0.0.1"])
-    )
+    trust_endpoints(monkeypatch, "127.0.0.1")
+
+
+def test_the_fake_listens_on_loopback_alone(fake_server: str):
+    """Its services take no sign-in, and its calls list shows what it was
+    sent, so nothing beyond this machine may reach it."""
+    assert urllib.parse.urlparse(fake_server).hostname == "127.0.0.1"
 
 
 @pytest.mark.asyncio
@@ -148,6 +161,6 @@ def _url_once_up(process: subprocess.Popen[bytes], log: Path) -> str:
                 f"{log.read_text()[-2000:]}"
             )
         if match := SERVING_ON.search(log.read_bytes()):
-            return f"http://127.0.0.1:{match.group(1).decode()}"
+            return f"http://{match[1].decode()}:{match[2].decode()}"
         time.sleep(0.05)
     pytest.fail(f"the fake MCP server never started:\n{log.read_text()[-2000:]}")

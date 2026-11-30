@@ -4,6 +4,7 @@ list, and TLS."""
 
 import http.client
 import json
+import re
 import ssl
 import threading
 from pathlib import Path
@@ -353,3 +354,18 @@ def test_a_new_authority_takes_the_place_of_an_older_one(tmp_path: Path):
 
     assert len(first) == len(second) == 1
     assert first != second
+
+
+# A system authority's hashed name, as in /etc/ssl/certs, and any other file.
+@pytest.mark.parametrize("name", ["9d04f354.0", "README"])
+def test_a_directory_holding_files_it_did_not_write_is_refused_unchanged(
+    tmp_path: Path, name: str
+):
+    make_certificates(tmp_path, ["localhost"])
+    (tmp_path / name).write_bytes(b"-----BEGIN CERTIFICATE-----\n")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    with pytest.raises(RuntimeError, match=f"didn't write \\({re.escape(name)}\\)"):
+        make_certificates(tmp_path, ["localhost"])
+
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before

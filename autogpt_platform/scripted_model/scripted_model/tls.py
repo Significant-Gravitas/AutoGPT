@@ -8,7 +8,10 @@ writes the authority's certificate where OpenSSL's hashed-directory lookup
 finds it: ``<ca dir>/<subject hash>.0``. A service that adds that directory to
 ``SSL_CERT_DIR`` trusts the fake, and nothing else it didn't trust before.
 The authority's key is gone once the server certificate is signed, and each
-start makes a new authority under a new name.
+start makes a new authority under a new name, removing the one before.
+
+It removes only what it wrote, which ``MARKER`` heads. A directory holding
+anything else, such as the system's authorities, is refused unchanged.
 """
 
 import ipaddress
@@ -34,13 +37,19 @@ SERVER_EXTENSIONS = (
 )
 # How long the fake waits for a client to finish its handshake.
 HANDSHAKE_TIMEOUT_S = 10.0
+# The first line of each authority's file; OpenSSL skips text before a
+# certificate.
+MARKER = b"# A throwaway authority from scripted_model, which removes it.\n"
 
 
 def make_certificates(ca_dir: Path, names: Sequence[str]) -> ssl.SSLContext:
     """A server context with a certificate for ``names``, its authority's
-    certificate written to ``ca_dir`` (in place of an older one)."""
+    certificate written to ``ca_dir`` in place of one an earlier start wrote.
+    Refuses a ``ca_dir`` holding anything else, and leaves it as it was."""
     if not names:
         raise ValueError("name the hosts the certificate is for")
+    ca_dir.mkdir(parents=True, exist_ok=True)
+    earlier = _earlier_authorities(ca_dir)
     with tempfile.TemporaryDirectory() as scratch:
         work = Path(scratch)
         ca_cert, ca_key = work / "ca.pem", work / "ca.key"
@@ -59,14 +68,35 @@ def make_certificates(ca_dir: Path, names: Sequence[str]) -> ssl.SSLContext:
             signer=("-CA", ca_cert, "-CAkey", ca_key),
         )
         subject_hash = _openssl("x509", "-noout", "-subject_hash", "-in", ca_cert)
-        ca_dir.mkdir(parents=True, exist_ok=True)
-        for older in ca_dir.glob("*.0"):
+        for older in earlier:
             older.unlink()
-        (ca_dir / f"{subject_hash.strip()}.0").write_bytes(ca_cert.read_bytes())
+        authority = ca_dir / f"{subject_hash.strip()}.0"
+        authority.write_bytes(MARKER + ca_cert.read_bytes())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
     return context
+
+
+def _earlier_authorities(ca_dir: Path) -> list[Path]:
+    """The authorities earlier starts wrote to ``ca_dir``. Raises if it holds
+    anything else, as a directory this module doesn't own would."""
+    entries = sorted(ca_dir.iterdir())
+    others = [entry.name for entry in entries if not _wrote(entry)]
+    if others:
+        raise RuntimeError(
+            f"{ca_dir} holds files scripted_model didn't write "
+            f"({', '.join(others[:3])}{', ...' if len(others) > 3 else ''}); "
+            "give SCRIPTED_MODEL_TLS_CA_DIR a directory of its own"
+        )
+    return entries
+
+
+def _wrote(entry: Path) -> bool:
+    if entry.is_symlink() or not entry.is_file():
+        return False
+    with entry.open("rb") as file:
+        return file.read(len(MARKER)) == MARKER
 
 
 def _certify(
@@ -104,6 +134,7 @@ def _openssl(*args: str | Path) -> str:
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
     if done.returncode != 0:
         raise RuntimeError(f"openssl {args[0]} failed: {done.stderr.strip()}")

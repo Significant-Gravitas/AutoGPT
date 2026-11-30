@@ -378,7 +378,10 @@ everything on a TLS port (`SCRIPTED_MODEL_TLS_PORT`, 4443 in the stack): at
 startup it makes a throwaway certificate authority and a certificate for
 `SCRIPTED_MODEL_TLS_NAMES` with `openssl`, and writes the authority's
 certificate to `SCRIPTED_MODEL_TLS_CA_DIR` as OpenSSL's hashed directories
-name it. `copilot_executor` mounts that directory and adds it to
+name it, in place of the one its last start wrote there. That directory must
+be its own: the fake refuses one holding any file it didn't write, such as the
+system's authorities, and changes nothing in it. `copilot_executor` mounts
+that directory and adds it to
 `SSL_CERT_DIR`, so it trusts the fake besides the system's authorities. The
 plain port is still the one to use from a workflow (`http://scripted-model:4010/mcp/...`);
 AutoPilot uses `https://scripted-model:4443/mcp/...`.
@@ -399,6 +402,10 @@ cd autogpt_platform/scripted_model
 SCRIPTED_MODEL_SCRIPTS_DIR=../frontend/src/playwright/journeys/model-scripts \
   SCRIPTED_MODEL_PORT=4010 python -m scripted_model
 ```
+
+It listens on every address unless `SCRIPTED_MODEL_HOST` names one: its
+services take no sign-in and its calls list shows what it was sent, so give
+it `127.0.0.1` on a machine others can reach, as the backend's tests do.
 
 The fake Stripe sends webhooks only when `FAKE_STRIPE_WEBHOOK_URL` and
 `FAKE_STRIPE_WEBHOOK_SECRET` are set; `FAKE_STRIPE_PUBLIC_URL` (default

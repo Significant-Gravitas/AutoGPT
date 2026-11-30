@@ -1,5 +1,8 @@
 """``python -m scripted_model``: serve scripts from SCRIPTED_MODEL_SCRIPTS_DIR.
 
+It listens on SCRIPTED_MODEL_HOST: every address unless set, as a container
+needs, and 127.0.0.1 when the backend's tests start it on their own machine.
+
 With SCRIPTED_MODEL_TLS_PORT set, the same fakes are served over TLS on that
 port too, with a certificate for the names in SCRIPTED_MODEL_TLS_NAMES (comma
 separated) whose authority goes to SCRIPTED_MODEL_TLS_CA_DIR (see tls.py).
@@ -19,17 +22,19 @@ def main() -> None:
         level=os.environ.get("SCRIPTED_MODEL_LOG_LEVEL", "INFO"),
         format="%(asctime)s scripted-model %(levelname)s %(message)s",
     )
+    host = os.environ.get("SCRIPTED_MODEL_HOST", "0.0.0.0")
     port = int(os.environ.get("SCRIPTED_MODEL_PORT", "4010"))
     scripts_dir = Path(os.environ.get("SCRIPTED_MODEL_SCRIPTS_DIR", "/scripts"))
-    server = ScriptedModelServer(("0.0.0.0", port), scripts_dir)
+    server = ScriptedModelServer((host, port), scripts_dir)
     if tls_port := os.environ.get("SCRIPTED_MODEL_TLS_PORT"):
         serve_tls(server, int(tls_port))
     known = sorted(p.stem for p in scripts_dir.glob("*.json"))
-    # The port it is bound to, which differs from the one asked for when that
-    # was 0: the backend's tests start it that way and read the port here.
+    # The address and port it is bound to, the port differing from the one
+    # asked for when that was 0: the backend's tests start it that way and
+    # read them here.
     logger.info(
-        "serving on :%s with scripts from %s: %s",
-        server.server_address[1],
+        "serving on %s:%s with scripts from %s: %s",
+        *server.server_address[:2],
         scripts_dir,
         known,
     )
@@ -48,8 +53,8 @@ def serve_tls(server: ScriptedModelServer, port: int) -> None:
     secure = server.secure_twin(port, make_certificates(ca_dir, names))
     threading.Thread(target=secure.serve_forever, name="tls", daemon=True).start()
     logger.info(
-        "serving TLS on :%s for %s; its authority is in %s",
-        secure.server_address[1],
+        "serving TLS on %s:%s for %s; its authority is in %s",
+        *secure.server_address[:2],
         ", ".join(names),
         ca_dir,
     )
