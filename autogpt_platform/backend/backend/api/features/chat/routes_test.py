@@ -7651,6 +7651,58 @@ def test_a_follow_up_queued_in_an_interview_supersedes_an_ended_call(
     mocks.accepted.assert_awaited_once_with(test_user_id)
 
 
+def _interview_send_behind_a_running_turn(
+    mocker: pytest_mock.MockerFixture,
+) -> SimpleNamespace:
+    mocks = _interview_turn(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.is_turn_in_flight",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    mocks.queue_pending = mocker.patch(
+        "backend.api.features.chat.routes.queue_pending_for_http",
+        new_callable=AsyncMock,
+    )
+    return mocks
+
+
+def test_an_interview_send_queued_behind_a_running_turn_supersedes_an_ended_call(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    mocks = _interview_send_behind_a_running_turn(mocker)
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "And weddings."})
+
+    assert response.status_code == 200
+    mocks.queue_pending.assert_awaited_once()
+    mocks.accepted.assert_awaited_once_with(test_user_id)
+    mocks.enqueue.assert_not_awaited()
+
+
+def test_an_ordinary_send_queued_behind_a_running_turn_supersedes_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocker.patch(
+        "backend.api.features.chat.routes.is_turn_in_flight",
+        new_callable=AsyncMock,
+        return_value=True,
+    )
+    queue_pending = mocker.patch(
+        "backend.api.features.chat.routes.queue_pending_for_http",
+        new_callable=AsyncMock,
+    )
+    accepted = mocker.patch(f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock)
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "And weddings."})
+
+    assert response.status_code == 200
+    queue_pending.assert_awaited_once()
+    accepted.assert_not_awaited()
+    mocks.enqueue.assert_not_awaited()
+
+
 def test_a_follow_up_the_queue_turns_away_supersedes_nothing(
     mocker: pytest_mock.MockerFixture,
 ) -> None:

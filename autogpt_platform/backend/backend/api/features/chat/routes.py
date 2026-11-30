@@ -2724,6 +2724,9 @@ async def stream_chat_post(
             # turn, or a follow-up again if the Stop's hold lapses with the turn alive.
             for _ in range(2):
                 if await queue_as_follow_up():
+                    if interview_plan is not None:
+                        # Queued, the message is in the interview all the same.
+                        await typed_message_accepted(user_id)
                     return _empty_ui_message_stream_response(follow_up_queued=True)
                 if not await wait_for_stopped_turn(session_id):
                     break
