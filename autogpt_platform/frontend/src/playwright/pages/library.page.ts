@@ -636,7 +636,7 @@ function isOnNewRunDetail(page: Page, previousRunID: string | null): boolean {
   const runID = currentUrl.searchParams.get("activeItem");
   return (
     currentUrl.searchParams.get("activeTab") === "runs" &&
-    runID !== null &&
+    Boolean(runID) &&
     runID !== previousRunID
   );
 }
