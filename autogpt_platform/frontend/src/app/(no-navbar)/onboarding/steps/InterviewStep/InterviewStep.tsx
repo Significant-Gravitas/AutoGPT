@@ -127,35 +127,51 @@ export function InterviewStep() {
                   Try again
                 </Button>
               </div>
-            ) : interview.sessionId && panel ? (
-              <div className="flex w-full flex-col-reverse gap-6 lg:flex-row lg:items-stretch lg:justify-center">
-                <div className="min-w-0 lg:max-w-[40rem] lg:flex-1">{chat}</div>
-                {/* Beside the chat, out of the row's flow, so the chat never
-                    moves when the panel's content changes, and no taller
-                    than the chat; above it on a narrow screen. */}
-                <div className="relative w-full lg:w-[336px] lg:shrink-0">
-                  <div className="flex flex-col lg:absolute lg:inset-x-0 lg:top-0 lg:max-h-full lg:overflow-y-auto">
-                    <SidePanel
-                      state={panel.state}
-                      details={panel.details}
-                      readAt={panel.readAt}
-                      isLeaving={interview.isLeaving}
-                      onConfirm={(corrections) =>
-                        void interview.finish(corrections)
-                      }
-                      footer={
-                        <PanelFailure
-                          failure={interview.finishFailure}
-                          isLeaving={interview.isLeaving}
-                          onLeaveWithoutChanges={leaveWithoutChanges}
-                        />
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
             ) : interview.sessionId ? (
-              chat
+              // The chat keeps one place in the tree at every width, so
+              // crossing the breakpoint keeps what is typed in it; only the
+              // panel and the row around it come and go.
+              <div
+                className={cn(
+                  "w-full",
+                  panel &&
+                    "flex flex-col-reverse gap-6 lg:flex-row lg:items-stretch lg:justify-center",
+                )}
+              >
+                <div
+                  className={cn(
+                    "w-full",
+                    panel && "min-w-0 lg:max-w-[40rem] lg:flex-1",
+                  )}
+                >
+                  {chat}
+                </div>
+                {panel && (
+                  // Beside the chat, out of the row's flow, so the chat never
+                  // moves when the panel's content changes, and no taller
+                  // than the chat; above it on a narrow screen.
+                  <div className="relative w-full lg:w-[336px] lg:shrink-0">
+                    <div className="flex flex-col lg:absolute lg:inset-x-0 lg:top-0 lg:max-h-full lg:overflow-y-auto">
+                      <SidePanel
+                        state={panel.state}
+                        details={panel.details}
+                        readAt={panel.readAt}
+                        isLeaving={interview.isLeaving}
+                        onConfirm={(corrections) =>
+                          void interview.finish(corrections)
+                        }
+                        footer={
+                          <PanelFailure
+                            failure={interview.finishFailure}
+                            isLeaving={interview.isLeaving}
+                            onLeaveWithoutChanges={leaveWithoutChanges}
+                          />
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             ) : (
               <Text variant="body" tone="muted" role="status">
                 Starting your interview…

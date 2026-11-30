@@ -1796,6 +1796,44 @@ describe("onboarding interview: the screen decides the typed ending", () => {
     expect(startBodies[2]).toEqual({ screen_ending: "02-profile-card" });
   });
 
+  it.each([
+    ["narrow to wide and back", PHONE_WIDTH, DESKTOP_WIDTH],
+    ["wide to narrow and back", DESKTOP_WIDTH, PHONE_WIDTH],
+  ])(
+    "keeps what the person is typing when the screen crosses 1024 px, %s",
+    async (_case, from, to) => {
+      setScreenWidth(from);
+      opensKeepingStarts([]);
+      const user = userEvent.setup();
+
+      render(<OnboardingPage />);
+      expect(await screen.findByText(GREETING)).toBeDefined();
+      const input = await screen.findByPlaceholderText("Type your answer…");
+      await waitFor(() => expect(input).toHaveProperty("disabled", false));
+      await user.type(input, "We print wedding invites");
+
+      setScreenWidth(to);
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", { name: "Your profile" }) === null,
+        ).toBe(to === PHONE_WIDTH),
+      );
+      expect(screen.getByPlaceholderText("Type your answer…")).toBe(input);
+      setScreenWidth(from);
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", { name: "Your profile" }) === null,
+        ).toBe(from === PHONE_WIDTH),
+      );
+
+      const after = screen.getByPlaceholderText("Type your answer…");
+      expect(after).toBe(input);
+      expect((after as HTMLTextAreaElement).value).toBe(
+        "We print wedding invites",
+      );
+    },
+  );
+
   it("sends nothing again when the screen changes size without crossing 1024 px", async () => {
     const startBodies: unknown[] = [];
     opensKeepingStarts(startBodies);
