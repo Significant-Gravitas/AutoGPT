@@ -19,6 +19,7 @@ worse than saying nothing, because the user plans around it.
 import logging
 import re
 import time
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -160,7 +161,7 @@ def classify(
     kind = _kind_of(exc, auth_provider)
     if kind is None:
         return None
-    resets_at = _resets_at(exc, auth_provider)
+    resets_at = _representable(_resets_at(exc, auth_provider))
     return ProviderFailure(
         kind=kind,
         message=message
@@ -276,6 +277,24 @@ def _resets_at(exc: BaseException, auth_provider: str | None = None) -> int | No
     except (ValueError, TypeError):
         logger.debug("Unparseable rate-limit reset header: %r", raw)
         return None
+
+
+def _representable(resets_at: int | None) -> int | None:
+    """*resets_at* if a date can hold it, else ``None``.
+
+    A provider can report a time no date can hold, such as epoch milliseconds
+    where seconds belong. Worded, it would raise inside the failure handler;
+    sent on, the browser would count down to a reset tens of thousands of
+    years away. So it is dropped, like any other reset we cannot read.
+    """
+    if resets_at is None:
+        return None
+    try:
+        datetime.fromtimestamp(resets_at, UTC)
+    except (OverflowError, OSError, ValueError):
+        logger.debug("Reset time out of range: %r", resets_at)
+        return None
+    return resets_at
 
 
 def _to_unix_seconds(raw: str) -> int | None:

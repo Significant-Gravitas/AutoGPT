@@ -126,6 +126,14 @@ class TestWhenTheLimitLifts:
     def test_no_reset_is_invented_when_the_provider_reported_none(self) -> None:
         assert classify(_api_error(RateLimitError, 429)).resets_at is None
 
+    def test_a_reset_no_date_can_hold_is_dropped(self) -> None:
+        # Epoch milliseconds where seconds belong: a date tens of thousands of
+        # years away, which the browser would count down to.
+        exc = _api_error(
+            RateLimitError, 429, {"x-ratelimit-reset-requests": "1900000000000"}
+        )
+        assert classify(exc).resets_at is None
+
 
 class TestWhenAChatGPTLimitLifts:
     """ChatGPT reports its reset in the 429 itself, not ``x-ratelimit-reset-*``."""
@@ -214,6 +222,20 @@ class TestWhichChatGPT429:
         assert failure.resets_at is None
         assert "resets on" not in failure.message
         assert "usage_limit_reached" not in failure.message
+
+    def test_a_reset_no_date_can_hold_reads_as_none(self) -> None:
+        # The wording runs inside the gateway's failure handler, so a reset it
+        # cannot turn into a date must not raise there.
+        exc = _api_error(
+            RateLimitError,
+            429,
+            body={"type": "usage_limit_reached", "resets_at": 1796587534000},
+        )
+        failure = classify(exc, auth_provider="codex")
+        assert failure is not None
+        assert failure.kind is ProviderFailureKind.USAGE_LIMIT
+        assert failure.resets_at is None
+        assert "resets on" not in failure.message
 
     @pytest.mark.parametrize("kind", list(ProviderFailureKind))
     def test_only_a_spent_quota_is_the_persons_own_state(
