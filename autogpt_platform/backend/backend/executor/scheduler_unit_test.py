@@ -2967,6 +2967,158 @@ async def test_a_switched_on_routine_still_fires():
     self_delete.assert_not_awaited()
 
 
+def _routine(**overrides) -> ExpertRoutine:
+    return ExpertRoutine(
+        **{
+            "id": "routine-1",
+            "title": "Briefing",
+            "prompt": "Brief me",
+            "crons": ["0 9 * * *"],
+            "enabled": True,
+            **overrides,
+        }
+    )
+
+
+class _JobStore:
+    """The scheduler's job store as the fire sees it: one recurring job."""
+
+    def __init__(self) -> None:
+        self.job = MagicMock(next_run_time=datetime.now(tz=timezone.utc))
+
+    def get_job(self, schedule_id: str, jobstore: str):
+        assert jobstore == "execution"
+        return self.job if schedule_id == "sched-1" else None
+
+    def pause(self) -> None:
+        self.job.next_run_time = None
+
+
+async def _fire_while(
+    args: CopilotTurnJobArgs,
+    db: MagicMock,
+    during_the_fire: Callable[[], None],
+    *,
+    store: _JobStore | None = None,
+) -> dict[str, AsyncMock]:
+    """Fire *args* and run *during_the_fire* inside the awaits between the
+    fire's first read of the routine and the start of its run."""
+
+    async def _owner_acts(*_args, **_kwargs) -> bool:
+        during_the_fire()
+        return False
+
+    users_chat = MagicMock(
+        archived_at=None,
+        session_id="session-1",
+        expert_id=None,
+        metadata=MagicMock(llm_auth_provider=None, llm_credential_id=None),
+    )
+    mocks = {
+        "schedule_turn": AsyncMock(),
+        "create_chat_session": AsyncMock(return_value=users_chat),
+        "self_delete": AsyncMock(),
+    }
+    service = MagicMock(scheduler=store or _JobStore())
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", mocks["schedule_turn"]),
+        patch(f"{_SCHEDULER_PATH}.create_chat_session", mocks["create_chat_session"]),
+        patch(
+            f"{_SCHEDULER_PATH}._self_delete_copilot_turn_schedule",
+            mocks["self_delete"],
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=users_chat)
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.get_chat_session_metadata",
+            AsyncMock(return_value=users_chat),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}.resolve_default_chat_route",
+            AsyncMock(return_value=(None, None)),
+        ),
+        patch(f"{_SCHEDULER_PATH}._refuse_if_turn_may_not_start", _owner_acts),
+        patch.object(scheduler_module, "_scheduler_instance", service),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+    return mocks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", [None, "session-1"])
+async def test_a_routine_switched_off_while_it_fires_does_not_start_its_run(
+    session_id,
+):
+    """The fire reads the routine once, at its start, then awaits several
+    checks before the run begins. Switching it off in that window must still
+    stop the run, in a fresh chat or in the routine's thread."""
+    db = MagicMock(record_routine_fired=AsyncMock())
+    db.get_routine = AsyncMock(return_value=_routine())
+
+    def _switch_off() -> None:
+        db.get_routine.return_value = _routine(enabled=False)
+
+    mocks = await _fire_while(
+        _args(
+            routine_id="routine-1", session_id=session_id, run_at=None, cron="0 9 * * *"
+        ),
+        db,
+        _switch_off,
+    )
+
+    mocks["create_chat_session"].assert_not_awaited()
+    mocks["schedule_turn"].assert_not_awaited()
+    mocks["self_delete"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", [None, "session-1"])
+async def test_a_routine_paused_while_it_fires_does_not_start_its_run(session_id):
+    """A pause, by the owner or a failure streak, only clears the job's next
+    run time; the routine row still reads as on. The run must not start, and
+    the job must survive, since a pause is resumed later."""
+    db = MagicMock(record_routine_fired=AsyncMock())
+    db.get_routine = AsyncMock(return_value=_routine())
+    store = _JobStore()
+
+    mocks = await _fire_while(
+        _args(
+            routine_id="routine-1", session_id=session_id, run_at=None, cron="0 9 * * *"
+        ),
+        db,
+        store.pause,
+        store=store,
+    )
+
+    mocks["create_chat_session"].assert_not_awaited()
+    mocks["schedule_turn"].assert_not_awaited()
+    mocks["self_delete"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [
+        _args(routine_id="routine-1", run_at=None, cron="0 9 * * *"),
+        # A one-shot has left the job store once it fires, which is no pause.
+        _args(routine_id="routine-1"),
+    ],
+)
+async def test_a_routine_left_running_while_it_fires_still_starts_its_run(args):
+    db = MagicMock(record_routine_fired=AsyncMock())
+    db.get_routine = AsyncMock(return_value=_routine())
+    store = _JobStore()
+    if args.cron is None:
+        store.job = None
+
+    mocks = await _fire_while(args, db, lambda: None, store=store)
+
+    mocks["schedule_turn"].assert_awaited_once()
+    mocks["self_delete"].assert_not_awaited()
+
+
 def _paywalled(gate: _OwnerGate) -> None:
     gate.is_user_paywalled.return_value = True
 
