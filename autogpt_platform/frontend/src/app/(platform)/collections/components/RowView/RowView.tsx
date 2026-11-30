@@ -92,7 +92,11 @@ export function RowView({
         notes={detail.notes ?? []}
         refresh={view.writes.refresh}
       />
-      <RowHistory changes={detail.history ?? []} columns={view.columns} />
+      <RowHistory
+        changes={detail.history ?? []}
+        columns={view.columns}
+        onPutBack={view.takeBack.putBackChange}
+      />
     </article>
   );
 }

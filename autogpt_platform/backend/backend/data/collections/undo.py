@@ -170,6 +170,7 @@ async def run_writes(tx: Any, user_id: str, run_id: str) -> RunWrites:
                 fields=sorted({*p.fields, *p.held}),
                 undoable=p.undoable,
                 changed_since=p.changed_since,
+                row_gone=not p.alive,
             )
             for p in plans[:RUN_ROWS_LISTED]
         ],

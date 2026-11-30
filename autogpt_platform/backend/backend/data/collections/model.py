@@ -226,6 +226,8 @@ class RowChange(BaseModel):
     can_put_back: list[str] = Field(default_factory=list)
     # A deletion whose row is still kept, so it can be restored.
     restorable: bool = False
+    # The row is no longer in the collection: deleted, kept or not.
+    row_gone: bool = False
 
 
 class RowNote(BaseModel):

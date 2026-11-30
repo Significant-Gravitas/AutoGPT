@@ -64,6 +64,8 @@ class RunWrite(BaseModel):
     fields: list[str] = Field(default_factory=list)
     undoable: bool
     changed_since: bool = False
+    # The row is no longer in the collection.
+    row_gone: bool = False
 
 
 class RunWrites(BaseModel):

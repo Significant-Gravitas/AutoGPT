@@ -146,9 +146,10 @@ async def test_a_deleted_row_keeps_its_history_for_30_days(user_id: str, ledger:
     kept = await CollectionRowChange.prisma().find_many(where={"rowId": row.id})
     assert sorted(c.kind for c in kept) == ["created", "deleted"]
     activity = await db.collection_activity(user_id, ledger)
-    assert [(c.kind, c.row_title, c.row_id, c.writer) for c in activity][:1] == [
-        ("deleted", "INV-7", row.id, SYNC)
-    ]
+    assert [(c.kind, c.row_title, c.row_id, c.writer, c.row_gone) for c in activity][
+        :1
+    ] == [("deleted", "INV-7", row.id, SYNC, True)]
+    assert [c.row_gone for c in activity if c.row_title == "INV-8"] == [False]
     assert {c.row_title for c in activity} == {"INV-7", "INV-8"}
 
     month_ago = datetime.now(UTC) - timedelta(days=31)

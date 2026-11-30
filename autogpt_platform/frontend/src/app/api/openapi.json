@@ -40098,6 +40098,11 @@
             "type": "boolean",
             "title": "Restorable",
             "default": false
+          },
+          "row_gone": {
+            "type": "boolean",
+            "title": "Row Gone",
+            "default": false
           }
         },
         "type": "object",
@@ -40321,6 +40326,11 @@
           "changed_since": {
             "type": "boolean",
             "title": "Changed Since",
+            "default": false
+          },
+          "row_gone": {
+            "type": "boolean",
+            "title": "Row Gone",
             "default": false
           }
         },

@@ -374,7 +374,11 @@ async def collection_activity(
     found = await _find(user_id, collection)
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
-    return await history.activity(user_id, found.id, min(limit, MAX_ACTIVITY))
+    return await history_list.annotate(
+        user_id,
+        found,
+        await history.activity(user_id, found.id, min(limit, MAX_ACTIVITY)),
+    )
 
 
 async def delete_rows(

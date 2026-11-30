@@ -161,11 +161,11 @@ async def test_undoing_a_run_takes_back_each_row_nothing_changed_since(
 
     listed = await db.run_writes(user_id, run)
     assert (listed.total, listed.undoable) == (4, 3)
-    assert {(w.row_title, w.did, w.undoable) for w in listed.rows} == {
-        ("Upsell", "added", True),
-        ("Annual", "changed", True),
-        ("Pilot", "changed", False),
-        ("Renewal", "deleted", True),
+    assert {(w.row_title, w.did, w.undoable, w.row_gone) for w in listed.rows} == {
+        ("Upsell", "added", True, False),
+        ("Annual", "changed", True, False),
+        ("Pilot", "changed", False, False),
+        ("Renewal", "deleted", True, True),
     }
 
     undone = await db.undo_run(user_id, run)
@@ -241,6 +241,9 @@ async def test_the_history_lists_newest_first_by_writer_with_what_can_be_undone(
     ]
     deleted, expert_change, otto_change = everything.changes[:3]
     assert deleted.restorable and not otto_change.restorable
+    assert deleted.row_gone and not expert_change.row_gone
+    renewal = [c for c in everything.changes if c.row_title == "Renewal"]
+    assert all(c.row_gone for c in renewal) and len(renewal) == 2
     assert expert_change.can_put_back == ["memo"]
     assert {c.writer for c in by_otto.changes} == {OTTO}
     assert {c.kind for c in by_workflows.changes} == {"created"}

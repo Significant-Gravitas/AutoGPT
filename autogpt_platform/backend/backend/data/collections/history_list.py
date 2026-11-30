@@ -59,11 +59,11 @@ async def page(
 async def annotate(
     user_id: str, collection: Collection, changes: list[RowChange]
 ) -> list[RowChange]:
-    """Each change with the fields it can still put back, and each deletion
-    with whether its row is still kept."""
+    """Each change with the fields it can still put back and whether its row
+    is gone, and each deletion with whether its row is still kept."""
     ids = sorted({c.row_id for c in changes if c.row_id})
     if not ids:
-        return changes
+        return [c.model_copy(update={"row_gone": True}) for c in changes]
     rows = await CollectionRow.prisma().find_many(
         where={"id": {"in": ids}, "userId": user_id}
     )
@@ -80,6 +80,7 @@ async def annotate(
                     still_held(fields, data[c.row_id], c) if c.row_id in data else []
                 ),
                 "restorable": c.kind == "deleted" and c.row_id in restorable,
+                "row_gone": c.row_id not in data,
             }
         )
         for c in changes
