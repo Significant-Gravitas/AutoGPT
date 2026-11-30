@@ -5,12 +5,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { UNREADABLE_RECORDING_CODE } from "./codes";
 
 const DEFAULT_TRANSCRIPTION_API_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_TRANSCRIPTION_MODEL = "whisper-1";
-const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB - Whisper's limit
+const DEFAULT_TRANSCRIPTION_MODEL = "gpt-transcribe";
+const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB - the transcription API's limit
 // The composer sends its current draft as `context`; it rides upstream as
 // the transcription `prompt` so names already on screen are spelled the
-// same way in the transcript. Whisper only reads the last ~224 tokens of a
-// prompt, so a long draft is trimmed from the front rather than sent whole.
+// same way in the transcript. The model rejects a prompt over its length
+// limit, so a long draft is trimmed from the front rather than sent whole.
 const MAX_CONTEXT_CHARS = 800;
 // The upstream answers 400 when it cannot decode the audio. The same bytes
 // fail the same way every time, so the client offers a new recording, not a
@@ -97,9 +97,9 @@ export async function POST(request: NextRequest) {
     }
 
     const ext = getExtensionFromMimeType(audioFile.type);
-    const whisperFormData = new FormData();
-    whisperFormData.append("file", audioFile, `recording.${ext}`);
-    whisperFormData.append("model", getTranscriptionModel());
+    const upstreamFormData = new FormData();
+    upstreamFormData.append("file", audioFile, `recording.${ext}`);
+    upstreamFormData.append("model", getTranscriptionModel());
 
     const context = formData.get("context");
     const prompt =
@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
         ? context.trim().slice(-MAX_CONTEXT_CHARS)
         : "";
     if (prompt) {
-      whisperFormData.append("prompt", prompt);
+      upstreamFormData.append("prompt", prompt);
     }
 
     const headers = new Headers();
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
     const response = await fetch(getTranscriptionApiUrl(), {
       method: "POST",
       headers,
-      body: whisperFormData,
+      body: upstreamFormData,
     });
 
     if (!response.ok) {

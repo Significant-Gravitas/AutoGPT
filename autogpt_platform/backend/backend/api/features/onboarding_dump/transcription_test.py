@@ -103,10 +103,11 @@ async def test_a_failing_transcription_never_tries_a_retired_model(
 
 
 @pytest.mark.asyncio
-async def test_transcribe_falls_back_to_whisper_after_the_primary_exhausts_retries(
+async def test_transcribe_falls_back_to_a_configured_model_after_the_primary_exhausts_retries(
     mocker: MockerFixture,
 ):
     mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "some-other-stt-model")
     attempted_models: list[str] = []
 
     async def create(*, model: str, file: tuple[str, bytes]):
@@ -135,6 +136,7 @@ async def test_transcribe_raises_once_every_model_and_retry_is_exhausted(
     mocker: MockerFixture,
 ):
     mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "some-other-stt-model")
     create = AsyncMock(side_effect=RuntimeError("everything is down"))
     stt = MagicMock()
     stt.audio.transcriptions.create = create
