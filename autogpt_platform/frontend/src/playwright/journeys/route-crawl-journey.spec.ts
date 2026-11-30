@@ -51,7 +51,8 @@ import {
 
 // Every page in the app loads cleanly for the person allowed to see it: the
 // server answers it, it ends up where it should, its content shows, no error
-// UI does, and the journey guard sees no failed API call, page error or
+// UI does, its tab has its title once the load has settled (tab-title.ts),
+// and the journey guard sees no failed API call, page error or
 // console.error. At phone width, once it has stopped moving, it then fits the
 // screen and shows each of its controls whole (phone-layout.ts). The pages
 // come from src/app (route-table.ts), so a new one is crawled as soon as it
@@ -261,6 +262,7 @@ test.describe("route crawl journey", () => {
             route: "/library/agents/[id]",
             path: `/library/agents/${workflow.libraryAgentID}`,
             shows: workflow.name,
+            title: `${workflow.name} - Library - AutoGPT Platform`,
           },
           expert
             ? {
