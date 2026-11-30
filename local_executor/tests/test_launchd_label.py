@@ -137,8 +137,10 @@ def test_install_reports_a_path_its_output_cant_encode(
 
     piped.flush()
     out = piped.buffer.getvalue().decode("cp1252")
-    assert "Wrote autostart entry: /Users/\\u5c71\\u7530/Library/LaunchAgents/" in out
-    assert "  launchctl load /Users/\\u5c71\\u7530/" in out
+    # The path as this OS spells it, with the two characters as escapes.
+    spelled = str(elsewhere).replace("山田", "\\u5c71\\u7530")
+    assert f"Wrote autostart entry: {spelled}\n" in out
+    assert f"  launchctl load {spelled}\n" in out
     assert "Note: config is read from /Users/\\u5c71\\u7530/config.toml" in out
 
 
