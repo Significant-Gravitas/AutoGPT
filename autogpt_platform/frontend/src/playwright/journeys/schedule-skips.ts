@@ -11,7 +11,12 @@ import {
 // keeps on the schedule, its fires, and the runs they add. The owner's alert
 // is in skip-alerts.ts, the Library's schedule view in schedule-view.ts.
 
-/** Once in four years, so nothing fires while a test sets a schedule up. */
+/**
+ * Rare enough that nothing fires while a test sets a schedule up: 03:00 on
+ * 29 February in the schedule's timezone, next on 2028-02-29. A test that sets
+ * one up across that minute sees an extra fire and fails. No cron is sure not
+ * to fire: the scheduler refuses one that never fires, such as 30 February.
+ */
 export const FAR_OFF_CRON = "0 3 29 2 *";
 /** The scheduler's shortest tick. */
 export const EVERY_MINUTE = "* * * * *";
@@ -136,50 +141,65 @@ export async function waitForAScheduledRun(page: Page, workflow: Graph) {
   return runs;
 }
 
+// The fire is at most a minute away, and its job can take a while longer to
+// add the run.
+const FIRE_OUTCOME_TIMEOUT_MS = FIRE_TIMEOUT_MS + 60_000;
+
 /**
  * Waits for the schedule's next fire to show what it did, and returns that:
  * the runs it added, or the notice it left when it skipped its run. Nothing
  * else shows a fire. The schedule's next fire time moves on as the scheduler
  * hands a fire to its pool thread, before the run is added, so a later fire
- * time with no run yet is no sign that none is coming.
+ * time with no run yet is no sign that none is coming. Nor is a look that
+ * doesn't find the schedule: the wait goes on, and fails if it never finds it
+ * again.
  */
 export async function waitForTheFireOutcome(
   page: Page,
   workflow: Graph,
   scheduleID: string,
+  { timeout = FIRE_OUTCOME_TIMEOUT_MS, interval = 2_000 } = {},
 ) {
   let outcome: { runs: ListedRun[]; notice: SkippedRuns | null } = {
     runs: [],
     notice: null,
   };
-  await expect
-    .poll(
-      async () => {
-        const runs = await listRuns(page, workflow);
-        if (runs.length > 0) {
-          outcome = { runs, notice: null };
-          return "a run";
-        }
-        const schedule = await readSchedule(page, workflow, scheduleID);
-        if (!schedule) return "not listed";
-        if (!schedule.skipped_runs) return "waiting";
-        // Read after the notice, so a run added before it showed is listed.
-        outcome = {
-          runs: await listRuns(page, workflow),
-          notice: schedule.skipped_runs,
-        };
-        return "a skip";
-      },
-      {
+  let seen = "waiting";
+
+  async function look() {
+    const runs = await listRuns(page, workflow);
+    if (runs.length > 0) {
+      outcome = { runs, notice: null };
+      return "a run";
+    }
+    const schedule = await readSchedule(page, workflow, scheduleID);
+    if (!schedule) return "not listed";
+    if (!schedule.skipped_runs) return "waiting";
+    // Read after the notice, so a run added before it showed is listed.
+    outcome = {
+      runs: await listRuns(page, workflow),
+      notice: schedule.skipped_runs,
+    };
+    return "a skip";
+  }
+
+  try {
+    await expect
+      .poll(async () => (seen = await look()), {
         message:
           "the schedule's next fire should add a run, or skip it with a notice",
-        // The fire is at most a minute away, and its job can take a while
-        // longer to add the run.
-        timeout: FIRE_TIMEOUT_MS + 60_000,
-        intervals: [2_000],
-      },
-    )
-    .not.toBe("waiting");
+        timeout,
+        intervals: [interval],
+      })
+      .toMatch(/^(a run|a skip)$/);
+  } catch (error) {
+    if (seen === "not listed") {
+      throw new Error(
+        `schedule ${scheduleID} not listed while waiting for its fire`,
+      );
+    }
+    throw error;
+  }
   return outcome;
 }
 

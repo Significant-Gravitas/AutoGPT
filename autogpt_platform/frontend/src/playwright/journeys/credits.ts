@@ -68,12 +68,16 @@ export async function creditsSince(
 }
 
 /**
- * Whether the stack bills credits (ENABLE_CREDIT). A user who finished
- * onboarding has its onboarding grant by then; with credits off
- * (DisabledUserCredit) every balance reads 100 and no transaction is listed.
+ * Whether a local stack bills credits: its backend's ENABLE_CREDIT, read as
+ * the backend reads it. The API doesn't report it: `GET /api/credits` answers
+ * `{ credits }` with credits on or off, and the platform config reports only
+ * ENABLE_PLATFORM_PAYMENT. A local stack's backend takes the setting from
+ * backend/.env, which the Playwright config loads too, so `env` has it.
  */
-export async function creditsAreOn(page: Page) {
-  return (await getCreditTransactions(page)).length > 0;
+export function creditsAreOn(
+  env: Record<string, string | undefined> = process.env,
+) {
+  return /^(1|t|true|y|yes|on)$/i.test(env.ENABLE_CREDIT ?? "");
 }
 
 /**

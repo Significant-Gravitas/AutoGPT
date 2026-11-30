@@ -560,6 +560,10 @@ test.describe("schedules journey", () => {
       !isLocalStack(),
       "pinned to #17497, so it runs against a local stack only until that is fixed",
     );
+    test.skip(
+      !creditsAreOn(),
+      "credits are off on this stack (ENABLE_CREDIT), so no owner runs out of them",
+    );
 
     test(
       "is kept, and a fire skips its run without adding a failed task",
@@ -573,10 +577,6 @@ test.describe("schedules journey", () => {
         const owner = await provisionNewJourneyUser(page);
         const ownerID = owner.id;
         if (!ownerID) throw new Error(`no user id for ${owner.email}`);
-        test.skip(
-          !(await creditsAreOn(page)),
-          "credits are off on this stack (ENABLE_CREDIT), so no owner runs out of them",
-        );
         await page.goto("about:blank");
         const graphID = await createAgent(
           page,
@@ -647,8 +647,9 @@ test.describe("schedules journey", () => {
         // as a removed key's does, and its owner is told once, and still
         // once after the fire after it.
         const skipping = await readSchedule(page, { graphID }, schedule.id);
+        expect(skipping, "the schedule should still be kept").toBeDefined();
         expect(
-          skipping?.skipped_runs,
+          skipping!.skipped_runs,
           "the schedule should say its runs are skipped",
         ).toBeTruthy();
         await expect
@@ -662,7 +663,7 @@ test.describe("schedules journey", () => {
           page,
           { graphID },
           schedule.id,
-          skipping?.next_run_time ?? "",
+          skipping!.next_run_time,
         );
         expect(
           await tellings(ownerID),
