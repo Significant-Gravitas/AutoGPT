@@ -15,7 +15,7 @@ import {
 } from "recharts";
 import { useRouter } from "next/navigation";
 import { useId } from "react";
-import { axisText, getChartData } from "../helpers";
+import { axisText, getChartData, valueText } from "../helpers";
 
 // Hex throughout: recharts writes these as SVG attributes, where CSS variables
 // do not resolve (ds-colour-exempt.json). Series match CHART_LEGEND_CLASSES.
@@ -88,7 +88,7 @@ export function ChartCanvas({ block, hrefs }: Props) {
           tickFormatter={(value: number) => axisText(value, block.unit)}
           tick={{ fontSize: 11, fill: TICK_COLOR }}
         />
-        <Tooltip />
+        <Tooltip formatter={(value) => valueText(Number(value), block.unit)} />
         {annotation ? (
           <ReferenceLine
             x={annotation.x}
