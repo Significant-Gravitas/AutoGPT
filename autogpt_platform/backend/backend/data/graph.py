@@ -50,6 +50,7 @@ from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
 from backend.util.exceptions import (
+    BlockDisabledError,
     GraphInUseError,
     GraphNotAccessibleError,
     GraphNotInLibraryError,
@@ -759,6 +760,13 @@ class GraphModel(Graph, GraphMeta):
                 # still requiring credentials for the currently selected route.
                 block_required = node.block.input_schema.get_required_fields()
                 node_required_map[node.id] = False
+                # An MCP Tool step's credential is its server's, which often
+                # needs none. The step runs without one and says when its
+                # server wants one, so a run never has to name one.
+                credentials_optional = (
+                    node.credentials_optional
+                    or node.block.block_type == BlockType.MCP_TOOL
+                )
 
                 for (
                     field_name,
@@ -766,10 +774,7 @@ class GraphModel(Graph, GraphMeta):
                 ) in node.block.input_schema.get_credentials_fields_info().items():
                     discriminator = field_info.discriminator
                     if not discriminator:
-                        if (
-                            not node.credentials_optional
-                            and field_name in block_required
-                        ):
+                        if not credentials_optional and field_name in block_required:
                             node_required_map[node.id] = True
                         node_credential_data.append((field_info, (node.id, field_name)))
                         continue
@@ -816,7 +821,7 @@ class GraphModel(Graph, GraphMeta):
                                 "default"
                             )
                         )
-                    if not node.credentials_optional and (
+                    if not credentials_optional and (
                         field_name in block_required
                         or (
                             discriminator_is_linked
@@ -1108,8 +1113,9 @@ class GraphModel(Graph, GraphMeta):
                 raise ValueError(f"Invalid block {node.block_id} for node #{node.id}")
 
             if block.disabled:
-                raise ValueError(
-                    f"Block {node.block_id} is disabled and cannot be used in workflows"
+                raise BlockDisabledError(
+                    f"Block {node.block_id} is disabled and cannot be used in workflows",
+                    block_id=node.block_id,
                 )
 
             node_input_mask = (

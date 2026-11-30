@@ -79,26 +79,9 @@ export interface RouteRule {
   visitTimeoutMs?: number;
 }
 
-/**
- * An open bug that shows now and then on pages that are otherwise fine, with
- * no visit that shows it every time, so no test can pin it: CI accepts a
- * pinned test only if it fails every run. A group notes it on its pages with
- * an annotation, rather than fail on it.
- */
-export interface IntermittentBug {
-  issue: number;
-  what: string;
-  problem: RegExp;
-}
-
-export const INTERMITTENT_BUGS: IntermittentBug[] = [
-  {
-    issue: 16925,
-    what: "a page throws React error #418 (HTML) while it hydrates, now and then",
-    problem:
-      /Minified React error #418; visit https:\/\/react\.dev\/errors\/418\?args\[\]=HTML/,
-  },
-];
+// A bug no visit shows every time can't be pinned here: it goes in
+// INTERMITTENT_BUGS (intermittent-bugs.ts), with the pages it has been seen
+// on, where it is noted rather than failed on.
 
 // A problem as the crawl's phone check words it (phone-layout.ts), `rest`
 // following its "at <width> px wide ".
@@ -126,35 +109,22 @@ function cutOffByTheShell(controls: RegExp) {
 // selector.
 const SETTINGS_CUT_OFF = 17501;
 const ADMIN_CUT_OFF = 17502;
-const SEARCH_CHIPS = 17503;
-const MICROSOFT_SETUP_WIDE = 17504;
-export const NEW_WORKFLOW_WIDE = 17505;
-const EMPTY_LIBRARY_WIDE = 17506;
 const HOME_COMPOSER_WIDE = 17517;
 
 // The admin pages' filters, and their tables' row actions in every state a
-// row can be in, with the pager.
+// row can be in, with the pager. Which ones a page loses depends on its data:
+// Platform Costs' filter row wraps to the content's width, so with no cost
+// data yet its Path select is cut off too.
 const ADMIN_SHELL_CONTROLS: Record<string, RegExp> = {
   "/admin/diagnostics":
     /button\S* "Refresh"|button\[data-slot="button"\]|button\[data-slot="tabs-trigger"\] "[^"]+ \(\d+\)"/,
   "/admin/marketplace":
     /input\S* "Search agents by[^"]*"|button\S* "(Search|All|Preview|Download|Approve|Reject|Revoke|Previous|Next)"|a\S* "Preview"/,
   "/admin/platform-costs":
-    /input#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
+    /(input|select)#[\w-]+-(date|filter)( "[^"]*")?|button\S* "(Apply|Clear)"|input\S* "Rate for [^"]+"/,
   "/admin/spending":
     /input\S* "Search users by[^"]*"|button\S* "(Export CSV|Copilot Usage CSV|All|Rate Limits|Add Dollars|Previous|Next)"|button\[data-slot="button"\]/,
 };
-
-// The search results' filter chips, which push the page sideways.
-const SEARCH_CHIPS_PROBLEM = phoneProblem(
-  /(it scrolls sideways to \d+ px: |its )button\S* "(All|Experts|Workflows|Skills|Creators) \d+" (reaches \d+ px$|is cut off on the right, by the screen: )/,
-);
-
-// The setup page's column, as wide as its longest command line, and the
-// links past the screen's edge in it.
-const MICROSOFT_SETUP_PROBLEM = phoneProblem(
-  /(it scrolls sideways to \d+ px: main\S* "Set up Microsoft 365[^"]*" reaches \d+ px$|its a\S* "(Microsoft's guide|Return to connections)" is cut off on the right, by the screen: )/,
-);
 
 export const KNOWN_BUGS: KnownBug[] = [
   {
@@ -189,44 +159,6 @@ export const KNOWN_BUGS: KnownBug[] = [
       atPhoneWidth: true,
     }),
   ),
-  ...(["visitor", "user"] as const).flatMap((who): KnownBug[] => [
-    {
-      route: "/marketplace/search",
-      issue: SEARCH_CHIPS,
-      who,
-      what: "on a phone, the search results' filter chips run off the screen and the page scrolls sideways",
-      problem: SEARCH_CHIPS_PROBLEM,
-      atPhoneWidth: true,
-    },
-    {
-      route: "/microsoft-setup",
-      issue: MICROSOFT_SETUP_WIDE,
-      who,
-      what: "on a phone, a long command makes the Microsoft 365 setup page scroll sideways",
-      problem: MICROSOFT_SETUP_PROBLEM,
-      atPhoneWidth: true,
-    },
-  ]),
-  {
-    route: "/library/agents/[id]",
-    issue: NEW_WORKFLOW_WIDE,
-    who: "user",
-    what: "on a phone, a new workflow's page scrolls sideways: its buttons don't fit",
-    problem: phoneProblem(
-      /(it scrolls sideways to \d+ px: div\S* "Ready to get started\?[^"]*" reaches \d+ px$|its button\S* "(Setup your task|Edit workflow|Export workflow to file|Delete workflow)" is cut off on the right, by the screen: )/,
-    ),
-    atPhoneWidth: true,
-  },
-  {
-    route: "/library",
-    issue: EMPTY_LIBRARY_WIDE,
-    who: "user",
-    what: "on a phone, the empty Library's picture makes the page scroll sideways",
-    problem: phoneProblem(
-      /it scrolls sideways to \d+ px: div in div\S* "Your library is empty[^"]*" reaches \d+ px$/,
-    ),
-    atPhoneWidth: true,
-  },
   {
     route: "/home",
     issue: HOME_COMPOSER_WIDE,

@@ -46,6 +46,8 @@ export function HeldValue({
     if (!(await write())) return;
     setChosen(true);
     setOpen(false);
+    // The write's refetch can remove this dot first, and the close hook with it.
+    onChosen();
   }
 
   return (
@@ -77,9 +79,7 @@ export function HeldValue({
         aria-label={`Newer ${label}`}
         className="w-80 max-w-[calc(100vw-1.5rem)]"
         onCloseAutoFocus={(e) => {
-          if (!chosen) return;
-          e.preventDefault();
-          onChosen();
+          if (chosen) e.preventDefault();
         }}
       >
         <HeldValueBody

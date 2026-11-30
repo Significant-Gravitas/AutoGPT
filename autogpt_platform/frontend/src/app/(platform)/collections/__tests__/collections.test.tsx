@@ -104,6 +104,17 @@ const COLUMNS = COLLECTION.fields.map((f) => ({
 }));
 
 function serve(writes: { method: string; url: string; body: unknown }[]) {
+  // A choice clears the held value, so the refetch after it unmounts the dot.
+  let kickoff = KICKOFF;
+  function chosen(due: string) {
+    kickoff = {
+      ...KICKOFF,
+      values: { ...KICKOFF.values, due },
+      pending: {},
+      pending_from: {},
+    };
+    return HttpResponse.json(kickoff);
+  }
   async function record(request: Request) {
     const body = ["DELETE", "GET"].includes(request.method)
       ? null
@@ -120,9 +131,9 @@ function serve(writes: { method: string; url: string; body: unknown }[]) {
         return HttpResponse.json({ rows: [], total: 0, waiting: 0 });
       }
       return HttpResponse.json({
-        rows: [QUOTE, KICKOFF],
+        rows: [QUOTE, kickoff],
         total: 2,
-        waiting: 1,
+        waiting: Object.keys(kickoff.pending ?? {}).length,
       });
     }),
     http.patch(`${BASE}/rows/:rowID`, async ({ request }) => {
@@ -135,11 +146,11 @@ function serve(writes: { method: string; url: string; body: unknown }[]) {
     }),
     http.post(`${BASE}/rows/:rowID/accept`, async ({ request }) => {
       await record(request);
-      return HttpResponse.json(KICKOFF);
+      return chosen("2026-12-04");
     }),
     http.post(`${BASE}/rows/:rowID/keep`, async ({ request }) => {
       await record(request);
-      return HttpResponse.json(KICKOFF);
+      return chosen("2026-12-03");
     }),
     http.delete(`${BASE}/rows/:rowID`, async ({ request }) => {
       await record(request);
