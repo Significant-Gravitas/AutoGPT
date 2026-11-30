@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { decodeArtifactText } from "../decodeArtifactText";
 
-function toArrayBuffer(bytes: number[]): ArrayBuffer {
-  return new Uint8Array(bytes).buffer;
+function fromHex(hex: string): ArrayBuffer {
+  const pairs = hex.match(/../g) ?? [];
+  return new Uint8Array(pairs.map((pair) => parseInt(pair, 16))).buffer;
 }
 
 describe("decodeArtifactText", () => {
@@ -14,23 +15,19 @@ describe("decodeArtifactText", () => {
     const plain = new TextEncoder().encode("Zoë Ngata,€21.50").buffer;
     expect(decodeArtifactText(plain)).toBe("Zoë Ngata,€21.50");
 
-    const bom = toArrayBuffer([
-      0xef, 0xbb, 0xbf,
-      ...new TextEncoder().encode("Employee,Note\r\nZoë,Café\r\n"),
-    ]);
+    const encoded = new TextEncoder().encode("Employee,Note\r\nZoë,Café\r\n");
+    const bom = new Uint8Array([0xef, 0xbb, 0xbf, ...encoded]).buffer;
     expect(decodeArtifactText(bom)).toBe("Employee,Note\r\nZoë,Café\r\n");
   });
 
   it("falls back to Windows-1252 when bytes are not valid UTF-8", () => {
     // "Zoë Ngata,8,€21.50,Café break,José,O’Brien" in Windows-1252:
     // ë = 0xeb, € = 0x80, é = 0xe9, ’ = 0x92
-    const bytes = [
-      0x5a, 0x6f, 0xeb, 0x20, 0x4e, 0x67, 0x61, 0x74, 0x61, 0x2c, 0x38, 0x2c,
-      0x80, 0x32, 0x31, 0x2e, 0x35, 0x30, 0x2c, 0x43, 0x61, 0x66, 0xe9, 0x20,
-      0x62, 0x72, 0x65, 0x61, 0x6b, 0x2c, 0x4a, 0x6f, 0x73, 0xe9, 0x2c, 0x4f,
-      0x92, 0x42, 0x72, 0x69, 0x65, 0x6e,
-    ];
-    const decoded = decodeArtifactText(toArrayBuffer(bytes));
+    const buffer = fromHex(
+      "5a6feb204e676174612c382c8032312e35302c436166e920" +
+        "627265616b2c4a6f73e92c4f92427269656e",
+    );
+    const decoded = decodeArtifactText(buffer);
     expect(decoded).toBe("Zoë Ngata,8,€21.50,Café break,José,O’Brien");
     expect(decoded).not.toContain("\ufffd");
   });
@@ -42,7 +39,7 @@ describe("decodeArtifactText", () => {
       const code = text.charCodeAt(i);
       bytes.push(code & 0xff, (code >> 8) & 0xff);
     }
-    const decoded = decodeArtifactText(toArrayBuffer(bytes));
+    const decoded = decodeArtifactText(new Uint8Array(bytes).buffer);
     expect(decoded).toBe(text);
     expect(decoded).not.toContain("\ufffd");
   });
@@ -54,7 +51,7 @@ describe("decodeArtifactText", () => {
       const code = text.charCodeAt(i);
       bytes.push((code >> 8) & 0xff, code & 0xff);
     }
-    const decoded = decodeArtifactText(toArrayBuffer(bytes));
+    const decoded = decodeArtifactText(new Uint8Array(bytes).buffer);
     expect(decoded).toBe(text);
     expect(decoded).not.toContain("\ufffd");
   });
