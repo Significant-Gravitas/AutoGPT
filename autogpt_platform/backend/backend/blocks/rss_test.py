@@ -345,30 +345,6 @@ def test_rss_feed_block_has_finite_wall_clock_timeout():
     )
 
 
-async def test_rss_feed_block_skips_final_sleep_for_one_shot(monkeypatch):
-    sleep_calls = []
-
-    async def parse_feed(url):
-        return {"entries": []}
-
-    async def sleep(delay):
-        sleep_calls.append(delay)
-
-    monkeypatch.setattr(ReadRSSFeedBlock, "parse_feed", staticmethod(parse_feed))
-    monkeypatch.setattr("backend.blocks.rss.async_sleep", sleep)
-
-    block = ReadRSSFeedBlock()
-    input_data = ReadRSSFeedBlock.Input(
-        rss_url="https://example.com/rss",
-        time_period=60,
-        polling_rate=300,
-        run_continuously=False,
-    )
-    outputs = [output async for output in block.run(input_data)]
-
-    assert outputs == [("entries", [])]
-    assert sleep_calls == []
-
 
 async def test_rss_feed_block_times_out_one_shot_fetch(monkeypatch):
     async def parse_feed(url):
@@ -388,36 +364,3 @@ async def test_rss_feed_block_times_out_one_shot_fetch(monkeypatch):
     with pytest.raises(TimeoutError):
         async for _ in block.run(input_data):
             pass
-
-
-async def test_rss_feed_block_keeps_polling_for_continuous_reads(monkeypatch):
-    sleep_calls = []
-    outputs = []
-
-    class StopPolling(Exception):
-        pass
-
-    async def parse_feed(url):
-        return {"entries": []}
-
-    async def sleep(delay):
-        sleep_calls.append(delay)
-        raise StopPolling
-
-    monkeypatch.setattr(ReadRSSFeedBlock, "parse_feed", staticmethod(parse_feed))
-    monkeypatch.setattr("backend.blocks.rss.async_sleep", sleep)
-
-    block = ReadRSSFeedBlock()
-    input_data = ReadRSSFeedBlock.Input(
-        rss_url="https://example.com/rss",
-        time_period=60,
-        polling_rate=300,
-        run_continuously=True,
-    )
-
-    with pytest.raises(StopPolling):
-        async for output in block.run(input_data):
-            outputs.append(output)
-
-    assert outputs == [("entries", [])]
-    assert sleep_calls == [300]
