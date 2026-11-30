@@ -30,8 +30,8 @@ packages. There is nothing to add, and no environment that packages could
 be added to: go on to [Then, for either](#then-for-either).
 
 Should the driver go missing from the install, `doctor` and the shim's
-errors say to install the local executor again. Run the setup card's
-command: it puts the install back in place.
+errors say to install the download again. Run the setup card's command: it
+puts the install back in place.
 
 On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
 Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
