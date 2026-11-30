@@ -163,7 +163,9 @@ describe("the folder dialog with more than one computer", () => {
 
     expect(await screen.findByText("Connect a Computer")).toBeDefined();
     expect(
-      screen.getByText(/^curl -fsSL '.+\/local-pc\/install\.sh' \| sh$/),
+      screen.getByText(
+        /^curl -fsSL --max-redirs 0 '.+\/local-pc\/install\.sh' \| sh$/,
+      ),
     ).toBeDefined();
     expect(connectAnother.getAttribute("aria-expanded")).toBe("true");
     // The chosen computer's folders stay in reach beside the steps.

@@ -3,8 +3,11 @@
 #
 #     curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
 #
-# (The setup card shows it with the deployment's address, and without --proto
-# and --tlsv1.2 only for an address on this computer itself over plain HTTP.)
+# The setup card shows it with the deployment's address. For an address on
+# this computer itself over plain HTTP, which --proto and --tlsv1.2 would
+# refuse, the card's command follows no redirect instead:
+#
+#     curl -fsSL --max-redirs 0 '<your AutoGPT address>/local-pc/install.sh' | sh
 #
 # Nothing has to be installed first, not even a Python. The script downloads
 # one release of the executor for this computer: a folder that holds the

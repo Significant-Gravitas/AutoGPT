@@ -14,10 +14,13 @@ function installCommandsFrom(frontendOrigin: string) {
   const script = new URL("/local-pc/install.sh", page).toString();
   const powerShellScript = new URL("/local-pc/install.ps1", page).toString();
   // -L follows a redirect to plain HTTP too, unless curl is held to HTTPS.
+  // Over plain HTTP from this computer it can't be, so it follows none:
+  // --max-redirs 0 fails at a redirect, where leaving -L out would pipe the
+  // redirect's empty body to sh and say nothing.
   const curl =
     page.protocol === "https:"
       ? "curl --proto '=https' --tlsv1.2 -fsSL"
-      : "curl -fsSL";
+      : "curl -fsSL --max-redirs 0";
   // Windows PowerShell follows a redirect to plain HTTP, and irm has no way
   // to hold it to HTTPS: the deployment serves the script itself, so none is
   // followed.

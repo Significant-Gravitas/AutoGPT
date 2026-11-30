@@ -358,7 +358,9 @@ describe("ExecutionTargetPicker", () => {
     const origin = window.location.origin;
     expect(screen.getByText("macOS or Linux")).toBeDefined();
     expect(
-      screen.getByText(`curl -fsSL '${origin}/local-pc/install.sh' | sh`),
+      screen.getByText(
+        `curl -fsSL --max-redirs 0 '${origin}/local-pc/install.sh' | sh`,
+      ),
     ).toBeDefined();
     expect(screen.getByText("Windows (PowerShell)")).toBeDefined();
     expect(

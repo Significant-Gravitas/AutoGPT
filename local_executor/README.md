@@ -58,11 +58,12 @@ keeps curl from following a redirect to plain HTTP, and
 `-MaximumRedirection 0` keeps `irm` from following any redirect, which
 Windows PowerShell would follow to plain HTTP too. For a deployment you
 open at this computer's own address over HTTP (`http://localhost:3000`,
-say), leave curl's two options out, as the card does: with them curl
-refuses that address.
+say), curl's two options give way to `--max-redirs 0`, as on the card:
+with them curl refuses that address, and without them it would follow a
+redirect anywhere, so it is told to follow none.
 
 ```bash
-curl -fsSL 'http://localhost:3000/local-pc/install.sh' | sh
+curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | sh
 ```
 
 The script does four things:
@@ -127,7 +128,7 @@ script prints the SHA-256 of what it installed. It takes a file on this
 computer and never an address, and it is no setting of the shim itself.
 
 ```bash
-curl -fsSL 'http://localhost:3000/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_ARCHIVE="$PWD/dist/autogpt-shim-<version>-<target>.tar.gz" sh
+curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_ARCHIVE="$PWD/dist/autogpt-shim-<version>-<target>.tar.gz" sh
 ```
 
 ```powershell

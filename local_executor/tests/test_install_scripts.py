@@ -347,6 +347,9 @@ _DOCUMENTS = [
 _UNIX_COMMAND = (
     "curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh"
 )
+# For an address on this computer itself over plain HTTP, which curl can't
+# be held to HTTPS for: it follows no redirect.
+_LOOPBACK_COMMAND = "curl -fsSL --max-redirs 0 '<your AutoGPT address>/local-pc/install.sh' | sh"
 _WINDOWS_COMMAND = "irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex"
 
 
@@ -371,6 +374,13 @@ def test_the_readme_gives_both_commands_and_the_manual_way() -> None:
     assert _WINDOWS_COMMAND in install
     assert _UNIX_COMMAND in _text(INSTALL_SH)
     assert _WINDOWS_COMMAND in _text(INSTALL_PS1)
+    # And as the card shows curl's for an address on this computer over
+    # plain HTTP, with such an address in the README's.
+    assert _LOOPBACK_COMMAND.replace("<your AutoGPT address>", "http://localhost:3000") in install
+    assert _LOOPBACK_COMMAND in _text(INSTALL_SH)
+    assert not re.search(
+        r"curl -fsSL '", readme + _text(INSTALL_SH)
+    ), "a curl command for the script that neither holds curl to HTTPS nor stops it at a redirect"
     assert _PIPX_SOURCE.search(install)
     # The scripts send a person here when they can't install.
     assert "### With pipx" in install
@@ -387,13 +397,13 @@ def test_the_setup_card_the_proof_and_the_readme_give_one_command() -> None:
     address = "<your AutoGPT address>"
 
     # The proof's address is on this computer over plain HTTP, for which
-    # the card leaves curl's two HTTPS options out.
-    assert proof.card_command(address, powershell=False) == _UNIX_COMMAND.replace(
-        "curl --proto '=https' --tlsv1.2 -fsSL", "curl -fsSL"
-    )
+    # the card leaves curl's two HTTPS options out and has it follow no
+    # redirect.
+    assert proof.card_command(address, powershell=False) == _LOOPBACK_COMMAND
     assert proof.card_command(address, powershell=True) == _WINDOWS_COMMAND
     assert "\"curl --proto '=https' --tlsv1.2 -fsSL\"" in card
-    assert '"curl -fsSL"' in card
+    assert '"curl -fsSL --max-redirs 0"' in card
+    assert '"curl -fsSL"' not in card
     assert "`${curl} ${shellArgument(script)} | sh`" in card
     assert "`irm -MaximumRedirection 0 ${shellArgument(powerShellScript)} | iex`" in card
 

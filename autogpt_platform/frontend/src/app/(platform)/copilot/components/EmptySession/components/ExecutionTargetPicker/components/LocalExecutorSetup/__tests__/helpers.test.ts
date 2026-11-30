@@ -45,10 +45,10 @@ describe("localExecutorDeployment", () => {
     "http://127.0.0.1:3000",
     "http://[::1]:3000",
   ])(
-    "installs over plain HTTP from this computer's own address %s",
+    "installs over plain HTTP from this computer's own address %s, following no redirect",
     (origin) => {
       expect(localExecutorDeployment("/api", origin).installCommands).toEqual({
-        unix: `curl -fsSL '${origin}/local-pc/install.sh' | sh`,
+        unix: `curl -fsSL --max-redirs 0 '${origin}/local-pc/install.sh' | sh`,
         powerShell: `irm -MaximumRedirection 0 '${origin}/local-pc/install.ps1' | iex`,
       });
     },

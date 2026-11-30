@@ -165,13 +165,13 @@ def served_changed(change: Callable[[str], str]) -> Iterator[str]:
 def card_command(address: str, *options: str, powershell: bool = WINDOWS) -> str:
     """The setup card's command for this OS (LocalExecutorSetup/helpers.ts),
     as the card gives it for an address on this computer over plain HTTP,
-    which the one served here is. For an HTTPS address the card also holds
-    curl to HTTPS; prove_curl_is_held_to_https checks this computer's curl
-    honours that."""
+    which the one served here is: curl follows no redirect, as irm follows
+    none. For an HTTPS address the card holds curl to HTTPS instead;
+    prove_curl_is_held_to_https checks this computer's curl honours that."""
     if powershell:
         return f"irm -MaximumRedirection 0 '{address}/local-pc/install.ps1' | iex"
     shell = " ".join(["sh", "-s", "--", *options]) if options else "sh"
-    return f"curl -fsSL '{address}/local-pc/install.sh' | {shell}"
+    return f"curl -fsSL --max-redirs 0 '{address}/local-pc/install.sh' | {shell}"
 
 
 def run(
@@ -716,18 +716,44 @@ def prove_curl_is_held_to_https(address: str, terminal: Terminal) -> None:
 
 
 def prove_no_redirect_is_followed(
-    address: str, terminal: Terminal, build: Build, scratch: Path
+    public: Served, terminal: Terminal, build: Build, scratch: Path
 ) -> None:
-    """Windows PowerShell follows a redirect from HTTPS to plain HTTP, so
-    the card's command tells irm to follow none: a deployment serves the
-    script itself. Here the address answers with a redirect to the script,
-    which would install if it were followed."""
-    for host in POWERSHELLS:
+    """Windows PowerShell follows a redirect from HTTPS to plain HTTP, and
+    so does curl unless it is held to HTTPS, which it can't be for an
+    address on this computer over plain HTTP. So the card's command tells
+    each to follow none: a deployment serves the script itself. Here the
+    address answers with a redirect to the script, which would install if
+    it were followed."""
+    script = f"/{SCRIPT}"
+    for host in POWERSHELLS if WINDOWS else ("sh",):
         with stage(f"The card's command follows no redirect ({host})"):
             fresh = Install(terminal.at_home(scratch / f"redirected-{host.split('.')[0]}"))
-            fresh.terminal.having(**{ARCHIVE_SETTING: str(build.archive)}).install(
-                address, host=host, path="/redirect"
+            given = fresh.terminal.having(**{ARCHIVE_SETTING: str(build.archive)})
+            # The control: the same client, sent to the script itself,
+            # reaches this server. One that reached nothing would ask for
+            # no redirect's destination either.
+            fetch = card_command(public.address).rsplit(" | ", 1)[0]
+            before = public.asked.count(script)
+            given.run_line(f"{fetch} | Out-Null" if WINDOWS else f"{fetch} >/dev/null", host=host)
+            expect(
+                public.asked.count(script) == before + 1,
+                f"sent to the script itself, the command's client fetches it ({script})",
             )
+            redirect = f"/redirect{script}"
+            asked_before = public.asked.count(redirect)
+            _status, said = given.install(public.address, host=host, path="/redirect")
+            expect(
+                public.asked.count(redirect) == asked_before + 1,
+                f"sent to a redirect, it asks for it ({redirect})",
+            )
+            expect(
+                public.asked.count(script) == before + 1,
+                "and does not ask for where the redirect leads",
+            )
+            if not WINDOWS:
+                # curl's own exit status is lost to the pipe, so what it
+                # prints is how a person learns why nothing was installed.
+                expect("curl: (47)" in said, "curl says it was given a redirect to follow")
             fresh.expect_nothing()
 
 
@@ -1188,7 +1214,8 @@ def scrubbed(env: dict[str, str]) -> dict[str, str]:
     return kept
 
 
-def prove_build(address: str, archive: Path, scratch: Path) -> None:
+def prove_build(public: Served, archive: Path, scratch: Path) -> None:
+    address = public.address
     own_home, at_home, folder, marker = hostile_environment(scratch)
     terminal = Terminal(scrubbed(at_home), folder)
     install = Install(terminal)
@@ -1205,9 +1232,8 @@ def prove_build(address: str, archive: Path, scratch: Path) -> None:
 
     # The account's own home folder, with the same traps for a Python.
     own = Terminal(scrubbed(own_home), folder)
-    if WINDOWS:
-        prove_no_redirect_is_followed(address, terminal, first, scratch)
-    else:
+    prove_no_redirect_is_followed(public, terminal, first, scratch)
+    if not WINDOWS:
         prove_curl_is_held_to_https(address, terminal)
     had = prove_first_install(address, install, first)
     prove_packaged(install, first, own)
@@ -1339,7 +1365,7 @@ def main() -> None:
         if arguments.pinned:
             prove_pinned(public.address, scratch)
         else:
-            prove_build(public.address, arguments.archive, scratch)
+            prove_build(public, arguments.archive, scratch)
     print("\nPROVED", flush=True)
 
 
