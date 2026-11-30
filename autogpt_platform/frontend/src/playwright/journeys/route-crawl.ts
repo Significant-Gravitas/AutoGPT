@@ -146,10 +146,11 @@ const TITLE_TIMEOUT_MS = 5_000;
 const TITLE_DEADLINE_MARGIN_MS = 1_000;
 const POLL_MS = 150;
 // The phone check settles the page again, its API wait capped shorter, then
-// reads its layout and, when that's wrong, takes a screenshot. Its waits end
-// by its visit's deadline, keeping PHONE_READ_RESERVE_MS back for the read
-// and the screenshot, so a slow page never times out on it; a visit with
-// less than PHONE_CHECK_MIN_MS of its time left skips it, with a note.
+// reads its layout once what the resize set moving has stopped and, when
+// that's wrong, takes a screenshot. Its waits end by its visit's deadline,
+// keeping PHONE_READ_RESERVE_MS back for the read and the screenshot, so a
+// slow page never times out on it; a visit with less than PHONE_CHECK_MIN_MS
+// of its time left skips it, with a note.
 const PHONE_API_SETTLE_TIMEOUT_MS = 4_000;
 const PHONE_CHECK_MIN_MS = 5_000;
 const PHONE_READ_RESERVE_MS = 3_000;
@@ -568,13 +569,20 @@ async function checkAtPhoneWidth(
     return { problems: [], phoneMs: null };
   }
   await page.setViewportSize(PHONE_VIEWPORT);
+  const giveUpAt = deadline - PHONE_READ_RESERVE_MS;
   await settle(page, requests, {
     quietFrom: started,
     apiTimeout: PHONE_API_SETTLE_TIMEOUT_MS,
-    giveUpAt: deadline - PHONE_READ_RESERVE_MS,
+    giveUpAt,
   });
+  // The read waits for what the resize set moving to come to rest, by the
+  // time the waits above end too.
+  const settleTimeout = Math.max(
+    0,
+    Math.min(PHONE_READ_OPTIONS.settleTimeout, giveUpAt - Date.now()),
+  );
   const problems = await page
-    .evaluate(readPhoneLayout, PHONE_READ_OPTIONS)
+    .evaluate(readPhoneLayout, { ...PHONE_READ_OPTIONS, settleTimeout })
     .then(
       (layout) => phoneLayoutProblems(layout),
       (error) => [
