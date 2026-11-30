@@ -121,6 +121,16 @@ describe("transcribe route", () => {
     );
   });
 
+  it("asks OpenAI for gpt-transcribe when no model is configured", async () => {
+    process.env.OPENAI_API_KEY = "openai-token";
+    const fetchMock = stubOkFetch();
+
+    await POST(makeAudioRequest());
+
+    const fetchInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect((fetchInit.body as FormData).get("model")).toBe("gpt-transcribe");
+  });
+
   it("does not send the OpenAI API key to a custom transcription endpoint", async () => {
     process.env.TRANSCRIPTION_API_BASE_URL = "http://funasr.local:8000/v1";
     process.env.OPENAI_API_KEY = "openai-token-for-other-features";

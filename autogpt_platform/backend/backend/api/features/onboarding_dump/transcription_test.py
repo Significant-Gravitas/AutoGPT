@@ -70,6 +70,39 @@ def test_stitch_does_not_collapse_a_repeat_longer_than_the_overlap_window():
 
 
 @pytest.mark.asyncio
+async def test_transcribe_asks_for_gpt_transcribe(mocker: MockerFixture):
+    create = AsyncMock(return_value=MagicMock(text="hello there"))
+    stt = MagicMock()
+    stt.audio.transcriptions.create = create
+    mocker.patch.object(transcription, "get_stt_client", return_value=stt)
+
+    result = await transcription.transcribe(b"opus", "dump.webm")
+
+    assert create.await_args is not None
+    assert create.await_args.kwargs["model"] == "gpt-transcribe"
+    assert result.model == "gpt-transcribe"
+
+
+@pytest.mark.asyncio
+async def test_a_failing_transcription_never_tries_a_retired_model(
+    mocker: MockerFixture,
+):
+    # whisper-1, gpt-4o-transcribe and gpt-4o-mini-transcribe all shut down
+    # on 2027-02-26, so falling back to one only adds failing retries.
+    mocker.patch.object(transcription, "sleep", new=AsyncMock())
+    create = AsyncMock(side_effect=RuntimeError("everything is down"))
+    stt = MagicMock()
+    stt.audio.transcriptions.create = create
+    mocker.patch.object(transcription, "get_stt_client", return_value=stt)
+
+    with pytest.raises(transcription.TranscriptionFailedError):
+        await transcription.transcribe(b"opus", "dump.webm")
+
+    sent = [call.kwargs["model"] for call in create.await_args_list]
+    assert sent == ["gpt-transcribe"] * transcription.MAX_ATTEMPTS
+
+
+@pytest.mark.asyncio
 async def test_transcribe_falls_back_to_whisper_after_the_primary_exhausts_retries(
     mocker: MockerFixture,
 ):
