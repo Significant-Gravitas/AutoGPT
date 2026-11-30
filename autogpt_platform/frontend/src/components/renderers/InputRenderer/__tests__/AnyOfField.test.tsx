@@ -150,14 +150,6 @@ describe("anyOf through the real InputRenderer registry", () => {
     expect(screen.queryByRole("button", { name: /^add item$/i })).toBeNull();
   });
 
-  it("characterizes the inherited null-member failure before anyOf field rendering", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const property: RJSFSchema = JSON.parse(
-      '{"anyOf":[{"type":"string"},null]}',
-    );
-    expect(() => renderInput(property, {})).toThrow(/properties/);
-  });
-
   it("selects array for untyped inputs storing numbers without joining as a string", () => {
     const onChange = renderInput({}, [1, 2]);
     expect(
@@ -190,5 +182,13 @@ describe("anyOf through the real InputRenderer registry", () => {
     const fields = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
     expect(fields.map((field) => JSON.parse(field.value))).toEqual(value);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("characterizes the inherited null-member failure before anyOf field rendering", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const property: RJSFSchema = JSON.parse(
+      '{"anyOf":[{"type":"string"},null]}',
+    );
+    expect(() => renderInput(property, {})).toThrow(/properties/);
   });
 });
