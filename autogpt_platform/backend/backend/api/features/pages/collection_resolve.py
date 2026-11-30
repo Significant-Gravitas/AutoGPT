@@ -1,6 +1,7 @@
 """Collection sections resolved for the page's owner, through their row source."""
 
 import asyncio
+import unicodedata
 from datetime import date
 from typing import Any
 
@@ -376,8 +377,11 @@ def _number_text(value: float | None, field: CollectionField | None, op: str) ->
 
 
 def _with_unit(text: str, unit: Any) -> str:
+    """ "$1,200", "40%", "12 kg": a currency sign goes first, any other sign last."""
     if not unit:
         return text
-    return (
-        f"{unit}{text}" if len(unit) == 1 and not unit.isalnum() else f"{text} {unit}"
-    )
+    if len(unit) == 1 and unicodedata.category(unit) == "Sc":
+        return f"{unit}{text}"
+    if len(unit) == 1 and not unit.isalnum():
+        return f"{text}{unit}"
+    return f"{text} {unit}"

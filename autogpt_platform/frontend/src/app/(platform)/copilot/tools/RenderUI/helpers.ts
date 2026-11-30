@@ -4,6 +4,7 @@ import { ResponseType } from "@/app/api/__generated__/models/responseType";
 import type { UIBlocksResponse } from "@/app/api/__generated__/models/uIBlocksResponse";
 import type { Tone } from "@/components/styles/tones";
 import type { ToolUIPart } from "ai";
+import { withUnit } from "@/lib/number-unit";
 
 export const RENDER_UI_PART_TYPE = "tool-render_ui";
 
@@ -101,6 +102,20 @@ export function getChartData(block: ChartBlock) {
       ]),
     ),
   }));
+}
+
+const COMPACT = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+/** A y-axis tick short enough for the axis's width: "$10K", "7.5K", "40%". */
+export function axisText(value: number, unit: string | null | undefined) {
+  const text =
+    Math.abs(value) >= 1000
+      ? COMPACT.format(value)
+      : value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return withUnit(text, unit);
 }
 
 // A number, money or a percentage, optionally signed: "1,240", "$3.5k", "-12%".
