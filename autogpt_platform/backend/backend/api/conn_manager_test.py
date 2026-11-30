@@ -2369,6 +2369,85 @@ async def test_a_stream_whose_close_outlasts_a_cancel_stays_for_the_disconnect(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["unsubscribe", "unsubscribe-cancelled", "slow-client"]
+)
+async def test_a_streams_slot_comes_back_exactly_once(
+    connection_manager: ConnectionManager,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    """Issue #16967's rule: however a stream ends (its last channel dropped,
+    that close cut short by a cancel, its client falling behind), its slot
+    on the shard, and in the user's count there, comes back exactly once by
+    the time its socket is gone. Another of the user's sockets holds a
+    stream on the same shard throughout, so a second release shows as a
+    count below one, and a missing one as two."""
+    monkeypatch.setattr("backend.data.sharded_pubsub._CLOSE_WAIT_S", 0.05)
+    monkeypatch.setattr("backend.api.ws_outbox.MAX_QUEUED_EVENTS", 1)
+    shard = ("redis", 1)
+    ws: AsyncMock = AsyncMock(spec=WebSocket)
+    client = _StuckClient(ws)
+    witness: AsyncMock = AsyncMock(spec=WebSocket)
+    for socket in (ws, witness):
+        await connection_manager.subscribe_graph_execs(
+            user_id="user-1", graph_id="graph-a", websocket=socket
+        )
+
+    def held() -> tuple[int, int]:
+        return (
+            connection_manager._streams_per_shard[shard],
+            connection_manager._user_streams[("user-1", shard)],
+        )
+
+    assert held() == (2, 2)
+    release = asyncio.Event()
+    unsubscribing: asyncio.Task[str | None] | None = None
+    try:
+        if path == "unsubscribe":
+            await connection_manager.unsubscribe_graph_execs(
+                user_id="user-1", graph_id="graph-a", websocket=ws
+            )
+            assert held() == (1, 1)
+        elif path == "unsubscribe-cancelled":
+            pubsub, _ = _fakes_of(connection_manager._ws_streams[ws][shard])
+            waiting, release = _close_that_waits(pubsub)
+            unsubscribing = asyncio.create_task(
+                connection_manager.unsubscribe_graph_execs(
+                    user_id="user-1", graph_id="graph-a", websocket=ws
+                )
+            )
+            async with asyncio.timeout(_HANG_SECONDS):
+                await waiting.wait()
+            unsubscribing.cancel()
+            async with asyncio.timeout(_HANG_SECONDS):
+                await asyncio.wait([unsubscribing])
+            # Its close still running, the stream keeps its slot.
+            assert held() == (2, 2)
+            release.set()
+        else:
+            await _fall_behind(connection_manager, fake_redis, ws, client)
+            closer = connection_manager._outboxes[ws]._closer
+            assert closer is not None
+            async with asyncio.timeout(_HANG_SECONDS):
+                await asyncio.wait([closer])
+            ws.close.assert_awaited_once()
+
+        async with asyncio.timeout(_HANG_SECONDS):
+            await connection_manager.disconnect_socket(ws, user_id="user-1")
+        assert held() == (1, 1)
+        async with asyncio.timeout(_HANG_SECONDS):
+            await connection_manager.disconnect_socket(witness, user_id="user-1")
+        assert not connection_manager._streams_per_shard
+        assert not connection_manager._user_streams
+    finally:
+        release.set()
+        client.reading.set()
+        await _join(unsubscribing)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("close", ["ends", "outlasts-the-wait"])
 async def test_a_disconnect_cancelled_while_a_stream_closes_closes_every_client(
     connection_manager: ConnectionManager,
