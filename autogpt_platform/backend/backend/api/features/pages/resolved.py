@@ -241,6 +241,8 @@ class PageCollectionTable(_CollectionSourced):
     next_cursor: str | None = Field(
         default=None, description="Where the rows route's next page starts."
     )
+    # Held values across the section's rows, in any field.
+    waiting: int = 0
     filter: list[Condition] = Field(default_factory=list)
     sort: Sort | None = None
     read_only: bool

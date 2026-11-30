@@ -150,12 +150,28 @@ class LinkRef(BaseModel):
     title: str
 
 
+class HeldFrom(BaseModel):
+    """Who wrote a held value and when, with the name to show for them."""
+
+    writer: Writer
+    at: datetime
+    # The run or chat that wrote it, and the library entry the run opens under.
+    run_id: str | None = None
+    session_id: str | None = None
+    library_agent_id: str | None = None
+    writer_name: str | None = None
+    # A held link value by its rows' titles; the value itself holds their ids.
+    titles: list[str] | None = None
+
+
 class CollectionRowRecord(BaseModel):
     id: str
     key: str | None = None
     values: dict[str, Any]
     # Newer automated values held back over a person's edit, by field.
     pending: dict[str, Any] = Field(default_factory=dict)
+    # Where each held value came from; absent for one held before it was recorded.
+    pending_from: dict[str, HeldFrom] = Field(default_factory=dict)
     manual_fields: list[str] = Field(default_factory=list)
     written_by: Writer
     revision: int
@@ -168,7 +184,14 @@ class CollectionRowRecord(BaseModel):
 
 
 ChangeKind = Literal[
-    "created", "changed", "held", "accepted", "link_cleared", "deleted", "rule_ran"
+    "created",
+    "changed",
+    "held",
+    "accepted",
+    "kept",
+    "link_cleared",
+    "deleted",
+    "rule_ran",
 ]
 
 
@@ -202,8 +225,9 @@ class RowChange(BaseModel):
     changes: dict[str, FieldChange] = Field(default_factory=dict)
     # On a rule_ran record: the rule, the workflow it ran and the run.
     ran: RuleRan | None = None
-    # The run that made the change, and the library entry its page is under.
+    # The run or chat that made the change, and the library entry the run opens under.
     run_id: str | None = None
+    session_id: str | None = None
     library_agent_id: str | None = None
 
 
@@ -270,6 +294,8 @@ class RowQuery(BaseModel):
     search: str | None = Field(default=None, max_length=200)
     # Field -> options, from the chips a person flips; ORed within a field.
     chips: dict[str, list[Option]] = Field(default_factory=dict)
+    # Only rows holding a newer automated value over a person's edit.
+    waiting_only: bool = False
     limit: int = Field(default=50, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
     cursor: str | None = Field(
@@ -296,6 +322,8 @@ class RowPage(BaseModel):
     next_cursor: str | None = Field(
         default=None, description="The next page's cursor; None on the last page."
     )
+    # Held values across the rows the query matches, waiting_only aside.
+    waiting: int = 0
 
 
 AggregateOp = Literal["count", "sum", "average", "min", "max"]

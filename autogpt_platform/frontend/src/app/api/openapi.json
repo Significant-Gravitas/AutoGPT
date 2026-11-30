@@ -6578,6 +6578,18 @@
               "title": "Links To"
             },
             "description": "Only rows that link to this row id."
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only rows with a newer value waiting.",
+              "default": false,
+              "title": "Waiting"
+            },
+            "description": "Only rows with a newer value waiting."
           }
         ],
         "responses": {
@@ -6919,6 +6931,69 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/collections/{collection_id}/rows/{row_id}/keep": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Keep Mine",
+        "operationId": "keep_collection_row_values",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          },
+          {
+            "name": "row_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "maxLength": 64, "title": "Row Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AcceptPendingRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CollectionRowRecord" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StaleRow" }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "description": "Validation Error",
@@ -25468,6 +25543,11 @@
             "type": "object",
             "title": "Pending"
           },
+          "pending_from": {
+            "additionalProperties": { "$ref": "#/components/schemas/HeldFrom" },
+            "type": "object",
+            "title": "Pending From"
+          },
           "manual_fields": {
             "items": { "type": "string" },
             "type": "array",
@@ -31930,6 +32010,39 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HeldFrom": {
+        "properties": {
+          "writer": { "type": "string", "title": "Writer" },
+          "at": { "type": "string", "format": "date-time", "title": "At" },
+          "run_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Run Id"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "library_agent_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Id"
+          },
+          "writer_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Writer Name"
+          },
+          "titles": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Titles"
+          }
+        },
+        "type": "object",
+        "required": ["writer", "at"],
+        "title": "HeldFrom",
+        "description": "Who wrote a held value and when, with the name to show for them."
+      },
       "HireRequest": {
         "properties": {
           "template_id": { "type": "string", "title": "Template Id" },
@@ -36169,6 +36282,7 @@
             "title": "Next Cursor",
             "description": "Where the rows route's next page starts."
           },
+          "waiting": { "type": "integer", "title": "Waiting", "default": 0 },
           "filter": {
             "items": { "$ref": "#/components/schemas/Condition" },
             "type": "array",
@@ -39623,6 +39737,7 @@
               "changed",
               "held",
               "accepted",
+              "kept",
               "link_cleared",
               "deleted",
               "rule_ran"
@@ -39645,6 +39760,10 @@
           "run_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Run Id"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
           },
           "library_agent_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -39726,7 +39845,8 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Next Cursor",
             "description": "The next page's cursor; None on the last page."
-          }
+          },
+          "waiting": { "type": "integer", "title": "Waiting", "default": 0 }
         },
         "type": "object",
         "required": ["rows", "total"],
