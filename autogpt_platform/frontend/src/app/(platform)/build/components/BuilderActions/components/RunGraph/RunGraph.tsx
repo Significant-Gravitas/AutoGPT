@@ -33,6 +33,11 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
   );
 
   const isLoading = isExecutingGraph || isTerminatingGraph || isSaving;
+  const runButtonLabel = isLoading
+    ? "Processing..."
+    : isGraphRunning
+      ? "Stop workflow"
+      : "Run workflow";
 
   // Determine which icon to show with proper animation
   const renderIcon = () => {
@@ -51,7 +56,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
 
   return (
     <>
-      {/* Simulate button — dry-run, no credentials or credits needed */}
+      {/* Simulate button -- dry-run, no credentials or credits needed */}
       {!isGraphRunning && (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -60,6 +65,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
               variant="ghost"
               tone="quiet-warning"
               data-id="simulate-graph-button"
+              aria-label="Simulate workflow"
               onClick={() => void handleRunGraph({ dryRun: true })}
               disabled={!flowID || isLoading}
               className="group"
@@ -72,7 +78,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             </Button>
           </TooltipTrigger>
           <TooltipContent>
-            Simulate workflow (no real execution — LLM-generated outputs)
+            Simulate workflow (no real execution -- LLM-generated outputs)
           </TooltipContent>
         </Tooltip>
       )}
@@ -84,6 +90,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             size="icon"
             variant={isGraphRunning ? "destructive" : "primary"}
             data-id={isGraphRunning ? "stop-graph-button" : "run-graph-button"}
+            aria-label={runButtonLabel}
             onClick={
               isGraphRunning ? handleStopGraph : () => void handleRunGraph()
             }
@@ -93,13 +100,7 @@ export const RunGraph = ({ flowID }: { flowID: string | null }) => {
             {renderIcon()}
           </Button>
         </TooltipTrigger>
-        <TooltipContent>
-          {isLoading
-            ? "Processing..."
-            : isGraphRunning
-              ? "Stop workflow"
-              : "Run workflow"}
-        </TooltipContent>
+        <TooltipContent>{runButtonLabel}</TooltipContent>
       </Tooltip>
       <RunInputDialog
         isOpen={openRunInputDialog}

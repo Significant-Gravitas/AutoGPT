@@ -97,6 +97,7 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                 variant="outline"
                 size="icon"
                 data-id="agent-outputs-button"
+                aria-label="Workflow Outputs"
                 disabled={!flowID || !hasOutputs()}
               >
                 <Icon icon={BookOpen01Icon} className="size-4" />

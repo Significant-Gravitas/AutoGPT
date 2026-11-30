@@ -28,6 +28,7 @@ export const ScheduleGraph = ({ flowID }: { flowID: string | null }) => {
               variant="outline"
               size="icon"
               data-id="schedule-graph-button"
+              aria-label="Schedule Workflow"
               onClick={handleScheduleGraph}
               disabled={!flowID}
             >

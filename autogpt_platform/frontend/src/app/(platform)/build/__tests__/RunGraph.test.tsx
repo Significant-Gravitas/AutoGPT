@@ -157,4 +157,24 @@ describe("RunGraph", () => {
       document.querySelector('[data-id="simulate-graph-button"]'),
     ).toBeNull();
   });
+
+  it("exposes accessible names for Run, Simulate, Stop, and Processing states", () => {
+    renderRunGraph("test-flow-id");
+    expect(
+      screen.getByRole("button", { name: "Simulate workflow" }),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Run workflow" })).toBeDefined();
+
+    cleanup();
+    useGraphStore.setState({ isGraphRunning: true });
+    renderRunGraph("test-flow-id");
+    expect(screen.getByRole("button", { name: "Stop workflow" })).toBeDefined();
+
+    cleanup();
+    mockUseRunGraph.mockReturnValue(
+      createMockReturnValue({ isExecutingGraph: true }),
+    );
+    renderRunGraph("test-flow-id");
+    expect(screen.getByRole("button", { name: "Processing..." })).toBeDefined();
+  });
 });
