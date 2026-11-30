@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +17,8 @@ from backend.api.model import CreateGraph
 from backend.api.rest_api import app as rest_app
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools.design_page import DesignPageTool
+from backend.data.activity_event import ActivityEventDraft, create_activity_event
+from backend.data.execution import ExecutionTrigger, create_graph_execution
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import NotFoundError
@@ -336,3 +339,37 @@ async def test_the_tool_says_unavailable_without_the_flag(
     )
     assert output["error"] == "unavailable"
     assert await pages_db.list_pages(user_id) == []
+
+
+async def test_reads_and_started_runs_count_until_a_page_names_the_workflow(
+    owned: tuple[str, str],
+) -> None:
+    user_id, workflow = owned
+    agent = await library_db.get_library_agent(workflow, user_id)
+    read = ActivityEventDraft(
+        category="READ",
+        event_type="workflow.results_read",
+        title="Read",
+        object_id=workflow,
+    )
+    await create_activity_event(user_id, read)
+    for source in (ExecutionTrigger.COPILOT, ExecutionTrigger.SCHEDULE):
+        await create_graph_execution(
+            agent.graph_id, agent.graph_version, [], {}, user_id, trigger_source=source
+        )
+    since = datetime.now(timezone.utc) - timedelta(days=14)
+
+    found = await pages_db.repeated_workflows(user_id, since, 2)
+
+    # The scheduled run is not the user coming back for the workflow.
+    assert found == [
+        pages_db.RepeatedWorkflow(
+            library_agent_id=workflow, name=agent.name, reads=1, runs=1
+        )
+    ]
+    assert await pages_db.repeated_workflows(user_id, since, 3) == []
+    assert (
+        await pages_db.repeated_workflows(user_id, datetime.now(timezone.utc), 1) == []
+    )
+    await pages_db.create_page(user_id, "Numbers", _design("Numbers", workflow))
+    assert await pages_db.repeated_workflows(user_id, since, 2) == []

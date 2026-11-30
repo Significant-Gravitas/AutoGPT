@@ -345,8 +345,11 @@ from ._test_data import make_session
 # and the row view:
 #     tree                                        86,331
 #     + headroom                       +300       86,631
+# design_page's description then named collections and their views, +76:
+#     tree                                        86,407
+#     + headroom                       +300       86,707
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_631
+_CHAR_BUDGET = 86_707
 
 
 @pytest.fixture(scope="module")
@@ -605,8 +608,11 @@ def test_total_schema_char_budget() -> None:
 # branch stacked on them:
 #     tree                                        78,249
 #     + headroom                       +300       78,549
+# design_page's description then named collections and their views, +76:
+#     tree                                        78,325
+#     + headroom                       +300       78,625
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 78_549
+_SESSION_WIRE_BUDGET = 78_625
 
 
 def test_largest_declared_session_wire_budget() -> None:
