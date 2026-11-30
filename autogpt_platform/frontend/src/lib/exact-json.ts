@@ -1,12 +1,16 @@
 import { isUnsafeIntegerText } from "./integer-input";
 
 /**
- * JSON.parse, except that an integer beyond Number.MAX_SAFE_INTEGER keeps
+ * JSON.parse, except that an integer a JavaScript number would change keeps
  * its exact digits as a string. That is the form integer fields send (see
- * `parseIntegerInput`), which the backend turns back into an int; a
- * JavaScript number would round it, and saving the value would write the
- * rounded number back. Decimals and safe integers are numbers, and text that
- * isn't JSON throws, as with JSON.parse.
+ * `parseIntegerInput`), which the backend turns back into an int; a number
+ * would round it, and saving the value would write the rounded number back.
+ * An integer a number holds exactly, even past Number.MAX_SAFE_INTEGER
+ * (2^53, 10^18), stays a number, so it round-trips as it always did. Decimals
+ * are numbers, and text that isn't JSON throws, as with JSON.parse.
+ *
+ * So a field the API schema calls a number can arrive as a digit string:
+ * code that does arithmetic on a run's values must not assume a number.
  */
 export function parseExactJSON(text: string): unknown {
   return JSON.parse(
@@ -83,9 +87,16 @@ function isNumberCharacter(code: number): boolean {
 }
 
 // A JSON integer has no leading zero, so one with a leading zero is left as
-// it is and fails to parse, as it would without the quotes.
+// it is and fails to parse, as it would without the quotes. Only an integer
+// whose digits a number changes is quoted: one it holds exactly would turn
+// from a number into a string for nothing, and a value saved or approved
+// unchanged must reach the backend as the same JSON it came as.
 function isUnsafeIntegerToken(token: string): boolean {
-  return /^-?[1-9]/.test(token) && isUnsafeIntegerText(token);
+  return (
+    /^-?[1-9]/.test(token) &&
+    isUnsafeIntegerText(token) &&
+    String(Number(token)) !== token
+  );
 }
 
 // A number can't be a key. Quoted, one would be, so it is left as it is and

@@ -8,9 +8,8 @@ describe("parseExactJSON", () => {
     ["-9007199254740993", "-9007199254740993"],
     ["9223372036854775807", "9223372036854775807"],
     ["-9223372036854775808", "-9223372036854775808"],
-    // 2^53 is a number JavaScript holds exactly, but so does 2^53 + 1
-    // rounded, so it isn't safe either.
-    ["9007199254740992", "9007199254740992"],
+    // A number holds 10^21 exactly, but writes it as 1e+21.
+    ["1000000000000000000000", "1000000000000000000000"],
     ["1" + "0".repeat(400), "1" + "0".repeat(400)],
   ])("keeps the integer %s as its digits", (text, digits) => {
     expect(parseExactJSON(text)).toBe(digits);
@@ -21,6 +20,12 @@ describe("parseExactJSON", () => {
   it.each([
     "9007199254740991",
     "-9007199254740991",
+    // Past 2^53, but held exactly: a number round-trips these unchanged, so
+    // a value saved or approved as it came stays the JSON it was.
+    "9007199254740992",
+    "9007199254740994",
+    "-9007199254740994",
+    "1000000000000000000",
     "42",
     "-0",
     "1.5",
@@ -88,7 +93,8 @@ describe("parseExactJSON", () => {
         JSON.parse(text, (_key, value, context?: Source) =>
           typeof value === "number" &&
           context?.source !== undefined &&
-          isUnsafeIntegerText(context.source)
+          isUnsafeIntegerText(context.source) &&
+          String(value) !== context.source
             ? context.source
             : value,
         ),

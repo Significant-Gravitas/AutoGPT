@@ -276,7 +276,9 @@ test.each([
     await waitFor(() => expect(name).toHaveProperty("value", "Order lookup"));
     await user.clear(name);
     await user.type(name, "Order lookup renamed");
-    await user.click(screen.getByRole("button", { name: "Save Workflow" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Save Workflow" }),
+    );
 
     await waitFor(() => expect(saves).toHaveLength(1), NETWORK_WAIT);
     expect(savedValue(saves[0])).toBe(storedValue);
