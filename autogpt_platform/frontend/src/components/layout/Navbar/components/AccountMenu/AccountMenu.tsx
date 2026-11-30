@@ -51,6 +51,7 @@ export function AccountMenu({
   const [isMenuOpen, setIsMenuOpen] = React.useState(false);
   const [isCreateOrgOpen, setIsCreateOrgOpen] = React.useState(false);
   const openingDialogRef = React.useRef(false);
+  const profileTriggerRef = React.useRef<HTMLButtonElement>(null);
 
   function handleOpenCreateOrg() {
     openingDialogRef.current = true;
@@ -62,6 +63,7 @@ export function AccountMenu({
     <Popover open={isMenuOpen} onOpenChange={setIsMenuOpen}>
       <PopoverTrigger asChild>
         <button
+          ref={profileTriggerRef}
           type="button"
           className="flex cursor-pointer items-center space-x-3 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-border-strong"
           aria-label="Open profile menu"
@@ -190,6 +192,7 @@ export function AccountMenu({
       <CreateOrganizationDialog
         open={isCreateOrgOpen}
         onOpenChange={setIsCreateOrgOpen}
+        getFallbackOpener={() => profileTriggerRef.current}
       />
     </Popover>
   );

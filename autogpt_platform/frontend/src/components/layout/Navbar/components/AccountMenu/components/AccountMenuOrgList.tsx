@@ -47,6 +47,13 @@ export function AccountMenuOrgList() {
     </button>
   );
 
+  const standaloneDialog = !openCreateOrgFromMenu && (
+    <CreateOrganizationDialog
+      open={isCreateDialogOpen}
+      onOpenChange={setIsCreateDialogOpen}
+    />
+  );
+
   if (orgs.length === 0) {
     return (
       <div className="flex flex-col gap-2 p-2">
@@ -54,6 +61,7 @@ export function AccountMenuOrgList() {
           No organizations yet
         </div>
         {createOrgButton}
+        {standaloneDialog}
       </div>
     );
   }
@@ -128,12 +136,7 @@ export function AccountMenuOrgList() {
           </div>
         </>
       )}
-      {!openCreateOrgFromMenu && (
-        <CreateOrganizationDialog
-          open={isCreateDialogOpen}
-          onOpenChange={setIsCreateDialogOpen}
-        />
-      )}
+      {standaloneDialog}
     </div>
   );
 }

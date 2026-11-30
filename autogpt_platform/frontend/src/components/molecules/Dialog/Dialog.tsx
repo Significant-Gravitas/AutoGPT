@@ -23,6 +23,8 @@ interface Props extends PropsWithChildren {
 
   forceOpen?: boolean;
   onClose?: (() => void) | undefined;
+  /** Element to return focus to when all captured openers have unmounted. */
+  getFallbackOpener?: () => HTMLElement | null;
   controlled?: {
     isOpen: boolean;
     set: (open: boolean) => Promise<void> | void;
@@ -43,9 +45,14 @@ function Dialog({
 
   forceOpen = false,
   onClose,
+  getFallbackOpener,
   controlled,
 }: Props) {
-  const config = useDialogInternal({ controlled, forceOpen });
+  const config = useDialogInternal({
+    controlled,
+    forceOpen,
+    getFallbackOpener,
+  });
 
   return (
     <DialogCtx.Provider

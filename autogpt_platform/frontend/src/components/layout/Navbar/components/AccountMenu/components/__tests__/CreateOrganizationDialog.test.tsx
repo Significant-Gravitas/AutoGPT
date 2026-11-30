@@ -228,4 +228,143 @@ describe("CreateOrganizationDialog", () => {
     ).toBeDefined();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
   });
+
+  it("opens the Create organization dialog from AccountMenuOrgList when the user has no organizations yet", async () => {
+    const user = userEvent.setup();
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      activeTeamID: null,
+      orgs: [],
+      teams: [],
+      isLoaded: true,
+    });
+
+    render(<AccountMenuOrgList />);
+    await user.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Create organization" }),
+    ).toBeDefined();
+  });
+
+  it("returns focus to the profile trigger when closing the dialog via Cancel or Escape", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <AccountMenu
+        userName="Ada Lovelace"
+        userEmail="ada@example.com"
+        menuItemGroups={[]}
+      />,
+    );
+
+    const profileTrigger = screen.getByTestId("profile-popout-menu-trigger");
+    await user.click(profileTrigger);
+    await user.click(await screen.findByTestId("account-menu-org-trigger"));
+    await user.click(
+      await screen.findByRole("button", { name: "Create organization" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create organization",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Create organization" }),
+      ).toBeNull();
+    });
+    expect(document.activeElement).toBe(profileTrigger);
+
+    await user.click(profileTrigger);
+    await user.click(await screen.findByTestId("account-menu-org-trigger"));
+    await user.click(
+      await screen.findByRole("button", { name: "Create organization" }),
+    );
+    await screen.findByRole("dialog", { name: "Create organization" });
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Create organization" }),
+      ).toBeNull();
+    });
+    expect(document.activeElement).toBe(profileTrigger);
+  });
+
+  it("does not let a superseded org-list refresh drop a newly created organization", async () => {
+    const user = userEvent.setup();
+    const SECOND_ORG: OrgResponse = {
+      ...CREATED_ORG,
+      id: "org-second",
+      name: "Beta Labs",
+      slug: "beta-labs",
+    };
+
+    let resolveFirstGet: ((value: Response) => void) | undefined;
+    let getCallCount = 0;
+
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        const body = (await request.json()) as { name: string; slug: string };
+        return HttpResponse.json(
+          body.slug === CREATED_ORG.slug ? CREATED_ORG : SECOND_ORG,
+        );
+      }),
+      http.get("*/api/orgs", () => {
+        getCallCount += 1;
+        if (getCallCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirstGet = resolve;
+          });
+        }
+        return HttpResponse.json([PERSONAL_ORG, CREATED_ORG, SECOND_ORG]);
+      }),
+    );
+
+    render(<AccountMenuOrgList />);
+
+    await user.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+    let dialog = await screen.findByRole("dialog", {
+      name: "Create organization",
+    });
+    await user.type(within(dialog).getByLabelText("Name"), "Acme Robotics");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() => {
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(CREATED_ORG.id);
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+    dialog = await screen.findByRole("dialog", {
+      name: "Create organization",
+    });
+    await user.type(within(dialog).getByLabelText("Name"), "Beta Labs");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() => {
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(SECOND_ORG.id);
+    });
+
+    resolveFirstGet?.(HttpResponse.json([PERSONAL_ORG, CREATED_ORG]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(useOrgTeamStore.getState().orgs.map((o) => o.id)).toEqual([
+      PERSONAL_ORG.id,
+      CREATED_ORG.id,
+      SECOND_ORG.id,
+    ]);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(SECOND_ORG.id);
+  });
 });

@@ -11,9 +11,14 @@ type Args = {
       }
     | undefined;
   forceOpen?: boolean;
+  getFallbackOpener?: () => HTMLElement | null;
 };
 
-export function useDialogInternal({ controlled, forceOpen = false }: Args) {
+export function useDialogInternal({
+  controlled,
+  forceOpen = false,
+  getFallbackOpener,
+}: Args) {
   const [isOpen, setIsOpen] = useState(false);
   const open = forceOpen || (controlled ? controlled.isOpen : isOpen);
 
@@ -41,7 +46,11 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
   const isHeld = open || isContentMounted;
   const isLgScreenUp = isHeld ? (openedAsLarge ?? isLargeNow) : isLargeNow;
 
-  const { handleCloseAutoFocus } = useReturnFocus(open, isContentMounted);
+  const { handleCloseAutoFocus } = useReturnFocus(
+    open,
+    isContentMounted,
+    getFallbackOpener,
+  );
 
   async function handleOpen() {
     if (controlled) {
