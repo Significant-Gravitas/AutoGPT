@@ -19,9 +19,10 @@ export function RulesPanel({ collectionID }: Props) {
         Rules
       </Text>
       <Text variant="small" tone="secondary">
-        A rule runs one of your workflows when a row changes, within 15 seconds,
-        as you. Ask Otto to set one: &ldquo;When a deal moves to Closed won, run
-        Send welcome pack.&rdquo;
+        A rule runs one of your workflows as you: when a row changes, within 15
+        seconds, or on a date in a row, at 07:00 your time. Ask Otto to set one:
+        &ldquo;When a deal moves to Closed won, run Send welcome pack.&rdquo; or
+        &ldquo;Three days before an invoice is due, run Send reminder.&rdquo;
       </Text>
       {!panel.isLoading && panel.rules.length === 0 ? (
         <Text variant="small" tone="secondary">
