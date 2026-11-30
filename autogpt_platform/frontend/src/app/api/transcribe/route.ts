@@ -49,9 +49,18 @@ function usesDefaultOpenAIEndpoint(): boolean {
   );
 }
 
+// The model reads the audio format from the filename, and gpt-transcribe
+// refuses `.mpeg` and `.x-wav`, so those subtypes get their usual extension.
+const EXTENSION_FOR_SUBTYPE: Record<string, string> = {
+  mpeg: "mp3",
+  "x-wav": "wav",
+  wave: "wav",
+};
+
 function getExtensionFromMimeType(mimeType: string): string {
-  const subtype = mimeType.split("/")[1]?.split(";")[0];
-  return subtype || "webm";
+  const subtype = mimeType.split("/")[1]?.split(";")[0]?.trim().toLowerCase();
+  if (!subtype) return "webm";
+  return EXTENSION_FOR_SUBTYPE[subtype] ?? subtype;
 }
 
 export async function POST(request: NextRequest) {

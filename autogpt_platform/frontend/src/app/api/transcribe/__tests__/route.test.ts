@@ -231,6 +231,26 @@ describe("transcribe route", () => {
     expect(prompt.endsWith("tail")).toBe(true);
   });
 
+  it.each([
+    ["audio/webm;codecs=opus", "recording.webm"],
+    ["audio/mp4", "recording.mp4"],
+    ["audio/wav", "recording.wav"],
+    ["audio/x-wav", "recording.wav"],
+    ["audio/mpeg", "recording.mp3"],
+  ])(
+    "names a %s upload with an extension the model accepts",
+    async (type, name) => {
+      process.env.OPENAI_API_KEY = "openai-token";
+      const fetchMock = stubOkFetch();
+
+      await POST(makeAudioRequest(type));
+
+      const upstreamBody = (fetchMock.mock.calls[0]?.[1] as RequestInit)
+        .body as FormData;
+      expect((upstreamBody.get("file") as File).name).toBe(name);
+    },
+  );
+
   it("keeps requiring an API key for the default OpenAI transcription endpoint", async () => {
     const response = await POST(makeAudioRequest());
 
