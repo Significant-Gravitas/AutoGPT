@@ -7,7 +7,7 @@ unclassifiable listing is left uncategorised rather than mislabelled.
 import logging
 import os
 
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 from backend.util.llm.providers import call_provider_openai_compat_sync
 
 from .categories import CATEGORY_DESCRIPTIONS, StoreCategory
@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 # Picking one label off a fixed list of eight is a matching task, not a writing
 # one, so it runs on the fast model — same choice as the brain-dump recommender.
-_MODEL = os.environ.get("STORE_CATEGORY_MODEL", "anthropic/claude-haiku-5.5")
+_DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
+_MODEL = os.environ.get("STORE_CATEGORY_MODEL", _DEFAULT_MODEL)
 _TIMEOUT_SECONDS = 30
 _MAX_DESCRIPTION_CHARS = 2000
 
@@ -55,7 +56,7 @@ async def classify_category(
     try:
         response = await call_provider_openai_compat_sync(
             client=client,
-            model=_MODEL,
+            model=helper_model(_MODEL, _DEFAULT_MODEL),
             messages=[{"role": "user", "content": prompt}],
             temperature=0,
             max_tokens=16,
