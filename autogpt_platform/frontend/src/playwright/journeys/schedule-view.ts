@@ -15,8 +15,13 @@ export async function openScheduleInLibrary(
   await page.goto(`/library/agents/${workflow.libraryAgentID}`);
   await waitForAgentPageLoad(page);
   await page.getByRole("tab", { name: /^Scheduled\b/ }).click();
-  await page.getByText(name, { exact: true }).first().click();
+  await scheduledList(page).getByText(name, { exact: true }).first().click();
   await expect(page.getByText("Next run", { exact: true })).toBeVisible();
+}
+
+/** The workflow's schedules, as its Scheduled tab lists them. */
+export function scheduledList(page: Page) {
+  return page.getByRole("tabpanel", { name: /^Scheduled\b/ });
 }
 
 /** The schedule view's notice that its runs are being skipped. */

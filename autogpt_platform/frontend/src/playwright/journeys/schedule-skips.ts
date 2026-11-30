@@ -24,14 +24,19 @@ const RUN_ENDED = /^(COMPLETED|FAILED|TERMINATED)$/;
 
 type Graph = Pick<Workflow, "graphID">;
 
+/** The notice a schedule carries while its runs are being skipped. */
+interface SkippedRuns {
+  problem: string;
+  since: string;
+}
+
 export interface ListedSchedule {
   id: string;
   name: string;
   cron: string;
   next_run_time: string;
   input_credentials: Record<string, CredentialRef>;
-  /** Set while the schedule's runs are being skipped. */
-  skipped_runs?: { problem: string; since: string } | null;
+  skipped_runs?: SkippedRuns | null;
 }
 
 /** The schedule as its workflow's schedules list it, if it is listed. */
@@ -89,9 +94,10 @@ export async function waitForSkippedRuns(
 }
 
 /**
- * Waits until the scheduler has started the schedule's fire due at `due`,
- * which it shows by listing the fire after it. A skipped fire leaves no other
- * sign: a notice it finds already told changes nothing.
+ * Waits until the scheduler has handed over the schedule's fire due at `due`,
+ * which it shows by listing the fire after it. That is all it shows: the
+ * fire's job runs afterwards, on a pool thread, and a skip that finds its
+ * notice already told leaves no sign at all.
  */
 export async function waitForTheFireAt(
   page: Page,
@@ -131,38 +137,50 @@ export async function waitForAScheduledRun(page: Page, workflow: Graph) {
 }
 
 /**
- * The workflow's runs once its schedule's fire at `due` has added one, or
- * else once the fire after it has started, by when the fire at `due` has had
- * a minute to add its run. A fire that skips its run leaves no other sign.
- * Each look reads the schedule before the runs, so a run added before the
- * fire after `due` shows is in the list returned.
+ * Waits for the schedule's next fire to show what it did, and returns that:
+ * the runs it added, or the notice it left when it skipped its run. Nothing
+ * else shows a fire. The schedule's next fire time moves on as the scheduler
+ * hands a fire to its pool thread, before the run is added, so a later fire
+ * time with no run yet is no sign that none is coming.
  */
-export async function runsByTheFireAfter(
+export async function waitForTheFireOutcome(
   page: Page,
   workflow: Graph,
   scheduleID: string,
-  due: string,
 ) {
-  const fireAfter = Date.parse(due) + 60_000;
-  let runs: ListedRun[] = [];
+  let outcome: { runs: ListedRun[]; notice: SkippedRuns | null } = {
+    runs: [],
+    notice: null,
+  };
   await expect
     .poll(
       async () => {
+        const runs = await listRuns(page, workflow);
+        if (runs.length > 0) {
+          outcome = { runs, notice: null };
+          return "a run";
+        }
         const schedule = await readSchedule(page, workflow, scheduleID);
         if (!schedule) return "not listed";
-        const passed = Date.parse(schedule.next_run_time) > fireAfter;
-        runs = await listRuns(page, workflow);
-        if (runs.length > 0) return "a run";
-        return passed ? "the fire after it" : "waiting";
+        if (!schedule.skipped_runs) return "waiting";
+        // Read after the notice, so a run added before it showed is listed.
+        outcome = {
+          runs: await listRuns(page, workflow),
+          notice: schedule.skipped_runs,
+        };
+        return "a skip";
       },
       {
-        message: `the fire at ${due} should add a run, or be followed by another`,
-        timeout: FIRE_TIMEOUT_MS + 70_000,
+        message:
+          "the schedule's next fire should add a run, or skip it with a notice",
+        // The fire is at most a minute away, and its job can take a while
+        // longer to add the run.
+        timeout: FIRE_TIMEOUT_MS + 60_000,
         intervals: [2_000],
       },
     )
     .not.toBe("waiting");
-  return runs;
+  return outcome;
 }
 
 /** Waits for each of the runs to end, and returns them as they ended. */

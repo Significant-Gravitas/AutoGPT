@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { APIResponse, Page } from "@playwright/test";
 import { createUniqueAgentName } from "../pages/build.page";
 import { LibraryPage, waitForAgentPageLoad } from "../pages/library.page";
 import {
@@ -19,7 +19,7 @@ import {
   uniqueStamp,
   waitForRunToEnd,
 } from "./credentials";
-import { emptyTheBalance, getCreditBalance } from "./credits";
+import { creditsAreOn, emptyTheBalance, getCreditBalance } from "./credits";
 import {
   CAPTURED_EMAIL_DOMAIN,
   type CapturedEmail,
@@ -41,23 +41,24 @@ import {
   openHome,
   waitForHomeToList,
 } from "./home-recent-work";
-import { provisionNewJourneyUser } from "./journey-user";
+import { isLocalStack, provisionNewJourneyUser } from "./journey-user";
 import { pinKnownFailure } from "./known-failure";
 import {
   EVERY_MINUTE,
   FAR_OFF_CRON,
   readSchedule,
-  runsByTheFireAfter,
   setCron,
   waitForAScheduledRun,
   waitForRunsToEnd,
   waitForSkippedRuns,
   waitForTheFireAt,
+  waitForTheFireOutcome,
 } from "./schedule-skips";
 import {
   deleteOpenSchedule,
   editScheduleDialog,
   openScheduleInLibrary,
+  scheduledList,
   skippedRunsNotice,
   taskStatus,
   tasksTab,
@@ -351,6 +352,7 @@ test.describe("schedules journey", () => {
         page.getByText(`${removedKey.title} (deleted)`, { exact: true }),
         "the schedule's input should name the removed key",
       ).toBeVisible();
+      // The notice is what the fire did: a fire that adds a run leaves none.
       expect(
         await listRunIDs(page, workflow),
         "a skipped fire should add no task",
@@ -358,7 +360,10 @@ test.describe("schedules journey", () => {
     });
 
     await test.step("the other schedule, its runs skipped too, is deleted from its view", async () => {
-      await page.getByText(deleted.name, { exact: true }).first().click();
+      await scheduledList(page)
+        .getByText(deleted.name, { exact: true })
+        .first()
+        .click();
       await expect(page).toHaveURL(new RegExp(`activeItem=${deleted.id}`));
       await expect(skippedRunsNotice(page)).toBeVisible();
       await deleteOpenSchedule(page);
@@ -384,6 +389,10 @@ test.describe("schedules journey", () => {
         listed?.skipped_runs,
         "the notice should be the first skip's, since and all",
       ).toEqual(firstSkip.skipped_runs);
+      // Not a barrier: this skip finds its notice told and writes nothing
+      // (#17489), so there is no outcome to wait for, and a poll would stop
+      // at its first empty read just as this read does. The guard is the
+      // last step's sweep, for any task on the removed key.
       expect(
         await listRunIDs(page, workflow),
         "a skipped fire should add no task",
@@ -545,19 +554,29 @@ test.describe("schedules journey", () => {
   test.describe("a schedule whose owner is out of credits", () => {
     const noAdmin = adminGrantUnavailable();
     test.skip(Boolean(noAdmin), noAdmin);
+    // Pinned to #17497, it fails on every run, and on a deployed stack each
+    // failure's trace keeps the temporary admin's password and session.
+    test.skip(
+      !isLocalStack(),
+      "pinned to #17497, so it runs against a local stack only until that is fixed",
+    );
 
     test(
       "is kept, and a fire skips its run without adding a failed task",
       { annotation: issue(17497) },
       async ({ page, admin, scheduleIDs }) => {
-        // Up to two fires a minute apart, with room on top for the longest
-        // wait, the fire after the first, to run out.
-        test.setTimeout(300_000);
+        // One fire while pinned; once #17497 is fixed, the fire after it too.
+        // On top, room for the longest wait, the first fire's, to run out.
+        test.setTimeout(360_000);
         // A user the test makes: the debit below stays, so it must never
         // land on an account the journeys reuse (PLAYWRIGHT_JOURNEY_EMAIL).
         const owner = await provisionNewJourneyUser(page);
         const ownerID = owner.id;
         if (!ownerID) throw new Error(`no user id for ${owner.email}`);
+        test.skip(
+          !(await creditsAreOn(page)),
+          "credits are off on this stack (ENABLE_CREDIT), so no owner runs out of them",
+        );
         await page.goto("about:blank");
         const graphID = await createAgent(
           page,
@@ -583,20 +602,17 @@ test.describe("schedules journey", () => {
         // Only now: making a first schedule earns onboarding credits.
         await emptyTheBalance(admin.page, page, ownerID);
         await setCron(page, schedule.id, EVERY_MINUTE);
-        const due = (await readSchedule(page, { graphID }, schedule.id))
-          ?.next_run_time;
-        if (!due) throw new Error("the schedule should be listed");
         // Read again right before the fire: nothing may have refilled it.
         expect(
           await getCreditBalance(page),
           "the owner's balance as the schedule's fire is awaited",
         ).toBe(0);
 
-        const runs = await runsByTheFireAfter(
+        // A task, on dev; a skip with a notice, once #17497 is fixed.
+        const { runs } = await waitForTheFireOutcome(
           page,
           { graphID },
           schedule.id,
-          due,
         );
         expect(
           await readSchedule(page, { graphID }, schedule.id),
@@ -628,25 +644,30 @@ test.describe("schedules journey", () => {
         ).toEqual([]);
 
         // Once #17497 is fixed: the schedule says why its runs are skipped,
-        // as a removed key's does, and its owner is told once.
+        // as a removed key's does, and its owner is told once, and still
+        // once after the fire after it.
+        const skipping = await readSchedule(page, { graphID }, schedule.id);
         expect(
-          (await readSchedule(page, { graphID }, schedule.id))?.skipped_runs,
+          skipping?.skipped_runs,
           "the schedule should say its runs are skipped",
         ).toBeTruthy();
         await expect
-          .poll(
-            async () =>
-              (await alertCauses(ownerID)).filter(
-                (cause) =>
-                  cause === "ZERO_BALANCE" || cause === "SCHEDULE_SKIPPED",
-              ),
-            {
-              message:
-                "the owner should be told once, by a zero-balance or skipped-runs alert",
-              timeout: 30_000,
-            },
-          )
+          .poll(() => tellings(ownerID), {
+            message:
+              "the owner should be told, by a zero-balance or skipped-runs alert",
+            timeout: 30_000,
+          })
           .toHaveLength(1);
+        await waitForTheFireAt(
+          page,
+          { graphID },
+          schedule.id,
+          skipping?.next_run_time ?? "",
+        );
+        expect(
+          await tellings(ownerID),
+          "the owner should be told once, a fire later too",
+        ).toHaveLength(1);
       },
     );
   });
@@ -656,18 +677,45 @@ function subjectOf(email: CapturedEmail) {
   return email.subject;
 }
 
-/** Deletes a schedule a test left, or says why it couldn't. One already gone
- * counts as deleted. */
+/** The alerts that tell the owner a schedule's runs are skipped. */
+async function tellings(ownerID: string) {
+  return (await alertCauses(ownerID)).filter(
+    (cause) => cause === "ZERO_BALANCE" || cause === "SCHEDULE_SKIPPED",
+  );
+}
+
+/**
+ * Deletes a schedule a test left, or says why it couldn't. One already gone
+ * counts as deleted. One it can't delete is moved to fire once in four years,
+ * so a long-lived stack stops firing it.
+ */
 async function deleteLeftoverSchedule(page: Page, scheduleID: string) {
+  const url = `/api/proxy/api/schedules/${scheduleID}`;
+  const deleted = await answer(() => page.request.delete(url));
+  if (deleted === "ok" || deleted === "gone") return undefined;
+  const movedOff = await answer(() =>
+    page.request.patch(url, { data: { cron: FAR_OFF_CRON } }),
+  );
+  const then =
+    movedOff === "ok"
+      ? "moved it to fire once in four years"
+      : movedOff === "gone"
+        ? "it is gone after all"
+        : `moving it off: ${movedOff}`;
+  return `deleting schedule ${scheduleID}: ${deleted}; ${then}`;
+}
+
+/** How a request went: "ok", "gone" (a 404), or what went wrong. Never
+ * throws, as it runs at teardown. */
+async function answer(send: () => Promise<APIResponse>) {
   try {
-    const response = await page.request.delete(
-      `/api/proxy/api/schedules/${scheduleID}`,
-    );
-    if (response.ok() || response.status() === 404) return undefined;
-    return `deleting schedule ${scheduleID}: ${response.status()}`;
+    const response = await send();
+    if (response.ok()) return "ok";
+    if (response.status() === 404) return "gone";
+    return `${response.status()}`;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return `deleting schedule ${scheduleID}: ${message.split("\n")[0]}`;
+    return message.split("\n")[0];
   }
 }
 

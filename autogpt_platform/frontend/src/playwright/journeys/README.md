@@ -542,11 +542,15 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   journeys at once.
 - Setting `PLAYWRIGHT_JOURNEY_DATABASE_URL` for a deployed stack also lets the
   marketplace journey make a temporary admin there and approve its test
-  listings, which stay on that stack. The schedules journey makes one too, to
-  take the credits of a user its out-of-credits test signs up for the
-  purpose, never a reused account. The role is taken back at teardown, but
+  listings, which stay on that stack. The role is taken back at teardown, but
   tokens already issued keep it until they expire, within an hour
-  (`admin-role.ts`). Without the variable, those tests skip.
+  (`admin-role.ts`). Without the variable, that journey skips.
+- The schedules journey's out-of-credits test makes a temporary admin too, to
+  take the credits of a user it signs up for the purpose, never a reused
+  account. It is pinned to #17497, so it fails on every run, and each
+  failure's trace keeps that admin's password and session; until #17497 is
+  fixed it runs against a local stack only. It also skips where credits are
+  off (`ENABLE_CREDIT`).
 
 ## In CI
 

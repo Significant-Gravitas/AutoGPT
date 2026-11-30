@@ -68,6 +68,15 @@ export async function creditsSince(
 }
 
 /**
+ * Whether the stack bills credits (ENABLE_CREDIT). A user who finished
+ * onboarding has its onboarding grant by then; with credits off
+ * (DisabledUserCredit) every balance reads 100 and no transaction is listed.
+ */
+export async function creditsAreOn(page: Page) {
+  return (await getCreditTransactions(page)).length > 0;
+}
+
+/**
  * Takes a user's balance to nothing, as an admin can
  * (`POST /api/credits/admin/add_credits` with a negative amount). It stays
  * there, so give it only a user the test made.

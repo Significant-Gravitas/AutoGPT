@@ -17,11 +17,11 @@ export const ALERT_EMAIL_TIMEOUT_MS = 150_000;
  * matured alerts, so this only covers a decision a later pass has to redo.
  */
 export const ONE_MORE_ALERT_PASS_MS = 75_000;
-// How far back an alert is moved: well past the alert engine's ten-minute
-// debounce (ALERT_DEBOUNCE in backend/notifications/alerts.py), so that the
-// next pass decides about it. Should ALERT_DEBOUNCE grow past this, the
-// email waits time out; raise this with it.
-const MOVED_BACK = "1 hour";
+// How far back an alert is moved: a day, far past the alert engine's
+// ten-minute debounce (ALERT_DEBOUNCE in backend/notifications/alerts.py), so
+// that the next pass decides about it. It must stay longer than that
+// debounce, or the email waits time out.
+const MOVED_BACK = "1 day";
 
 /** Whether the email is a skipped-runs alert, by its subject
  * (ScheduleSkippedCause in backend/notifications/alert_causes.py). */
@@ -91,9 +91,20 @@ export async function endTheAlertDebounce(
       return result.rowCount;
     },
   );
-  expect(moved, "each schedule should have one pending alert to move").toBe(
-    scheduleIDs.length,
-  );
+  if (moved !== scheduleIDs.length) {
+    const found = Object.fromEntries(
+      await Promise.all(
+        scheduleIDs.map(async (id) => [
+          id,
+          await skipAlertStatuses(ownerID, id),
+        ]),
+      ),
+    );
+    expect(
+      moved,
+      `each schedule should have one pending alert to move; their alerts are ${JSON.stringify(found)}`,
+    ).toBe(scheduleIDs.length);
+  }
 }
 
 /**
