@@ -3,13 +3,8 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import { describe, expect, it } from "vitest";
 
-import {
-  getDeletedKeys,
-  getRefusedKeys,
-  getRerunForm,
-  getRerunFormNotice,
-  getSavedKeys,
-} from "../helpers";
+import { getDeletedKeys, getSavedKeys } from "../../../../shared/deleted-keys";
+import { getRefusedKeys, getRerunForm, getRerunFormNotice } from "../helpers";
 
 type RunCredentials = GraphExecution["credential_inputs"];
 
@@ -50,8 +45,8 @@ describe("getDeletedKeys", () => {
         listing({ firecrawl: [], exa: ["other"], jina: ["kept"] }),
       ),
     ).toEqual([
-      { field: "firecrawl", name: "My Firecrawl key" },
-      { field: "exa", name: "Your Exa account" },
+      { field: "firecrawl", id: "gone-1", name: "My Firecrawl key" },
+      { field: "exa", id: "gone-2", name: "Your Exa account" },
     ]);
   });
 
@@ -70,8 +65,8 @@ describe("getDeletedKeys", () => {
     expect(
       getDeletedKeys(credentials, listing({ firecrawl: ["other"], exa: [] })),
     ).toEqual([
-      { field: "firecrawl", name: "Production system key" },
-      { field: "exa", name: "Use Credits for the team" },
+      { field: "firecrawl", id: "gone-1", name: "Production system key" },
+      { field: "exa", id: "gone-2", name: "Use Credits for the team" },
     ]);
   });
 
@@ -94,7 +89,7 @@ describe("getDeletedKeys", () => {
     };
 
     expect(getDeletedKeys(credentials, listing({ openai: [] }))).toEqual([
-      { field: "openai", name: "Use Credits for OpenAI" },
+      { field: "openai", id: "53c25cb8", name: "Use Credits for OpenAI" },
     ]);
   });
 });
@@ -133,7 +128,7 @@ describe("getRefusedKeys", () => {
           }),
         ),
       ),
-    ).toEqual([{ field: "firecrawl", name: "My Firecrawl key" }]);
+    ).toEqual([{ field: "firecrawl", id: "gone", name: "My Firecrawl key" }]);
   });
 
   it("calls a refused key of the user's deleted, whatever its title says", () => {
@@ -147,7 +142,9 @@ describe("getRefusedKeys", () => {
         credentials,
         getSavedKeys(listing({ firecrawl: ["gone"] })),
       ),
-    ).toEqual([{ field: "firecrawl", name: "Production system key" }]);
+    ).toEqual([
+      { field: "firecrawl", id: "gone", name: "Production system key" },
+    ]);
   });
 
   it("finds none for other refusals", () => {
@@ -195,10 +192,10 @@ describe("getRerunForm", () => {
     };
 
     expect(
-      getRerunForm(run, [{ field: "llm", name: "My OpenAI key" }]),
+      getRerunForm(run, [{ field: "llm", id: "gone", name: "My OpenAI key" }]),
     ).toEqual({
       runId: "past-run",
-      deletedKeys: [{ field: "llm", name: "My OpenAI key" }],
+      deletedKeys: [{ field: "llm", id: "gone", name: "My OpenAI key" }],
       inputs: { topic: "news" },
       credentials: { jina: key("kept", "jina", "My Jina key") },
       fieldsToPick: { llm: "openai" },
@@ -210,12 +207,34 @@ describe("getRerunFormNotice", () => {
   it("names each deleted key once", () => {
     expect(
       getRerunFormNotice([
-        { field: "firecrawl", name: "My Firecrawl key" },
-        { field: "exa", name: "My Exa key" },
-        { field: "exa_search", name: "My Exa key" },
+        { field: "firecrawl", id: "firecrawl-key", name: "My Firecrawl key" },
+        { field: "exa", id: "exa-key", name: "My Exa key" },
+        { field: "exa_search", id: "exa-key", name: "My Exa key" },
       ]),
     ).toBe(
       "Keys this task used were deleted: My Firecrawl key and My Exa key. Choose other keys below to run it again.",
+    );
+  });
+
+  it("counts two deleted keys that share a name as two", () => {
+    expect(
+      getRerunFormNotice([
+        { field: "firecrawl", id: "firecrawl-key", name: "Personal" },
+        { field: "tavily", id: "tavily-key", name: "Personal" },
+      ]),
+    ).toBe(
+      "Keys this task used were deleted: Personal. Choose other keys below to run it again.",
+    );
+  });
+
+  it("counts one deleted key that several fields used as one", () => {
+    expect(
+      getRerunFormNotice([
+        { field: "exa", id: "exa-key", name: "My Exa key" },
+        { field: "exa_search", id: "exa-key", name: "My Exa key" },
+      ]),
+    ).toBe(
+      "A key this task used was deleted: My Exa key. Choose another key below to run it again.",
     );
   });
 });
