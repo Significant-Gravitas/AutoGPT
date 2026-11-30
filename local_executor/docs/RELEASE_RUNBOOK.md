@@ -197,7 +197,8 @@ curl -fsSLO https://github.com/Significant-Gravitas/AutoGPT/releases/download/lo
 shasum -a 256 autogpt-shim-<version>-<target>.tar.gz   # compare with SHA256SUMS
 tar -xzf autogpt-shim-<version>-<target>.tar.gz
 ./autogpt-shim/autogpt-shim --version   # must print <version>
-./autogpt-shim/autogpt-shim doctor      # confirms permissions / TCC consent
+# With computer use asked for, or doctor passes over the driver and the permissions.
+AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true ./autogpt-shim/autogpt-shim doctor   # confirms permissions / TCC consent
 ./autogpt-shim/autogpt-shim auth
 ./autogpt-shim/autogpt-shim start       # opens the persistent outbound machine connection
 ```
