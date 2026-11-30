@@ -229,14 +229,19 @@ const ENDLESS_PAGE = `${BASE}
 <div class="spinner" style="animation-iteration-count: 1; animation-play-state: paused"></div>
 <button>Next to a spinner</button>`;
 
-// A drawer that takes ten minutes to slide in from off the screen.
-const SLOW_DRAWER = `${BASE}
+// Ten-minute slides: a drawer coming in from past the screen's left edge, and
+// a panel from past its right, which makes the page scroll sideways. A link
+// beside them is off the screen and stays there.
+const SLOW_SLIDES = `${BASE}
 <style>
   @keyframes slide-in { from { transform: translateX(-400px); } }
+  @keyframes slide-back { from { transform: translateX(400px); } }
 </style>
 <div data-testid="drawer" style="width: 200px; animation: slide-in 600s linear">
   <button style="width: 100px">In a drawer</button>
-</div>`;
+</div>
+<div data-testid="panel" style="width: 300px; height: 20px; animation: slide-back 600s linear"></div>
+<a href="#" style="position: absolute; top: 200px; left: -100px; width: 50px">Off the screen</a>`;
 
 // Starts the crawl's read, then lets every animation on the page run to its
 // end: a read that doesn't wait reads them where they were.
@@ -386,13 +391,14 @@ test.describe("the route crawl's phone check", () => {
   }) => {
     await page.setViewportSize(WIDE_SCREEN);
     await page.setContent(TOASTER_PAGE);
-    await page
-      .getByTestId("toaster")
-      .evaluate((toaster) =>
-        toaster.style.setProperty("--phone-left", "-40px"),
-      );
+    // Its slide held at its start too: a read that doesn't wait finds the
+    // close button 195 px further left.
+    await page.getByTestId("toaster").evaluate((toaster) => {
+      toaster.style.setProperty("--phone-left", "-40px");
+      toaster.style.setProperty("--slide", "1000s");
+    });
     await page.setViewportSize(PHONE_VIEWPORT);
-    const layout = await page.evaluate(readPhoneLayout, PHONE_READ_OPTIONS);
+    const layout = await readThenLetGo(page);
     expect(layout.cutOff).toEqual([
       {
         what: 'button "Close toast"',
@@ -415,21 +421,27 @@ test.describe("the route crawl's phone check", () => {
     expect(layout.cutOff).toEqual([]);
   });
 
-  test("reads what still moves once its wait runs out, and says so", async ({
+  test("reads what still moves once its wait runs out, and says so where it moves", async ({
     page,
   }) => {
-    await page.setContent(SLOW_DRAWER);
+    await page.setContent(SLOW_SLIDES);
     const layout = await page.evaluate(readPhoneLayout, {
       ...PHONE_READ_OPTIONS,
       settleTimeout: 100,
     });
     expect(layout.moving).toEqual([
       `div[data-testid="drawer"]'s slide-in animation`,
+      `div[data-testid="panel"]'s slide-back animation`,
     ]);
-    const problems = phoneLayoutProblems(layout);
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toMatch(
-      /^at 390 px wide its button "In a drawer" is cut off on the left, by the screen: .*, read while div\[data-testid="drawer"\]'s slide-in animation still ran$/,
-    );
+    // The link isn't moving, so its problem doesn't say anything was.
+    expect(phoneLayoutProblems(layout)).toEqual([
+      expect.stringMatching(
+        /^at 390 px wide it scrolls sideways to \d+ px: div\[data-testid="panel"\] reaches \d+ px, read while div\[data-testid="panel"\]'s slide-back animation still ran$/,
+      ),
+      expect.stringMatching(
+        /^at 390 px wide its button "In a drawer" is cut off on the left, by the screen: .*, read while div\[data-testid="drawer"\]'s slide-in animation still ran$/,
+      ),
+      'at 390 px wide its a "Off the screen" is cut off on the left, by the screen: it spans -100 to -50 px across, and the screen shows 0 to 390 px',
+    ]);
   });
 });

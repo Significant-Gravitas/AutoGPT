@@ -28,6 +28,8 @@ export interface PhoneLayout {
 export interface Widening {
   what: string;
   right: number;
+  /** Those of the layout's `moving` on it or on a box around it. */
+  moving?: string[];
 }
 
 export interface CutOff {
@@ -38,6 +40,8 @@ export interface CutOff {
   /** Where the control spans, and where `by` shows, along that side's axis. */
   spans: [number, number];
   shows: [number, number];
+  /** Those of the layout's `moving` on it or on a box around it. */
+  moving?: string[];
 }
 
 export interface PhoneReadOptions {
@@ -62,25 +66,29 @@ export function phoneLayoutProblems(
   { tolerance }: PhoneReadOptions = PHONE_READ_OPTIONS,
 ) {
   const at = `at ${layout.screenWidth} px wide`;
-  // What a read that stopped waiting found may only have been on its way.
-  const moving =
-    layout.moving.length > 0
-      ? `, read while ${layout.moving.join(" and ")} still ran`
-      : "";
+  // What a read that stopped waiting found on, or in, something still
+  // moving may only have been on its way.
+  const stillRan = (moving: string[] = []) =>
+    moving.length > 0 ? `, read while ${moving.join(" and ")} still ran` : "";
   const problems: string[] = [];
   if (layout.contentWidth > layout.screenWidth + tolerance) {
     const scrolls = `${at} it scrolls sideways to ${layout.contentWidth} px`;
-    if (layout.widening.length === 0) problems.push(`${scrolls}${moving}`);
-    for (const { what, right } of layout.widening) {
-      problems.push(`${scrolls}: ${what} reaches ${right} px${moving}`);
+    // Nothing named widens it, so anything still moving may.
+    if (layout.widening.length === 0) {
+      problems.push(`${scrolls}${stillRan(layout.moving)}`);
+    }
+    for (const { what, right, moving } of layout.widening) {
+      problems.push(
+        `${scrolls}: ${what} reaches ${right} px${stillRan(moving)}`,
+      );
     }
   }
-  for (const { what, by, side, spans, shows } of layout.cutOff) {
+  for (const { what, by, side, spans, shows, moving } of layout.cutOff) {
     const axis = side === "left" || side === "right" ? "across" : "down";
     problems.push(
       `${at} its ${what} is cut off on the ${side}, by ${by}: ` +
         `it spans ${spans[0]} to ${spans[1]} px ${axis}, and ` +
-        `${by === "the screen" ? "the screen" : "that box"} shows ${shows[0]} to ${shows[1]} px${moving}`,
+        `${by === "the screen" ? "the screen" : "that box"} shows ${shows[0]} to ${shows[1]} px${stillRan(moving)}`,
     );
   }
   return problems;
@@ -152,10 +160,14 @@ export async function readPhoneLayout({
     return moving;
   }
 
+  function targetOf(animation: Animation) {
+    const { effect } = animation;
+    return effect instanceof KeyframeEffect ? effect.target : null;
+  }
+
   // As `div[data-testid="drawer"]'s slide-in animation`.
   function describeAnimation(animation: Animation) {
-    const { effect } = animation;
-    const target = effect instanceof KeyframeEffect ? effect.target : null;
+    const target = targetOf(animation);
     const what =
       animation instanceof CSSTransition
         ? `${animation.transitionProperty} transition`
@@ -163,6 +175,15 @@ export async function readPhoneLayout({
           ? `${animation.animationName} animation`
           : "animation";
     return target ? `${describe(target)}'s ${what}` : what;
+  }
+
+  // What still runs on the element or a box around it, so moves it with
+  // that box; none of it elsewhere on the page.
+  function movingAround(element: Element) {
+    const around = stillMoving.filter((animation) =>
+      Boolean(targetOf(animation)?.contains(element)),
+    );
+    return around.length > 0 ? { moving: around.map(describeAnimation) } : {};
   }
 
   function styleOf(element: Element) {
@@ -507,10 +528,12 @@ export async function readPhoneLayout({
     widening: widening.map(([element, right]) => ({
       what: describe(element),
       right: round(right),
+      ...movingAround(element),
     })),
     cutOff: cutOff.map(({ control, cut }) => ({
       what: describe(control, true),
       ...cut,
+      ...movingAround(control),
     })),
     moving: stillMoving.map(describeAnimation),
   };
