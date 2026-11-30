@@ -1,6 +1,12 @@
 import * as Sentry from "@sentry/nextjs";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
+// instrumentation-client.ts adds a chunk-reload listener to the window each
+// time it runs, and nothing here tests chunk reloads.
+vi.mock("@/lib/chunk-load-reload", () => ({
+  reloadOnUnhandledChunkLoadError: vi.fn(),
+}));
+
 // The client bundle runs the browser SDK; Vitest would load the Node one.
 // @sentry/browser isn't our own dependency, so it is resolved, through its
 // package exports, from @sentry/react, which depends on it.
