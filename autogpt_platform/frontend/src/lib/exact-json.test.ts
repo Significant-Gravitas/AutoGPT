@@ -19,18 +19,20 @@ describe("parseExactJSON", () => {
   });
 
   it.each([
-    ["9007199254740991", 9007199254740991],
-    ["-9007199254740991", -9007199254740991],
-    ["42", 42],
-    ["-0", -0],
-    ["1.5", 1.5],
-    ["0.30000000000000004", 0.30000000000000004],
-    ["12345678901234567.5", 12345678901234567.5],
-    ["1.2345678901234567e+30", 1.2345678901234567e30],
-    ["9007199254740993e0", 9007199254740993e0],
-    ["1e400", Infinity],
-  ])("reads %s as the number JSON.parse makes of it", (text, number) => {
-    expect(parseExactJSON(`[${text}]`)).toEqual([number]);
+    "9007199254740991",
+    "-9007199254740991",
+    "42",
+    "-0",
+    "1.5",
+    "0.30000000000000004",
+    "12345678901234567.5",
+    "1.2345678901234567e+30",
+    "9007199254740993e0",
+    "1e400",
+  ])("reads %s as the number JSON.parse makes of it", (text) => {
+    const [number] = parseExactJSON(`[${text}]`) as unknown[];
+    expect(typeof number).toBe("number");
+    expect(number).toBe(JSON.parse(text));
   });
 
   it("leaves the digits in strings and keys as they are", () => {
@@ -76,8 +78,9 @@ describe("parseExactJSON", () => {
   // The reviver's source text is the engine's own reading of each number, so
   // where it exists (Node 24 does) it says what every number should become.
   it("matches JSON.parse's reviver given each number's source text, over random documents", () => {
-    expect(JSON.parse("1", (_key, _value, context?: Source) => context?.source))
-      .toBe("1");
+    expect(
+      JSON.parse("1", (_key, _value, context?: Source) => context?.source),
+    ).toBe("1");
     const random = seededRandom(16479);
     for (let i = 0; i < 2000; i++) {
       const text = randomValue(random, 0);

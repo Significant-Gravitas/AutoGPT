@@ -90,9 +90,9 @@ test.describe("builder save journey: an integer beyond 2^53", () => {
     await page.goto(`/build?flowID=${graphID}&flowVersion=1`);
     await buildPage.closeTutorial();
     await expect(
-      buildPage.getNodeLocatorByTitle("Agent Number Input").getByRole(
-        "spinbutton",
-      ),
+      buildPage
+        .getNodeLocatorByTitle("Agent Number Input")
+        .getByRole("spinbutton"),
       "the builder should show the stored integer",
     ).toHaveValue(STORED);
 

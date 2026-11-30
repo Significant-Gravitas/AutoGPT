@@ -29,10 +29,9 @@ describe("run updates over the WebSocket", () => {
     const connected = vi.fn();
     api.onWebSocketConnect(connected);
     void api.connectWebSocket();
-    await vi.waitFor(
-      () => expect(FakeWebSocket.instances).toHaveLength(1),
-      { interval: 1 },
-    );
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1), {
+      interval: 1,
+    });
     const socket = FakeWebSocket.instances[0];
     socket.open();
     socket.pong();
