@@ -8,7 +8,9 @@ import {
   withAuthTracking,
 } from "@/lib/auth-redirect";
 import { providerCallbackPath } from "@/lib/auth/provider-callback";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { setMarketingOptOutFlag } from "@/services/analytics/marketing-opt-out-cookie";
 import { trackSignupMarketingOptOut } from "@/services/analytics/signup-analytics";
 import { environment } from "@/services/environment";
@@ -182,12 +184,18 @@ export function useSignupPage() {
     clearImpersonationEverywhere();
 
     try {
-      const result = await signupAction(
-        data.email,
-        data.password,
-        data.marketingOptOut,
-        safeNext,
-      );
+      const result = await useAuthStore
+        .getState()
+        .runSignIn(() =>
+          callServerAction(() =>
+            signupAction(
+              data.email,
+              data.password,
+              data.marketingOptOut,
+              safeNext,
+            ),
+          ),
+        );
 
       if (!result.success) {
         if (result.error === "user_already_exists") {
@@ -218,6 +226,11 @@ export function useSignupPage() {
         setIsSigningUp(false);
         return;
       }
+
+      // The new session is in the cookies now. The store asks for it at once,
+      // so the next page starts from that answer and not from one to a check
+      // sent before the account existed.
+      void useAuthStore.getState().refreshSession();
 
       // Prefer the URL's next parameter, then result.next (for onboarding), then default
       const redirectTo =

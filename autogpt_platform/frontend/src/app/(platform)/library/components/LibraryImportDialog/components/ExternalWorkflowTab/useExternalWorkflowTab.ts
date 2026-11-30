@@ -1,4 +1,5 @@
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 import { uploadFileDirect } from "@/lib/direct-upload";
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import { useRouter } from "next/navigation";
@@ -74,7 +75,9 @@ export function useExternalWorkflowTab() {
 
   async function resolveJson(mode: "url" | "file"): Promise<string | null> {
     if (mode === "url") {
-      const result = await fetchWorkflowFromUrl(urlValue);
+      const result = await callServerAction(() =>
+        fetchWorkflowFromUrl(urlValue),
+      );
       if (!result.ok) {
         toast({
           title: "Could not fetch workflow",

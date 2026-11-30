@@ -15,7 +15,8 @@ vi.mock("../../helpers", () => ({
   setWebSocketDisconnectIntent: vi.fn(),
   setupSessionEventListeners: vi.fn(() => ({ cleanup: vi.fn() })),
 }));
-vi.mock("../../deployment-reload", () => ({
+vi.mock("../../deployment-reload", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../deployment-reload")>()),
   reloadForNewDeployment: vi.fn(() => true),
 }));
 vi.mock("@/lib/react-query/queryClient", () => ({

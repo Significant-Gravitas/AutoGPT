@@ -6,10 +6,11 @@ import { signupTestUser } from "../utils/signup";
 
 // Journey: a signed-in user stays signed in through the network trouble a
 // real laptop sees (waking up offline, a server hiccup, a deploy landing while
-// the tab is open), and is still signed out when the auth backend says the
-// session is gone. Sentry: BUILDER-3J3, BUILDER-3QH (forced logouts),
-// BUILDER-7MC/5BH/59A (false onboarding error toast) and BUILDER-9E1 (session
-// checks that get no answer).
+// the tab is open), can still log out of a tab left open across that deploy,
+// and is still signed out when the auth backend says the session is gone.
+// Sentry: BUILDER-3J3, BUILDER-3QH (forced logouts), BUILDER-7MC/5BH/59A
+// (false onboarding error toast) and BUILDER-9E1 (session checks that get no
+// answer).
 
 const ONBOARDING_ERROR = "Failed to initialize onboarding";
 
@@ -115,6 +116,30 @@ function recordOnboardingErrors(page: Page) {
   return errors;
 }
 
+// From now on the server runs a newer build. Every server action this page
+// knows is gone, and is answered the way Next answers an action ID it doesn't
+// have, until a page load brings in the new build.
+async function landDeploy(page: Page) {
+  const deploy = { pageLoads: 0, refusedActions: 0, sessionChecks: 0 };
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame())
+      deploy.pageLoads += 1;
+    if (isSessionCheck(request)) deploy.sessionChecks += 1;
+    if (deploy.pageLoads === 0 && request.headers()["next-action"]) {
+      deploy.refusedActions += 1;
+      return route.fulfill({
+        status: 404,
+        headers: { "x-nextjs-action-not-found": "1" },
+        contentType: "text/plain",
+        body: "Server action not found.",
+      });
+    }
+    return route.fallback();
+  });
+  return deploy;
+}
+
 async function openSecondTab(context: BrowserContext) {
   const tab = await context.newPage();
   await tab.goto("/library");
@@ -202,40 +227,34 @@ test("session resilience journey: network trouble never signs the user out", asy
     await recovered;
   });
 
-  await test.step("a deploy landing while the tab is open never signs the user out", async () => {
-    // After a deploy every server action this tab knows is gone, and the
-    // session check is answered by the new build. A tab that knows its own
-    // build reloads onto the new one; one built without a revision, as here
-    // in CI, can't tell and carries on. Either way the user stays signed in.
-    let checked = 0;
-    await page.route("**/*", async (route) => {
-      const request = route.request();
-      if (isSessionCheck(request)) {
-        checked += 1;
-        const response = await route.fetch();
-        return route.fulfill({
-          response,
-          headers: { ...response.headers(), "x-revision": "a-newer-build" },
-        });
-      }
-      if (request.headers()["next-action"]) {
-        // What Next answers once this bundle's server action IDs are gone.
-        return route.fulfill({
-          status: 404,
-          headers: { "x-nextjs-action-not-found": "1" },
-          contentType: "text/plain",
-          body: "Server action not found.",
-        });
-      }
-      return route.fallback();
-    });
+  const deploy = await landDeploy(page);
 
+  await test.step("a deploy landing while the tab is open neither reloads it nor signs the user out", async () => {
+    // The session checks aren't server actions, so the new build answers
+    // them as the old one did, and none of them reloads the tab.
     const answered = nextSuccessfulSessionCheck(page);
-    await refocusUntil(page, () => checked > 0);
+    await refocusUntil(page, () => deploy.sessionChecks > 0);
     await answered;
-    await page.unrouteAll({ behavior: "ignoreErrors" });
 
     await expectStillSignedIn(page, loginVisits);
+    expect(deploy.pageLoads, "a session check reloaded the tab").toBe(0);
+  });
+
+  await test.step("Log out in that tab reloads it once onto the new build, which signs the user out", async () => {
+    const refusedBefore = deploy.refusedActions;
+    await page.getByTestId("profile-popout-menu-trigger").click();
+    await page.getByRole("button", { name: "Log out" }).click();
+
+    await expect(page).toHaveURL(/\/login/, { timeout: 20_000 });
+    await expect(page.getByTestId("profile-popout-menu-trigger")).toBeHidden();
+    // The old page's sign-out was refused, and one reload fixed it.
+    expect(deploy.refusedActions).toBeGreaterThan(refusedBefore);
+    expect(deploy.pageLoads).toBe(1);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    // The server ended the session, so the app no longer lets this browser in.
+    await page.goto("/library");
+    await expect(page).toHaveURL(/\/login\?next=%2Flibrary/);
   });
 });
 

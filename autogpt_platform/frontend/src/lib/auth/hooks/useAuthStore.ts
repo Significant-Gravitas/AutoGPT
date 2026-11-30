@@ -24,7 +24,11 @@ import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.
 import { create } from "zustand";
 import { serverLogout, type ServerLogoutOptions } from "../actions";
 import { forgetConnectAttempt } from "../connect-attempt";
-import { reloadForNewDeployment } from "../deployment-reload";
+import {
+  callServerAction,
+  isUnrecognizedActionError,
+  reloadForNewDeployment,
+} from "../deployment-reload";
 import {
   broadcastLogout,
   navigateWithFullLoad,
@@ -40,6 +44,7 @@ import {
   validateSession as validateSessionHelper,
   type SessionUnavailableReason,
 } from "./helpers";
+import { cancelSessionChecks } from "./session-check-deadline";
 
 const RETRY_BASE_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 30_000;
@@ -59,14 +64,19 @@ async function refetchEverything(): Promise<void> {
 
 // The sign-out action itself never throws once delivered (it expires the
 // cookies even if revoking the session fails), so a throw means the request
-// didn't get through. Retry those before giving up.
+// didn't get through. Retry those before giving up. An action the server no
+// longer knows (a deploy since this page loaded) won't start working on a
+// retry: the page reloads onto the new build instead, and /logout signs out
+// from there.
 async function signOutOnServer(options: ServerLogoutOptions): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      await serverLogout(options);
+      await callServerAction(() => serverLogout(options));
       return;
     } catch (error) {
-      if (attempt >= SIGN_OUT_ATTEMPTS) throw error;
+      if (isUnrecognizedActionError(error) || attempt >= SIGN_OUT_ATTEMPTS) {
+        throw error;
+      }
       await new Promise((resolve) =>
         setTimeout(resolve, SIGN_OUT_RETRY_DELAY_MS * attempt),
       );
@@ -125,6 +135,7 @@ interface AuthStoreState {
   logOut: (params?: LogOutParams) => Promise<void>;
   validateSession: (params?: ValidateParams) => Promise<boolean>;
   refreshSession: () => ReturnType<typeof refreshSessionHelper>;
+  runSignIn: <T>(signIn: () => Promise<T>) => Promise<T>;
   cleanup: () => void;
 }
 
@@ -333,7 +344,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     if (!router || !pathname) return true;
     // Even a forced check waits its turn: one that lands mid-check would
     // race it and act on a stale answer.
-    if (checkRunning()) return true;
+    if (checkRunning() || signingIn > 0) return true;
 
     const now = Date.now();
     if (!params?.force && now - get().lastValidation < 2000) return true;
@@ -544,6 +555,25 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     get().routerRef?.refresh();
   }
 
+  // A sign-in or sign-up sets the new session's cookies. A check already in
+  // flight carries the old ones: it's cancelled, so its answer can't sign the
+  // new session out in this tab, and the browser drops its response, so its
+  // cookies can't delete the new session's. No check starts until the sign-in
+  // has answered.
+  let signingIn = 0;
+
+  async function runSignIn<T>(signIn: () => Promise<T>): Promise<T> {
+    signingIn += 1;
+    cancelRetry();
+    endSessionEpoch();
+    cancelSessionChecks();
+    try {
+      return await signIn();
+    } finally {
+      signingIn -= 1;
+    }
+  }
+
   async function refreshSessionInternal() {
     // A refresh is asked for explicitly, so it isn't skipped like a
     // background check: it waits its turn, then holds the one-at-a-time slot.
@@ -605,6 +635,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     logOut,
     validateSession: validateSessionInternal,
     refreshSession: refreshSessionInternal,
+    runSignIn,
     cleanup,
   };
 });

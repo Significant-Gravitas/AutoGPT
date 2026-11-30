@@ -16,6 +16,7 @@ import {
   DialogFooter,
 } from "@/components/molecules/Dialog/components/DialogPrimitives";
 import { Label } from "@/components/atoms/Label/Label";
+import { callServerAction } from "@/lib/auth/deployment-reload";
 import { Textarea } from "@/components/atoms/Textarea/Textarea";
 import type { StoreSubmissionAdminView } from "@/app/api/__generated__/models/storeSubmissionAdminView";
 import { useRouter } from "next/navigation";
@@ -38,7 +39,7 @@ export function ApproveRejectButtons({
   const handleApproveSubmit = async (formData: FormData) => {
     setIsApproveDialogOpen(false);
     try {
-      await approveAgent(formData);
+      await callServerAction(() => approveAgent(formData));
       router.refresh(); // Refresh the current route
     } catch (error) {
       console.error("Error approving agent:", error);
@@ -48,7 +49,7 @@ export function ApproveRejectButtons({
   const handleRejectSubmit = async (formData: FormData) => {
     setIsRejectDialogOpen(false);
     try {
-      await rejectAgent(formData);
+      await callServerAction(() => rejectAgent(formData));
       router.refresh(); // Refresh the current route
     } catch (error) {
       console.error("Error rejecting agent:", error);

@@ -155,7 +155,7 @@ describe("a session check the server takes and never answers", () => {
 });
 
 describe("an answer the store can't trust", () => {
-  it("from another build reloads the tab onto it instead of signing out", async () => {
+  it("from a server without the check reloads the tab once, quietly", async () => {
     const reload = vi.fn();
     const nativeReload = Object.getOwnPropertyDescriptor(
       window.location,
@@ -165,14 +165,14 @@ describe("an answer the store can't trust", () => {
       configurable: true,
       value: reload,
     });
-    vi.stubEnv("NEXT_PUBLIC_REVISION", "tab-build");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const router = makeRouter();
     await signInAt(router);
+    // A rollback to a build without the route: its 404 says nothing about the
+    // session.
     server.use(
       http.post("*/api/auth/session/validate", () =>
-        HttpResponse.json(signedOut, {
-          headers: { "x-revision": "newer-build" },
-        }),
+        HttpResponse.json({ error: "Not found" }, { status: 404 }),
       ),
     );
 
@@ -182,6 +182,7 @@ describe("an answer the store can't trust", () => {
       expect(reload).toHaveBeenCalledTimes(1);
       expect(useAuthStore.getState().user).toBe(member);
       expect(router.push).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       if (nativeReload) {
         Object.defineProperty(window.location, "reload", nativeReload);
@@ -211,5 +212,59 @@ describe("an answer the store can't trust", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect(asked).toBe(2));
     expect(useAuthStore.getState().user).toBe(member);
+  });
+});
+
+describe("a sign-in", () => {
+  it("cancels a check in flight, whose late answer then changes nothing", async () => {
+    const router = makeRouter();
+    await signInAt(router);
+    // The check was sent with the session from before the sign-in.
+    const answerLate = Promise.withResolvers<void>();
+    const requests: Request[] = [];
+    server.use(
+      http.post("*/api/auth/session/validate", async ({ request }) => {
+        requests.push(request);
+        await answerLate.promise;
+        return HttpResponse.json(signedOut);
+      }),
+    );
+    releaseHeldAnswers.push(answerLate.resolve);
+
+    void validate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(1);
+    await useAuthStore.getState().runSignIn(async () => undefined);
+
+    // Aborted, so the browser drops its response, cookies included.
+    expect(requests[0].signal.aborted).toBe(true);
+    answerLate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useAuthStore.getState().user).toBe(member);
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it("starts no check until the sign-in has answered", async () => {
+    await signInAt(makeRouter());
+    const requests: Request[] = [];
+    server.use(
+      http.post("*/api/auth/session/validate", ({ request }) => {
+        requests.push(request);
+        return HttpResponse.json(signedIn);
+      }),
+    );
+    const signInAnswers = Promise.withResolvers<void>();
+
+    const signingIn = useAuthStore
+      .getState()
+      .runSignIn(() => signInAnswers.promise);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(0);
+
+    signInAnswers.resolve();
+    await signingIn;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
   });
 });

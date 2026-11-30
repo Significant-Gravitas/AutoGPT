@@ -14,6 +14,7 @@ vi.mock("@/lib/auth/server/getServerSession", async (importOriginal) => ({
 }));
 
 import { SESSION_LOOKUP_TIMEOUT_MS } from "@/lib/auth/server/session-checks";
+import * as route from "../route";
 import { POST } from "../route";
 
 const sessionUser = {
@@ -60,7 +61,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
 });
 
 describe("POST /api/auth/session/validate", () => {
@@ -221,29 +221,42 @@ describe("POST /api/auth/session/refresh", () => {
 });
 
 describe("POST /api/auth/session/[check]", () => {
-  it("answers 404, naming its build, for a check it doesn't know", async () => {
-    vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
-
+  it("answers 404, uncacheable, for a check it doesn't know", async () => {
     const response = await ask("everything");
 
     expect(response.status).toBe(404);
-    expect(response.headers.get("x-revision")).toBe("0123abcd");
+    expect(response.headers.get("cache-control")).toBe("no-store");
     expect(readSession).not.toHaveBeenCalled();
   });
 
   it.each(["current-user", "validate", "refresh"])(
-    "marks the %s answer uncacheable and names the build that gave it",
+    "marks the %s answer uncacheable",
     async (check) => {
-      vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
       readSession.mockResolvedValue(null);
 
       const response = await ask(check);
 
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.headers.get("x-revision")).toBe("0123abcd");
     },
   );
+
+  // Next answers a method the module doesn't export with 405. A GET handler
+  // would let a link or an image ask for a session answer with the session
+  // cookie attached (SameSite=Lax sends it on top-level GETs).
+  it("answers POST and nothing else", () => {
+    const methods = [
+      "GET",
+      "HEAD",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "OPTIONS",
+    ];
+
+    expect(methods.filter((method) => method in route)).toEqual(["POST"]);
+  });
 });
 
 describe("a session lookup the auth database never finishes", () => {

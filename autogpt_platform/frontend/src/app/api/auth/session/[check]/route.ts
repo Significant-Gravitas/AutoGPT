@@ -3,13 +3,11 @@ import {
   refreshSession,
   validateSession,
 } from "@/lib/auth/server/session-checks";
-import { REVISION_HEADER } from "@/lib/auth/session-checks";
-import { environment } from "@/services/environment";
 import { NextResponse, type NextRequest } from "next/server";
 
 // The auth store's session checks (lib/auth/session-checks.ts), answered by
-// lib/auth/server/session-checks.ts. Every response names the build that gave
-// it, so a tab left open across a deploy can tell.
+// lib/auth/server/session-checks.ts. POST only: a session answer must never
+// be one a page link or an image can ask for.
 
 export const dynamic = "force-dynamic";
 
@@ -17,20 +15,18 @@ interface Context {
   params: Promise<{ check: string }>;
 }
 
+const NO_STORE = { "Cache-Control": "no-store" };
+
 export async function POST(request: NextRequest, { params }: Context) {
   const { check } = await params;
-  const headers = {
-    "Cache-Control": "no-store",
-    [REVISION_HEADER]: environment.getRevision(),
-  };
   const answer = await answerCheck(check, request);
   if (!answer) {
     return NextResponse.json(
       { error: "Unknown session check" },
-      { status: 404, headers },
+      { status: 404, headers: NO_STORE },
     );
   }
-  return NextResponse.json(answer, { headers });
+  return NextResponse.json(answer, { headers: NO_STORE });
 }
 
 async function answerCheck(check: string, request: NextRequest) {

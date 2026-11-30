@@ -1,4 +1,3 @@
-import { environment } from "@/services/environment";
 import type {
   CurrentUserResult,
   RefreshSessionResult,
@@ -9,13 +8,10 @@ import type {
 // must never be server actions: Next runs a tab's server actions one at a
 // time, so a check the server never answers would hold up every later check
 // and server action in that tab. Each request can be cancelled when it misses
-// its deadline.
+// its deadline. The route's address and answers are the same in every build,
+// so an answer counts whichever build the server runs.
 
 const SESSION_CHECK_PATH = "/api/auth/session";
-
-// Every answer carries the revision of the build that gave it. One from
-// another build means this tab was left open across a deploy.
-export const REVISION_HEADER = "x-revision";
 
 type SessionCheckName = "current-user" | "validate" | "refresh";
 
@@ -33,7 +29,7 @@ export function refreshSession(signal: AbortSignal) {
 
 class DeploymentSkewError extends Error {
   constructor() {
-    super("The server now runs another deployment");
+    super("The server runs a build without this session check");
     this.name = "DeploymentSkewError";
   }
 }
@@ -57,9 +53,9 @@ async function ask<T>(
     cache: "no-store",
     signal,
   });
-  // Before the status: a newer build that no longer knows this check answers
-  // 404, and loading that build is what fixes it.
-  if (isFromAnotherBuild(response)) throw new DeploymentSkewError();
+  // A 404 means the server runs a build without this check, an older one
+  // after a rollback: loading the build it runs is what fixes it.
+  if (response.status === 404) throw new DeploymentSkewError();
   if (!response.ok) {
     throw new Error(`Session check ${check} answered ${response.status}`);
   }
@@ -68,14 +64,6 @@ async function ask<T>(
     throw new Error(`Session check ${check} got an answer it can't read`);
   }
   return answer;
-}
-
-// Only when both builds know their revision: a tab built without one can't
-// tell another build from its own, so it takes the answer.
-function isFromAnotherBuild(response: Response): boolean {
-  const ours = environment.getRevision();
-  const theirs = response.headers.get(REVISION_HEADER);
-  return Boolean(ours && theirs && theirs !== ours);
 }
 
 // Only the auth backend's own answer may sign someone out, so anything else

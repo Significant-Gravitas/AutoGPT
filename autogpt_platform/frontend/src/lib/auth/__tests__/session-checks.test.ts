@@ -110,18 +110,30 @@ describe("what doesn't count as the server's answer", () => {
   });
 });
 
-describe("telling a tab left open across a deploy", () => {
-  function answerFrom(revision: string, status = 200) {
-    server.use(
-      http.post("*/api/auth/session/validate", () =>
-        HttpResponse.json(
-          status === 200 ? { user, isValid: true } : { error: "Unknown" },
-          { status, headers: { "x-revision": revision } },
+describe("a failing status never counts as the server's answer", () => {
+  // Each answers with a body shaped like the auth backend's own verdict, so
+  // only the status can tell it apart.
+  it.each([503, 502, 500, 429, 401])(
+    "a %i carrying a signed-out verdict throws rather than sign anyone out",
+    async (status) => {
+      server.use(
+        http.post("*/api/auth/session/validate", () =>
+          HttpResponse.json({ user: null, isValid: false }, { status }),
         ),
-      ),
-    );
-  }
+        http.post("*/api/auth/session/current-user", () =>
+          HttpResponse.json({ user: null }, { status }),
+        ),
+      );
 
+      await expect(validateSession("/library", signal())).rejects.toThrow(
+        String(status),
+      );
+      await expect(getCurrentUser(signal())).rejects.toThrow(String(status));
+    },
+  );
+});
+
+describe("answers across a deploy", () => {
   function skewOf(answer: Promise<unknown>) {
     return answer.then(
       () => false,
@@ -129,48 +141,31 @@ describe("telling a tab left open across a deploy", () => {
     );
   }
 
-  it("treats an answer from another build as deployment skew", async () => {
+  // The route answers the same way in every build, so nothing about the
+  // build an answer came from may cost the tab its verdict.
+  it("takes an answer whichever build the server runs", async () => {
     vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
-    answerFrom("4567ef01");
-
-    expect(await skewOf(validateSession("/library", signal()))).toBe(true);
-  });
-
-  it("takes an answer from this tab's own build", async () => {
-    vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
-    answerFrom("0123abcd");
+    server.use(
+      http.post("*/api/auth/session/validate", () =>
+        HttpResponse.json(
+          { user: null, isValid: false },
+          { headers: { "x-revision": "4567ef01" } },
+        ),
+      ),
+    );
 
     expect(await validateSession("/library", signal())).toEqual({
-      user,
-      isValid: true,
+      user: null,
+      isValid: false,
     });
   });
 
-  it("takes an answer from a server that doesn't know its build", async () => {
-    vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
-    answerFrom("");
-
-    expect(await validateSession("/library", signal())).toEqual({
-      user,
-      isValid: true,
-    });
-  });
-
-  // A local or self-hosted build often has no revision; it must never take
-  // the server's for a newer one, or it would reload for nothing.
-  it("takes the answer when this tab's own build doesn't know its revision", async () => {
-    vi.stubEnv("NEXT_PUBLIC_REVISION", "");
-    answerFrom("4567ef01");
-
-    expect(await validateSession("/library", signal())).toEqual({
-      user,
-      isValid: true,
-    });
-  });
-
-  it("treats a 404 from another build as deployment skew, not as no answer", async () => {
-    vi.stubEnv("NEXT_PUBLIC_REVISION", "0123abcd");
-    answerFrom("4567ef01", 404);
+  it("reads a 404 as a server whose build has no such check", async () => {
+    server.use(
+      http.post("*/api/auth/session/validate", () =>
+        HttpResponse.json({ user: null, isValid: false }, { status: 404 }),
+      ),
+    );
 
     expect(await skewOf(validateSession("/library", signal()))).toBe(true);
   });

@@ -417,10 +417,15 @@ class World {
     if (roll < 0.1) {
       const person = this.pick(PEOPLE);
       this.log.push(`${tab.name}: sign in as ${person.id}`);
-      // What the login page does before the session exists.
+      // What the login page does before the session exists. The sign-in
+      // runs through the store, as the login and sign-up pages run it.
       await this.inTab(tab, () => tab.imp.clearImpersonationEverywhere());
-      this.server.session = { ...person };
-      this.signedOutForGood = false;
+      await this.inTab(tab, () =>
+        tab.store.getState().runSignIn(async () => {
+          this.server.session = { ...person };
+          this.signedOutForGood = false;
+        }),
+      );
       // Signing in lands back in the app, which initializes the store.
       await this.inTab(tab, () =>
         tab.store.getState().initialize({

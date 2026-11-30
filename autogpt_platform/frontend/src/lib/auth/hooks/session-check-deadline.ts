@@ -9,7 +9,7 @@ type SessionCheck = "getCurrentUser" | "validateSession" | "refreshSession";
 //
 // The request is cancelled when the deadline passes. Each check is a request
 // of its own (lib/auth/session-checks.ts), so the next one goes straight out
-// rather than waiting behind the one that got no answer (#17028).
+// rather than waiting behind one that got no answer.
 export const SESSION_CHECK_DEADLINE_MS = 10_000;
 
 // The name of the deadline's timer function, `sessionCheckDeadline` below.
@@ -28,6 +28,25 @@ export function isSessionCheckTimeout(error: unknown): boolean {
   return error instanceof SessionCheckTimeoutError;
 }
 
+class SessionCheckCancelledError extends Error {
+  constructor(check: SessionCheck) {
+    super(`${check} was cancelled`);
+    this.name = "SessionCheckCancelledError";
+  }
+}
+
+export function isSessionCheckCancelled(error: unknown): boolean {
+  return error instanceof SessionCheckCancelledError;
+}
+
+const checksInFlight = new Set<() => void>();
+
+// Ends every session check in flight as cancelled and aborts its request, so
+// the browser drops the response, its cookies included.
+export function cancelSessionChecks(): void {
+  for (const cancel of [...checksInFlight]) cancel();
+}
+
 export function withDeadline<T>(
   check: SessionCheck,
   send: (signal: AbortSignal) => Promise<T>,
@@ -39,11 +58,19 @@ export function withDeadline<T>(
     function settle() {
       settled = true;
       clearTimeout(timer);
+      checksInFlight.delete(cancel);
+    }
+    function end(reason: Error) {
+      settle();
+      reject(reason);
+      request.abort();
+    }
+    function cancel() {
+      end(new SessionCheckCancelledError(check));
     }
     function sessionCheckDeadline() {
       reportTimeout(check);
-      reject(new SessionCheckTimeoutError(check));
-      request.abort();
+      end(new SessionCheckTimeoutError(check));
     }
     send(request.signal).then(
       (value) => {
@@ -55,6 +82,7 @@ export function withDeadline<T>(
         reject(error);
       },
     );
+    checksInFlight.add(cancel);
     // Armed once the current turn ends: every page that mounts `useAuth` runs a
     // check, and code stepping timers in the same turn (fake-timer tests that
     // render the app) must not meet a deadline for an answer already on its way.
