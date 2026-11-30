@@ -104,15 +104,17 @@ export function LocalExecutorSetup({ isRefreshing, onRefresh }: Props) {
         ))}
       </ol>
 
-      <Link
-        href={MANUAL_INSTALL_URL}
-        isExternal
-        variant="secondary"
-        tone="accent"
-        className="mt-3 inline-block"
-      >
-        Install with pipx instead
-      </Link>
+      {installCommands !== null && (
+        <Link
+          href={MANUAL_INSTALL_URL}
+          isExternal
+          variant="secondary"
+          tone="accent"
+          className="mt-3 inline-block"
+        >
+          Install with pipx instead
+        </Link>
+      )}
 
       <div className="mt-4 border-t border-border-base pt-4">
         <Text variant="small" weight="medium" tone="emphasis">

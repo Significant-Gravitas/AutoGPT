@@ -430,9 +430,10 @@ describe("ExecutionTargetPicker", () => {
     expect(screen.queryByText(/local-pc\/install/)).toBeNull();
     expect(screen.queryByText("macOS or Linux")).toBeNull();
     expect(screen.queryByText("Windows (PowerShell)")).toBeNull();
+    // An install made with pipx refuses plain HTTP to another computer too.
     expect(
-      screen.getByRole("link", { name: "Install with pipx instead" }),
-    ).toBeDefined();
+      screen.queryByRole("link", { name: "Install with pipx instead" }),
+    ).toBeNull();
     // The rest of the card is the same as on any deployment.
     expect(
       screen.getByText(
