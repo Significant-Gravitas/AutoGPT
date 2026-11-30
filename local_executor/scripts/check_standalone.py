@@ -132,7 +132,14 @@ def hostile_environment(scratch: Path) -> tuple[dict[str, str], dict[str, str], 
         (traps / name).write_text(trap, encoding="utf-8")
     for name in ("json.py", "keyring.py", "tkinter.py", "encodings.py"):
         (work / name).write_text(trap, encoding="utf-8")
-    env = dict(os.environ)
+    # None of the shim's own settings from the shell this is run in: one
+    # that names a driver, say, would have the build report that driver and
+    # not the one it holds.
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.upper().startswith("AUTOGPT_SHIM_")
+    }
     env.update(
         PYTHONHOME=str(scratch / "no-such-python"),
         PYTHONPATH=str(traps),
