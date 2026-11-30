@@ -284,17 +284,20 @@ export function KeyValueList({ value }: ValueProps) {
   const obj = asObject(value);
   if (!obj || Object.keys(obj).length === 0) {
     const { text, cut } = answerText(value);
-    if (!text.trim()) return null;
+    const hasText = text.trim() !== "";
+    if (!hasText && !cut) return null;
     return (
       <div className={`${CARD} w-full rounded-2xl p-3`}>
-        <div className="relative">
-          <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
-            {text}
-          </p>
-          {cut && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
-          )}
-        </div>
+        {hasText && (
+          <div className="relative">
+            <p className="scrollbar-thin max-h-40 scrollbar-thumb-surface-active scrollbar-track-transparent overflow-y-auto text-body-sm leading-relaxed break-words whitespace-pre-wrap text-foreground-secondary">
+              {text}
+            </p>
+            {cut && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface to-transparent" />
+            )}
+          </div>
+        )}
         {cut && (
           <p className="mt-2 text-caption-sm leading-inherit text-foreground-subtle">
             Preview of {cut.totalChars.toLocaleString()} characters

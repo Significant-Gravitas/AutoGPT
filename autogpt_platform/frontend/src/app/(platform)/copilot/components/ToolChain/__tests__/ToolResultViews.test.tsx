@@ -277,6 +277,22 @@ describe("KeyValueList", () => {
     ).toBeDefined();
   });
 
+  // The backend can cut an answer that opens with nothing but whitespace.
+  it("says how long a cut answer is when its preview is blank", () => {
+    const { container } = render(
+      <KeyValueList
+        value={
+          "<tool-output-truncated total_chars=90000>\n \n</tool-output-truncated>"
+        }
+      />,
+    );
+
+    const notice = screen.getByText(
+      "Preview of 90,000 characters — full output saved to the workspace",
+    );
+    expect([...container.querySelectorAll("p")]).toEqual([notice]);
+  });
+
   // An opened result is never a blank panel.
   it.each([["   "], [{}], [[]], [null]])(
     "says nothing was found for a blank %j",
