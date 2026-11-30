@@ -537,7 +537,8 @@ def account_path_put_back() -> Iterator[None]:
 
 def give_account_path(kind_name: str) -> tuple[str, int]:
     """Give the account a Path of that kind (REG_EXPAND_SZ or REG_SZ) that
-    has a %NAME% in it, as the Path of a real account has, and return it."""
+    has a %NAME% in it and ends in a `;`, as the Path of a real account
+    can, and return it. The script is to keep it character for character."""
     import winreg
 
     there = account_path()
@@ -545,7 +546,7 @@ def give_account_path(kind_name: str) -> tuple[str, int]:
     theirs = r"%USERPROFILE%\a-folder-of-the-persons-own"
     if theirs not in entries:
         entries.append(theirs)
-    given = (";".join(entries), getattr(winreg, kind_name))
+    given = (";".join(entries) + ";", getattr(winreg, kind_name))
     set_account_path(given)
     return given
 
@@ -753,7 +754,7 @@ def prove_first_install(address: str, install: Install, build: Build) -> tuple[s
             expect(f"{NAME} {build.version}" in after, "the next command in that window found it")
             expect_account_path(
                 (f"{install.commands};{given[0]}", given[1]),
-                "the folder, then what was there, as text with its %NAME% and of the same kind",
+                "the folder, then what was there character for character, of the same kind",
             )
         else:
             profile = profile_of(install.terminal)

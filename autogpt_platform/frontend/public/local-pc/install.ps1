@@ -150,13 +150,17 @@
                 if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString -and $kind -ne [Microsoft.Win32.RegistryValueKind]::String) {
                     return "the account's Path in the registry is a value of kind $kind, which is not text"
                 }
-                $entries = @($text -split ';' | Where-Object { $_ })
-                foreach ($entry in $entries) {
-                    if ([Environment]::ExpandEnvironmentVariables($entry).TrimEnd('\') -eq $Folder.TrimEnd('\')) {
+                foreach ($entry in ($text -split ';')) {
+                    if ($entry -and [Environment]::ExpandEnvironmentVariables($entry).TrimEnd('\') -eq $Folder.TrimEnd('\')) {
                         return 'listed'
                     }
                 }
-                $key.SetValue('Path', ((@($Folder) + $entries) -join ';'), $kind)
+                # Ahead of what is there, which stays character for character.
+                $with = $Folder
+                if ($text) {
+                    $with = "$Folder;$text"
+                }
+                $key.SetValue('Path', $with, $kind)
             }
             finally {
                 $key.Close()
@@ -332,7 +336,7 @@
             if ($hadInstall) {
                 $reason = Move-Folder $installed $old
                 if ($reason) {
-                    throw "$Failed the install in $installed could not be replaced, and nothing has changed ($reason). A program is running from that folder: stop the executor (Ctrl+C in the window it runs in, and if a scheduled task starts it, schtasks /End /TN `"\AutoGPT\Shim`"), then run the command again."
+                    throw "$Failed the install in $installed could not be replaced, and nothing has changed ($reason). Windows refuses this while a program is running from that folder: stop the executor (Ctrl+C in the window it runs in, and if a scheduled task starts it, schtasks /End /TN `"\AutoGPT\Shim`"), then run the command again."
                 }
             }
             $reason = Move-Folder $fresh $installed

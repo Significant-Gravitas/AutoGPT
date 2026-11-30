@@ -181,7 +181,7 @@ On Windows, in PowerShell:
 $folder = "$env:LOCALAPPDATA\autogpt-local-executor"
 Remove-Item -Recurse -Force $folder
 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-$kept = @($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';' | Where-Object { $_ -and $_ -ne "$folder\autogpt-shim" })
+$kept = @($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';' | Where-Object { $_ -ne "$folder\autogpt-shim" })
 $key.SetValue('Path', ($kept -join ';'), $key.GetValueKind('Path'))
 $key.Close()
 ```
