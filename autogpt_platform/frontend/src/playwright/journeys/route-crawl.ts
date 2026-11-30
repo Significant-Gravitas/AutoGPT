@@ -311,7 +311,7 @@ async function visitOnce(
     const checked = await checkWithinTimeout(page, visit);
     checks.push(...checked.problems);
     phoneMs = checked.phoneMs;
-    titleMs = checked.titleMs ?? null;
+    titleMs = checked.titleMs;
   } catch (error) {
     checks.push(`the visit broke off: ${firstLine(error)}`);
   }
@@ -337,12 +337,17 @@ async function visitOnce(
   };
 }
 
-/** What a visit's checks found, and how long its phone and title checks
- *  took: null, or no title time, when it had none. */
-interface Checked {
+/** What the phone check found, and how long it took: null when it had
+ *  none. */
+interface AtPhoneWidth {
   problems: string[];
   phoneMs: number | null;
-  titleMs?: number | null;
+}
+
+/** What a visit's checks found, and how long its phone and title checks
+ *  took: null for one it had none of. */
+interface Checked extends AtPhoneWidth {
+  titleMs: number | null;
 }
 
 // The checks, after signing in again for a page that ends its session, are
@@ -363,6 +368,7 @@ async function checkWithinTimeout(page: Page, visit: Visit): Promise<Checked> {
   return {
     problems: [`its checks took over ${visit.visitTimeoutMs / 1000} s`],
     phoneMs: null,
+    titleMs: null,
   };
 }
 
@@ -515,7 +521,7 @@ async function checkAtPhoneWidthInTime(
   visit: Visit,
   requests: ReturnType<typeof trackAPIRequests>,
   deadline: number,
-): Promise<Checked> {
+): Promise<AtPhoneWidth> {
   const check = checkAtPhoneWidth(page, visit, requests, deadline);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const overran = new Promise<"overran">((resolve) => {
@@ -548,7 +554,7 @@ async function checkAtPhoneWidth(
   visit: Visit,
   requests: ReturnType<typeof trackAPIRequests>,
   deadline: number,
-): Promise<Checked> {
+): Promise<AtPhoneWidth> {
   if (visit.landsOn !== pathnameOf(visit.path)) {
     noteUnchecked(
       visit,

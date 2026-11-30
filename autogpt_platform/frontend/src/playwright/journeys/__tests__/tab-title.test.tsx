@@ -15,7 +15,7 @@ const SET_ITSELF =
   "it set its tab's title to \"Files – AutoGPT Platform\" through document.title, which Next's metadata overwrites once React puts it in place (#17588): give the page its title in its metadata";
 
 function tab(overrides: Partial<TabTitle> = {}): TabTitle {
-  return { title: FILES, placed: true, setByPage: [], ...overrides };
+  return { title: FILES, placed: true, setByPage: {}, ...overrides };
 }
 
 describe("the route crawl's check of a page's tab title", () => {
@@ -52,33 +52,25 @@ describe("the route crawl's check of a page's tab title", () => {
   });
 
   it("fails a title the page set itself and lost, even where the page is expected to keep the app's (#17588)", () => {
-    const lost = tab({
-      title: APP,
-      setByPage: [{ title: FILES, path: "/artifacts" }],
-    });
+    const lost = tab({ title: APP, setByPage: { "/artifacts": FILES } });
     expect(tabTitleProblems(lost, APP, "/artifacts")).toEqual([SET_ITSELF]);
   });
 
   it("fails a title the page set itself before React put Next's in place, which is still to overwrite it", () => {
     const pending = tab({
       placed: false,
-      setByPage: [{ title: FILES, path: "/artifacts" }],
+      setByPage: { "/artifacts": FILES },
     });
     expect(tabTitleProblems(pending, FILES, "/artifacts")).toEqual([
       SET_ITSELF,
     ]);
   });
 
-  it("judges only the last title the page set on the page it lands on", () => {
-    const kept = tab({
-      setByPage: [
-        { title: "Loading…", path: "/artifacts" },
-        { title: FILES, path: "/artifacts" },
-      ],
-    });
+  it("judges only a title the page set on the page it lands on, and keeps one the tab still shows", () => {
+    const kept = tab({ setByPage: { "/artifacts": FILES } });
     const beforeRedirect = tab({
       title: APP,
-      setByPage: [{ title: FILES, path: "/profile/dashboard" }],
+      setByPage: { "/profile/dashboard": FILES },
     });
     expect(tabTitleProblems(kept, FILES, "/artifacts")).toEqual([]);
     expect(
@@ -108,18 +100,21 @@ describe("reading the tab's title in the page", () => {
     document.querySelectorAll("title").forEach((element) => element.remove());
   });
 
-  it("notes each title the page's code sets, and where, and still sets it", () => {
+  it("keeps the last title the page's code set on each path, and still sets it", () => {
     recordTitlesSet();
+    document.title = "Loading…";
     document.title = FILES;
 
     expect(document.title).toBe(FILES);
     expect(readTabTitle()).toEqual({
       title: FILES,
       placed: false,
-      setByPage: [{ title: FILES, path: location.pathname }],
+      setByPage: { [location.pathname]: FILES },
     });
   });
 
+  // The mark is React's internal __reactMarker$ property: this fails if a
+  // React upgrade renames it, before the crawl waits on it for every page.
   it("sees a title React rendered as one it put in place", async () => {
     const { unmount } = render(<title>{FILES}</title>);
 
@@ -127,7 +122,7 @@ describe("reading the tab's title in the page", () => {
       expect(readTabTitle()).toEqual({
         title: FILES,
         placed: true,
-        setByPage: [],
+        setByPage: {},
       }),
     );
     unmount();

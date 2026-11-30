@@ -350,6 +350,9 @@ export const PAGE_TITLES: Record<string, string | RegExp> = {
     /^.+, .+ · AI Expert - AutoGPT Marketplace$/,
   "/marketplace/skills": "Skills - AutoGPT Marketplace",
   "/marketplace/skills/[slug]": /^.+ - AutoGPT Marketplace$/,
+  // Its title shows until it sends the person on to Settings, where its
+  // visit is checked; the app's tab-title test holds its layout to it.
+  "/profile/dashboard": "Creator Dashboard – AutoGPT Platform",
   "/profile/oauth-apps": "OAuth Apps - AutoGPT Platform",
   "/profile/settings": "Settings – AutoGPT Platform",
   "/settings/account": "Account – AutoGPT Platform",
