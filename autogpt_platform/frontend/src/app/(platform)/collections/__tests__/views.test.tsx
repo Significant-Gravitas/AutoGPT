@@ -96,7 +96,13 @@ async function note(request: Request) {
   });
 }
 
-function serve({ fill }: { fill?: unknown } = {}) {
+interface Served {
+  fill?: unknown;
+  views?: unknown[];
+  pages?: { id: string; title: string }[];
+}
+
+function serve({ fill, views = [], pages = [] }: Served = {}) {
   server.use(
     http.get(BASE, () =>
       HttpResponse.json({ collection: COLLECTION, limits: null }),
@@ -105,7 +111,12 @@ function serve({ fill }: { fill?: unknown } = {}) {
       await note(request);
       return HttpResponse.json({ rows: [OKO, LUMEN], total: 2, waiting: 0 });
     }),
-    http.get(`${BASE}/views`, () => HttpResponse.json([])),
+    http.get(`${BASE}/views`, () => HttpResponse.json(views)),
+    http.put(`${BASE}/views/:viewID`, async ({ request, params }) => {
+      await note(request);
+      const body = (sent.at(-1)?.body ?? {}) as Record<string, unknown>;
+      return HttpResponse.json({ id: params.viewID, ...body });
+    }),
     http.post(`${BASE}/views`, async ({ request }) => {
       await note(request);
       const body = (sent.at(-1)?.body ?? {}) as Record<string, unknown>;
@@ -150,7 +161,7 @@ function serve({ fill }: { fill?: unknown } = {}) {
       await note(request);
       return HttpResponse.json({ deleted: 2 });
     }),
-    http.get("/api/proxy/api/pages", () => HttpResponse.json({ pages: [] })),
+    http.get("/api/proxy/api/pages", () => HttpResponse.json({ pages })),
   );
 }
 
@@ -357,5 +368,88 @@ test("the view goes on a new page, with a link to it", async () => {
       view: { name: "Invoices", kind: "table" },
       page_id: null,
     },
+  );
+});
+
+const UNPAID = {
+  id: "v1",
+  name: "Unpaid",
+  kind: "table",
+  conditions: [{ field: "status", op: "is", value: "Open" }],
+  sort: null,
+  hidden: [],
+};
+
+test("a saved view opens with its filters, and Update saves what changed", async () => {
+  serve({ views: [UNPAID] });
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(await screen.findByRole("button", { name: "Unpaid" }));
+  await waitFor(() =>
+    expect(lastRowsWhere()?.conditions).toEqual(UNPAID.conditions),
+  );
+  expect(screen.queryByRole("button", { name: "Update Unpaid" })).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Remove filter: status is Open" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Update Unpaid" }),
+  );
+
+  await waitFor(() =>
+    expect(sent.find((s) => s.path === "/views/v1")).toMatchObject({
+      method: "PUT",
+      body: { name: "Unpaid", conditions: [] },
+    }),
+  );
+});
+
+test("ticked rows are let go when the filter changes", async () => {
+  serve({
+    fill: {
+      conditions: [{ field: "status", op: "is", value: "Open" }],
+      sort: null,
+      left_out: [],
+    },
+  });
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(screen.getByRole("checkbox", { name: "Select INV-1" }));
+  expect(
+    await screen.findByRole("region", { name: "Selected rows" }),
+  ).toBeDefined();
+  await userEvent.type(
+    screen.getByLabelText("Describe the rows you want"),
+    "open ones",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Fill" }));
+
+  await screen.findByRole("button", { name: "Remove filter: status is Open" });
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Selected rows" })).toBeNull(),
+  );
+});
+
+test("the view goes on a page you already have", async () => {
+  serve({ pages: [{ id: "page-3", title: "Month end" }] });
+  render(<CollectionViewPage />);
+  await screen.findByText("INV-1");
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "All rows actions" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Add to a page" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("radio", { name: "Month end" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Add" }));
+
+  await screen.findByRole("link", { name: "Open the page" });
+  expect(sent.find((s) => s.path === "/views/add-to-page")?.body).toMatchObject(
+    { page_id: "page-3" },
   );
 });
