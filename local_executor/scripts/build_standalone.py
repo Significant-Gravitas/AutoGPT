@@ -339,6 +339,21 @@ def add_driver(folder: Path, unpacked: Path, target: str) -> tuple[str, list[Pat
     return wheel, added
 
 
+def licence_name(file: Path, taken: set[str]) -> str:
+    """The name a licence file gets in the download: its own, or, when
+    another file of the same package has that name already, the folders
+    above it joined on (`licenses/vendor/LICENSE` becomes
+    `licenses-vendor-LICENSE`), so that neither notice replaces the other."""
+    name = file.name
+    if name in taken:
+        described = [index for index, part in enumerate(file.parts) if part.endswith(".dist-info")]
+        name = "-".join(file.parts[described[-1] + 1 :]) if described else name
+    if name in taken:
+        raise SystemExit(f"Two licence files of one package would both be named {name}: {file}")
+    taken.add(name)
+    return name
+
+
 def add_licences(folder: Path, licences: dict[str, list[str]]) -> None:
     """Put each package's licence files in the folder, as their licences ask
     of a copy handed on in this form.
@@ -359,8 +374,9 @@ def add_licences(folder: Path, licences: dict[str, list[str]]) -> None:
             missing.append(package)
             continue
         (target / package).mkdir(parents=True, exist_ok=True)
+        taken: set[str] = set()
         for file in files:
-            shutil.copy2(file, target / package / Path(file).name)
+            shutil.copy2(file, target / package / licence_name(Path(file), taken))
     if missing:
         raise SystemExit(
             f"No licence text for {', '.join(missing)}: the wheel ships none, and "

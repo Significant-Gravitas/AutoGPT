@@ -1,12 +1,12 @@
 """The shim runs as a standalone download, with no Python to start.
 
 The release workflow builds the package into a folder that brings its own
-Python (scripts/build_standalone.py). There `sys.executable` is the shim:
-the commands that started it again, or a short script in a process of its
-own, were `<python> -m autogpt_local_executor` and `<python> -I -c <script>`,
-which the packaged shim would have read as arguments of its own. The
-supervisor's daemon, the autostart entry, the recording-consent dialog and
-the look for a keychain all went through one of them.
+Python (scripts/build_standalone.py). There `sys.executable` is the shim,
+which would read `-m autogpt_local_executor` or `-I -c <script>` as
+arguments of its own. So the supervisor's daemon, the autostart entry, the
+recording-consent dialog and the look for a keychain each get the command
+that starts the shim again, or a short script in a process of its own,
+from packaged.py.
 
 scripts/check_standalone.py runs a real build on each OS. These tests hold
 the commands, on a Python and packaged, and the helper that stands in for
@@ -227,6 +227,18 @@ def test_a_link_on_path_to_the_packaged_shim_is_kept(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a privilege there")
+def test_a_name_on_path_that_cant_be_looked_at_is_not_the_autostart_command(
+    as_packaged: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A link on PATH whose file went away between the look and the
+    comparison: the running file's own path is what a service starts."""
+    monkeypatch.setattr(
+        install_mod.shutil, "which", lambda _name: str(tmp_path / "gone" / "autogpt-shim")
+    )
+
+    assert install_mod.resolve_shim_command() == (SHIM,)
+
+
 def test_a_link_found_through_a_relative_path_entry_is_made_absolute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -486,7 +498,7 @@ async def test_a_packaged_shim_without_the_driver_names_no_package_manager(
 
     assert driver.COMPUTER_USE_PACKAGED in missing.value.message
     assert "pipx" not in missing.value.message
-    assert "install the local executor again" in missing.value.message
+    assert "install this download again" in missing.value.message
     assert "cua_driver_path" in missing.value.message
     assert "COMPUTER_USE.md#turning-it-on" in missing.value.message
 

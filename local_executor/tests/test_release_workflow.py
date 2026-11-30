@@ -465,6 +465,36 @@ def test_a_package_with_no_licence_text_stops_the_build(tmp_path: Path) -> None:
         build.add_licences(another, {"unknown-wheel-2.0": []})
 
 
+def test_two_licence_files_of_one_name_are_both_kept(tmp_path: Path) -> None:
+    """A wheel can hold a licence file per part it bundles, in folders of
+    its own .dist-info, each named LICENSE. The download keeps every one."""
+    build = _build_script()
+    if not (ROOT.parent / "LICENSE").is_file():
+        pytest.skip("this copy of the package has no repository around it")
+    described = tmp_path / "site-packages" / "some_wheel-1.0.dist-info" / "licenses"
+    (described / "vendor").mkdir(parents=True)
+    (described / "LICENSE").write_text("the wheel's own\n", encoding="utf-8")
+    (described / "vendor" / "LICENSE").write_text("a part it bundles\n", encoding="utf-8")
+    folder = tmp_path / "autogpt-shim"
+    folder.mkdir()
+
+    build.add_licences(
+        folder,
+        {"some-wheel-1.0": [str(described / "LICENSE"), str(described / "vendor" / "LICENSE")]},
+    )
+
+    kept = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in (folder / "licenses" / "some-wheel-1.0").iterdir()
+    }
+    assert kept == {
+        "LICENSE": "the wheel's own\n",
+        "licenses-vendor-LICENSE": "a part it bundles\n",
+    }
+    with pytest.raises(SystemExit, match="would both be named LICENSE"):
+        build.licence_name(tmp_path / "LICENSE", {"LICENSE"})
+
+
 def test_each_kept_licence_text_is_for_a_version_the_build_pins() -> None:
     """Kept by name and version, so that a new version of the package has
     its licence looked at again and an old text isn't handed on with it."""
