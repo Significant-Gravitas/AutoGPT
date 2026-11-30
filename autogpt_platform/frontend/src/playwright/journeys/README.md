@@ -481,7 +481,7 @@ await page.goto(emailLink(email, /\/api\/auth\/reset-password\//));
 - **An Alert waits out a ten-minute debounce** (`ALERT_DEBOUNCE` in
   `backend/notifications/alerts.py`) before the alert engine's once-a-minute
   pass emails it, far longer than a journey can wait.
-  `endTheAlertDebounce` (`schedule-skips.ts`) moves a schedule's pending
+  `endTheAlertDebounce` (`skip-alerts.ts`) moves a schedule's pending
   skipped-runs alert back past it, in the stack's database, so the next pass
   decides about it; then give the email `timeout: ALERT_EMAIL_TIMEOUT_MS`.
   The engine compares that time with the schedule's runs, so do it only for
@@ -542,9 +542,11 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   journeys at once.
 - Setting `PLAYWRIGHT_JOURNEY_DATABASE_URL` for a deployed stack also lets the
   marketplace journey make a temporary admin there and approve its test
-  listings, which stay on that stack. The role is taken back at teardown, but
+  listings, which stay on that stack. The schedules journey makes one too, to
+  take the credits of a user its out-of-credits test signs up for the
+  purpose, never a reused account. The role is taken back at teardown, but
   tokens already issued keep it until they expire, within an hour
-  (`admin-role.ts`). Without the variable, that journey skips.
+  (`admin-role.ts`). Without the variable, those tests skip.
 
 ## In CI
 

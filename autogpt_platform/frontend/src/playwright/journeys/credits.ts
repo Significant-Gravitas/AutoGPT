@@ -66,3 +66,33 @@ export async function creditsSince(
   const netChange = added.reduce((sum, t) => sum + t.amount, 0);
   return { balance, added, chargedToRun, netChange };
 }
+
+/**
+ * Takes a user's balance to nothing, as an admin can
+ * (`POST /api/credits/admin/add_credits` with a negative amount). It stays
+ * there, so give it only a user the test made.
+ */
+export async function emptyTheBalance(
+  admin: Page,
+  owner: Page,
+  ownerID: string,
+) {
+  const balance = await getCreditBalance(owner);
+  if (balance > 0) {
+    const response = await admin.request.post(
+      "/api/proxy/api/credits/admin/add_credits",
+      {
+        data: {
+          user_id: ownerID,
+          amount: -balance,
+          comments: "The schedules journey: an owner out of credits",
+        },
+      },
+    );
+    expect(
+      response.ok(),
+      `taking the owner's credits: ${response.status()}`,
+    ).toBe(true);
+  }
+  expect(await getCreditBalance(owner), "the owner's balance").toBe(0);
+}

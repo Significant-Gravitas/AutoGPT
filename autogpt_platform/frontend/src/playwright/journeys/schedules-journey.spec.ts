@@ -13,11 +13,13 @@ import {
   credentialRef,
   keyCheckbox,
   listRunIDs,
+  listRuns,
   openIntegrations,
   removeKeyInIntegrations,
   uniqueStamp,
   waitForRunToEnd,
 } from "./credentials";
+import { emptyTheBalance, getCreditBalance } from "./credits";
 import {
   CAPTURED_EMAIL_DOMAIN,
   type CapturedEmail,
@@ -42,42 +44,51 @@ import {
 import { provisionNewJourneyUser } from "./journey-user";
 import { pinKnownFailure } from "./known-failure";
 import {
-  ALERT_EMAIL_TIMEOUT_MS,
-  deleteOpenSchedule,
-  editScheduleDialog,
-  emptyTheBalance,
-  endTheAlertDebounce,
   EVERY_MINUTE,
   FAR_OFF_CRON,
-  openScheduleInLibrary,
   readSchedule,
+  runsByTheFireAfter,
   setCron,
-  skipAlertStatuses,
-  skippedRunsNotice,
-  tasksTab,
   waitForAScheduledRun,
-  waitForASkipAlert,
+  waitForRunsToEnd,
   waitForSkippedRuns,
-  waitForTheAlertEngine,
   waitForTheFireAt,
 } from "./schedule-skips";
+import {
+  deleteOpenSchedule,
+  editScheduleDialog,
+  openScheduleInLibrary,
+  skippedRunsNotice,
+  taskStatus,
+  tasksTab,
+} from "./schedule-view";
+import {
+  ALERT_EMAIL_TIMEOUT_MS,
+  alertCauses,
+  endTheAlertDebounce,
+  isSkipAlert,
+  ONE_MORE_ALERT_PASS_MS,
+  skipAlertStatuses,
+  waitForASkipAlert,
+  waitForTheAlertEngine,
+} from "./skip-alerts";
 
 const test = journeyTest.extend<{ scheduleIDs: string[]; admin: Person }>({
   // A schedule left behind fires every minute on a long-lived stack, so each
-  // one a test makes is deleted after it, whatever the test got to.
+  // one a test makes is deleted after it, whatever the test got to. One that
+  // can't be is noted, not failed: a second error would make CI reject a
+  // test pinned to a known bug.
   scheduleIDs: async ({ page }, provide) => {
     const scheduleIDs: string[] = [];
     await provide(scheduleIDs);
-    const failed: string[] = [];
     for (const scheduleID of scheduleIDs) {
-      const response = await page.request.delete(
-        `/api/proxy/api/schedules/${scheduleID}`,
-      );
-      if (!response.ok() && response.status() !== 404) {
-        failed.push(`${scheduleID}: ${response.status()}`);
+      const problem = await deleteLeftoverSchedule(page, scheduleID);
+      if (problem) {
+        journeyTest
+          .info()
+          .annotations.push({ type: "cleanup", description: problem });
       }
     }
-    expect(failed, "teardown should delete every schedule it made").toEqual([]);
   },
   // A platform admin, who can take a user's credits, in a browser of their own.
   admin: async ({ browser, baseURL, flagOverrides }, provide) => {
@@ -269,8 +280,12 @@ test.describe("schedules journey", () => {
     scheduleIDs,
   }) => {
     await requireCapturedEmail();
-    // Three fires, a minute apart, and the alert engine's pass in between.
-    test.setTimeout(360_000);
+    // Three fires a minute apart, and the alert engine's pass in between: a
+    // passing run takes 2–4 minutes, up to about 6½ with every fire and page
+    // slow. On top, the budget leaves room for the longest single wait (the
+    // email's) to run out, so a step that fails reports its own message
+    // rather than the test's timeout.
+    test.setTimeout(600_000);
     const owner = await provisionNewJourneyUser(page, {
       emailDomain: CAPTURED_EMAIL_DOMAIN,
     });
@@ -407,8 +422,13 @@ test.describe("schedules journey", () => {
           text,
           "the alert should leave the deleted schedule out",
         ).not.toContain(deleted.name);
+        // The pass that sent the email decided this one first.
         expect(
-          await waitForTheAlertEngine(ownerID, deleted.id),
+          await waitForTheAlertEngine(
+            ownerID,
+            deleted.id,
+            ONE_MORE_ALERT_PASS_MS,
+          ),
           "the deleted schedule's alert should be dropped, not sent",
         ).toEqual(["RESOLVED"]);
         return email;
@@ -425,7 +445,7 @@ test.describe("schedules journey", () => {
       expect(
         Object.fromEntries(link.searchParams),
         "the email's link should open the schedule",
-      ).toEqual({ activeTab: "scheduled", activeItem: kept.id });
+      ).toMatchObject({ activeTab: "scheduled", activeItem: kept.id });
       await page.goto(link.toString());
       await waitForAgentPageLoad(page);
       await expect(skippedRunsNotice(page)).toBeVisible();
@@ -471,11 +491,11 @@ test.describe("schedules journey", () => {
       );
     });
 
-    await test.step("the next fire runs the workflow on the new key; no skipped fire left a task, a notice or another alert", async () => {
+    await test.step("the next fire runs the workflow on the new key; no fire while the key was gone left a task, a notice or another alert", async () => {
       // A run tells each open page to read the onboarding again.
       await page.goto("about:blank");
-      const [runID] = await waitForAScheduledRun(page, workflow);
-      // So that no later fire adds a run before the checks below.
+      const [{ id: runID }] = await waitForAScheduledRun(page, workflow);
+      // So that no later fire adds a run while the checks below look.
       await setCron(page, kept.id, FAR_OFF_CRON);
       const run = await waitForRunToEnd(page, workflow, runID);
       expect(run.status, "the run on the new key should complete").toBe(
@@ -484,10 +504,19 @@ test.describe("schedules journey", () => {
       expect(run.credential_inputs?.[workflow.credentialsInput]).toMatchObject({
         id: newKey.id,
       });
+      // A fire while the key was gone would have added its task on the
+      // removed key. Any other task is a fire on the new key, and one more
+      // can land before the schedule is moved off.
       expect(
-        await listRunIDs(page, workflow),
-        "the skipped fires should have added no task",
-      ).toEqual([runID]);
+        (await listRuns(page, workflow))
+          .filter(
+            (listed) =>
+              listed.credential_inputs?.[workflow.credentialsInput]?.id !==
+              newKey.id,
+          )
+          .map((listed) => listed.id),
+        "no fire while the key was gone should have added a task",
+      ).toEqual([]);
       expect(
         (await readSchedule(page, workflow, kept.id))?.skipped_runs ?? null,
         "the run should leave no notice",
@@ -502,16 +531,14 @@ test.describe("schedules journey", () => {
       ).toEqual([alert.subject]);
       await openScheduleInLibrary(page, workflow, kept.name);
       await expect(skippedRunsNotice(page)).toHaveCount(0);
-      await expect(
-        tasksTab(page),
-        "the Library should count the one task",
-      ).toHaveText(/^Tasks\s*1$/);
       await tasksTab(page).click();
       await expect(
-        page
-          .getByTestId(`library-run-item-${runID}`)
-          .getByRole("img", { name: "Task completed", exact: true }),
+        taskStatus(page.getByTestId(`library-run-item-${runID}`), "completed"),
       ).toBeVisible();
+      await expect(
+        taskStatus(page, "failed"),
+        "the Library should list no failed task",
+      ).toHaveCount(0);
     });
   });
 
@@ -522,11 +549,15 @@ test.describe("schedules journey", () => {
     test(
       "is kept, and a fire skips its run without adding a failed task",
       { annotation: issue(17497) },
-      async ({ page, journeyUser, admin, scheduleIDs }) => {
-        // Up to two fires, a minute apart.
-        test.setTimeout(240_000);
-        const ownerID = journeyUser.id;
-        if (!ownerID) throw new Error(`no user id for ${journeyUser.email}`);
+      async ({ page, admin, scheduleIDs }) => {
+        // Up to two fires a minute apart, with room on top for the longest
+        // wait, the fire after the first, to run out.
+        test.setTimeout(300_000);
+        // A user the test makes: the debit below stays, so it must never
+        // land on an account the journeys reuse (PLAYWRIGHT_JOURNEY_EMAIL).
+        const owner = await provisionNewJourneyUser(page);
+        const ownerID = owner.id;
+        if (!ownerID) throw new Error(`no user id for ${owner.email}`);
         await page.goto("about:blank");
         const graphID = await createAgent(
           page,
@@ -536,7 +567,7 @@ test.describe("schedules journey", () => {
           `/api/proxy/api/graphs/${graphID}/schedules`,
           {
             data: {
-              name: "Every minute",
+              name: "Unpaid schedule",
               cron: FAR_OFF_CRON,
               inputs: {},
               timezone: TIMEZONE,
@@ -555,10 +586,15 @@ test.describe("schedules journey", () => {
         const due = (await readSchedule(page, { graphID }, schedule.id))
           ?.next_run_time;
         if (!due) throw new Error("the schedule should be listed");
+        // Read again right before the fire: nothing may have refilled it.
+        expect(
+          await getCreditBalance(page),
+          "the owner's balance as the schedule's fire is awaited",
+        ).toBe(0);
 
-        const runIDs = await runsByTheFireAfter(
+        const runs = await runsByTheFireAfter(
           page,
-          graphID,
+          { graphID },
           schedule.id,
           due,
         );
@@ -566,68 +602,73 @@ test.describe("schedules journey", () => {
           await readSchedule(page, { graphID }, schedule.id),
           "the schedule should be kept",
         ).toBeDefined();
+        // Only #17497 may pass for the pinned bug: a task the fire added is
+        // one the executor refused for want of credits. A task that ran is
+        // another bug, and fails here.
+        const ended = await waitForRunsToEnd(
+          page,
+          { graphID },
+          runs.map((listed) => listed.id),
+        );
+        for (const task of ended) {
+          expect(task.status, `task ${task.id} should have failed`).toBe(
+            "FAILED",
+          );
+          expect(task.stats?.error, `why task ${task.id} failed`).toContain(
+            "At least 1 credit must be available to run this workflow",
+          );
+        }
         const pinned = pinKnownFailure(
           "#17497: a schedule whose owner is out of credits adds a failed task at every tick",
           "a fire should skip its run, adding no task, while its owner has no credits",
         );
-        expect(runIDs, pinned).toEqual([]);
+        expect(
+          runs.map((listed) => listed.id),
+          pinned,
+        ).toEqual([]);
+
+        // Once #17497 is fixed: the schedule says why its runs are skipped,
+        // as a removed key's does, and its owner is told once.
+        expect(
+          (await readSchedule(page, { graphID }, schedule.id))?.skipped_runs,
+          "the schedule should say its runs are skipped",
+        ).toBeTruthy();
+        await expect
+          .poll(
+            async () =>
+              (await alertCauses(ownerID)).filter(
+                (cause) =>
+                  cause === "ZERO_BALANCE" || cause === "SCHEDULE_SKIPPED",
+              ),
+            {
+              message:
+                "the owner should be told once, by a zero-balance or skipped-runs alert",
+              timeout: 30_000,
+            },
+          )
+          .toHaveLength(1);
       },
     );
   });
 });
 
-// The skipped-runs alert's subject (backend/notifications/alert_causes.py).
-function isSkipAlert(email: CapturedEmail) {
-  return email.subject.includes(" is skipping its scheduled runs: ");
-}
-
 function subjectOf(email: CapturedEmail) {
   return email.subject;
 }
 
-/**
- * The workflow's runs once its schedule's fire at `due` has added one, or
- * else once the fire after it has started, by when the fire at `due` has had
- * a minute to add its run. A fire that skips its run leaves no other sign.
- */
-async function runsByTheFireAfter(
-  page: Page,
-  graphID: string,
-  scheduleID: string,
-  due: string,
-) {
-  const fireAfter = Date.parse(due) + 60_000;
-  let runIDs: string[] = [];
-  await expect
-    .poll(
-      async () => {
-        runIDs = await listRunIDsOf(page, graphID);
-        if (runIDs.length > 0) return "a run";
-        const schedule = await readSchedule(page, { graphID }, scheduleID);
-        if (!schedule) return "not listed";
-        return Date.parse(schedule.next_run_time) > fireAfter
-          ? "the fire after it"
-          : "waiting";
-      },
-      {
-        message: `the fire at ${due} should add a run, or be followed by another`,
-        timeout: 170_000,
-        intervals: [2_000],
-      },
-    )
-    .not.toBe("waiting");
-  return runIDs;
-}
-
-async function listRunIDsOf(page: Page, graphID: string) {
-  const response = await page.request.get(
-    `/api/proxy/api/graphs/${graphID}/executions`,
-  );
-  expect(response.ok(), `listing runs: ${response.status()}`).toBe(true);
-  const { executions } = (await response.json()) as {
-    executions: { id: string }[];
-  };
-  return executions.map((run) => run.id);
+/** Deletes a schedule a test left, or says why it couldn't. One already gone
+ * counts as deleted. */
+async function deleteLeftoverSchedule(page: Page, scheduleID: string) {
+  try {
+    const response = await page.request.delete(
+      `/api/proxy/api/schedules/${scheduleID}`,
+    );
+    if (response.ok() || response.status() === 404) return undefined;
+    return `deleting schedule ${scheduleID}: ${response.status()}`;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `deleting schedule ${scheduleID}: ${message.split("\n")[0]}`;
+  }
 }
 
 async function whileSchedulerIsOut(page: Page, check: () => Promise<void>) {

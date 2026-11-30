@@ -302,15 +302,31 @@ async function readRun(page: Page, workflow: Workflow, runID: string) {
   return (await response.json()) as Run;
 }
 
-export async function listRunIDs(page: Page, workflow: Workflow) {
+/** A run as its workflow's runs list it. */
+export interface ListedRun {
+  id: string;
+  status: string;
+  credential_inputs?: Record<string, CredentialRef> | null;
+  stats?: { error?: string | null } | null;
+}
+
+/** The workflow's runs, newest first. */
+export async function listRuns(
+  page: Page,
+  workflow: Pick<Workflow, "graphID">,
+) {
   const response = await page.request.get(
     `/api/proxy/api/graphs/${workflow.graphID}/executions`,
   );
   expect(response.ok(), `listing the runs: ${response.status()}`).toBe(true);
-  const { executions } = (await response.json()) as {
-    executions: { id: string }[];
-  };
-  return executions.map((run) => run.id);
+  return ((await response.json()) as { executions: ListedRun[] }).executions;
+}
+
+export async function listRunIDs(
+  page: Page,
+  workflow: Pick<Workflow, "graphID">,
+) {
+  return (await listRuns(page, workflow)).map((run) => run.id);
 }
 
 export async function createTemplate(page: Page, runID: string, name: string) {
