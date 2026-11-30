@@ -449,7 +449,29 @@ class TestFixAiModelParameter:
 
         result = fixer.fix_ai_model_parameter(agent, blocks)
 
-        assert result["nodes"][0]["input_default"]["model"] == "gpt-4o"
+        assert result["nodes"][0]["input_default"]["model"] == "gpt-6-luna"
+
+    def test_retiring_gpt_4o_is_replaced(self):
+        fixer = AgentFixer()
+        block_id = generate_uuid()
+        node = _make_node(
+            node_id="n1", block_id=block_id, input_default={"model": "gpt-4o"}
+        )
+        agent = _make_agent(nodes=[node])
+
+        blocks = [
+            {
+                "id": block_id,
+                "categories": [{"category": "AI"}],
+                "inputSchema": {
+                    "properties": {"model": {"type": "string"}},
+                },
+            }
+        ]
+
+        result = fixer.fix_ai_model_parameter(agent, blocks)
+
+        assert result["nodes"][0]["input_default"]["model"] == "gpt-6-luna"
 
     def test_valid_model_unchanged(self):
         fixer = AgentFixer()

@@ -862,7 +862,7 @@ class AgentFixer:
         self,
         agent: AgentDict,
         blocks: list[dict[str, Any]],
-        default_model: str = "gpt-4o",
+        default_model: str = "gpt-6-luna",
         saved_models: dict[str, Any] | None = None,
     ) -> AgentDict:
         """
@@ -892,7 +892,7 @@ class AgentFixer:
         Args:
             agent: The agent dictionary to fix
             blocks: List of available blocks with their schemas
-            default_model: The fallback model to use (default "gpt-4o")
+            default_model: The fallback model to use (default "gpt-6-luna")
             saved_models: Each node's model, by node id, in the stored
                 version an edit starts from; None for new work
 
@@ -901,7 +901,7 @@ class AgentFixer:
         """
         saved_models = saved_models or {}
         generic_allowed_models = {
-            "gpt-4o",
+            "gpt-6-luna",
             "claude-opus-4-6",
             "claude-opus-5",
             "claude-opus-5-5",
@@ -1908,7 +1908,7 @@ class AgentFixer:
         # Apply OrchestratorBlock defaults BEFORE fix_ai_model_parameter so that
         # the orchestrator-specific model (claude-opus-5-5) is set first and
         # fix_ai_model_parameter sees it as a valid allowed model instead of
-        # overwriting it with the generic default (gpt-4o).
+        # overwriting it with the generic default (gpt-6-luna).
         agent = self.fix_orchestrator_blocks(agent)
 
         # Apply fixes that require blocks information

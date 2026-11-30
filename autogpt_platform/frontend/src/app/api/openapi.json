@@ -26839,7 +26839,7 @@
             "type": "string",
             "title": "Model Name",
             "description": "Model to use for generation",
-            "default": "gpt-4o-mini"
+            "default": "gpt-6-luna"
           },
           "batch_size": {
             "type": "integer",

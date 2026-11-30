@@ -27,7 +27,7 @@ _RATE_LIMIT_DELAY = 0.5
 # Maximum tokens for optimized description generation
 _MAX_DESCRIPTION_TOKENS = 150
 # Model for generating optimized descriptions (fast, cheap)
-_MODEL = "gpt-4o-mini"
+_MODEL = "gpt-6-luna"
 
 
 async def _optimize_descriptions(blocks: list[dict[str, str]]) -> dict[str, str]:

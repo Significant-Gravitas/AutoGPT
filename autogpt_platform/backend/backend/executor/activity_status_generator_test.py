@@ -499,7 +499,7 @@ class TestGenerateActivityStatusForExecution:
             # Confirm the OpenRouter contract: prefixed model + JSON object
             # response format + usage-include extra_body.
             call_kwargs = create_mock.await_args.kwargs
-            assert call_kwargs["model"] == "openai/gpt-4o-mini"
+            assert call_kwargs["model"] == "openai/gpt-6-luna"
             assert call_kwargs["response_format"] == {"type": "json_object"}
             assert call_kwargs["extra_body"] == {"usage": {"include": True}}
 

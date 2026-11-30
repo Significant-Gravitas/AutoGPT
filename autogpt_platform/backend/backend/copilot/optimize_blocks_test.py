@@ -53,6 +53,7 @@ class TestOptimizeDescriptions:
 
         assert result == {"b1": "Short desc."}
         client.chat.completions.create.assert_called_once()
+        assert client.chat.completions.create.call_args.kwargs["model"] == "gpt-6-luna"
 
     async def test_skips_block_on_exception(self):
         client = MagicMock()

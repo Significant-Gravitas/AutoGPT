@@ -52,7 +52,7 @@ _PROMPT_PLACEHOLDER = re.compile(r"\{\{(GRAPH_NAME|EXECUTION_DATA)\}\}")
 # we only override to ``ChatConfig.title_model`` when the caller didn't
 # supply an explicit value — same pattern ``ChatConfig._apply_local_aux_models``
 # uses for ``title_model`` / ``simulation_model``.
-_DEFAULT_MODEL_NAME = "gpt-4o-mini"
+_DEFAULT_MODEL_NAME = "gpt-6-luna"
 INSUFFICIENT_BALANCE_GUIDANCE = "Please make more credits available and try again."
 INSUFFICIENT_BALANCE_SUMMARY = (
     "This run couldn't complete because there weren't enough credits available. "
@@ -276,7 +276,7 @@ async def generate_activity_status_for_execution(
         db_client: Database client for fetching data
         user_id: Owner of the execution
         execution_status: The overall execution status (COMPLETED, FAILED, TERMINATED)
-        model_name: AI model to use for generation (default: gpt-4o-mini)
+        model_name: AI model to use for generation (default: gpt-6-luna)
         system_prompt: Custom system prompt template (default: DEFAULT_SYSTEM_PROMPT)
         user_prompt: Custom user prompt template with placeholders (default: DEFAULT_USER_PROMPT)
         skip_existing: Whether to skip if activity_status and correctness_score already exist
@@ -392,7 +392,7 @@ async def generate_activity_status_for_execution(
         # Under the local OpenAI-compat transport (CHAT_USE_LOCAL=true) the
         # client is pointed at Ollama / vLLM / LiteLLM, not OpenRouter:
         #
-        # - The hardcoded ``gpt-4o-mini`` default is meaningless against a
+        # - The hardcoded ``gpt-6-luna`` default is meaningless against a
         #   local server, and the ``openai/`` prefix coercion would mangle
         #   bare Ollama tags (``qwen3:0.6b`` → ``openai/qwen3:0.6b``) into
         #   404s. Use ``ChatConfig.title_model`` instead — it auto-derives
@@ -423,9 +423,9 @@ async def generate_activity_status_for_execution(
             )
             extra_body: dict[str, Any] = {}
         else:
-            # Model values arriving without a provider prefix (e.g. "gpt-4o-mini")
+            # Model values arriving without a provider prefix (e.g. "gpt-6-luna")
             # need to be remapped to OpenRouter's namespaced form. Already-prefixed
-            # values (e.g. "openai/gpt-4o-mini", "anthropic/claude-...") pass through.
+            # values (e.g. "openai/gpt-6-luna", "anthropic/claude-...") pass through.
             or_model = model_name if "/" in model_name else f"openai/{model_name}"
             # Shallow-copy the module-level constant rather than sharing
             # the reference. The OpenAI SDK treats ``extra_body`` as opaque
