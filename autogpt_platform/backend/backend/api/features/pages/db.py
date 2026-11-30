@@ -6,7 +6,7 @@ from typing import Any
 from prisma.models import LibraryAgent, Page
 from pydantic import BaseModel
 
-from backend.data.db import transaction
+from backend.data.db import query_raw_with_schema, transaction
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
 
@@ -38,6 +38,75 @@ async def list_pages(user_id: str) -> list[PageRecord]:
 async def get_page(user_id: str, page_id: str) -> PageRecord | None:
     row = await Page.prisma().find_first(where={"id": page_id, "userId": user_id})
     return _record(row) if row else None
+
+
+class RepeatedWorkflow(BaseModel):
+    library_agent_id: str
+    name: str
+    reads: int
+    runs: int
+
+
+async def repeated_workflows(
+    user_id: str, since: datetime, at_least: int
+) -> list[RepeatedWorkflow]:
+    """The user's workflows read or run *at_least* times since *since* that no page shows."""
+    rows = await query_raw_with_schema(
+        _REPEATED_WORKFLOWS, user_id, since.isoformat(), at_least
+    )
+    shown = {ref for page in await list_pages(user_id) for ref in _page_workflows(page)}
+    return [
+        RepeatedWorkflow.model_validate(row)
+        for row in rows
+        if row["library_agent_id"] not in shown
+    ]
+
+
+# Reads come from view_agent_output's READ events; runs are the ones a person or
+# Otto started, not schedules or webhooks. One library entry per workflow.
+_REPEATED_WORKFLOWS = """
+WITH library AS (
+    SELECT DISTINCT ON ("agentGraphId") "id", "agentGraphId", "agentGraphVersion", "name"
+    FROM {schema_prefix}"LibraryAgent"
+    WHERE "userId" = $1 AND NOT "isDeleted" AND NOT "isArchived"
+    ORDER BY "agentGraphId", "updatedAt" DESC
+), uses AS (
+    SELECT "objectId" AS library_agent_id, 1 AS reads, 0 AS runs
+    FROM {schema_prefix}"ActivityEvent"
+    WHERE "userId" = $1 AND "category" = 'READ' AND "createdAt" >= $2::timestamptz
+    UNION ALL
+    SELECT library."id", 0, 1
+    FROM {schema_prefix}"AgentGraphExecution" e
+    JOIN library ON library."agentGraphId" = e."agentGraphId"
+    WHERE e."userId" = $1 AND NOT e."isDeleted" AND e."createdAt" >= $2::timestamptz
+      AND e."triggerSource" IN ('copilot', 'manual')
+)
+SELECT uses.library_agent_id, COALESCE(library."name", g."name") AS name,
+       SUM(uses.reads)::int AS reads, SUM(uses.runs)::int AS runs
+FROM uses
+JOIN library ON library."id" = uses.library_agent_id
+JOIN {schema_prefix}"AgentGraph" g
+  ON g."id" = library."agentGraphId" AND g."version" = library."agentGraphVersion"
+GROUP BY uses.library_agent_id, library."name", g."name"
+HAVING SUM(uses.reads) + SUM(uses.runs) >= $3
+ORDER BY SUM(uses.reads) + SUM(uses.runs) DESC
+LIMIT 5
+"""
+
+
+def _page_workflows(page: PageRecord) -> set[str]:
+    refs = {page.pinned_library_agent_id} if page.pinned_library_agent_id else set()
+    return refs | set(_workflow_refs(page.design))
+
+
+def _workflow_refs(value: Any) -> list[str]:
+    # Every section and card kind names its workflow under "workflow".
+    if isinstance(value, dict):
+        own = [value["workflow"]] if isinstance(value.get("workflow"), str) else []
+        return own + [ref for item in value.values() for ref in _workflow_refs(item)]
+    if isinstance(value, list):
+        return [ref for item in value for ref in _workflow_refs(item)]
+    return []
 
 
 async def get_pinned_page(user_id: str, library_agent_id: str) -> PageRecord | None:
