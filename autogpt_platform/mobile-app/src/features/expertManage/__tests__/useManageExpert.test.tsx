@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { getExpertDetail, type ExpertDetail } from "@/lib/api/expertActivity";
 import { updateExpertBudget, updateExpertMode } from "@/lib/api/expertManage";
+import { expertKeys } from "@/lib/api/experts";
 
 import { useManageExpert } from "../useManageExpert";
 
@@ -112,4 +113,39 @@ test("a budget save leaves a later sheet open and uses the returned effective ca
     expect(screen.result.current.expert?.weekly_budget).toBeNull(),
   );
   expect(screen.result.current.sheet).toBe("profile");
+});
+
+test("a failed save shows what the server kept", async () => {
+  jest
+    .mocked(updateExpertMode)
+    .mockRejectedValueOnce(new Error("Response lost"));
+  const screen = await renderHook(useExpert, { wrapper: Wrapper });
+  await waitFor(() => expect(screen.result.current.expert).toEqual(expert));
+  // The write landed even though its response never arrived.
+  jest
+    .mocked(getExpertDetail)
+    .mockResolvedValue({ ...expert, autopilot_mode: "auto" });
+  await act(() => screen.result.current.chooseMode("auto"));
+  await waitFor(() =>
+    expect(screen.result.current.expert?.autopilot_mode).toBe("auto"),
+  );
+});
+
+test("a budget save leaves a team list load running", async () => {
+  jest.mocked(updateExpertBudget).mockResolvedValueOnce(expert);
+  let finishList = () => {};
+  const list = client.fetchQuery({
+    queryKey: expertKeys.list,
+    queryFn: () =>
+      new Promise<{ id: string; name: string }[]>((resolve) => {
+        finishList = () => resolve([{ id: expert.id, name: expert.name }]);
+      }),
+  });
+  const screen = await renderHook(useExpert, { wrapper: Wrapper });
+  await waitFor(() => expect(screen.result.current.expert).toEqual(expert));
+  await act(async () => {
+    await screen.result.current.saveBudget(1000);
+  });
+  finishList();
+  await expect(list).resolves.toEqual([{ id: expert.id, name: expert.name }]);
 });

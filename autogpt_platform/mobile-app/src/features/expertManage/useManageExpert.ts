@@ -73,8 +73,11 @@ export function useManageExpert({ routeExpertID, routeFrom }: Args) {
   const save = useMutation({
     mutationKey,
     mutationFn: saveExpert,
-    onSettled(_data, _error, { generation: startedIn, patch }) {
-      if (startedIn === sessionGeneration() && patch.name !== undefined) {
+    onSettled(_data, error, { generation: startedIn, patch }) {
+      if (startedIn !== sessionGeneration()) return;
+      // A failed save may still have landed, or raced a reset: ask the server.
+      if (error) void queryClient.invalidateQueries({ queryKey: detailKey });
+      if (patch.name !== undefined) {
         void queryClient.invalidateQueries({ queryKey: expertKeys.list });
       }
     },
@@ -86,7 +89,8 @@ export function useManageExpert({ routeExpertID, routeFrom }: Args) {
     const { name } = patch;
     await Promise.all([
       queryClient.cancelQueries({ queryKey: detailKey }),
-      queryClient.cancelQueries({ queryKey: expertKeys.list, exact: true }),
+      // Only a rename touches the team list; leave its loads alone otherwise.
+      name !== undefined && queryClient.cancelQueries({ queryKey: expertKeys.list, exact: true }),
     ]);
     if (startedIn !== sessionGeneration()) return false;
     const previous = queryClient.getQueryData<ExpertDetail>(detailKey);
