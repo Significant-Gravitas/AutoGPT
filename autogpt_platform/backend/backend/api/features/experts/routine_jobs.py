@@ -170,7 +170,8 @@ async def take_job_off_routine(
 
 
 _BY_ROUTINE = 'routine."id" = $2'
-# ``owned_routines``'s rule: the account's own routines and its experts'.
+# ``forget.owned_routines``'s rule in SQL: the account's own routines and its
+# experts'. A change to either belongs in both.
 # One brace, unlike the template's doubled ones: the f-string below inserts
 # this as a value without reading it, so the placeholder reaches
 # ``query_raw_with_schema`` intact, which fills it in.

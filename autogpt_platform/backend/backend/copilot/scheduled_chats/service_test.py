@@ -666,31 +666,73 @@ async def test_resume_restarts_the_jobs_clears_the_streak_and_says_so(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_resume_tells_the_thread_before_the_pause_is_gone(
-    server: SpinTestServer, scheduler: MagicMock
+@pytest.mark.parametrize("ending", ["resume", "switch-on"])
+async def test_the_thread_is_told_before_the_pause_is_gone(
+    server: SpinTestServer, scheduler: MagicMock, mocker, ending: str
 ):
     """Whoever finds the pause over finds the thread told. After a reconnect
-    the card resumes as the connect route does; the one that finds nothing
-    left to resume refreshes the thread at once, and must find the note."""
+    the card resumes as the connect route does, and switching a routine on
+    ends its pause too; the one that finds nothing left refreshes the thread
+    at once, and must find the note."""
     user_id, session_id = await _owner()
     told_when_cleared: list[str] = []
-    delete = ScheduledChatStreakActions.delete
+    delete_many = ScheduledChatStreakActions.delete_many
 
     async def clearing(self, *args, **kwargs):
         told_when_cleared.extend(
             n.metadata["headline"] for n in await _notes(session_id)
         )
-        return await delete(self, *args, **kwargs)
+        return await delete_many(self, *args, **kwargs)
 
+    try:
+        routine = await _routine(user_id)
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(_routine_run(user_id, session_id, routine, job))
+        _new_jobs(scheduler, mocker, "job-c", "job-d")
+
+        with patch.object(ScheduledChatStreakActions, "delete_many", clearing):
+            if ending == "resume":
+                assert await resume_scheduled_chat(user_id, routine.id) is True
+            else:
+                await routines.enable_routine(user_id, None, routine.id)
+
+        assert told_when_cleared[-1] == "Resumed “Morning and noon sweep”"
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_resumes_at_once_both_succeed_and_tell_the_thread_once(
+    server: SpinTestServer, scheduler: MagicMock, mocker
+):
+    """The card's Resume after a reconnect races the connect route's. Both
+    find the chat paused before either clears it, and both answer that it
+    runs again, with one note in its thread between them."""
+    user_id, session_id = await _owner()
+    both_read = asyncio.Barrier(2)
+    resume_jobs = service.resume_jobs
+
+    async def resumed_together(*args, **kwargs):
+        await asyncio.wait_for(both_read.wait(), timeout=30)
+        return await resume_jobs(*args, **kwargs)
+
+    mocker.patch.object(service, "resume_jobs", resumed_together)
     try:
         failed = RunOutcome(failure=_DISCORD, whole_run=True)
         for _ in range(3):
             await record_scheduled_run(_run(user_id, session_id, failed))
 
-        with patch.object(ScheduledChatStreakActions, "delete", clearing):
-            assert await resume_scheduled_chat(user_id, "sched-1") is True
+        resumed = await asyncio.gather(
+            resume_scheduled_chat(user_id, "sched-1"),
+            resume_scheduled_chat(user_id, "sched-1"),
+        )
 
-        assert told_when_cleared[-1] == "Resumed “Discord monitor”"
+        assert resumed == [True, True]
+        headlines = [n.metadata["headline"] for n in await _notes(session_id)]
+        assert headlines.count("Resumed “Discord monitor”") == 1
+        assert await ScheduledChatStreak.prisma().count(where={"userId": user_id}) == 0
+        alert = await _alert(user_id)
+        assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
     finally:
         await _cleanup(user_id)
 

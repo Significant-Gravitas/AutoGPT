@@ -40,7 +40,8 @@ async def resolve_alert(user_id: str, schedule_key: str) -> None:
 
 def owned_routines(user_id: str) -> ExpertRoutineWhereInput:
     """The account's own routines and its experts'. A streak's key is the
-    owner's routine only if it names one of these."""
+    owner's routine only if it names one of these. ``routine_jobs._BY_OWNER``
+    says the same in SQL, so a change here belongs there too."""
     return {"OR": [{"userId": user_id}, {"Expert": {"is": {"ownerUserId": user_id}}}]}
 
 
@@ -96,15 +97,17 @@ async def end_routine_pause(user_id: str, routine_id: str) -> None:
     )
     if paused is None:
         return
+    # Told first, as Resume tells it, so whoever finds the pause over finds it
+    # told. The note's id is the streak's: a Resume racing this one tells it
+    # once between them.
+    await tell_resumed(user_id, routine_id, paused)
     # Only while it is still paused: a Resume that got there first ended the
-    # pause, and told the thread, itself.
+    # pause, and withdrew its alert, itself.
     ended = await ScheduledChatStreak.prisma().delete_many(
         where={"id": paused.id, "NOT": [{"pausedAt": None}]}
     )
-    if not ended:
-        return
-    await resolve_alert(user_id, routine_id)
-    await tell_resumed(user_id, routine_id, paused)
+    if ended:
+        await resolve_alert(user_id, routine_id)
 
 
 async def tell_resumed(
