@@ -84,7 +84,9 @@ The script does four things:
 4. It makes `autogpt-shim` a command. Where `~/.local/bin` is not on your
    PATH, it adds one line to your shell's profile (zsh, bash or fish); on
    Windows it adds the shim's folder to your account's Path. It prints the
-   command's full path, and says whether you need a new terminal.
+   command's full path, and says whether you need a new terminal. Where
+   you do, it also prints that line: run it in the terminal you are in
+   and you can go on there, whatever a new terminal would read.
 
 There are builds for macOS (Apple silicon and Intel), for Linux on x86_64
 and ARM with glibc 2.28 or later, and for Windows on x86_64. On any other

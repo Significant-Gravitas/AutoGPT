@@ -796,6 +796,18 @@ def prove_first_install(address: str, install: Install, build: Build) -> tuple[s
                 found[1].strip() == str(install.command),
                 "a shell that reads the profile finds the command",
             )
+            line = 'export PATH="$HOME/.local/bin:$PATH"'
+            expect(
+                f"\n  {line}\n" in said,
+                "it prints the line that puts the folder on PATH in this terminal",
+            )
+            found = install.terminal.having(PATH="/usr/bin:/bin").run_line(
+                f"{line}; command -v {NAME}"
+            )
+            expect(
+                found[1].strip() == str(install.command),
+                "a terminal that runs the line finds the command, with no new terminal",
+            )
         install.expect_is(build)
         install.expect_tidy()
         return given

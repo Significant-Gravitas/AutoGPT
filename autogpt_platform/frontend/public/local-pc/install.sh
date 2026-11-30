@@ -452,13 +452,21 @@ report() {
         if [ -z "$profile" ]; then
             say "$bin_dir is not on your PATH, and this installer does not know the profile of your shell (${their_shell:-SHELL is not set}). Add the folder to your PATH there, then open a new terminal. In sh, bash and zsh the line is:"
             say "  $line"
+            say "Run that line in this terminal as well, and you can go on in it."
         elif ! add_to_profile; then
             say "$bin_dir is not on your PATH, and $profile could not be changed to add it. Add this line to that file, then open a new terminal:"
             say "  $line"
-        elif [ "$added" = yes ]; then
-            say "Open a new terminal for the next step: $bin_dir was just added to your PATH in $profile, and this terminal does not have it yet."
+            say "Run that line in this terminal as well, and you can go on in it."
         else
-            say "Open a new terminal for the next step: $profile already adds $bin_dir to your PATH, and this terminal does not have it yet."
+            if [ "$added" = yes ]; then
+                say "Open a new terminal for the next step: $bin_dir was just added to your PATH in $profile, and this terminal does not have it yet."
+            else
+                say "Open a new terminal for the next step: $profile already adds $bin_dir to your PATH, and this terminal does not have it yet."
+            fi
+            # Whatever a new terminal reads: a login shell may pass the
+            # profile over.
+            say "Or go on in this terminal, after running this line in it:"
+            say "  $line"
         fi
     elif [ "$(real_folder "$(dirname "$found")")" = "$(real_folder "$bin_dir")" ]; then
         say "autogpt-shim is on your PATH, so no new terminal is needed."

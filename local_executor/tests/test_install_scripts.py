@@ -52,6 +52,10 @@ RELEASES = "https://github.com/Significant-Gravitas/AutoGPT/releases/download"
 MANUAL_INSTALL = "blob/dev/local_executor/README.md#with-pipx"
 PROFILE_MARK = "# Added by the AutoGPT Local PC installer"
 PROFILE_LINE = f'export PATH="$HOME/.local/bin:$PATH" {PROFILE_MARK}'
+# What the script says before the line that puts the folder on PATH in the
+# terminal it was run in, where a new terminal would have it and that one
+# does not.
+IN_THIS_TERMINAL = "Or go on in this terminal, after running this line in it:\n"
 # What the tests' own release is called.
 VERSION = "9.9.9"
 
@@ -1445,6 +1449,32 @@ def test_a_new_terminal_gets_the_command_through_the_shells_profile(computer: Co
 
 
 @posix
+@pytest.mark.parametrize("runs", [1, 2])
+def test_the_line_it_prints_makes_the_command_work_in_the_terminal_it_ran_in(
+    computer: Computer, runs: int
+) -> None:
+    """A new terminal's shell may read another file than the profile the
+    line went into: a login bash that has a .bash_profile passes .bashrc
+    over. The line itself works in the terminal the person is in, whether
+    this run added it to the profile or an earlier one did."""
+    archive = _archive(computer.folder / "dist")
+    for _run in range(runs):
+        run = computer.installed(archive)
+
+    assert f'{IN_THIS_TERMINAL}  export PATH="$HOME/.local/bin:$PATH"\n' in run.stdout
+    printed = run.stdout.split(IN_THIS_TERMINAL, 1)[1].splitlines()[0].strip()
+    # Run as it is printed, in a shell that reads no profile at all.
+    found = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-c", f"{printed}; command -v autogpt-shim"],
+        env={"HOME": str(computer.home), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert found.stdout.strip() == str(computer.link), found.stderr
+
+
+@posix
 def test_a_second_run_adds_nothing_to_the_profile(computer: Computer) -> None:
     archive = _archive(computer.folder / "dist")
     computer.installed(archive)
@@ -1529,6 +1559,8 @@ def test_the_line_goes_into_the_profile_the_persons_shell_reads(
     written = computer.home / profile
     assert written.read_text(encoding="utf-8").splitlines()[-1] == line
     assert f"was just added to your PATH in {written}" in run.stdout
+    # The same line, without its mark, is what works in this terminal.
+    assert f"{IN_THIS_TERMINAL}  {line.removesuffix(f' {PROFILE_MARK}')}\n" in run.stdout
     marked = [
         path.relative_to(computer.home).as_posix()
         for path in computer.home.rglob("*")
@@ -1569,7 +1601,10 @@ def test_for_a_shell_it_does_not_know_it_prints_the_line_to_add(
 
     assert f"{computer.commands} is not on your PATH" in run.stdout
     assert f"does not know the profile of your shell ({shell})" in run.stdout
-    assert '\n  export PATH="$HOME/.local/bin:$PATH"\n' in run.stdout
+    assert (
+        '\n  export PATH="$HOME/.local/bin:$PATH"\n'
+        "Run that line in this terminal as well, and you can go on in it.\n"
+    ) in run.stdout
     assert "open a new terminal" in run.stdout
     assert "go back to AutoGPT" in run.stdout
     assert sorted(path.name for path in computer.home.iterdir()) == [".local"]
@@ -1609,7 +1644,10 @@ def test_a_profile_it_cannot_write_is_left_and_the_line_printed(computer: Comput
 
     assert profile.read_text(encoding="utf-8") == "# theirs\n"
     assert f"{profile} could not be changed to add it" in run.stdout
-    assert '\n  export PATH="$HOME/.local/bin:$PATH"\n' in run.stdout
+    assert (
+        '\n  export PATH="$HOME/.local/bin:$PATH"\n'
+        "Run that line in this terminal as well, and you can go on in it.\n"
+    ) in run.stdout
 
 
 @posix
@@ -1619,6 +1657,7 @@ def test_it_says_when_no_new_terminal_is_needed(computer: Computer) -> None:
     )
 
     assert "autogpt-shim is on your PATH, so no new terminal is needed." in run.stdout
+    assert "export PATH" not in run.stdout
     # The person's profile is left alone.
     assert sorted(path.name for path in computer.home.iterdir()) == [".local"]
 
