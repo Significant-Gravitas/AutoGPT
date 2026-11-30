@@ -521,14 +521,17 @@ def parse_url(url: str) -> URL:
 
 def parse_trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
     """The operator's TRUST_ENDPOINTS_FOR_REQUESTS as the host[:port] the URL
-    check compares a URL's with. An entry that isn't one stops the service at
-    startup, rather than leaving the operator to find out by a refused host:
+    check compares a URL's with. An entry that names its scheme and no port
+    means that scheme's port: `https://mcp.internal` is `mcp.internal:443`.
+
+    An entry that isn't a host or host:port stops the service at startup,
+    rather than leaving the operator to find out by a refused host:
     - one no URL could match: no host, a scheme or host the check refuses
       (such as one with an underscore or a wildcard), or a port that isn't a
       number;
-    - one with more than a host and port, which the check would read as its
-      host alone: a network such as `10.0.0.0/8`, a path, a query, a
-      fragment or a user name."""
+    - one the check would read as more than it says: an empty port, as every
+      port, or more than a host and port, as its host alone: a network such
+      as `10.0.0.0/8`, a path, a query, a fragment or a user name."""
     trusted = []
     for entry in entries:
         try:
@@ -537,17 +540,23 @@ def parse_trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
             raise ValueError(
                 f"TRUST_ENDPOINTS_FOR_REQUESTS: no URL can match {entry!r}: {error}"
             ) from error
-        if extra := _beyond_host_and_port(parse_url(entry)):
+        if extra := _not_host_and_port(parse_url(entry)):
             raise ValueError(
                 f"TRUST_ENDPOINTS_FOR_REQUESTS: {entry!r} has {extra}; "
                 "list each host as host or host:port"
             )
-        trusted.append(canonical.netloc)
+        if canonical.port is None and "://" in entry:
+            trusted.append(f"{canonical.netloc}:{DEFAULT_PORTS[canonical.scheme]}")
+        else:
+            trusted.append(canonical.netloc)
     return tuple(trusted)
 
 
-def _beyond_host_and_port(entry: URL) -> str | None:
-    """What an allowlist entry holds besides its host and port, if anything."""
+def _not_host_and_port(entry: URL) -> str | None:
+    """What keeps an allowlist entry from being a host or host:port, if
+    anything."""
+    if entry.netloc.endswith(":"):
+        return "an empty port"
     if entry.username is not None:
         return "a user name"
     if entry.path or entry.params:

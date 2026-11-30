@@ -175,8 +175,35 @@ def test_an_entry_no_url_can_match_is_refused(entry: str):
 
 
 @pytest.mark.parametrize(
+    "entry, read_as",
+    [
+        ("https://mcp.internal", "mcp.internal:443"),
+        ("http://mcp.internal", "mcp.internal:80"),
+    ],
+    ids=["https", "http"],
+)
+def test_an_entry_that_names_its_scheme_means_that_schemes_port(
+    entry: str, read_as: str
+):
+    assert parse_trusted_endpoints([entry]) == (read_as,)
+
+
+@pytest.mark.asyncio
+async def test_an_https_entry_does_not_trust_a_plain_http_port(trust):
+    """Read as host alone, `https://127.0.0.1` would trust every port on it."""
+    trust("https://127.0.0.1")
+
+    _, is_trusted, _ = await validate_url_host("https://127.0.0.1/mcp")
+    assert is_trusted
+    with pytest.raises(ValueError, match=REFUSED):
+        await validate_url_host("http://127.0.0.1:8080/")
+
+
+@pytest.mark.parametrize(
     "entry, held",
     [
+        ("mcp.internal:", "an empty port"),
+        ("https://mcp.internal:", "an empty port"),
         ("10.0.0.0/8", "a path"),
         ("mcp.internal/mcp", "a path"),
         ("mcp.internal:8080/", "a path"),
@@ -184,12 +211,21 @@ def test_an_entry_no_url_can_match_is_refused(entry: str):
         ("mcp.internal#top", "a fragment"),
         ("admin@mcp.internal", "a user name"),
     ],
-    ids=["network", "path", "slash", "query", "fragment", "user"],
+    ids=[
+        "empty-port",
+        "scheme-and-empty-port",
+        "network",
+        "path",
+        "slash",
+        "query",
+        "fragment",
+        "user",
+    ],
 )
-def test_an_entry_with_more_than_a_host_and_port_is_refused(entry: str, held: str):
+def test_an_entry_that_is_not_host_or_host_port_is_refused(entry: str, held: str):
     """The check compares a URL's host and port alone, so it would read each
-    of these as its host: trusting a whole host for a path, say, or one
-    address for a network."""
+    of these as more than it says: every port for an empty one, a whole host
+    for a path, or one address for a network."""
     with pytest.raises(ValueError, match=f"{re.escape(repr(entry))} has {held}"):
         parse_trusted_endpoints([entry])
 

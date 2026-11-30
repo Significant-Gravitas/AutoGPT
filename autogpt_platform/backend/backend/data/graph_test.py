@@ -4205,7 +4205,7 @@ def test_autopilot_codex_credentials_slot_is_not_required():
     assert _slots(graph) == {"codex_oauth2_credentials": ({"codex"}, {"oauth2"}, False)}
 
 
-# Saved steps the builder added carry `credentials_optional`; new ones don't.
+# Some saved MCP Tool steps carry `credentials_optional`; others don't.
 @pytest.mark.parametrize(
     "metadata", [{}, {"credentials_optional": True}], ids=["unmarked", "marked"]
 )

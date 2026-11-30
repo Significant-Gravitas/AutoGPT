@@ -94,7 +94,7 @@ def test_mcp_client_omits_auth_when_not_provided() -> None:
     [{}, {"credentials": TEST_CREDENTIALS_INPUT}],
     ids=["anonymous", "bound-credential"],
 )
-# The builder marks every MCP Tool step it adds `credentials_optional`.
+# A saved MCP Tool step may still carry `credentials_optional`.
 @pytest.mark.parametrize(
     "credentials_optional", [False, True], ids=["required", "marked-optional"]
 )
