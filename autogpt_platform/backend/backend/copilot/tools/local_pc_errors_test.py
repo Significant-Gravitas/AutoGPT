@@ -327,7 +327,7 @@ class TestPlaceholderSubstitution:
         # install is damaged, and the same command puts it back.
         assert "has cua-driver inside it, so one without it is damaged" in out
         assert "they run that command again" in out
-        # There is no computer use to ask the command for any more.
+        # The setup command takes no options, so the hint names none.
         assert "computer use included" not in out
         # An install made with pipx has to have it added.
         assert "`pipx inject`" in out
