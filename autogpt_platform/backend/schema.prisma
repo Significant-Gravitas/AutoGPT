@@ -622,6 +622,7 @@ model UserBriefing {
 enum ActivityEventCategory {
   FILE
   INTEGRATION
+  READ
   RUN
   SCHEDULE
 }

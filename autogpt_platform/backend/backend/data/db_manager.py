@@ -55,6 +55,7 @@ from backend.api.features.pages.db import (
     get_page,
     get_pinned_page,
     list_pages,
+    repeated_workflows,
     save_page_design,
     set_page_pin,
 )
@@ -630,6 +631,7 @@ class DatabaseManager(AppService):
     get_page = _(get_page)
     get_pinned_page = _(get_pinned_page)
     list_pages = _(list_pages)
+    repeated_workflows = _(repeated_workflows)
     create_page = _(create_page)
     save_page_design = _(save_page_design)
     set_page_pin = _(set_page_pin)
@@ -1272,6 +1274,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_page = d.get_page
     get_pinned_page = d.get_pinned_page
     list_pages = d.list_pages
+    repeated_workflows = d.repeated_workflows
     create_page = d.create_page
     save_page_design = d.save_page_design
     set_page_pin = d.set_page_pin

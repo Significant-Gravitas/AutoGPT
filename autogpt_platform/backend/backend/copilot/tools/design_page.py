@@ -233,6 +233,12 @@ def catalogue() -> dict[str, Any]:
             "A row button or a from_output field names a workflow that has its own "
             "section on the page.",
             "'cards' holds fixed content you write; everything else is read live.",
+            "Lead with what the user checks most: the result or number they asked "
+            "about, then what they act on.",
+            "Put a run form or a row button beside the result or rows it changes.",
+            "One page per job. A second job is a second page.",
+            'Title sections in the user\'s own words ("Unpaid invoices"), not by the '
+            "section's kind.",
         ],
         "page": compact_schema(PageDesign),
     }
