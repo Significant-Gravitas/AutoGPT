@@ -1,0 +1,51 @@
+import { errors, expect, type Locator } from "@playwright/test";
+
+// Playwright's isVisible() and isHidden() answer at once and ignore their
+// `timeout`, so they can't wait for something that shows a moment late.
+// These two can.
+
+/**
+ * Whether `locator` shows within `timeout` ms, for something optional that
+ * can arrive a moment late, such as a toast after a save. Only running out
+ * of time counts as "no"; any other error is thrown.
+ */
+export async function showsWithin(locator: Locator, timeout: number) {
+  try {
+    await locator.waitFor({ state: "visible", timeout });
+    return true;
+  } catch (error) {
+    if (error instanceof errors.TimeoutError) return false;
+    throw error;
+  }
+}
+
+/**
+ * Waits until one of `outcomes` holds and returns its name, for an action
+ * that can end in more than one state: a dialog that asks for more, or the
+ * run it would otherwise start. Each check must answer at once (isVisible(),
+ * the URL), so one poll reads them all and nothing is left waiting once this
+ * returns. When two hold together, the one listed first wins.
+ */
+export async function waitForFirst<Name extends string>(
+  outcomes: Record<Name, () => boolean | Promise<boolean>>,
+  { timeout, message }: { timeout: number; message: string },
+): Promise<Name> {
+  const names = Object.keys(outcomes) as Name[];
+  const seen: { first?: Name } = {};
+  await expect
+    .poll(
+      async () => {
+        for (const name of names) {
+          if (await outcomes[name]()) {
+            seen.first = name;
+            return true;
+          }
+        }
+        return false;
+      },
+      { message, timeout, intervals: [100, 250] },
+    )
+    .toBe(true);
+  if (!seen.first) throw new Error(message);
+  return seen.first;
+}
