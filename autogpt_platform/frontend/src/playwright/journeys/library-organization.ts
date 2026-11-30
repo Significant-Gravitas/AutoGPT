@@ -530,6 +530,25 @@ export async function setFavorite(
   expect(response.request().postDataJSON()).toEqual({ is_favorite: favorite });
 }
 
+/** Delete workflow, from its card's menu, as a person does. */
+export async function deleteFromCard(page: Page, workflow: Workflow) {
+  await workflowCard(page, workflow)
+    .getByRole("button", { name: "More actions" })
+    .click();
+  await page.getByRole("menuitem", { name: "Delete workflow" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete workflow" });
+  const deleted = page.waitForResponse(
+    isCall("DELETE", `/api/library/agents/${workflow.libraryAgentID}`),
+  );
+  await dialog.getByRole("button", { name: "Delete Workflow" }).click();
+  const response = await deleted;
+  expect(response.ok(), `deleting ${workflow.name}: ${response.status()}`).toBe(
+    true,
+  );
+  // The dialog closes once the Library's lists are read again.
+  await expect(dialog).toBeHidden();
+}
+
 export async function readFavoritesCount(page: Page) {
   const response = await page.request.get(
     "/api/proxy/api/library/agents/favorites",
