@@ -2,7 +2,10 @@ import {
   getGetV2ListPresetsQueryKey,
   type getV2ListPresetsResponse,
 } from "@/app/api/__generated__/endpoints/presets/presets";
-import { getGetV1ListExecutionSchedulesForAGraphQueryKey } from "@/app/api/__generated__/endpoints/schedules/schedules";
+import {
+  getGetV1ListExecutionSchedulesForAGraphQueryKey,
+  type getV1ListExecutionSchedulesForAGraphResponse,
+} from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { unpaginate } from "@/app/api/helpers";
@@ -84,16 +87,29 @@ export async function refetchPresets(args: {
 }
 
 /**
- * Refetch the workflow's schedules, so that a delete hands the selection on
- * only once the list no longer holds the deleted schedule: the sidebar opens
- * the first schedule listed when nothing is selected.
+ * Read the workflow's schedules again after a delete, so the selection is
+ * handed on from a list without the deleted schedule: the sidebar opens the
+ * first schedule listed when nothing is selected. A read that fails leaves the
+ * list it had, so the deleted schedule is taken out of that one.
  */
-export async function refetchSchedules(args: {
+export async function refetchSchedulesAfterDelete(args: {
   queryClient: QueryClient;
   graphID: string;
+  deletedScheduleID: string;
 }) {
-  await args.queryClient.refetchQueries({
-    queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey(args.graphID),
+  const queryKey = getGetV1ListExecutionSchedulesForAGraphQueryKey(
+    args.graphID,
+  );
+  await args.queryClient.refetchQueries({ queryKey });
+  const list =
+    args.queryClient.getQueryData<getV1ListExecutionSchedulesForAGraphResponse>(
+      queryKey,
+    );
+  if (list?.status !== 200) return;
+  if (!list.data.some(({ id }) => id === args.deletedScheduleID)) return;
+  args.queryClient.setQueryData(queryKey, {
+    ...list,
+    data: list.data.filter(({ id }) => id !== args.deletedScheduleID),
   });
 }
 

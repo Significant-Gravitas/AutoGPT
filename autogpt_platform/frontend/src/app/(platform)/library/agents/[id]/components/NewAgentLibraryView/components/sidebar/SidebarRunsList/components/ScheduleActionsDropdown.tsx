@@ -24,7 +24,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { refetchSchedules } from "../../../../helpers";
+import { refetchSchedulesAfterDelete } from "../../../../helpers";
 
 interface Props {
   agent: LibraryAgent;
@@ -42,14 +42,16 @@ export function ScheduleActionsDropdown({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  // Through the list read after the delete too, so it isn't sent twice.
+  const [isDeleting, setIsDeleting] = useState(false);
 
-  const { mutateAsync: deleteSchedule, isPending: isDeleting } =
-    useDeleteV1DeleteExecutionSchedule();
+  const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule();
 
   const { mutateAsync: executeAgent, isPending: isRunning } =
     usePostV1ExecuteGraphAgent();
 
   async function handleDelete() {
+    setIsDeleting(true);
     try {
       await deleteSchedule({ scheduleId: schedule.id });
 
@@ -57,7 +59,11 @@ export function ScheduleActionsDropdown({
       // The other lists; the workflow's own is read again before the
       // selection moves on.
       invalidateAllScheduleQueries(queryClient);
-      await refetchSchedules({ queryClient, graphID: agent.graph_id });
+      await refetchSchedulesAfterDelete({
+        queryClient,
+        graphID: agent.graph_id,
+        deletedScheduleID: schedule.id,
+      });
 
       setShowDeleteDialog(false);
       onDeleted?.();
@@ -70,6 +76,8 @@ export function ScheduleActionsDropdown({
             : "An unexpected error occurred.",
         variant: "destructive",
       });
+    } finally {
+      setIsDeleting(false);
     }
   }
 

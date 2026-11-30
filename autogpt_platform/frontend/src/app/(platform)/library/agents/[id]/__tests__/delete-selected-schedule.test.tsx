@@ -27,6 +27,7 @@ import {
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import AgentLibraryPage from "../page";
@@ -107,12 +108,14 @@ const WEEKLY = makeSchedule("sched-3", "Every week");
 let listedSchedules: GraphExecutionJobInfo[] = [];
 let scheduleReads = 0;
 let scheduleReadsHeld: Promise<void> | null = null;
+let scheduleReadsFail = false;
 
 beforeEach(() => {
   toast.mockClear();
   listedSchedules = [];
   scheduleReads = 0;
   scheduleReadsHeld = null;
+  scheduleReadsFail = false;
   server.use(
     getGetV2GetLibraryAgentMockHandler(
       getGetV2GetLibraryAgentResponseMock({
@@ -147,6 +150,9 @@ beforeEach(() => {
     getGetV1ListExecutionSchedulesForAGraphMockHandler(async () => {
       scheduleReads += 1;
       if (scheduleReadsHeld) await scheduleReadsHeld;
+      if (scheduleReadsFail) {
+        throw HttpResponse.json({ detail: "Server error" }, { status: 500 });
+      }
       return listedSchedules;
     }),
     getDeleteV1DeleteExecutionScheduleMockHandler(({ params }) => {
@@ -268,6 +274,51 @@ test.each(Object.entries(deleteSchedule))(
     await waitFor(() => expect(page.urlParam("activeItem")).toBeNull());
     expect(page.urlParam("activeTab")).toBe("scheduled");
     expect(page.selectedSince(beforeDelete)).not.toContain("sched-1");
+  },
+);
+
+test.each(Object.entries(deleteSchedule))(
+  "a delete through %s keeps its dialog busy until the list is read again",
+  async (_, deleteThrough) => {
+    listedSchedules = [MORNING, EVENING];
+    const page = renderPage("activeTab=scheduled&activeItem=sched-1");
+    expect(await screen.findByText("Next run")).toBeDefined();
+
+    const releaseReads = holdScheduleReads();
+    await deleteThrough(page.user, "sched-1");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({ title: "Schedule deleted" }),
+    );
+    await letThePageReact();
+    // Clicked again now, the delete would be sent a second time.
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog)
+        .getByRole("button", { name: /Delete Schedule/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    releaseReads();
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(page.urlParam("activeItem")).toBe("sched-2"));
+  },
+);
+
+test.each(Object.entries(deleteSchedule))(
+  "a delete through %s whose list read fails still hands the selection to a schedule left",
+  async (_, deleteThrough) => {
+    listedSchedules = [MORNING, EVENING];
+    const page = renderPage("activeTab=scheduled&activeItem=sched-1");
+    expect(await screen.findByText("Next run")).toBeDefined();
+    const beforeDelete = page.urlWrites();
+
+    scheduleReadsFail = true;
+    await deleteThrough(page.user, "sched-1");
+
+    await waitFor(() => expect(page.urlParam("activeItem")).toBe("sched-2"));
+    expect(page.selectedSince(beforeDelete)).not.toContain("sched-1");
+    expect(screen.queryByText("Every morning")).toBeNull();
+    expect(toast).toHaveBeenCalledWith({ title: "Schedule deleted" });
   },
 );
 

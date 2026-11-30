@@ -13,7 +13,7 @@ import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-sc
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { getBuilderHref } from "@/app/(platform)/build/helpers/builderHref";
-import { refetchSchedules } from "../../../../../helpers";
+import { refetchSchedulesAfterDelete } from "../../../../../helpers";
 
 interface UseSelectedScheduleActionsProps {
   agent: LibraryAgent;
@@ -43,7 +43,11 @@ export function useSelectedScheduleActions({
         // The other lists; the workflow's own is read again before the
         // selection moves on.
         invalidateAllScheduleQueries(queryClient);
-        await refetchSchedules({ queryClient, graphID: agent.graph_id });
+        await refetchSchedulesAfterDelete({
+          queryClient,
+          graphID: agent.graph_id,
+          deletedScheduleID,
+        });
 
         setShowDeleteDialog(false);
         onDeleted?.(deletedScheduleID);
