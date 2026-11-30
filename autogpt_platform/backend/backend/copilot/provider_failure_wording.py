@@ -49,8 +49,9 @@ _CHATGPT_MESSAGES: dict[type[BaseException], str] = {
         "in Settings, then send this again."
     ),
     PermissionDeniedError: (
-        "ChatGPT declined this request. Rewording it may help; sending it "
-        "again unchanged won't."
+        "ChatGPT declined this request on this account. Rewording it, or "
+        "continuing on another connection, may help; sending it again "
+        "unchanged won't."
     ),
     NotFoundError: (
         "This model isn't available on this ChatGPT account. Pick another "

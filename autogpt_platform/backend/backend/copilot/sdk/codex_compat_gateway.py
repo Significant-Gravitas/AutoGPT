@@ -383,6 +383,7 @@ class CodexAnthropicGateway:
     def _refuse(self, status: int, error_type: str, message: str) -> web.Response:
         """Answer a request this gateway rejects itself, and remember it."""
         self.last_refusal = message
+        self.last_failure = None
         return _anthropic_error(status, error_type, message)
 
     async def _handle_health(self, request: web.Request) -> web.Response:
@@ -408,6 +409,11 @@ class CodexAnthropicGateway:
         return web.json_response({"input_tokens": _estimate_input_tokens(payload)})
 
     async def _handle_messages(self, request: web.Request) -> web.StreamResponse:
+        # The service stops a turn on what ``last_failure`` holds, so it only
+        # ever describes the latest request. A failure the CLI swallowed, such
+        # as a side request's, must not stop a turn whose next request fails
+        # for a reason of its own, or doesn't fail at all.
+        self.last_failure = None
         if not self._is_authorized(request):
             return self._refuse(401, "authentication_error", "Unauthorized")
         try:
@@ -658,6 +664,9 @@ class CodexAnthropicGateway:
         except asyncio.CancelledError:
             raise
         except BaseException as exc:
+            # Queued before anything else: the request waiting on this
+            # conversation is answered even if naming the failure goes wrong.
+            await conversation.queue.put(_Failed(error=exc))
             failure = classify_provider_failure(exc, auth_provider="codex")
             logger.log(
                 (
@@ -669,7 +678,6 @@ class CodexAnthropicGateway:
                 type(exc).__name__,
                 _safe_exception_message(exc, secrets_to_redact=(self._auth_token,)),
             )
-            await conversation.queue.put(_Failed(error=exc))
 
     def _failure_response(self, failed: "_Failed") -> web.Response:
         """Answer a failed conversation with a status the CLI can act on.
