@@ -53,7 +53,11 @@ class TestOptimizeDescriptions:
 
         assert result == {"b1": "Short desc."}
         client.chat.completions.create.assert_called_once()
-        assert client.chat.completions.create.call_args.kwargs["model"] == "gpt-6-luna"
+        call_kwargs = client.chat.completions.create.call_args.kwargs
+        assert call_kwargs["model"] == "gpt-6-luna"
+        # gpt-6-luna is a reasoning model: OpenAI answers 400 to ``max_tokens``.
+        assert "max_tokens" not in call_kwargs
+        assert call_kwargs["max_completion_tokens"] == 150
 
     async def test_skips_block_on_exception(self):
         client = MagicMock()

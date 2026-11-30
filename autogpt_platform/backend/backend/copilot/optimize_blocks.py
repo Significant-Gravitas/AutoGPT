@@ -55,7 +55,7 @@ async def _optimize_descriptions(blocks: list[dict[str, str]]) -> dict[str, str]
                         "content": f"Block name: {block_name}\nDescription: {description}",
                     },
                 ],
-                max_tokens=_MAX_DESCRIPTION_TOKENS,
+                max_completion_tokens=_MAX_DESCRIPTION_TOKENS,
             )
             optimized = (response.choices[0].message.content or "").strip()
             if optimized:
