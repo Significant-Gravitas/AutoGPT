@@ -236,8 +236,6 @@ function allTicked(
   rows: { id: string }[],
   selection: { isSelected(id: string): boolean },
 ) {
-  if (!rows.length) return false;
-  const ticked = rows.filter((row) => selection.isSelected(row.id)).length;
-  if (ticked === rows.length) return true;
-  return ticked ? "indeterminate" : false;
+  // The Checkbox atom draws "indeterminate" as a tick, which reads as all.
+  return rows.length > 0 && rows.every((row) => selection.isSelected(row.id));
 }

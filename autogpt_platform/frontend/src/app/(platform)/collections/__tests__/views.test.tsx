@@ -316,6 +316,11 @@ test("ticked rows get one field set, then are deleted after asking", async () =>
   );
 
   await userEvent.click(screen.getByRole("checkbox", { name: "Select INV-1" }));
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Select all rows shown" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
   await userEvent.click(
     within(
       await screen.findByRole("region", { name: "Selected rows" }),

@@ -55,14 +55,14 @@ export function FilterBar({ collectionID, columns, spec, onChange }: Props) {
           onChange={(hidden) => onChange({ hidden })}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex max-w-xl items-center gap-2">
         <Input
           id={`fill-${collectionID}`}
           label="Describe the rows you want"
           hideLabel
           size="small"
-          placeholder="Describe the rows you want, and Otto fills the filters"
-          wrapperClassName="!mb-0 w-full max-w-md"
+          placeholder="Tell Otto which rows you want"
+          wrapperClassName="!mb-0 min-w-0 flex-1"
           value={bar.text}
           maxLength={300}
           onChange={(e) => bar.setText(e.target.value)}
