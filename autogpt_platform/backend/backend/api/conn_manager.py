@@ -201,6 +201,8 @@ class ConnectionManager:
             except Exception:
                 logger.exception("Failed to stop a disconnected socket's stream")
             finally:
+                # Freed even if its close outlasted a cancel's wait: the
+                # stream is out of the bookkeeping, and the close goes on.
                 self._release_stream(user_id, shard)
         if cancelled is not None:
             raise cancelled
@@ -314,6 +316,8 @@ class ConnectionManager:
         try:
             await stream.add(full_channel, handler)
         except BaseException:
+            # Freed even if a cancel left its close running, which goes on in
+            # its own task: kept, the next subscribe here would reuse it.
             if not stream.handlers and streams.pop(shard, None) is not None:
                 self._release_stream(user_id, shard)
             raise
@@ -330,8 +334,10 @@ class ConnectionManager:
             finally:
                 # Also when stopping it raised the caller's cancel, but only
                 # once it is closed: a close still running keeps the stream,
-                # and its slot, for the socket's disconnect to wait out.
-                if not stream.handlers and stream.closed:
+                # and its slot, for the socket's disconnect to wait out. That
+                # leftover is only for disconnect_socket: only the socket's
+                # teardown cancels an unsubscribe, so no subscribe follows.
+                if not stream.handlers and stream.holds_no_connection:
                     streams.pop(shard, None)
                     self._release_stream(user_id, shard)
             return
@@ -673,9 +679,9 @@ class _ShardStream:
             await self._close_quietly()
 
     @property
-    def closed(self) -> bool:
-        """Whether it holds no connection: none opened, or one whose close
-        has ended."""
+    def holds_no_connection(self) -> bool:
+        """None opened, or the last one's close has ended. Unlike
+        ``ShardedSubscription.closed``, also true of a stream never opened."""
         return self._subscription is None
 
     async def _close_quietly(self) -> None:

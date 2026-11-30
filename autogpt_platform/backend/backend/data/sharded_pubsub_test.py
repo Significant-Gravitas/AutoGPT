@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+import redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import MovedError
 
@@ -545,10 +546,19 @@ async def test_a_cancel_while_the_close_waits_on_the_pool_frees_the_connection()
     must not leave the connection held by the pool: the close finishes, and
     the caller's cancel comes after."""
     channel = f"{{close-test-{uuid4()}}}/a"
+    subscription: ShardedSubscription | None = None
     closing: asyncio.Task[None] | None = None
     try:
         subscription = await ShardedSubscription.open(channel)
         pool = subscription._client.connection_pool
+        lock = getattr(pool, "_lock", None)
+        if not (hasattr(lock, "_waiters") and hasattr(pool, "_in_use_connections")):
+            pytest.fail(
+                "This test holds redis-py's ConnectionPool._lock and reads "
+                "_lock._waiters and _in_use_connections, verified on redis-py "
+                f"8.1.0; redis-py {redis.__version__} changed them, so the "
+                "test needs updating"
+            )
         # Another task's turn on the pool, which the close then waits out.
         await pool._lock.acquire()
         try:
@@ -568,6 +578,8 @@ async def test_a_cancel_while_the_close_waits_on_the_pool_frees_the_connection()
     finally:
         if closing is not None:
             await _ends_once_cancelled(closing)
+        if subscription is not None:
+            await subscription.aclose()
         await redis_client.disconnect_async()
 
 

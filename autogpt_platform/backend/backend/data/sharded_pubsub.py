@@ -50,9 +50,10 @@ _LAST_LOOK_S = 1.0
 # How long a failed open waits on the slot-map update before reporting the
 # loss; the owner shouldn't wait on Redis reconnect retries.
 _SLOT_MAP_WAIT_S = 5.0
-# How long a caller cancelled during a close still waits for it to end. The
-# close's disconnects are bounded by the socket connect timeout, 5 s unless
-# set otherwise; one that hangs beyond this mustn't hold a shutdown's cancel.
+# How long a caller being cancelled, before or during a close, still waits
+# for it to end. The close's disconnects are bounded by the socket connect
+# timeout, 5 s unless set otherwise; one that hangs beyond this mustn't hold
+# a shutdown's cancel.
 _CLOSE_WAIT_S = 5.0
 # Closes in progress, each kept here until it ends: a task that nothing
 # references can be garbage-collected before it does.
@@ -293,10 +294,19 @@ def _close_in_a_task(pubsub: AsyncPubSub, client: AsyncRedis) -> asyncio.Task[No
 
 
 async def _wait_for_close(closing: asyncio.Task[None]) -> None:
-    """Wait for a close to end. A caller cancelled meanwhile still waits, at
-    most ``_CLOSE_WAIT_S``, so the connection is closed when its cancel goes
-    on; the close goes on either way."""
+    """Wait for a close to end. A caller being cancelled, already or while
+    it waits, waits at most ``_CLOSE_WAIT_S``, so a close that hangs can't
+    hold a shutdown; the close goes on either way, and a cancel that lands
+    here is raised after."""
+    caller = asyncio.current_task()
+    if caller is not None and caller.cancelling():
+        # Already being cancelled: a later stream of a cancelled disconnect,
+        # say, or the router's finally at shutdown.
+        await asyncio.wait({closing}, timeout=_CLOSE_WAIT_S)
+        return
     try:
+        # A close whose own task is cancelled, as at loop shutdown, reaches
+        # the caller here as a cancel too.
         await asyncio.shield(closing)
     except asyncio.CancelledError:
         await asyncio.wait({closing}, timeout=_CLOSE_WAIT_S)

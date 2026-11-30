@@ -2505,6 +2505,59 @@ async def test_a_disconnect_cancelled_while_a_stream_closes_closes_every_client(
         await _join(disconnecting)
 
 
+@pytest.mark.asyncio
+async def test_a_disconnect_already_being_cancelled_waits_out_no_hung_close(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At shutdown the router's finally disconnects a socket whose handler is
+    already being cancelled. Each stream's close is waited for only
+    ``_CLOSE_WAIT_S`` then, so closes that hang can't hold the shutdown: the
+    disconnect ends in about twice that for two streams, its cancel reaches
+    the handler, and the closes go on to the end."""
+    monkeypatch.setattr("backend.data.sharded_pubsub._CLOSE_WAIT_S", 0.05)
+    fake_redis.shard_of = lambda channel: ("redis", 2 if "graph-a" in channel else 1)
+    await connection_manager.connect_socket(mock_websocket, user_id="user-1")
+    await connection_manager.subscribe_graph_execs(
+        user_id="user-1", graph_id="graph-a", websocket=mock_websocket
+    )
+    streams = connection_manager._ws_streams[mock_websocket].values()
+    fakes = [_fakes_of(stream) for stream in streams]
+    assert len(fakes) == 2
+    releases = [_close_that_waits(pubsub)[1] for pubsub, _ in fakes]
+    reading = asyncio.Event()
+
+    async def handle_the_socket() -> None:
+        try:
+            reading.set()
+            await asyncio.Event().wait()  # reading the socket, until shutdown
+        finally:
+            await connection_manager.disconnect_socket(mock_websocket, user_id="user-1")
+
+    handling = asyncio.create_task(handle_the_socket())
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await reading.wait()
+        handling.cancel()
+        done, _ = await asyncio.wait([handling], timeout=5)
+        assert done, "the disconnect waited out the hung closes"
+        assert handling.cancelled()
+        assert not connection_manager._streams_per_shard
+        for _, client in fakes:
+            client.aclose.assert_not_awaited()
+
+        for release in releases:
+            release.set()
+        for _, client in fakes:
+            await _until(lambda: client.aclose.await_count == 1)
+    finally:
+        for release in releases:
+            release.set()
+        await _join(handling)
+
+
 # ---------- _forward_exec_event ----------
 
 
