@@ -1,5 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetInterviewSessions } from "../components/ChatMessagesContainer/InterviewSurfaceContext";
 import {
   renderHost,
   resetChatRuntimes,
@@ -59,10 +60,12 @@ function openSession(kind?: string) {
 
 beforeEach(() => {
   resetChatRuntimes();
+  forgetInterviewSessions();
 });
 
 afterEach(() => {
   resetChatRuntimes();
+  forgetInterviewSessions();
 });
 
 describe("an interview session opened on the copilot page", () => {

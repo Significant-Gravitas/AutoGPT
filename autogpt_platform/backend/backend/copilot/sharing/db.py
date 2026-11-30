@@ -80,7 +80,8 @@ _SCHEDULED_STATUS = "SCHEDULED"
 
 
 def _is_onboarding_interview(session: PrismaChatSession) -> bool:
-    metadata = session.metadata
+    # A row read without its metadata says nothing of its kind.
+    metadata = getattr(session, "metadata", None)
     return isinstance(metadata, dict) and (
         metadata.get("kind") == ONBOARDING_INTERVIEW_KIND
     )
