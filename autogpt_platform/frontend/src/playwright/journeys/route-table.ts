@@ -360,8 +360,7 @@ export const PAGE_TITLES: Record<string, string | RegExp> = {
   "/settings/creator-dashboard": "Creator dashboard – AutoGPT Platform",
   "/settings/memory": "Memory – AutoGPT Platform",
   "/share/[token]": "Shared Workflow Run - AutoGPT",
-  // The share layout's title, which a shared chat has too (#17598).
-  "/share/chat/[token]": "Shared Workflow Run - AutoGPT",
+  "/share/chat/[token]": "Shared Chat - AutoGPT",
   "/tour": "Watch AutoGPT build a working agent in 60 seconds",
   "/tour/chat": "Watch AutoGPT build a working agent in 60 seconds",
 };
