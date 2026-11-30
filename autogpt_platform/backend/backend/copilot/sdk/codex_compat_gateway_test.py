@@ -3,6 +3,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -230,7 +231,9 @@ def _result(text: str) -> CodexInvocationResult:
 
 
 def _lease() -> CredentialLease:
-    return cast(CredentialLease, object())
+    # A failure names the account it spent, as a real lease carries.
+    credentials = SimpleNamespace(id="codex-test-credential")
+    return cast(CredentialLease, SimpleNamespace(credentials=credentials))
 
 
 def _headers(gateway: CodexAnthropicGateway) -> dict[str, str]:

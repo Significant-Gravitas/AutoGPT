@@ -658,7 +658,13 @@ class CodexAnthropicGateway:
         except asyncio.CancelledError:
             raise
         except BaseException as exc:
-            logger.error(
+            failure = classify_provider_failure(exc, auth_provider="codex")
+            logger.log(
+                (
+                    logging.WARNING
+                    if failure is not None and failure.expected
+                    else logging.ERROR
+                ),
                 "Codex gateway conversation failed: exception_type=%s error=%s",
                 type(exc).__name__,
                 _safe_exception_message(exc, secrets_to_redact=(self._auth_token,)),
@@ -693,6 +699,10 @@ class CodexAnthropicGateway:
             status_for(failure),
             failure.kind.value,
             failure.message,
+            # The bundled CLI reads this before its own rules, which retry a
+            # 401 and a 429 ten times: for a login that stays expired, or a
+            # quota that resets days later.
+            headers=None if failure.retryable else {"x-should-retry": "false"},
         )
 
     async def _streaming_response(
@@ -720,6 +730,9 @@ class CodexAnthropicGateway:
         first = await conversation.queue.get()
         if isinstance(first, _Failed):
             return self._failure_response(first)
+        # Answered, so a failure named for an earlier request no longer says
+        # why this turn would stop: the service stops on what this holds.
+        self.last_failure = None
 
         headers = {
             "Content-Type": "text/event-stream",
@@ -933,11 +946,16 @@ class CodexAnthropicGateway:
                     event.result.usage.output_tokens if event.result.usage else 0
                 )
                 break
+            # The CLI falls back to this path when a stream fails, a 404 among
+            # others, so a failure here is named as the stream names it.
+            if isinstance(event, _Failed):
+                return self._failure_response(event)
             return _anthropic_error(
                 502,
                 "api_error",
                 "Codex model transport failed",
             )
+        self.last_failure = None
         response = web.json_response(
             {
                 "id": f"msg_codex_{uuid4().hex}",
@@ -1415,13 +1433,19 @@ async def _write_message_end(
     await _write_sse(sink, {"type": "message_stop"})
 
 
-def _anthropic_error(status: int, error_type: str, message: str) -> web.Response:
+def _anthropic_error(
+    status: int,
+    error_type: str,
+    message: str,
+    headers: dict[str, str] | None = None,
+) -> web.Response:
     return web.json_response(
         {
             "type": "error",
             "error": {"type": error_type, "message": message},
         },
         status=status,
+        headers=headers,
     )
 
 
