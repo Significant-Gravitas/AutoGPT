@@ -1587,11 +1587,22 @@ async def test_a_paused_daemon_whose_first_look_cant_tell_does_not_connect(
         return look(self, **how)
 
     monkeypatch.setattr(Path, "stat", a_folder_that_isnt_up_yet)
+    went_by: list[bool] = []
+    do_as_asked = machine.daemon._do_as_asked
+
+    async def what_it_went_by(state: DaemonState, asked: Asked) -> None:
+        went_by.append(asked.paused)
+        await do_as_asked(state, asked)
+
+    monkeypatch.setattr(machine.daemon, "_do_as_asked", what_it_went_by)
     machine.start()
     try:
         await machine.says(PAUSED)
 
+        # What it first went by, before anything could connect, was a look
+        # that could tell: not the first, which couldn't.
         assert failed == 2
+        assert went_by[0] is True
         assert platform.sockets == []
     finally:
         await machine.stop()
