@@ -42,11 +42,11 @@ A chat using the computer is stood in for by what a daemon says of itself
 lock and writes the state a busy daemon writes, as one started from a
 terminal would.
 
-The install is a real one, in the account's own %LOCALAPPDATA% and
-registry: Velopack takes no other place. So the check is run only on an
-account that doesn't have the app, and removes what it installed whatever
-happens. The app's own folders (its state, its logs, its config) are in a
-folder of the check's.
+The install is a real one, in the account's own profile and registry,
+where a person's is. So the check is run only on an account that doesn't
+have the app, and removes what it installed whatever happens. The app's
+own folders (its state, its logs, its config) are in a folder of the
+check's.
 
 Windows only.
 """
@@ -1037,16 +1037,22 @@ def main() -> None:
     at_login = starts_at_login()
     scratch = Path(tempfile.mkdtemp(prefix="autogpt-setup-check-")).resolve()
     watch: Watch | None = None
-    # The app's own folders are the check's: a home folder and a folder of
-    # the shim's own in the scratch folder, and keyring's backend that
-    # keeps nothing, so that this account's Credential Manager is neither
-    # read nor written.
+    # The app's own folders are the check's: the folders its logs and its
+    # config are in (LOCALAPPDATA, APPDATA) and a folder of the shim's own,
+    # all in the scratch folder, and keyring's backend that keeps nothing,
+    # so that this account's Credential Manager is neither read nor
+    # written. The profile itself is the account's real one: Windows finds
+    # the folder Setup installs into by it (a profile that is not there
+    # stops Setup with "The system cannot find the path specified"), and
+    # the install is to be where a person's is.
     _env, at_home, _work, marker = hostile_environment(scratch)
     env = dict(
         at_home,
+        USERPROFILE=os.environ["USERPROFILE"],
         AUTOGPT_SHIM_FALLBACK_DIR=str(scratch / "own"),
         PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
     )
+    env.pop("HOME", None)
     try:
         build = unpack(archive, scratch / "unpacked")
         vpk = args.work.resolve() / "vpk-tool" / "vpk.exe"
