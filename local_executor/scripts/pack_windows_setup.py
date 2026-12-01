@@ -33,6 +33,10 @@ release's, so that an app a release installed is never offered it.
 
 The files are not signed unless the environment says how (SIGNING): a
 certificate is a setting of the job, and none is kept in the repository.
+Which of vpk's signing options a run was given is written down in the
+folder it worked in (SIGNING_NOTE), their names alone:
+scripts/check_windows_setup.py reads it, to know which files of the
+package are still the build's byte for byte.
 
 Windows only: Linux keeps the command, and macOS has no app yet.
 """
@@ -41,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -110,6 +115,9 @@ SIGNING = {
     # The path of a metadata.json for Azure Trusted Signing.
     "AUTOGPT_SHIM_WINDOWS_TRUSTED_SIGNING_FILE": "--azureTrustedSignFile",
 }
+# Where a run writes down which of those options it gave vpk, in the folder
+# it worked in: a list of their names, and never what a setting held.
+SIGNING_NOTE = "signing-options.json"
 
 
 def version_of_release(tag: str) -> str:
@@ -257,6 +265,25 @@ def signing_options(environ: dict[str, str] | None = None) -> list[str]:
     return options
 
 
+def note_signing(work: Path, signing: list[str]) -> None:
+    """Write down, in `work`, which signing options vpk is given: the
+    names in `signing` (signing_options), without what follows each."""
+    (work / SIGNING_NOTE).write_text(json.dumps(signing[::2]) + "\n", encoding="utf-8")
+
+
+def signing_noted(work: Path) -> list[str] | None:
+    """Which signing options the run that worked in `work` gave vpk: none
+    of them for files that were not signed. None where no run left its
+    note there."""
+    try:
+        noted = json.loads((work / SIGNING_NOTE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(noted, list) or not all(isinstance(option, str) for option in noted):
+        return None
+    return noted
+
+
 def pack_command(vpk: Path, folder: Path, version: str, out: Path, signing: list[str]) -> list[str]:
     """`vpk pack`, for the build in `folder` as `version`."""
     return [
@@ -288,16 +315,19 @@ def pack_command(vpk: Path, folder: Path, version: str, out: Path, signing: list
     ]
 
 
-def pack(vpk: Path, folder: Path, version: str, out: Path) -> dict[str, Path]:
+def pack(
+    vpk: Path, folder: Path, version: str, out: Path, signing: list[str] | None = None
+) -> dict[str, Path]:
     """Make Setup, the package and the feed for `version` in `out`, and
-    return the three by what they are."""
+    return the three by what they are. Signed as `signing` says, which is
+    what the environment says (signing_options) where none is given."""
     if out.exists() and any(out.iterdir()):
         # vpk reads the releases a folder already holds, and asks at a
         # terminal what to do about one of the same version.
         raise SystemExit(f"{out} is not empty. Give --out a folder that is, or one not there.")
     out.mkdir(parents=True, exist_ok=True)
     _dotnet, env = dotnet_environment()
-    signing = signing_options()
+    signing = signing_options() if signing is None else signing
     command = pack_command(vpk, folder, version, out, signing)
     # A signing setting can hold a password: not into the log.
     hidden = [
@@ -360,8 +390,11 @@ def main() -> None:
     marker.write_text("scripts/pack_windows_setup.py made this folder.\n", encoding="utf-8")
 
     folder = unpack(args.archive.resolve(), work / "unpacked")
-    made = pack(fetch_vpk(work), folder, version, args.out.resolve())
-    print(f"\n{TITLE} {version} for Windows ({RUNTIME}):")
+    signing = signing_options()
+    note_signing(work, signing)
+    made = pack(fetch_vpk(work), folder, version, args.out.resolve(), signing)
+    signed = f"signed as {', '.join(signing[::2])} says" if signing else "not signed"
+    print(f"\n{TITLE} {version} for Windows ({RUNTIME}), {signed}:")
     for file in made.values():
         megabytes = file.stat().st_size / 1_000_000
         # As `sha256sum` writes a line, with "\n" on Windows too.
@@ -373,6 +406,7 @@ def main() -> None:
     if summary:
         with open(summary, "a", encoding="utf-8") as report:
             report.write(f"### {TITLE} {version} for Windows\n\n")
+            report.write(f"The files are {signed}.\n\n")
             for file in made.values():
                 megabytes = file.stat().st_size / 1_000_000
                 report.write(f"- `{file.name}`: {megabytes:.1f} MB, sha256 `{sha256(file)}`\n")

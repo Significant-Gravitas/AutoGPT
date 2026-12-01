@@ -8,11 +8,15 @@ What decides anything before that is held here, where it runs on every OS.
 
 from __future__ import annotations
 
+import ast
 import importlib
 import io
 import json
 import re
+import shutil
 import sys
+import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -304,6 +308,86 @@ def test_a_signing_setting_is_not_printed(
     assert made.shown[0][: made.shown[0].index("--signParams")] == made.ran[0][:-2]
 
 
+def test_a_run_notes_which_signing_options_it_gave_the_packer(
+    pack: ModuleType, tmp_path: Path
+) -> None:
+    """The check that opens Setup has to know whether the packer was told
+    to sign: the files it signs are no longer the build's bytes. The names
+    of the options are written down, and never what a setting holds."""
+    assert pack.signing_noted(tmp_path) is None
+
+    pack.note_signing(tmp_path, ["--signParams", "/f cert /p hunter2"])
+
+    assert pack.signing_noted(tmp_path) == ["--signParams"]
+    assert "hunter2" not in (tmp_path / pack.SIGNING_NOTE).read_text(encoding="utf-8")
+
+    pack.note_signing(tmp_path, [])
+
+    assert pack.signing_noted(tmp_path) == []
+    for no_note in ("", "not json", '{"--signParams": true}', "[1]"):
+        (tmp_path / pack.SIGNING_NOTE).write_text(no_note, encoding="utf-8")
+        assert pack.signing_noted(tmp_path) is None, no_note
+
+
+@pytest.mark.parametrize(
+    ("setting", "noted"),
+    [("/a /fd SHA256", ["--signParams"]), ("", [])],
+    ids=["told how to sign", "not told"],
+)
+def test_the_run_that_makes_setup_notes_what_it_gave_the_packer(
+    pack: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    noted: list[str],
+) -> None:
+    """The whole run, with stand-ins for vpk: what the note says is what
+    `vpk pack` was given, from the job's settings."""
+    archive = tmp_path / "autogpt-shim-windows-x86_64.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for program in ("autogpt-tray.exe", "autogpt-shim.exe"):
+            bundle.writestr(f"autogpt-shim/{program}", program)
+    made = _Made([pack.SETUP, pack.package_name("0.0.1-dev.7"), pack.FEED])
+    monkeypatch.setattr(pack, "run", made)
+    monkeypatch.setattr(pack, "dotnet_environment", lambda: ("dotnet", {}))
+    monkeypatch.setattr(pack, "fetch_vpk", lambda work: work / "vpk.exe")
+    for name in pack.SIGNING:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    if setting:
+        monkeypatch.setenv("AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS", setting)
+    work = tmp_path / "work"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pack_windows_setup.py", str(archive), "--out", str(tmp_path / "out")]
+        + ["--work", str(work), "--build-number", "7"],
+    )
+
+    pack.main()
+
+    assert pack.signing_noted(work) == noted
+    (command,) = made.ran
+    assert ("--signParams" in command) is bool(setting)
+    if setting:
+        assert command[command.index("--signParams") + 1] == setting
+
+
+def test_pack_signs_as_it_is_told_whatever_the_settings_say(
+    pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller that names the signing options is taken at its word: none
+    means not signed, with the job's settings there or not."""
+    made = _Made([pack.SETUP, pack.package_name("0.12.1"), pack.FEED])
+    monkeypatch.setattr(pack, "run", made)
+    monkeypatch.setattr(pack, "dotnet_environment", lambda: ("dotnet", {}))
+    monkeypatch.setenv("AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS", "/a /fd SHA256")
+
+    pack.pack(Path("vpk.exe"), tmp_path / "build", "0.12.1", tmp_path / "out", signing=[])
+
+    assert not {"--signParams", "--signTemplate", "--azureTrustedSignFile"} & set(made.ran[0])
+
+
 # ── vpk itself ───────────────────────────────────────────────────────────────
 
 
@@ -476,6 +560,434 @@ def test_the_check_tells_an_install_that_is_not_the_build(check: ModuleType) -> 
         "autogpt-tray.exe is not the build's",
         "extra.dll was added",
     ]
+
+
+# The files of a build, as far as the proof of them goes: two programs of
+# the app's own and a library, which the packer signs when it is told how;
+# cua-driver's program, which carries its maker's signature already; and
+# files of other kinds, which nothing signs.
+_BUILD = {
+    "autogpt-tray.exe": b"the tray program",
+    "autogpt-shim.exe": b"the console program",
+    "_internal/python312.DLL": b"python",
+    "_internal/cua_driver/bin/cua-driver.exe": b"the driver, signed by its maker",
+    "_internal/_ssl.pyd": b"a module",
+    "_internal/base_library.zip": b"modules",
+    "licenses/LICENSE.txt": b"a licence",
+}
+_SIGNED = b", signed by the packer"
+
+
+def _written(folder: Path, files: dict[str, bytes]) -> Path:
+    for name, content in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(content)
+    return folder
+
+
+def _named(failed: str) -> list[str]:
+    """The differences a failed step of the proof names, at its end."""
+    found = re.search(r"\((\[.*\])\)$", failed)
+    assert found, failed
+    return ast.literal_eval(found[1])
+
+
+def _windows_says(files: list[Path]) -> list[str]:
+    """What Windows says of each file's signature, for files these tests
+    wrote: one that says it is signed carries a valid one."""
+    return ["Valid" if b"signed by" in file.read_bytes() else "NotSigned" for file in files]
+
+
+class _Packed:
+    """A build, the Setup and the package the packer makes of it, and what
+    Setup installs from that package: laid out in folders as the check
+    finds them. `signs` is whether the packer was told how to sign."""
+
+    def __init__(self, check: ModuleType, folder: Path, *, signs: bool) -> None:
+        self.build = _written(folder / "unpacked" / "autogpt-shim", _BUILD)
+        added = {"Squirrel.exe": b"the updater", "AutoGPT_ExecutionStub.exe": b"the starter"}
+        self.in_package = {**_BUILD, **added, "sq.version": b"<version>0.12.1</version>"}
+        if signs:
+            # Every program and library that carries no signature yet.
+            for name in (*added, "autogpt-tray.exe", "autogpt-shim.exe", "_internal/python312.DLL"):
+                self.in_package[name] += _SIGNED
+        self.setup = folder / "AutoGPTLocalPC-win-x64-Setup.exe"
+        self.setup.write_bytes(b"Setup" + (_SIGNED if signs else b""))
+        self.package = folder / "AutoGPTLocalPC-0.12.1-win-x64-full.nupkg"
+        self.root = folder / "AutoGPTLocalPC"
+        self._scratch = folder / "scratch"
+        self._checks = 0
+        self.signing = ["--signParams"] if signs else []
+        self._check = check
+        self.pack()
+        self.install()
+
+    def pack(self) -> None:
+        with zipfile.ZipFile(self.package, "w") as bundle:
+            bundle.writestr("AutoGPTLocalPC.nuspec", "<version>0.12.1</version>")
+            for name, content in self.in_package.items():
+                bundle.writestr(f"lib/app/{name}", content)
+
+    def install(self) -> None:
+        """As Setup does: the updater and the starter beside the app's
+        folder, and every other file of the package in it."""
+        beside = {"Squirrel.exe": "Update.exe", "AutoGPT_ExecutionStub.exe": "AutoGPT.exe"}
+        shutil.rmtree(self.root, ignore_errors=True)
+        _written(
+            self.root,
+            {beside.get(name, f"current/{name}"): held for name, held in self.in_package.items()},
+        )
+
+    def checked(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        says: Callable[[list[Path]], list[str]] = _windows_says,
+    ) -> list[str]:
+        """Run the check's proof of the files, and return what failed."""
+        seen: list[tuple[bool, str]] = []
+        monkeypatch.setattr(self._check, "expect", lambda ok, said: seen.append((ok, said)))
+        # A folder of its own each time, as the check's is.
+        self._checks += 1
+        scratch = self._scratch / str(self._checks)
+        self._check.check_files(
+            self.build, self.package, self.root, self.setup, self.signing, scratch, says
+        )
+        assert seen, "the proof looked at nothing"
+        return [said for ok, said in seen if not ok]
+
+
+def test_with_nothing_signed_every_installed_file_is_the_builds_byte_for_byte(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As before signing could be set: nothing is taken on a signature's
+    word. A program that is not the build's bytes fails the proof, in the
+    package and in the install, though Windows calls its signature valid."""
+    packed = _Packed(check, tmp_path, signs=False)
+
+    assert packed.checked(monkeypatch) == []
+
+    packed.in_package["autogpt-tray.exe"] += _SIGNED
+    packed.pack()
+    packed.install()
+
+    in_the_package, in_the_install = packed.checked(monkeypatch)
+    assert in_the_package.startswith("nothing was to be signed: every file of the build is in")
+    assert _named(in_the_package) == ["autogpt-tray.exe is not the build's"]
+    assert "every file of the build is in the install byte for byte" in in_the_install
+    assert _named(in_the_install) == ["autogpt-tray.exe is not the build's"]
+
+
+def test_a_package_whose_programs_the_packer_signed_passes_the_proof(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the signing settings there, `vpk pack` signs the app's programs
+    and libraries, which are then not the bytes the build's `.zip` holds.
+    The proof holds the install to the package byte for byte, and the
+    package to the build but for those files, which carry a signature
+    Windows calls valid."""
+    packed = _Packed(check, tmp_path, signs=True)
+    changed = sorted(name for name in _BUILD if packed.in_package[name] != _BUILD[name])
+    assert changed == ["_internal/python312.DLL", "autogpt-shim.exe", "autogpt-tray.exe"]
+
+    assert packed.checked(monkeypatch) == []
+
+
+def _a_program_left_unsigned(packed: _Packed) -> str:
+    packed.in_package["autogpt-shim.exe"] = _BUILD["autogpt-shim.exe"]
+    return "autogpt-shim.exe was to be signed, and carries no valid signature"
+
+
+def _a_library_left_unsigned(packed: _Packed) -> str:
+    packed.in_package["_internal/python312.DLL"] = _BUILD["_internal/python312.DLL"]
+    return "_internal/python312.DLL was to be signed, and carries no valid signature"
+
+
+def _a_program_changed_and_not_signed(packed: _Packed) -> str:
+    packed.in_package["autogpt-tray.exe"] = b"another program"
+    return "autogpt-tray.exe was to be signed, and carries no valid signature"
+
+
+def _a_file_nothing_signs_changed(packed: _Packed) -> str:
+    """Not a kind the packer signs: no signature accounts for the change,
+    whatever the file says of itself."""
+    packed.in_package["_internal/_ssl.pyd"] += _SIGNED
+    return "_internal/_ssl.pyd is not the build's"
+
+
+def _a_file_of_the_build_left_out(packed: _Packed) -> str:
+    del packed.in_package["licenses/LICENSE.txt"]
+    return "licenses/LICENSE.txt is missing"
+
+
+def _a_file_the_build_has_not(packed: _Packed) -> str:
+    packed.in_package["_internal/another.dll"] = b"a library" + _SIGNED
+    return "_internal/another.dll was added"
+
+
+def _velopacks_updater_left_unsigned(packed: _Packed) -> str:
+    packed.in_package["Squirrel.exe"] = b"the updater"
+    return "Squirrel.exe, which Velopack adds, carries no valid signature"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _a_program_left_unsigned,
+        _a_library_left_unsigned,
+        _a_program_changed_and_not_signed,
+        _a_file_nothing_signs_changed,
+        _a_file_of_the_build_left_out,
+        _a_file_the_build_has_not,
+        _velopacks_updater_left_unsigned,
+    ],
+    ids=lambda change: change.__name__.strip("_"),
+)
+def test_a_signed_package_is_still_held_to_the_build(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change
+) -> None:
+    """Signing accounts for a program or a library that is not the build's
+    bytes, and for nothing else: each of those carries a valid signature,
+    and every other file is the build's."""
+    packed = _Packed(check, tmp_path, signs=True)
+    says = change(packed)
+    packed.pack()
+    packed.install()
+
+    (failed,) = packed.checked(monkeypatch)
+
+    assert failed.startswith("packed with --signParams: every file of the build is in the")
+    assert _named(failed) == [says]
+
+
+def test_a_setup_that_carries_no_valid_signature_fails_a_signed_build(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = _Packed(check, tmp_path, signs=True)
+    packed.setup.write_bytes(b"Setup")
+
+    (failed,) = packed.checked(monkeypatch)
+
+    assert "Setup.exe itself carries a signature Windows calls valid (['NotSigned'])" in failed
+
+
+@pytest.mark.parametrize("signs", [False, True], ids=["nothing signed", "signed"])
+def test_what_setup_installs_is_held_to_the_package_either_way(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signs: bool
+) -> None:
+    """Byte for byte, always: a file of the install that is not the
+    package's, one the package has and the install lacks, and one the
+    package doesn't have. The updater and the starter, which Setup puts
+    beside the app's folder, among them."""
+    packed = _Packed(check, tmp_path, signs=signs)
+    (packed.root / "current" / "autogpt-tray.exe").write_bytes(b"another program" + _SIGNED)
+    (packed.root / "current" / "licenses" / "LICENSE.txt").unlink()
+    (packed.root / "current" / "_internal" / "extra.pyd").write_bytes(b"a module")
+    (packed.root / "Update.exe").write_bytes(b"another updater" + _SIGNED)
+    (packed.root / "AutoGPT.exe").unlink()
+
+    failed = packed.checked(monkeypatch)
+
+    assert failed[0].startswith("every file Setup installed is the package's byte for byte")
+    assert _named(failed[0]) == [
+        "AutoGPT.exe is missing",
+        "current/licenses/LICENSE.txt is missing",
+        "Update.exe is not the package's",
+        "current/autogpt-tray.exe is not the package's",
+        "current/_internal/extra.pyd was added",
+    ]
+    # With nothing signed the install is also held to the build itself.
+    assert len(failed) == (1 if signs else 2)
+
+
+@pytest.mark.parametrize("signs", [False, True], ids=["nothing signed", "signed"])
+@pytest.mark.parametrize(
+    "says",
+    [
+        lambda files: ["Valid"] * len(files),
+        lambda files: ["NotSigned"] * len(files),
+        lambda files: [""] * len(files),
+        lambda files: [],
+    ],
+    ids=["all valid", "none signed", "no answer", "nothing said"],
+)
+def test_the_proof_asks_windows_about_a_signed_program_and_an_unsigned_one_first(
+    check: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    signs: bool,
+    says: Callable[[list[Path]], list[str]],
+) -> None:
+    """Whatever was signed, at every build: an answer that calls the
+    build's unsigned program valid, or its signed one not, is one a signed
+    package's files could not be held to."""
+    packed = _Packed(check, tmp_path, signs=signs)
+    asked: list[list[str]] = []
+
+    def answers(files: list[Path]) -> list[str]:
+        asked.append([file.relative_to(tmp_path).as_posix() for file in files])
+        return says(files)
+
+    failed = packed.checked(monkeypatch, answers)
+
+    assert asked[0] == [
+        "unpacked/autogpt-shim/_internal/cua_driver/bin/cua-driver.exe",
+        "unpacked/autogpt-shim/autogpt-tray.exe",
+    ]
+    assert any(
+        said.startswith("Windows tells a program that carries a valid signature from one")
+        for said in failed
+    ), failed
+    # With nothing signed that is all Windows is asked.
+    assert signs or len(asked) == 1
+
+
+def test_an_install_is_laid_out_as_setup_lays_it_out(check: ModuleType) -> None:
+    package = {
+        "autogpt-tray.exe": "a",
+        "_internal/python312.dll": "b",
+        "sq.version": "c",
+        "Squirrel.exe": "d",
+        "AutoGPT_ExecutionStub.exe": "e",
+    }
+    installed = {
+        "current/autogpt-tray.exe": "a",
+        "current/_internal/python312.dll": "b",
+        "current/sq.version": "c",
+        "Update.exe": "d",
+        "AutoGPT.exe": "e",
+    }
+
+    assert check.as_installed(package) == installed
+    assert check.unlike_the_package(package, installed) == []
+    # The names are the packer's and the app's own.
+    assert check.STARTER_IN_PACKAGE == "AutoGPT_ExecutionStub.exe"
+    assert check.STARTER == f"{model.NAME}.exe" == "AutoGPT.exe"
+
+
+@pytest.mark.parametrize(
+    ("path", "signed"),
+    [
+        ("autogpt-tray.exe", True),
+        ("_internal/python312.dll", True),
+        ("_internal/VCRUNTIME140.DLL", True),
+        ("_internal/addon.Node", True),
+        ("_internal/_ssl.pyd", False),
+        ("_internal/base_library.zip", False),
+        ("_internal/exe", False),
+        ("sq.version", False),
+    ],
+)
+def test_the_packer_signs_programs_and_libraries_by_their_endings(
+    check: ModuleType, path: str, signed: bool
+) -> None:
+    """Velopack 1.2.161 takes a file for one to sign by these three
+    endings, in any case. A change of version is where to read them again
+    (PathUtil.FileIsLikelyPEImage)."""
+    assert check.set_to_sign(path) is signed
+    assert check.SIGNED_KINDS == (".exe", ".dll", ".node")
+    assert _pinned_velopack() == "1.2.161"
+
+
+def test_windows_is_asked_about_each_file_by_its_number(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One command for many files, and each answer read by the file's
+    number in it: a file Windows gives no line for has no answer, and is
+    never given the next file's."""
+    files = [tmp_path / f"program-{number}.exe" for number in range(check.SIGNATURES_AT_ONCE + 2)]
+    files[1] = tmp_path / "it's.exe"
+    ran: list[list[str]] = []
+
+    class Answered:
+        def __init__(self, stdout: str) -> None:
+            self.stdout = stdout
+
+    def answer(command: list[str], *, env: dict[str, str], cwd: Path, no_window: bool = False):
+        assert no_window, "a console window of the check's would be taken for the app's"
+        ran.append(command)
+        asked = command[-1].count("Get-AuthenticodeSignature")
+        # Out of order, with one file given no line, and a line for no file.
+        lines = [f"{number}|{'Valid' if number % 2 else 'NotSigned'}" for number in range(asked)]
+        return Answered("\r\n".join(reversed([*lines[:3], *lines[4:], f"{asked}|Valid", "junk"])))
+
+    monkeypatch.setattr(check, "run", answer)
+
+    said = check.signature_statuses(files)
+
+    assert [command[:4] for command in ran] == [
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+    ] * 2
+    first = ran[0][-1]
+    assert first.startswith(
+        f"$s = Get-AuthenticodeSignature -LiteralPath '{files[0]}'; \"0|$($s.Status)\"; "
+        f"$s = Get-AuthenticodeSignature -LiteralPath '{tmp_path / 'it'}''s.exe'; "
+        '"1|$($s.Status)"; '
+    )
+    assert first.count("Get-AuthenticodeSignature") == check.SIGNATURES_AT_ONCE
+    assert ran[1][-1].count("Get-AuthenticodeSignature") == 2
+    assert f"-LiteralPath '{files[-1]}'; \"1|$($s.Status)\"" in ran[1][-1]
+    assert len(said) == len(files)
+    assert said[:5] == ["NotSigned", "Valid", "NotSigned", "", "NotSigned"]
+    assert said[check.SIGNATURES_AT_ONCE :] == ["NotSigned", "Valid"]
+    assert check.signature_statuses([]) == []
+    # One command stays well inside the 32,767 characters Windows takes,
+    # with every path as long as Windows lets a path be without its
+    # long-path setting.
+    longest = [Path("C:/" + "a" * 257)] * check.SIGNATURES_AT_ONCE
+    assert len(check.signatures_command(longest)) < 16_000
+
+
+def test_the_check_takes_how_setup_was_packed_from_the_run_that_packed_it(
+    check: ModuleType,
+    pack: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The note is where the run that made Setup worked, which is where the
+    check looks for vpk too. With no note the files are held to the build
+    byte for byte, as files that were not signed, and the check says so."""
+    assert check.signing_of(tmp_path) == []
+    assert "has no note of how Setup was packed" in capsys.readouterr().out
+
+    pack.note_signing(tmp_path, ["--azureTrustedSignFile", "metadata.json"])
+
+    assert check.signing_of(tmp_path) == ["--azureTrustedSignFile"]
+    assert capsys.readouterr().out == ""
+
+    # The two scripts work in one folder unless told otherwise, and the
+    # build's workflow tells neither.
+    scripts = [
+        (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        for name in ("pack_windows_setup.py", "check_windows_setup.py")
+    ]
+    for script in scripts:
+        assert script.count('default=ROOT / "build" / "windows-setup",') == 1
+    workflow = ROOT.parent / ".github" / "workflows" / "local-executor-standalone.yml"
+    if workflow.is_file():
+        assert "--work" not in workflow.read_text(encoding="utf-8")
+    # And the check hands what it read to the proof of the files.
+    assert "    signing = signing_of(args.work.resolve())\n" in scripts[1]
+    assert "    check_files(build, package, root, setup, signing, scratch)\n" in scripts[1]
+    assert "if check_install(setup, app, build, package, signing, scratch, " in scripts[1]
+
+
+def test_the_later_versions_the_check_makes_are_never_signed(
+    check: ModuleType, pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They go nowhere, and each is held, once an update has put it in
+    place, to the folder it was packed from byte for byte. So they are
+    packed unsigned, with the signing settings there or not."""
+    made = _Made([pack.SETUP, pack.package_name("0.12.2-check.1"), pack.FEED])
+    monkeypatch.setattr(pack, "run", made)
+    monkeypatch.setattr(pack, "dotnet_environment", lambda: ("dotnet", {}))
+    monkeypatch.setenv("AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS", "/a /fd SHA256")
+    build = _written(tmp_path / "unpacked" / "autogpt-shim", _BUILD)
+
+    check.Releases(build, "0.12.1", Path("vpk.exe"), tmp_path).make(1)
+
+    (command,) = made.ran
+    assert command[command.index("--packVersion") + 1] == "0.12.2-check.1"
+    assert not {"--signParams", "--signTemplate", "--azureTrustedSignFile"} & set(command)
 
 
 def test_the_check_reads_the_version_velopack_keeps_in_an_install(
@@ -736,7 +1248,7 @@ def test_the_check_leaves_velopacks_log_as_it_found_it() -> None:
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
 
     before = script.index("log_before = velopack_log().read_bytes() if velopack_log().is_file()")
-    install = script.index("if check_install(setup, app, build, version, target, at_login):")
+    install = script.index("if check_install(setup, app, build, package, signing, scratch, ")
     after = script.index("velopack_log().write_bytes(log_before)")
     assert before < install < after
     assert "if log_before is None:\n                velopack_log().unlink()" in script

@@ -8,10 +8,11 @@ It opens Setup as a person's download would be opened, in the account it
 runs as, and then does what a person's computer does over the weeks after:
 
 - Setup, run with `--silent`, installs for the account with no
-  administrator. Every file of the build is then in the install byte for
-  byte, cua-driver's programs still carry their maker's signature, the app
-  is in Windows' list of installed apps and in the Start menu, and nothing
-  is on the desktop.
+  administrator. Every file it installed is then the package's byte for
+  byte, and every file of the package is the build's byte for byte (below).
+  cua-driver's programs still carry their maker's signature, the app is in
+  Windows' list of installed apps and in the Start menu, and nothing is on
+  the desktop.
 - The first start says that the app is here (one dialog, which is read and
   answered here without a mouse) and turns start at login on. A later
   start says nothing.
@@ -39,6 +40,22 @@ runs as, and then does what a person's computer does over the weeks after:
 
 All the while no console window may appear, and no window of the app's or
 of Velopack's but the first start's dialog.
+
+What is on the computer is held to the build in two steps (check_files):
+
+- What Setup installed, to the package beside Setup: every file byte for
+  byte, whatever the package holds. That is the package an installed app
+  updates from.
+- What the package holds, to the build's `.zip`: every file byte for byte.
+  Where scripts/pack_windows_setup.py was told how to sign, which it notes
+  in the folder it worked in, that goes for every file but the programs
+  and libraries the packer signs (SIGNED_KINDS). Those are no longer the
+  build's bytes: each must carry a signature Windows calls valid, and so
+  must Setup.
+
+Windows is asked about two programs of the build either way: cua-driver's,
+which carries its maker's signature, and the tray program, which carries
+none. So the question itself is put, and read, at every build.
 
 The later versions are made here, from the same build with one file added
 that says which it is, under versions that are above the one being checked
@@ -81,13 +98,14 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import check_standalone as build_check
 import pack_windows_setup as pack
-from build_standalone import NAME, RELEASE_TAG, ROOT, TRAY
+from build_standalone import DRIVER, DRIVER_FOLDER, NAME, RELEASE_TAG, ROOT, TRAY
 from check_standalone import (
     NO_PLATFORM,
     RUN_ENTRY,
@@ -139,6 +157,21 @@ STOP, STOP_IF_IDLE, NOT_IDLE = "stop", "stop-if-idle", "not-idle"
 SIGN_INS = "sign-ins.json"
 # The option that runs this script as the stand-in for the app's own daemon.
 STAND_IN_OPTION = "--stand-in-daemon"
+# What Velopack's packer puts into a package's folder of the app beside the
+# build's files: its note of the version (MANIFEST), the updater and the
+# starter. Setup puts the last two beside the app's folder, the updater as
+# Update.exe and the starter under the app's title.
+UPDATER_IN_PACKAGE, UPDATER = "Squirrel.exe", "Update.exe"
+STARTER_IN_PACKAGE, STARTER = f"{pack.TITLE}_ExecutionStub.exe", f"{pack.TITLE}.exe"
+# The files the packer signs when it is told how: every program and library
+# in the folder it packs, by these endings in any case, that doesn't already
+# carry a signature Windows trusts (Velopack 1.2.161, `vpk pack`).
+SIGNED_KINDS = (".exe", ".dll", ".node")
+# What Windows says of a signature it accepts (Get-AuthenticodeSignature).
+VALID = "Valid"
+# How many files Windows is asked about in one command, whose length has a
+# limit.
+SIGNATURES_AT_ONCE = 40
 
 
 def local_app_data() -> Path:
@@ -240,6 +273,208 @@ def differences(build: dict[str, str], installed: dict[str, str]) -> list[str]:
     ]
     found += [f"{path} was added" for path in sorted(installed.keys() - build.keys() - {MANIFEST})]
     return found
+
+
+def unpack_package(package: Path, into: Path) -> Path:
+    """The app's folder out of a package: the files Setup and the updater
+    put on a computer."""
+    with zipfile.ZipFile(package) as bundle:
+        bundle.extractall(into)
+    return into / "lib" / "app"
+
+
+def as_installed(package: dict[str, str]) -> dict[str, str]:
+    """Where Setup puts each file of a package's folder of the app, from
+    the install's folder down: the updater and the starter beside the
+    app's folder, under the names they run by, and every other file in
+    it."""
+    beside = {UPDATER_IN_PACKAGE: UPDATER, STARTER_IN_PACKAGE: STARTER}
+    return {beside.get(path, f"current/{path}"): digest for path, digest in package.items()}
+
+
+def installed_files(root: Path) -> dict[str, str]:
+    """What is in an install of what a package holds: every file of the
+    app's folder, and the updater and the starter beside it. By its path
+    from the install's folder down, with its SHA-256."""
+    held = {f"current/{path}": digest for path, digest in files_of(root / "current").items()}
+    for name in (UPDATER, STARTER):
+        if (root / name).is_file():
+            held[name] = sha256(root / name)
+    return held
+
+
+def unlike_the_package(package: dict[str, str], installed: dict[str, str]) -> list[str]:
+    """How an install differs from the package it was made from: files
+    missing, files that are not the package's bytes, and files the package
+    doesn't have."""
+    wanted = as_installed(package)
+    found = [f"{path} is missing" for path in sorted(wanted.keys() - installed.keys())]
+    found += [
+        f"{path} is not the package's"
+        for path in sorted(wanted.keys() & installed.keys())
+        if wanted[path] != installed[path]
+    ]
+    found += [f"{path} was added" for path in sorted(installed.keys() - wanted.keys())]
+    return found
+
+
+def set_to_sign(path: str) -> bool:
+    """Whether the packer, told how to sign, signs the file `path`."""
+    return path.lower().endswith(SIGNED_KINDS)
+
+
+def unlike_the_build(
+    build: dict[str, str], package: dict[str, str], valid: Callable[[str], bool] | None = None
+) -> list[str]:
+    """How a package's folder of the app differs from the build it was
+    made from: files missing, files that are not the build's bytes, and
+    files the build doesn't have, but for Velopack's own three.
+
+    `valid` is for a package whose packer was told how to sign, and says
+    whether the package's file at a path carries a signature Windows calls
+    valid. The files the packer signs (set_to_sign) are then held to that,
+    and not to the build's bytes, which a signature changes. So are the two
+    programs Velopack adds. Every other file is the build's byte for byte,
+    as all of them are with nothing signed."""
+    own = {MANIFEST, UPDATER_IN_PACKAGE, STARTER_IN_PACKAGE}
+    found = [f"{path} is missing" for path in sorted(build.keys() - package.keys())]
+    for path in sorted(build.keys() & package.keys()):
+        if valid is not None and set_to_sign(path):
+            if not valid(path):
+                found.append(f"{path} was to be signed, and carries no valid signature")
+        elif build[path] != package[path]:
+            found.append(f"{path} is not the build's")
+    found += [f"{path} was added" for path in sorted(package.keys() - build.keys() - own)]
+    if valid is not None:
+        found += [
+            f"{path}, which Velopack adds, carries no valid signature"
+            for path in sorted((package.keys() - build.keys()) & own)
+            if set_to_sign(path) and not valid(path)
+        ]
+    return found
+
+
+def signatures_command(files: list[Path]) -> str:
+    """The PowerShell that prints, for each of `files` by its number in
+    the list, what Windows says of the signature it carries."""
+    asks = []
+    for number, file in enumerate(files):
+        # Single quotes: the path is PowerShell text, with any quote doubled.
+        quoted = str(file).replace("'", "''")
+        asks.append(
+            f"$s = Get-AuthenticodeSignature -LiteralPath '{quoted}'; \"{number}|$($s.Status)\""
+        )
+    return "; ".join(asks)
+
+
+def read_statuses(printed: str, count: int) -> list[str]:
+    """What signatures_command printed for `count` files, in their order.
+    Nothing for a file it gave no line for."""
+    said = [""] * count
+    for line in printed.splitlines():
+        number, bar, status = line.strip().partition("|")
+        if bar and number.isdigit() and int(number) < count:
+            said[int(number)] = status
+    return said
+
+
+def signature_statuses(files: list[Path]) -> list[str]:
+    """What Windows says of the signature each of `files` carries, in
+    their order: "Valid" for one it accepts, "NotSigned" for a file with
+    none, another word for one it doesn't accept, and nothing where it
+    gave no answer."""
+    said: list[str] = []
+    for start in range(0, len(files), SIGNATURES_AT_ONCE):
+        some = files[start : start + SIGNATURES_AT_ONCE]
+        asked = run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", signatures_command(some)],
+            env=dict(os.environ),
+            cwd=some[0].parent,
+            # No console window, which the check would take for the app's.
+            no_window=True,
+        )
+        said += read_statuses(asked.stdout, len(some))
+    return said
+
+
+def signing_of(work: Path) -> list[str]:
+    """Which signing options the packer was given for the Setup under
+    check: what scripts/pack_windows_setup.py noted in `work`, the folder
+    it worked in. None of them where it left no note, which is said."""
+    noted = pack.signing_noted(work)
+    if noted is None:
+        print(
+            f"note  {work} has no note of how Setup was packed ({pack.SIGNING_NOTE}): "
+            "its files are taken as not signed",
+            flush=True,
+        )
+        return []
+    return noted
+
+
+def check_files(
+    build: Path,
+    package: Path,
+    root: Path,
+    setup: Path,
+    signing: list[str],
+    scratch: Path,
+    statuses: Callable[[list[Path]], list[str]] = signature_statuses,
+) -> None:
+    """What Setup installed in `root`, held to the build in two steps: to
+    the package, byte for byte; and the package to the build, byte for
+    byte but for what the packer signed, where `signing` names the options
+    it was given for that. `statuses` asks Windows about signatures."""
+    packed = unpack_package(package, scratch / "package")
+    in_build, in_package = files_of(build), files_of(packed)
+    differ = unlike_the_package(in_package, installed_files(root))
+    expect(
+        not differ,
+        f"every file Setup installed is the package's byte for byte: the app's files in "
+        f"{root.name}\\current, with {UPDATER} and {STARTER} beside it, and no other "
+        f"({differ[:8]})",
+    )
+    # Asked whatever was signed: what the answers are read from is then
+    # known to give both, for the day a package's files are held to them.
+    with_one, with_none = build / DRIVER_FOLDER / f"{DRIVER}.exe", build / f"{TRAY}.exe"
+    told = statuses([with_one, with_none])
+    expect(
+        told[:1] == [VALID] and len(told) == 2 and told[1] != VALID,
+        f"Windows tells a program that carries a valid signature from one that carries "
+        f"none: the build's {with_one.name} and its {with_none.name} ({told})",
+    )
+    if not signing:
+        differ = unlike_the_build(in_build, in_package)
+        expect(
+            not differ,
+            f"nothing was to be signed: every file of the build is in the package byte for "
+            f"byte, and no other but Velopack's own three ({differ[:8]})",
+        )
+        differ = differences(in_build, files_of(root / "current"))
+        expect(
+            not differ,
+            f"so every file of the build is in the install byte for byte, and no other but "
+            f"{MANIFEST} ({differ[:8]})",
+        )
+        return
+    signed = sorted(path for path in in_package if set_to_sign(path))
+    said = dict(zip(signed, statuses([packed / path for path in signed])))
+    differ = unlike_the_build(in_build, in_package, lambda path: said.get(path) == VALID)
+    expect(
+        not differ,
+        f"packed with {', '.join(signing)}: every file of the build is in the package byte "
+        f"for byte but the {len(signed)} programs and libraries the packer signs, each of "
+        f"which carries a signature Windows calls valid, and no other but Velopack's own "
+        f"three ({differ[:8]})",
+    )
+    left = [path for path in signed if in_build.get(path) == in_package[path]]
+    print(
+        f"note  {len(signed) - len(left)} of them were signed when the package was made; "
+        f"{len(left)} carried a signature already and are the build's bytes",
+        flush=True,
+    )
+    told = statuses([setup])
+    expect(told == [VALID], f"{setup.name} itself carries a signature Windows calls valid ({told})")
 
 
 def remove_installed_entry() -> bool:
@@ -1000,7 +1235,9 @@ class Releases:
         # What tells this version's files from another's.
         (folder / "_internal" / "check-version.txt").write_text(f"{number}\n", encoding="ascii")
         feed = self._scratch / f"release-{number}"
-        pack.pack(self._vpk, folder, self.version(number), feed)
+        # Not signed, whatever this run's settings: these go nowhere, and
+        # what an update puts in place is held to this folder byte for byte.
+        pack.pack(self._vpk, folder, self.version(number), feed, signing=[])
         self.folders[number], self.feeds[number] = folder, feed
         return feed
 
@@ -1022,10 +1259,19 @@ class Releases:
 
 
 def check_install(
-    setup: Path, app: App, build: Path, version: str, target: str, at_login: str | None
+    setup: Path,
+    app: App,
+    build: Path,
+    package: Path,
+    signing: list[str],
+    scratch: Path,
+    version: str,
+    target: str,
+    at_login: str | None,
 ) -> bool:
     """Setup, run with no window of its own. Whether the app is there to
-    go on with."""
+    go on with. `package` is the one beside Setup, and `signing` names the
+    options the packer was given to sign with, if any."""
     root = app.root
     started = time.monotonic()
     code = ends([str(setup), "--silent"], env=app.env, cwd=app.work, seconds=300)
@@ -1045,12 +1291,7 @@ def check_install(
         installed_version(root) == version,
         f"the install is version {version} (it says {installed_version(root)})",
     )
-    differ = differences(files_of(build), files_of(app.current))
-    expect(
-        not differ,
-        f"every file of the build is in the install byte for byte, and no other but "
-        f"{MANIFEST} ({differ[:8]})",
-    )
+    check_files(build, package, root, setup, signing, scratch)
     build_check.check_driver_files(app.current, target, "windows")
     entry = listed()
     expect(
@@ -1741,6 +1982,7 @@ def main() -> None:
         and str(assets[0].get("SHA256", "")).lower() == sha256(package),
         f"the feed lists the one whole package, {package.name}, by its SHA-256 ({assets})",
     )
+    signing = signing_of(args.work.resolve())
     root = install_root()
     task = run(
         ["schtasks", "/Query", "/TN", build_check.AUTOSTART_TASK],
@@ -1817,7 +2059,7 @@ def main() -> None:
 
         watch = Watch(ours)
         app = App(root, env, scratch, watch)
-        if check_install(setup, app, build, version, target, at_login):
+        if check_install(setup, app, build, package, signing, scratch, version, target, at_login):
             check_first_start(app, version)
             check_later_start(app)
             wanted_at_login = subprocess.list2cmdline([str(app.tray), *app.platform])
