@@ -263,6 +263,14 @@ entries: `autogpt-local-executor`, and one or more whose names end with
 those). `cmdkey /list` shows them, and `cmdkey /delete:<name>` removes
 each.
 
+Deleting a sign-in from the keychain removes this computer's copy of it
+and nothing else: AutoGPT goes on accepting it until it runs out, and
+without the copy there is nothing left here to revoke it with. So revoke
+first, and delete after: once for each AutoGPT this computer was signed in
+to (`autogpt-shim revoke` with that one's `--platform-url`, or its
+`--config`), and only when the command answers `Tokens revoked.` One that
+fails keeps the sign-in where it can, so that it can be tried again.
+
 ### Running it
 
 ```bash
