@@ -113,8 +113,11 @@ describe("Register an OAuth app", () => {
     ]);
 
     await userEvent.keyboard("{Escape}");
-    expect(within(dialog).getByText(SECRET)).toBeDefined();
-    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    const stillOpen = screen.getByRole("dialog");
+    expect(within(stillOpen).getByText(SECRET)).toBeDefined();
+    expect(
+      within(stillOpen).queryByRole("button", { name: "Close" }),
+    ).toBeNull();
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
