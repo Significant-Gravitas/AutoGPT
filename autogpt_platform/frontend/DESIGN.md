@@ -2,15 +2,16 @@
 
 How to build and change UI in `autogpt_platform/frontend`. Read this before you write or edit any component, page or style.
 
-This page says what to reach for. The rules behind it, and the lint rule that enforces each one, are in [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md). When the two disagree, that page and `pnpm lint` win; fix this one in the same pull request. `src/components/__tests__/design-md.test.ts` fails when a name list below no longer matches the source.
+This page says what to reach for. The rules behind it, and the lint rule that enforces each one, are in [`docs/engineering/design-system.md`](../../docs/engineering/design-system.md). When the two disagree, that page and `pnpm lint` win; fix this one in the same pull request. `src/components/__tests__/design-md.test.ts` fails when a name list below no longer matches the source, and `scripts/ds/component-catalog.test.ts` when `COMPONENTS.md` does.
 
 ## Reuse before you build
 
-- Before you write any UI, look for a component that already does the job: `src/components/atoms`, `molecules` and `organisms`, and Storybook (`pnpm storybook`). If one does, use it.
+- Before you write any UI, read [`COMPONENTS.md`](./COMPONENTS.md): every shared component in one line, with its import path, the options of its `variant`, `size`, `shape`, `tone` and `density` props, and when to use it. If one does the job, use it. Its other props are in the source, and Storybook (`pnpm storybook`) shows it rendered.
 - If one almost fits, add a `variant`, `size`, `tone` or prop to it, with static class strings and a name that says its purpose. Do not restyle it at the call site, and do not copy it.
 - Build a new component only when nothing fits. Never make a second version of one that exists: another button, dialog, input, tooltip, avatar or badge.
 - A piece only one feature uses is composed from the primitives and lives in that feature's `components/` folder. When a second feature needs it, move it into `src/components`. File structure is in [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 - Never import from `src/components/__legacy__`, a `legacy/` path or `@/components/ui`.
+- When you add or re-variant a shared component, add or update its note in `scripts/ds/component-notes.json`. When you remove one, delete its note; when you move or rename one, change the note's key. Then run `npx tsx scripts/ds/component-catalog.ts --write`.
 
 ## The one idea
 
