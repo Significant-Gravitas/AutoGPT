@@ -15,8 +15,10 @@ the commands, on a Python and packaged, and the helper that stands in for
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +33,9 @@ from autogpt_local_executor.computer_use.driver import CuaDriverBridge, DriverUn
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.recording import consent as consent_module
 from autogpt_local_executor.recording.consent import ConsentBroker
+from tests.cua_fakes import fake_bridge, fake_log, records
+
+__all__ = ["fake_log"]  # a fixture, used by name
 
 SHIM = str(Path(os.sep, "opt", "autogpt-shim", "autogpt-shim").absolute())
 
@@ -75,6 +80,7 @@ def test_every_script_a_packaged_shim_can_be_asked_for_is_text() -> None:
     for name in packaged.SCRIPTS:
         compile(packaged.script(name), f"<{name}>", "exec")
     assert packaged.SELF_CHECK not in packaged.SCRIPTS
+    assert packaged.DRIVER_START not in packaged.SCRIPTS
 
 
 def test_the_helper_option_is_no_option_of_the_command_line() -> None:
@@ -716,6 +722,136 @@ def test_what_the_builds_self_check_reaches_for_is_there() -> None:
     assert callable(audit._fresh_keychain_look)
     assert callable(driver.find_driver_binary)
     assert driver.driver_environment(None)["DO_NOT_TRACK"] == "1"
+
+
+# ── The build's driver beside a cua-driver of the person's own ───────────────
+
+
+def _check_script():
+    """scripts/check_standalone.py, as a module."""
+    import importlib.util
+
+    scripts = Path(__file__).parents[1] / "scripts"
+    spec = importlib.util.spec_from_file_location(
+        "check_standalone", scripts / "check_standalone.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # It imports the build script by name, as it does when it is run.
+    sys.path.insert(0, str(scripts))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(scripts))
+    return module
+
+
+def test_the_build_starts_its_driver_as_the_daemon_does_and_says_with_what(
+    fake_log: Path, monkeypatch, capsys
+) -> None:
+    """What scripts/check_standalone.py asks a build in a home folder that
+    holds a cua-driver of the person's own. It runs only in a packaged
+    build, on CI's build machines; here the driver is the tests' own."""
+    import autogpt_local_executor.computer_use as computer_use
+
+    monkeypatch.setattr(computer_use, "CuaDriverBridge", lambda *, tools: fake_bridge())
+
+    assert packaged.run_helper(packaged.DRIVER_START, []) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["started"] == {"runtime": "direct", "tools": 38, "version": "0.38.0"}
+    assert report["folders"] == driver.driver_state_settings()
+    [started] = records(fake_log, "initialize")
+    assert started["argv"] == ["mcp", "--direct"]
+    assert (
+        started["env"]["CUA_DRIVER_TELEMETRY_HOME"]
+        == report["folders"]["CUA_DRIVER_TELEMETRY_HOME"]
+    )
+
+
+def test_a_build_without_its_driver_says_why_it_didnt_start(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(driver, "find_driver_binary", lambda explicit=None: None)
+
+    assert packaged.run_helper(packaged.DRIVER_START, []) == 0
+
+    started = json.loads(capsys.readouterr().out)["started"]
+    assert set(started) == {"failed"} and "not installed" in started["failed"]
+
+
+def test_the_check_expects_the_folders_the_shim_gives_its_driver(tmp_path, monkeypatch) -> None:
+    """The check runs a build and can't import the package: it spells the
+    settings and the folder out, for a shim whose home folder it chose."""
+    check = _check_script()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("AUTOGPT_SHIM_FALLBACK_DIR")
+
+    assert check.shim_driver_folders(tmp_path) == driver.driver_state_settings()
+    assert tuple(check.shim_driver_folders(tmp_path)) == driver.DRIVER_STATE_SETTINGS
+    assert check.SHIM_DRIVER_FOLDER == driver.DRIVER_STATE_FOLDER
+
+
+def test_the_check_sees_what_the_driver_did_to_a_persons_own(tmp_path) -> None:
+    """What cua-driver 0.38 did in the person's folders when the shim ran
+    its `doctor` with an older install's folder beside the newer one: a
+    lock file made in the newer, the older one's marker moved into it. And
+    what it may still do there: read."""
+    check = _check_script()
+    theirs, older = check.a_persons_own_driver(tmp_path, older=True)
+    before = check.kept([theirs, older])
+
+    (theirs / "config.json").read_bytes()
+    list(theirs.iterdir())
+
+    assert check.what_changed(before, check.kept([theirs, older])) == []
+
+    (theirs / ".telemetry_identity.lock").touch()
+    (older / ".installation_recorded").rename(theirs / ".installation_recorded")
+
+    changed = check.what_changed(before, check.kept([theirs, older]))
+    assert [line.removeprefix(tmp_path.as_posix() + "/") for line in changed] == [
+        ".cua-driver changed in its time",
+        ".cua-driver-rs changed in its time",
+        ".cua-driver-rs/.installation_recorded is gone",
+        ".cua-driver/.installation_recorded was made",
+        ".cua-driver/.telemetry_identity.lock was made",
+    ]
+
+
+def test_the_check_sees_a_file_written_again_and_a_folder_removed(tmp_path) -> None:
+    check = _check_script()
+    [theirs] = check.a_persons_own_driver(tmp_path, older=False)
+    before = check.kept([theirs])
+    same = (theirs / "config.json").read_bytes()
+
+    (theirs / "config.json").write_bytes(same)
+
+    assert check.what_changed(before, check.kept([theirs])) == [
+        f"{theirs.as_posix()}/config.json changed in its time"
+    ]
+
+    shutil.rmtree(theirs)
+
+    assert f"{theirs.as_posix()} is gone" in check.what_changed(before, check.kept([theirs]))
+
+
+def test_the_check_finds_a_folder_the_driver_made_for_itself(tmp_path) -> None:
+    """Given no folders, cua-driver makes its own under the home folder,
+    by other names on each OS."""
+    check = _check_script()
+    theirs = check.a_persons_own_driver(tmp_path, older=True)
+    (tmp_path / check.SHIM_FOLDER / check.SHIM_DRIVER_FOLDER / "browser-profiles").mkdir(
+        parents=True
+    )
+
+    assert check.of_cua_outside(tmp_path, theirs) == []
+
+    (tmp_path / "AppData" / "Local" / "CuaDriver" / "BrowserProfiles").mkdir(parents=True)
+    (tmp_path / ".local" / "state" / "cua-driver").mkdir(parents=True)
+
+    assert check.of_cua_outside(tmp_path, theirs) == [
+        ".local/state/cua-driver",
+        "AppData/Local/CuaDriver",
+    ]
 
 
 # ── Nothing else starts a Python ─────────────────────────────────────────────
