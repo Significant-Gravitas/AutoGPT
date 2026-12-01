@@ -330,13 +330,18 @@ from ._test_data import make_session
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 83,410
 #     + headroom                       +300       83,710
-# Raised for the ``workflow`` tool group (SECRT-3818, 2026-12-01): the group's
-# own schema joins the registry while its members stay in it. Measured on that
-# branch with dev 1ac622cf122 (no newer dev commit):
-#     merged tree                                 84,748
-#     + headroom                       +300       85,048
+# Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
+# through a fixed action set. It must be eager, since the computer note names
+# it next to start_desktop. Measured on that branch, dev 40072102bf plus the tool:
+#     dev 40072102bf                              83,394 (92 tools)
+#     + desktop_browser                +1,653     85,047 (93 tools)
+# Raised for the ``workflow`` tool group (SECRT-3818): the group's own schema
+# joins the registry while its members stay in it. Measured on that branch
+# merged with dev 9bc5fb01023:
+#     merged tree                                 86,646
+#     + headroom                       +300       86,946
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 85_048
+_CHAR_BUDGET = 86_946
 
 
 @pytest.fixture(scope="module")
@@ -583,13 +588,17 @@ def test_total_schema_char_budget() -> None:
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
-# Raised for the ``workflow`` tool group (SECRT-3818, 2026-12-01): this measure
-# counts deferred tools too, so the group adds to members already counted; the
-# real wire shrinks. Measured on that branch with dev 1ac622cf122:
-#     merged tree                                 76,644
-#     + headroom                       +300       76,944
+# desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
+# session (an Otto chat on E2B). Measured on that branch, dev 40072102bf:
+#     dev 40072102bf                              75,370
+#     + desktop_browser                +1,509     76,879
+# The ``workflow`` tool group (SECRT-3818) adds to members this measure already
+# counts, since it counts deferred tools too; the real wire shrinks. Measured on
+# that branch merged with dev 9bc5fb01023:
+#     merged tree                                 78,389
+#     + headroom                       +300       78,689
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 76_944
+_SESSION_WIRE_BUDGET = 78_689
 
 
 def test_largest_declared_session_wire_budget() -> None:

@@ -108,6 +108,9 @@ EAGER_CORE: frozenset[str] = frozenset(
         # and a deferred tool named directly is refused. Eager, the screen
         # goes on in one call instead of a find/run round trip every turn.
         "start_desktop",
+        # The computer note names it next to ``start_desktop``, for the same
+        # reason.
+        "desktop_browser",
         # The memory supplement orders a search before answering anything a
         # past conversation could hold, and a deferred tool named directly is
         # refused, so that order can only be followed eager.
