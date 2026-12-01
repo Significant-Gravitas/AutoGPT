@@ -320,6 +320,87 @@ def test_a_row_paused_under_the_scan_is_left_alone(tmp_path):
         assert _column(store, job_id) is None
 
 
+def test_a_legacy_job_the_scheduler_saves_after_the_repair_is_not_reported_repaired(
+    tmp_path,
+):
+    """The scheduler loads a due legacy job, the repair commits, then the
+    scheduler saves the job it loaded, matched by id alone: the legacy trigger
+    is back, so the row must not count as repaired."""
+    cron = "0 8 * * 2"
+    with _store(tmp_path) as store:
+        job_id = _add_graph(store, cron, _before_may(cron))
+        due = store.lookup_job(job_id).next_run_time
+        (loaded,) = store.get_due_jobs(due)
+
+        def _scheduler_saves_what_it_loaded():
+            loaded._modify(
+                next_run_time=loaded.trigger.get_next_fire_time(due, due)
+            )
+            store.update_job(loaded)
+
+        with _after_the_write(_scheduler_saves_what_it_loaded):
+            assert _run(store) == RepairReport(reverted=1)
+
+        fire = store.lookup_job(job_id).trigger.get_next_fire_time(None, NOW)
+        assert fire.strftime("%A") != "Tuesday"  # what the report now owns up to
+
+
+def test_a_job_the_scheduler_saves_with_its_repaired_trigger_stays_repaired(
+    tmp_path,
+):
+    """A save of a job loaded after the repair keeps the new trigger."""
+    cron = "0 8 * * 2"
+    with _store(tmp_path) as store:
+        job_id = _add_graph(store, cron, _before_may(cron))
+
+        def _scheduler_runs_the_repaired_job():
+            job = store.lookup_job(job_id)
+            job._modify(
+                next_run_time=job.trigger.get_next_fire_time(
+                    job.next_run_time, job.next_run_time
+                )
+            )
+            store.update_job(job)
+
+        with _after_the_write(_scheduler_runs_the_repaired_job):
+            assert _run(store) == RepairReport(repaired=1)
+
+        fire = store.lookup_job(job_id).trigger.get_next_fire_time(None, NOW)
+        assert fire.strftime("%A") == "Tuesday"
+
+
+def test_a_repaired_row_is_read_again_only_after_the_settle(tmp_path):
+    cron = "0 8 * * 2"
+    with _store(tmp_path) as store:
+        job_id = _add_graph(store, cron, _before_may(cron))
+        legacy = _job_state(store, job_id)
+
+        report = repair_table(
+            store.engine,
+            MetaData(),
+            TABLE,
+            apply=True,
+            now=NOW,
+            settle=lambda: _set_state(store, job_id, legacy),
+        )
+
+        assert report == RepairReport(reverted=1)
+
+
+def test_a_dry_run_does_not_wait_to_read_again(tmp_path):
+    with _store(tmp_path) as store:
+        _add_graph(store, "0 8 * * 2", _before_may("0 8 * * 2"))
+
+        def _settle():
+            raise AssertionError("a dry run writes nothing to read again")
+
+        report = repair_table(
+            store.engine, MetaData(), TABLE, apply=False, now=NOW, settle=_settle
+        )
+
+        assert report == RepairReport(repaired=1)
+
+
 def test_an_unreadable_row_is_counted_and_left_untouched(tmp_path):
     with _store(tmp_path) as store:
         with store.engine.begin() as conn:
@@ -368,6 +449,20 @@ def _meanwhile(interfere) -> Iterator[None]:
         return real(*args, **kwargs)
 
     with patch(f"{_BACKFILL}.repaired_state", side_effect=_after_the_read):
+        yield
+
+
+@contextmanager
+def _after_the_write(interfere) -> Iterator[None]:
+    """Runs *interfere* right after each row's repair has committed."""
+    real = cron_weekday_backfill._write
+
+    def _then(*args, **kwargs):
+        written = real(*args, **kwargs)
+        interfere()
+        return written
+
+    with patch(f"{_BACKFILL}._write", side_effect=_then):
         yield
 
 

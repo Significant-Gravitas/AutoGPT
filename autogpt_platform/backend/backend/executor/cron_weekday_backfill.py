@@ -27,15 +27,23 @@ A paused job stays paused. An active job keeps whichever comes first, the run
 it has queued or the first run on the right weekday, so the repair costs nobody
 a run; after that run the rebuilt trigger decides every later one.
 
-Each row is a compare-and-swap in its own transaction, so the script is safe
-while the scheduler runs: a row the scheduler rewrote or paused since the scan
-is skipped and reported (exit code 1; run it again).
+Stop the scheduler before ``--apply``. When a job is due the scheduler loads
+it, runs it, then saves the whole job it loaded matched by id alone, so a
+legacy job loaded before the repair commits and saved after it puts the legacy
+trigger back. A stopped scheduler misses no run: jobs coalesce and have no
+misfire limit, so each one due meanwhile fires once when it starts again.
+
+Each row is a compare-and-swap in its own transaction: a row rewritten or
+paused since the scan is skipped and reported. After writing, the script waits
+``--settle`` seconds and reads every repaired row again; a row that holds an
+older build again is reported as reverted, not repaired. Either way the exit
+code is 1: stop the scheduler if it is running, and run it again.
 
     poetry run python -m backend.executor.cron_weekday_backfill            # dry run
     poetry run python -m backend.executor.cron_weekday_backfill --apply
 
-Exit codes: 0 done, 1 some rows changed under the scan (run again), 2
-``DIRECT_URL`` missing or the table not found.
+Exit codes: 0 done, 1 some rows changed under the run (run again with the
+scheduler stopped), 2 ``DIRECT_URL`` missing or the table not found.
 """
 
 import argparse
@@ -43,6 +51,7 @@ import logging
 import os
 import pickle
 import sys
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
@@ -74,6 +83,7 @@ class RepairReport(BaseModel):
     repaired: int = 0
     unreadable: int = 0
     skipped: int = 0
+    reverted: int = 0
 
 
 def main() -> int:
@@ -84,6 +94,14 @@ def main() -> int:
         "--apply",
         action="store_true",
         help="write the changes; without it the run only reports",
+    )
+    parser.add_argument(
+        "--settle",
+        type=float,
+        default=10.0,
+        metavar="SECONDS",
+        help="how long --apply waits before reading the repaired rows again "
+        "(default: %(default)s)",
     )
     args = parser.parse_args()
     # Imported here: scheduler pulls in the whole backend, and this module is
@@ -106,6 +124,7 @@ def main() -> int:
             TABLE,
             apply=args.apply,
             now=datetime.now(timezone.utc),
+            settle=lambda: time.sleep(args.settle),
         )
     except NoSuchTableError:
         logger.error(f"{TABLE} not found in schema '{schema}'; check DIRECT_URL")
@@ -125,12 +144,25 @@ def main() -> int:
             f"{report.skipped} row(s) changed under the scan and were NOT "
             "rewritten; re-run to pick them up"
         )
+    if report.reverted:
+        logger.warning(
+            f"{report.reverted} repaired row(s) went back to an older build "
+            "after the write: the scheduler saved a copy it had loaded "
+            "before. Stop the scheduler and re-run"
+        )
+    if report.skipped or report.reverted:
         return 1
     return 0
 
 
 def repair_table(
-    engine: Engine, metadata: MetaData, tablename: str, *, apply: bool, now: datetime
+    engine: Engine,
+    metadata: MetaData,
+    tablename: str,
+    *,
+    apply: bool,
+    now: datetime,
+    settle: Callable[[], None] = lambda: None,
 ) -> RepairReport:
     table = Table(tablename, metadata, autoload_with=engine)
     with engine.begin() as connection:
@@ -141,6 +173,7 @@ def repair_table(
         )
 
     report = RepairReport()
+    written: list[str] = []
     for row in rows:
         try:
             state = pickle.loads(row.job_state)
@@ -164,10 +197,46 @@ def repair_table(
                 "re-run to pick it up"
             )
             continue
+        if apply:
+            written.append(row.id)
         report.repaired += 1
 
     logger.info(f"{tablename}: {len(rows)} row(s) scanned")
+    if written:
+        settle()
+        for job_id in _reverted(engine, table, written, now=now):
+            logger.warning(
+                f"{tablename}: {job_id} holds an older build again; the "
+                "scheduler saved a copy it loaded before the repair"
+            )
+            report.repaired -= 1
+            report.reverted += 1
     return report
+
+
+def _reverted(
+    engine: Engine, table: Table, job_ids: list[str], *, now: datetime
+) -> list[str]:
+    """The rows among *job_ids* that hold a trigger this repair would replace
+    again. A row deleted, or saved again with its repaired trigger, is not."""
+    with engine.begin() as connection:
+        rows = connection.execute(
+            select(table.c.id, table.c.job_state).where(table.c.id.in_(job_ids))
+        )
+        states = {row.id: row.job_state for row in rows}
+    reverted = []
+    for job_id in job_ids:
+        if job_id not in states:
+            continue
+        try:
+            state = pickle.loads(states[job_id])
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:
+            continue
+        if repaired_state(state, now=now) is not None:
+            reverted.append(job_id)
+    return reverted
 
 
 def repaired_state(state: dict[str, Any], *, now: datetime) -> dict[str, Any] | None:
