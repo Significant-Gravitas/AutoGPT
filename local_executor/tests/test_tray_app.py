@@ -274,7 +274,9 @@ def test_the_daemon_is_the_command_lines_own_start(desk: _Desk) -> None:
     assert daemon.options["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
     assert Path(daemon.options["stdout"].name) == desk.logs / install.default_stdout_log().name
     assert Path(daemon.options["stderr"].name) == desk.logs / install.default_stderr_log().name
-    # The OS ends it with the tray program, however that ends.
+    # The OS ends it with the tray program, however that ends. It is told
+    # once the process is there, which is after `begin` has seen it start.
+    _until(lambda: daemon.pid in desk.shell.owned, "the daemon was handed to the OS")
     assert desk.shell.owned == [daemon.pid]
 
 
