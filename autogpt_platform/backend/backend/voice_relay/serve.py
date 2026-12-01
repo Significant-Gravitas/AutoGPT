@@ -35,6 +35,9 @@ from backend.copilot.token_tracking import drain_pending_cost_logs
 from backend.data import db, redis_client
 from backend.data.onboarding import record_onboarding_voice_call
 from backend.data.user import get_user_by_id
+from backend.integrations.inbox_discovery.service import (
+    get_detected_tool_display_names,
+)
 from backend.monitoring.instrumentation import start_metrics_server
 from backend.util.process import AppProcess, freeze_startup_heap
 from backend.util.settings import Settings
@@ -153,6 +156,7 @@ async def production_deps() -> AsyncIterator[RelayDeps]:
         details_reader=GeminiDetailsReader(client),
         redis=redis_client.get_redis_async,
         account_name=_account_name,
+        detected_tools=_detected_tools,
         record_call=record_onboarding_voice_call,
         live_model=model,
         max_concurrent=settings.config.voice_interview_max_concurrent,
@@ -221,6 +225,10 @@ async def _account_name(user_id: str) -> str | None:
     # The relay connects the database itself, as the REST API does.
     user = await get_user_by_id(user_id)
     return user.name
+
+
+async def _detected_tools(user_id: str) -> list[str]:
+    return await get_detected_tool_display_names(user_id)
 
 
 async def _first_name(user_id: str) -> str | None:

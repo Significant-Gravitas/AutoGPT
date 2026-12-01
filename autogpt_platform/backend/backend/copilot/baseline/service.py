@@ -101,6 +101,7 @@ from backend.copilot.onboarding_interview import (
     INTERVIEW_LOST_PLACE_REPLY,
     INTERVIEW_MAX_TOOL_ROUNDS,
     build_interview_state_block,
+    get_interview_detected_tools,
     get_onboarding_interview_supplement,
     interview_is_closed,
     is_onboarding_interview,
@@ -2710,11 +2711,15 @@ async def stream_chat_completion_baseline(
     # query-only contract as the builder block above, and empty for every
     # other session. On every turn the interview runs, not only user turns,
     # so no turn reaches the model without its place in the interview.
-    if interview_block := build_interview_state_block(session):
-        for msg in reversed(openai_messages):
-            if msg["role"] == "user":
-                _add_message_text(msg, interview_block, prepend=True)
-                break
+    if is_onboarding_interview(session):
+        detected_tools = await get_interview_detected_tools(user_id)
+        if interview_block := build_interview_state_block(
+            session, detected_tools=detected_tools
+        ):
+            for msg in reversed(openai_messages):
+                if msg["role"] == "user":
+                    _add_message_text(msg, interview_block, prepend=True)
+                    break
 
     # Skill-drift notice — same query-only contract as the builder block
     # above: prepended to the live model input, never to

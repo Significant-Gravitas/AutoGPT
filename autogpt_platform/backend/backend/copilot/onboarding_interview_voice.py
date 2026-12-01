@@ -111,11 +111,31 @@ def language_name(language: str) -> str:
     return CALL_LANGUAGES[call_language(language)]
 
 
+def _clean_tool_names(detected_tools: tuple[str, ...] | list[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for tool in detected_tools:
+        if not isinstance(tool, str):
+            continue
+        name = " ".join(tool.replace("<", "").replace(">", "").split())
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(name)
+        if len(cleaned) >= 12:
+            break
+    return cleaned
+
+
 def voice_interview_kickoff(
-    first_name: str | None, language: str = DEFAULT_CALL_LANGUAGE
+    first_name: str | None,
+    language: str = DEFAULT_CALL_LANGUAGE,
+    detected_tools: tuple[str, ...] | list[str] = (),
 ) -> str:
     """The note that opens a call in *language*, naming the person when
-    *first_name* is set.
+    *first_name* is set and carrying any tools detected from their connected
+    inbox as background context.
 
     *first_name* goes into the conversation as it is, so the caller passes a
     cleaned one: a single word of the account's name.
@@ -126,4 +146,10 @@ def voice_interview_kickoff(
     )
     if first_name:
         note += f" Their first name is {first_name}."
+    cleaned_tools = _clean_tool_names(detected_tools)
+    if cleaned_tools:
+        note += (
+            f" Tools detected from their connected inbox: {', '.join(cleaned_tools)}. "
+            "Use this naturally as background context without reading it back as a list."
+        )
     return f"{note})"

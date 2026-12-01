@@ -64,6 +64,7 @@ from backend.data.understanding import (
     get_business_understanding,
     upsert_business_understanding,
 )
+from backend.integrations.inbox_discovery.service import get_detected_native_tools
 from backend.util.virus_scanner import scan_content_safe
 
 logger = logging.getLogger(__name__)
@@ -764,6 +765,58 @@ async def _run_understanding(
         logger.error("Brain dump understanding not stored for user %s: %s", user_id, e)
 
 
+INBOX_DETECTED_PROVIDER_REASON = "Detected in your connected inbox."
+
+
+async def _inbox_recommended_providers(user_id: str) -> list[RecommendedProvider]:
+    """Native providers discovered from the user's connected inbox, filtered
+    to providers currently known to the recommendation catalog."""
+    try:
+        detected = await get_detected_native_tools(user_id)
+    except Exception:
+        logger.debug(
+            "Inbox-discovered providers unavailable for user %s",
+            user_id,
+            exc_info=True,
+        )
+        return []
+    if not detected:
+        return []
+    known = recommend.known_providers()
+    picks: list[RecommendedProvider] = []
+    seen: set[str] = set()
+    for tool in detected:
+        provider = tool.native_provider
+        if not provider or provider not in known or provider in seen:
+            continue
+        seen.add(provider)
+        picks.append(
+            RecommendedProvider(
+                provider=provider,
+                reason=INBOX_DETECTED_PROVIDER_REASON,
+            )
+        )
+        if len(picks) >= recommend.MAX_RECOMMENDATIONS:
+            break
+    return picks
+
+
+def _merge_recommended_providers(
+    primary: list[RecommendedProvider],
+    secondary: list[RecommendedProvider],
+) -> list[RecommendedProvider]:
+    merged: list[RecommendedProvider] = []
+    seen: set[str] = set()
+    for item in (*primary, *secondary):
+        if item.provider in seen:
+            continue
+        seen.add(item.provider)
+        merged.append(item)
+        if len(merged) >= recommend.MAX_RECOMMENDATIONS:
+            break
+    return merged
+
+
 async def _run_provider_recommendations(
     user_id: str, recording_id: str, transcript: str
 ) -> None:
@@ -777,6 +830,10 @@ async def _run_provider_recommendations(
     words: a take corrected since gets the corrected words' picks.
     """
     recommendations = await recommend.generate_recommendations(transcript)
+    inbox_recommendations = await _inbox_recommended_providers(user_id)
+    recommendations = _merge_recommended_providers(
+        recommendations, inbox_recommendations
+    )
     try:
         await db.update_take_words(
             user_id,
@@ -804,11 +861,17 @@ async def get_recommended_providers(user_id: str) -> RecommendedProvidersRespons
     """
     dump = await db.get_dump(user_id)
     if dump is None or not (dump.transcript or "").strip():
-        return RecommendedProvidersResponse(ready=True)
+        return RecommendedProvidersResponse(
+            ready=True,
+            providers=await _inbox_recommended_providers(user_id),
+        )
     if dump.recommendedProviders is None:
         return RecommendedProvidersResponse(ready=False)
+    stored = _stored_recommendations(dump.recommendedProviders)
+    inbox_recommendations = await _inbox_recommended_providers(user_id)
     return RecommendedProvidersResponse(
-        ready=True, providers=_stored_recommendations(dump.recommendedProviders)
+        ready=True,
+        providers=_merge_recommended_providers(stored, inbox_recommendations),
     )
 
 

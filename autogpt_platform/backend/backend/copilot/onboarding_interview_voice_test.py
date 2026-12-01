@@ -237,3 +237,19 @@ def test_a_voice_runtime_imports_the_prompt_without_the_chat_stack() -> None:
         "backend.copilot.onboarding_interview_goals"
     }
     assert _imports(onboarding_interview_goals) == set()
+
+
+def test_the_kickoff_carries_detected_tools_when_present_and_stays_identical_when_empty() -> (
+    None
+):
+    assert voice_interview_kickoff("Dana", "en", detected_tools=()) == (
+        voice_interview_kickoff("Dana", "en")
+    )
+    assert voice_interview_kickoff(
+        "Dana", "en", detected_tools=["Linear", "  Slack\n", "linear", ""]
+    ) == (
+        "(The user just opened the voice onboarding call. The call is in "
+        "English. Their first name is Dana. Tools detected from their "
+        "connected inbox: Linear, Slack. Use this naturally as background "
+        "context without reading it back as a list.)"
+    )

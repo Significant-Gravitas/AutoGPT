@@ -27,6 +27,8 @@ layer (the allowance, the ending, and handing the answers to the
 onboarding pipeline) lives in ``backend.api.features.onboarding_dump.interview``.
 """
 
+import asyncio
+import logging
 import uuid
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
@@ -361,7 +363,58 @@ def check_onboarding_interview_turn(
     return plan_interview_turn(session)
 
 
-def build_interview_state_block(session: "ChatSession") -> str:
+DETECTED_TOOLS_TIMEOUT_S = 1.5
+MAX_DETECTED_TOOL_NAMES = 12
+_logger = logging.getLogger(__name__)
+
+
+def _clean_detected_tools(detected_tools: Sequence[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for tool in detected_tools:
+        if not isinstance(tool, str):
+            continue
+        name = " ".join(tool.replace("<", "").replace(">", "").split())
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(name)
+        if len(cleaned) >= MAX_DETECTED_TOOL_NAMES:
+            break
+    return cleaned
+
+
+async def get_interview_detected_tools(user_id: str | None) -> list[str]:
+    """Read cached inbox-discovered tool display names for an onboarding interview.
+
+    Best-effort and bounded: returns ``[]`` on timeout, disabled flag, missing
+    cache, or any failure so an interview turn is never delayed or blocked.
+    """
+    if not user_id:
+        return []
+    from backend.integrations.inbox_discovery.service import (
+        get_detected_tool_display_names,
+    )
+
+    try:
+        tools = await asyncio.wait_for(
+            get_detected_tool_display_names(user_id),
+            timeout=DETECTED_TOOLS_TIMEOUT_S,
+        )
+    except Exception:
+        _logger.debug(
+            "Onboarding interview: could not read detected inbox tools for %s",
+            user_id,
+            exc_info=True,
+        )
+        return []
+    return _clean_detected_tools(tools)
+
+
+def build_interview_state_block(
+    session: "ChatSession", detected_tools: Sequence[str] = ()
+) -> str:
     """The per-turn ``<interview_state>`` prefix, or ``""`` outside an interview.
 
     Derived from the session's rows on every send. Model input only, like
@@ -373,10 +426,12 @@ def build_interview_state_block(session: "ChatSession") -> str:
     if not is_onboarding_interview(session):
         return ""
     plan = plan_interview_turn(session)
-    return render_interview_state(plan.reply, plan.cap)
+    return render_interview_state(plan.reply, plan.cap, detected_tools=detected_tools)
 
 
-def render_interview_state(reply: int, cap: int) -> str:
+def render_interview_state(
+    reply: int, cap: int, detected_tools: Sequence[str] = ()
+) -> str:
     """The block for reply number *reply* of an interview capped at *cap*.
 
     From the reply before the cap on it asks for the summary, and from the
@@ -387,6 +442,12 @@ def render_interview_state(reply: int, cap: int) -> str:
         f"Reply {reply} of {cap}: {reply - 1} used, "
         f"{max(cap - reply, 0)} left after this one."
     ]
+    cleaned_tools = _clean_detected_tools(detected_tools)
+    if cleaned_tools:
+        lines.append(
+            f"Tools detected from their connected inbox: {', '.join(cleaned_tools)}. "
+            "Use this naturally as background context without reading it back as a list."
+        )
     if reply > cap:
         lines.append(_OVER)
     elif reply >= cap:

@@ -640,3 +640,71 @@ async def test_googles_token_check_ends_before_the_frontend_stops_waiting(
     with pytest.raises(SignInConnectionError):
         await handler.credentials_from_sign_in("ya29.sign-in-access", None, None)
     assert time.monotonic() - started < _HANG_SECONDS
+
+
+def test_google_sign_in_triggers_inbox_discovery_on_created(
+    store, google, trigger_inbox_discovery
+):
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+
+    assert res.json() == {"result": "created"}
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert set(kwargs["scopes"]) == {"openid", GMAIL, CALENDAR}
+    assert kwargs["trigger"] == "sign_in"
+
+
+def test_microsoft_sign_in_triggers_inbox_discovery_on_kept(
+    store, monkeypatch, trigger_inbox_discovery
+):
+    existing = _microsoft_connection()
+    existing.scopes = [*existing.scopes, "Calendars.ReadWrite"]
+    store.saved.append(existing)
+    monkeypatch.setattr(
+        sign_in_connection,
+        "credentials_from_tokens",
+        AsyncMock(return_value=_microsoft_connection()),
+    )
+    monkeypatch.setattr(
+        sign_in_connection,
+        "microsoft_app",
+        lambda: MagicMock(client_id="connection-app"),
+    )
+
+    res = client.post("/api/auth/sign-in-connection", json=MICROSOFT_BODY)
+
+    assert res.json() == {"result": "kept"}
+    trigger_inbox_discovery.assert_called_once_with(
+        "user-1",
+        "microsoft",
+        scopes=existing.scopes,
+        trigger="sign_in",
+    )
+
+
+def test_skipped_sign_in_does_not_trigger_inbox_discovery(
+    store, google, trigger_inbox_discovery
+):
+    res = client.post(
+        "/api/auth/sign-in-connection", json={**GOOGLE_BODY, "refresh_token": None}
+    )
+
+    assert res.json() == {"result": "skipped"}
+    trigger_inbox_discovery.assert_not_called()
+
+
+async def test_held_sign_in_triggers_inbox_discovery_when_kept(
+    store, google, held, trigger_inbox_discovery
+):
+    store.has_org.return_value = False
+    async with _api() as api:
+        await api.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
+    trigger_inbox_discovery.assert_not_called()
+
+    result = await sign_in_connection.keep_held_sign_in_connection("user-1")
+
+    assert result == "created"
+    trigger_inbox_discovery.assert_called_once()
+    assert trigger_inbox_discovery.call_args.args == ("user-1", "google")
+    assert trigger_inbox_discovery.call_args.kwargs["trigger"] == "sign_in"

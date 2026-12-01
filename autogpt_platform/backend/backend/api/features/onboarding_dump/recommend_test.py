@@ -14,6 +14,7 @@ from prisma.models import OnboardingBrainDump
 from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import recommend, service
+from backend.integrations.inbox_discovery.models import DetectedTool
 
 USER_ID = "user-1"
 
@@ -132,3 +133,136 @@ async def test_recommended_providers_ready_without_transcript(
     response = await service.get_recommended_providers(USER_ID)
     assert response.ready is True
     assert response.providers == []
+
+
+def _detected(provider: str) -> DetectedTool:
+    return DetectedTool(
+        slug=provider,
+        display_name=provider.title(),
+        category="other",
+        confidence="high",
+        native_provider=provider,
+        sources=["google"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_recommended_providers_returns_inbox_tools_when_user_skipped_interview(
+    mocker: MockerFixture,
+):
+    mocker.patch.object(service.db, "get_dump", AsyncMock(return_value=None))
+    mocker.patch.object(
+        recommend, "known_providers", return_value={p: None for p in KNOWN}
+    )
+    mocker.patch.object(
+        service,
+        "get_detected_native_tools",
+        AsyncMock(
+            return_value=[
+                _detected("slack"),
+                _detected("made_up_tool"),
+                _detected("github"),
+                _detected("slack"),
+            ]
+        ),
+    )
+
+    response = await service.get_recommended_providers(USER_ID)
+
+    assert response.ready is True
+    assert [p.provider for p in response.providers] == ["slack", "github"]
+    assert all(
+        p.reason == service.INBOX_DETECTED_PROVIDER_REASON for p in response.providers
+    )
+
+
+@pytest.mark.asyncio
+async def test_recommended_providers_merges_stored_picks_before_inbox_tools(
+    mocker: MockerFixture,
+):
+    stored = [{"provider": "notion", "reason": "You mentioned Notion docs."}]
+    mocker.patch.object(
+        service.db,
+        "get_dump",
+        AsyncMock(return_value=_dump(recommendedProviders=stored)),
+    )
+    mocker.patch.object(
+        recommend, "known_providers", return_value={p: None for p in KNOWN}
+    )
+    mocker.patch.object(
+        service,
+        "get_detected_native_tools",
+        AsyncMock(
+            return_value=[_detected("notion"), _detected("slack"), _detected("github")]
+        ),
+    )
+
+    response = await service.get_recommended_providers(USER_ID)
+
+    assert response.ready is True
+    assert [(p.provider, p.reason) for p in response.providers] == [
+        ("notion", "You mentioned Notion docs."),
+        ("slack", service.INBOX_DETECTED_PROVIDER_REASON),
+        ("github", service.INBOX_DETECTED_PROVIDER_REASON),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_provider_recommendations_persists_merged_inbox_tools(
+    mocker: MockerFixture,
+):
+    mocker.patch.object(
+        recommend,
+        "generate_recommendations",
+        AsyncMock(
+            return_value=[
+                recommend.RecommendedProvider(
+                    provider="slack", reason="You mentioned Slack."
+                )
+            ]
+        ),
+    )
+    mocker.patch.object(
+        recommend, "known_providers", return_value={p: None for p in KNOWN}
+    )
+    mocker.patch.object(
+        service,
+        "get_detected_native_tools",
+        AsyncMock(return_value=[_detected("slack"), _detected("github")]),
+    )
+    update_words = mocker.patch.object(service.db, "update_take_words", AsyncMock())
+
+    await service._run_provider_recommendations(USER_ID, "rec-1", "We use Slack.")
+
+    update_words.assert_awaited_once()
+    call_args, call_kwargs = update_words.call_args
+    assert call_args == (USER_ID, "rec-1", "We use Slack.")
+    assert call_kwargs["recommendedProviders"].data == [
+        {"provider": "slack", "reason": "You mentioned Slack."},
+        {
+            "provider": "github",
+            "reason": service.INBOX_DETECTED_PROVIDER_REASON,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_inbox_lookup_failure_never_breaks_recommended_providers(
+    mocker: MockerFixture,
+):
+    stored = [{"provider": "slack", "reason": "You mentioned Slack."}]
+    mocker.patch.object(
+        service.db,
+        "get_dump",
+        AsyncMock(return_value=_dump(recommendedProviders=stored)),
+    )
+    mocker.patch.object(
+        service,
+        "get_detected_native_tools",
+        AsyncMock(side_effect=RuntimeError("db down")),
+    )
+
+    response = await service.get_recommended_providers(USER_ID)
+
+    assert response.ready is True
+    assert [p.provider for p in response.providers] == ["slack"]

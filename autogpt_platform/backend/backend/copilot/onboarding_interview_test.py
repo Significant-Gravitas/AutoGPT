@@ -1120,3 +1120,69 @@ def test_the_supplement_offers_the_two_lookups_in_constant_bytes() -> None:
     assert "Replies are plain text: no formatting, images or links." in supplement
     assert "What you write in that reply is the goodbye itself." in supplement
     assert supplement == get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
+
+
+# ---------- inbox-discovered tools in <interview_state> ----------
+
+
+def test_render_interview_state_is_unchanged_without_detected_tools() -> None:
+    without = render_interview_state(1, 5, detected_tools=())
+    default = render_interview_state(1, 5)
+    assert without == default
+    assert "Tools detected from their connected inbox" not in without
+
+
+def test_render_interview_state_includes_sanitized_detected_tools() -> None:
+    block = render_interview_state(
+        1,
+        5,
+        detected_tools=[
+            "  Linear\n",
+            "Slack",
+            "linear",
+            "",
+            "GitHub",
+        ],
+    )
+    assert (
+        "Tools detected from their connected inbox: Linear, Slack, GitHub. "
+        "Use this naturally as background context without reading it back as a list."
+    ) in block
+    assert block.startswith("<interview_state>\n")
+    assert block.endswith("\n</interview_state>\n\n")
+
+
+@pytest.mark.asyncio
+async def test_get_interview_detected_tools_returns_empty_on_error_or_timeout(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.integrations.inbox_discovery.service.get_detected_tool_display_names",
+        new=AsyncMock(side_effect=RuntimeError("db down")),
+    )
+    assert await onboarding_interview.get_interview_detected_tools("user-1") == []
+
+    async def slow(_user_id: str) -> list[str]:
+        await asyncio.sleep(5)
+        return ["Linear"]
+
+    mocker.patch(
+        "backend.integrations.inbox_discovery.service.get_detected_tool_display_names",
+        new=slow,
+    )
+    mocker.patch.object(onboarding_interview, "DETECTED_TOOLS_TIMEOUT_S", 0.01)
+    assert await onboarding_interview.get_interview_detected_tools("user-1") == []
+
+
+@pytest.mark.asyncio
+async def test_get_interview_detected_tools_returns_cleaned_names(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.integrations.inbox_discovery.service.get_detected_tool_display_names",
+        new=AsyncMock(return_value=["Linear", "Stripe", "linear"]),
+    )
+    assert await onboarding_interview.get_interview_detected_tools("user-1") == [
+        "Linear",
+        "Stripe",
+    ]
