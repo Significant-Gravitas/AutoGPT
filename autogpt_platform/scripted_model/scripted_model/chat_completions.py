@@ -31,6 +31,12 @@ def conversation(body: dict[str, Any]) -> Conversation:
         call.get("id"): bare_name(str(call.get("function", {}).get("name")))
         for call in answered.get("tool_calls") or []
     }
+    every_tool_name = {
+        call.get("id"): bare_name(str(call.get("function", {}).get("name")))
+        for message in messages
+        if message.get("role") == "assistant"
+        for call in message.get("tool_calls") or []
+    }
     return Conversation(
         model=str(body.get("model", "")),
         stream=bool(body.get("stream")),
@@ -66,6 +72,15 @@ def conversation(body: dict[str, Any]) -> Conversation:
         ),
         assistant_messages_before_marker=assistant_messages_before_marker(
             [(str(m.get("role")), _text(m.get("content"))) for m in messages]
+        ),
+        all_tool_results=tuple(
+            ToolResult(
+                tool=every_tool_name.get(m.get("tool_call_id"), "<unknown>"),
+                content=_text(m.get("content")),
+                is_error=False,
+            )
+            for m in messages
+            if m.get("role") == "tool"
         ),
     )
 
