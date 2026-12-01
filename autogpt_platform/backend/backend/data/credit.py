@@ -2644,7 +2644,7 @@ async def modify_stripe_subscription_for_tier(
         # Once usage limits run on the billing clock, an upgrade starts a
         # fresh billing month: the full new price now, less a credit for the
         # unused part of the old plan, and the usage windows restart with it.
-        # Until then (and after a rollback) the period is kept, as before.
+        # With the billing clock off, the upgrade keeps its current billing period.
         # A reviewed upgrade is applied as it was reviewed.
         resets_billing_date = (
             upgrade_preview.preview.resets_billing_date

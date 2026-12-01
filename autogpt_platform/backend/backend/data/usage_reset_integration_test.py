@@ -29,6 +29,7 @@ from backend.data.usage_reset import (
     list_reset_purchases,
 )
 from backend.data.usage_reset_card import (
+    CheckoutRefundDue,
     CheckoutUnsettled,
     card_reset_outcome,
     fulfill_card_reset,
@@ -118,16 +119,25 @@ async def test_buying_with_credits_takes_them_and_resets_the_window(
 
 
 @pytest.mark.asyncio
-async def test_the_same_key_buys_once_however_often_it_is_sent(billing_user):
+async def test_concurrent_purchases_with_the_same_key_charge_once(
+    billing_user, monkeypatch: pytest.MonkeyPatch
+):
     await UserCredit().grant_credits(billing_user, 5_000, "test balance")
+    both_checked = asyncio.Barrier(2)
+    check = usage_reset._still_in_window
 
-    first = await _buy(billing_user)
-    again = await _buy(billing_user)
-    together = await asyncio.gather(*(_buy(billing_user) for _ in range(5)))
+    async def checked_together(*args):
+        await check(*args)
+        await asyncio.wait_for(both_checked.wait(), timeout=30)
 
-    assert first.charged and not again.charged
-    assert not any(purchase.charged for purchase in together)
-    assert {p.purchase.id for p in [again, *together]} == {first.purchase.id}
+    with monkeypatch.context() as patch:
+        patch.setattr(usage_reset, "_still_in_window", checked_together)
+        first, second = await asyncio.gather(_buy(billing_user), _buy(billing_user))
+    replay = await _buy(billing_user)
+
+    assert first.charged != second.charged
+    assert not replay.charged
+    assert first.purchase.id == second.purchase.id == replay.purchase.id
     assert await _balance(billing_user) == 3_750
     assert len(await _charges(billing_user)) == 1
     assert await _resets_now(billing_user) == (START, 1)
@@ -709,8 +719,7 @@ async def test_a_checkout_paid_after_changing_plan_is_not_granted(
     billing_user, stripe_side: Stripe
 ):
     """A Pro-priced checkout left open, an upgrade to Max, then the payment:
-    $12.50 does not buy a Max weekly limit. Nothing is reset; the purchase
-    stays pending, for a refund."""
+    $12.50 does not buy a Max weekly limit. The purchase is closed for a refund."""
     await save_billing_clock(billing_user, PERIOD)
     checkout = await _open(billing_user)
     session_id = checkout.purchase.checkout_session_id
@@ -748,7 +757,7 @@ async def test_a_checkout_paid_after_changing_plan_is_not_granted(
         None,
         "plan_changed",
     )
-    with pytest.raises(CheckoutUnsettled):
+    with pytest.raises(CheckoutRefundDue):
         await _open(billing_user, now=NOW + 600)
     assert await _resets_now(billing_user) == (None, 0)
 
@@ -862,8 +871,7 @@ async def test_a_refund_of_a_paid_reset_that_could_not_be_granted_yet_takes_no_c
     assert session_id
     stripe_side.pays(session_id)
     monkeypatch.setattr(usage_reset_card, "clock_from_state", lambda *_: None)
-    with pytest.raises(RuntimeError):
-        await fulfill_card_reset(session_id, NOW)
+    assert await card_reset_outcome(session_id, NOW) == (None, "clock_unavailable")
 
     pending = (await list_reset_purchases(billing_user))[0]
     assert pending.status == "pending" and pending.payment_intent_id

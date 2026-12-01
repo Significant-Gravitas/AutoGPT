@@ -24,7 +24,11 @@ from backend.copilot.rate_limit import (
     UsageWindow,
 )
 from backend.data.usage_reset import CreditReset, ResetPurchase, ResetWindowChanged
-from backend.data.usage_reset_card import CardCheckout, CheckoutUnsettled
+from backend.data.usage_reset_card import (
+    CardCheckout,
+    CheckoutRefundDue,
+    CheckoutUnsettled,
+)
 from backend.data.usage_reset_settlement import CardSettlement
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.posthog_events import PostHogEvent
@@ -418,6 +422,25 @@ async def test_a_key_whose_checkout_is_open_goes_back_to_the_card(shop: Shop):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("already_closed", [False, True])
+async def test_a_refund_due_purchase_key_is_refused_without_retry(
+    shop: Shop, already_closed
+):
+    shop.earlier.return_value = _purchase(
+        "refund_due" if already_closed else "pending", "card"
+    )
+    shop.checkout.side_effect = CheckoutRefundDue
+
+    with pytest.raises(HTTPException) as refused:
+        await buy_usage_reset(REQUEST, "user-1")
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "refund_due"
+    assert shop.checkout.await_count == (0 if already_closed else 1)
+    shop.buy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_key_whose_checkout_was_paid_meanwhile_is_granted(shop: Shop):
     shop.balance(0)
     shop.checkout.return_value = CardCheckout(
@@ -537,17 +560,25 @@ async def test_returning_from_a_paid_checkout_grants_the_reset(shop: Shop):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("why", ["not_paid", "unknown_session", "plan_changed"])
-async def test_returning_without_a_grant_resets_nothing(shop: Shop, why: str):
-    """Declined, abandoned, 3-D Secure not finished, not their session, or
-    paid after changing plan."""
+@pytest.mark.parametrize(
+    "why, expected",
+    [
+        ("not_paid", "pending"),
+        ("unknown_session", "pending"),
+        ("clock_unavailable", "pending"),
+        ("plan_changed", "refund_due"),
+    ],
+)
+async def test_returning_without_a_grant_resets_nothing(
+    shop: Shop, why: str, expected: str
+):
     shop.settle.return_value = CardSettlement.model_validate({"ungranted": why})
 
     response = await confirm_usage_reset(
         UsageResetConfirmRequest(session_id=SESSION), "user-1"
     )
 
-    assert response.status == "pending" and response.usage is None
+    assert response.status == expected and response.usage is None
 
 
 @pytest.mark.asyncio

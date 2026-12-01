@@ -184,14 +184,50 @@ describe("buying a usage reset", () => {
     );
   });
 
-  it("goes to checkout when the balance was spent since the offer was shown", async () => {
-    onPurchase(() => HttpResponse.json(CHECKOUT));
+  it("asks for new consent when the balance was spent since the offer was shown", async () => {
+    onPurchase(() =>
+      HttpResponse.json(
+        { detail: { code: "payment_changed", message: "Changed." } },
+        { status: 409 },
+      ),
+    );
     const { onBought, goToCheckout } = renderOffer(WITH_CREDITS);
 
     await openAndPay();
 
-    await waitFor(() => expect(goToCheckout).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Pay $80 with credits" }),
+      ).toBeNull(),
+    );
+    expect(goToCheckout).not.toHaveBeenCalled();
     expect(onBought).not.toHaveBeenCalled();
+  });
+
+  it("starts a new purchase key after a payment that needs a refund", async () => {
+    let refundedKey: string | undefined;
+    const keys = onPurchase((key) => {
+      if (refundedKey === undefined) refundedKey = key;
+      if (key !== refundedKey) return HttpResponse.json(CHECKOUT);
+      return HttpResponse.json(
+        { detail: { code: "refund_due", message: "Your card was charged." } },
+        { status: 409 },
+      );
+    });
+    const { goToCheckout } = renderOffer(BY_CARD);
+
+    await openAndPay("Pay $80 by card");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Pay $80 by card" }),
+      ).toBeNull(),
+    );
+    expect(goToCheckout).not.toHaveBeenCalled();
+
+    await openAndPay("Pay $80 by card");
+    await waitFor(() => expect(goToCheckout).toHaveBeenCalledTimes(1));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
   });
 
   it("treats a card answer without a checkout as a failure", async () => {

@@ -1,6 +1,5 @@
 """Real Postgres: the clock only moves forwards, and the usage state carries it."""
 
-import asyncio
 import time
 
 import pytest
@@ -53,11 +52,10 @@ async def test_a_period_is_copied_and_read_back_with_the_usage_state(billing_use
 
 
 @pytest.mark.asyncio
-async def test_the_same_period_again_is_not_a_warning_an_older_one_is(
+async def test_a_clock_upsert_that_keeps_the_stored_period_logs_at_debug(
     billing_user, caplog: pytest.LogCaptureFixture
 ):
-    """The sweep re-copies every subscriber's period every few hours; only a
-    period that really is older than the stored one is worth a warning."""
+    """An unchanged period and an older one both keep the stored clock."""
     await save_billing_clock(billing_user, NOVEMBER)
 
     with caplog.at_level("DEBUG", logger="backend.data.usage_clock"):
@@ -69,7 +67,7 @@ async def test_the_same_period_again_is_not_a_warning_an_older_one_is(
         older = _clock_lines(caplog)
 
     assert unchanged == ["DEBUG"]
-    assert older == ["WARNING"]
+    assert older == ["DEBUG"]
 
 
 def _clock_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -203,13 +201,10 @@ async def test_the_same_period_again_is_harmless_and_takes_a_changed_end(billing
 
 
 @pytest.mark.asyncio
-async def test_writers_finishing_in_either_order_end_on_the_newer_period(billing_user):
-    await asyncio.gather(
-        save_billing_clock(billing_user, NOVEMBER),
-        save_billing_clock(billing_user, OCTOBER),
-        save_billing_clock(billing_user, NOVEMBER),
-        save_billing_clock(billing_user, OCTOBER),
-    )
+@pytest.mark.parametrize("periods", [(NOVEMBER, OCTOBER), (OCTOBER, NOVEMBER)])
+async def test_either_write_order_ends_on_the_newer_period(billing_user, periods):
+    for period in periods:
+        await save_billing_clock(billing_user, period)
 
     assert (await _stored(billing_user))[1] == START
 

@@ -17,6 +17,7 @@ from prisma.models import UsageReset
 from pydantic import BaseModel
 
 from backend.copilot.usage_clock import clock_from_state
+from backend.copilot.usage_windows import CHECKOUT_LIFETIME_SECONDS
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.credit import get_stripe_customer_id
 from backend.data.pro_activation import get_usage_activation_state
@@ -31,10 +32,6 @@ from backend.util.settings import Settings
 logger = logging.getLogger(__name__)
 settings = Settings()
 
-# How long a Checkout session can be paid: a little over the shortest Stripe
-# allows (30 minutes), and under ``rate_limit.RESET_CUTOFF_SECONDS``, so a
-# session expires before the weekly window it was opened in ends.
-CHECKOUT_LIFETIME_SECONDS = 31 * 60
 RETURN_PATH = "/settings/billing"
 
 _GRANT_ATTEMPTS = 5
@@ -43,10 +40,9 @@ _GRANT_ATTEMPTS = 5
 _OTHER_CHECKOUTS_CHECKED = 3
 
 
-# Why a session granted nothing: no purchase has it (or not this user's);
-# Stripe doesn't report it paid in full for this purchase; or the buyer
-# changed plan between opening the checkout and paying it.
-Ungranted = Literal["unknown_session", "not_paid", "plan_changed"]
+# Why a session did not grant a reset. A known payment can be closed for
+# a refund after a plan change or remain pending until its clock is readable.
+Ungranted = Literal["unknown_session", "not_paid", "plan_changed", "clock_unavailable"]
 
 
 class CardGrant(BaseModel):
@@ -58,6 +54,10 @@ class CardGrant(BaseModel):
 class CheckoutUnsettled(Exception):
     """The purchase's Checkout session is neither open, expired nor paid in
     full: a payment may be in flight. Nothing is opened in its place."""
+
+
+class CheckoutRefundDue(Exception):
+    """Stripe was paid and the purchase is closed for a refund."""
 
 
 class CardCheckout(BaseModel):
@@ -171,17 +171,19 @@ async def card_reset_outcome(
     )
     state = await get_usage_activation_state(row.userId)
     if state.tier.value != SubscriptionTier(row.tier).value:
-        # Paid at one plan's price after moving to another plan: that price
-        # doesn't buy the new plan's weekly limit. Not granted, now or later.
         await _mark_refund_due(row, session)
-        return None, "plan_changed"
-    clock = clock_from_state(state, now)
-    if clock is None:
-        raise RuntimeError("No billing clock to grant a paid usage reset in")
-    windows = clock.windows
-    granted_now = bool(
-        await _grant_paid(row, session, windows.week_start, windows.week_end, now)
-    )
+        granted_now = False
+    else:
+        clock = clock_from_state(state, now)
+        if clock is None:
+            logger.error(
+                "A paid usage reset is pending because its billing clock is unavailable"
+            )
+            return None, "clock_unavailable"
+        windows = clock.windows
+        granted_now = bool(
+            await _grant_paid(row, session, windows.week_start, windows.week_end, now)
+        )
     if granted_now:
         logger.info("A usage reset paid by card was granted")
         await announce_reset(row.userId)
@@ -197,6 +199,10 @@ async def card_reset_outcome(
             },
         )
     current = await UsageReset.prisma().find_unique_or_raise(where={"id": row.id})
+    if current.status == "refund_due":
+        return None, "plan_changed"
+    if current.status != "granted":
+        return None, "not_paid"
     purchase = ResetPurchase.from_db(current)
     return CardGrant(purchase=purchase, granted_now=granted_now), None
 
@@ -285,6 +291,8 @@ async def _store_pending(
         if first.status == "granted":
             # Credits paid for this key at the same moment.
             return CardCheckout(purchase=first, url=None)
+        if first.status == "refund_due":
+            raise CheckoutRefundDue
         opened = await stripe_call(
             stripe.checkout.Session.retrieve_async, first.checkout_session_id or ""
         )
@@ -324,7 +332,7 @@ async def _resume_checkout(
     if pending.status == "granted":
         return CardCheckout(purchase=pending, url=None)
     if pending.status == "refund_due":
-        raise CheckoutUnsettled("The purchase was paid and is to be refunded")
+        raise CheckoutRefundDue
     session_id = pending.checkout_session_id or ""
     session = await stripe_call(stripe.checkout.Session.retrieve_async, session_id)
     if session.get("status") == "open" and session.get("url"):
@@ -343,7 +351,9 @@ async def _resume_checkout(
     if session.get("status") == "expired":
         return None
     # Completed: paid, unless Stripe says otherwise.
-    granted = await fulfill_card_reset(session_id, now)
+    granted, ungranted = await card_reset_outcome(session_id, now)
+    if ungranted == "plan_changed":
+        raise CheckoutRefundDue
     if granted is not None:
         return CardCheckout(purchase=granted.purchase, url=None)
     raise CheckoutUnsettled("The purchase's session is neither open nor paid")

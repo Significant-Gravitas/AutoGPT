@@ -92,12 +92,13 @@ from backend.copilot.usage_activation import (
     usage_keys,
 )
 from backend.copilot.usage_clock import (
+    ClockSource,
     clock_from_state,
     recent_state,
     remember_state,
     resolve_clock,
 )
-from backend.copilot.usage_counters import clear_counters, reset_marked
+from backend.copilot.usage_counters import clear_counters
 from backend.copilot.usage_limits import PlanLimits, plan_limits_for
 from backend.copilot.usage_live import (
     BlockingWindow,
@@ -114,6 +115,7 @@ from backend.copilot.usage_state import (
     WindowReading,
     usage_verdict,
 )
+from backend.copilot.usage_windows import RESET_CUTOFF_SECONDS
 from backend.data.db_accessors import credit_db, user_db
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
 from backend.data.pro_activation import UsageActivationState
@@ -411,12 +413,6 @@ class UsageWindow(BaseModel):
     resets_at: datetime
 
 
-# A paid reset lasts until the weekly window's own reset. This close to it
-# there is too little time left to use one, and a card payment opened now
-# could still be paid after the window is gone (Stripe keeps a Checkout
-# session open for at least 30 minutes), so none is offered or sold.
-RESET_CUTOFF_SECONDS = 35 * 60
-
 ResetRefusal = Literal["not_limited", "resets_soon"]
 
 
@@ -453,7 +449,7 @@ class CoPilotUsageStatus(BaseModel):
     week_start: int | None = None
     # The limit that stops a turn starting now, as the gate decides it.
     blocked_by: Literal["daily", "weekly"] | None = None
-    clock_source: str | None = None
+    clock_source: ClockSource | None = None
     weekly_limit: int | None = None
     # A lifetime trial already shows a spent allowance as a full weekly
     # window; a trial whose period caps are tighter than its allowance doesn't.
@@ -688,7 +684,6 @@ async def get_usage_status(
     daily_cost_limit: int,
     weekly_cost_limit: int,
     *,
-    rate_limit_reset_cost: int = 0,
     tier: SubscriptionTier = DEFAULT_TIER,
     fail_closed: bool = False,
 ) -> CoPilotUsageStatus:
@@ -700,12 +695,11 @@ async def get_usage_status(
             allowed (over-cap immediately).
         weekly_cost_limit: Max microdollars of spend per week. 0 means no
             spend allowed (over-cap immediately).
-        rate_limit_reset_cost: Ignored. Paying credits to reset the daily limit
-            is switched off, so the status always reports a reset cost of 0.
         tier: The user's rate-limit tier (included in the response).
         fail_closed: Raise ``RateLimitUnavailable`` when the counters can't be
             read, instead of reporting no usage. For callers that act on the
-            figures rather than show them.
+            figures rather than show them. Also recheck Stripe when the
+            stored billing period has ended.
 
     Returns:
         CoPilotUsageStatus with current usage and limits in microdollars.
@@ -733,6 +727,7 @@ async def get_usage_status(
         daily_cost_limit,
         weekly_cost_limit,
         zeros_if_unreadable=state.generation is None and not fail_closed,
+        refresh_clock=fail_closed,
     )
     if snapshot is not None:
         daily_used, weekly_used = snapshot.day_used, snapshot.week_used
@@ -859,6 +854,7 @@ async def _billing_clock_snapshot(
     weekly_cost_limit: int,
     *,
     zeros_if_unreadable: bool = False,
+    refresh_clock: bool = True,
 ) -> UsageSnapshot | None:
     """Where the account stands on its billing clock, or None while limits
     still run on the calendar (before launch, or when the state carries no
@@ -870,7 +866,10 @@ async def _billing_clock_snapshot(
     now = now_seconds()
     if not await billing_clock_live(now):
         return None
-    state, clock = await resolve_clock(state, now)
+    if refresh_clock:
+        state, clock = await resolve_clock(state, now)
+    else:
+        clock = clock_from_state(state, now)
     if clock is None:
         logger.warning(
             f"No billing clock in the usage state of user {state.user_id[:8]}; "
@@ -1411,31 +1410,31 @@ async def _record_on_billing_clock(
         return False
     try:
         state = recent_state(user_id, now)
-        if state is not None and await reset_marked(user_id):
-            # A paid reset was just granted: the remembered state may predate
-            # it and would count this cost on the counters it replaced.
+        for check_reset_mark in (state is not None, False):
+            if state is None:
+                # A request-shared read may also predate the reset.
+                forget_usage_state(user_id)
+                state = await get_ready_usage_state(user_id)
+                remember_state(state)
+            clock = clock_from_state(state, now)
+            if clock is None:
+                return False
+            daily, weekly, plan = await _limits_for_recording(state, now)
+            recorded = await record_live(
+                state,
+                generation,
+                clock.windows,
+                cost_microdollars,
+                daily_limit=daily,
+                weekly_limit=weekly,
+                reserve=plan.reserve if plan else 0,
+                skip_daily=skip_daily,
+                now=now,
+                check_reset_mark=check_reset_mark,
+            )
+            if recorded is not None:
+                break
             state = None
-        if state is None:
-            # Not a state another check in this block read earlier either: it
-            # could predate the reset just as the remembered one could.
-            forget_usage_state(user_id)
-            state = await get_ready_usage_state(user_id)
-            remember_state(state)
-        clock = clock_from_state(state, now)
-        if clock is None:
-            return False
-        daily, weekly, plan = await _limits_for_recording(state, now)
-        await record_live(
-            state,
-            generation,
-            clock.windows,
-            cost_microdollars,
-            daily_limit=daily,
-            weekly_limit=weekly,
-            reserve=plan.reserve if plan else 0,
-            skip_daily=skip_daily,
-            now=now,
-        )
     except (
         RedisError,
         RedisClusterException,

@@ -1972,10 +1972,6 @@ def test_usage_uses_config_limits(
     """The endpoint forwards resolved limits from get_global_rate_limits to get_usage_status."""
     mock_get = _mock_usage(mocker, daily_limit=99999, weekly_limit=77777)
 
-    # A reset cost still set in the environment is ignored: paying to reset
-    # the daily limit is switched off, so no cost is offered.
-    mocker.patch.object(chat_routes.config, "rate_limit_reset_cost", 500)
-
     response = client.get("/usage")
 
     assert response.status_code == 200

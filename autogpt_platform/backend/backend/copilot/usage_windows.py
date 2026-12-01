@@ -26,6 +26,11 @@ MAX_MONTH = 31 * DAY
 AVERAGE_MONTH = 2_629_746
 MAX_SUB_PERIODS = 60
 
+# Stripe Checkout requires at least 30 minutes. Stop offering resets before
+# a new session could outlive the week, with time left to use the reset.
+CHECKOUT_LIFETIME_SECONDS = 31 * 60
+RESET_CUTOFF_SECONDS = CHECKOUT_LIFETIME_SECONDS + 4 * 60
+
 # How long after a period's end the first re-check of a held window is
 # reported, doubling from there up to the cap.
 HOLD_FIRST_STEP = 300

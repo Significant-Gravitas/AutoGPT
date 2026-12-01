@@ -196,7 +196,8 @@ async def record_live(
     reserve: int,
     skip_daily: bool,
     now: int,
-) -> Recorded:
+    check_reset_mark: bool = False,
+) -> Recorded | None:
     """Count a cost in the current windows' counters: the ones since the last
     paid reset, when the window has had one."""
     resets = _usable_resets(state, windows, weekly_limit)
@@ -211,6 +212,7 @@ async def record_live(
         counts_daily=not skip_daily,
         now=now,
         resets=resets,
+        check_reset_mark=check_reset_mark,
     )
 
 

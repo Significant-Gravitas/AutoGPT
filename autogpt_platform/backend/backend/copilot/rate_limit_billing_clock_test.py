@@ -22,7 +22,7 @@ from backend.copilot.rate_limit import (
     record_cost_usage,
     reset_user_usage,
 )
-from backend.copilot.usage_clock import clock_from_state, forget_recent_states
+from backend.copilot.usage_clock import forget_recent_states
 from backend.copilot.usage_counters import Recorded
 from backend.data.pro_activation import UsageActivationState
 
@@ -78,8 +78,6 @@ class Account:
             rate_limit, "get_ready_usage_state", AsyncMock(side_effect=self._read)
         )
         monkeypatch.setattr(usage_live, "read_counters", self.read_counters)
-        self.reset_marked = AsyncMock(return_value=False)
-        monkeypatch.setattr(rate_limit, "reset_marked", self.reset_marked)
         monkeypatch.setattr(rate_limit, "get_redis_async", self.calendar_redis)
 
     async def _read(self, _user_id: str) -> UsageActivationState:
@@ -452,15 +450,14 @@ async def test_no_reset_is_sold_while_the_window_is_held(
     """The billing period ended and Stripe hasn't confirmed the next: nobody
     knows when this window resets, so there is no reset to sell until then."""
 
-    async def unconfirmed(state: UsageActivationState, now: int):
-        return state, clock_from_state(state, now)
-
-    monkeypatch.setattr(rate_limit, "resolve_clock", unconfirmed)
+    resolve = AsyncMock(wraps=rate_limit.resolve_clock)
+    monkeypatch.setattr(rate_limit, "resolve_clock", resolve)
     account.now = END + 600
     account.has(RESERVE, POOL)
 
     status = await _status(account)
 
+    resolve.assert_not_awaited()
     assert status.clock_source == "held" and status.blocked_by == "weekly"
     assert status.reset_refusal == "resets_soon"
     assert CoPilotUsagePublic.from_status(status).reset_offer is None
@@ -572,6 +569,7 @@ async def test_a_cost_is_recorded_in_the_window_it_finishes_in(
         "reserve": RESERVE,
         "skip_daily": False,
         "now": WEEK_END + 5,
+        "check_reset_mark": False,
     }
     account.calendar_redis.assert_not_awaited()
 
@@ -600,12 +598,16 @@ async def test_a_cost_just_after_a_paid_reset_reads_the_state_again(
     await _check(account)
     reads = rate_limit.get_ready_usage_state.await_count
     account.bought_resets()
-    account.reset_marked.return_value = True
+    recorded.side_effect = [None, Recorded(day_used=1, week_used=1)]
 
     await record_cost_usage(USER, 4_000_000)
 
     assert rate_limit.get_ready_usage_state.await_count == reads + 1
-    assert recorded.await_args.args[0].reset_count == 1
+    stale, fresh = recorded.await_args_list
+    assert stale.kwargs["check_reset_mark"] is True
+    assert fresh.kwargs["check_reset_mark"] is False
+    assert stale.args[0].reset_count == 0
+    assert fresh.args[0].reset_count == 1
 
 
 @pytest.mark.asyncio

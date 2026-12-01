@@ -17,7 +17,6 @@ from backend.copilot.usage_counters import (
     mark_reset,
     read_counters,
     record_spend,
-    reset_marked,
 )
 from backend.copilot.usage_windows import UsageWindows, windows_for_period
 from backend.data import usage_clock_integration_fixtures as fixtures
@@ -148,12 +147,17 @@ async def test_a_reset_windows_counters_share_the_users_slot_and_outlive_it(
 
 
 @pytest.mark.asyncio
-async def test_a_granted_reset_is_announced_for_a_while(user: str):
-    assert not await reset_marked(user)
-
+async def test_a_granted_reset_stops_increments_using_cached_state(
+    user: str, windows: UsageWindows, now: int
+):
+    await _spend(user, windows, 500_000, now, check_reset_mark=True)
     await mark_reset(user)
 
-    assert await reset_marked(user)
+    assert await _spend(user, windows, 500_000, now, check_reset_mark=True) is None
+    assert await read_counters(user, None, windows) == (500_000, 0)
+
+    await _spend(user, windows, 2_500_000, now, resets=1, reserve=0)
+    assert await read_counters(user, None, windows, resets=1) == (2_500_000, 2_500_000)
     redis = await get_redis_async()
     ttl = await redis.ttl(f"usage:v2:{{{user}}}:reset-granted")
     assert 0 < ttl <= RESET_MARK_SECONDS

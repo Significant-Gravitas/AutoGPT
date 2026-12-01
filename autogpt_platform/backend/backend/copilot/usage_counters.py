@@ -34,9 +34,13 @@ EXPIRY_GRACE_SECONDS = 2 * 86_400
 # counter that expired under it would hand out a fresh pool on a guess.
 WEEK_EXPIRY_GRACE_SECONDS = 40 * 86_400
 
-# KEYS: day, week. ARGV: cost, today's reserve, "1" when the cost counts
-# against the day, day expiry, week expiry. Returns the day and week counters.
+# KEYS: day, week, reset mark. ARGV: cost, reserve, count day, day expiry,
+# week expiry, check reset mark. An empty result asks the caller to reread
+# the usage state before touching either counter.
 _RECORD_SCRIPT = """
+if ARGV[6] == "1" and redis.call("EXISTS", KEYS[3]) == 1 then
+    return {}
+end
 local cost = tonumber(ARGV[1])
 local reserve = tonumber(ARGV[2])
 local day = tonumber(redis.call("GET", KEYS[1]) or "0")
@@ -101,21 +105,27 @@ async def record_spend(
     counts_daily: bool,
     now: int,
     resets: int = 0,
-) -> Recorded:
-    """Add a cost to the windows' counters in one atomic step."""
+    check_reset_mark: bool = False,
+) -> Recorded | None:
+    """Add a cost atomically, or return None when the cached state is stale."""
     redis = await get_redis_async()
     day_key, week_key = counter_keys(user_id, generation, windows, resets)
-    day_used, week_used = await redis.eval(
+    result = await redis.eval(
         _RECORD_SCRIPT,
-        2,
+        3,
         day_key,
         week_key,
+        _reset_mark_key(user_id),
         cost,
         max(0, reserve),
         "1" if counts_daily else "0",
         max(windows.day_end, now) + EXPIRY_GRACE_SECONDS,
         max(windows.pool_end, now) + WEEK_EXPIRY_GRACE_SECONDS,
+        "1" if check_reset_mark else "0",
     )
+    if not result:
+        return None
+    day_used, week_used = result
     return Recorded(day_used=int(day_used), week_used=int(week_used))
 
 
@@ -125,11 +135,6 @@ async def mark_reset(user_id: str) -> None:
     one."""
     redis = await get_redis_async()
     await redis.set(_reset_mark_key(user_id), "1", ex=RESET_MARK_SECONDS)
-
-
-async def reset_marked(user_id: str) -> bool:
-    redis = await get_redis_async()
-    return bool(await redis.exists(_reset_mark_key(user_id)))
 
 
 def _reset_mark_key(user_id: str) -> str:

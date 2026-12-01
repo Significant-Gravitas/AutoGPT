@@ -106,8 +106,7 @@ export function purchaseRefusal(error: unknown) {
   };
 }
 
-/** The server refused: nothing was charged, and whatever the dialog shows
- *  (price, way of paying, that a limit is reached) is out of date. */
+/** The server refused the offer or closed this purchase. */
 export function isOfferStale(error: unknown) {
   return purchaseRefusal(error) !== null;
 }
@@ -115,6 +114,11 @@ export function isOfferStale(error: unknown) {
 export function describePurchaseFailure(error: unknown) {
   const refusal = purchaseRefusal(error);
   if (refusal) {
+    if (refusal.code === "refund_due")
+      return (
+        refusal.message ||
+        "Your card was charged. Contact support about your refund."
+      );
     if (refusal.code === "price_changed")
       return "The price has changed. Check the new price, then reset your limits. Nothing was charged.";
     if (refusal.code === "payment_changed")

@@ -6160,7 +6160,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "409": {
-            "description": "A reset can't be bought now (no limit is reached, the weekly reset is minutes away, the plan has none), or its price is no longer the one shown; nothing was charged"
+            "description": "The offer changed, a reset cannot be bought now, or an earlier payment for this purchase needs a refund."
           },
           "422": {
             "description": "Validation Error",
@@ -41967,9 +41967,9 @@
         "properties": {
           "status": {
             "type": "string",
-            "enum": ["granted", "pending"],
+            "enum": ["granted", "pending", "refund_due"],
             "title": "Status",
-            "description": "'pending': Stripe hasn't confirmed the payment (yet); nothing is reset."
+            "description": "'pending': the reset has not settled yet. 'refund_due': Stripe charged the card, but the reset could not be granted."
           },
           "resets_at": {
             "anyOf": [

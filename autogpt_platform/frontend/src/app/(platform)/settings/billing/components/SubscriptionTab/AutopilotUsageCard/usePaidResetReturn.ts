@@ -34,7 +34,7 @@ async function confirmPayment(confirm: Confirm, waitMs: number) {
     const response = await confirm().catch(() => null);
     if (response?.status !== 200) continue;
     const answer = response.data as UsageResetConfirmResponse;
-    if (answer.status === "granted") return answer;
+    if (answer.status !== "pending") return answer;
   }
   return null;
 }
@@ -47,19 +47,27 @@ async function reportReturn(
   refreshUsage: () => Promise<void>,
   waitMs: number,
 ) {
-  const granted = await confirmPayment(confirm, waitMs);
-  if (granted) {
+  const result = await confirmPayment(confirm, waitMs);
+  if (result?.status === "refund_due") {
+    toast({
+      title: "Your payment needs a refund",
+      description:
+        "Your plan changed before the reset could be applied. Your card was charged. Contact support about your refund.",
+      variant: "destructive",
+    });
+    return;
+  }
+  if (result?.status === "granted") {
     toast({
       title: "Your limits are reset",
-      description: grantedMessage(formatExactReset(granted.resets_at)),
+      description: grantedMessage(formatExactReset(result.resets_at)),
     });
     await refreshUsage();
     return;
   }
   toast({
     title: "Confirming your payment",
-    description:
-      "Your limits reset as soon as the payment goes through. If it didn’t, nothing was charged.",
+    description: "We’re still checking your payment and usage reset.",
   });
   await refreshUsage();
   for (let refresh = 0; refresh < LATE_REFRESHES; refresh += 1) {

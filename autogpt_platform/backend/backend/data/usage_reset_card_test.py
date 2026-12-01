@@ -10,7 +10,11 @@ from redis.exceptions import RedisError
 
 from backend.data import usage_reset, usage_reset_card
 from backend.data.usage_reset import ResetPurchase, announce_reset
-from backend.data.usage_reset_card import fulfill_card_reset, start_card_reset
+from backend.data.usage_reset_card import (
+    card_reset_outcome,
+    fulfill_card_reset,
+    start_card_reset,
+)
 
 NOW = 1_793_824_256
 TAKEN = UniqueViolationError({"user_facing_error": {"meta": {"target": ["x"]}}})
@@ -116,17 +120,14 @@ async def test_a_paid_reset_that_cannot_be_numbered_is_an_error_stripe_retries(
 
 
 @pytest.mark.asyncio
-async def test_a_paid_reset_with_no_window_to_go_in_is_an_error_not_a_loss(
-    table: MagicMock, monkeypatch: pytest.MonkeyPatch
+async def test_a_paid_reset_with_no_clock_is_logged_and_stays_pending(
+    table: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
-    """Paid for, but the account has no clock to place it on: raising makes
-    Stripe deliver the event again and leaves the purchase pending and
-    visible, instead of answering 200 and dropping it."""
     monkeypatch.setattr(usage_reset_card, "get_usage_activation_state", _on_max())
     monkeypatch.setattr(usage_reset_card, "clock_from_state", lambda *_: None)
 
-    with pytest.raises(RuntimeError):
-        await fulfill_card_reset("cs_test_1", NOW)
+    assert await card_reset_outcome("cs_test_1", NOW) == (None, "clock_unavailable")
+    assert "billing clock is unavailable" in caplog.text
 
     # Only the payment's intent was noted; the purchase is still pending.
     assert [call.kwargs["data"] for call in table.update_many.await_args_list] == [

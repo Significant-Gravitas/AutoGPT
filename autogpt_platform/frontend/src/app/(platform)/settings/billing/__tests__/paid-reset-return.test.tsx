@@ -53,7 +53,9 @@ function Returning() {
   return null;
 }
 
-function onConfirm(answers: Array<"granted" | "pending" | "error">) {
+function onConfirm(
+  answers: Array<"granted" | "pending" | "refund_due" | "error">,
+) {
   const seen = { sessions: [] as string[], usageReads: 0 };
   server.use(
     http.post("*/api/chat/usage/paid-reset/confirm", async ({ request }) => {
@@ -129,6 +131,27 @@ describe("returning from paying for a usage reset by card", () => {
     await waitFor(() => expect(seen.usageReads).toBeGreaterThanOrEqual(5));
     // The asking itself ended at four tries.
     expect(seen.sessions).toHaveLength(4);
+  });
+
+  it("tells a charged customer that the reset needs a refund", async () => {
+    const seen = onConfirm(["refund_due"]);
+    mockSearchParams.current = new URLSearchParams({
+      usage_reset: "success",
+      session_id: "cs_test_refund_due",
+    });
+
+    render(<Returning />);
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Your payment needs a refund",
+          description: expect.stringContaining("Your card was charged"),
+        }),
+      ),
+    );
+    expect(titles()).toEqual(["Your payment needs a refund"]);
+    expect(seen.sessions).toEqual(["cs_test_refund_due"]);
   });
 
   it("confirms nothing after a cancelled payment", async () => {

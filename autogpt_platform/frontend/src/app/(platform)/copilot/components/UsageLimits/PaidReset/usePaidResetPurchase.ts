@@ -16,6 +16,7 @@ import {
   grantedMessage,
   isOfferStale,
   newPurchaseKey,
+  purchaseRefusal,
   rememberReturnPath,
 } from "./helpers";
 
@@ -29,7 +30,7 @@ interface Args {
   goToCheckout?: (url: string) => void;
 }
 
-type Outcome = "bought" | "checkout" | "refused" | "failed";
+type Outcome = "bought" | "checkout" | "refund_due" | "refused" | "failed";
 
 function leaveForCheckout(url: string) {
   window.location.assign(url);
@@ -62,6 +63,8 @@ async function attemptPurchase(
       description: describePurchaseFailure(error),
       variant: "destructive",
     });
+    if (purchaseRefusal(error)?.code === "refund_due")
+      return "refund_due" satisfies Outcome;
     return (
       // Refused: the dialog's offer is stale. Anything else (the network,
       // a server error) may be retried as it stands, with the same key.
@@ -118,11 +121,12 @@ export function usePaidResetPurchase({
       queryKey: getGetV2GetCopilotUsageQueryKey(),
     });
     if (outcome === "refused") return;
+    setPurchaseKey(newPurchaseKey());
+    if (outcome === "refund_due") return;
     // Credits may have paid for it: the balance shown elsewhere is stale too.
     void queryClient.invalidateQueries({
       queryKey: getGetV1GetUserCreditsQueryKey(),
     });
-    setPurchaseKey(newPurchaseKey());
     if (onBought) onBought();
   }
 

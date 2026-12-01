@@ -50,7 +50,11 @@ from backend.data.usage_reset import (
     buy_reset_with_credits,
     find_reset_purchase,
 )
-from backend.data.usage_reset_card import CheckoutUnsettled, start_card_reset
+from backend.data.usage_reset_card import (
+    CheckoutRefundDue,
+    CheckoutUnsettled,
+    start_card_reset,
+)
 from backend.data.usage_reset_settlement import settle_card_reset
 from backend.util import posthog_client
 from backend.util.exceptions import InsufficientBalanceError
@@ -71,6 +75,7 @@ RefusalReason = Literal[
     "price_changed",
     "payment_changed",
     "window_changed",
+    "refund_due",
 ]
 _REFUSALS: dict[RefusalReason, str] = {
     "not_live": "A usage reset isn't available for this account.",
@@ -82,14 +87,15 @@ _REFUSALS: dict[RefusalReason, str] = {
     "offer and try again.",
     "window_changed": "Your usage window has just changed. Check your usage "
     "and try again.",
+    "refund_due": "Your card was charged for this reset, but your limits weren’t reset. "
+    "Contact support about your refund.",
 }
 
 
 _RESPONSES: dict[int | str, dict[str, str]] = {
     409: {
-        "description": "A reset can't be bought now (no limit is reached, the "
-        "weekly reset is minutes away, the plan has none), or its price is no "
-        "longer the one shown; nothing was charged"
+        "description": "The offer changed, a reset cannot be bought now, or an "
+        "earlier payment for this purchase needs a refund."
     },
     503: {
         "description": "Usage limits can't be read, or the card checkout "
@@ -114,6 +120,8 @@ async def buy_usage_reset(
     if not settings.config.enable_credit or not await billing_clock_live(now):
         _refuse(user_id, "not_live")
     earlier = await find_reset_purchase(user_id, request.purchase_key)
+    if earlier is not None and earlier.status == "refund_due":
+        _refuse(user_id, "refund_due", earlier.tier)
     try:
         daily, weekly, tier = await get_global_rate_limits(
             user_id,
@@ -132,6 +140,8 @@ async def buy_usage_reset(
         # This key may have bought its reset in another request a moment
         # ago, which is why nothing is limited now: answer with it.
         bought_meanwhile = await find_reset_purchase(user_id, request.purchase_key)
+        if bought_meanwhile is not None and bought_meanwhile.status == "refund_due":
+            _refuse(user_id, "refund_due", bought_meanwhile.tier)
         if bought_meanwhile is not None and bought_meanwhile.status == "granted":
             usage = await _usage_now(user_id, daily, weekly, tier)
             return _granted(bought_meanwhile, 0, usage)
@@ -188,6 +198,8 @@ async def confirm_usage_reset(
     if Stripe says the payment went through and its webhook hasn't yet."""
     settled = await settle_card_reset(request.session_id, user_id=user_id)
     purchase = settled.purchase
+    if settled.ungranted == "plan_changed":
+        return UsageResetConfirmResponse(status="refund_due")
     if purchase is None:
         return UsageResetConfirmResponse(status="pending")
     try:
@@ -276,6 +288,8 @@ async def _pay_by_card(
             price_credits=status.reset_price,
             now=now,
         )
+    except CheckoutRefundDue:
+        _refuse(user_id, "refund_due", status.tier.value)
     except (stripe.StripeError, CheckoutUnsettled) as error:
         # Nothing was charged by this request. The same key can be sent
         # again: it resumes this purchase rather than starting another.

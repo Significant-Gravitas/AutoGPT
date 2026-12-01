@@ -388,7 +388,7 @@ model UsageReset {
   priceCredits            Int
   // "credits" | "card"
   paidWith                String
-  // "pending" (a card payment Stripe hasn't confirmed) | "granted"
+  // "pending" (card reset awaiting settlement) | "granted" | "refund_due"
   status                  String
   stripeCheckoutSessionId String? @unique
   stripePaymentIntentId   String? @unique
