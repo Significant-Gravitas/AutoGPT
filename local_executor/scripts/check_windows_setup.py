@@ -82,7 +82,6 @@ from check_standalone import (
     hostile_environment,
     read_json,
     run,
-    running_from,
     sha256,
     starts_at_login,
     unpack,
@@ -353,9 +352,19 @@ class App:
     def environment(self, source: str | None) -> dict[str, str]:
         return dict(self.env, AUTOGPT_SHIM_UPDATE_SOURCE=source or str(self.nowhere))
 
+    def new_audit_log(self) -> None:
+        """Take the daemon's audit log away, so that the next daemon
+        starts a new one. The check's keyring keeps nothing, the audit
+        log's key among it: a daemon that found a log signed with a key
+        it can't get back would stop, and the tray would say that a
+        setting keeps AutoGPT from starting."""
+        with contextlib.suppress(OSError):
+            (self.logs / "audit.log").unlink()
+
     def start(self, source: str | None) -> subprocess.Popen[bytes]:
         """Start the tray program as a person's sign-in starts it, looking
         for updates at `source`."""
+        self.new_audit_log()
         return subprocess.Popen(
             [str(self.tray), *self.platform],
             env=self.environment(source),
@@ -390,11 +399,33 @@ class App:
         asked = ends([str(self.tray), "--quit"], env=self.env, cwd=self.work, seconds=90)
         return asked == 0 and self.nothing_runs()
 
-    def running(self) -> list[str]:
-        return running_from(self.root, env=dict(os.environ))
+    def running(self) -> list[str] | None:
+        """The programs of the install that are running, or None when
+        Windows couldn't be asked. (Asked from a folder that is still
+        there once the install is gone, and with no console window, which
+        the check would take for the app's.)"""
+        quoted = str(self.root).replace("'", "''")
+        asked = run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+                f"$_.ExecutablePath.StartsWith('{quoted}\\', 'OrdinalIgnoreCase') }} | "
+                'ForEach-Object { "$($_.Name) $($_.ProcessId)" }',
+            ],
+            env=dict(os.environ),
+            cwd=self.work,
+            no_window=True,
+        )
+        if asked.returncode != 0:
+            print(f"note  the running programs could not be listed: {asked.stderr[-300:]!r}")
+            return None
+        return sorted(line.strip() for line in asked.stdout.splitlines() if line.strip())
 
     def nothing_runs(self, seconds: float = 30) -> bool:
-        return until(lambda: not self.running(), seconds)
+        return until(lambda: self.running() == [], seconds)
 
     def new_log_lines(self) -> list[str]:
         """What the tray program wrote to its log since this was last
@@ -423,7 +454,9 @@ class App:
         return folders[0] if len(folders) == 1 else None
 
     def shim_command(self, *command: str) -> subprocess.CompletedProcess[str]:
-        return run([str(self.shim), *self.platform, *command], env=self.env, cwd=self.work)
+        return run(
+            [str(self.shim), *self.platform, *command], env=self.env, cwd=self.work, no_window=True
+        )
 
 
 class InUse:
@@ -742,6 +775,18 @@ def restarted_as(app: App, was: int | None, version: str) -> bool:
     return until(there, PATIENCE)
 
 
+def goes_in(app: App, running: subprocess.Popen[bytes], version: str) -> bool:
+    """Wait for the app that runs to end for an update, and for the
+    updater to start it again as `version`. Between the two, the daemon
+    that is about to start is given a new audit log (App.new_audit_log)."""
+    try:
+        ended: int | None = running.wait(PATIENCE)
+    except subprocess.TimeoutExpired:
+        ended = None
+    app.new_audit_log()
+    return ended == 0 and restarted_as(app, running.pid, version)
+
+
 def check_in_place(app: App, releases: Releases, number: int, what: str) -> None:
     """The app is version `number` now, whole."""
     version = releases.version(number)
@@ -766,20 +811,20 @@ def check_update_while_idle(app: App, releases: Releases, wanted_at_login: str) 
     paused = app.shim_command("pause")
     expect(paused.returncode == 0, f"{what}: the computer is paused first ({paused.stderr!r})")
     running = app.start(str(releases.feeds[1]))
-    was = running.pid
     expect(
-        restarted_as(app, was, releases.version(1)),
-        f"{what}: the app fetches the next version, puts it in place and starts again "
-        f"({app.said()})",
+        goes_in(app, running, releases.version(1)),
+        f"{what}: the app fetches the next version, ends with 0 for the updater, and is "
+        f"started again as that version (exit {running.poll()}, {app.said()})",
     )
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        expect(running.wait(30) == 0, f"{what}: the earlier version's program ended with 0")
     check_in_place(app, releases, 1, what)
     expect(
         starts_at_login() == wanted_at_login and app.tray.is_file(),
         f"{what}: start at login still starts the app ({starts_at_login()!r})",
     )
-    expect("Resume" in app.menu(), f"{what}: the computer is still paused ({app.menu()})")
+    expect(
+        until(lambda: "Resume" in app.menu(), 30),
+        f"{what}: the computer is still paused ({app.menu()})",
+    )
     expect(
         app.logged("Updated: this is version " + releases.version(1), 30) is not None,
         f"{what}: the app's log says which version it is now",
@@ -807,10 +852,14 @@ def check_two_releases_behind(app: App, releases: Releases) -> None:
     )
     running = app.start(str(releases.feeds[3]))
     expect(
-        restarted_as(app, running.pid, releases.version(3)),
+        goes_in(app, running, releases.version(3)),
         f"{what}: the app goes from release 1 to release 3 ({app.said()})",
     )
     check_in_place(app, releases, 3, what)
+    expect(
+        app.settled(),
+        f"{what}: and is in the tray as before the update ({app.said().get('tooltip')!r})",
+    )
     expect(app.quit(), f"{what}: the app quits when asked ({app.running()})")
 
 
@@ -832,6 +881,9 @@ def check_update_held_while_in_use(app: App, releases: Releases) -> None:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        # A console program: with no console of the check's to share, it
+        # would be given a window of its own.
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
     app.watch.allowed.add(holder.pid)
     running = app.start(str(releases.feeds[4]))
@@ -857,7 +909,7 @@ def check_update_held_while_in_use(app: App, releases: Releases) -> None:
         )
         in_use.free()
         expect(
-            restarted_as(app, running.pid, releases.version(4)),
+            goes_in(app, running, releases.version(4)),
             f"{what}: once the chat is done, the update goes in and the app starts again "
             f"({app.said()})",
         )
@@ -912,9 +964,15 @@ def check_update_at_the_next_start(app: App, releases: Releases) -> None:
         first == 0,
         f"{what}: the next start hands the update over and ends at once (exit {first})",
     )
+    app.new_audit_log()
     expect(
         restarted_as(app, again.pid, releases.version(5)),
         f"{what}: and the app comes up as the new version ({app.said()})",
+    )
+    expect(
+        app.settled(),
+        f"{what}: in the tray, as a start with nothing to put in place "
+        f"({app.said().get('tooltip')!r})",
     )
     lines = app.new_log_lines()
     handed = [index for index, line in enumerate(lines) if "which was fetched earlier" in line]
@@ -935,7 +993,7 @@ def check_removal(app: App) -> None:
         str(app.root / "Update.exe") in command and "--uninstall" in command,
         f"{what}: Windows is given the install's own command for it ({command!r})",
     )
-    expect(bool(app.running()), f"{what}: the app is running when it is removed")
+    expect(bool(app.running()), f"{what}: the app is running when it is removed ({app.running()})")
     expect(starts_at_login() is not None, f"{what}: and starts at login")
     if not command:
         return
@@ -1023,6 +1081,7 @@ def main() -> None:
         ["schtasks", "/Query", "/TN", build_check.AUTOSTART_TASK],
         env=dict(os.environ),
         cwd=archive.parent,
+        no_window=True,
     )
     clear = not root.exists() and not listed() and task.returncode != 0
     expect(
