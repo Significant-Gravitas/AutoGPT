@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -406,6 +407,58 @@ def test_the_build_holds_what_the_package_needs() -> None:
     for requirement in requirements:
         name = re.match(r"[A-Za-z0-9._-]+", requirement)
         assert name and name.group(0).lower() in _locked_names(), requirement
+
+
+def test_the_builds_notices_hold_the_licence_of_what_makes_the_programs(tmp_path: Path) -> None:
+    """PyInstaller's bootloader is the start of every program it writes,
+    and nothing the shim imports names PyInstaller, so its licence text
+    was not among the notices. It is collected by name, and alone: what
+    PyInstaller needs to run is no part of a build."""
+    build = _build_script()
+    assert build.BUILD_TOOLS == ("pyinstaller",)
+    assert "pyinstaller" in _locked_names(), "the build pins it"
+
+    # The environment's own report, with a package this environment holds
+    # standing in for the build tool: its text, and none of what it needs.
+    answer = subprocess.run(
+        [sys.executable, "-I", "-c", build._DESCRIBE, "only:pytest"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    licences = json.loads(answer.stdout)["licences"]
+    packages = {name.rsplit("-", 1)[0] for name in licences}
+    assert "pytest" in packages and not packages & {"pluggy", "iniconfig"}
+    (texts,) = (files for name, files in licences.items() if name.startswith("pytest-"))
+    assert texts and all(Path(text).is_file() for text in texts)
+
+    # One that isn't there stops the build, where it would be left out.
+    missing = subprocess.run(
+        [sys.executable, "-I", "-c", build._DESCRIBE, "only:no-such-build-tool"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert missing.returncode != 0 and "PackageNotFoundError" in missing.stderr
+
+
+def test_the_build_asks_for_the_build_tools_licence_on_every_os(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    build = _build_script()
+    asked: list[list[str]] = []
+
+    def run(command: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+        asked.append(command)
+        return subprocess.CompletedProcess(command, 0, '{"version": "0", "licences": {}}', "")
+
+    monkeypatch.setattr(build.subprocess, "run", run)
+    for system in ("linux", "darwin", "win32"):
+        monkeypatch.setattr(build.sys, "platform", system)
+        build.describe(Path("python"))
+
+    assert [command[-1] for command in asked] == ["only:pyinstaller"] * 3
+    assert "velopack" in asked[2] and "only:velopack" not in asked[2]
 
 
 def test_the_macos_build_holds_the_frameworks_computer_use_calls() -> None:

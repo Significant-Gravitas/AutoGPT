@@ -22,6 +22,17 @@ release ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
 - `standalone/notices/` — the licence text of each package whose wheel
   ships none (cua-driver, two of pyobjc's, Velopack's), by name and
   version. A build stops for a package with neither.
+- PyInstaller, which makes the build, leaves a part of itself in every
+  program: its bootloader at the start, its loader and its run-time
+  hooks inside. Its licence is the GPL, version 2 or later, with an
+  exception for exactly that part ("unlimited permission to link or
+  embed compiled bootloader and related files into combinations with
+  other programs, and to distribute those combinations without any
+  restriction coming from the use of those files"), and Apache 2.0 for
+  the run-time hooks. Its wheel ships the text (`COPYING.txt`), which
+  the build puts among the licences as `licenses/pyinstaller-<version>/`
+  (`BUILD_TOOLS` in `scripts/build_standalone.py`). A new version of
+  PyInstaller needs that text read again.
 - `standalone/tools.in` and `tools.txt` — uv, which makes the build's
   environment, pinned the same way.
 - `standalone/vpk.txt` — `vpk`, Velopack's packer, which makes the Windows
