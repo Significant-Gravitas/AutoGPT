@@ -24,7 +24,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -492,18 +493,68 @@ _LINUX_MACHINE_ID_FILES: tuple[str, ...] = ("/etc/machine-id", "/var/lib/dbus/ma
 
 # How a read of the identifier fails where there is none to read, or none
 # for this account: the same at every start.
-_NOT_THERE_OR_NOT_OURS = (
-    FileNotFoundError,
-    NotADirectoryError,
-    IsADirectoryError,
-    PermissionError,
-)
+_NOT_THERE = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
+_NOT_THERE_OR_NOT_OURS = (*_NOT_THERE, PermissionError)
 
 
 class MachineIdentifierUnreadable(Exception):
     """The operating system has an identifier, and this read of it failed
     or ran out of time. Not the same as having none: the next read may well
     give it."""
+
+
+@dataclass(frozen=True)
+class MachineIdentifierFile:
+    """One of the files Linux keeps its identifier in, as a read found it."""
+
+    path: str
+    # What it holds, without the space around it. None when the file is
+    # there and this account may not read it.
+    content: str | None
+    # Its inode, when it was last written (in nanoseconds) and its size:
+    # what a change of its permissions leaves as it was, and writing it
+    # again or putting another file in its place doesn't. None when the
+    # system won't say.
+    written: tuple[int, int, int] | None
+
+
+def _as_written(status: Callable[[], os.stat_result]) -> tuple[int, int, int] | None:
+    try:
+        found = status()
+    except (OSError, ValueError):
+        return None
+    return found.st_ino, found.st_mtime_ns, found.st_size
+
+
+def machine_identifier_files() -> Iterator[MachineIdentifierFile]:
+    """Each file Linux keeps its identifier in that is there, in the order
+    the identifier is looked for in them (os_machine_identifier), read as
+    it is come to. None on macOS and Windows, whose identifiers aren't in
+    files.
+
+    One that this account may not read is given too, without its content:
+    that it is there, and what stat says of it, is how a later start tells
+    the file it read from one it never could (machine_identity). OSError
+    for a read that fails any other way than by the file not being there."""
+    if detect_platform() not in ("linux", "wsl2"):
+        return
+    for candidate in _LINUX_MACHINE_ID_FILES:
+        content: str | None
+        try:
+            with open(candidate, encoding="utf-8") as f:
+                # What stat says, on either side of the read. A file written
+                # again in between has no answer: what was read and what
+                # stat says after it would be of two different writes.
+                before = _as_written(lambda: os.fstat(f.fileno()))
+                content = f.read().strip()
+                written = _as_written(lambda: os.fstat(f.fileno()))
+                if written != before:
+                    written = None
+        except PermissionError:
+            content, written = None, _as_written(lambda: os.stat(candidate))
+        except (*_NOT_THERE, UnicodeDecodeError):
+            continue
+        yield MachineIdentifierFile(candidate, content, written)
 
 
 @lru_cache(maxsize=1)
@@ -525,7 +576,11 @@ def os_machine_identifier() -> str | None:
     and Windows, a file or a registry value that isn't there, or that this
     account may not read, stays that way from one start to the next: that
     is None, the same answer each time and so the same ID. Any other
-    failure of the read (an I/O error, say) is one read failing."""
+    failure of the read (an I/O error, say) is one read failing.
+
+    A Linux file that this account could read at an earlier start and may
+    not read now is None here as well. The start that finds it so keeps
+    the ID the earlier one had (machine_identity.own_machine_id)."""
     plat = detect_platform()
     if plat == "darwin":
         try:
@@ -549,14 +604,9 @@ def os_machine_identifier() -> str | None:
         return None
     try:
         if plat in ("linux", "wsl2"):
-            for candidate in _LINUX_MACHINE_ID_FILES:
-                try:
-                    with open(candidate, encoding="utf-8") as f:
-                        val = f.read().strip()
-                except (*_NOT_THERE_OR_NOT_OURS, UnicodeDecodeError):
-                    continue
-                if val:
-                    return val
+            for file in machine_identifier_files():
+                if file.content:
+                    return file.content
         elif plat == "windows":
             import winreg  # type: ignore[import-not-found]
 
@@ -748,6 +798,8 @@ __all__ = [
     "detect_arch",
     "detect_capabilities",
     "os_machine_identifier",
+    "machine_identifier_files",
+    "MachineIdentifierFile",
     "MachineIdentifierUnreadable",
     "detect_platform",
     "is_case_insensitive_fs",

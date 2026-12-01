@@ -5,7 +5,7 @@ import { PublishAgentModal } from "@/components/contextual/PublishAgentModal/Pub
 import { Breadcrumbs } from "@/components/molecules/Breadcrumbs/Breadcrumbs";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { AgentVersionChangelog } from "./components/AgentVersionChangelog";
 import { AgentSettingsModal } from "./components/modals/AgentSettingsModal/AgentSettingsModal";
 import { RunAgentModal } from "./components/modals/RunAgentModal/RunAgentModal";
@@ -58,7 +58,6 @@ export function NewAgentLibraryView() {
     handleCountsChange,
     handleClearSelectedRun,
     handleItemDeleted,
-    handleScheduleDeleted,
     onRunInitiated,
     onTriggerSetup,
     onScheduleCreated,
@@ -84,12 +83,6 @@ export function NewAgentLibraryView() {
     () => splitPresetInputs(activeTemplate?.inputs),
     [activeTemplate?.inputs],
   );
-
-  useEffect(() => {
-    if (agent) {
-      document.title = `${agent.name} - Library - AutoGPT Platform`;
-    }
-  }, [agent]);
 
   function renderMarketplaceUpdateBanner() {
     return (
@@ -293,7 +286,6 @@ export function NewAgentLibraryView() {
             onSelectRun={handleSelectRun}
             onClearSelectedRun={handleClearSelectedRun}
             onItemDeleted={handleItemDeleted}
-            onScheduleDeleted={handleScheduleDeleted}
             onTabChange={setActiveTab}
             onCountsChange={handleCountsChange}
           />
@@ -304,7 +296,7 @@ export function NewAgentLibraryView() {
             <SelectedScheduleView
               agent={agent}
               scheduleId={activeItemId}
-              onScheduleDeleted={handleScheduleDeleted}
+              onScheduleDeleted={handleItemDeleted}
               onSelectRun={(id) => handleSelectRun(id, "runs")}
               banner={renderMarketplaceUpdateBanner()}
             />
