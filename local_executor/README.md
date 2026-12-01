@@ -259,9 +259,10 @@ holds under that name with your system's own tool: Keychain Access on macOS,
 Credential Manager on Windows, and on Linux whichever app shows your keyring
 (Passwords and Keys, KWallet Manager). On Windows there can be several
 entries: `autogpt-local-executor`, and one or more whose names end with
-`@autogpt-local-executor` (a sign-in that was not revoked is one of
-those). `cmdkey /list` shows them, and `cmdkey /delete:<name>` removes
-each.
+`@autogpt-local-executor`. Which of them holds a sign-in changes as the
+shim writes to them, so delete every one:
+`cmdkey /list | findstr autogpt-local-executor` shows them, and
+`cmdkey /delete:<name>` removes each.
 
 Deleting a sign-in from the keychain removes this computer's copy of it
 and nothing else: AutoGPT goes on accepting it until it runs out, and
