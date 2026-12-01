@@ -9,6 +9,7 @@ import importlib
 import re
 import struct
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import ModuleType
@@ -188,6 +189,24 @@ def test_a_watch_that_couldnt_look_for_consoles_says_so(scripts: dict[str, Modul
         pass
 
     assert isinstance(watch.failed, OSError) and watch.appeared == {}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="calls into Windows")
+def test_windows_that_couldnt_be_listed_are_an_error_and_not_none(
+    scripts: dict[str, ModuleType],
+) -> None:
+    """`EnumWindows` says it failed by what it returns, and raises nothing:
+    the list came back empty, and the watch took that for no console."""
+    check = scripts["check_standalone"]
+
+    class NoList:
+        def EnumWindows(self, *_arguments: object) -> int:
+            return 0
+
+    with pytest.raises(OSError):
+        check.console_windows(NoList())
+    # And the real call lists them, with or without a console among them.
+    assert isinstance(check.console_windows(), dict)
 
 
 def test_the_check_takes_no_answer_about_what_still_runs_for_none(

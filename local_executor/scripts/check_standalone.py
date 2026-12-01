@@ -698,12 +698,13 @@ def subsystem(file: Path) -> int:
     return kind
 
 
-def console_windows() -> dict[int, str]:
+def console_windows(user32: Any = None) -> dict[int, str]:
     """Every console window there is to see on this desktop, by its handle,
-    with the kind of window it is."""
+    with the kind of window it is. An error when Windows couldn't list its
+    windows: that is no answer, and must not read as "none"."""
     import ctypes
 
-    user32 = ctypes.WinDLL("user32")
+    user32 = user32 or ctypes.WinDLL("user32", use_last_error=True)
     found: dict[int, str] = {}
 
     def look(window: int, _unused: int) -> bool:
@@ -714,7 +715,8 @@ def console_windows() -> dict[int, str]:
         return True
 
     each = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    user32.EnumWindows(each(look), None)
+    if not user32.EnumWindows(each(look), None):
+        raise ctypes.WinError(ctypes.get_last_error())
     return found
 
 
