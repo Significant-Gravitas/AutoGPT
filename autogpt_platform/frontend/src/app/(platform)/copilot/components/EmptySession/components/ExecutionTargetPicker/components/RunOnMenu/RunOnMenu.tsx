@@ -86,7 +86,7 @@ export function RunOnMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="w-72 max-w-[calc(100vw-2rem)]"
+        className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto"
       >
         <DropdownMenuLabel>
           <Text variant="small" weight="medium" tone="muted" as="span">
