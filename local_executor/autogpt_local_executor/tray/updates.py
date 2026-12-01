@@ -99,6 +99,11 @@ def _order(version: str) -> tuple[Any, ...] | None:
     return (int(found[1]), int(found[2]), int(found[3]), 0 if early else 1, early)
 
 
+def is_version(text: str) -> bool:
+    """Whether `text` is a version, as Velopack writes one."""
+    return _order(text) is not None
+
+
 def newer(version: str, than: str) -> bool:
     """Whether `version` is a later one than `than`. False when either is
     not a version: what can't be told to be newer is not put in place."""
@@ -421,6 +426,7 @@ __all__ = [
     "Updates",
     "Velopack",
     "installed",
+    "is_version",
     "newer",
     "source_of",
 ]

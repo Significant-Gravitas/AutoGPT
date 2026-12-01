@@ -55,33 +55,95 @@ def own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ["--quit"],
         ["--config", "--veloapp-install"],
         ["veloapp-install", "0.12.1"],
+        # A moment's name with no version after it, or with something that
+        # is none: not how Velopack starts the program.
+        ["--veloapp-uninstall"],
+        ["--veloapp-install"],
+        ["--veloapp-uninstall", ""],
+        ["--veloapp-uninstall", "now"],
+        ["--veloapp-uninstall", "--quit"],
+        ["--veloapp-uninstall", "--platform-url", "https://autogpt.example.test"],
+        ["--veloapp-install", "1.2"],
+        ["--veloapp-something-new"],
+        # After the tray's own options.
+        ["--platform-url", "https://autogpt.example.test", "--veloapp-uninstall", "0.12.1"],
     ],
 )
-def test_a_start_of_the_trays_own_is_not_answered_here(arguments: list[str], own: Path) -> None:
-    assert hooks.answer(arguments) is None
-    assert not own.exists()
+def test_a_start_that_is_not_velopacks_is_not_answered_here(
+    arguments: list[str], own: Path
+) -> None:
+    """It is the tray's own start, which refuses an option it doesn't
+    know. Nothing is removed, and nothing noted."""
+    removed: list[bool] = []
+
+    assert hooks.answer(arguments, remove=lambda: removed.append(True)) is None
+    assert removed == [] and not own.exists()
+
+
+@pytest.mark.parametrize("version", ["0.12.1", "0.0.1-dev.42", "1.0.0-rc.1+build.5"])
+@pytest.mark.parametrize(
+    "moment",
+    [hooks.AFTER_INSTALL, hooks.BEFORE_UPDATE, hooks.AFTER_UPDATE, hooks.BEFORE_REMOVAL],
+)
+def test_each_of_velopacks_starts_ends_with_0(moment: str, version: str, own: Path) -> None:
+    """Setup tells a person that the install went wrong for any other
+    code."""
+    removed: list[bool] = []
+
+    assert hooks.answer([moment, version], remove=lambda: removed.append(True)) == 0
+    assert removed == ([True] if moment == hooks.BEFORE_REMOVAL else [])
+    assert (own / hooks.FIRST_START).exists() is (moment == hooks.AFTER_INSTALL)
 
 
 @pytest.mark.parametrize(
     "moment",
     [
-        hooks.AFTER_INSTALL,
-        hooks.BEFORE_UPDATE,
-        hooks.AFTER_UPDATE,
-        hooks.BEFORE_REMOVAL,
-        # As Velopack compares them: without regard to case.
-        "--VeloApp-Updated",
         # One a later Velopack might add, which this version knows nothing of.
         "--veloapp-something-new",
+        # Not as Velopack spells the four: what they do is not done.
+        "--VeloApp-Uninstall",
+        "--VELOAPP-INSTALL",
+        "--veloapp-uninstall-",
+        "--veloapp-uninstalled",
+        "--veloapp-",
     ],
 )
-def test_each_of_velopacks_starts_ends_with_0(moment: str, own: Path) -> None:
-    """Setup tells a person that the install went wrong for any other
-    code."""
+def test_any_other_name_of_that_kind_is_answered_with_nothing_done(
+    moment: str, own: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A tray that came up in the middle of an update would be ended by
+    the updater a moment later."""
     removed: list[bool] = []
+    caplog.set_level(logging.INFO)
 
     assert hooks.answer([moment, "0.12.1"], remove=lambda: removed.append(True)) == 0
-    assert removed == ([True] if moment == hooks.BEFORE_REMOVAL else [])
+
+    assert removed == [] and not (own / hooks.FIRST_START).exists()
+    assert f"{moment} is no moment this version knows: nothing is done" in caplog.text
+
+
+def test_the_name_of_the_removal_alone_removes_nothing(
+    own: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`autogpt-tray.exe --veloapp-uninstall`, typed at a terminal: the
+    tray's own start, which knows no such option and ends there. (It used
+    to take the start-at-login entry, the sign-ins and the app's state.)"""
+    removed: list[bool] = []
+    monkeypatch.setattr(hooks, "remove_from_this_account", lambda: removed.append(True))
+
+    def never(*_given: Any, **_options: Any) -> Any:
+        raise AssertionError("the tray's own start went on")
+
+    for name in ("_shell", "Tray", "load_config"):
+        monkeypatch.setattr(app, name, never)
+    monkeypatch.setattr(local_state, "take_lock", never)
+
+    for arguments in (["--veloapp-uninstall"], ["--veloapp-install"], ["--veloapp-uninstall", "x"]):
+        with pytest.raises(SystemExit) as refused:
+            app.main(arguments)
+        assert refused.value.code == 2
+
+    assert removed == [] and not own.exists()
 
 
 def test_the_four_moments_are_the_ones_velopack_names() -> None:

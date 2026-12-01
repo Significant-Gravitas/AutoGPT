@@ -11,6 +11,11 @@ shows no window, starts no daemon, and always ends with 0, since Setup
 tells a person that the install went wrong for any other code. Velopack
 ends one that takes too long (HOOK_SECONDS).
 
+A start is one of those four only by its exact name with a version after
+it, which is how Velopack makes them. What one of them does is not to be
+had by a spelling near it, or by the name alone: removal takes the
+sign-ins and the app's state with it.
+
 - After an install, a note is left that the next start is the first
   (FIRST_START). Setup starts the app itself when a person opened it, and
   says so in the app's environment, but a Setup run with `--silent` starts
@@ -77,19 +82,31 @@ def answer(arguments: Sequence[str], *, remove: Callable[[], None] | None = None
     """Do what a start of Velopack's own asks, and say what the program
     ends with: 0. None for any other start, which is the tray's own.
 
-    A moment this version knows nothing of is answered the same way, with
-    nothing done: a tray that came up in the middle of an update would be
-    ended by the updater a moment later."""
-    if not arguments or not arguments[0].lower().startswith(PREFIX):
+    A start of Velopack's is `--veloapp-<moment>` and then a version. What
+    a moment asks is done only for one of the four names, spelled exactly
+    as Velopack spells it: `--veloapp-uninstall` alone, or under another
+    spelling, removes nothing. Any other `--veloapp-` name with a version
+    after it is a moment this version knows nothing of (one a later
+    Velopack adds), and is answered the same way with nothing done: a tray
+    that came up in the middle of an update would be ended by the updater
+    a moment later. Anything else is no start of Velopack's, and goes to
+    the tray's own start, which refuses an option it doesn't know."""
+    if len(arguments) < 2 or not arguments[0].lower().startswith(PREFIX):
         return None
-    moment = arguments[0].lower()
+    from .updates import is_version
+
+    moment, version = arguments[0], arguments[1]
+    if not is_version(version):
+        return None
     try:
         _log_to_the_trays_file()
-        logger.info("Started for %s", " ".join(arguments[:2]))
+        logger.info("Started for %s %s", moment, version)
         if moment == AFTER_INSTALL:
             note_first_start(_own())
         elif moment == BEFORE_REMOVAL:
             (remove or remove_from_this_account)()
+        elif moment not in HOOK_SECONDS:
+            logger.info("%s is no moment this version knows: nothing is done", moment)
     except Exception:
         # Nothing of this may fail an install or stop a removal.
         logger.exception("Could not finish what %s asks", moment)
