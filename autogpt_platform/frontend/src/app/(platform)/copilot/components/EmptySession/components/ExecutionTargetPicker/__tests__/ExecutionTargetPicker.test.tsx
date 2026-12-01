@@ -49,7 +49,7 @@ describe("ExecutionTargetPicker", () => {
     vi.restoreAllMocks();
   });
 
-  it("defaults to Cloud and selects Local PC with the keyboard", async () => {
+  it("defaults to Cloud and chooses a computer with the keyboard", async () => {
     const user = userEvent.setup();
     mockMachines();
     server.use(
@@ -68,25 +68,28 @@ describe("ExecutionTargetPicker", () => {
 
     render(<ExecutionTargetPicker />);
 
-    const trigger = screen.getByRole("button", {
-      name: "Execution target: Cloud",
-    });
+    const trigger = screen.getByRole("button", { name: "Run on: Cloud" });
     trigger.focus();
     await user.keyboard("{Enter}");
-    const localOption = await screen.findByRole("menuitemradio", {
-      name: /Local PC/i,
-    });
-    localOption.focus();
+    const cloud = await screen.findByRole("menuitemradio", { name: "Cloud" });
+    await waitFor(() => expect(document.activeElement).toBe(cloud));
+    // Down to the computer, which the menu lists once the check is back.
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" });
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitemradio", { name: "Workstation, Windows" }),
+    );
     await user.keyboard("{Enter}");
 
     expect(
       await screen.findByRole("dialog", {
-        name: /Choose a Folder on Your Local PC/i,
+        name: "Choose a Folder on Workstation",
       }),
     ).toBeDefined();
-    expect(useCopilotUIStore.getState().newChatExecutionTarget.kind).toBe(
-      "local",
-    );
+    expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
+      kind: "local",
+      machineID: "machine-1",
+    });
   });
 
   it("browses remote folders and requires explicit folder confirmation", async () => {
@@ -352,9 +355,11 @@ describe("ExecutionTargetPicker", () => {
     mockMachines([]);
 
     render(<ExecutionTargetPicker />);
-    await chooseLocalPC(user);
+    await openTheSetupSteps(user);
 
-    expect(await screen.findByText("Connect a Computer")).toBeDefined();
+    expect(
+      screen.getByRole("region", { name: "Connect a Computer" }),
+    ).toBeDefined();
     const origin = window.location.origin;
     expect(screen.getByText("macOS or Linux")).toBeDefined();
     expect(
@@ -397,7 +402,7 @@ describe("ExecutionTargetPicker", () => {
     );
 
     render(<ExecutionTargetPicker />);
-    await chooseLocalPC(user);
+    await openTheSetupSteps(user);
 
     expect(
       await screen.findByText(
@@ -420,7 +425,7 @@ describe("ExecutionTargetPicker", () => {
     );
 
     render(<ExecutionTargetPicker />);
-    await chooseLocalPC(user);
+    await openTheSetupSteps(user);
 
     expect(
       await screen.findByText(
@@ -447,7 +452,7 @@ describe("ExecutionTargetPicker", () => {
     mockMachines([]);
 
     render(<ExecutionTargetPicker />);
-    await chooseLocalPC(user);
+    await openTheSetupSteps(user);
 
     const waiting = await screen.findByText(
       "Waiting for a signed-in executor…",
@@ -492,7 +497,7 @@ describe("ExecutionTargetPicker", () => {
       await screen.findByRole("button", { name: "Load More Folders" }),
     );
 
-    await screen.findAllByText(/folder view changed/i);
+    await screen.findAllByText(/folders on this computer changed/i);
     expect(
       (
         screen.getByRole("button", {
@@ -536,7 +541,7 @@ describe("ExecutionTargetPicker", () => {
     await chooseLocalPC(user);
     await user.click(await screen.findByRole("button", { name: "Home" }));
 
-    await screen.findAllByText(/folder view changed/i);
+    await screen.findAllByText(/folders on this computer changed/i);
     expect(
       (
         screen.getByRole("button", {
@@ -683,7 +688,7 @@ describe("ExecutionTargetPicker", () => {
     });
     await user.click(screen.getByRole("button", { name: "Use This Folder" }));
     stale = true;
-    await user.click(screen.getByRole("button", { name: /Local folder:/ }));
+    await user.click(screen.getByRole("button", { name: /^Folder: / }));
 
     await screen.findAllByText(/computer or folder changed/i);
     expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
@@ -696,8 +701,8 @@ describe("ExecutionTargetPicker", () => {
     });
   });
 
-  it("clears a selected folder when its machine disconnects", async () => {
-    const replacement = {
+  it("keeps the chosen computer, without its folder, when it goes offline", async () => {
+    const other = {
       ...MACHINE,
       machine_id: "machine-2",
       connection_id: "connection-2",
@@ -715,42 +720,40 @@ describe("ExecutionTargetPicker", () => {
       },
       isExecutionTargetPickerOpen: true,
     });
-    mockMachines([replacement]);
-    server.use(
-      http.post(
-        "http://localhost:3000/api/proxy/api/copilot/executors/machine-2/directories",
-        () =>
-          HttpResponse.json({
-            connection_id: "connection-2",
-            browse_id: "browse-2",
-            current: null,
-            parent_ref: null,
-            entries: [],
-            next_cursor: null,
-            truncated: false,
-            expires_at: 1,
-          }),
-      ),
-    );
+    mockMachines([other]);
 
     render(<ExecutionTargetPicker />);
 
+    // Not moved to the computer that is still there: nobody chose it.
     await waitFor(() => {
       expect(useCopilotUIStore.getState().newChatExecutionTarget).toEqual({
         kind: "local",
-        machineID: "machine-2",
-        machineLabel: "Laptop",
-        connectionID: "connection-2",
+        machineID: "machine-1",
+        machineLabel: "Workstation",
+        connectionID: null,
         browseID: null,
         directoryRef: null,
         displayPath: null,
       });
     });
-    await waitFor(() => {
-      expect(useCopilotUIStore.getState().executionTargetError).toMatch(
-        /offline/i,
-      );
-    });
+    expect(
+      await screen.findByText(
+        "Workstation is offline. Reconnect it, or choose another computer under Run on.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("dialog", { name: "Choose a Folder on Workstation" }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Use This Folder" }),
+    ).toBeNull();
+    expect(
+      // Behind the dialog, which hides the page from the accessibility tree.
+      screen.getByRole("button", {
+        name: "Run on: Workstation (offline)",
+        hidden: true,
+      }),
+    ).toBeDefined();
   });
 });
 
@@ -763,17 +766,17 @@ function inASuccessColour(root: HTMLElement) {
 }
 
 async function chooseLocalPC(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Run on: Cloud" }));
   await user.click(
-    screen.getByRole("button", { name: "Execution target: Cloud" }),
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" }),
   );
+  await screen.findByRole("dialog", { name: "Choose a Folder on Workstation" });
+}
+
+async function openTheSetupSteps(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Run on: Cloud" }));
   await user.click(
-    await screen.findByRole("menuitemradio", { name: /Local PC/i }),
+    await screen.findByRole("menuitem", { name: "Connect a computer" }),
   );
-  await waitFor(() => {
-    expect(
-      screen.getByRole("dialog", {
-        name: /Choose a Folder on Your Local PC/i,
-      }),
-    ).toBeDefined();
-  });
+  await screen.findByRole("dialog", { name: "Run Chats on a Computer" });
 }
