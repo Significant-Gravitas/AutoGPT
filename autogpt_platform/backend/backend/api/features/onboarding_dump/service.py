@@ -24,6 +24,7 @@ from backend.api.features.onboarding_dump import (
     db,
     intro,
     otto_reply,
+    plan_context,
     plan_job,
     prompts,
     quality,
@@ -659,17 +660,31 @@ async def _run_plan_jobs(
     marked completed: the plan step waits on that status, so it never shows
     the unranked list. The dump stays pending until the team job settles
     too, so readers do not replace an in-flight team with a fallback.
+
+    An interview's take is read back here, from its id, so the first
+    hand-off, an owed one and a corrected re-run all plan from the interview
+    as it happened and the task the person agreed to
+    (``plan_context.read_plan_context``). These jobs alone get it; with none
+    readable they plan from *transcript* alone.
     """
     started = time.monotonic()
+    context = await plan_context.read_plan_context(user_id, recording_id)
     greeting, team = await asyncio.gather(
-        _run_greeting(user_id, recording_id, transcript),
-        _run_expert_recommendations(user_id, recording_id, transcript, wizard_context),
+        _run_greeting(user_id, recording_id, transcript, context=context),
+        _run_expert_recommendations(
+            user_id, recording_id, transcript, wizard_context, context=context
+        ),
         return_exceptions=True,
     )
     if greeting is True and team is True:
         user_role, pain_points = wizard_context
         await plan_job.store_ranked_plan(
-            user_id, recording_id, transcript, user_role, pain_points
+            user_id,
+            recording_id,
+            transcript,
+            user_role,
+            pain_points,
+            context=context,
         )
     if greeting is not True:
         return
@@ -685,7 +700,13 @@ async def _run_plan_jobs(
     )
 
 
-async def _run_greeting(user_id: str, recording_id: str, transcript: str) -> bool:
+async def _run_greeting(
+    user_id: str,
+    recording_id: str,
+    transcript: str,
+    *,
+    context: plan_context.PlanContext | None = None,
+) -> bool:
     """The greeting job: what Otto heard, and the tasks under it.
 
     Anything that escapes here has no request to report to, so it marks
@@ -695,7 +716,7 @@ async def _run_greeting(user_id: str, recording_id: str, transcript: str) -> boo
     """
     started = time.monotonic()
     try:
-        greeting, prompts = await intro.generate_intro(transcript)
+        greeting, prompts = await intro.generate_intro(transcript, context=context)
         stored = await db.store_greeting(
             user_id, recording_id, greeting, [p.model_dump() for p in prompts]
         )
@@ -806,6 +827,8 @@ async def _run_expert_recommendations(
     recording_id: str,
     transcript: str,
     wizard_context: tuple[str | None, list[str]],
+    *,
+    context: plan_context.PlanContext | None = None,
 ) -> bool:
     """The team job, run beside the greeting in ``_run_plan_jobs``.
 
@@ -822,6 +845,7 @@ async def _run_expert_recommendations(
         user_role=user_role,
         pain_points=pain_points,
         templates=await safe_templates(),
+        context=context,
     )
     logger.info(
         f"Brain dump team for user {user_id} took {time.monotonic() - started:.1f}s"

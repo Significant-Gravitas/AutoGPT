@@ -1717,8 +1717,8 @@ async def test_a_failed_team_job_still_stores_an_answer(
     """
     templates.side_effect = RuntimeError("database down")
     generate_team.side_effect = (
-        lambda transcript, *, user_role, pain_points, templates: ExpertRecommendations(
-            source="fallback"
+        lambda transcript, *, user_role, pain_points, templates, context: (
+            ExpertRecommendations(source="fallback")
         )
     )
     await start_voice_take(dumps)
@@ -2274,7 +2274,9 @@ async def test_tasks_and_team_stored_while_the_jobs_ran_stand(
     replace_plan = mocker.spy(db, "replace_plan")
     await start_voice_take(dumps)
 
-    async def settle_first(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
+    async def settle_first(
+        transcript: str, **kwargs: Any
+    ) -> tuple[str, list[SuggestedPrompt]]:
         assert dumps.row is not None
         dumps.row.suggestedPrompts = SETTLED_ROWS
         dumps.row.recommendedExperts = SETTLED_TEAM

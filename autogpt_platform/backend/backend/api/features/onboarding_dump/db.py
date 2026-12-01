@@ -99,6 +99,11 @@ _TAKE_OWNED_RESET: dict[str, Any] = {
 _CALL_TAKE = re.compile(re.escape(INTERVIEW_RECORDING_PREFIX) + r"[0-9a-f]{32}")
 
 
+def is_call_take(recording_id: str) -> bool:
+    """Whether *recording_id* names a voice call's interview take."""
+    return _CALL_TAKE.fullmatch(recording_id) is not None
+
+
 def call_take_displaces(recording_id: str, held: str, *, call_take: bool) -> bool:
     """Whether *recording_id*, a voice call's interview take (*call_take*,
     as the hand-off that makes it says), displaces the row's take *held*,

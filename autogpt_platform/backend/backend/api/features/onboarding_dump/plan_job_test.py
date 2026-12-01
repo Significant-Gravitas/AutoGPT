@@ -188,7 +188,7 @@ async def test_without_jev_the_greeting_order_is_kept_with_hinted_owners(
     await _run("Founder/CEO", ["Orders"])
 
     judge.assert_awaited_once_with(
-        TRANSCRIPT, "Founder/CEO", ["Orders"], GREETING_PROMPTS, TEAM
+        TRANSCRIPT, "Founder/CEO", ["Orders"], GREETING_PROMPTS, TEAM, context=None
     )
     assert rows.writes == 1
     assert [

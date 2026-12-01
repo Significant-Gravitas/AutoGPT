@@ -1776,7 +1776,7 @@ def test_a_plan_the_step_gave_up_on_is_what_the_trial_hires_and_home_lists(
     change neither the plan, nor who is hired, nor Home's list."""
     seen: dict[str, Any] = {}
 
-    async def slow_greeting(transcript: str):
+    async def slow_greeting(transcript: str, **kwargs: Any):
         # The step's wait runs out while the greeting is being written.
         seen["shown"] = (await plan_service.settle_plan(dumps.row.userId)).model_dump(
             mode="json"

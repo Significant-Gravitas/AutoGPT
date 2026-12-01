@@ -53,3 +53,16 @@ def memory(mocker: MockerFixture) -> AsyncMock:
         "backend.api.features.onboarding_dump.service.enqueue_conversation_turn",
         new=AsyncMock(),
     )
+
+
+@pytest.fixture(autouse=True)
+def interview_context(mocker: MockerFixture) -> AsyncMock:
+    """No interview read back for the plan's jobs unless a test gives one.
+
+    Its real read reaches the chat session store or the call's record in
+    Redis; a test that plans from an interview sets the return value.
+    """
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.plan_context.read_plan_context",
+        new=AsyncMock(return_value=None),
+    )
