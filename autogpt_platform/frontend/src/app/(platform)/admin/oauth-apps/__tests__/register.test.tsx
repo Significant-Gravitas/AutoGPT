@@ -69,6 +69,23 @@ function submitButton(dialog: HTMLElement) {
 }
 
 describe("Register an OAuth app", () => {
+  test("ties the scopes error to the scopes group", async () => {
+    serve();
+    const dialog = await openDialog();
+    const identity = within(dialog).getByRole("checkbox", { name: "Identity" });
+
+    await userEvent.click(identity);
+    await userEvent.click(identity);
+
+    const message = await within(dialog).findByText(
+      "Choose at least one scope",
+    );
+    const scopes = within(dialog).getByRole("group", { name: "Scopes" });
+    expect(scopes.getAttribute("aria-describedby")?.split(" ")).toContain(
+      message.id,
+    );
+  });
+
   test("registers a confidential app and shows its secret once", async () => {
     serve();
     const bodies: CreateOAuthAppRequest[] = [];

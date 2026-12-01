@@ -11,6 +11,7 @@ interface Props {
   groups: PermissionGroup[];
   value: APIKeyPermission[];
   onChange: (next: APIKeyPermission[]) => void;
+  "aria-describedby"?: string;
 }
 
 export function PermissionsCheckboxGroup({
@@ -19,6 +20,7 @@ export function PermissionsCheckboxGroup({
   groups,
   value,
   onChange,
+  "aria-describedby": describedBy,
 }: Props) {
   const labelID = `${idPrefix}-permissions-label`;
 
@@ -38,6 +40,7 @@ export function PermissionsCheckboxGroup({
       <div
         role="group"
         aria-labelledby={labelID}
+        aria-describedby={describedBy}
         className="flex max-h-[min(320px,30vh)] flex-col gap-5 overflow-y-auto overscroll-contain pr-1"
       >
         {groups.map((group) => (

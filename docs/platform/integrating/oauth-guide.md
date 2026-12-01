@@ -39,7 +39,7 @@ A separate flow that guides users through connecting third-party services (GitHu
 Before integrating, you need an OAuth application registered with AutoGPT Platform. For AutoGPT Cloud, contact the AutoGPT team. On a self-hosted instance, an administrator registers one under **Admin › OAuth Apps** (`/admin/oauth-apps`), choosing a confidential client for a server that can keep a secret or a public one for an app that can't. Without the admin area, `poetry run oauth-tool generate-app` in `autogpt_platform/backend` prompts for the details and prints the SQL to add the app. Either way you get:
 
 - **Client ID** - Public identifier for your application
-- **Client Secret** - Secret key for authenticating your application (keep this secure!)
+- **Client Secret** - Secret key for authenticating your application (keep this secure!). Only a confidential client gets one; a public client has no secret and authenticates with PKCE alone
 - **Registered Redirect URIs** - URLs where users will be redirected after authorization
 
 ## OAuth Flow

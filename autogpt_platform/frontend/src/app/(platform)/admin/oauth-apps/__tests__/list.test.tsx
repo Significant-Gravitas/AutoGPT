@@ -109,9 +109,9 @@ describe("OAuth apps list", () => {
     serve();
     server.use(
       getGetV2ListOauthAppsMockHandler200(({ request }) =>
-        new URL(request.url).searchParams.get("search") === null
-          ? listOf([makeApp({ name: "Alpha" })])
-          : listOf([]),
+        new URL(request.url).searchParams.get("search") === "zzz"
+          ? listOf([])
+          : listOf([makeApp({ name: "Alpha" })]),
       ),
     );
 
