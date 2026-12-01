@@ -33,7 +33,7 @@
   "atoms/ToggleChip": "Use for a pill button that toggles a filter or mode via pressed, with icon, label and tooltip. Not for a static label (use Badge).",
   "atoms/Tooltip": "Use for a short hover hint on any trigger; the app root already mounts TooltipProvider. Not for an info icon with help text (use InformationTooltip).",
   "layout/AppSidebar": "Use for the app's main left navigation: main links, chats and user actions. Not for sidebar primitives (use Sidebar) or settings and admin menus (use SectionNav).",
-  "layout/Navbar": "Use for account chrome pieces used by the sidebar: AccountMenu, Wallet (credits popover), AgentActivityDropdown, and getAccountMenuItems.",
+  "layout/Navbar": "Use for the account chrome the sidebar shows: AccountMenu (the account dropdown), Wallet (the credits popover) and getAccountMenuItems for its entries.",
   "layout/NotificationSettings": "Use for the browser notification and sound switches, with a note when the browser blocks them.",
   "layout/SectionNav": "Use for a section's own menu, like settings or admin: a sidebar on desktop, SectionMobileNav on mobile. Not for the app's main nav (use AppSidebar).",
   "layout/TopUpPrompt": "Use for buying credits: wrap in TopUpPromptProvider and open the dialog with useTopUpPrompt; LowCreditBanner warns when low. Not for usage help (use UsageCreditsDialog).",

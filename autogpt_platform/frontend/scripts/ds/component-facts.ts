@@ -18,7 +18,11 @@ export const STYLE_AXES = ["variant", "size", "shape", "tone", "density"];
  * exports a component, or the main import is a hook.
  */
 export const ENTRY_OVERRIDES: Record<string, string[]> = {
-  "layout/Navbar": ["helpers.tsx"],
+  "layout/Navbar": [
+    "helpers.tsx",
+    "components/AccountMenu/AccountMenu.tsx",
+    "components/Wallet/Wallet.tsx",
+  ],
   "molecules/PlanCard": ["plans.ts", "computePricing.ts", "countries.ts"],
   "molecules/TallyPoup": ["useTallyFeedback.ts", "helpers.tsx"],
   "molecules/Toast": ["use-toast.tsx", "toaster.tsx"],
