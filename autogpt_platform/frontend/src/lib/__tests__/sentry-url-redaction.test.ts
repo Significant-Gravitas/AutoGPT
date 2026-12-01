@@ -1,5 +1,11 @@
+import type { Event } from "@sentry/nextjs";
 import { describe, expect, it } from "vitest";
-import { REDACTED, redactURL, redactURLsInText } from "../sentry-url-redaction";
+import { REDACTED } from "../credential-paths";
+import {
+  redactEventURLs,
+  redactURL,
+  redactURLsInText,
+} from "../sentry-url-redaction";
 
 describe("redactURL", () => {
   // backend/util/url_redaction_test.py's cases, which both sides must agree on.
@@ -87,6 +93,11 @@ describe("redactURL", () => {
       "/auth/callback#access_token=a&type=recovery",
       `/auth/callback#access_token=${REDACTED}&type=${REDACTED}`,
     ],
+    // The link a reset email carries, which this server redeems.
+    [
+      "https://platform.agpt.co/api/auth/reset-password/r-1?callbackURL=https%3A%2F%2Fplatform.agpt.co%2Freset-password",
+      `https://platform.agpt.co/api/auth/reset-password/${REDACTED}?callbackURL=${REDACTED}`,
+    ],
   ])("masks the browser's %s", (url, expected) => {
     expect(redactURL(url)).toBe(expected);
   });
@@ -101,12 +112,86 @@ describe("redactURL", () => {
     "/api/chat/sessions/s-1/share/state",
     "/link/slack",
     "/link/slack/installed",
+    // The reset form's own request, whose token is in its body.
+    "/api/auth/reset-password",
     // Route names, which is how Next names a page's transactions.
     "/link/[token]",
     "/share/[token]",
     "/share/chat/[token]",
   ])("keeps %s", (url) => {
     expect(redactURL(url)).toBe(url);
+  });
+});
+
+describe("redactEventURLs", () => {
+  it("masks a browser error's page, the page before it, and where its breadcrumbs went", () => {
+    const event: Event = {
+      event_id: "e-1",
+      level: "error",
+      transaction: "/reset-password",
+      request: {
+        url: "https://platform.agpt.co/reset-password?token=r-1",
+        headers: {
+          Referer: "https://platform.agpt.co/reset-password?email=a%40b.co",
+          "User-Agent": "Mozilla/5.0",
+        },
+      },
+      breadcrumbs: [
+        {
+          category: "navigation",
+          data: {
+            from: "/reset-password?password=typed-1&confirmPassword=typed-1",
+            to: "/login",
+          },
+        },
+        {
+          category: "fetch",
+          type: "http",
+          data: { method: "POST", url: "/reset-password?token=r-1" },
+        },
+      ],
+    };
+
+    redactEventURLs(event);
+
+    expect(event.request).toEqual({
+      url: `https://platform.agpt.co/reset-password?token=${REDACTED}`,
+      headers: {
+        Referer: `https://platform.agpt.co/reset-password?email=${REDACTED}`,
+        "User-Agent": "Mozilla/5.0",
+      },
+    });
+    expect(event.breadcrumbs?.map((breadcrumb) => breadcrumb.data)).toEqual([
+      {
+        from: `/reset-password?password=${REDACTED}&confirmPassword=${REDACTED}`,
+        to: "/login",
+      },
+      { method: "POST", url: `/reset-password?token=${REDACTED}` },
+    ]);
+  });
+
+  it("masks the request path a server error names, as Next reports it", () => {
+    const event: Event = {
+      event_id: "e-2",
+      level: "error",
+      contexts: {
+        nextjs: {
+          request_path: "/auth/integrations/setup-wizard?code=c-1&state=s-1",
+          router_kind: "App Router",
+          router_path: "/auth/integrations/setup-wizard",
+          route_type: "render",
+        },
+      },
+    };
+
+    redactEventURLs(event);
+
+    expect(event.contexts?.nextjs).toEqual({
+      request_path: `/auth/integrations/setup-wizard?code=${REDACTED}&state=${REDACTED}`,
+      router_kind: "App Router",
+      router_path: "/auth/integrations/setup-wizard",
+      route_type: "render",
+    });
   });
 });
 

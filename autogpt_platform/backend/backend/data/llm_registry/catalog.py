@@ -623,6 +623,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=256000,
                 max_output_tokens=32768,
                 price_tier=3,
+                # OpenRouter no longer knows this slug (checked 2026-11-30);
+                # command-a-03-2025 still serves, as OpenRouter's cohere/command-a.
+                is_enabled=False,
+                fallback_model_slug="cohere/command-a-03-2025",
                 cost=CatalogModelCost(run_credits=6),
             ),
             CatalogModel(
@@ -633,6 +637,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=8192,
                 price_tier=2,
+                # OpenRouter no longer knows this slug (checked 2026-11-30);
+                # command-a-03-2025 still serves, as OpenRouter's cohere/command-a.
+                is_enabled=False,
+                fallback_model_slug="cohere/command-a-03-2025",
                 cost=CatalogModelCost(run_credits=3),
             ),
             CatalogModel(
@@ -643,6 +651,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=8192,
                 price_tier=2,
+                # OpenRouter no longer knows this slug (checked 2026-11-30);
+                # command-a-03-2025 still serves, as OpenRouter's cohere/command-a.
+                is_enabled=False,
+                fallback_model_slug="cohere/command-a-03-2025",
                 cost=CatalogModelCost(run_credits=3),
             ),
             CatalogModel(
@@ -701,6 +713,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=8192,
                 price_tier=1,
+                # Shut down by Google 2026-06-01; no OpenRouter endpoint serves it
+                # (checked 2026-11-30). Gemini 3.5 Flash Lite keeps its per-run price.
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.5-flash-lite",
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=15.0, output_credits_per_1m=60.0
                 ),
@@ -713,6 +729,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=8192,
                 price_tier=1,
+                # Shut down by Google 2026-06-01; no OpenRouter endpoint serves it
+                # (checked 2026-11-30).
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.1-flash-lite",
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=11.0, output_credits_per_1m=45.0
                 ),
@@ -725,6 +745,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=65535,
                 price_tier=1,
+                # OpenRouter stops serving it 2026-12-01 (its expiration_date);
+                # Google's replacement in the catalog is gemini-3.5-flash-lite.
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.5-flash-lite",
+                shutdown_at=date(2026, 12, 1),
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=45.0,
@@ -751,6 +776,11 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=65536,
                 price_tier=2,
+                # OpenRouter stops serving it 2026-12-01 (its expiration_date);
+                # Google's replacement in the catalog is gemini-3.8-flash.
+                is_enabled=False,
+                fallback_model_slug="google/gemini-3.8-flash",
+                shutdown_at=date(2026, 12, 1),
                 cost=CatalogModelCost(
                     run_credits=4,
                     input_credits_per_1m=187.5,
@@ -1315,6 +1345,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=262144,
                 price_tier=2,
+                # No OpenRouter endpoint serves it (checked 2026-11-30); kimi-k2.6 is
+                # the current Kimi at the same per-run price.
+                is_enabled=False,
+                fallback_model_slug="moonshotai/kimi-k2.6",
                 cost=CatalogModelCost(
                     run_credits=2,
                     input_credits_per_1m=90.0,
@@ -1413,6 +1447,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131000,
                 max_output_tokens=4096,
                 price_tier=1,
+                # No OpenRouter endpoint serves it (checked 2026-11-30) and Nous
+                # has no successor there; Llama 4 Maverick is the closest Llama.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/llama-4-maverick",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1423,6 +1461,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=12288,
                 max_output_tokens=12288,
                 price_tier=1,
+                # No OpenRouter endpoint serves it (checked 2026-11-30) and Nous
+                # has no successor there; Llama 4 Maverick is the closest Llama.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/llama-4-maverick",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1513,6 +1555,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=262144,
                 price_tier=1,
+                # No OpenRouter endpoint serves it (checked 2026-11-30); qwen3.8-flash
+                # is the current Qwen at the same per-run price.
+                is_enabled=False,
+                fallback_model_slug="qwen/qwen3.8-flash",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1590,6 +1636,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=131072,
                 price_tier=2,
+                # Retired by xAI 2026-05-15; no OpenRouter endpoint serves it
+                # (checked 2026-11-30).
+                is_enabled=False,
+                fallback_model_slug="x-ai/grok-4.7",
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=450.0,
@@ -1604,6 +1654,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=256000,
                 max_output_tokens=256000,
                 price_tier=3,
+                # Retired by xAI 2026-05-15; no OpenRouter endpoint serves it
+                # (checked 2026-11-30).
+                is_enabled=False,
+                fallback_model_slug="x-ai/grok-4.7",
                 cost=CatalogModelCost(
                     run_credits=9,
                     input_credits_per_1m=450.0,
@@ -1618,6 +1672,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=2000000,
                 max_output_tokens=30000,
                 price_tier=1,
+                # Retired by xAI 2026-05-15; no OpenRouter endpoint serves it
+                # (checked 2026-11-30).
+                is_enabled=False,
+                fallback_model_slug="x-ai/grok-4.7",
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=30.0, output_credits_per_1m=75.0
                 ),
@@ -1630,6 +1688,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=2000000,
                 max_output_tokens=30000,
                 price_tier=1,
+                # Retired by xAI 2026-05-15; no OpenRouter endpoint serves it
+                # (checked 2026-11-30).
+                is_enabled=False,
+                fallback_model_slug="x-ai/grok-4.7",
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=30.0, output_credits_per_1m=75.0
                 ),
@@ -1684,6 +1746,10 @@ def _build_catalog() -> CatalogPayload:
                 context_window=256000,
                 max_output_tokens=10000,
                 price_tier=1,
+                # Retired by xAI 2026-05-15; no OpenRouter endpoint serves it
+                # (checked 2026-11-30).
+                is_enabled=False,
+                fallback_model_slug="x-ai/grok-4.7",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=30.0,

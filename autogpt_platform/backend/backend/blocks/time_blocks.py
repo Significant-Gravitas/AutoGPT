@@ -1,6 +1,6 @@
-import asyncio
 import logging
 import time
+from asyncio import sleep
 from datetime import datetime, timedelta
 from typing import Any, Literal, Union
 from zoneinfo import ZoneInfo
@@ -521,5 +521,5 @@ class CountdownTimerBlock(Block):
 
         for _ in range(repeat):
             if total_seconds > 0:
-                await asyncio.sleep(total_seconds)
+                await sleep(total_seconds)
             yield "output_message", input_data.input_message
