@@ -484,6 +484,11 @@ model UserOnboarding {
   completedSteps                String[]  @default([])
   wizardProgress                Json?
   wizardRevision                Int       @default(0)
+  // The wizard tab that saved the current revision, and that save's number in
+  // the tab, so a tab's own save that lands late can't refuse its next one
+  // (backend/data/onboarding.py).
+  wizardWriterId                String?
+  wizardWriteSeq                Int?
   walletShown                   Boolean   @default(false)
   notified                      String[]  @default([])
   rewardedFor                   String[]  @default([])
@@ -1305,6 +1310,9 @@ enum AlertCause {
   LOW_BALANCE
   ZERO_BALANCE
   GUARDRAIL
+  // A schedule whose runs fail the workflow's checks when they fire (a
+  // removed key, inputs that no longer pass): kept, and each run skipped.
+  SCHEDULE_SKIPPED
 }
 
 enum AlertConditionStatus {

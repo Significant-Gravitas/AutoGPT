@@ -24,7 +24,7 @@ from backend.api.features.onboarding_dump.providers import (
     provider_lines,
 )
 from backend.api.features.onboarding_dump.structured import NO_REASONING
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 from backend.util.langfuse_prompts import (
     get_langfuse_prompt_client,
     langfuse_prompts_configured,
@@ -33,13 +33,15 @@ from backend.util.langfuse_prompts import (
 logger = logging.getLogger(__name__)
 
 # OpenRouter's own spelling: the one its responses carry.
-_MODEL = os.environ.get("BRAIN_DUMP_GREETING_MODEL", "anthropic/claude-sonnet-5.5")
+_DEFAULT_MODEL = "anthropic/claude-sonnet-5.5"
+_MODEL = os.environ.get("BRAIN_DUMP_GREETING_MODEL", _DEFAULT_MODEL)
 _TIMEOUT_SECONDS = 45
 # The fast answer behind Sonnet (``greeting_race``): the model the team job
 # calls the same way. It starts when Sonnet fails, or once Sonnet has run
 # _HEDGE_SECONDS, so the tasks land inside the plan step's wait.
+_DEFAULT_BACKUP_MODEL = "anthropic/claude-haiku-5.5"
 _BACKUP_MODEL = os.environ.get(
-    "BRAIN_DUMP_GREETING_BACKUP_MODEL", "anthropic/claude-haiku-5.5"
+    "BRAIN_DUMP_GREETING_BACKUP_MODEL", _DEFAULT_BACKUP_MODEL
 )
 _BACKUP_TIMEOUT_SECONDS = 25
 _HEDGE_SECONDS = 12
@@ -197,11 +199,14 @@ async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
 
     instructions = await _fetch_langfuse_prompt() or _LOCAL_PROMPT
     content = f"{_integrations_block()}{instructions}{text}"
+    primary, backup = _attempts()
     reply = await race(
-        Attempt(model=_MODEL, timeout=_TIMEOUT_SECONDS),
-        Attempt(model=_BACKUP_MODEL, timeout=_BACKUP_TIMEOUT_SECONDS),
-        lambda model, timeout: _generate(client, content, model, timeout),
-        hedge_after=_HEDGE_SECONDS,
+        primary,
+        backup,
+        lambda attempt: _generate(client, content, attempt),
+        # The same model twice is a second try, not a faster answer: started
+        # early, it would only compete with the first for the same server.
+        hedge_after=None if backup.model == primary.model else _HEDGE_SECONDS,
     )
     if reply.greeting is None:
         return fallback_intro(text)
@@ -212,32 +217,53 @@ async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
     return reply.greeting, reply.prompts
 
 
-async def _generate(
-    client: AsyncOpenAI, content: str, model: str, timeout: float
-) -> IntroReply:
-    """One model's greeting for ``content``. Never raises: a failed call or
+def _attempts() -> tuple[Attempt, Attempt]:
+    """Sonnet and its backup, by the names the model server knows them by.
+
+    Sonnet 5.5 refuses reasoning off, so the configured model keeps its
+    thinking; a local stand-in for it answers without, as the backup does.
+    """
+    primary = helper_model(_MODEL, _DEFAULT_MODEL)
+    return (
+        Attempt(
+            model=primary,
+            timeout=_TIMEOUT_SECONDS,
+            reasoning_off=primary != _MODEL,
+        ),
+        Attempt(
+            model=helper_model(_BACKUP_MODEL, _DEFAULT_BACKUP_MODEL),
+            timeout=_BACKUP_TIMEOUT_SECONDS,
+            reasoning_off=True,
+        ),
+    )
+
+
+async def _generate(client: AsyncOpenAI, content: str, attempt: Attempt) -> IntroReply:
+    """One attempt's greeting for ``content``. Never raises: a failed call or
     an unusable answer, however malformed, is logged with the model and
-    comes back empty, so the other model still gets its turn."""
+    comes back empty, so the other attempt still gets its turn."""
     try:
         response = await asyncio.wait_for(
             client.chat.completions.create(
-                model=model,
+                model=attempt.model,
                 messages=[
                     {"role": "system", "content": COVERAGE_CONTRACT},
                     {"role": "user", "content": content},
                 ],
                 temperature=0.6,
                 max_tokens=_MAX_TOKENS,
-                # Sonnet 5.5 refuses reasoning off; only the backup skips it.
-                extra_body=None if model == _MODEL else NO_REASONING,
+                extra_body=NO_REASONING if attempt.reasoning_off else None,
             ),
-            timeout=timeout,
+            timeout=attempt.timeout,
         )
-        return _read_reply(response, model)
-    except Exception as e:  # the other model, or the template, answers instead
+        return _read_reply(response, attempt.model)
+    except Exception as e:  # the other attempt, or the template, answers instead
         # The type too: a timeout's message is empty.
         logger.warning(
-            "Brain dump greeting from %s failed: %s: %s", model, type(e).__name__, e
+            "Brain dump greeting from %s failed: %s: %s",
+            attempt.model,
+            type(e).__name__,
+            e,
         )
         return IntroReply()
 

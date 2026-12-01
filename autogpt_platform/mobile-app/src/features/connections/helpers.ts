@@ -39,13 +39,14 @@ export type ConnectMethod =
   | "api_key"
   | "user_password"
   | "host_scoped"
+  /** AutoGPT holds the account; the social networks are linked on Ayrshare's page. */
+  | "ayrshare"
+  /** ChatGPT (Codex): a code you enter on ChatGPT's page. */
+  | "device_code"
   | "web";
 
-/**
- * AutoGPT holds the Ayrshare account (linking happens on Ayrshare's page) and
- * Codex signs in with a device code: both are still web-only.
- */
-const WEB_ONLY_PROVIDERS = ["ayrshare", "codex"];
+export const AYRSHARE_PROVIDER = "ayrshare";
+export const CODEX_PROVIDER = "codex";
 
 export const MCP_PROVIDER = "mcp";
 
@@ -133,12 +134,18 @@ export function connectMethod(
   request: Pick<CredentialRequest, "provider" | "types">,
 ): ConnectMethod {
   if (request.provider === MCP_PROVIDER) return "mcp";
-  if (WEB_ONLY_PROVIDERS.includes(request.provider)) return "web";
+  if (request.provider === AYRSHARE_PROVIDER) return "ayrshare";
+  if (request.provider === CODEX_PROVIDER) return "device_code";
   if (request.types.includes("oauth2")) return "oauth";
   if (request.types.includes("api_key")) return "api_key";
   if (request.types.includes("user_password")) return "user_password";
   if (request.types.includes("host_scoped")) return "host_scoped";
   return "web";
+}
+
+/** Whether a link is safe to open: https, with a host. */
+export function isHTTPSURL(url: string) {
+  return /^https:\/\/[^\s/?#]+/i.test(url.trim());
 }
 
 /** Mirrors the backend's `normalize_mcp_url`. */
@@ -177,11 +184,24 @@ export function hostScopeMatches(scope: string, url: string) {
   return request.host === domain || request.host.endsWith(`.${domain}`);
 }
 
-/** The single host a host-scoped need names, as the web keys its picks. */
+/**
+ * A URL's host, with its port when that isn't the scheme's default:
+ * the backend's `host_selection_key`, and the scope a saved key needs.
+ */
+export function scopedHost(url: string) {
+  const parts = hostAndPort(url);
+  if (!parts) return null;
+  const defaultPort = /^https:\/\//i.test(url.trim()) ? 443 : 80;
+  return parts.port !== null && parts.port !== defaultPort
+    ? `${parts.host}:${parts.port}`
+    : parts.host;
+}
+
+/** The single host (and port) a host-scoped need names, as the backend keys its picks. */
 export function requestHost(request: CredentialRequest) {
   if (!request.types.includes("host_scoped")) return null;
   const hosts = [
-    ...new Set(request.discriminatorValues.flatMap((url) => hostFromURL(url) ?? [])),
+    ...new Set(request.discriminatorValues.flatMap((url) => scopedHost(url) ?? [])),
   ];
   return hosts.length === 1 ? hosts[0] : null;
 }

@@ -54,6 +54,7 @@ function renderOptions(
           messageID="message-1"
           isCurrentlyStreaming={false}
           canActOnCards={!hasLaterMessage}
+          isLatestAnswer={!hasLaterMessage}
         />
         {hasLaterMessage && (
           <ChainMessageParts
@@ -61,6 +62,7 @@ function renderOptions(
             messageID="message-2"
             isCurrentlyStreaming={false}
             canActOnCards
+            isLatestAnswer
           />
         )}
       </CopilotChatActionsProvider>
