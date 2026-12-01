@@ -108,9 +108,9 @@ async def remove_oauth_app(
     admin: AuthUser = Security(requires_admin_user),
 ) -> None:
     """Delete an app, with every code and token issued to it. Admin-only."""
-    client_id = await delete_oauth_app(app_id)
+    app = await delete_oauth_app(app_id)
     logger.info(
-        f"Admin {admin.user_id} deleted OAuth app {app_id} (client {client_id})"
+        f"Admin {admin.user_id} deleted OAuth app {app.id} (client {app.client_id})"
     )
 
 

@@ -112,12 +112,14 @@ async def update_oauth_app(
     return to_admin_oauth_app(row)
 
 
-async def delete_oauth_app(app_id: str) -> str:
-    """Delete an app with its codes and tokens; returns its client ID."""
-    row = await OAuthApplication.prisma().delete(where={"id": app_id})
+async def delete_oauth_app(app_id: str) -> AdminOAuthApp:
+    """Delete an app with its codes and tokens; returns the app as it was."""
+    row = await OAuthApplication.prisma().delete(
+        where={"id": app_id}, include={"Owner": True}
+    )
     if row is None:
         raise NotFoundError(f"OAuth app {app_id} not found")
-    return row.clientId
+    return to_admin_oauth_app(row)
 
 
 def to_admin_oauth_app(row: OAuthApplication) -> AdminOAuthApp:
