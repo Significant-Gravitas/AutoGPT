@@ -270,9 +270,11 @@ class TestSendPushForUser:
         mocker.patch.object(push_sender, "validate_push_endpoint", AsyncMock())
         chrome = "https://fcm.googleapis.com/fcm/send/made-up-chrome"
         safari = "https://web.push.apple.com/made-up-safari"
+        edge = "https://wns2-made-up.notify.windows.com/w/?token=made-up-edge"
         mock_db_client.get_user_push_subscriptions.return_value = [
             _make_browser_subscription(chrome),
             _make_browser_subscription(safari),
+            _make_browser_subscription(edge),
         ]
         transport = MagicMock()
         transport.post.return_value = MagicMock(status_code=201)
@@ -287,6 +289,7 @@ class TestSendPushForUser:
         assert audiences == {
             chrome: "https://fcm.googleapis.com",
             safari: "https://web.push.apple.com",
+            edge: "https://wns2-made-up.notify.windows.com",
         }
 
     @pytest.mark.asyncio
