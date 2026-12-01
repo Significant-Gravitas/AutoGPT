@@ -43,6 +43,8 @@ export function CopilotPage() {
   // lives in a per-session registry so live streams can continue in
   // background JS state while another chat is on screen.
   const [sessionId] = useQueryState("sessionId", parseAsString);
+  const [kickoffParam] = useQueryState("kickoff", parseAsString);
+  const [expertIdParam] = useQueryState("expertId", parseAsString);
 
   const isChatReady = !isUserLoading && isLoggedIn;
   const frame = useChatFrameHandoff(isChatReady, sessionId);
@@ -98,6 +100,9 @@ export function CopilotPage() {
               onUnmount={(snapshot) => frame.keepSnapshot(snapshot, sessionId)}
               onBusyChange={frame.reportFrameBusy}
               hasSession={!!sessionId}
+              // An expert's kickoff opens its chat itself and hides the
+              // composer meanwhile, so text typed here would have nowhere to go.
+              hasComposer={!(kickoffParam === "1" && expertIdParam)}
               className="absolute inset-0 z-raised"
             />
           )}

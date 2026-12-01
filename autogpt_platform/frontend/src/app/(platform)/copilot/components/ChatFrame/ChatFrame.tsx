@@ -9,6 +9,7 @@ import { useChatFrame } from "./useChatFrame";
 
 interface Props {
   hasSession: boolean;
+  hasComposer: boolean;
   /** Receives what the box held as the frame leaves, for the chat to take. */
   onUnmount?: (snapshot: FrameSnapshot | null) => void;
   /** Whether a composition or a press in the frame is under way. */
@@ -20,6 +21,7 @@ interface Props {
 // Spacing copies ChatContainer's and EmptySession's so the box never moves.
 export function ChatFrame({
   hasSession,
+  hasComposer,
   onUnmount,
   onBusyChange,
   className,
@@ -29,6 +31,7 @@ export function ChatFrame({
     onUnmount,
     onBusyChange,
   );
+  const box = hasComposer ? <FrameComposer {...composer} /> : null;
   return (
     <div
       ref={ref}
@@ -46,9 +49,9 @@ export function ChatFrame({
         {FRAME_LOADING_TEXT}
       </div>
       {hasSession ? (
-        <OpenChatFrame composer={<FrameComposer {...composer} />} />
+        <OpenChatFrame composer={box} />
       ) : (
-        <NewChatFrame composer={<FrameComposer {...composer} />} />
+        <NewChatFrame composer={box} />
       )}
       {isHydrating && (
         <script dangerouslySetInnerHTML={{ __html: FRAME_SCRIPT }} />

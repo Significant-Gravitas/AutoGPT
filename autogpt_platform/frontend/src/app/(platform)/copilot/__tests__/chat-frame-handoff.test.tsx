@@ -16,6 +16,7 @@ const chat = vi.hoisted(() => {
     disabled: boolean;
     draft: string;
     generation: number;
+    query: Record<string, string>;
   }
   const listeners = new Set<() => void>();
   const holder = {
@@ -27,6 +28,7 @@ const chat = vi.hoisted(() => {
       disabled: false,
       draft: "",
       generation: 0,
+      query: {},
     } as ChatState,
     sent: [] as string[],
     set(next: Partial<ChatState>) {
@@ -127,13 +129,14 @@ vi.mock("nuqs", async () => {
   const React = await import("react");
   return {
     parseAsString: {},
-    useQueryState() {
-      const sessionId = React.useSyncExternalStore(
-        chat.subscribe,
-        () => chat.state.sessionId,
-        () => chat.state.sessionId,
-      );
-      return [sessionId, vi.fn()];
+    useQueryState(key: string) {
+      function read() {
+        return key === "sessionId"
+          ? chat.state.sessionId
+          : (chat.state.query[key] ?? null);
+      }
+      const value = React.useSyncExternalStore(chat.subscribe, read, read);
+      return [value, vi.fn()];
     },
   };
 });
@@ -174,6 +177,7 @@ beforeEach(() => {
     disabled: false,
     draft: "",
     generation: 0,
+    query: {},
   });
   chat.sent.length = 0;
   container = document.createElement("div");
@@ -194,6 +198,18 @@ describe("the chat frame's message box", () => {
     expect(box?.disabled).toBe(false);
     expect(box?.closest("[inert]")).toBeNull();
     expect(chatBox()?.closest("[inert]")).not.toBeNull();
+  });
+
+  it("isn't offered while an expert's kickoff opens the chat, which hides the composer", async () => {
+    chat.set({ query: { kickoff: "1", expertId: "expert-1" } });
+    container.innerHTML = renderToString(<CopilotPage />);
+    expect(frameRoot()).not.toBeNull();
+    expect(frameBox()).toBeNull();
+
+    await hydrate();
+    act(() => chat.set({ loaded: true }));
+    expect(frameRoot()).toBeNull();
+    expect(chat.sent).toEqual([]);
   });
 
   it("keeps text, caret and focus typed before React, through hydration and the hand-over", async () => {
