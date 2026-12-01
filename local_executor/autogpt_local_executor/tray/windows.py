@@ -57,7 +57,7 @@ _WM_DESTROY, _WM_CLOSE, _WM_TIMER, _WM_NULL = 0x0002, 0x0010, 0x0113, 0x0000
 _WM_LBUTTONUP, _WM_RBUTTONUP = 0x0202, 0x0205
 # The message the icon's clicks arrive as: WM_APP + 1.
 _WM_ICON = 0x8001
-_NIM_ADD, _NIM_MODIFY, _NIM_DELETE = 0, 1, 2
+_NIM_ADD, _NIM_MODIFY, _NIM_DELETE, _NIM_SETFOCUS = 0, 1, 2, 3
 _NIF_MESSAGE, _NIF_ICON, _NIF_TIP = 0x1, 0x2, 0x4
 _IMAGE_ICON, _LR_LOADFROMFILE, _SM_CXSMICON, _SM_CYSMICON = 1, 0x10, 49, 50
 _TPM_RIGHTBUTTON, _TPM_NONOTIFY, _TPM_RETURNCMD = 0x2, 0x80, 0x100
@@ -151,6 +151,7 @@ def _libraries() -> tuple[Any, Any]:
             "DestroyMenu": ([handle], wintypes.BOOL),
             "GetCursorPos": ([ctypes.c_void_p], wintypes.BOOL),
             "SetForegroundWindow": ([handle], wintypes.BOOL),
+            "GetForegroundWindow": ([], handle),
             "TrackPopupMenu": (
                 [handle, uint, integer, integer, integer, handle, ctypes.c_void_p],
                 wintypes.BOOL,
@@ -230,7 +231,7 @@ class WindowsShell:
         view = self._view
         if view is None or self._menu_open:
             return
-        user32, _shell32 = _libraries()
+        user32, shell32 = _libraries()
         self._menu_open = True
         try:
             menu = user32.CreatePopupMenu()
@@ -247,6 +248,14 @@ class WindowsShell:
             chosen = user32.TrackPopupMenu(menu, how, point.x, point.y, 0, self._window, None)
             user32.PostMessageW(self._window, _WM_NULL, 0, 0)
             user32.DestroyMenu(menu)
+            if not chosen and user32.GetForegroundWindow() == self._window:
+                # Closed with nothing picked, by Escape: the keyboard goes
+                # back to the notification area, which Windows asks of an
+                # icon whose menu is done with, so that the arrow keys go on
+                # from the icon. Not once another window is in front: a
+                # click there closed the menu, and that window has the
+                # keyboard.
+                shell32.Shell_NotifyIconW(_NIM_SETFOCUS, ctypes.byref(self._icon_data(None)))
         finally:
             self._menu_open = False
         action = view.menu[chosen - 1].action if chosen else None

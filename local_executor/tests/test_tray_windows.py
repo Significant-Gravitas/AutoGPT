@@ -127,6 +127,10 @@ class _User32:
         self.rows: list[tuple[int, int, str]] = []
         self.menus_shown = 0
         self.messages_passed_on = 0
+        # The window in front when the menu has closed: the tray's own (1,
+        # as _a_click makes it) unless a click on another closed the menu.
+        self.in_front = 1
+        self.notified: list[int] = []
 
     def CreatePopupMenu(self) -> int:
         return 1
@@ -144,6 +148,13 @@ class _User32:
     def DefWindowProcW(self, *_message: Any) -> int:
         self.messages_passed_on += 1
         return 0
+
+    def GetForegroundWindow(self) -> int:
+        return self.in_front
+
+    def Shell_NotifyIconW(self, what: int, _data: Any) -> int:
+        self.notified.append(what)
+        return 1
 
     def __getattr__(self, _name: str) -> Any:
         return lambda *_arguments: 1
@@ -180,6 +191,26 @@ def test_a_menu_closed_with_nothing_picked_does_nothing(monkeypatch: pytest.Monk
     shell._on_message(1, windows._WM_ICON, 0, 0x0200)
 
     assert chosen == [] and user32.menus_shown == 1
+
+
+@pytest.mark.parametrize(
+    ("picks", "in_front", "focus_returned"),
+    [(0, 1, True), (0, 2, False), (3, 1, False)],
+    ids=["closed with Escape", "closed by a click on another window", "an entry picked"],
+)
+def test_a_menu_closed_from_the_keyboard_gives_the_keyboard_back_to_the_icons(
+    monkeypatch: pytest.MonkeyPatch, picks: int, in_front: int, focus_returned: bool
+) -> None:
+    """The menu needs the tray's hidden window in front. Left there after
+    Escape, the keyboard was in a window nobody can see, and the arrow keys
+    no longer went from icon to icon. A window a person clicked on keeps it."""
+    user32 = _User32(picks=picks)
+    user32.in_front = in_front
+    shell, _chosen = _a_click(monkeypatch, user32)
+
+    shell._on_message(1, windows._WM_ICON, 0, windows._WM_RBUTTONUP)
+
+    assert (windows._NIM_SETFOCUS in user32.notified) is focus_returned
 
 
 def test_a_click_while_the_menu_is_open_opens_no_second_one(
