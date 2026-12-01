@@ -173,6 +173,13 @@ Two things hold an update back:
   for it to end and otherwise leaves the update for later. `tray.log`
   names the program.
 
+**If AutoGPT doesn't start after an update**, download Setup and open it
+again. It finds the app's folder and asks whether to install over it:
+say yes. This computer's sign-in, its pause, its settings and its logs
+are kept outside that folder, so nothing is lost. An update swaps the
+app's folder in two steps, and one that fails between them leaves no
+program there to start.
+
 - **What an update is checked against.** The app asks github.com, over
   https, for the newest release's feed (`releases.win-x64.json`). Before
   it fetches anything, the app checks the feed's entry for the package:
