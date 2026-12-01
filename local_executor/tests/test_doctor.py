@@ -458,14 +458,23 @@ def test_a_driver_whose_version_command_fails_is_not_started_on_macos(
         "cua-driver 0.38.0\nupdate check: off\n",
         "0.38.0\n",
         "cua-driver (0.38.0), direct runtime\n",
+        "cua-driver v0.38.0.\n",
+        "cua-driver-2 0.38.0\n",
     ],
-    ids=["a-build-after-it", "a-line-after-it", "the-version-alone", "in-brackets"],
+    ids=[
+        "a-build-after-it",
+        "a-line-after-it",
+        "the-version-alone",
+        "in-brackets",
+        "a-v-and-a-full-stop",
+        "a-number-in-its-name",
+    ],
 )
 def test_the_drivers_version_is_found_with_more_printed_after_it(
     tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, printed: str
 ) -> None:
-    """The version is the first word that starts like one, whatever the
-    driver printed after it or put around it."""
+    """The version is the first thing written as one, whatever the driver
+    printed after it or put around it."""
     monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
     a_fake_driver["platform"] = "darwin"
     monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
