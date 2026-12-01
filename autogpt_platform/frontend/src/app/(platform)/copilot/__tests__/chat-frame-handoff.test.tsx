@@ -3,7 +3,10 @@ import { hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CopilotPage } from "../CopilotPage";
-import { FRAME_FALLBACK_MS } from "../components/ChatFrame/useChatFrameHandoff";
+import {
+  FRAME_FALLBACK_MS,
+  FRAME_WAITING_LIMIT_MS,
+} from "../components/ChatFrame/useChatFrameHandoff";
 
 // What the chat under the frame reports, and what it was sent; the harness
 // composer below uses the real hand-over hooks.
@@ -388,6 +391,28 @@ describe("the chat frame's message box", () => {
       expect(frameBox()?.value).toBe("hello");
 
       act(() => chat.set({ waiting: false, loaded: true }));
+      expect(frameBox()).toBeNull();
+      expect(chatBox()?.value).toBe("hello");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives its box to a waiting chat once the wait passes its limit", async () => {
+    vi.useFakeTimers();
+    try {
+      typeIntoServerFrame("hello", 5);
+      chat.set({ waiting: true });
+      await hydrate();
+
+      act(() => {
+        vi.advanceTimersByTime(FRAME_WAITING_LIMIT_MS - 1_000);
+      });
+      expect(frameBox()?.value).toBe("hello");
+
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
       expect(frameBox()).toBeNull();
       expect(chatBox()?.value).toBe("hello");
     } finally {

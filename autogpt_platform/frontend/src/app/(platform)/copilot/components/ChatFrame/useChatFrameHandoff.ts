@@ -9,8 +9,11 @@ import {
 import type { FrameSnapshot } from "./chatFrameHandoff";
 
 // Past this the chat is shown however its load went, so a load that never
-// settles can't hold the frame for good; a waiting chat has its own bound.
+// settles can't hold the frame for good.
 export const FRAME_FALLBACK_MS = 15_000;
+// A chat waiting for its first greeting keeps the frame past the fallback,
+// but no longer than this, so a request that never answers can't keep it.
+export const FRAME_WAITING_LIMIT_MS = 120_000;
 
 /** Whether the server-rendered frame is still the message box: only a page
  *  from the server's HTML has it, until the chat under it can take the box. */
@@ -29,6 +32,7 @@ export function useChatFrameHandoff(
     flagReady: false,
   });
   const [hasTimedOut, setHasTimedOut] = useState(false);
+  const [isPastWaitingLimit, setIsPastWaitingLimit] = useState(false);
   const [isChatWaiting, setIsChatWaiting] = useState(false);
   const [isFrameBusy, setIsFrameBusy] = useState(false);
   const [isHandedOver, setIsHandedOver] = useState(false);
@@ -53,7 +57,7 @@ export function useChatFrameHandoff(
     chatLoad.isLoaded && chatLoad.flagReady === streamRuntime.ready;
   const isReady =
     isChatMounted &&
-    (isChatLoaded || (hasTimedOut && !isChatWaiting)) &&
+    (isChatLoaded || isPastWaitingLimit || (hasTimedOut && !isChatWaiting)) &&
     streamRuntime.ready &&
     !isFrameBusy;
   // Once handed over the box stays with the chat, even if the chat reloads.
@@ -62,8 +66,15 @@ export function useChatFrameHandoff(
 
   useEffect(() => {
     if (!isShown || !isChatMounted) return;
-    const timer = setTimeout(() => setHasTimedOut(true), FRAME_FALLBACK_MS);
-    return () => clearTimeout(timer);
+    const fallback = setTimeout(() => setHasTimedOut(true), FRAME_FALLBACK_MS);
+    const limit = setTimeout(
+      () => setIsPastWaitingLimit(true),
+      FRAME_WAITING_LIMIT_MS,
+    );
+    return () => {
+      clearTimeout(fallback);
+      clearTimeout(limit);
+    };
   }, [isShown, isChatMounted]);
 
   function keepSnapshot(next: FrameSnapshot | null, forSession: string | null) {

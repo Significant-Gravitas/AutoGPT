@@ -339,16 +339,57 @@ it.each([
 
 it("keeps the chat frame's box while the first greeting is still written", async () => {
   server.use(
-    getGetBrainDumpIntroMockHandler200({
-      path: "A",
-      greeting: "",
-      prompts: [],
-      greeting_done: false,
-      greeting_pending: true,
-      team: null,
-      team_pending: false,
+    getGetBrainDumpIntroMockHandler200(introAnswer({ pending: true })),
+  );
+  const handoff = renderReportingHandoff();
+
+  await waitFor(() =>
+    expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(true),
+  );
+  expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(false);
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("keeps the chat frame's box until it knows whether a greeting is coming", async () => {
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  server.use(
+    getGetBrainDumpIntroMockHandler200(async () => {
+      await answered;
+      return introAnswer({ pending: false });
     }),
   );
+  try {
+    const handoff = renderReportingHandoff();
+
+    await waitFor(() =>
+      expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(true),
+    );
+    expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(false);
+
+    answer();
+    await waitFor(() =>
+      expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(true),
+    );
+    expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(false);
+  } finally {
+    answer();
+  }
+});
+
+function introAnswer({ pending }: { pending: boolean }) {
+  return {
+    path: "A" as const,
+    greeting: "",
+    prompts: [],
+    greeting_done: !pending,
+    greeting_pending: pending,
+    team: null,
+    team_pending: false,
+  };
+}
+
+function renderReportingHandoff() {
   const reportChatLoaded = vi.fn();
   const reportChatWaiting = vi.fn();
   const Wrapper = withNuqsTestingAdapter({ searchParams: "", hasMemory: true });
@@ -370,11 +411,8 @@ it("keeps the chat frame's box while the first greeting is still written", async
       </ChatFrameHandoffContext>
     </Wrapper>,
   );
-
-  await waitFor(() => expect(reportChatWaiting).toHaveBeenLastCalledWith(true));
-  expect(reportChatLoaded).toHaveBeenLastCalledWith(false);
-  expect(screen.queryByRole("textbox")).toBeNull();
-});
+  return { reportChatLoaded, reportChatWaiting };
+}
 
 it("keeps the chosen expert's prompt for an existing account", async () => {
   mockDashboard({

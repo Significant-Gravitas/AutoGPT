@@ -147,13 +147,13 @@ export function EmptySession({
     resetNewChatExecutionTarget();
   }, [resetNewChatExecutionTarget]);
 
-  // The composer is held back while the first greeting is written, so the
-  // frame keeps the message box until the greeting lands.
+  // The composer is held back until the page knows whether a first greeting
+  // is coming and any such greeting has landed; the frame keeps the box meanwhile.
   useReportChatLoaded(
     !!isKickoffStarting ||
       (intro.isResolved && !intro.isAwaitingGreeting && !isLoadingRecipient),
   );
-  useReportChatWaiting(intro.isResolved && intro.isAwaitingGreeting);
+  useReportChatWaiting(intro.isAwaitingGreeting);
 
   if (isKickoffStarting) {
     return <ExpertKickoffLoader expertName={expertName} />;
