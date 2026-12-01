@@ -834,6 +834,27 @@ def test_the_check_sees_a_file_written_again_and_a_folder_removed(tmp_path) -> N
     assert f"{theirs.as_posix()} is gone" in check.what_changed(before, check.kept([theirs]))
 
 
+def test_the_check_sees_an_older_drivers_updater_removed(tmp_path) -> None:
+    """On macOS cua-driver's own `doctor` deletes the updater an older
+    cua-driver left among the person's LaunchAgents. The check lays one out
+    there, and would see it go."""
+    check = _check_script()
+    agents = check.an_older_drivers_updater(tmp_path)
+    updater = tmp_path / check.THEIR_OLDER_UPDATER
+    before = check.kept([agents])
+
+    updater.read_bytes()
+
+    assert agents == updater.parent
+    assert check.what_changed(before, check.kept([agents])) == []
+    # Named for cua, and spared as theirs: not something the driver made.
+    assert check.of_cua_outside(tmp_path, [agents]) == []
+
+    updater.unlink()
+
+    assert f"{updater.as_posix()} is gone" in check.what_changed(before, check.kept([agents]))
+
+
 def test_the_check_finds_a_folder_the_driver_made_for_itself(tmp_path) -> None:
     """Given no folders, cua-driver makes its own under the home folder,
     by other names on each OS."""

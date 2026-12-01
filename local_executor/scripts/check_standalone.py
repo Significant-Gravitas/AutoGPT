@@ -89,6 +89,10 @@ THEIR_LIBRARY_PATH = "/opt/their-own-libraries"
 # moves what it holds into the first, under a lock file it makes there.
 THEIR_DRIVER = ".cua-driver"
 THEIR_OLDER_DRIVER = ".cua-driver-rs"
+# The updater an older cua-driver left on a Mac, among the person's
+# LaunchAgents. cua-driver's own `doctor` unloads and deletes it, which is
+# why the shim's doctor doesn't run that one on macOS.
+THEIR_OLDER_UPDATER = "Library/LaunchAgents/com.trycua.cua_driver_updater.plist"
 # The shim's own folder in a home folder, and its driver's inside it
 # (driver_state_folder in computer_use/driver.py).
 SHIM_FOLDER = ".autogpt-local-executor"
@@ -263,6 +267,26 @@ def a_persons_own_driver(home: Path, *, older: bool) -> list[Path]:
         for path in [*folder.iterdir(), folder]:
             os.utime(path, (LONG_AGO, LONG_AGO))
     return folders
+
+
+def an_older_drivers_updater(home: Path) -> Path:
+    """Lay out under `home` the updater an older cua-driver left on a Mac
+    (THEIR_OLDER_UPDATER), last written LONG_AGO like the rest. The folder
+    that holds it."""
+    updater = home / THEIR_OLDER_UPDATER
+    updater.parent.mkdir(parents=True)
+    updater.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0"><dict>\n'
+        "<key>Label</key><string>com.trycua.cua_driver_updater</string>\n"
+        "<key>ProgramArguments</key>"
+        "<array><string>/usr/local/bin/cua-driver-update</string></array>\n"
+        "</dict></plist>\n",
+        encoding="utf-8",
+    )
+    for path in (updater, updater.parent):
+        os.utime(path, (LONG_AGO, LONG_AGO))
+    return updater.parent
 
 
 def kept(folders: list[Path]) -> dict[str, tuple[str, int, int | None]]:
@@ -619,7 +643,9 @@ def check_their_driver_is_left_alone(
     `doctor` with computer use on, in a home folder that already holds a
     cua-driver the person installed themselves (a_persons_own_driver), and
     with `older` one from before 0.2.16 beside it. That one's folders must
-    be as they were after each, in their names, bytes and times.
+    be as they were after each, in their names, bytes and times. So must,
+    on macOS, the updater an older cua-driver left among their LaunchAgents
+    (an_older_drivers_updater), which the driver's own `doctor` deletes.
 
     The driver took the person's folder for its own. With the older folder
     there, `doctor` had it move that install's telemetry identity into the
@@ -628,6 +654,9 @@ def check_their_driver_is_left_alone(
     home = scratch / ("their-home-with-an-older-driver" if older else "their-home")
     where = f"a home with {'two cua-drivers' if older else 'a cua-driver'} of the person's own"
     theirs = a_persons_own_driver(home, older=older)
+    if sys.platform == "darwin":
+        # What the driver's own doctor deletes there, were it run.
+        theirs.append(an_older_drivers_updater(home))
     before = kept(theirs)
     env = dict(
         at_home,
