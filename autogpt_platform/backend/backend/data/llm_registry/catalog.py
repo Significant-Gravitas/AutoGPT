@@ -1082,10 +1082,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=1000000,
                 price_tier=1,
+                # Live OpenRouter rate as of 2026-12-01: $0.35/$1.00 per 1M
+                # (display only; runs bill 150 cr/$ against x-total-cost).
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=28.125,
-                    output_credits_per_1m=97.875,
+                    input_credits_per_1m=52.5,
+                    output_credits_per_1m=150.0,
                 ),
             ),
             CatalogModel(
