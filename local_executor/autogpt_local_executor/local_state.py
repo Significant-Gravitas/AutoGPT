@@ -4,8 +4,8 @@ program here may ask of it: to pause, and to stop.
 The platform learns the daemon's state over the connection (STATUS). A
 program on the same computer had no way to: `autogpt-shim status` printed
 the configuration, and nothing could show whether the computer was
-connected, or that a chat was using it. `status` and the tray program read
-it here.
+connected, or that a chat was using it. `status` reads it here, and so
+can any program that shows the connection on the desktop.
 
 It is a small file, `status.json`, which the daemon replaces in one step
 when something changes and every HEARTBEAT_SECONDS besides. A file and not
@@ -31,10 +31,10 @@ platform ended the earlier one each time.
 Pause is a file as well (`paused`), so it outlasts the daemon and the
 program that asked. A paused daemon keeps running with no connection and
 no chats, and looks at the file every TICK_SECONDS: taking the file away
-connects it again, whatever started it (a terminal, a service manager, the
-tray program), and none of them has to know how to start a daemon that
-had exited. `stop` names the process that is asked to end, for Windows,
-which has no signal a daemon could end cleanly on.
+connects it again, whatever started it (a terminal, a service manager),
+and none of them has to know how to start a daemon that had exited.
+`stop` names the process that is asked to end, for Windows, which has no
+signal a daemon could end cleanly on.
 """
 
 from __future__ import annotations
@@ -80,8 +80,8 @@ PAUSED = "paused"
 STOPPED = "stopped"
 
 # Why the daemon isn't connected, by the word the file carries, in a
-# sentence a person reads: `status` prints it and the tray program shows
-# it, so none of them names a part of the program.
+# sentence a person reads, whatever shows it to them: none of them names a
+# part of the program.
 WHY: dict[str, str] = {
     "retrying": "Can't reach AutoGPT right now. Trying again.",
     "waiting": "Waiting for this computer to be ready. Trying again.",
