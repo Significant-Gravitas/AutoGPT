@@ -644,12 +644,36 @@ def test_an_account_with_no_home_folder_still_gets_a_drivers_environment(monkeyp
         raise RuntimeError("Could not determine home directory.")
 
     monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.delenv("AUTOGPT_SHIM_FALLBACK_DIR", raising=False)
 
     assert driver.driver_state_folder() is None
     env = driver.driver_environment(None, {"CUA_DRIVER_RS_HOME": "/home/me/.cua-driver"})
 
     assert not set(driver.DRIVER_STATE_SETTINGS) & set(env)
     assert env["DO_NOT_TRACK"] == "1" and env["CUA_DRIVER_RS_UPDATE_CHECK"] == "false"
+
+
+def test_a_folder_that_is_set_is_the_drivers_with_no_home_folder_to_name(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """With the shim's folder set, the driver's is in it whether or not the
+    account has a home folder. The home folder was looked up before the
+    setting was read, so an account without one lost the driver's folders
+    of its own, setting or no setting."""
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "kept"))
+
+    assert driver.driver_state_folder() == tmp_path / "kept" / "cua-driver"
+    env = driver.driver_environment(None, {"CUA_DRIVER_RS_HOME": "/home/me/.cua-driver"})
+
+    assert {name: env[name] for name in driver.DRIVER_STATE_SETTINGS} == (
+        driver.driver_state_settings()
+    )
+    assert env["CUA_DRIVER_RS_HOME"] == str(tmp_path / "kept" / "cua-driver")
 
 
 async def test_the_driver_the_bridge_starts_is_given_the_shims_folder(
