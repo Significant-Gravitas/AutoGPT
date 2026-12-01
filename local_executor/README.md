@@ -213,9 +213,10 @@ with, which go before the command (`autogpt-shim --platform-url <address>
 revoke`, with the same `--platform-oauth-url` if one was given, or
 `autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
 time: where no sign-in is kept for those settings, it says that nothing was
-revoked. Go on only when each has answered so. A revoke that failed keeps
-its sign-in to be tried again, and the steps after this one take away the
-command that tries it.
+revoked, and nothing is left to revoke or to delete for them. Go on when
+each has given one of those two answers. A revoke that failed gives
+neither: it keeps its sign-in to be tried again, and the steps after this
+one take away the command that tries it.
 
 `autogpt-shim uninstall` stops the autostart service and removes its entry,
 if you set one up. Stop a shim you started yourself as well. Then remove the
