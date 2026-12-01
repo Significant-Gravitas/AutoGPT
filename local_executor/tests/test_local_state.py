@@ -286,8 +286,11 @@ def test_a_last_word_that_stalls_holds_neither_the_stop_nor_the_next_daemons_sta
     try:
         state.close("stopped")
 
-        # The stop is back, with its write still where it stalled.
-        assert stalled.is_set() and _written(state.where)["phase"] == CONNECTED
+        # The stop is back, with its write still where it stalled. (The
+        # write's thread may not have got that far yet: waited for, not
+        # assumed.)
+        assert stalled.wait(30) and not answers.is_set()
+        assert _written(state.where)["phase"] == CONNECTED
         with pytest.raises(AlreadyRunning):
             DaemonState.open(config)
     finally:
@@ -326,7 +329,9 @@ async def test_a_write_that_stalls_doesnt_keep_a_pause_from_being_seen(
     monkeypatch.setattr(local_state, "write_file", a_folder_that_takes_no_state)
     try:
         first = await asyncio.wait_for(state.tick(), timeout=30)
-        assert stalled.is_set() and not first.paused
+        # The write's thread may not have got to the folder yet when the
+        # tick gave up waiting for it: waited for, not assumed.
+        assert await asyncio.to_thread(stalled.wait, 30) and not first.paused
 
         local_state.pause(tmp_path)
         state.set(CONNECTED)
@@ -1595,6 +1600,100 @@ async def test_a_connection_ended_for_good_says_why_before_its_work_has_stopped(
     finally:
         let_end.set()
         await machine.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_revoked_by_a_frame_says_why_before_its_work_has_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As for a close code that ends the connection for good. The frame's
+    own path waited for the record and for the work first, and the tray
+    showed a connected computer, with Sign out, meanwhile."""
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.state.set(CONNECTED, signed_in=True)
+    writing, let_end = asyncio.Event(), asyncio.Event()
+
+    async def a_record_that_takes_a_while(**_what: Any) -> None:
+        writing.set()
+        await let_end.wait()
+
+    monkeypatch.setattr(machine.daemon, "_audit_session_revoked", a_record_that_takes_a_while)
+    revoked = asyncio.ensure_future(
+        machine.daemon._handle_session_revoked(
+            _Socket(),
+            SessionRevokedMessage(
+                id="revoked", ts=now_ts(), payload=SessionRevokedPayload(reason="user_revoked")
+            ),
+        )
+    )
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=30)
+
+        said = machine.state._fields
+        assert (said["phase"], said["why"], said["signed_in"]) == (STOPPED, "revoked", False)
+        assert not revoked.done()
+    finally:
+        let_end.set()
+        await asyncio.wait_for(revoked, timeout=30)
+        machine.state.close("revoked")
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_computer_says_hello_before_the_paused_chats_have_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pause cancels the chats and waits for them in a task of its own,
+    holding the chats' lock. The connection a resume makes stopped "the
+    last connection's chats" before its HELLO, and waited for that lock:
+    the computer said nothing to the platform until the last paused chat
+    had ended, records and all."""
+    machine = _Machine(tmp_path, monkeypatch)
+    running, let_end = asyncio.Event(), asyncio.Event()
+
+    async def a_chat_that_takes_a_while_to_end(_child: ShimDaemon) -> None:
+        running.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            # Its records are still being written, however often it is told.
+            while not let_end.is_set():
+                try:
+                    await let_end.wait()
+                except asyncio.CancelledError:
+                    continue
+            raise
+
+    monkeypatch.setattr(ShimDaemon, "run", a_chat_that_takes_a_while_to_end)
+    machine.daemon._ws = _Socket()
+    binding = RootBinding(
+        session_id="open-when-the-pause-came",
+        allowed_root=tmp_path,
+        fingerprint="0" * 64,
+        revision=1,
+        root_grant="grant",
+    )
+    socket = _Socket()
+    session: asyncio.Future[None] | None = None
+    try:
+        await machine.daemon._start_child_session(binding)
+        await asyncio.wait_for(running.wait(), timeout=30)
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await _until(machine.daemon._children_lock.locked, "the pause waits for its chats")
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+
+        session = asyncio.ensure_future(machine.daemon._run_session(socket))
+        await _until(lambda: bool(socket.sent), "the new connection's HELLO")
+
+        assert json.loads(socket.sent[0])["type"] == "HELLO"
+        assert machine.daemon._pausing is not None and not machine.daemon._pausing.done()
+    finally:
+        let_end.set()
+        socket.drop()
+        if session is not None:
+            await asyncio.gather(session, return_exceptions=True)
+        if machine.daemon._pausing is not None:
+            await asyncio.wait_for(machine.daemon._pausing, timeout=30)
+        machine.state.close("stopped")
 
 
 @pytest.mark.asyncio

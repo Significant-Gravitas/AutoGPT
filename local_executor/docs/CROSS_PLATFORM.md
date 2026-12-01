@@ -327,7 +327,7 @@ when the tray program ends, however it ends (a job object).
 
 | Dimension | Windows | Notes |
 |---|---|---|
-| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT Local PC`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. Windows runs an entry of 260 characters at most: a longer one (a long path to a config file) is refused, and said in a dialog. |
+| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT Local PC`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. Windows runs an entry of 260 characters at most: a longer one (a long path to a config file) is refused, and said in a dialog, and a task that is registered is then left in place. |
 | One for an account | A lock file, `~/.autogpt-local-executor/tray/lock` | A second start exits 0. `--quit` asks the running one to quit, through a `stop` file beside the lock. |
 | Its daemon's logs | `%LOCALAPPDATA%\autogpt-local-executor\logs\shim.out.log` and `shim.err.log`, with its own `tray.log` | Task Scheduler keeps no output of a task's program; the tray program writes the daemon's to the files the other OSes' services use. A log past 5 MB is set aside as `<name>.1` when the tray program starts. |
 | What it shows | `~/.autogpt-local-executor/tray/status.json` | The icon, the tooltip and the menu as last drawn: what the build check reads on a desktop with nobody at it. |
@@ -380,9 +380,11 @@ younger than 10 s and the process that wrote it still runs. A daemon that
 died, or hangs, stops writing, and `status` then says `Not running.`
 whatever that phase was. A daemon that stops on purpose writes `stopped`
 and why as its last word, and that is read however old it is: `status`
-gives the reason until the next start writes over it. The last word is
-written if the folder takes it within two seconds. Where it doesn't, the
-file keeps the phase before it, and goes stale as a daemon's that died.
+gives the reason until the next start writes over it. The daemon's stop
+waits up to two seconds for a write that is under way, and up to two more
+for the last word's own. A last word that takes longer can still land
+before the process ends. Where it never does, the file keeps the phase
+before it, and goes stale as a daemon's that died.
 
 Paused, the daemon closes its connection and its chats' and makes no
 connection, and it keeps running. From the moment the pause is on, no chat
@@ -393,6 +395,13 @@ file away connects the daemon again, whatever started it: a terminal,
 launchd, systemd or the Windows task. A daemon that exited to pause would
 need its starter to start it again, and each of those does that another
 way, or (after exit 0) not at all.
+
+The pause holds for as long as the daemon can read its folder. One that
+can't tell at its start whether it is paused (a home folder that isn't up
+yet) looks five more times, a second apart, before it connects, and takes
+the pause at the first look that can tell. A folder that never answers
+holds no pause anything could set or take away, and a computer kept
+unconnected for it would be of no use until someone found out why.
 
 One daemon runs for a deployment at a time. A second `autogpt-shim start`
 finds the lock held, says which process holds it and exits 78 (0 under
