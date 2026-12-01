@@ -121,6 +121,8 @@ class _Shell:
         self.told: list[tuple[str, str]] = []
         self.opened: list[Path] = []
         self.at_login: bool | None = False
+        # What setting it raises, for an OS that refuses.
+        self.at_login_refused: Exception | None = None
         self.owned: list[int] = []
         self.quits = 0
         # The dialogs with buttons of their own, and the button pressed in
@@ -153,6 +155,8 @@ class _Shell:
         return self.at_login
 
     def set_start_at_login(self, on: bool) -> None:
+        if self.at_login_refused is not None:
+            raise self.at_login_refused
         self.at_login = on
 
     def own(self, pid: int) -> None:
@@ -287,7 +291,9 @@ def test_the_daemon_is_the_command_lines_own_start(desk: _Desk) -> None:
     assert daemon.options["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
     assert Path(daemon.options["stdout"].name) == desk.logs / install.default_stdout_log().name
     assert Path(daemon.options["stderr"].name) == desk.logs / install.default_stderr_log().name
-    # The OS ends it with the tray program, however that ends.
+    # The OS ends it with the tray program, however that ends. It is told
+    # once the process is there, which is after `begin` has seen it start.
+    _until(lambda: daemon.pid in desk.shell.owned, "the daemon was handed to the OS")
     assert desk.shell.owned == [daemon.pid]
 
 
@@ -614,6 +620,7 @@ def test_no_dialog_names_a_part_of_the_program() -> None:
         app.COMPUTER_USE_TEXT,
         app.SIGN_IN_FAILED,
         app.SIGN_OUT_FAILED,
+        app.START_AT_LOGIN_FAILED,
         local_state.WHY["setting"],
         first.heading,
         first.text,
@@ -709,6 +716,53 @@ def test_start_at_login_makes_the_tray_program_what_starts(desk: _Desk) -> None:
 
     desk.choose(Action.START_AT_LOGIN)
     assert desk.shell.at_login is False and desk.services_removed == 2
+
+
+@pytest.mark.parametrize(
+    ("refused", "told"),
+    [
+        (app.CantStartAtLogin("Too long for this OS."), "Too long for this OS."),
+        (PermissionError(5, "Access is denied"), app.START_AT_LOGIN_FAILED),
+    ],
+    ids=["for a reason a person can act on", "by the OS"],
+)
+def test_start_at_login_that_couldnt_be_set_is_said(
+    desk: _Desk, refused: Exception, told: str
+) -> None:
+    desk.begin()
+    desk.shell.at_login_refused = refused
+
+    desk.choose(Action.START_AT_LOGIN)
+
+    assert desk.shell.told == [("AutoGPT", told)]
+    assert desk.shell.at_login is False
+
+
+def test_the_daemon_starts_though_the_services_place_at_login_couldnt_be_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service was removed, and the entry that starts the tray program
+    at login in its place was refused. That ended the program's start
+    before its daemon: nothing connected, and nothing said why."""
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    desk = _Desk(tmp_path, service_found=True)
+    desk.shell.at_login_refused = PermissionError(5, "Access is denied")
+    kept_when_told: list[bool] = []
+    tell = desk.shell.tell
+
+    def told(title: str, text: str) -> None:
+        kept_when_told.append(desk.tray.keeper.keeping)
+        tell(title, text)
+
+    desk.shell.tell = told  # type: ignore[method-assign]
+    try:
+        desk.begin()
+
+        assert desk.shell.told == [("AutoGPT", app.START_AT_LOGIN_FAILED)]
+        # Said once the daemon is being kept: the dialog waits for a button.
+        assert kept_when_told == [True]
+    finally:
+        desk.tray.end()
 
 
 def test_a_stop_asked_of_the_tray_program_quits_it(desk: _Desk) -> None:
@@ -894,6 +948,9 @@ def test_a_start_at_login_that_cant_be_set_is_not_claimed_and_stops_nothing(
     assert desk.shell.dialogs == [model.welcome(signed_in=False, starts_at_login=False)]
     assert "starts when you sign in" not in desk.shell.dialogs[0].text
     assert len(desk.programs.daemons) == 1
+    # One dialog, not two: a person who just opened Setup didn't ask for
+    # start at login, and is not told that it couldn't be had.
+    assert desk.shell.told == []
 
 
 # ── Updates ──────────────────────────────────────────────────────────────────
@@ -1179,6 +1236,29 @@ def test_the_program_runs_until_its_tray_quits_and_stops_its_daemon(program: _De
     lock, free = local_state.take_lock(program.own / "lock")
     assert free and lock is not None
     lock.close()
+
+
+def test_computer_use_from_the_computers_settings_is_not_the_menus_to_turn_off(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon reads the config file and the environment for itself, so
+    one started without the option still runs with computer use. The entry
+    is ticked and can't be chosen, whatever the program's own setting."""
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_COMPUTER_USE", "true")
+    seen: list[View] = []
+
+    def run(tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        program.programs.daemon(1)
+        program.settled()
+        seen.append(program.view())
+
+    program.shell.run = run  # type: ignore[method-assign]
+
+    assert app.main(ARGUMENTS) == 0
+
+    [entry] = [entry for entry in seen[0].menu if entry.action is Action.COMPUTER_USE]
+    assert (entry.checked, entry.enabled) == (True, False)
+    assert not program.tray._with_computer_use
 
 
 def test_a_config_file_named_from_here_is_named_in_full_for_a_login(

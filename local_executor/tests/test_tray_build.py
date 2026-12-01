@@ -8,6 +8,8 @@ from __future__ import annotations
 import importlib
 import re
 import struct
+import subprocess
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -143,6 +145,69 @@ def test_the_check_leaves_the_accounts_own_autostart_alone(
     assert check.AUTOSTART_TASK == install.TASKSCHED_TASK_NAME
     assert (check.RUN_KEY, check.RUN_ENTRY) == (windows.RUN_KEY, windows.RUN_NAME)
     looked = source.index('run(["schtasks", "/Query", "/TN", AUTOSTART_TASK]')
-    started = source.index("running = subprocess.Popen([str(tray), *platform]")
+    started = source.index("with ConsoleWatch(before) as watch:")
     assert looked < source.index("if task.returncode == 0:\n        return") < started
     assert "starts_at_login() == at_login" in source[started:]
+
+
+def test_the_check_sees_a_console_that_showed_only_for_a_moment(
+    scripts: dict[str, ModuleType],
+) -> None:
+    """The check looked for console windows while it waited for the tray
+    program to start, and once more at the end. One that `status`, a second
+    start or `--quit` showed in between was gone again by then, and the
+    check passed. It is watched for the whole time, from a thread."""
+    check = scripts["check_standalone"]
+    looks = 0
+
+    def look() -> dict[int, str]:
+        nonlocal looks
+        looks += 1
+        # One that was there before, and one there for two looks only.
+        showing = {7: "ConsoleWindowClass"} if looks in (3, 4) else {}
+        return {1: "CASCADIA_HOSTING_WINDOW_CLASS", **showing}
+
+    with check.ConsoleWatch({1}, look=look, every=0.001) as watch:
+        # The check itself is waiting for a program to end meanwhile.
+        give_up = time.monotonic() + 30
+        while looks < 8:
+            assert time.monotonic() < give_up, "the watch never looked"
+            time.sleep(0.001)
+
+    assert watch.appeared == {7: "ConsoleWindowClass"} and watch.failed is None
+
+
+def test_a_watch_that_couldnt_look_for_consoles_says_so(scripts: dict[str, ModuleType]) -> None:
+    """Seeing none proves nothing then, and the check must not pass on it."""
+    check = scripts["check_standalone"]
+
+    def look() -> dict[int, str]:
+        raise OSError("no desktop to look at")
+
+    with check.ConsoleWatch(set(), look=look, every=0.001) as watch:
+        pass
+
+    assert isinstance(watch.failed, OSError) and watch.appeared == {}
+
+
+def test_the_check_takes_no_answer_about_what_still_runs_for_none(
+    scripts: dict[str, ModuleType], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A query Windows refused printed nothing, and nothing printed read as
+    "no program of the build is left running"."""
+    check = scripts["check_standalone"]
+    source = (ROOT / "scripts" / "check_standalone.py").read_text(encoding="utf-8")
+    answers = iter(
+        [
+            subprocess.CompletedProcess([], 1, "", "Access denied"),
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 0, "autogpt-tray.exe 8\n\nautogpt-shim.exe 4\n", ""),
+        ]
+    )
+    monkeypatch.setattr(check, "run", lambda *_command, **_options: next(answers))
+
+    assert check.running_from(tmp_path, env={}) is None
+    assert check.running_from(tmp_path, env={}) == []
+    assert check.running_from(tmp_path, env={}) == ["autogpt-shim.exe 4", "autogpt-tray.exe 8"]
+    # And the check holds to an answer that says none.
+    assert "return left == []" in source and "expect(\n        left == []," in source

@@ -89,6 +89,9 @@ class Facts:
     # None where this OS's tray can't set it.
     start_at_login: bool | None
     doing: Doing | None = None
+    # Computer use is on in this computer's own settings (a config file,
+    # the environment), which a daemon reads whatever it is started with.
+    computer_use_required: bool = False
     # A newer version that is fetched and waits to be put in place, where
     # the app keeps itself up to date (updates.py): its number.
     update: str | None = None
@@ -105,9 +108,6 @@ def view(facts: Facts) -> View:
     """What the tray shows for `facts`."""
     icon, said = _headline(facts)
     free = facts.doing is None
-    state = facts.state
-    # On in the daemon's own settings, which this program can't turn off.
-    forced = state is not None and state.live and state.computer_use and not facts.computer_use
     # Chosen, it is put in place now. Left alone, it goes in by itself once
     # nothing is using this computer.
     update = (Entry(UPDATE_READY, Action.UPDATE, enabled=free),) if facts.update else ()
@@ -117,12 +117,7 @@ def view(facts: Facts) -> View:
         Entry(),
         _sign_in_or_out(facts, free),
         _pause_or_resume(facts, free),
-        Entry(
-            "Computer use",
-            Action.COMPUTER_USE,
-            enabled=free and not forced,
-            checked=facts.computer_use or forced,
-        ),
+        _computer_use(facts, free),
         Entry("Open logs", Action.OPEN_LOGS),
         Entry(
             "Start at login",
@@ -218,10 +213,12 @@ def _headline(facts: Facts) -> tuple[Icon, str]:
     if facts.doing is not None and facts.doing is not Doing.STARTING:
         return Icon.DISCONNECTED, facts.doing.value
     if facts.signed_in is False:
-        # No sign-in kept, or one AutoGPT didn't take: the second says so,
-        # so that signing in again isn't a surprise when it ends the same.
-        refused = state is not None and state.phase == STOPPED and state.why == "refused"
-        return Icon.DISCONNECTED, local_state.WHY["refused" if refused else "signed_out"]
+        # No sign-in kept, or one AutoGPT didn't take, or one it took away.
+        # The last two are said as that: signing in again isn't a surprise
+        # then when it ends the same, and Sign in is what the menu offers.
+        why = state.why if state is not None and state.phase == STOPPED else None
+        told = why if why in ("refused", "revoked") else "signed_out"
+        return Icon.DISCONNECTED, local_state.WHY[told]
     if facts.paused:
         return Icon.PAUSED, "Paused."
     if state is not None and state.live:
@@ -247,6 +244,29 @@ def _sign_in_or_out(facts: Facts, free: bool) -> Entry:
         return Entry("Sign out", Action.SIGN_OUT, enabled=free)
     # Not offered before the daemon has said whether it is signed in.
     return Entry("Sign in…", Action.SIGN_IN, enabled=free and facts.signed_in is False)
+
+
+def _computer_use(facts: Facts, free: bool) -> Entry:
+    """The switch shows what a daemon runs with, and can be chosen only
+    where choosing it changes that."""
+    state = facts.state
+    running = state is not None and state.live
+    if state is not None and running and not facts.keeping:
+        # A daemon something else started (at a terminal, say) has the
+        # connection, with the setting it was started with: the program's
+        # own setting is for the daemon it starts, and changes nothing here.
+        return Entry("Computer use", Action.COMPUTER_USE, enabled=False, checked=state.computer_use)
+    # On in the computer's own settings, which the menu can't turn off:
+    # as the program read them, or as a daemon shows that runs with it
+    # while the program's setting is off.
+    seen = state is not None and running and state.computer_use and not facts.computer_use
+    forced = facts.computer_use_required or seen
+    return Entry(
+        "Computer use",
+        Action.COMPUTER_USE,
+        enabled=free and not forced,
+        checked=facts.computer_use or forced,
+    )
 
 
 def _pause_or_resume(facts: Facts, free: bool) -> Entry:

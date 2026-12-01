@@ -22,6 +22,7 @@ import pytest
 
 from autogpt_local_executor import local_state, packaged, windows_jobs
 from autogpt_local_executor.tray import windows
+from autogpt_local_executor.tray.app import CantStartAtLogin
 from autogpt_local_executor.tray.model import Action, Entry, Icon, View
 from autogpt_local_executor.tray.windows import (
     MF_CHECKED,
@@ -94,6 +95,29 @@ def test_what_starts_at_login_is_the_tray_program_with_its_options(
     assert "start" not in command.split(), "the tray program, not the daemon alone"
 
 
+def test_a_command_too_long_for_windows_to_run_at_login_is_refused_in_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows runs a Run entry of 260 characters at most. A longer one was
+    written all the same, and read back as on: start at login showed its
+    tick and nothing started. It is refused before anything is written."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    written: list[Any] = []
+    registry = ModuleType("winreg")
+    registry.HKEY_CURRENT_USER = 1  # type: ignore[attr-defined]
+    registry.CreateKey = lambda *_key: written.append("opened")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(packaged, "tray_command", lambda: [r"C:\AutoGPT\autogpt-tray.exe"])
+    config = "C:\\" + "a-long-folder-name\\" * 14 + "config.toml"
+    shell = WindowsShell(["--config", config])
+    assert len(windows.login_command(["--config", config])) > windows.RUN_CHARACTERS
+
+    with pytest.raises(CantStartAtLogin) as refused:
+        shell.set_start_at_login(True)
+
+    assert str(refused.value) == windows.RUN_TOO_LONG and written == []
+
+
 class _User32:
     """Stands in for user32 where the menu is shown: it writes down the
     rows it is given, and answers with the entry a person picks."""
@@ -103,6 +127,10 @@ class _User32:
         self.rows: list[tuple[int, int, str]] = []
         self.menus_shown = 0
         self.messages_passed_on = 0
+        # The window in front when the menu has closed: the tray's own (1,
+        # as _a_click makes it) unless a click on another closed the menu.
+        self.in_front = 1
+        self.notified: list[int] = []
 
     def CreatePopupMenu(self) -> int:
         return 1
@@ -120,6 +148,13 @@ class _User32:
     def DefWindowProcW(self, *_message: Any) -> int:
         self.messages_passed_on += 1
         return 0
+
+    def GetForegroundWindow(self) -> int:
+        return self.in_front
+
+    def Shell_NotifyIconW(self, what: int, _data: Any) -> int:
+        self.notified.append(what)
+        return 1
 
     def __getattr__(self, _name: str) -> Any:
         return lambda *_arguments: 1
@@ -156,6 +191,26 @@ def test_a_menu_closed_with_nothing_picked_does_nothing(monkeypatch: pytest.Monk
     shell._on_message(1, windows._WM_ICON, 0, 0x0200)
 
     assert chosen == [] and user32.menus_shown == 1
+
+
+@pytest.mark.parametrize(
+    ("picks", "in_front", "focus_returned"),
+    [(0, 1, True), (0, 2, False), (3, 1, False)],
+    ids=["closed with Escape", "closed by a click on another window", "an entry picked"],
+)
+def test_a_menu_closed_from_the_keyboard_gives_the_keyboard_back_to_the_icons(
+    monkeypatch: pytest.MonkeyPatch, picks: int, in_front: int, focus_returned: bool
+) -> None:
+    """The menu needs the tray's hidden window in front. Left there after
+    Escape, the keyboard was in a window nobody can see, and the arrow keys
+    no longer went from icon to icon. A window a person clicked on keeps it."""
+    user32 = _User32(picks=picks)
+    user32.in_front = in_front
+    shell, _chosen = _a_click(monkeypatch, user32)
+
+    shell._on_message(1, windows._WM_ICON, 0, windows._WM_RBUTTONUP)
+
+    assert (windows._NIM_SETFOCUS in user32.notified) is focus_returned
 
 
 def test_a_click_while_the_menu_is_open_opens_no_second_one(

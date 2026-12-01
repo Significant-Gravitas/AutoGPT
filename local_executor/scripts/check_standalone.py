@@ -40,6 +40,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import tomllib
 import zipfile
@@ -393,7 +394,13 @@ def shim_driver_folders(home: Path) -> dict[str, str]:
     }
 
 
-def run(command: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
+def run(
+    command: list[str], *, env: dict[str, str], cwd: Path, no_window: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """Run a program to its end. `no_window` (Windows) for a console
+    program this check runs while it watches for console windows: started
+    from a process that has no console, it would be given one of its own,
+    and the check would take its own window for the build's."""
     return subprocess.run(
         command,
         env=env,
@@ -404,6 +411,7 @@ def run(command: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.Com
         encoding="utf-8",
         errors="replace",
         timeout=300,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if no_window else 0,
     )
 
 
@@ -710,6 +718,48 @@ def console_windows() -> dict[int, str]:
     return found
 
 
+class ConsoleWatch:
+    """Looks for console windows that were not there `before`, many times
+    a second and from a thread of its own, for as long as it is open: one
+    that a program shows for a moment is seen as well, while the check is
+    waiting for that program to end and looks at nothing itself."""
+
+    def __init__(
+        self,
+        before: set[int],
+        *,
+        look: Callable[[], dict[int, str]] = console_windows,
+        every: float = 0.05,
+    ) -> None:
+        self.appeared: dict[int, str] = {}
+        # What kept it from looking, if anything did: it then proves nothing.
+        self.failed: Exception | None = None
+        self._before, self._look, self._every = before, look, every
+        self._closed = threading.Event()
+        self._thread = threading.Thread(target=self._watch, name="console-watch", daemon=True)
+
+    def _see(self) -> None:
+        found = self._look()
+        self.appeared.update({w: kind for w, kind in found.items() if w not in self._before})
+
+    def _watch(self) -> None:
+        try:
+            while not self._closed.wait(self._every):
+                self._see()
+            # Once more, for what came between the last look and the end.
+            self._see()
+        except Exception as exc:
+            self.failed = exc
+
+    def __enter__(self) -> ConsoleWatch:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._closed.set()
+        self._thread.join()
+
+
 def until(holds: Callable[[], bool], seconds: float) -> bool:
     """Wait for `holds`, for `seconds` at most, and say whether it came."""
     give_up = time.monotonic() + seconds
@@ -740,8 +790,9 @@ def read_json(file: Path) -> dict:
     return held if isinstance(held, dict) else {}
 
 
-def running_from(folder: Path, *, env: dict[str, str]) -> list[str]:
-    """The programs of the build in `folder` that are running."""
+def running_from(folder: Path, *, env: dict[str, str]) -> list[str] | None:
+    """The programs of the build in `folder` that are running, or None
+    when Windows couldn't be asked: no answer doesn't say there are none."""
     quoted = str(folder).replace("'", "''")
     asked = run(
         [
@@ -755,7 +806,13 @@ def running_from(folder: Path, *, env: dict[str, str]) -> list[str]:
         ],
         env=env,
         cwd=folder,
+        no_window=True,
     )
+    if asked.returncode != 0:
+        print(
+            f"note  the running programs could not be listed: {asked.stderr[-300:]!r}", flush=True
+        )
+        return None
     return sorted(line.strip() for line in asked.stdout.splitlines() if line.strip())
 
 
@@ -824,73 +881,89 @@ def check_tray(folder: Path, at_home: dict[str, str], work: Path, scratch: Path)
     until(lambda: set(console_windows()) <= before, 15)
 
     before = set(console_windows())
-    appeared: dict[int, str] = {}
     said: dict = {}
 
     def settled() -> bool:
-        appeared.update({w: kind for w, kind in console_windows().items() if w not in before})
         said.clear()
         said.update(read_json(says))
         return "Not signed in." in str(said.get("tooltip"))
 
-    running = subprocess.Popen([str(tray), *platform], env=env, cwd=work, stdin=subprocess.DEVNULL)
-    try:
-        expect(
-            until(settled, 120) and said.get("pid") == running.pid,
-            f"{where} starts, runs the shim beside it and says what that found ({said})",
-        )
-        expect(
-            (said.get("icon"), said.get("tooltip")) == ("disconnected", "AutoGPT\nNot signed in."),
-            f"{where} shows the not-connected icon and says the computer isn't signed in",
-        )
-        menu = [row.get("label") for row in said.get("menu", [])]
-        expect(menu == SIGNED_OUT_MENU, f"{where}'s menu is {SIGNED_OUT_MENU} ({menu})")
-        import ctypes
-
-        if ctypes.WinDLL("user32").FindWindowW("Shell_TrayWnd", None):
-            expect(said.get("shown") is True, f"{where}'s icon is in the notification area")
-        else:
-            print("note  this desktop has no taskbar, so the icon itself was not drawn", flush=True)
-        status = run([str(shim), *platform, "status"], env=env, cwd=work)
-        expect(
-            "This computer: Not signed in." in status.stdout,
-            f"`{NAME} status` prints the same state ({status.stdout[:200]!r})",
-        )
-        again = ends([str(tray), *platform], env=env, cwd=work, seconds=60)
-        expect(
-            again == 0 and running.poll() is None and read_json(says).get("pid") == running.pid,
-            f"a second start of {where} brings nothing up and exits 0 (exit {again})",
-        )
-        asked = ends([str(tray), "--quit"], env=env, cwd=work, seconds=90)
-        try:
-            ended: int | None = running.wait(60)
-        except subprocess.TimeoutExpired:
-            ended = None
-        settled()
-        expect(
-            (asked, ended) == (0, 0) and not says.exists(),
-            f"{where} quits when asked, with exit 0 (asked: {asked}, it: {ended})",
-        )
-    finally:
-        if running.poll() is None:
-            running.kill()
-            running.wait()
-    left: list[str] = []
+    left: list[str] | None = None
 
     def nothing_left() -> bool:
-        left[:] = running_from(folder, env=env)
-        return not left
+        nonlocal left
+        left = running_from(folder, env=env)
+        return left == []
 
-    until(nothing_left, 20)
-    expect(not left, f"nothing {where} started is left running ({left})")
+    # Watched from before the tray program starts until nothing it started
+    # is left: a console that `status`, a second start or `--quit` showed
+    # for a moment would be gone again by the time this looked for itself.
+    with ConsoleWatch(before) as watch:
+        running = subprocess.Popen(
+            [str(tray), *platform], env=env, cwd=work, stdin=subprocess.DEVNULL
+        )
+        try:
+            expect(
+                until(settled, 120) and said.get("pid") == running.pid,
+                f"{where} starts, runs the shim beside it and says what that found ({said})",
+            )
+            expect(
+                (said.get("icon"), said.get("tooltip"))
+                == ("disconnected", "AutoGPT\nNot signed in."),
+                f"{where} shows the not-connected icon and says the computer isn't signed in",
+            )
+            menu = [row.get("label") for row in said.get("menu", [])]
+            expect(menu == SIGNED_OUT_MENU, f"{where}'s menu is {SIGNED_OUT_MENU} ({menu})")
+            import ctypes
+
+            if ctypes.WinDLL("user32").FindWindowW("Shell_TrayWnd", None):
+                expect(said.get("shown") is True, f"{where}'s icon is in the notification area")
+            else:
+                print(
+                    "note  this desktop has no taskbar, so the icon itself was not drawn",
+                    flush=True,
+                )
+            status = run([str(shim), *platform, "status"], env=env, cwd=work, no_window=True)
+            expect(
+                "This computer: Not signed in." in status.stdout,
+                f"`{NAME} status` prints the same state ({status.stdout[:200]!r})",
+            )
+            again = ends([str(tray), *platform], env=env, cwd=work, seconds=60)
+            expect(
+                again == 0 and running.poll() is None and read_json(says).get("pid") == running.pid,
+                f"a second start of {where} brings nothing up and exits 0 (exit {again})",
+            )
+            asked = ends([str(tray), "--quit"], env=env, cwd=work, seconds=90)
+            try:
+                ended: int | None = running.wait(60)
+            except subprocess.TimeoutExpired:
+                ended = None
+            expect(
+                (asked, ended) == (0, 0) and not says.exists(),
+                f"{where} quits when asked, with exit 0 (asked: {asked}, it: {ended})",
+            )
+        finally:
+            if running.poll() is None:
+                running.kill()
+                running.wait()
+        until(nothing_left, 20)
+    expect(
+        left == [],
+        f"nothing {where} started is left running "
+        f"({'Windows could not be asked' if left is None else left})",
+    )
     expect(
         starts_at_login() == at_login,
         f"{where} left what this account's sign-in starts as it was ({at_login!r})",
     )
     expect(
-        not appeared,
+        watch.failed is None,
+        f"console windows were looked for the whole time {where} ran ({watch.failed!r})",
+    )
+    expect(
+        not watch.appeared,
         f"no console window appeared while {where} ran, started the shim and quit "
-        f"({sorted(appeared.values())})",
+        f"({sorted(watch.appeared.values())})",
     )
     if len(failures) > failed_before:
         for log in sorted(Path(at_home["LOCALAPPDATA"]).rglob("*.log")):

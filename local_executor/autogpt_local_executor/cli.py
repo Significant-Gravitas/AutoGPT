@@ -505,12 +505,15 @@ def _cmd_status(config, args) -> None:
                 "running on this computer for another AutoGPT address: `status` with "
                 "the --platform-url or --config it was started with shows it."
             )
-    if state is not None and (state.live or state.phase == local_state.STOPPED):
-        if state.signed_in is not None:
-            print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
-        print(f"  Computer use: {'on' if state.computer_use else 'off'}")
-    if local_state.is_paused(where):
-        print("  Paused: no connection is made until `autogpt-shim resume`.")
+        # The persistent daemon's, and said of it alone: a legacy session
+        # for the same address reads none of this, and its connection is
+        # not held back by a pause that `resume` then refuses to take away.
+        if state is not None and (state.live or state.phase == local_state.STOPPED):
+            if state.signed_in is not None:
+                print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
+            print(f"  Computer use: {'on' if state.computer_use else 'off'}")
+        if local_state.is_paused(where):
+            print("  Paused: no connection is made until `autogpt-shim resume`.")
     print(f"Configured platform: {config.platform_url}")
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
@@ -555,9 +558,13 @@ def _cmd_pause(config, *, paused: bool) -> int:
         return 0
     state = local_state.read(where)
     if state is not None and state.live:
+        # The pause is set, and the daemon takes it at its next look: said
+        # as what will be, not as done, while its state may still say
+        # `connected`.
         print(
-            "Paused. This computer keeps no connection to AutoGPT, now or after a "
-            "restart, until `autogpt-shim resume`."
+            "Paused. The running `autogpt-shim start` closes its connection to AutoGPT "
+            "within a few seconds, and this computer makes none, now or after a restart, "
+            "until `autogpt-shim resume`."
         )
     else:
         # Said of this AutoGPT alone: with none of its daemons running, "this
@@ -571,8 +578,8 @@ def _cmd_pause(config, *, paused: bool) -> int:
     if others:
         print(
             f"{others} other `autogpt-shim start` {'is' if others == 1 else 'are'} running "
-            "on this computer for another AutoGPT address, and still connected: pause "
-            "with the --platform-url or --config it was started with.",
+            "on this computer for another AutoGPT address, which this pause doesn't "
+            "reach: pause it with the --platform-url or --config it was started with.",
             file=sys.stderr,
         )
     return 0

@@ -72,6 +72,7 @@ from .local_state import (
     CONNECTING,
     FIRST_LOOKS,
     PAUSED,
+    STOPPED,
     TICK_SECONDS,
     Asked,
     DaemonState,
@@ -872,6 +873,19 @@ class ShimDaemon:
         if self._local_state is not None and not (self._paused and phase is not None):
             self._local_state.set(phase, **said)
 
+    def _report_the_session_over(self) -> None:
+        """Say that the connection is no longer there as soon as it isn't,
+        and not once what it was doing has been waited for: with requests
+        under way that takes seconds, and the state went on saying
+        `connected` to `status` and to the tray meanwhile. Where it ended
+        for good, the reason is the state at once. A pause's state is its
+        own (_report), and a daemon that is stopping says so when it has."""
+        if self._disable_reconnect:
+            if self.ended_why is not None:
+                self._report(STOPPED, why=self.ended_why)
+        elif self._running:
+            self._report(CONNECTING)
+
     async def _run(self) -> None:
         try:
             # Fail closed on incomplete preview capabilities and missing OS
@@ -1081,6 +1095,10 @@ class ShimDaemon:
     async def _session(self) -> None:
         url = self._connect_url()
         token = await self._get_access_token(refresh_on_fail=False)
+        if self._paused:
+            # Paused while the sign-in was looked up, which can take a
+            # while (a keychain, a refresh): no connection is made for it.
+            return
         self._ensure_credential_scope()
         if not token:
             raise NoSignInError(
@@ -1111,11 +1129,17 @@ class ShimDaemon:
                 raise
             # A 401 may mean the access token expired. Refresh exactly once;
             # authorization denials (403) never rotate credentials.
+            if self._paused:
+                # Paused while the first attempt was refused: no refresh,
+                # and no second attempt, until the pause is taken away.
+                return
             logger.info("401 on WebSocket upgrade — refreshing token and retrying once")
             token = await self._get_access_token(
                 refresh_on_fail=True,
                 rejected_token=token,
             )
+            if self._paused:
+                return
             self._ensure_credential_scope()
             if not token:
                 raise DaemonAuthenticationError(
@@ -1187,6 +1211,7 @@ class ShimDaemon:
                     await self._on_frame(ws, raw)
                     if self._disable_reconnect:
                         break
+                self._report_the_session_over()
             except websockets.exceptions.ConnectionClosed as exc:
                 # Translate fatal application close codes into the
                 # _disable_reconnect flag so run() doesn't loop on us.
@@ -1206,6 +1231,7 @@ class ShimDaemon:
                     # below is written.
                     cancelled = self._cancel_dispatch_requests()
                     chats = self._stop_chats_at_once()
+                    self._report_the_session_over()
                     await self._audit_session_revoked(
                         reason=label.lower(),
                         source="ws_close_code",
@@ -1213,6 +1239,8 @@ class ShimDaemon:
                     )
                     await chats
                     await self._drain_dispatch_tasks(cancelled)
+                else:
+                    self._report_the_session_over()
                 raise
             except Exception as exc:
                 disconnect_reason = f"loop_error: {exc.__class__.__name__}"
@@ -1489,6 +1517,9 @@ class ShimDaemon:
             code = getattr(received, "code", None) or getattr(exc, "code", None)
             if code in _FATAL_CLOSE_CODES:
                 self._disable_reconnect = True
+                # The reason, as for one that comes once the connection is
+                # up: without it `start` ended with no more than "ended".
+                self.ended_why = self.ended_why or _ENDED_WHY.get(code or -1)
             raise
         try:
             ack = parse_message(raw_ack)
