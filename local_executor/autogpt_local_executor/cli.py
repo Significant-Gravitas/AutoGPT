@@ -466,8 +466,8 @@ def _already_running(pid: int | None) -> int:
     process = f" (process {pid})" if pid else ""
     print(
         f"This computer's connection to AutoGPT is already kept by another "
-        f"`autogpt-shim start`{process}, or by the tray program. Not starting a second "
-        "one: the platform keeps one connection for each computer.",
+        f"`autogpt-shim start`{process}. Not starting a second one: the platform "
+        "keeps one connection for each computer.",
         file=sys.stderr,
         flush=True,
     )

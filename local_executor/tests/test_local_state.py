@@ -50,8 +50,8 @@ from autogpt_local_executor.protocol import (
 )
 from autogpt_local_executor.session_grants import RootBinding
 
-# What a person must never be shown for the program's parts (the tray
-# program shows these sentences as they are).
+# What a person must never be shown for the program's parts: these
+# sentences are shown as they are.
 PARTS = ("shim", "daemon", "executor", "cua-driver", "websocket")
 # What the keychain holds for the sign-in, which the state must never.
 SIGNED_IN_WITH = "what the keychain holds"
@@ -708,9 +708,9 @@ async def test_a_connection_being_made_when_the_pause_comes_is_closed_unused(
 async def test_a_stop_asked_of_the_daemon_ends_it_as_its_signal_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Windows has no signal a daemon can end cleanly on, so the tray
-    program asks through the daemon's own folder. `start` handles the
-    cancel as it does SIGTERM's."""
+    """Windows has no signal a daemon can end cleanly on, so a stop is
+    asked for through the daemon's own folder. `start` handles the cancel
+    as it does SIGTERM's."""
     platform = _Platform(monkeypatch)
     machine = _Machine(tmp_path, monkeypatch)
     machine.start()
