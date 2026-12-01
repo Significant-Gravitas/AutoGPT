@@ -12,6 +12,10 @@ runs on a Python.
 the build's loader did to this process's environment for the bundled
 libraries' sake, which everything the shim starts would otherwise inherit:
 a person's command, cua-driver and the apps it opens.
+
+A build made for a release also says which one (`release`): the package's
+version doesn't change from one weekly release to the next, so the tag is
+what tells two installs apart.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import MutableMapping, Sequence
@@ -48,6 +53,14 @@ SCRIPTS: dict[str, tuple[str, str, int]] = {
 # programs it starts would inherit.
 SELF_CHECK = "self-check"
 
+# The file a build made for a release keeps that release's tag in, beside
+# the packages (RELEASE_FILE in scripts/build_standalone.py writes it). One
+# line of text; a build made by CI or by a developer has no such file.
+RELEASE_FILE = "autogpt-shim-release.txt"
+# A tag as the build script records one. Anything else in the file is not
+# a tag, and is not printed.
+_RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+
 # Kept for as long as the process runs (_keep_bundled_libraries_findable).
 _dll_directories: list[Any] = []
 
@@ -56,6 +69,30 @@ def is_packaged() -> bool:
     """Whether this is the packaged build, which runs on the Python inside
     it and has no interpreter to start."""
     return bool(getattr(sys, "frozen", False))
+
+
+def release() -> str | None:
+    """The tag of the release this build was made for, or None: an install
+    that runs on a Python, and a build made without a release, have none.
+
+    It is for a person to read, in `--version` and `doctor`. Nothing is
+    decided by it and it is not sent to the platform."""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not is_packaged() or not bundle:
+        return None
+    try:
+        with open(os.path.join(bundle, RELEASE_FILE), encoding="ascii") as file:
+            recorded = file.readline(256).strip()
+    except (OSError, ValueError):
+        return None
+    return recorded if _RELEASE_TAG.fullmatch(recorded) else None
+
+
+def version_line(version: str) -> str:
+    """What `--version` prints after the program's name: the version and,
+    in a build made for a release, that release's tag after it."""
+    made_for = release()
+    return f"{version} ({made_for})" if made_for else version
 
 
 def shim_command() -> list[str]:
@@ -216,6 +253,7 @@ def _self_check() -> int:
     from ._version import __version__
 
     report["version"] = __version__
+    report["release"] = release()
     report["python"] = sys.version.split()[0]
     report["openssl"] = ssl.OPENSSL_VERSION
     # The client reads the certificate bundle as it is made.
@@ -355,13 +393,16 @@ def _macos_frameworks() -> list[str]:
 
 __all__ = [
     "HELPER_OPTION",
+    "RELEASE_FILE",
     "SCRIPTS",
     "SELF_CHECK",
     "is_packaged",
     "main",
+    "release",
     "restore_environment_for_children",
     "run_helper",
     "script",
     "script_command",
     "shim_command",
+    "version_line",
 ]

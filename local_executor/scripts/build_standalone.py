@@ -4,10 +4,15 @@ with no Python.
 
     python scripts/build_standalone.py --out dist
 
-writes `dist/autogpt-shim-<version>-<target>.tar.gz` (`.zip` on Windows) for
-the machine it runs on, and a `.sha256` file beside it. The archive holds
-one folder, `autogpt-shim/`, with the program and everything it runs on,
+writes `dist/autogpt-shim-<target>.tar.gz` (`.zip` on Windows) for the
+machine it runs on, and a `.sha256` file beside it. The archive holds one
+folder, `autogpt-shim/`, with the program and everything it runs on,
 computer use's driver included. scripts/check_standalone.py proves a build.
+
+The archive's name has no version in it, so that a release's download has
+the same address every week. --release <tag> records, inside the build, the
+release it is made for: `autogpt-shim --version` then names that release
+after the version, which stays the same from one release to the next.
 
 It needs uv on PATH. On Linux PyInstaller also runs `objdump` and `objcopy`
 (the binutils package) and `ldd` (which comes with the C library): a bare
@@ -27,6 +32,7 @@ import argparse
 import hashlib
 import os
 import platform
+import re
 import shutil
 import stat
 import struct
@@ -51,6 +57,15 @@ WORK_MARKER = ".autogpt-shim-build"
 # PyInstaller keeps everything but the program in.
 DRIVER = "cua-driver"
 DRIVER_FOLDER = Path("_internal", "cua_driver", "bin")
+
+# Where a build made with --release keeps the release's tag: one line of
+# text beside the packages, which the shim reads for `--version` and
+# `doctor` (RELEASE_FILE in autogpt_local_executor/packaged.py). A build
+# made without --release has no such file.
+RELEASE_FILE = Path("_internal", "autogpt-shim-release.txt")
+# A release's tag as it may be recorded: a plain name, which can be printed
+# and put in an address as it is.
+RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 # The Python inside the build, as uv names it. uv checks the download
 # against a hash built into that uv release (packaging/standalone/tools.txt).
@@ -407,19 +422,33 @@ def add_licences(folder: Path, licences: dict[str, list[str]]) -> None:
         )
 
 
-def archive(folder: Path, out: Path, version: str, target: str) -> Path:
+def archive_name(target: str) -> str:
+    """The name of the archive for `target`, the same for every version."""
+    return f"{NAME}-{target}{'.zip' if target.startswith('windows-') else '.tar.gz'}"
+
+
+def add_release(folder: Path, release: str) -> None:
+    """Record the release this build is made for, where the shim reads it."""
+    if not RELEASE_TAG.fullmatch(release):
+        raise SystemExit(
+            f"{release!r} is not a release's tag as a build records one: letters, digits, "
+            "`.`, `-` and `_`, starting with a letter or a digit."
+        )
+    (folder / RELEASE_FILE).write_text(f"{release}\n", encoding="ascii", newline="\n")
+
+
+def archive(folder: Path, out: Path, target: str) -> Path:
     """Pack the folder as `autogpt-shim/` in one archive, with its links
     and its files' modes kept."""
     out.mkdir(parents=True, exist_ok=True)
-    stem = f"{NAME}-{version}-{target}"
     if target.startswith("windows-"):
-        packed = out / f"{stem}.zip"
+        packed = out / archive_name(target)
         with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
             for path in sorted(folder.rglob("*")):
                 if path.is_file():
                     bundle.write(path, Path(NAME, path.relative_to(folder)).as_posix())
         return packed
-    packed = out / f"{stem}.tar.gz"
+    packed = out / archive_name(target)
 
     def owned_by_nobody(member: tarfile.TarInfo) -> tarfile.TarInfo:
         member.uid = member.gid = 0
@@ -453,7 +482,18 @@ def main() -> None:
         default=ROOT / "build" / "standalone",
         help="a folder for the build's environment and PyInstaller's files (emptied first)",
     )
+    parser.add_argument(
+        "--release",
+        metavar="TAG",
+        help="the release this build is made for, which `autogpt-shim --version` then names",
+    )
     args = parser.parse_args()
+    if args.release is not None and not RELEASE_TAG.fullmatch(args.release):
+        # Before the minutes a build takes.
+        parser.error(
+            f"{args.release!r} is not a release's tag as a build records one: letters, "
+            "digits, `.`, `-` and `_`, starting with a letter or a digit"
+        )
     target = this_target()
     work: Path = args.work.resolve()
     if work.exists():
@@ -479,7 +519,9 @@ def main() -> None:
         print(f"{driver}: {added.name}, {megabytes:.1f} MB", flush=True)
     # Its wheel ships no licence file: the text comes from notices/.
     add_licences(folder, {**described["licences"], driver: []})
-    packed = archive(folder, args.out.resolve(), described["version"], target)
+    if args.release is not None:
+        add_release(folder, args.release)
+    packed = archive(folder, args.out.resolve(), target)
     digest = sha256(packed)
     # As `sha256sum` writes it, and reads it back with --check.
     # (With "\n" on Windows too: the release reads the line in a POSIX shell.)
@@ -487,7 +529,12 @@ def main() -> None:
         f"{digest}  {packed.name}\n", encoding="utf-8", newline="\n"
     )
     megabytes = packed.stat().st_size / 1_000_000
-    print(f"\n{packed}\n  {megabytes:.1f} MB, sha256 {digest}", flush=True)
+    made_for = f", for the release {args.release}" if args.release else ""
+    print(
+        f"\n{packed}\n  {NAME} {described['version']}{made_for}\n"
+        f"  {megabytes:.1f} MB, sha256 {digest}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

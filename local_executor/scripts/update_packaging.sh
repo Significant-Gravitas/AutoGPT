@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # Refresh packaging/homebrew/*.rb and packaging/scoop/*.json with the real
-# url+sha256+version after a tagged release is published to PyPI.
+# url+sha256+version after a version of the package is published to PyPI.
 #
-# On hold: the companion is released as standalone downloads, not to PyPI
-# (docs/RELEASE_RUNBOOK.md), so this has nothing to fetch. It is what the
-# two stubs would need after a PyPI release.
+# On hold: the companion is released as standalone downloads attached to
+# each platform release, not to PyPI (docs/RELEASE_RUNBOOK.md), so this has
+# nothing to fetch. It is what the two stubs would need after a PyPI
+# release.
 #
-# Usage (the release's tag, or its version with or without the v):
-#   scripts/update_packaging.sh local-executor-v0.0.1
+# Usage (the package's version on PyPI, with or without a v):
+#   scripts/update_packaging.sh 0.0.1
 #   scripts/update_packaging.sh v0.0.1
 #
 # Workflow:
 #   1. Publish that version to PyPI. (No workflow does: the release
-#      workflow, local-executor-release.yml, publishes the standalone
-#      downloads.)
-#   2. Run this script locally with the release's tag.
+#      workflow, local-executor-release.yml, attaches the standalone
+#      downloads to a platform release.)
+#   2. Run this script locally with that version.
 #   3. Run `brew update-python-resources` on the formula to add its
 #      dependency resource blocks. This script does not do that, and the
 #      formula does not install a working shim without them.
@@ -28,13 +29,11 @@
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
-  echo "usage: $0 <local-executor-vX.Y.Z | vX.Y.Z>" >&2
+  echo "usage: $0 <X.Y.Z | vX.Y.Z>" >&2
   exit 1
 fi
 
-TAG="$1"
-VERSION="${TAG#local-executor-}"
-VERSION="${VERSION#v}"
+VERSION="${1#v}"
 PKG="autogpt-local-executor"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

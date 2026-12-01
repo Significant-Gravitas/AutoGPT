@@ -106,7 +106,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="autogpt-shim",
         description="EXPERIMENTAL: AutoGPT Local PC Executor shim",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {_installed_version()}")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {_version_line()}")
     parser.add_argument(
         "--allowed-root",
         type=Path,
@@ -249,6 +249,15 @@ def _installed_version() -> str:
     from ._version import __version__
 
     return __version__
+
+
+def _version_line() -> str:
+    """What `--version` prints after the program's name: the version, and
+    in a build made for a release the release's tag after it, since the
+    version is the same from one weekly release to the next."""
+    from . import packaged
+
+    return packaged.version_line(_installed_version())
 
 
 def _config_error_exit_code() -> int:
@@ -983,7 +992,7 @@ def _audit_export(current: Path, output: Path | None) -> int:
     with holding_log_lock(current):
         files = _audit_files(current)
         if not files:
-            print("Nothing to export — no audit logs present.")
+            print("Nothing to export: no audit logs present.")
             return 1
         # The finished archive replaces `output`, so it must not be a log being exported.
         if any(_same_file(output, path) for path in (current, *files)):
