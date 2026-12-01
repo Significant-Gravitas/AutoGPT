@@ -176,6 +176,20 @@ STATES: dict[str, tuple[Facts, Icon, str, dict[str, bool]]] = {
             "Quit": True,
         },
     ),
+    "connected by a daemon something else started": (
+        _facts(_state(CONNECTED), keeping=False),
+        Icon.CONNECTED,
+        f"Connected since {SINCE}.",
+        {
+            "Sign out": True,
+            # Its pause is the tray's to set as well; there is nothing to connect.
+            "Pause": True,
+            "Computer use": True,
+            "Open logs": True,
+            "Start at login": True,
+            "Quit": True,
+        },
+    ),
     "stopped, another copy has the connection": (
         _facts(_state(STOPPED, why="replaced"), keeping=False),
         Icon.DISCONNECTED,

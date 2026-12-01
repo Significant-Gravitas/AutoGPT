@@ -133,16 +133,19 @@ def _headline(facts: Facts) -> tuple[Icon, str]:
         return Icon.DISCONNECTED, local_state.WHY["signed_out"]
     if facts.paused:
         return Icon.PAUSED, "Paused."
-    if state is not None and state.connected:
-        icon = Icon.IN_USE if state.in_use(facts.now) else Icon.CONNECTED
+    if state is not None and state.live:
+        # A daemon says where it stands: the program's own, or one that
+        # something else started and that has the connection.
+        icon = Icon.DISCONNECTED
+        if state.connected:
+            icon = Icon.IN_USE if state.in_use(facts.now) else Icon.CONNECTED
         return icon, local_state.describe(state, facts.now)
     if facts.keeping or facts.doing is Doing.STARTING:
         # Between two runs of a daemon that is being started again, its
         # last word says why; before its first word, nothing does.
-        known = state is not None and (state.live or state.phase == STOPPED)
-        return Icon.DISCONNECTED, (
-            local_state.describe(state, facts.now) if known else Doing.STARTING.value
-        )
+        if state is not None and state.phase == STOPPED:
+            return Icon.DISCONNECTED, local_state.describe(state, facts.now)
+        return Icon.DISCONNECTED, Doing.STARTING.value
     if state is not None and state.phase == STOPPED and state.why != "stopped":
         return Icon.DISCONNECTED, local_state.describe(state, facts.now)
     return Icon.DISCONNECTED, "Not connected."
@@ -158,7 +161,10 @@ def _sign_in_or_out(facts: Facts, free: bool) -> Entry:
 def _pause_or_resume(facts: Facts, free: bool) -> Entry:
     if facts.paused:
         return Entry("Resume", Action.RESUME, enabled=free)
-    if not facts.keeping and facts.signed_in is not False:
+    # A daemon the program doesn't keep can still run: one started in a
+    # terminal has the connection, and a pause is its to take as well.
+    running = facts.keeping or (facts.state is not None and facts.state.live)
+    if not running and facts.signed_in is not False:
         # The daemon stopped for a reason of its own (another copy took the
         # connection, a setting): the person says when to try again.
         return Entry("Connect", Action.CONNECT, enabled=free)

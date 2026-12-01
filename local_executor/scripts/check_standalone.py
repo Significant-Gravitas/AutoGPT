@@ -101,6 +101,14 @@ CONSOLE_WINDOWS = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Pseud
 # A platform nothing answers at, for the tray program to be started for:
 # it has no sign-in there, and says so.
 NO_PLATFORM = "http://127.0.0.1:9"
+# What the tray program changes on the account it runs as, which no home
+# folder of the check's own keeps it from: the Task Scheduler task that
+# `autogpt-shim install` sets up, which it ends and deletes, and its own
+# entry among what the account's sign-in starts (TASKSCHED_TASK_NAME in
+# install.py, RUN_KEY and RUN_NAME in tray/windows.py).
+AUTOSTART_TASK = r"\AutoGPT\Shim"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_ENTRY = "AutoGPT Local PC"
 # What the tray's menu holds for a computer that isn't signed in.
 SIGNED_OUT_MENU = [
     "Not signed in.",
@@ -750,18 +758,44 @@ def running_from(folder: Path, *, env: dict[str, str]) -> list[str]:
     return sorted(line.strip() for line in asked.stdout.splitlines() if line.strip())
 
 
+def starts_at_login() -> str | None:
+    """What the account's sign-in runs under the tray program's name."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            return str(winreg.QueryValueEx(key, RUN_ENTRY)[0])
+    except OSError:
+        return None
+
+
 def check_tray(folder: Path, at_home: dict[str, str], work: Path, scratch: Path) -> None:
     """The tray program, run as a person's sign-in runs it, on a desktop
     with nobody at it: for a platform it has no sign-in for, with a home
     folder and a folder of the shim's own in the scratch folder, and with
     keyring's backend that keeps nothing, so that this account's own
-    Credential Manager is neither read nor written."""
+    Credential Manager is neither read nor written.
+
+    Task Scheduler and the account's registry are the account's whatever
+    the home folder: a tray program that found the shim's autostart task
+    would end it, delete it and start at login in its place. So it is not
+    started on an account that has the task, and the account's own
+    start-at-login entry must be afterwards what it was."""
     where = "the tray program"
     failed_before = len(failures)
     tray, shim = folder / f"{TRAY}.exe", program(folder)
     expect(tray.is_file(), f"{NAME}/ holds {TRAY}.exe beside {NAME}.exe")
     if not tray.is_file():
         return
+    task = run(["schtasks", "/Query", "/TN", AUTOSTART_TASK], env=dict(os.environ), cwd=folder)
+    expect(
+        task.returncode != 0,
+        f"this account has no {AUTOSTART_TASK} task, which {where} would end and delete: it "
+        f"is run only where there is none (`{NAME} uninstall` removes the task)",
+    )
+    if task.returncode == 0:
+        return
+    at_login = starts_at_login()
     expect(
         subsystem(tray) == WINDOWED and subsystem(shim) == CONSOLE,
         f"{TRAY}.exe is a windowed program, which Windows gives no console, and {NAME}.exe "
@@ -848,6 +882,10 @@ def check_tray(folder: Path, at_home: dict[str, str], work: Path, scratch: Path)
 
     until(nothing_left, 20)
     expect(not left, f"nothing {where} started is left running ({left})")
+    expect(
+        starts_at_login() == at_login,
+        f"{where} left what this account's sign-in starts as it was ({at_login!r})",
+    )
     expect(
         not appeared,
         f"no console window appeared while {where} ran, started the shim and quit "

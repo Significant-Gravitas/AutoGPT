@@ -13,9 +13,10 @@ from types import ModuleType
 
 import pytest
 
-from autogpt_local_executor import local_state, packaged
+from autogpt_local_executor import install, local_state, packaged
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.local_state import STOPPED, State
+from autogpt_local_executor.tray import windows
 from autogpt_local_executor.tray.model import Facts, Icon, view
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -126,3 +127,22 @@ def test_the_check_starts_the_tray_program_where_it_reaches_nothing_of_the_perso
     assert '"keyring.backends.null"' in SPEC
     # A folder of the shim's own in the scratch folder, and a home there.
     assert 'AUTOGPT_SHIM_FALLBACK_DIR=str(scratch / "own")' in source
+
+
+def test_the_check_leaves_the_accounts_own_autostart_alone(
+    scripts: dict[str, ModuleType],
+) -> None:
+    """No home folder of the check's keeps the tray program from Task
+    Scheduler or the registry. Run where the shim's task is registered, it
+    ended and deleted a developer's real one. The check looks for the task
+    by the name the shim gives it, starts no tray program where it finds
+    one, and holds the start-at-login entry to what it was."""
+    check = scripts["check_standalone"]
+    source = (ROOT / "scripts" / "check_standalone.py").read_text(encoding="utf-8")
+
+    assert check.AUTOSTART_TASK == install.TASKSCHED_TASK_NAME
+    assert (check.RUN_KEY, check.RUN_ENTRY) == (windows.RUN_KEY, windows.RUN_NAME)
+    looked = source.index('run(["schtasks", "/Query", "/TN", AUTOSTART_TASK]')
+    started = source.index("running = subprocess.Popen([str(tray), *platform]")
+    assert looked < source.index("if task.returncode == 0:\n        return") < started
+    assert "starts_at_login() == at_login" in source[started:]

@@ -115,6 +115,7 @@ class Keeper:
         self._popen = popen
         self._own = own
         self._starting = threading.Lock()
+        self._closed = False
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._process: Any = None
@@ -125,7 +126,7 @@ class Keeper:
 
     def start(self) -> None:
         with self._starting:
-            if self.keeping:
+            if self.keeping or self._closed:
                 return
             stop = self._stop = threading.Event()
             self._thread = threading.Thread(
@@ -141,9 +142,11 @@ class Keeper:
             # be opened: the tray then shows that nothing is connected.
             logger.exception("The daemon could not be started")
 
-    def stop(self) -> None:
-        """Stop the daemon and wait until it has gone."""
+    def stop(self, *, for_good: bool = False) -> None:
+        """Stop the daemon and wait until it has gone. `for_good` when the
+        program quits: nothing still under way starts it again."""
         with self._starting:
+            self._closed = self._closed or for_good
             self._stop.set()
             self._end(self._process)
             if self._thread is not None:
@@ -228,6 +231,8 @@ class Tray:
         self._signed_out = False
         self._doing: Doing | None = Doing.STARTING
         self._ended = False
+        # Held while a command is started, and while quitting looks for one.
+        self._commands = threading.Lock()
         self._command_process: Any = None
         self._said: tuple[View, bool] | None = None
         self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, own=shell.own)
@@ -242,11 +247,7 @@ class Tray:
 
     def _start(self) -> None:
         self._take_the_services_place()
-        self._keep()
-
-    def _keep(self) -> None:
-        if not self._ended:
-            self.keeper.start()
+        self.keeper.start()
 
     def _take_the_services_place(self) -> None:
         """Stop and remove the service `autogpt-shim install` set up, if
@@ -267,12 +268,14 @@ class Tray:
 
     def end(self) -> None:
         """Quit: nothing the program started outlives it, and what was
-        under way starts nothing more."""
-        self._ended = True
-        process = self._command_process
+        under way starts nothing more. A sign-out that was waiting for the
+        daemon to stop doesn't go on to revoke the sign-in after this."""
+        with self._commands:
+            self._ended = True
+            process = self._command_process
         if process is not None and process.poll() is None:
             process.terminate()
-        self.keeper.stop()
+        self.keeper.stop(for_good=True)
         with contextlib.suppress(OSError):
             (self.own / "status.json").unlink(missing_ok=True)
 
@@ -337,7 +340,7 @@ class Tray:
                 Action.SIGN_OUT: self._sign_out,
                 Action.PAUSE: self._pause,
                 Action.RESUME: self._resume,
-                Action.CONNECT: self._keep,
+                Action.CONNECT: self.keeper.start,
                 Action.COMPUTER_USE: self._switch_computer_use,
                 Action.START_AT_LOGIN: self._switch_start_at_login,
             }[action]
@@ -356,15 +359,22 @@ class Tray:
         threading.Thread(target=run, name="tray-work", daemon=True).start()
 
     def _command(self, *command: str) -> int:
-        """Run `autogpt-shim <command>` to its end, as the daemon is run."""
+        """Run `autogpt-shim <command>` to its end, as the daemon is run,
+        and return its exit code: 1 for one that quitting kept from
+        starting."""
         with open_logs(self.logs) as (out, err):
-            process = self._command_process = self._popen(
-                [*packaged.shim_command(), *self._arguments, *command],
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=err,
-                creationflags=NO_WINDOW,
-            )
+            with self._commands:
+                if self._ended:
+                    return 1
+                process = self._command_process = self._popen(
+                    [*packaged.shim_command(), *self._arguments, *command],
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=err,
+                    creationflags=NO_WINDOW,
+                )
+                with contextlib.suppress(OSError):
+                    self.shell.own(process.pid)
             try:
                 return int(process.wait())
             finally:
@@ -378,7 +388,7 @@ class Tray:
             self.shell.tell(model.NAME, SIGN_IN_FAILED)
         if not failed:
             self._signed_out = False
-            self._keep()
+            self.keeper.start()
 
     def _sign_out(self) -> None:
         self.keeper.stop()
@@ -386,14 +396,14 @@ class Tray:
             self._signed_out = True
         elif not self._ended:
             self.shell.tell(model.NAME, SIGN_OUT_FAILED)
-            self._keep()
+            self.keeper.start()
 
     def _pause(self) -> None:
         local_state.pause(self.where)
 
     def _resume(self) -> None:
         local_state.resume(self.where)
-        self._keep()
+        self.keeper.start()
 
     def _switch_computer_use(self) -> None:
         """The daemon takes the setting when it starts, so it is started
@@ -403,7 +413,7 @@ class Tray:
         local_state._write(self.where / "tray.json", settings)
         if self.keeper.keeping:
             self.keeper.stop()
-            self._keep()
+            self.keeper.start()
 
     def _switch_start_at_login(self) -> None:
         on = not self.shell.start_at_login()
@@ -497,8 +507,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     arguments: list[str] = []
     overrides: dict[str, Any] = {}
+    config_file: Path | None = None
     if args.config is not None:
-        arguments += ["--config", str(args.config)]
+        # Absolute, as the service's is: the entry that starts the program
+        # at login keeps these options, and a login starts it elsewhere.
+        config_file = Path(install._absolute_as_given(args.config.expanduser()))
+        arguments += ["--config", str(config_file)]
     for option in ("platform_url", "platform_oauth_url"):
         if getattr(args, option) is not None:
             arguments += ["--" + option.replace("_", "-"), getattr(args, option)]
@@ -511,7 +525,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     try:
-        config = load_config(config_path=args.config, overrides=overrides)
+        config = load_config(config_path=config_file, overrides=overrides)
     except (ValidationError, ConfigFileError) as exc:
         logger.error("The configuration could not be loaded: %s", exc)
         shell.tell(model.NAME, local_state.WHY["setting"])

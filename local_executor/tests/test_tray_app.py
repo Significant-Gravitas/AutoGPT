@@ -342,8 +342,26 @@ def test_quitting_leaves_nothing_running(desk: _Desk) -> None:
     assert daemon.returncode == 0
     assert not (desk.own / "status.json").exists()
     # And what was still under way starts nothing after it.
-    desk.tray._keep()
-    assert len(desk.programs.daemons) == 1
+    desk.tray.keeper.start()
+    assert len(desk.programs.daemons) == 1 and not desk.tray.keeper.keeping
+    assert desk.tray._command("revoke") == 1 and desk.programs.ran("revoke") == []
+
+
+def test_quitting_while_a_sign_out_waits_for_the_daemon_revokes_nothing(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-out waited for the daemon to stop, and went on to revoke the
+    sign-in after the program had quit, in a process nothing ended."""
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.2)
+    desk.programs.daemons_obey = False
+    desk.begin()
+
+    desk.tray.choose(Action.SIGN_OUT)
+    desk.tray.end()
+    desk.settled()
+
+    assert desk.programs.ran("revoke") == [] and desk.shell.told == []
+    assert not desk.tray.keeper.keeping and len(desk.programs.daemons) == 1
 
 
 # ── One or the other: the tray program, or the service ───────────────────────
@@ -451,6 +469,8 @@ def test_sign_in_runs_the_command_lines_auth_and_then_connects(desk: _Desk) -> N
     assert auth.options["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
     assert desk.programs.daemon(2).returncode is None
     assert desk.shell.told == []
+    # It ends with the tray program too, as the daemon does.
+    assert auth.pid in desk.shell.owned
 
 
 def test_a_sign_in_that_didnt_finish_says_so_and_connects_nothing(desk: _Desk) -> None:
@@ -674,6 +694,32 @@ def test_the_program_runs_until_its_tray_quits_and_stops_its_daemon(program: _De
     lock, free = local_state.take_lock(program.own / "lock")
     assert free and lock is not None
     lock.close()
+
+
+def test_a_config_file_named_from_here_is_named_in_full_for_a_login(
+    program: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry that starts the program at login keeps its options, and a
+    login starts it in another folder: `--config settings.toml` named no
+    file there, and the program ended 78 at every login."""
+    (tmp_path / "settings.toml").write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    kept: list[list[str]] = []
+    shell = program.shell
+
+    def this_os_tray(arguments: list[str]) -> _Shell:
+        kept.append(list(arguments))
+        return shell
+
+    monkeypatch.setattr(app, "_shell", this_os_tray)
+    shell.run = lambda tick, chosen: program.programs.daemon(1) and None  # type: ignore[method-assign]
+
+    assert app.main(["--config", "settings.toml"]) == 0
+
+    [[option, named]] = kept
+    assert option == "--config" and Path(named).is_absolute()
+    assert Path(named).resolve() == (tmp_path / "settings.toml").resolve()
+    assert program.programs.daemons[0].command[-3:] == ["--config", named, "start"]
 
 
 def test_a_second_tray_program_brings_nothing_up_and_exits_0(
