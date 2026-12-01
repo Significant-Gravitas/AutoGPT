@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import packaged, windows_jobs
+from .app import CantStartAtLogin
 from .model import NAME, Action, Icon, View
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,14 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 # The entry's own name there, which no other AutoGPT program takes: the
 # desktop app would write over one named for AutoGPT alone.
 RUN_NAME = "AutoGPT Local PC"
+# The longest command line Windows runs from an entry there, by its
+# documentation of the Run keys.
+RUN_CHARACTERS = 260
+RUN_TOO_LONG = (
+    "AutoGPT can't start at login with the options it was started with: together they are "
+    "longer than Windows runs at login. A config file in a folder with a shorter path "
+    "would fit."
+)
 # The longest tooltip the notification area takes, without its ending NUL.
 TIP_CHARACTERS = 127
 
@@ -377,9 +386,14 @@ class WindowsShell:
             return
         import winreg
 
+        command = login_command(self._arguments)
+        if on and len(command) > RUN_CHARACTERS:
+            # Written all the same, the entry would read as on here and
+            # start nothing at the next sign-in.
+            raise CantStartAtLogin(RUN_TOO_LONG)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             if on:
-                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, login_command(self._arguments))
+                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, command)
                 return
             try:
                 winreg.DeleteValue(key, RUN_NAME)
@@ -387,4 +401,14 @@ class WindowsShell:
                 pass
 
 
-__all__ = ["ICONS", "RUN_KEY", "RUN_NAME", "WindowsShell", "login_command", "menu_rows", "tip"]
+__all__ = [
+    "ICONS",
+    "RUN_CHARACTERS",
+    "RUN_KEY",
+    "RUN_NAME",
+    "RUN_TOO_LONG",
+    "WindowsShell",
+    "login_command",
+    "menu_rows",
+    "tip",
+]

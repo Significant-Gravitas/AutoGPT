@@ -62,8 +62,14 @@ SETTING_NOT_SAVED = (
     "was before the next time AutoGPT starts."
 )
 SIGN_OUT_FAILED = "Couldn't sign out. Check the connection to AutoGPT, then try again."
+START_AT_LOGIN_FAILED = "Couldn't change whether AutoGPT starts at login."
 
 _DOING = {Action.SIGN_IN: Doing.SIGNING_IN, Action.SIGN_OUT: Doing.SIGNING_OUT}
+
+
+class CantStartAtLogin(Exception):
+    """Why an OS's tray can't have the program start at login, in words
+    for the person who asked for it."""
 
 
 class Shell(Protocol):
@@ -84,7 +90,9 @@ class Shell(Protocol):
         """Whether the tray program starts at login; None where it can't
         be set."""
 
-    def set_start_at_login(self, on: bool) -> None: ...
+    def set_start_at_login(self, on: bool) -> None:
+        """CantStartAtLogin where it can't be turned on for a reason a
+        person can do something about, and OSError where the OS refused."""
 
     def own(self, pid: int) -> None:
         """Have the OS end process `pid` when the tray program ends,
@@ -259,16 +267,21 @@ class Tray:
         self._in_a_thread(self._start)
 
     def _start(self) -> None:
-        self._take_the_services_place()
+        not_at_login = self._take_the_services_place()
         self.keeper.start()
+        # Said once the daemon is starting: a dialog waits for its button.
+        self._tell(not_at_login)
 
-    def _take_the_services_place(self, *, at_login: bool = False) -> None:
+    def _take_the_services_place(self, *, at_login: bool = False) -> str | None:
         """Stop and remove the service `autogpt-shim install` set up, if
         there is one, and start at login in its place (and with none, when
         `at_login` asks for it): two daemons for one computer would each
         end the other's connection. The lock keeps a second one from
         starting in any case; this keeps the service from being the one
-        that wins at the next login."""
+        that wins at the next login.
+
+        The answer is what to tell the person when the program couldn't be
+        set to start at login: they asked for it, or had it until now."""
         try:
             done = self._remove_service()
         except (OSError, ValueError) as exc:
@@ -279,7 +292,8 @@ class Tray:
         if done is not None and done.may_still_run:
             logger.warning("The autostart service may still run: %s", done.service.problem)
         if at_login or (done is not None and done.service.found):
-            self.shell.set_start_at_login(True)
+            return self._set_start_at_login(True)
+        return None
 
     def end(self) -> None:
         """Quit: nothing the program started outlives it, and what was
@@ -448,13 +462,30 @@ class Tray:
             self.keeper.stop()
             self.keeper.start()
 
+    def _set_start_at_login(self, on: bool) -> str | None:
+        """Have the OS's tray set it. Where it couldn't, the answer is what
+        to tell the person, who would otherwise take it for done."""
+        try:
+            self.shell.set_start_at_login(on)
+        except CantStartAtLogin as exc:
+            logger.warning("The tray program can't start at login: %s", exc)
+            return str(exc)
+        except OSError as exc:
+            logger.warning("Whether the tray program starts at login could not be set: %s", exc)
+            return START_AT_LOGIN_FAILED
+        return None
+
+    def _tell(self, text: str | None) -> None:
+        if text is not None and not self._ended:
+            self.shell.tell(model.NAME, text)
+
     def _switch_start_at_login(self) -> None:
         if self.shell.start_at_login():
-            self.shell.set_start_at_login(False)
+            self._tell(self._set_start_at_login(False))
         else:
             # What starts at login is the tray program, which runs the
             # daemon, and no longer the daemon alone.
-            self._take_the_services_place(at_login=True)
+            self._tell(self._take_the_services_place(at_login=True))
 
 
 def _saved(where: Path) -> dict[str, Any]:
@@ -585,4 +616,4 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["Keeper", "Shell", "Tray", "main"]
+__all__ = ["CantStartAtLogin", "Keeper", "Shell", "Tray", "main"]

@@ -22,6 +22,7 @@ import pytest
 
 from autogpt_local_executor import local_state, packaged, windows_jobs
 from autogpt_local_executor.tray import windows
+from autogpt_local_executor.tray.app import CantStartAtLogin
 from autogpt_local_executor.tray.model import Action, Entry, Icon, View
 from autogpt_local_executor.tray.windows import (
     MF_CHECKED,
@@ -92,6 +93,29 @@ def test_what_starts_at_login_is_the_tray_program_with_its_options(
         "--platform-url https://autogpt.example.test"
     )
     assert "start" not in command.split(), "the tray program, not the daemon alone"
+
+
+def test_a_command_too_long_for_windows_to_run_at_login_is_refused_in_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows runs a Run entry of 260 characters at most. A longer one was
+    written all the same, and read back as on: start at login showed its
+    tick and nothing started. It is refused before anything is written."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    written: list[Any] = []
+    registry = ModuleType("winreg")
+    registry.HKEY_CURRENT_USER = 1  # type: ignore[attr-defined]
+    registry.CreateKey = lambda *_key: written.append("opened")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(packaged, "tray_command", lambda: [r"C:\AutoGPT\autogpt-tray.exe"])
+    config = "C:\\" + "a-long-folder-name\\" * 14 + "config.toml"
+    shell = WindowsShell(["--config", config])
+    assert len(windows.login_command(["--config", config])) > windows.RUN_CHARACTERS
+
+    with pytest.raises(CantStartAtLogin) as refused:
+        shell.set_start_at_login(True)
+
+    assert str(refused.value) == windows.RUN_TOO_LONG and written == []
 
 
 class _User32:
