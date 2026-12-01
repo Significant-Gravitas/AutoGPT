@@ -80,6 +80,7 @@ ENABLED_OPENAI = next(m for m in UNRELATED if LLMModel(m).provider == "openai")
 # The parametrized tests read these lists from the catalog, and an empty one
 # would skip them without a word.
 assert SWITCHED_OFF, "the catalog switches no model off"
+assert SWITCHED_OFF_WITHOUT_A_FALLBACK, "every switched-off model has a fallback"
 assert len(UNRELATED) >= 4, "the catalog enables too few unrelated models"
 
 

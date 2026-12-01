@@ -459,9 +459,10 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=1,
                 # Groq shut it down 2026-08-16 for every account without an
                 # enterprise contract; Llama 4 Scout is the small Llama still
-                # served, at the same per-run price.
+                # served.
                 # Another provider's model, so a block given this one still runs
-                # it as it is; the retire CLI moves stored graphs over.
+                # it as it is. The retire CLI moves only the model, not the node's
+                # credentials.
                 is_enabled=False,
                 fallback_model_slug="meta-llama/llama-4-scout",
                 cost=CatalogModelCost(
@@ -477,12 +478,13 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=32768,
                 price_tier=1,
                 # Groq shut it down 2026-08-16 for every account without an
-                # enterprise contract; AI/ML still serves Llama 3.3 70B, at the
-                # same per-run price.
+                # enterprise contract; Llama 4 Maverick is the large Llama still
+                # served, and is billed per token as this one was.
                 # Another provider's model, so a block given this one still runs
-                # it as it is; the retire CLI moves stored graphs over.
+                # it as it is. The retire CLI moves only the model, not the node's
+                # credentials.
                 is_enabled=False,
-                fallback_model_slug="meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                fallback_model_slug="meta-llama/llama-4-maverick",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=89.0,
@@ -498,12 +500,13 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=4028,
                 price_tier=1,
-                # Meta closed the Llama API (api.llama.com) 2026-07-06; AI/ML still
-                # serves Llama 3.3 70B, at the same per-run price.
+                # Meta closed the Llama API (api.llama.com) 2026-07-06; Llama 4
+                # Maverick is the large Llama still served.
                 # Another provider's model, so a block given this one still runs
-                # it as it is; the retire CLI moves stored graphs over.
+                # it as it is. The retire CLI moves only the model, not the node's
+                # credentials.
                 is_enabled=False,
-                fallback_model_slug="meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                fallback_model_slug="meta-llama/llama-4-maverick",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -515,9 +518,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=4028,
                 price_tier=1,
                 # Meta closed the Llama API (api.llama.com) 2026-07-06; Llama 4
-                # Scout is the small Llama still served, at the same per-run price.
+                # Scout is the small Llama still served.
                 # Another provider's model, so a block given this one still runs
-                # it as it is; the retire CLI moves stored graphs over.
+                # it as it is. The retire CLI moves only the model, not the node's
+                # credentials.
                 is_enabled=False,
                 fallback_model_slug="meta-llama/llama-4-scout",
                 cost=CatalogModelCost(run_credits=1),
@@ -531,9 +535,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=4028,
                 price_tier=1,
                 # Meta closed the Llama API (api.llama.com) 2026-07-06; OpenRouter
-                # serves the same model, at the same per-run price.
+                # serves the same model.
                 # Another provider's model, so a block given this one still runs
-                # it as it is; the retire CLI moves stored graphs over.
+                # it as it is. The retire CLI moves only the model, not the node's
+                # credentials.
                 is_enabled=False,
                 fallback_model_slug="meta-llama/llama-4-maverick",
                 cost=CatalogModelCost(run_credits=1),
@@ -547,9 +552,10 @@ def _build_catalog() -> CatalogPayload:
                 max_output_tokens=4028,
                 price_tier=1,
                 # Meta closed the Llama API (api.llama.com) 2026-07-06; OpenRouter
-                # serves the same model, at the same per-run price.
+                # serves the same model.
                 # Another provider's model, so a block given this one still runs
-                # it as it is; the retire CLI moves stored graphs over.
+                # it as it is. The retire CLI moves only the model, not the node's
+                # credentials.
                 is_enabled=False,
                 fallback_model_slug="meta-llama/llama-4-scout",
                 cost=CatalogModelCost(run_credits=1),
