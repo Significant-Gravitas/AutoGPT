@@ -299,14 +299,15 @@ def _driver_by_its_version(binary: Path) -> list[CheckResult]:
             CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", blocking=True)
         ]
     # It prints its name and then its version, and a build may print more
-    # after that. The version is the word that is one: of the release the
-    # shim works with, or failing that the first that starts with a digit,
-    # to name in the refusal.
+    # after that. The version is the first word that starts with a digit,
+    # without the brackets or the comma a line may put around it. Only
+    # that word is held to the release the shim works with: one that a
+    # later part of the line happens to name is not the driver's.
     words = completed.stdout.split() if completed.returncode == 0 else []
-    version = next((word for word in words if same_minor(word)), "")
-    if not version:
-        said = next((word for word in words if word[:1].isdigit()), "")
-        return [_another_version(binary, said)]
+    numbered = (word.strip("(),;") for word in words)
+    version = next((word for word in numbered if word[:1].isdigit()), "")
+    if not same_minor(version):
+        return [_another_version(binary, version)]
     return [
         CheckResult("OK", "cua-driver", f"{version} at {binary}"),
         CheckResult(
