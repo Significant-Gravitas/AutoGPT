@@ -372,7 +372,16 @@ launchd), which no supervisor restarts. Without the lock both connected:
 the platform keeps one connection for each computer, so it ended the
 earlier one, whose daemon then exited 0 and stayed down, until the next
 login started both again. A legacy session (`--session-id`) is a
-connection of its own and takes no lock.
+connection of its own and takes no lock, and `pause` refuses it: its
+daemon looks for no pause.
+
+The lock is as good as the folder it is in. Where the shim's own folder
+can't be written, or is on a filesystem that takes no file locks (some
+network homes), the daemon says so in its log and runs without one, as it
+did before there was a lock: run one daemon there, or point
+`AUTOGPT_SHIM_FALLBACK_DIR` at a folder on a local disk. The process the
+refusal names is the one the state file names, so it names none when that
+daemon has written no state yet.
 
 ### Packaging & install
 

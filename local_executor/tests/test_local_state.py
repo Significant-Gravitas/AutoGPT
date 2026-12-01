@@ -265,13 +265,15 @@ def test_the_file_holds_only_what_is_listed(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="a file there keeps its folder's ACL")
 def test_the_state_is_its_owners_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
-    os.umask(previous := os.umask(0))
-    assert previous & 0o077 != 0o077, "the test means a umask that would leave it readable"
     config = _config(tmp_path)
-
-    state = DaemonState.open(config)
-    local_state.pause(state.where)
-    state.close("stopped")
+    # Under a umask that would leave them open to everyone.
+    previous = os.umask(0)
+    try:
+        state = DaemonState.open(config)
+        local_state.pause(state.where)
+        state.close("stopped")
+    finally:
+        os.umask(previous)
 
     assert stat.S_IMODE(state.where.stat().st_mode) == 0o700
     for name in ("status.json", "paused", "lock"):
@@ -307,7 +309,7 @@ async def test_the_file_is_written_when_something_changed_or_the_heartbeat_is_du
     tmp_path: Path,
 ) -> None:
     clock = _Clock()
-    state = DaemonState(tmp_path, clock=clock)
+    state = DaemonState(tmp_path, clock=clock, monotonic=clock)
 
     await state.tick()
     first = _written(tmp_path)["written_at"]
@@ -347,6 +349,43 @@ def test_a_write_windows_refused_for_a_moment_goes_through(
     with pytest.raises(PermissionError):
         local_state.pause(tmp_path)
     assert not local_state.is_paused(tmp_path) and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_the_heartbeat_goes_on_when_the_clock_is_set_back(tmp_path: Path) -> None:
+    """The heartbeat went by the time of day. With the clock set back an
+    hour, the next one was an hour off, and a reader took the daemon for
+    one that had stopped."""
+    time_of_day, since_start = _Clock(), _Clock(100.0)
+    state = DaemonState(tmp_path, clock=time_of_day, monotonic=since_start)
+    state.set(CONNECTED)
+    await state.tick()
+
+    time_of_day.now -= 3600
+    since_start.now += local_state.HEARTBEAT_SECONDS
+    await state.tick()
+
+    assert _written(tmp_path)["written_at"] == time_of_day.now
+    read = local_state.read(tmp_path, clock=time_of_day, runs=lambda _pid: True)
+    assert read is not None and read.live
+
+
+def test_a_sign_in_the_platform_refused_is_not_said_to_stand(tmp_path: Path) -> None:
+    """The daemon had a sign-in and said so; the platform then refused it.
+    `status` read "Not signed in." and, under it, "Signed in: yes"."""
+    state = DaemonState(tmp_path)
+    state.set(CONNECTING, signed_in=True)
+
+    state.close("signed_out")
+
+    read = local_state.read(tmp_path)
+    assert read is not None and read.signed_in is False
+    # Any other end leaves what the daemon knew of the sign-in.
+    kept = DaemonState(tmp_path)
+    kept.set(CONNECTED, signed_in=True)
+    kept.close("replaced")
+    read = local_state.read(tmp_path)
+    assert read is not None and read.signed_in is True
 
 
 def test_a_process_that_ended_is_told_from_one_that_runs() -> None:
@@ -876,6 +915,41 @@ async def test_a_stop_asked_of_the_daemon_ends_it_as_its_signal_does(
         await machine.stop()
 
 
+@pytest.mark.asyncio
+async def test_a_stop_asked_for_again_doesnt_cut_the_daemons_clean_up_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two things can each ask the same daemon to stop. The second request
+    came while the run was ending, and cancelled it again in the middle of
+    stopping the chats and writing the audit log's last record."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    cleaned_up: list[bool] = []
+    close_commands = machine.daemon._command_handler.close
+
+    async def a_clean_up_that_takes_a_while() -> None:
+        local_state.ask_to_stop(machine.where, os.getpid())
+        await _until(lambda: not (machine.where / "stop").exists(), "the second stop was seen")
+        await asyncio.sleep(0.05)
+        await close_commands()
+        cleaned_up.append(True)
+
+    monkeypatch.setattr(machine.daemon._command_handler, "close", a_clean_up_that_takes_a_while)
+    machine.start()
+    assert machine.task is not None
+    try:
+        await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        local_state.ask_to_stop(machine.where, os.getpid())
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(machine.task, timeout=30)
+
+        assert cleaned_up == [True]
+    finally:
+        await machine.stop()
+
+
 def test_a_stop_asked_of_an_earlier_daemon_is_not_the_next_ones(tmp_path: Path) -> None:
     config = _config(tmp_path)
     local_state.ask_to_stop(local_state.folder(config), os.getpid())
@@ -1103,3 +1177,24 @@ def test_pause_and_resume_are_commands(
     assert not local_state.is_paused(where)
     # Resuming what isn't paused is no error.
     _run(monkeypatch, capsys, config, "resume")
+
+
+@pytest.mark.parametrize("command", ["pause", "resume"])
+def test_pause_refuses_a_legacy_session_it_has_no_hold_on(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """A legacy session's daemon looks for no pause. `pause` said the
+    computer kept no connection, while that daemon went on working."""
+    config = _config(tmp_path, session_id="session-1")
+    local_state.pause(local_state.folder(_config(tmp_path)))
+
+    with pytest.raises(SystemExit) as refused:
+        _run(monkeypatch, capsys, config, command)
+
+    assert refused.value.code == 1
+    assert "legacy session" in capsys.readouterr().err
+    # Neither set nor cleared.
+    assert local_state.is_paused(local_state.folder(config))
