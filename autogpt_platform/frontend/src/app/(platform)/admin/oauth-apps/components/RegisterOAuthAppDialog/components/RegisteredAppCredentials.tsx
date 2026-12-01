@@ -20,7 +20,7 @@ export function RegisteredAppCredentials({ app, onClose }: Props) {
           <Text variant="body" tone="body">
             Copy the client secret now and keep it somewhere safe. It won&apos;t
             be shown again: if it&apos;s lost, delete the app and register it
-            again.
+            again. This closes only with Done.
           </Text>
           <CopyableValue
             label="Client secret"

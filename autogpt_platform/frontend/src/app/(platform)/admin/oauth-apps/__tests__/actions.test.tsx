@@ -67,6 +67,48 @@ describe("OAuth app actions", () => {
     );
   });
 
+  test("turns an app on", async () => {
+    serve({ apps: [makeApp({ is_active: false })] });
+    const patches = recordPatches();
+
+    render(await OAuthAppsPage());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Turn on Billing portal" }),
+    );
+
+    await waitFor(() =>
+      expect(patches).toEqual([
+        {
+          url: "/api/proxy/api/oauth/admin/apps/app-1",
+          body: { is_active: true },
+        },
+      ]),
+    );
+  });
+
+  test("clears a description by sending null", async () => {
+    serve({ apps: [makeApp()] });
+    const patches = recordPatches();
+
+    render(await OAuthAppsPage());
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit Billing portal" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.clear(within(dialog).getByLabelText(/^Description/));
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(patches).toEqual([
+      {
+        url: "/api/proxy/api/oauth/admin/apps/app-1",
+        body: { description: null },
+      },
+    ]);
+  });
+
   test("sends only the fields that changed", async () => {
     serve({ apps: [makeApp()] });
     const patches = recordPatches();

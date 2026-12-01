@@ -147,6 +147,39 @@ describe("OAuth apps list", () => {
     expect(screen.getByText("Page 2 of 2")).toBeDefined();
   });
 
+  test("asks for the first page of a search typed on page two", async () => {
+    const searches: { search: string; page: string | null }[] = [];
+    serve();
+    server.use(
+      getGetV2ListOauthAppsMockHandler200(({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const search = params.get("search");
+        if (search === "desk") {
+          searches.push({ search, page: params.get("page") });
+          return listOf([makeApp({ id: "app-3", name: "Desktop helper" })]);
+        }
+        return params.get("page") === "2"
+          ? listOf([makeApp({ id: "app-2", name: "On page two" })], 2)
+          : listOf([makeApp({ name: "On page one" })], 2);
+      }),
+    );
+
+    render(await OAuthAppsPage());
+    await screen.findByRole("listitem", { name: "On page one" });
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("listitem", { name: "On page two" });
+
+    await userEvent.type(
+      screen.getByRole("searchbox", { name: "Search apps" }),
+      "desk",
+    );
+
+    expect(
+      await screen.findByRole("listitem", { name: "Desktop helper" }),
+    ).toBeDefined();
+    expect(searches).toEqual([{ search: "desk", page: "1" }]);
+  });
+
   test("goes back to the last page when the page it is on empties", async () => {
     let deleted = false;
     serve();

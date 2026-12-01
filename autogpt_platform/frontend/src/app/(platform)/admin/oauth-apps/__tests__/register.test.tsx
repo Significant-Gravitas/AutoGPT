@@ -112,6 +112,10 @@ describe("Register an OAuth app", () => {
       },
     ]);
 
+    await userEvent.keyboard("{Escape}");
+    expect(within(dialog).getByText(SECRET)).toBeDefined();
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+
     await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await userEvent.click(screen.getByRole("button", { name: "Register app" }));
@@ -211,7 +215,7 @@ describe("Register an OAuth app", () => {
     await userEvent.click(submitButton(dialog));
 
     expect(
-      await within(dialog).findByText("each redirect URI must use HTTPS"),
+      await within(dialog).findByText("Each redirect URI must use HTTPS"),
     ).toBeDefined();
     expect(within(dialog).getByRole("alert")).toHaveProperty(
       "textContent",

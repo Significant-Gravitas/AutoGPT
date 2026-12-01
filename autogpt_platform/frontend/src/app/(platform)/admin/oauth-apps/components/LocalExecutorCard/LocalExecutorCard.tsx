@@ -102,7 +102,7 @@ function CardBody({ check, onRegister, isRegistering }: BodyProps) {
 
   return (
     <div className="flex flex-col gap-3">
-      {state === "ready" ? (
+      {state === "ready" || state === "noted" ? (
         <Text variant="body" tone="body">
           Computers can sign in to this deployment as a Local PC.
         </Text>
@@ -121,7 +121,7 @@ function CardBody({ check, onRegister, isRegistering }: BodyProps) {
       )}
       {notes.length > 0 ? (
         <CheckList
-          title="Differences that don't stop sign-in:"
+          title="Differences from the Local PC app's definition that don't stop sign-in, and are worth a look:"
           items={notes}
           tone="secondary"
         />

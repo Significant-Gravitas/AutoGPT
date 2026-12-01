@@ -21,6 +21,7 @@ export function RegisterOAuthAppDialog({ open, onOpenChange }: Props) {
         registered ? `Registered ${registered.name}` : "Register an OAuth app"
       }
       styling={{ maxWidth: "38rem" }}
+      forceOpen={Boolean(registered?.client_secret)}
       controlled={{
         isOpen: open,
         set: (next) => {

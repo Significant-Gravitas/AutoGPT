@@ -95,12 +95,13 @@ export function getServerFieldErrors(
 function toFieldError(item: unknown): ServerFieldError {
   const { loc, msg } = (item ?? {}) as { loc?: unknown; msg?: unknown };
   const key = Array.isArray(loc) ? String(loc[1] ?? "") : "";
+  const message = String(msg ?? "This value was refused").replace(
+    /^Value error, /,
+    "",
+  );
   return {
     field: FORM_FIELDS[key] ?? null,
-    message: String(msg ?? "This value was refused").replace(
-      /^Value error, /,
-      "",
-    ),
+    message: message.charAt(0).toUpperCase() + message.slice(1),
   };
 }
 

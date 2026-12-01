@@ -35,11 +35,26 @@ function card() {
 const REGISTER = { name: "Register the Local PC app" };
 
 describe("Local PC sign-in card", () => {
-  test("says a computer can sign in, with any notes", async () => {
+  test("says a computer can sign in", async () => {
+    serve({ check: READY_CHECK });
+
+    render(await OAuthAppsPage());
+
+    expect(
+      await screen.findByText(
+        "Computers can sign in to this deployment as a Local PC.",
+      ),
+    ).toBeDefined();
+    expect(within(card()).getByText("Ready")).toBeDefined();
+    expect(within(card()).queryByRole("list")).toBeNull();
+    expect(within(card()).queryByRole("button", REGISTER)).toBeNull();
+  });
+
+  test("flags notes on an app that can still sign a computer in", async () => {
     serve({
       check: {
         ...READY_CHECK,
-        notes: ["it allows an extra scope: READ_GRAPH"],
+        notes: ["it may also request READ_GRAPH"],
       },
     });
 
@@ -50,9 +65,10 @@ describe("Local PC sign-in card", () => {
         "Computers can sign in to this deployment as a Local PC.",
       ),
     ).toBeDefined();
-    expect(within(card()).getByText("Ready")).toBeDefined();
+    expect(within(card()).getByText("Check the notes")).toBeDefined();
+    expect(within(card()).queryByText("Ready")).toBeNull();
     expect(
-      within(card()).getByText("it allows an extra scope: READ_GRAPH"),
+      within(card()).getByText("it may also request READ_GRAPH"),
     ).toBeDefined();
     expect(within(card()).queryByRole("button", REGISTER)).toBeNull();
   });
