@@ -1575,6 +1575,10 @@ def prove_downloads(
                 "can reach github.com" not in " ".join(said.split()),
                 "and does not send the person to check their network",
             )
+            expect(
+                "returned error: 404" not in said,
+                "nor shows the downloader's own error beside the script's words",
+            )
             install.expect_nothing()
 
         with stage(f"A named release with no downloads is said to have none ({host})"):

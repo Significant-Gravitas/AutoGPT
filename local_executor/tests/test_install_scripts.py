@@ -1193,8 +1193,8 @@ def test_wget_tells_a_release_with_no_download_from_a_github_out_of_reach(
     not_there = computer.install(PATH=path)
 
     _refused(not_there, "the newest AutoGPT release has no Local PC executor download yet")
-    # What wget said is shown as well.
-    assert _WGETS[which][2] in not_there.stderr
+    # What wget said of it is left out: the script says it in its own words.
+    assert _WGETS[which][2] not in not_there.stderr
     assert computer.working_folders() == []
 
     out_of_reach = computer.install(PATH=path, STAND_IN_RELEASES=None)

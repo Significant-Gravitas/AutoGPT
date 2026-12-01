@@ -138,12 +138,15 @@ download() {
         # Held to HTTPS, redirects included. A failure that may pass (the
         # server is busy, the connection dropped) is tried again while the
         # first minute lasts.
+        # What curl says of a failure is shown unless the failure is a file
+        # that is not there, which this script says in its own words.
         code=$(curl -fsSL --proto '=https' --tlsv1.2 \
             --connect-timeout 30 --speed-limit 1 --speed-time 60 \
             --retry 3 --retry-max-time 60 \
-            -o "$2" -w '%{http_code}' "$1") || {
+            -o "$2" -w '%{http_code}' "$1" 2>"$work/download-said") || {
             case "$code" in
                 *404) not_there=yes ;;
+                *) cat "$work/download-said" >&2 || true ;;
             esac
             return 1
         }
@@ -165,11 +168,12 @@ download() {
         else
             set -- -q
         fi
-        if ! wget "$@" -O "$to" "$address" 2>"$work/wget-said"; then
-            cat "$work/wget-said" >&2 || true
+        if ! wget "$@" -O "$to" "$address" 2>"$work/download-said"; then
             # As GNU wget, wget2 and BusyBox wget each put it.
-            if grep -e 'ERROR 404' -e 'response 404' -e 'HTTP/[0-9.]* 404' "$work/wget-said" >/dev/null 2>&1; then
+            if grep -e 'ERROR 404' -e 'response 404' -e 'HTTP/[0-9.]* 404' "$work/download-said" >/dev/null 2>&1; then
                 not_there=yes
+            else
+                cat "$work/download-said" >&2 || true
             fi
             return 1
         fi
