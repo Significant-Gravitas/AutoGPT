@@ -169,16 +169,11 @@ Two things hold an update back:
   stop, and the app starts its own connection after the update.
 - **Another program of the app that is still running** from
   `%LOCALAPPDATA%\AutoGPTLocalPC` (an `autogpt-shim.exe` in a terminal,
-  say). Windows' updater would end it, so the app waits up to 15 seconds
-  for it to end and otherwise leaves the update for later. `tray.log`
-  names the program.
+  say). The updater would end it, so the app waits up to 15 seconds for
+  it to end and otherwise leaves the update for later. `tray.log` names
+  the program.
 
-**If AutoGPT doesn't start after an update**, download Setup and open it
-again. It finds the app's folder and asks whether to install over it:
-say yes. This computer's sign-in, its pause, its settings and its logs
-are kept outside that folder, so nothing is lost. An update swaps the
-app's folder in two steps, and one that fails between them leaves no
-program there to start.
+More about updates:
 
 - **What an update is checked against.** The app asks github.com, over
   https, for the newest release's feed (`releases.win-x64.json`). Before
@@ -204,6 +199,13 @@ program there to start.
   the folder **Open logs** opens, says what happened.
 - An install the command made, or pipx, is not kept up to date this way,
   and has no entry for it in the menu.
+
+**If AutoGPT doesn't start after an update**, download Setup and open it
+again. It finds the app's folder and asks whether to install over it:
+say yes. This computer's sign-in, its pause, its settings and its logs
+are kept outside that folder, so nothing is lost. An update swaps the
+app's folder in two steps, and one that fails between them leaves no
+program there to start.
 
 For testing, the `update_source` setting (`AUTOGPT_SHIM_UPDATE_SOURCE`, or
 `update_source` in the config file) names another place to look: a
