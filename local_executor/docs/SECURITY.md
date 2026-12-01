@@ -252,6 +252,47 @@ without the question the menu asks, as it could by writing
 
 ---
 
+## How the Windows app is installed and updated
+
+On Windows the shim can be installed as an app, by a Setup file from a
+platform release, and that app replaces itself with newer versions
+([README](../README.md#the-windows-app)). Velopack (MIT) does both, as
+released and unchanged. What that means for trust:
+
+- **Setup and the app are not signed.** Windows warns a person who
+  downloaded Setup with a browser, and shows no publisher. The release's
+  `autogpt-shim-SHA256SUMS` gives Setup's SHA-256.
+- **An update is as trustworthy as the release it comes from.** The app
+  fetches the newest platform release's feed and the package the feed
+  names, both over https from this repository's releases, and Velopack
+  holds the package to the SHA-256 in that feed. The feed is not signed,
+  and the package carries no signature of ours. So whoever can publish a
+  platform release, or replace a release's files, decides what every
+  installed app becomes at its next look: the same people whose release
+  the install scripts already install from, now without a person running
+  a command first.
+- **Only a newer version, and only a whole package.** The app refuses a
+  version that is not above its own, whatever a feed offers, so a feed
+  can't send it back to an older build. It asks for the whole package
+  alone: that is the file the feed's SHA-256 covers.
+- **It installs for one account, with no administrator.** The app's
+  folder is `%LOCALAPPDATA%\AutoGPTLocalPC`, which that account can
+  write, as it can the folder the install script uses. Another program
+  running as the same account can change either.
+- **What a look sends.** One request to github.com for the feed, whose
+  address carries the installed version, the app's ID and a random ID
+  that Velopack makes for each install. Nothing else leaves the computer
+  for an update.
+- **The `update_source` setting** names another place to look, for
+  testing. Whoever can write this account's config file or environment
+  can point the app at a feed of their own, and so replace the app: as
+  they can by replacing the app's files, which the same account owns. An
+  address must be https.
+- **Removing the app** signs this computer out: it asks each AutoGPT the
+  app was started for to end the sign-in, within 25 seconds for all of
+  them, and deletes the saved sign-in from the keychain whether or not an
+  answer came.
+
 ## Token Security
 
 - Tokens stored in OS keychain (never in dotfiles or env vars)

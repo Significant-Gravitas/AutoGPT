@@ -16,8 +16,8 @@
 
 ## What a release holds
 
-One archive for each OS and processor, and `autogpt-shim-SHA256SUMS` with
-each archive's SHA-256:
+One archive for each OS and processor, the Windows app's three files, and
+`autogpt-shim-SHA256SUMS` with the SHA-256 of all eight:
 
 | File | For |
 |---|---|
@@ -26,14 +26,19 @@ each archive's SHA-256:
 | `autogpt-shim-macos-arm64.tar.gz` | Macs with Apple silicon |
 | `autogpt-shim-macos-x86_64.tar.gz` | Macs with Intel processors |
 | `autogpt-shim-windows-x86_64.zip` | Windows |
-| `autogpt-shim-SHA256SUMS` | The five archives' SHA-256, as `sha256sum` writes them |
+| `AutoGPTLocalPC-win-x64-Setup.exe` | Windows: the file a person downloads and opens ([The Windows app](#the-windows-app)) |
+| `AutoGPTLocalPC-<version>-win-x64-full.nupkg` | Windows: the package an installed app updates itself from |
+| `releases.win-x64.json` | Windows: the feed, which names that package, its size and its SHA-256 |
+| `autogpt-shim-SHA256SUMS` | The SHA-256 of each file above, as `sha256sum` writes them |
 
-The names are the same in every release, with no version in them, so the
-newest release's files are always at
+The names are the same in every release, with no version in them (but the
+package's, which only the feed points to), so the newest release's files
+are always at
 `https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/<file>`,
 and a named release's at `.../releases/download/<tag>/<file>`. A platform
-release has other things on its page, which is why each name begins with
-`autogpt-shim-`.
+release has other things on its page, which is why each archive's name
+begins with `autogpt-shim-` and each of the app's with its ID,
+`AutoGPTLocalPC`, or names its channel, `win-x64`.
 
 Each archive holds one folder, `autogpt-shim/`: the program
 (`autogpt-shim`, `autogpt-shim.exe` on Windows), an `_internal` folder
@@ -97,16 +102,19 @@ after the other:
 - `check the release` — goes on only for a platform release, one whose
   tag starts with `autogpt-platform-`. This repository publishes other
   releases too (the rolling `preview-seed-fixture`); for those every job
-  is skipped, which is not a failure.
+  is skipped, which is not a failure. A platform release's tag must also
+  end in `v<major>.<minor>.<patch>`: the Windows app takes that number
+  for its version, and a tag that gives none stops the run here, with a
+  message that says so, before anything is built.
 - `build` — builds each download from what
   `packaging/standalone/requirements.txt` and `driver.txt` pin by hash,
   with the release's tag recorded in it, runs it (the Linux ones also in
   container images with no Python), and gives its SHA-256.
-- `attach the downloads to the release` — holds the archives to the
-  hashes the build jobs gave, then attaches the five archives and, last,
-  `autogpt-shim-SHA256SUMS` (`scripts/attach_release_downloads.py`). It
-  changes nothing else of the release: not its title, its notes, or
-  whether it is the latest.
+- `attach the downloads to the release` — holds the files to the hashes
+  the build jobs gave, then attaches the five archives with Setup and the
+  package, then the feed, and last `autogpt-shim-SHA256SUMS`
+  (`scripts/attach_release_downloads.py`). It changes nothing else of the
+  release: not its title, its notes, or whether it is the latest.
 - `install from the release (<runner>)` — on Linux, macOS and Windows,
   runs the setup card's command with the release named
   (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts download the build from
@@ -186,8 +194,11 @@ platform's own deploy is another workflow and is not held up.
 
 - **A fault that passes** (a runner, the network, GitHub): run the
   failed jobs again from the run's page. Attaching is safe to repeat:
-  archives that a run left without the list are replaced, and a release
+  files that a run left without the list are replaced, and a release
   that has the list is left as it is.
+- **Installed Windows apps meanwhile:** the newest release has no feed,
+  so each app's look for an update gets a 404, writes one line to its
+  log, and looks again some hours later. Nobody is shown anything.
 - **A build that needs a fix:** fix it in a pull request to `dev`, whose
   `standalone` jobs run the same build. Once it is merged, attach to the
   release by hand from the fixed branch (next section). Those downloads
@@ -226,8 +237,8 @@ gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT -
 - Runs for one release go one at a time.
 
 The job runs `scripts/attach_release_downloads.py <tag> --from <folder>`,
-which takes a folder with the five archives and the list and reaches
-GitHub through `gh`.
+which takes a folder with the five archives, the Windows app's three
+files and the list, and reaches GitHub through `gh`.
 
 ## Trying a release's download
 
@@ -253,11 +264,81 @@ it, and run `.\autogpt-shim\autogpt-shim.exe` the same way.
 
 ---
 
+## The Windows app
+
+The Windows build is also released as an app: `scripts/pack_windows_setup.py`
+hands the build's folder, as `check_standalone.py` ran it, to Velopack's
+packer (`vpk`, MIT), which makes Setup, the package and the feed. Setup
+installs for one account, with no administrator, in
+`%LOCALAPPDATA%\AutoGPTLocalPC`, and the installed app then keeps itself
+up to date from the newest release's feed
+([README](../README.md#the-windows-app)). Linux keeps the command, and
+macOS has no app yet.
+
+- **Its ID is `AutoGPTLocalPC` and never changes.** Windows finds an
+  install by it (the folder, the entry in the list of installed apps), and
+  an app built under another ID would install beside the old one, which
+  would never be offered an update again. A test fails if it changes.
+- **Its version is the release's.** `autogpt-platform-beta-v0.12.1` gives
+  `0.12.1`, and an installed app takes a release for newer by that number
+  alone, so the weekly tag must move forward. A build that is for no
+  release (a pull request's) is `0.0.1-dev.<run number>`, which is below
+  every release's: an app a release installed is never offered it, and it
+  looks for updates nowhere unless told where.
+- **Whole packages only.** A release holds its own files and no earlier
+  release's, and an app reads the newest release's feed alone. A part
+  package (a delta) is made against the release before it; an app two
+  releases behind would be handed one for a package it doesn't have. So
+  no delta is made, and the app asks for none. An update is a download
+  of the whole package.
+- **Sizes.** Setup is about 59 MB and the package about 51 MB, beside
+  the `.zip`'s 47 MB. A release's files for the executor come to about
+  310 MB with them, from about 200 MB.
+- **A second run for a release** follows the rule the archives have: a
+  release with the list is left as it is, so a version an app has updated
+  to is never built again under the same number. Files that a failed run
+  left, the feed among them, are replaced.
+
+`scripts/check_windows_setup.py` opens Setup on the Windows build machine,
+in that machine's own account, after every build: it installs, reads and
+answers the first start's dialog, has five looks for an update fail
+quietly, updates the app four ways from folders laid out as releases are
+(the next version, two releases on, held back while a chat uses the
+computer, and at the next start), and removes it through Windows' own
+command, with no console window allowed to appear. It leaves the account
+as it found it. Whether Setup's own window, the dialog and the icon look
+right is for a person at a Windows desktop to see.
+
+To try an update by hand, from a pull request's run: its artifacts hold
+`local-executor-standalone-windows-x86_64-setup` (Setup) and
+`local-executor-try-an-update-windows-x86_64` (a later version of the same
+build: a package and its feed). Install with Setup, unpack the second
+into a folder, and name the folder in the app's config file
+(`%APPDATA%\autogpt-local-executor\config.toml`):
+
+```toml
+update_source = 'C:\Users\<you>\Downloads\try-an-update'
+```
+
+Quit the app from its menu and start it from the Start menu. Within a
+minute the menu has **An update is ready: install now**, or, with nothing
+using the computer, the app has already started again as the later
+version. `tray.log` (the menu's **Open logs**) says which.
+
+---
+
 ## Signing (not set up yet)
 
-The builds carry no publisher's signature. Until they do, the downloads
+The builds carry no publisher's signature. Until they do, the archives
 are for fetching with a script (`curl`, PowerShell), as the setup card's
-install command does, and not for a download button in a browser.
+install command does. The Windows Setup is made to be downloaded and
+opened, and a person who downloads it with a browser gets Windows' "Windows
+protected your PC" warning, and has to choose **More info** and **Run
+anyway**: the README says so.
+
+An update of the Windows app carries no signature of ours either. The app
+holds the package to the SHA-256 in the feed it came with, and fetches both
+over https from this repository's release.
 
 - **macOS:** an Apple Developer Program membership covers it. Its
   account holder makes a "Developer ID Application" certificate; the
@@ -268,6 +349,17 @@ install command does, and not for a download button in a browser.
   by its exact contents.
 - **Windows:** a code-signing certificate, or Microsoft's Artifact
   Signing, which signs from a workflow with no hardware token.
+  `scripts/pack_windows_setup.py` passes the job's signing settings on to
+  `vpk`, which signs the build's programs, Setup and the updater, and
+  leaves alone a file that already carries a signature Windows trusts
+  (cua-driver's programs). The settings are three variables of the
+  repository, which the build workflow hands to a release's build alone,
+  never to a pull request's: `LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS`
+  (arguments for `signtool sign`), `LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE`
+  (a whole signing command, with `{{file}}` for the file) and
+  `LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE` (a `metadata.json` for
+  Artifact Signing). None is set. A signing service that needs a sign-in
+  step in the job needs that step added to the workflow as well.
 
 The certificates and keys belong in the repository's secrets or the
 signing service, entered by the person who holds them. They are never

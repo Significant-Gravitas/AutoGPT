@@ -338,6 +338,28 @@ The tray program's menu and icon for each state are decided in
 `Shell_NotifyIconW` and `TrackPopupMenu`, with no package added. A macOS
 menu bar and a Linux tray are each such a layer, not yet written.
 
+#### The app that Setup installs (Windows)
+
+A platform release also carries the Windows build as an app
+([README](../README.md#the-windows-app)): Setup installs the same folder
+with the tray program as its main program, and the app then updates
+itself. Velopack does the installing and the swapping; the app decides
+when (`tray/updates.py`) and answers Velopack's own starts of it
+(`tray/hooks.py`).
+
+| Dimension | Windows | Notes |
+|---|---|---|
+| Where it is installed | `%LOCALAPPDATA%\AutoGPTLocalPC`: `current\` (the build's folder), `packages\` (the package it was installed from, and one being fetched), `Update.exe` and a small starter, `AutoGPT.exe` | For one account, with no administrator. `current\` is swapped whole at an update, so its path stays the same: the start-at-login entry names `current\autogpt-tray.exe` and outlives every update. |
+| How Windows knows it | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoGPTLocalPC`, shown as **AutoGPT**, and `AutoGPT.lnk` in the Start menu | The ID never changes ([RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md#the-windows-app)). Nothing is put on the desktop. |
+| Velopack's starts of the app | `autogpt-tray.exe --veloapp-install`, `-obsolete`, `-updated` or `-uninstall`, then a version | Answered before anything of the tray's own start: no lock, no window, no daemon, exit 0. Velopack ends one that runs longer than 30, 15, 15 and 60 seconds. |
+| The first start | A note the install leaves, `~/.autogpt-local-executor/tray/first-start`, or Setup's `VELOPACK_FIRSTRUN` in the environment | Setup run with `--silent` starts nothing, so the note is what makes the first start a person makes the first: Start at login is turned on and one dialog says where the icon is. |
+| When it looks for a newer version | At its start and about every six hours, at `https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/releases.win-x64.json` | The `update_source` setting names another place, for testing. A build made for no release looks nowhere without it. |
+| When a version it fetched goes in | When the daemon that has the connection has no request under way and had none for five minutes, or is not connected; at once when chosen in the menu; at the next start for one fetched before the app ended | The tray program stops its daemon, hands the package to `Update.exe` and ends. `Update.exe` ends every program still running from the folder, swaps `current\`, and starts the tray program with the options it had. |
+| What an update keeps | The sign-in (the keychain), the pause and the computer use switch (`~/.autogpt-local-executor/state/`), start at login (the registry), the logs and the config file | None of them is in the app's folder. |
+| Removal | Windows' list of installed apps, which runs `Update.exe --uninstall` | The app's start for it removes the start-at-login entry, signs out and clears `~/.autogpt-local-executor/tray` and `state`. The logs, the config file, the rest of `~/.autogpt-local-executor` and Velopack's own log (`%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log`) stay. |
+
+Linux keeps the command. macOS has no app yet.
+
 ### The daemon's state on this computer
 
 `autogpt-shim start` says where its connection stands in a file other
@@ -394,7 +416,8 @@ is too old to be that daemon's word.
 | Manual installer | `pipx` | `pipx` | `pipx` | For a computer the script has no build for, and for the `hardware` and `local-llm` extras, which are not in the download. From the main repository, at the tag of the platform release the deployment runs: `pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@autogpt-platform-beta-v<version>#subdirectory=local_executor"`. The package is not on PyPI. See the [README](../README.md#with-pipx). |
 | Standalone download | `.tar.gz`, Apple silicon and Intel | `.tar.gz`, x86_64 and aarch64, glibc 2.28 or later | `.zip`, x86_64 | What the install script installs: one folder with the shim and its own Python, built for each platform release and attached to it ([RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md)). It comes with cua-driver for computer use, which on Linux needs glibc 2.31 and a desktop's X11 libraries ([COMPUTER_USE.md](COMPUTER_USE.md#turning-it-on)). No build is made for Linux with musl (Alpine) or for Windows on ARM, and on those the script points to pipx. (Windows on ARM runs the x86_64 build through Windows' own emulation; that is not tried, so the script does not install it there.) |
 | Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. The Homebrew and Scoop stubs install from PyPI and are on hold. |
-| Signing | Ad hoc only. Apple Developer ID + notarization, not set up | none | none. Authenticode, not set up (SmartScreen) | Needed before a download is offered in a browser: a file fetched by `curl` or PowerShell runs as it is. |
+| App | none yet | none: Linux keeps the command | `AutoGPTLocalPC-win-x64-Setup.exe`, x86_64 | A file to download and open, attached to each platform release: it installs the standalone download's folder for one account and the app then keeps itself up to date ([The app that Setup installs](#the-app-that-setup-installs-windows)). |
+| Signing | Ad hoc only. Apple Developer ID + notarization, not set up | none | none. Authenticode, not set up (SmartScreen) | A file fetched by `curl` or PowerShell runs as it is. The Windows Setup is downloaded with a browser, and Windows warns before it opens an unsigned one. |
 | Python runtime | script: the 3.12 inside the download; pipx: 3.11+ via pyenv/pipx-bundled | script: the 3.12 inside the download; pipx: 3.11+ via distro or pyenv | script: the 3.12 inside the download; pipx: 3.11+ via python.org or Microsoft Store | The script never uses the system's Python, or needs one: every script install runs the Python its build was made with. Pin to 3.11 minimum in `pyproject.toml`. |
 
 ### Keychain / credential storage
