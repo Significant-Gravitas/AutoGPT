@@ -526,12 +526,15 @@ def test_a_sign_in_the_platform_refused_is_not_said_to_stand(tmp_path: Path) -> 
 
     read = local_state.read(tmp_path)
     assert read is not None and read.signed_in is False
-    # A sign-in that was kept and not accepted is none that stands either.
-    refused = DaemonState(tmp_path)
-    refused.set(CONNECTING, signed_in=True)
-    refused.close("refused")
-    read = local_state.read(tmp_path)
-    assert read is not None and read.signed_in is False
+    # A sign-in that was kept and not accepted is none that stands either,
+    # nor is one AutoGPT took away from a computer that was connected: the
+    # tray said "Sign in again" of that one, and offered Sign out.
+    for ended_with in ("refused", "revoked"):
+        ended = DaemonState(tmp_path)
+        ended.set(CONNECTED, signed_in=True)
+        ended.close(ended_with)
+        read = local_state.read(tmp_path)
+        assert read is not None and read.signed_in is False, ended_with
     # Any other end leaves what the daemon knew of the sign-in.
     kept = DaemonState(tmp_path)
     kept.set(CONNECTED, signed_in=True)
@@ -1585,8 +1588,8 @@ async def test_a_connection_ended_for_good_says_why_before_its_work_has_stopped(
         socket.drop(4428)
         await asyncio.wait_for(writing.wait(), timeout=30)
 
-        await machine.says(STOPPED, "revoked")
-        assert not machine.task.done()
+        ended = await machine.says(STOPPED, "revoked")
+        assert ended.signed_in is False and not machine.task.done()
         let_end.set()
         await asyncio.wait_for(machine.task, timeout=30)
     finally:

@@ -131,10 +131,12 @@ def _headline(facts: Facts) -> tuple[Icon, str]:
     if facts.doing is not None and facts.doing is not Doing.STARTING:
         return Icon.DISCONNECTED, facts.doing.value
     if facts.signed_in is False:
-        # No sign-in kept, or one AutoGPT didn't take: the second says so,
-        # so that signing in again isn't a surprise when it ends the same.
-        refused = state is not None and state.phase == STOPPED and state.why == "refused"
-        return Icon.DISCONNECTED, local_state.WHY["refused" if refused else "signed_out"]
+        # No sign-in kept, or one AutoGPT didn't take, or one it took away.
+        # The last two are said as that: signing in again isn't a surprise
+        # then when it ends the same, and Sign in is what the menu offers.
+        why = state.why if state is not None and state.phase == STOPPED else None
+        told = why if why in ("refused", "revoked") else "signed_out"
+        return Icon.DISCONNECTED, local_state.WHY[told]
     if facts.paused:
         return Icon.PAUSED, "Paused."
     if state is not None and state.live:

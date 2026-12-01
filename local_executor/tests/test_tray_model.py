@@ -106,6 +106,20 @@ STATES: dict[str, tuple[Facts, Icon, str, dict[str, bool]]] = {
             "Quit": True,
         },
     ),
+    "a sign-in that AutoGPT took away": (
+        _facts(_state(STOPPED, why="revoked", signed_in=False), signed_in=False, keeping=False),
+        Icon.DISCONNECTED,
+        "AutoGPT ended this computer's connection. Sign in again to reconnect.",
+        {
+            # What its words say to do is what the menu offers.
+            "Sign in…": True,
+            "Pause": False,
+            "Computer use": True,
+            "Open logs": True,
+            "Start at login": True,
+            "Quit": True,
+        },
+    ),
     "signing in": (
         _facts(
             _state(STOPPED, why="signed_out", signed_in=False),

@@ -110,6 +110,9 @@ WHY: dict[str, str] = {
     "crashed": "Stopped unexpectedly. The logs say why.",
 }
 NOT_RUNNING = "Not running."
+# The reasons a daemon stops for that leave this computer no sign-in to
+# connect with: none kept, one AutoGPT didn't take, one AutoGPT took away.
+NO_SIGN_IN = frozenset({"signed_out", "refused", "revoked"})
 
 
 def own_folder() -> Path:
@@ -486,6 +489,10 @@ class DaemonState:
         """Move to `phase`, for the reason `why` or for none, and note
         whether the computer is signed in when that is known."""
         fields = self._fields
+        if phase == STOPPED and why in NO_SIGN_IN:
+            # A sign-in the daemon had, and the platform then refused or
+            # took away, is none that stands.
+            signed_in = False
         if signed_in is not None and fields["signed_in"] != signed_in:
             fields["signed_in"] = signed_in
             self._changed = True
@@ -543,8 +550,7 @@ class DaemonState:
 
     def close(self, why: str) -> None:
         """The daemon's last word, and the lock let go."""
-        # A sign-in the daemon had and the platform then refused is none.
-        self.set(STOPPED, why=why, signed_in=False if why in ("signed_out", "refused") else None)
+        self.set(STOPPED, why=why)
         self._working = 0
         # After a write that is under way, so that it can't land on top of
         # this one. Not waited for without end: a home folder that stalls
@@ -610,6 +616,7 @@ __all__ = [
     "HEARTBEAT_SECONDS",
     "IN_USE_SECONDS",
     "NOT_RUNNING",
+    "NO_SIGN_IN",
     "PAUSED",
     "STALE_SECONDS",
     "STARTING",
