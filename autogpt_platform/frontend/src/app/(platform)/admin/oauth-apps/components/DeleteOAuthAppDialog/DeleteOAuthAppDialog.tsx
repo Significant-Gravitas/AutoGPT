@@ -29,8 +29,9 @@ export function DeleteOAuthAppDialog({ app, onClose }: Props) {
       <Dialog.Content>
         <div className="flex flex-col gap-4 px-1">
           <Text variant="body" tone="body">
-            Every account and computer signed in through this app is signed out
-            at once, and the app stops working. This can&apos;t be undone.
+            Every account and computer signed in through this app is signed out,
+            a connected computer within a minute, and the app stops working.
+            This can&apos;t be undone.
           </Text>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={onClose} disabled={isPending}>

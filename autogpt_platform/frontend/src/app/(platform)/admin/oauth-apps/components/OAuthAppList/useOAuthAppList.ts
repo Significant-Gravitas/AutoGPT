@@ -30,6 +30,7 @@ export function useOAuthAppList() {
 
   // The list can shrink under the page being shown (its last app deleted),
   // which leaves an empty page past the end: move to the last page there is.
+  // Set during render on purpose, so no frame shows the empty page.
   const isPastLastPage =
     query.data !== undefined && !query.isPlaceholderData && page > totalPages;
   if (isPastLastPage) setPaging({ search, page: totalPages });

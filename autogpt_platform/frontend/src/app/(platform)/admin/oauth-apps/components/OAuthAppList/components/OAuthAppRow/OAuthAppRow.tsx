@@ -7,6 +7,7 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 
+import { TurnOffOAuthAppDialog } from "../../../TurnOffOAuthAppDialog/TurnOffOAuthAppDialog";
 import { useOAuthAppRow } from "./useOAuthAppRow";
 
 interface Props {
@@ -16,7 +17,14 @@ interface Props {
 }
 
 export function OAuthAppRow({ app, onEdit, onDelete }: Props) {
-  const { toggleActive, isToggling, turningOn } = useOAuthAppRow(app);
+  const {
+    toggleActive,
+    confirmTurnOff,
+    cancelTurnOff,
+    isConfirmingTurnOff,
+    isToggling,
+    turningOn,
+  } = useOAuthAppRow(app);
 
   return (
     <li
@@ -37,7 +45,7 @@ export function OAuthAppRow({ app, onEdit, onDelete }: Props) {
           variant="secondary"
           size="small"
           aria-label={`${turningOn ? "Turn on" : "Turn off"} ${app.name}`}
-          loading={isToggling}
+          loading={isToggling && !isConfirmingTurnOff}
           onClick={toggleActive}
         >
           {turningOn ? "Turn on" : "Turn off"}
@@ -51,6 +59,14 @@ export function OAuthAppRow({ app, onEdit, onDelete }: Props) {
           Delete
         </Button>
       </div>
+      {isConfirmingTurnOff ? (
+        <TurnOffOAuthAppDialog
+          app={app}
+          isPending={isToggling}
+          onConfirm={confirmTurnOff}
+          onClose={cancelTurnOff}
+        />
+      ) : null}
     </li>
   );
 }

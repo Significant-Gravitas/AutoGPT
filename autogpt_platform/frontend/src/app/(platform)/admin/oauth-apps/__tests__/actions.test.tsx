@@ -48,7 +48,7 @@ function recordDeletes() {
 }
 
 describe("OAuth app actions", () => {
-  test("turns an app off", async () => {
+  test("turns an app off only after it is confirmed", async () => {
     serve({ apps: [makeApp()] });
     const patches = recordPatches();
 
@@ -56,15 +56,32 @@ describe("OAuth app actions", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Turn off Billing portal" }),
     );
+    let dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(/stops working within a minute/),
+    ).toBeDefined();
 
-    await waitFor(() =>
-      expect(patches).toEqual([
-        {
-          url: "/api/proxy/api/oauth/admin/apps/app-1",
-          body: { is_active: false },
-        },
-      ]),
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
     );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(patches).toEqual([]);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Turn off Billing portal" }),
+    );
+    dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Turn off" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(patches).toEqual([
+      {
+        url: "/api/proxy/api/oauth/admin/apps/app-1",
+        body: { is_active: false },
+      },
+    ]);
   });
 
   test("turns an app on", async () => {
@@ -150,7 +167,9 @@ describe("OAuth app actions", () => {
     );
     let dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText(/signed out at once.*can't be undone/s),
+      within(dialog).getByText(
+        /signed out, a connected computer within a minute.*can't be undone/s,
+      ),
     ).toBeDefined();
 
     await userEvent.click(
