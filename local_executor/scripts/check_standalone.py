@@ -12,6 +12,11 @@ dependency that would make the download much larger is seen in review.
 --release <tag> is for a build that was made with it: the build must then
 name that release after its version. Without it, the build must name none.
 
+A Windows build holds the tray program as well, which is run for real: it
+must be a windowed program, start, say what it shows, keep to one copy,
+and quit when asked with nothing left running, and no console window may
+appear in all that time. The other builds must hold no tray program.
+
 On Linux, --container runs the same program in a container image as well:
 one with no Python at all and the oldest C library the build supports. The
 image needs no network, and gets none.
@@ -25,12 +30,15 @@ import json
 import os
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 from build_standalone import (
@@ -42,7 +50,9 @@ from build_standalone import (
     RELEASE_TAG,
     ROOT,
     TARGETS,
+    TRAY,
     archive_name,
+    has_tray,
 )
 
 # The download's size, which the setup card's command fetches. The
@@ -77,6 +87,25 @@ VIABLE_KEYRINGS = {
 MACOS_NAMES = ["AXIsProcessTrustedWithOptions", "CGRequestScreenCaptureAccess", "NSPasteboard"]
 # The library path the build is started with on this machine (Linux).
 THEIR_LIBRARY_PATH = "/opt/their-own-libraries"
+# What a Windows program's file says it is (IMAGE_SUBSYSTEM_*): a windowed
+# one, which Windows gives no console, or a console program.
+WINDOWED, CONSOLE = 2, 3
+# The windows a program's console shows as: the console host's own, Windows
+# Terminal's, and the stand-in a console has under a terminal.
+CONSOLE_WINDOWS = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
+# A platform nothing answers at, for the tray program to be started for:
+# it has no sign-in there, and says so.
+NO_PLATFORM = "http://127.0.0.1:9"
+# What the tray's menu holds for a computer that isn't signed in.
+SIGNED_OUT_MENU = [
+    "Not signed in.",
+    "Sign in…",
+    "Pause",
+    "Computer use",
+    "Open logs",
+    "Start at login",
+    "Quit",
+]
 
 failures: list[str] = []
 
@@ -381,7 +410,7 @@ def check_driver_files(folder: Path, target: str, system: str) -> None:
 
 
 def check_on_this_machine(
-    folder: Path, version: str, release: str | None, system: str, scratch: Path
+    folder: Path, version: str, release: str | None, system: str, scratch: Path, *, tray: bool
 ) -> None:
     env, at_home, work, marker = hostile_environment(scratch)
     shim = str(program(folder))
@@ -495,7 +524,200 @@ def check_on_this_machine(
         )
         expect("no display" in dialog.stderr, f"{where}: and Tk says there is no display")
 
+    if tray:
+        check_tray(folder, at_home, work, scratch)
+    else:
+        held = sorted(path.name for path in folder.glob(f"{TRAY}*"))
+        expect(not held, f"{NAME}/ holds no tray program, which this OS has none of yet ({held})")
+
     expect(not marker.exists(), f"{where}: nothing of this machine's Python settings was read")
+
+
+def subsystem(file: Path) -> int:
+    """What kind of program a Windows `.exe` says it is, in its header."""
+    data = file.read_bytes()[:4096]
+    (header,) = struct.unpack_from("<I", data, 0x3C)
+    # After the signature (4 bytes) and the file header (20), at 68 in the
+    # optional header, whichever of its two forms that has.
+    (kind,) = struct.unpack_from("<H", data, header + 24 + 68)
+    return kind
+
+
+def console_windows() -> dict[int, str]:
+    """Every console window there is to see on this desktop, by its handle,
+    with the kind of window it is."""
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32")
+    found: dict[int, str] = {}
+
+    def look(window: int, _unused: int) -> bool:
+        name = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(ctypes.c_void_p(window), name, 256)
+        if name.value in CONSOLE_WINDOWS and user32.IsWindowVisible(ctypes.c_void_p(window)):
+            found[window] = name.value
+        return True
+
+    each = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    user32.EnumWindows(each(look), None)
+    return found
+
+
+def until(holds: Callable[[], bool], seconds: float) -> bool:
+    """Wait for `holds`, for `seconds` at most, and say whether it came."""
+    give_up = time.monotonic() + seconds
+    while not holds():
+        if time.monotonic() >= give_up:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def ends(command: list[str], *, env: dict[str, str], cwd: Path, seconds: float) -> int | None:
+    """Run a windowed program to its end and return its exit code, or None
+    for one still running after `seconds`, which is then ended."""
+    started = subprocess.Popen(command, env=env, cwd=cwd, stdin=subprocess.DEVNULL)
+    try:
+        return started.wait(seconds)
+    except subprocess.TimeoutExpired:
+        started.kill()
+        started.wait()
+        return None
+
+
+def read_json(file: Path) -> dict:
+    try:
+        held = json.loads(file.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def running_from(folder: Path, *, env: dict[str, str]) -> list[str]:
+    """The programs of the build in `folder` that are running."""
+    quoted = str(folder).replace("'", "''")
+    asked = run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+            f"$_.ExecutablePath.StartsWith('{quoted}', 'OrdinalIgnoreCase') }} | "
+            'ForEach-Object { "$($_.Name) $($_.ProcessId)" }',
+        ],
+        env=env,
+        cwd=folder,
+    )
+    return sorted(line.strip() for line in asked.stdout.splitlines() if line.strip())
+
+
+def check_tray(folder: Path, at_home: dict[str, str], work: Path, scratch: Path) -> None:
+    """The tray program, run as a person's sign-in runs it, on a desktop
+    with nobody at it: for a platform it has no sign-in for, with a home
+    folder and a folder of the shim's own in the scratch folder, and with
+    keyring's backend that keeps nothing, so that this account's own
+    Credential Manager is neither read nor written."""
+    where = "the tray program"
+    failed_before = len(failures)
+    tray, shim = folder / f"{TRAY}.exe", program(folder)
+    expect(tray.is_file(), f"{NAME}/ holds {TRAY}.exe beside {NAME}.exe")
+    if not tray.is_file():
+        return
+    expect(
+        subsystem(tray) == WINDOWED and subsystem(shim) == CONSOLE,
+        f"{TRAY}.exe is a windowed program, which Windows gives no console, and {NAME}.exe "
+        f"a console one ({subsystem(tray)}, {subsystem(shim)})",
+    )
+    env = dict(
+        at_home,
+        AUTOGPT_SHIM_FALLBACK_DIR=str(scratch / "own"),
+        PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
+    )
+    platform = ["--platform-url", NO_PLATFORM]
+    says = scratch / "own" / "tray" / "status.json"
+
+    # First, that a console window is seen here when a program gets one:
+    # without that, seeing none below would prove nothing.
+    before = set(console_windows())
+    with_a_console = subprocess.Popen(
+        ["cmd.exe", "/c", "ping -n 8 127.0.0.1 >nul"],
+        creationflags=subprocess.CREATE_NEW_CONSOLE,
+    )
+    seen = until(lambda: bool(set(console_windows()) - before), 15)
+    with_a_console.kill()
+    with_a_console.wait()
+    expect(seen, "this desktop shows a console window when a program is given one")
+    until(lambda: set(console_windows()) <= before, 15)
+
+    before = set(console_windows())
+    appeared: dict[int, str] = {}
+    said: dict = {}
+
+    def settled() -> bool:
+        appeared.update({w: kind for w, kind in console_windows().items() if w not in before})
+        said.clear()
+        said.update(read_json(says))
+        return "Not signed in." in str(said.get("tooltip"))
+
+    running = subprocess.Popen([str(tray), *platform], env=env, cwd=work, stdin=subprocess.DEVNULL)
+    try:
+        expect(
+            until(settled, 120) and said.get("pid") == running.pid,
+            f"{where} starts, runs the shim beside it and says what that found ({said})",
+        )
+        expect(
+            (said.get("icon"), said.get("tooltip")) == ("disconnected", "AutoGPT\nNot signed in."),
+            f"{where} shows the not-connected icon and says the computer isn't signed in",
+        )
+        menu = [row.get("label") for row in said.get("menu", [])]
+        expect(menu == SIGNED_OUT_MENU, f"{where}'s menu is {SIGNED_OUT_MENU} ({menu})")
+        import ctypes
+
+        if ctypes.WinDLL("user32").FindWindowW("Shell_TrayWnd", None):
+            expect(said.get("shown") is True, f"{where}'s icon is in the notification area")
+        else:
+            print("note  this desktop has no taskbar, so the icon itself was not drawn", flush=True)
+        status = run([str(shim), *platform, "status"], env=env, cwd=work)
+        expect(
+            "This computer: Not signed in." in status.stdout,
+            f"`{NAME} status` prints the same state ({status.stdout[:200]!r})",
+        )
+        again = ends([str(tray), *platform], env=env, cwd=work, seconds=60)
+        expect(
+            again == 0 and running.poll() is None and read_json(says).get("pid") == running.pid,
+            f"a second start of {where} brings nothing up and exits 0 (exit {again})",
+        )
+        asked = ends([str(tray), "--quit"], env=env, cwd=work, seconds=90)
+        try:
+            ended: int | None = running.wait(60)
+        except subprocess.TimeoutExpired:
+            ended = None
+        settled()
+        expect(
+            (asked, ended) == (0, 0) and not says.exists(),
+            f"{where} quits when asked, with exit 0 (asked: {asked}, it: {ended})",
+        )
+    finally:
+        if running.poll() is None:
+            running.kill()
+            running.wait()
+    left: list[str] = []
+
+    def nothing_left() -> bool:
+        left[:] = running_from(folder, env=env)
+        return not left
+
+    until(nothing_left, 20)
+    expect(not left, f"nothing {where} started is left running ({left})")
+    expect(
+        not appeared,
+        f"no console window appeared while {where} ran, started the shim and quit "
+        f"({sorted(appeared.values())})",
+    )
+    if len(failures) > failed_before:
+        for log in sorted(Path(at_home["LOCALAPPDATA"]).rglob("*.log")):
+            print(f"--- {log.name}\n{log.read_text(encoding='utf-8', errors='replace')[-3000:]}")
 
 
 def _autostart_entry(home: Path, system: str) -> str | None:
@@ -625,7 +847,7 @@ def main() -> None:
             + (f"records the release {release}" if release else "is not there: no release"),
         )
         check_driver_files(folder, target, system)
-        check_on_this_machine(folder, version, release, system, scratch)
+        check_on_this_machine(folder, version, release, system, scratch, tray=has_tray(target))
         for image in args.container:
             check_in_container(folder, version, release, image)
     finally:

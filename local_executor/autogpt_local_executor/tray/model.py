@@ -12,7 +12,7 @@ signed in. None names a part of the program.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 from .. import local_state
 from ..local_state import STOPPED, State
@@ -20,7 +20,7 @@ from ..local_state import STOPPED, State
 NAME = "AutoGPT"
 
 
-class Icon(str, Enum):
+class Icon(StrEnum):
     """Which picture the tray shows. IN_USE is the one to notice."""
 
     CONNECTED = "connected"
@@ -29,7 +29,7 @@ class Icon(str, Enum):
     IN_USE = "in-use"
 
 
-class Action(str, Enum):
+class Action(StrEnum):
     """What choosing an entry does (app.Tray.choose)."""
 
     SIGN_IN = "sign-in"
@@ -43,7 +43,7 @@ class Action(str, Enum):
     QUIT = "quit"
 
 
-class Doing(str, Enum):
+class Doing(StrEnum):
     """Something the person asked for that is still under way, in the words
     the menu's first line shows meanwhile."""
 
