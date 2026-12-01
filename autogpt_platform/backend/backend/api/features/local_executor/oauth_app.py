@@ -9,6 +9,7 @@ preview. Both write the row defined here, and
 ``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
 """
 
+import asyncio
 import secrets
 import uuid
 from typing import Literal
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit
 
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from prisma.enums import APIKeyPermission
+from prisma.errors import UniqueViolationError
 from prisma.models import OAuthApplication
 from pydantic import BaseModel, Field
 
@@ -60,17 +62,18 @@ async def ensure_local_executor_oauth_app(
     """Register the executor's public OAuth app unless one with its client
     id exists: "created", or "existing" for one left as it is."""
     client_id = ChatConfig().local_pc_executor_oauth_client_id
-    app_id = str(uuid.uuid4())
+    if await OAuthApplication.prisma().find_unique(where={"clientId": client_id}):
+        return "existing"
     # A public client never presents a secret; the columns hold a random
-    # placeholder, as oauth-tool writes for one.
-    secret_hash, secret_salt = APIKeySmith().hash_key(
-        f"agpt_secret_{secrets.token_urlsafe(32)}"
+    # placeholder, as oauth-tool writes for one. Scrypt takes tens of
+    # milliseconds, so it runs off the event loop.
+    secret_hash, secret_salt = await asyncio.to_thread(
+        APIKeySmith().hash_key, f"agpt_secret_{secrets.token_urlsafe(32)}"
     )
-    app = await OAuthApplication.prisma().upsert(
-        where={"clientId": client_id},
-        data={
-            "create": {
-                "id": app_id,
+    try:
+        await OAuthApplication.prisma().create(
+            data={
+                "id": str(uuid.uuid4()),
                 "name": APP_NAME,
                 "description": APP_DESCRIPTION,
                 "clientId": client_id,
@@ -82,11 +85,12 @@ async def ensure_local_executor_oauth_app(
                 "ownerId": owner_id,
                 "isActive": True,
                 "isPublic": True,
-            },
-            "update": {},
-        },
-    )
-    return "created" if app.id == app_id else "existing"
+            }
+        )
+    except UniqueViolationError:
+        # Another request registered it between the look above and here.
+        return "existing"
+    return "created"
 
 
 async def check_local_executor_oauth_app() -> RegistrationCheck:

@@ -2,9 +2,12 @@
 definition in ``oauth_app``."""
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import pytest_mock
 from prisma.enums import APIKeyPermission
+from prisma.errors import UniqueViolationError
 from prisma.models import OAuthApplication
 
 from .oauth_app import (
@@ -13,6 +16,7 @@ from .oauth_app import (
     SCOPES,
     RegistrationCheck,
     compare_registration,
+    ensure_local_executor_oauth_app,
 )
 
 CLIENT_ID = "autogpt-local-executor"
@@ -142,3 +146,48 @@ def test_an_extra_scope_is_a_note_not_a_problem():
     assert check.notes == [
         "it may also request EXECUTE_GRAPH, which the executor never asks for"
     ]
+
+
+def _table(mocker: pytest_mock.MockerFixture, existing: OAuthApplication | None):
+    table = MagicMock()
+    table.find_unique = AsyncMock(return_value=existing)
+    table.create = AsyncMock()
+    mocker.patch.object(OAuthApplication, "prisma", return_value=table)
+    return table
+
+
+@pytest.mark.asyncio
+async def test_an_app_already_there_is_left_alone(mocker: pytest_mock.MockerFixture):
+    table = _table(mocker, existing=_row(isActive=False))
+
+    assert await ensure_local_executor_oauth_app("admin-1") == "existing"
+    table.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_missing_app_is_registered_for_its_owner(
+    mocker: pytest_mock.MockerFixture,
+):
+    table = _table(mocker, existing=None)
+
+    assert await ensure_local_executor_oauth_app("admin-1") == "created"
+    data = table.create.await_args.kwargs["data"]
+    assert (data["ownerId"], data["isPublic"], data["isActive"]) == (
+        "admin-1",
+        True,
+        True,
+    )
+    assert data["redirectUris"] == REDIRECT_URIS
+    assert data["scopes"] == SCOPES
+
+
+@pytest.mark.asyncio
+async def test_losing_the_race_to_register_counts_as_existing(
+    mocker: pytest_mock.MockerFixture,
+):
+    """Two admins pressing Register at once both see no app; the slower
+    create hits the unique client ID, which must not surface as an error."""
+    table = _table(mocker, existing=None)
+    table.create.side_effect = UniqueViolationError({})
+
+    assert await ensure_local_executor_oauth_app("admin-1") == "existing"
