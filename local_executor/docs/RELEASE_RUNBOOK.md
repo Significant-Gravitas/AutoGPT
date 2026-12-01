@@ -144,7 +144,7 @@ that has no downloads yet. A person who runs the setup card's command
 then is told so, and nothing is installed or changed:
 
 ```text
-AutoGPT Local PC install failed: the newest AutoGPT release has no Local PC executor download yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly.
+AutoGPT Local PC install failed: the newest AutoGPT release has no Local PC executor download yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before the executor came with releases: install with pipx instead (https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx).
 ```
 
 An install that is already there is not touched by a release: nothing

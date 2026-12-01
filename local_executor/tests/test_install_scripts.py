@@ -927,7 +927,11 @@ def test_a_newest_release_with_no_downloads_yet_says_they_arrive_shortly(
         "A release's downloads arrive a few minutes after it is published: "
         "run the command again shortly."
     ) in run.stderr
-    assert "github.com" not in run.stderr.split(FAILED)[1]
+    # A release from before the executor came with releases stays without
+    # one, so the message also gives the other way to install.
+    assert "install with pipx instead" in run.stderr
+    assert "README.md#with-pipx" in run.stderr
+    assert "can reach github.com" not in run.stderr.split(FAILED)[1]
     assert computer.asked_for() == [f"{NEWEST}/{SUMS}"]
     assert computer.working_folders() == []
     assert not computer.link.exists()

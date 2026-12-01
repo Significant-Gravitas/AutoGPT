@@ -99,9 +99,11 @@ Installed autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2):
 
 A release's downloads are attached a few minutes after it is published.
 In those minutes the script says that the newest release has no download
-yet, and installs nothing: run the command again shortly. A download that
-gets no answer is given up, with a message to check that the computer can
-reach github.com.
+yet, and installs nothing: run the command again shortly. A release from
+before the shim came with releases never gets one, and the script says the
+same of it for as long as it is the newest: [the pipx way](#with-pipx)
+installs the shim meanwhile. A download that gets no answer is given up,
+with a message to check that the computer can reach github.com.
 
 There are builds for macOS (Apple silicon and Intel), for Linux on x86_64
 and ARM with glibc 2.28 or later, and for Windows on x86_64. On any other

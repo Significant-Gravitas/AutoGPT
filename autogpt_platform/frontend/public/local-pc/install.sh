@@ -199,7 +199,9 @@ fetch() {
     if [ -n "$release" ]; then
         fail "the release $release has $what, so nothing was installed. Check the tag in AUTOGPT_SHIM_INSTALL_RELEASE, or unset it to install from the newest release, and run the command again."
     fi
-    fail "the newest AutoGPT release has $what yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly."
+    # The second half is for a release from before the executor came with
+    # releases, which stays without one however long a person waits.
+    fail "the newest AutoGPT release has $what yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before the executor came with releases: install with pipx instead ($MANUAL_INSTALL)."
 }
 
 sha256_of() {
