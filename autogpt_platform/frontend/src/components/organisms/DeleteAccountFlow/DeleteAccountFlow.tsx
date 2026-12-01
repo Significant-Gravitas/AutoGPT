@@ -27,7 +27,8 @@ export function DeleteAccountFlow({ source, open, onOpenChange }: Props) {
   return (
     <Dialog
       title={title}
-      styling={{ maxWidth: "28rem", minWidth: "auto" }}
+      size="sm"
+      styling={{ minWidth: "auto" }}
       // Autocapture would tie the anonymous exit answer to the person. The
       // scroll padding keeps a row or button reached by keyboard from landing
       // under the sticky footer on short screens; below 300px tall the footer

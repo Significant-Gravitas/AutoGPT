@@ -1,4 +1,5 @@
 import { CSSProperties, createContext, useContext } from "react";
+import { modalSizes } from "./components/styles";
 
 export function useDialogCtx() {
   const modalContext = useContext(DialogCtx);
@@ -8,9 +9,12 @@ export function useDialogCtx() {
 
 export type DialogVariant = "default" | "compact";
 
+export type DialogSize = keyof typeof modalSizes;
+
 export interface DialogCtx {
   title: React.ReactNode;
   variant: DialogVariant;
+  size?: DialogSize;
   handleOpen: () => void;
   handleClose: () => void;
   handleCloseAutoFocus: (event: Event) => void;

@@ -92,7 +92,8 @@ export function ExpertConnectServiceDialog({
   return (
     <Dialog
       variant="compact"
-      styling={{ maxWidth: "40rem", maxHeight: "85vh" }}
+      size="2xl"
+      styling={{ maxHeight: "85vh" }}
       controlled={{
         isOpen: open,
         set: (next) => {

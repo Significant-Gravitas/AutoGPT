@@ -28,7 +28,7 @@ export function DeleteConfirmationModal({
         },
       }}
       title="Delete credential"
-      styling={{ maxWidth: "32rem" }}
+      size="lg"
     >
       <Dialog.Content>
         {warningMessage ? (

@@ -192,7 +192,7 @@ export function SkillListItem({ skill, isNew = false }: Props) {
 
       <Dialog
         controlled={{ isOpen: isDeleteOpen, set: closeDelete }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete skill"
       >
         <Dialog.Content>

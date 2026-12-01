@@ -107,7 +107,8 @@ export function LocalPCComputerUseConsent({ sessionID }: Props) {
   return (
     <Dialog
       title="Otto is requesting computer access"
-      styling={{ maxWidth: "32rem", minWidth: "auto" }}
+      size="lg"
+      styling={{ minWidth: "auto" }}
       controlled={{ isOpen: true, set: refuseWhenClosed }}
     >
       <Dialog.Content>

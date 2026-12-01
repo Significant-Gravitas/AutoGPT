@@ -38,7 +38,8 @@ export function CreateScheduleDialog({
           if (!next) onClose();
         },
       }}
-      styling={{ maxWidth: "28rem", maxHeight: "60vh" }}
+      size="sm"
+      styling={{ maxHeight: "60vh" }}
       title="Create schedule"
     >
       <Dialog.Content>

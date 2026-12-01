@@ -44,7 +44,7 @@ export function PublishSkillButton({ skillName }: Props) {
 
       <Dialog
         controlled={{ isOpen, set: setIsOpen }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Publish to marketplace"
       >
         <Dialog.Content>

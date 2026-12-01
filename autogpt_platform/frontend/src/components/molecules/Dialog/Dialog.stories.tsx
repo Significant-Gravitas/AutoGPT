@@ -1,7 +1,9 @@
 import { Button } from "@/components/atoms/Button/Button";
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { useState } from "react";
+import { modalSizeRem } from "./components/styles";
 import { Dialog } from "./Dialog";
+import { DialogSize } from "./useDialogCtx";
 
 const meta: Meta<typeof Dialog> = {
   title: "Molecules/Dialog",
@@ -23,6 +25,11 @@ const meta: Meta<typeof Dialog> = {
     forceOpen: {
       control: "boolean",
       description: "Force the dialog to stay open (useful for previewing)",
+    },
+    size: {
+      control: "select",
+      options: Object.keys(modalSizeRem),
+      description: "The modal's max-width above lg; omit for the default",
     },
     styling: {
       control: "object",
@@ -63,6 +70,10 @@ export const WithFooter: Story = {
 
 export const Controlled: Story = {
   render: renderControlledDialog,
+};
+
+export const Sizes: Story = {
+  render: renderSizes,
 };
 
 export const CustomStyling: Story = {
@@ -175,6 +186,29 @@ function renderControlledDialog() {
           </Button>
         </Dialog.Content>
       </Dialog>
+    </div>
+  );
+}
+
+function renderSizes() {
+  const sizes = Object.keys(modalSizeRem) as DialogSize[];
+  return (
+    <div className="flex flex-wrap gap-2">
+      {sizes.map((size) => (
+        <Dialog key={size} title={`Size ${size}`} size={size}>
+          <Dialog.Trigger>
+            <Button variant="secondary" size="small">
+              {size} ({modalSizeRem[size]}rem)
+            </Button>
+          </Dialog.Trigger>
+          <Dialog.Content>
+            <p>
+              Capped at {modalSizeRem[size]}rem above lg, and never narrower
+              than 40vw. Below lg it is a full-width drawer.
+            </p>
+          </Dialog.Content>
+        </Dialog>
+      ))}
     </div>
   );
 }

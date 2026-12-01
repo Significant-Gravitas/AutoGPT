@@ -142,7 +142,7 @@ export function TaskActionsDropdown({ agent, run, onDeleted }: Props) {
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete task"
       >
         <Dialog.Content>

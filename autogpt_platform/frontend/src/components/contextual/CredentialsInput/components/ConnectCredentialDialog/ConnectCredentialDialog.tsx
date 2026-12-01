@@ -164,7 +164,7 @@ export function ConnectCredentialDialog({
 
   return (
     <Dialog
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       controlled={{
         isOpen: open,
         set: (next) => {

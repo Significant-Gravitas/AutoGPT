@@ -59,7 +59,8 @@ export function LocalPCWarning({ onResolved, onCancel }: Props = {}) {
   return (
     <Dialog
       title="Run This Chat on Your Local PC?"
-      styling={{ maxWidth: "32rem", minWidth: "auto" }}
+      size="lg"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen: true,
         set: async (open) => {

@@ -182,7 +182,7 @@ export function LibraryFolderEditDialog({ folder, isOpen, setIsOpen }: Props) {
   return (
     <Dialog
       title="Edit Folder"
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       controlled={{
         isOpen,
         set: setIsOpen,

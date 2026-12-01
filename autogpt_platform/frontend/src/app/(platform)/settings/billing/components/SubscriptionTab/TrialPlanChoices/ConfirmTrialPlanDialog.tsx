@@ -22,7 +22,8 @@ export function ConfirmTrialPlanDialog({
   return (
     <Dialog
       title={`Start ${planLabel} today?`}
-      styling={{ maxWidth: "28rem", minWidth: "auto" }}
+      size="sm"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen,
         set: (open) => {
