@@ -605,6 +605,9 @@ def run_command(argv: Sequence[str], timeout: float) -> CommandResult:
             stderr=subprocess.STDOUT,
             timeout=timeout,
             check=False,
+            # No console window for it when the tray program asks, which
+            # has no console of its own for schtasks to use (Windows).
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError:
         return CommandResult(None, failure=f"`{argv[0]}` was not found on PATH")

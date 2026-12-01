@@ -129,11 +129,17 @@ class Keeper:
                 return
             stop = self._stop = threading.Event()
             self._thread = threading.Thread(
-                target=lambda: supervise.supervise(lambda: self._run(stop), stop),
-                name="keeps-the-daemon",
-                daemon=True,
+                target=self._keep, args=(stop,), name="keeps-the-daemon", daemon=True
             )
             self._thread.start()
+
+    def _keep(self, stop: threading.Event) -> None:
+        try:
+            supervise.supervise(lambda: self._run(stop), stop)
+        except Exception:
+            # The shim beside the tray program is gone, say, or a log can't
+            # be opened: the tray then shows that nothing is connected.
+            logger.exception("The daemon could not be started")
 
     def stop(self) -> None:
         """Stop the daemon and wait until it has gone."""
@@ -172,7 +178,8 @@ class Keeper:
         (Windows has none), and end it if it hasn't by STOP_SECONDS."""
         if process is None or process.poll() is not None:
             return
-        local_state.ask_to_stop(self._where, process.pid)
+        with contextlib.suppress(OSError):
+            local_state.ask_to_stop(self._where, process.pid)
         try:
             process.wait(STOP_SECONDS)
         except subprocess.TimeoutExpired:
@@ -266,7 +273,8 @@ class Tray:
         if process is not None and process.poll() is None:
             process.terminate()
         self.keeper.stop()
-        (self.own / "status.json").unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            (self.own / "status.json").unlink(missing_ok=True)
 
     # ── What the tray shows ──────────────────────────────────────────────
 
@@ -509,9 +517,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         shell.tell(model.NAME, local_state.WHY["setting"])
         return 78
     tray = Tray(shell, arguments, local_state.folder(config), own=own, logs=logs)
-    tray.begin()
     try:
+        tray.begin()
         shell.run(tray.tick, tray.choose)
+    except Exception:
+        # Logged, and not left to end a windowed program in a dialog that
+        # shows a person a traceback.
+        logger.exception("The tray program stopped unexpectedly")
+        return 1
     finally:
         tray.end()
         del lock

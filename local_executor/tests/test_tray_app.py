@@ -25,6 +25,8 @@ from autogpt_local_executor.tray.app import Tray
 from autogpt_local_executor.tray.model import Action, Icon, View
 
 ARGUMENTS = ["--platform-url", "https://autogpt.example.test"]
+# Before tests/conftest.py puts a stand-in in its place for every test.
+_real_run_command = install.run_command
 _pids = itertools.count(40_000)
 
 
@@ -291,6 +293,37 @@ def test_a_daemon_that_doesnt_stop_when_asked_is_ended(
     desk.tray.keeper.stop()
 
     assert daemon.terminated and not desk.tray.keeper.keeping
+
+
+def test_a_daemon_that_cant_be_started_shows_as_not_connected(desk: _Desk) -> None:
+    def gone(_command: list[str], **_options: Any) -> None:
+        raise FileNotFoundError(2, "the shim beside the tray program is gone")
+
+    desk.tray.keeper._popen = gone
+    desk.tray.begin()
+    desk.settled()
+    _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
+
+    assert desk.said() == "Not connected."
+    assert [e.label for e in desk.view().menu if e.action is Action.CONNECT] == ["Connect"]
+
+
+def test_the_service_manager_is_asked_with_no_console_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tray program has no console: schtasks, a console program, would
+    open one of its own each time the tray program looked for the service."""
+    asked: list[dict[str, Any]] = []
+
+    def ran(_command: list[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+        asked.append(options)
+        return subprocess.CompletedProcess([], 0, b"")
+
+    monkeypatch.setattr(subprocess, "run", ran)
+
+    assert _real_run_command(["schtasks", "/Query"], 5.0).succeeded
+    assert asked[0]["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    assert asked[0]["stdin"] == subprocess.DEVNULL
 
 
 def test_quitting_leaves_nothing_running(desk: _Desk) -> None:
