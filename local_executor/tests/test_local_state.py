@@ -209,7 +209,7 @@ def test_a_write_that_was_under_way_doesnt_replace_the_last_word(tmp_path: Path)
     under_way = state._payload()
 
     state.close("signed_out")
-    state._look(under_way)
+    state._write(under_way)
 
     read = local_state.read(tmp_path)
     assert read is not None and (read.phase, read.why) == (STOPPED, "signed_out")
@@ -237,7 +237,7 @@ def test_a_write_that_stalls_holds_neither_the_stop_nor_the_next_daemons_state(
         write(path, data)
 
     monkeypatch.setattr(local_state, "write_file", a_folder_that_doesnt_answer)
-    heartbeat = threading.Thread(target=state._look, args=(under_way,))
+    heartbeat = threading.Thread(target=state._write, args=(under_way,))
     heartbeat.start()
     try:
         assert stalled.wait(30)
@@ -257,6 +257,91 @@ def test_a_write_that_stalls_holds_neither_the_stop_nor_the_next_daemons_state(
 
     # What landed is the stalled write, in a file no daemon has taken over.
     assert _written(state.where)["phase"] == CONNECTED
+
+
+def test_a_last_word_that_stalls_holds_neither_the_stop_nor_the_next_daemons_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no write under way, the last word was written by the stop
+    itself: in a home folder that doesn't answer, `start` couldn't end. It
+    is waited for no longer than a write before it is, and the lock is kept
+    beside it, as beside that one."""
+    monkeypatch.setattr(local_state, "CLOSE_WAIT_SECONDS", 0.05)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    config = _config(tmp_path)
+    state = DaemonState.open(config)
+    state.set(CONNECTED)
+    state._put(state._payload())
+    stalled, answers = threading.Event(), threading.Event()
+    write = local_state.write_file
+
+    def a_folder_that_doesnt_answer(path: Path, data: bytes) -> None:
+        stalled.set()
+        assert answers.wait(30)
+        write(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", a_folder_that_doesnt_answer)
+    try:
+        state.close("stopped")
+
+        # The stop is back, with its write still where it stalled.
+        assert stalled.is_set() and _written(state.where)["phase"] == CONNECTED
+        with pytest.raises(AlreadyRunning):
+            DaemonState.open(config)
+    finally:
+        answers.set()
+        # Its thread lets the write go when it is done.
+        assert state._writing.acquire(timeout=30)
+        state._writing.release()
+        # The process's end would let the lock go; the test does it here.
+        assert state._lock is not None
+        state._lock.close()
+
+    assert _written(state.where)["phase"] == STOPPED
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_stalls_doesnt_keep_a_pause_from_being_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The state was written and the pause looked for in one thread, the
+    write first. Behind a write that stalled no look was made again: `pause`
+    set its file and said so, and the daemon stayed connected and working."""
+    monkeypatch.setattr(local_state, "WRITE_WAIT_SECONDS", 0.05)
+    state = DaemonState(tmp_path)
+    stalled, answers = threading.Event(), threading.Event()
+    states_written = 0
+    write = local_state.write_file
+
+    def a_folder_that_takes_no_state(path: Path, data: bytes) -> None:
+        nonlocal states_written
+        if path.name == "status.json":
+            states_written += 1
+            stalled.set()
+            assert answers.wait(30)
+        write(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", a_folder_that_takes_no_state)
+    try:
+        first = await asyncio.wait_for(state.tick(), timeout=30)
+        assert stalled.is_set() and not first.paused
+
+        local_state.pause(tmp_path)
+        state.set(CONNECTED)
+        seen = await asyncio.wait_for(state.tick(), timeout=30)
+
+        assert seen.paused
+        # One write at a time: none was started beside the one that stalled.
+        assert states_written == 1
+    finally:
+        answers.set()
+    under_way = state._write_under_way
+    assert under_way is not None
+    await asyncio.to_thread(under_way.result, 30)
+
+    # The folder answers again, and the state that waited is written.
+    await asyncio.wait_for(state.tick(), timeout=30)
+    assert states_written == 2 and _written(tmp_path)["phase"] == CONNECTED
 
 
 def test_a_last_word_is_not_live_and_still_says_why(tmp_path: Path) -> None:
@@ -319,6 +404,24 @@ def test_the_state_is_its_owners_alone(tmp_path: Path, monkeypatch: pytest.Monke
     assert stat.S_IMODE(state.where.stat().st_mode) == 0o700
     for name in ("status.json", "paused", "lock"):
         assert stat.S_IMODE((state.where / name).stat().st_mode) == 0o600, name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a folder there keeps its parent's ACL")
+def test_folders_made_on_the_way_to_the_state_are_the_owners_alone(tmp_path: Path) -> None:
+    """Only the last folder was made for its owner. One above it, made
+    under a loose umask, could be written by another account, which could
+    then rename the daemon's folder, lock and pause and all."""
+    previous = os.umask(0)
+    try:
+        local_state.write_file(tmp_path / "a" / "b" / "c" / "paused", b"")
+        lock, free = local_state.take_lock(tmp_path / "d" / "e" / "lock")
+    finally:
+        os.umask(previous)
+
+    assert free and lock is not None
+    lock.close()
+    for made in ("a", "a/b", "a/b/c", "d", "d/e"):
+        assert stat.S_IMODE((tmp_path / made).stat().st_mode) == 0o700, made
 
 
 def test_the_computer_is_in_use_for_a_while_after_a_chats_last_request(tmp_path: Path) -> None:

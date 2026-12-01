@@ -53,7 +53,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, TypeVar
 
 from .audit import _fallback_path
 from .auth import _lock_without_waiting, _unlock
@@ -61,6 +61,8 @@ from .config import ShimConfig, _canonical_endpoint
 from .fsops import temporary_sibling
 
 logger = logging.getLogger(__name__)
+
+_Answer = TypeVar("_Answer")
 
 STATE_VERSION = 1
 # How often the daemon looks for a pause or a stop, and writes a change.
@@ -74,8 +76,12 @@ HEARTBEAT_SECONDS = 3.0
 STALE_SECONDS = 10.0
 # How often a file is put in place before the write is given up (write_file).
 REPLACE_TRIES = 5
-# How long the daemon's last word waits for a write that is under way.
+# How long the daemon's last word waits for a write that is under way,
+# and then for its own.
 CLOSE_WAIT_SECONDS = 2.0
+# How long a look for the pause and the stop waits for the write its own
+# tick started, before it looks without it.
+WRITE_WAIT_SECONDS = 1.0
 # How long after a chat's last request the computer still counts as in
 # use. A chat's work is many short requests, and a sign that went out
 # between two of them would flicker.
@@ -210,7 +216,7 @@ def read(
         return None
 
 
-def _in_a_thread_of_its_own(work: Callable[[], Asked]) -> concurrent.futures.Future[Asked]:
+def _in_a_thread_of_its_own(work: Callable[[], _Answer]) -> concurrent.futures.Future[_Answer]:
     """Do `work` in a thread of its own that the program's end doesn't wait
     for, and give what it answers.
 
@@ -219,7 +225,7 @@ def _in_a_thread_of_its_own(work: Callable[[], Asked]) -> concurrent.futures.Fut
     five minutes on 3.12), and the interpreter again as it exits. A write
     to a home folder that stalls would hold a daemon that was told to stop
     for as long as the stall lasted."""
-    answer: concurrent.futures.Future[Asked] = concurrent.futures.Future()
+    answer: concurrent.futures.Future[_Answer] = concurrent.futures.Future()
 
     def run() -> None:
         # Marked as running before the work: a caller that is cancelled
@@ -319,13 +325,30 @@ def stop_asked(where: Path, pid: int) -> bool:
         return False
 
 
+def _make_private(folder: Path) -> None:
+    """Make `folder`, and each folder above it that isn't there yet, for
+    its owner alone. `mkdir(parents=True)` gives its mode to the last one
+    only and the account's default to those above it: under a loose umask
+    another account could write in one of them, and rename the daemon's
+    folder, with its lock and its pause, out from under it."""
+    missing: list[Path] = []
+    at = folder
+    while not at.exists():
+        missing.append(at)
+        if at.parent == at:
+            break
+        at = at.parent
+    for one in reversed(missing):
+        one.mkdir(mode=0o700, exist_ok=True)
+
+
 def take_lock(path: Path) -> tuple[IO[bytes] | None, bool]:
     """Take the lock file at `path` without waiting, and say whether it was
     free. The handle holds the lock until it is closed; there is none when
     another process holds it, or when the folder takes no locks (some
     network homes), which counts as free: the program then runs as it did
     before there was a lock."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _make_private(path.parent)
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
     handle = os.fdopen(os.open(path, flags, 0o600), "r+b")
     try:
@@ -342,7 +365,7 @@ def take_lock(path: Path) -> tuple[IO[bytes] | None, bool]:
 def write_file(path: Path, data: bytes) -> None:
     """Put `data` at `path` in one step, in a file only its owner reads, in
     a folder only its owner opens."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _make_private(path.parent)
     temp = temporary_sibling(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
@@ -427,6 +450,9 @@ class DaemonState:
         # write runs in a thread, which the daemon's stop doesn't wait for.
         self._writing = threading.Lock()
         self._closed = False
+        # The heartbeat's write that was started last. While it hasn't
+        # ended, no other is started.
+        self._write_under_way: concurrent.futures.Future[None] | None = None
 
     @classmethod
     def open(cls, config: ShimConfig) -> DaemonState:
@@ -482,18 +508,33 @@ class DaemonState:
 
     async def tick(self) -> Asked:
         """Write the state if it changed or a heartbeat is due, and say
-        what is asked of the daemon. The file work is done in a thread: a
-        home folder that stalls holds the heartbeat, not the daemon."""
-        due = self._changed or self._monotonic() - self._written_at >= HEARTBEAT_SECONDS
-        payload = self._payload() if due else None
-        self._changed = False
-        return await asyncio.wrap_future(_in_a_thread_of_its_own(lambda: self._look(payload)))
+        what is asked of the daemon. The file work is done in threads: a
+        home folder that stalls holds the heartbeat, not the daemon.
 
-    def _look(self, payload: bytes | None) -> Asked:
-        if payload is not None:
-            with self._writing:
-                if not self._closed:
-                    self._put(payload)
+        The write has a thread of its own, and the look for the pause and
+        the stop another: behind a write that stalled, no look was made,
+        and a pause set meanwhile left the daemon connected and working.
+        One write at a time: while one hasn't ended, the state waits."""
+        due = self._changed or self._monotonic() - self._written_at >= HEARTBEAT_SECONDS
+        written: concurrent.futures.Future[None] | None = None
+        if due and (self._write_under_way is None or self._write_under_way.done()):
+            payload = self._payload()
+            self._changed = False
+            written = self._write_under_way = _in_a_thread_of_its_own(lambda: self._write(payload))
+        return await asyncio.wrap_future(_in_a_thread_of_its_own(lambda: self._look(written)))
+
+    def _write(self, payload: bytes) -> None:
+        with self._writing:
+            if not self._closed:
+                self._put(payload)
+
+    def _look(self, written: concurrent.futures.Future[None] | None) -> Asked:
+        if written is not None:
+            # Done in no time as a rule, so that what a tick wrote is there
+            # when the tick returns. One that stalls is waited for this
+            # once, and the ticks after it look without waiting.
+            with contextlib.suppress(concurrent.futures.TimeoutError):
+                written.result(timeout=WRITE_WAIT_SECONDS)
         seen = pause_set(self.where)
         if seen is not None:
             self._paused = seen
@@ -517,11 +558,25 @@ class DaemonState:
             self._closed = True
             logger.warning("The daemon's last word wasn't written: a write is still under way")
             return
+        self._closed = True
+        payload = self._payload()
+
+        def last_word() -> None:
+            try:
+                self._put(payload)
+            finally:
+                self._writing.release()
+
+        # In a thread as well, and waited for no longer: written here, a
+        # last word that stalled held the daemon's stop for as long as the
+        # folder didn't answer, with the lock.
         try:
-            self._closed = True
-            self._put(self._payload())
-        finally:
-            self._writing.release()
+            _in_a_thread_of_its_own(last_word).result(timeout=CLOSE_WAIT_SECONDS)
+        except concurrent.futures.TimeoutError:
+            # The lock is kept here too, until the process ends: the write
+            # then can't land on the state of a daemon started since.
+            logger.warning("The daemon's last word may not be written: its write is under way")
+            return
         lock, self._lock = self._lock, None
         if lock is not None:
             with contextlib.suppress(OSError):
