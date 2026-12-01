@@ -23,6 +23,7 @@ from backend.api.features.onboarding_dump import (
     db,
     interview,
     intro,
+    plan_context,
     prompts,
     quality,
     service,
@@ -33,6 +34,9 @@ from backend.api.features.onboarding_dump.models import (
     ExpertRecommendations,
     RecommendedExpert,
     SuggestedPrompt,
+)
+from backend.api.features.onboarding_dump.plan_context import (
+    read_plan_context as real_read_plan_context,
 )
 from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 from backend.data.understanding import BusinessUnderstanding, BusinessUnderstandingInput
@@ -2520,3 +2524,196 @@ async def test_a_rerun_given_no_edits_writes_nothing_to_memory(
     await background()
 
     memory.assert_not_awaited()
+
+
+# --- The interview the plan's jobs read ----------------------------------
+
+CALL_TAKE = f"{INTERVIEW_RECORDING_PREFIX}{'ab' * 16}"
+WHOLESALE_PROPOSAL = "Shall your team start on the Friday wholesale order email?"
+INTERVIEW_CONTEXT = plan_context.PlanContext(
+    conversation=f"Otto: {WHOLESALE_PROPOSAL}\nPerson: Yes, that sounds right",
+    first_task="Draft the Friday wholesale order email",
+)
+CORRECTION = "Your customers: wholesale cafes"
+
+
+@pytest.fixture
+def plan_jobs(
+    mocker: MockerFixture,
+    templates: AsyncMock,
+    generate_team: AsyncMock,
+    greeting: AsyncMock,
+    extraction: dict[str, AsyncMock],
+) -> dict[str, AsyncMock]:
+    """Every job a take runs, each a stand-in that records what it was given."""
+    mocker.patch.object(interview, "give_up_the_retired_take", new=AsyncMock())
+    return {
+        "greeting": greeting,
+        "team": generate_team,
+        "judge": mocker.patch.object(
+            service.plan_job.plan, "judge_plan", new=AsyncMock(return_value=None)
+        ),
+        "picks": mocker.patch(
+            "backend.api.features.onboarding_dump.recommend.generate_recommendations",
+            new=AsyncMock(return_value=[]),
+        ),
+        "extract": extraction["extract_business_understanding"],
+    }
+
+
+async def _first_typed_hand_off(dumps: DumpStore) -> tuple[str, str]:
+    background = BackgroundTasks()
+    await interview.hand_off_interview_transcript(
+        USER_ID, "session-1", TRANSCRIPT, background
+    )
+    await background()
+    return INTERVIEW_TAKE, TRANSCRIPT
+
+
+async def _owed_typed_hand_off(dumps: DumpStore) -> tuple[str, str]:
+    """As an owed hand-off makes it: later, with the corrections it was
+    owed with, its jobs run inline rather than after a response."""
+    words = interview.with_corrections(TRANSCRIPT, CORRECTION)
+    tasks = BackgroundTasks()
+    await interview.hand_off_interview_transcript(
+        USER_ID, "session-1", words, tasks, memory_words=TRANSCRIPT
+    )
+    await tasks()
+    return INTERVIEW_TAKE, words
+
+
+async def _call_hand_off(dumps: DumpStore) -> tuple[str, str]:
+    background = BackgroundTasks()
+    await service.finalize_typed_take(
+        USER_ID,
+        CALL_TAKE,
+        TRANSCRIPT,
+        background,
+        input_mode=BrainDumpInputMode.voice,
+        call_take=True,
+    )
+    await background()
+    return CALL_TAKE, TRANSCRIPT
+
+
+async def _corrected_rerun(dumps: DumpStore) -> tuple[str, str]:
+    await _transcribed_take(dumps, INTERVIEW_TAKE)
+    await dumps.update_dump(USER_ID, INTERVIEW_TAKE, status=BrainDumpStatus.completed)
+    background = BackgroundTasks()
+    await interview.correct_the_take(
+        USER_ID,
+        INTERVIEW_TAKE,
+        TRANSCRIPT,
+        CORRECTION,
+        background,
+        input_mode=BrainDumpInputMode.typed,
+        mark_corrected=AsyncMock(return_value=True),
+    )
+    await background()
+    return INTERVIEW_TAKE, f"{TRANSCRIPT}\n{CORRECTION}"
+
+
+HAND_OFFS = pytest.mark.parametrize(
+    "hand_off",
+    [_first_typed_hand_off, _owed_typed_hand_off, _call_hand_off, _corrected_rerun],
+    ids=["first hand-off", "owed hand-off", "call hand-off", "corrected re-run"],
+)
+
+
+@pytest.mark.asyncio
+@HAND_OFFS
+async def test_only_the_plan_s_jobs_get_the_interview(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+    memory: AsyncMock,
+    quality_gate: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+    hand_off: Any,
+):
+    interview_context.return_value = INTERVIEW_CONTEXT
+    caplog.set_level("DEBUG")
+
+    take, words = await hand_off(dumps)
+
+    interview_context.assert_awaited_once_with(USER_ID, take)
+    assert plan_jobs["greeting"].await_args.kwargs["context"] == INTERVIEW_CONTEXT
+    assert plan_jobs["team"].await_args.kwargs["context"] == INTERVIEW_CONTEXT
+    assert plan_jobs["judge"].await_args.kwargs["context"] == INTERVIEW_CONTEXT
+    assert plan_jobs["greeting"].await_args.args == (words,)
+    assert plan_jobs["team"].await_args.args == (words,)
+    assert plan_jobs["judge"].await_args.args[0] == words
+    # Nothing else in the pipeline sees a word of Otto's.
+    for job in (plan_jobs["picks"], plan_jobs["extract"], memory, quality_gate):
+        assert WHOLESALE_PROPOSAL not in repr(job.await_args_list)
+        assert "agreed_first_task" not in repr(job.await_args_list)
+    assert WHOLESALE_PROPOSAL not in caplog.text
+    assert INTERVIEW_CONTEXT.first_task not in caplog.text
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+
+
+@pytest.mark.asyncio
+@HAND_OFFS
+@pytest.mark.parametrize(
+    "context", [None, INTERVIEW_CONTEXT], ids=["no interview read", "interview read"]
+)
+async def test_the_understanding_picks_and_memory_get_the_person_s_words_either_way(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+    memory: AsyncMock,
+    hand_off: Any,
+    context: plan_context.PlanContext | None,
+):
+    interview_context.return_value = context
+
+    take, words = await hand_off(dumps)
+
+    plan_jobs["picks"].assert_awaited_once_with(words)
+    extracted = plan_jobs["extract"].await_args.args[0]
+    assert words in extracted
+    assert WHOLESALE_PROPOSAL not in extracted
+    for call in memory.await_args_list:
+        assert WHOLESALE_PROPOSAL not in repr(call)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_interview_plans_from_the_person_s_words_alone(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+):
+    interview_context.return_value = None
+
+    await _first_typed_hand_off(dumps)
+
+    assert plan_jobs["greeting"].await_args.kwargs["context"] is None
+    assert plan_jobs["team"].await_args.kwargs["context"] is None
+    assert plan_jobs["judge"].await_args.kwargs["context"] is None
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+
+
+@pytest.mark.asyncio
+async def test_the_real_read_failing_does_not_fail_the_take(
+    dumps: DumpStore,
+    plan_jobs: dict[str, AsyncMock],
+    interview_context: AsyncMock,
+    mocker: MockerFixture,
+):
+    """The package stubs the read; here the real one runs and its session
+    store raises."""
+    interview_context.side_effect = real_read_plan_context
+    mocker.patch.object(
+        plan_context,
+        "get_chat_session",
+        new=AsyncMock(side_effect=RuntimeError("session store down")),
+    )
+
+    await _first_typed_hand_off(dumps)
+
+    assert plan_jobs["greeting"].await_args.kwargs["context"] is None
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+    assert dumps.row.errorCode is None
