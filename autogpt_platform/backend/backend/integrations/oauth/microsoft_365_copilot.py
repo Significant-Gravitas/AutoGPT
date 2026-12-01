@@ -1,5 +1,5 @@
 import logging
-import time
+from time import time
 from typing import ClassVar
 
 import httpx
@@ -212,7 +212,7 @@ class Microsoft365CopilotDeviceAuthHandler(BaseDeviceAuthHandler):
         expires_in = token_data.get("expires_in")
         try:
             expires_at = (
-                int(time.time()) + int(expires_in)
+                int(time()) + int(expires_in)
                 if isinstance(expires_in, (int, str))
                 else None
             )
