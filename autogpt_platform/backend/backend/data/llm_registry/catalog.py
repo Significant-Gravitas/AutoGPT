@@ -457,6 +457,13 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=8192,
                 price_tier=1,
+                # Groq shut it down 2026-08-16 for every account without an
+                # enterprise contract; Llama 4 Scout is the small Llama still
+                # served, at the same per-run price.
+                # Another provider's model, so a block given this one still runs
+                # it as it is; the retire CLI moves stored graphs over.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/llama-4-scout",
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=8.0, output_credits_per_1m=12.0
                 ),
@@ -469,6 +476,13 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=32768,
                 price_tier=1,
+                # Groq shut it down 2026-08-16 for every account without an
+                # enterprise contract; AI/ML still serves Llama 3.3 70B, at the
+                # same per-run price.
+                # Another provider's model, so a block given this one still runs
+                # it as it is; the retire CLI moves stored graphs over.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/Llama-3.3-70B-Instruct-Turbo",
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=89.0,
@@ -484,6 +498,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=4028,
                 price_tier=1,
+                # Meta closed the Llama API (api.llama.com) 2026-07-06; AI/ML still
+                # serves Llama 3.3 70B, at the same per-run price.
+                # Another provider's model, so a block given this one still runs
+                # it as it is; the retire CLI moves stored graphs over.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/Llama-3.3-70B-Instruct-Turbo",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -494,6 +514,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=4028,
                 price_tier=1,
+                # Meta closed the Llama API (api.llama.com) 2026-07-06; Llama 4
+                # Scout is the small Llama still served, at the same per-run price.
+                # Another provider's model, so a block given this one still runs
+                # it as it is; the retire CLI moves stored graphs over.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/llama-4-scout",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -504,6 +530,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=4028,
                 price_tier=1,
+                # Meta closed the Llama API (api.llama.com) 2026-07-06; OpenRouter
+                # serves the same model, at the same per-run price.
+                # Another provider's model, so a block given this one still runs
+                # it as it is; the retire CLI moves stored graphs over.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/llama-4-maverick",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -514,6 +546,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=4028,
                 price_tier=1,
+                # Meta closed the Llama API (api.llama.com) 2026-07-06; OpenRouter
+                # serves the same model, at the same per-run price.
+                # Another provider's model, so a block given this one still runs
+                # it as it is; the retire CLI moves stored graphs over.
+                is_enabled=False,
+                fallback_model_slug="meta-llama/llama-4-scout",
                 cost=CatalogModelCost(run_credits=1),
             ),
             # ----- Ollama -----
