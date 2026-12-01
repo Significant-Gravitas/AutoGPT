@@ -219,7 +219,7 @@ export default function StyleguidePage() {
                 <Message from="assistant">
                   <MessageContent
                     size="large"
-                    className="group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                    className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
                   >
                     <MessageResponse>
                       I found a few agents that can help with YouTube video
@@ -233,7 +233,7 @@ export default function StyleguidePage() {
                 <Message from="assistant">
                   <MessageContent
                     size="large"
-                    className="group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                    className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
                   >
                     <MessageResponse>
                       {`Here's what I found:\n\n1. **YouTube Summarizer** — Extracts key points from any YouTube video\n2. **Video Digest** — Creates bullet-point summaries with timestamps\n\n> Both agents support videos up to 2 hours long.\n\n\`\`\`python\n# Example usage\nresult = agent.run(url="https://youtube.com/watch?v=...")\nprint(result.summary)\n\`\`\``}
@@ -1783,7 +1783,7 @@ export default function StyleguidePage() {
                   <Message from="assistant">
                     <MessageContent
                       size="large"
-                      className="group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                      className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
                     >
                       <MessageResponse>
                         Let me search for weather-related blocks for you.
@@ -1841,7 +1841,7 @@ export default function StyleguidePage() {
                   <Message from="assistant">
                     <MessageContent
                       size="large"
-                      className="group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                      className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
                     >
                       <ChainDemo
                         part={{
@@ -1898,7 +1898,7 @@ export default function StyleguidePage() {
                     <Message from="assistant">
                       <MessageContent
                         size="large"
-                        className="group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                        className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
                       >
                         <ReasoningCollapse>
                           <ChainDemo
@@ -2000,7 +2000,7 @@ export default function StyleguidePage() {
                     <Message from="assistant">
                       <MessageContent
                         size="large"
-                        className="group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                        className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
                       >
                         <ReasoningCollapse>
                           <ChainDemo
@@ -2082,7 +2082,7 @@ export default function StyleguidePage() {
                     <Message from="assistant">
                       <MessageContent
                         size="large"
-                        className="group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
+                        className="group-[.is-assistant]:overflow-visible group-[.is-assistant]:bg-transparent group-[.is-assistant]:text-foreground-strong"
                       >
                         <ReasoningCollapse>
                           <ChainDemo
