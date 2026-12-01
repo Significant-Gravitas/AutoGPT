@@ -53,7 +53,8 @@ from autogpt_local_executor.session_grants import RootBinding
 # What a person must never be shown for the program's parts (the tray
 # program shows these sentences as they are).
 PARTS = ("shim", "daemon", "executor", "cua-driver", "websocket")
-TOKEN = "an-access-token-nobody-else-may-read"
+# What the keychain holds for the sign-in, which the state must never.
+SIGNED_IN_WITH = "what the keychain holds"
 
 
 @pytest.fixture(autouse=True)
@@ -491,7 +492,7 @@ class _Platform:
 
 class _SignedIn:
     async def get_access_token(self) -> str:
-        return TOKEN
+        return SIGNED_IN_WITH
 
 
 class _Machine:
@@ -561,7 +562,7 @@ async def test_the_daemon_says_where_its_connection_stands(
     assert last is not None and (last.phase, last.why, last.live) == (STOPPED, "stopped", False)
     # Nothing of the sign-in, of a folder or of a chat is in it.
     held = (machine.where / "status.json").read_text(encoding="utf-8")
-    for secret in (TOKEN, "a-folder-of-the-persons", "machine-1", "connection-1"):
+    for secret in (SIGNED_IN_WITH, "a-folder-of-the-persons", "machine-1", "connection-1"):
         assert secret not in held
 
 
