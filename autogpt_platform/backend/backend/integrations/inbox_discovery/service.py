@@ -231,6 +231,7 @@ async def discover_inbox_tools(
     provider: MailProvider | None = None,
     trigger: str = "connect",
     force_refresh: bool = False,
+    credentials: OAuth2Credentials | None = None,
     creds_manager: IntegrationCredentialsManager | None = None,
     redis: AsyncKVClient | None = None,
     http_client: httpx.AsyncClient | None = None,
@@ -238,8 +239,11 @@ async def discover_inbox_tools(
     """Scan eligible connected inbox(es), cache PII-free results, and track analytics.
 
     When *provider* is ``None``, scans any connected Google/Microsoft mailbox
-    with mail-read scope that has not yet been scanned. Merges smoothly with
-    existing cached results from the other provider. Never raises.
+    with mail-read scope that has not yet been scanned. When *credentials* is
+    passed, uses that in-memory token directly for its matching provider (for
+    example, a sign-in access token without a refresh token that cannot be
+    persisted as a renewable connection). Merges smoothly with existing cached
+    results from the other provider. Never raises.
     """
     if not user_id:
         return None
@@ -272,9 +276,17 @@ async def discover_inbox_tools(
         if not await _try_acquire_scan_lock(user_id, mail_provider, redis=redis):
             continue
         try:
-            cred = await _find_eligible_credential(
-                user_id, mail_provider, creds_manager=manager
-            )
+            cred: OAuth2Credentials | None
+            if (
+                credentials is not None
+                and provider_key(credentials.provider) == mail_provider
+                and credential_has_mail_read_scope(mail_provider, credentials.scopes)
+            ):
+                cred = credentials
+            else:
+                cred = await _find_eligible_credential(
+                    user_id, mail_provider, creds_manager=manager
+                )
             if cred is None:
                 continue
 
@@ -317,6 +329,18 @@ async def discover_inbox_tools(
     if scanned_any and merged is not None:
         await _write_cached_inbox_discovery(user_id, merged, redis=redis)
         _track_discovery(user_id, merged, trigger=trigger)
+        logger.info(
+            "Inbox tool discovery cached (user=%s providers=%s trigger=%s "
+            "supported=%d unsupported=%d messages=%d duration_ms=%d partial=%s)",
+            user_id,
+            ",".join(merged.scanned_providers),
+            trigger,
+            len(merged.detected_tools),
+            len(merged.unsupported_tools),
+            merged.stats.messages_inspected,
+            merged.stats.duration_ms,
+            merged.stats.partial,
+        )
 
     return merged
 
@@ -370,6 +394,7 @@ def trigger_inbox_discovery_in_background(
     *,
     scopes: Sequence[str] | None = None,
     trigger: str = "connect",
+    credentials: OAuth2Credentials | None = None,
 ) -> asyncio.Task[None] | None:
     """Fire-and-forget inbox tool discovery after a Google or Microsoft connect.
 
@@ -379,7 +404,14 @@ def trigger_inbox_discovery_in_background(
     key = provider_key(provider)
     if key not in ("google", "microsoft"):
         return None
-    if scopes is not None and not credential_has_mail_read_scope(key, scopes):
+    effective_scopes = (
+        scopes
+        if scopes is not None
+        else (credentials.scopes if credentials is not None else None)
+    )
+    if effective_scopes is not None and not credential_has_mail_read_scope(
+        key, effective_scopes
+    ):
         return None
 
     try:
@@ -393,6 +425,7 @@ def trigger_inbox_discovery_in_background(
                 user_id,
                 provider=key,  # type: ignore[arg-type]
                 trigger=trigger,
+                credentials=credentials,
             )
         except Exception:
             logger.warning(

@@ -216,6 +216,54 @@ async def test_discover_does_not_cache_empty_partial_failure():
 
 
 @pytest.mark.asyncio
+async def test_discover_uses_in_memory_credentials_without_stored_connection():
+    redis = _FakeRedis()
+    google_cred = _make_oauth_cred(
+        ProviderName.GOOGLE, ["https://www.googleapis.com/auth/gmail.readonly"]
+    )
+    mgr = _make_creds_manager({})
+    gmail_headers = [
+        InboxMessageHeader(
+            from_email="Linear <notifications@linear.app>",
+            subject="Issue assigned to you",
+        ),
+    ]
+
+    with (
+        patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
+        patch.object(
+            service,
+            "scan_gmail_inbox",
+            AsyncMock(
+                return_value=(
+                    gmail_headers,
+                    InboxScanStats(
+                        queries_run=10, messages_inspected=1, duration_ms=180
+                    ),
+                )
+            ),
+        ) as mock_gmail,
+        patch.object(service.product_analytics, "track"),
+    ):
+        res = await service.discover_inbox_tools(
+            "user-no-refresh",
+            provider="google",
+            trigger="sign_in",
+            credentials=google_cred,
+            creds_manager=mgr,
+            redis=redis,
+        )
+
+    assert res is not None
+    assert res.scanned_providers == ["google"]
+    assert {t.slug for t in res.detected_tools} == {"linear"}
+    mock_gmail.assert_awaited_once()
+    assert mock_gmail.await_args.args[0] == "tok-secret"
+    mgr.store.get_creds_by_provider.assert_not_awaited()
+    assert service._cache_key("user-no-refresh") in redis.store
+
+
+@pytest.mark.asyncio
 async def test_trigger_inbox_discovery_in_background_filters_provider_and_scopes():
     with patch.object(service, "discover_inbox_tools", AsyncMock()) as mock_discover:
         assert service.trigger_inbox_discovery_in_background("u1", "github") is None
@@ -238,5 +286,15 @@ async def test_trigger_inbox_discovery_in_background_filters_provider_and_scopes
         assert task is not None
         await task
         mock_discover.assert_awaited_once_with(
-            "u1", provider="microsoft", trigger="connect"
+            "u1", provider="microsoft", trigger="connect", credentials=None
         )
+
+        google_cred = _make_oauth_cred(
+            ProviderName.GOOGLE, ["https://www.googleapis.com/auth/gmail.readonly"]
+        )
+        task2 = service.trigger_inbox_discovery_in_background(
+            "u2", "google", trigger="sign_in", credentials=google_cred
+        )
+        assert task2 is not None
+        await task2
+        assert mock_discover.await_args_list[-1].kwargs["credentials"] is google_cred

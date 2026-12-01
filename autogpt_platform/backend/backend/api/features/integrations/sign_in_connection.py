@@ -367,6 +367,16 @@ async def keep_sign_in_connection(
         )
         return "kept"
     if not credentials.refresh_token:
+        # Google omits refresh_token on repeat consent so we can't persist a
+        # renewable connection, but the short-lived access_token is still valid
+        # for a one-shot inbox discovery scan (held only in memory for the scan).
+        trigger_inbox_discovery_in_background(
+            user_id,
+            credentials.provider,
+            scopes=credentials.scopes,
+            trigger="sign_in",
+            credentials=credentials,
+        )
         return "skipped"
     await creds_manager.create(user_id, credentials)
     trigger_inbox_discovery_in_background(

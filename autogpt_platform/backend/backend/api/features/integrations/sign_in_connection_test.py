@@ -683,12 +683,31 @@ def test_microsoft_sign_in_triggers_inbox_discovery_on_kept(
     )
 
 
-def test_skipped_sign_in_does_not_trigger_inbox_discovery(
+def test_google_sign_in_without_refresh_token_still_triggers_inbox_discovery(
     store, google, trigger_inbox_discovery
 ):
     res = client.post(
         "/api/auth/sign-in-connection", json={**GOOGLE_BODY, "refresh_token": None}
     )
+
+    assert res.json() == {"result": "skipped"}
+    store.create.assert_not_called()
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert set(kwargs["scopes"]) == {"openid", GMAIL, CALENDAR}
+    assert kwargs["trigger"] == "sign_in"
+    cred = kwargs["credentials"]
+    assert cred.access_token.get_secret_value() == "ya29.sign-in-access"
+    assert cred.refresh_token is None
+
+
+def test_skipped_sign_in_without_account_identity_does_not_trigger_inbox_discovery(
+    store, google, trigger_inbox_discovery
+):
+    del google.answer["body"]["email"]
+
+    res = client.post("/api/auth/sign-in-connection", json=GOOGLE_BODY)
 
     assert res.json() == {"result": "skipped"}
     trigger_inbox_discovery.assert_not_called()
@@ -708,3 +727,27 @@ async def test_held_sign_in_triggers_inbox_discovery_when_kept(
     trigger_inbox_discovery.assert_called_once()
     assert trigger_inbox_discovery.call_args.args == ("user-1", "google")
     assert trigger_inbox_discovery.call_args.kwargs["trigger"] == "sign_in"
+
+
+async def test_held_sign_in_without_refresh_token_preserves_access_token_for_discovery(
+    store, google, held, trigger_inbox_discovery
+):
+    store.has_org.return_value = False
+    async with _api() as api:
+        res = await api.post(
+            "/api/auth/sign-in-connection", json={**GOOGLE_BODY, "refresh_token": None}
+        )
+    assert res.json() == {"result": "held"}
+    trigger_inbox_discovery.assert_not_called()
+
+    result = await sign_in_connection.keep_held_sign_in_connection("user-1")
+
+    assert result == "skipped"
+    trigger_inbox_discovery.assert_called_once()
+    args, kwargs = trigger_inbox_discovery.call_args
+    assert args == ("user-1", "google")
+    assert kwargs["trigger"] == "sign_in"
+    assert (
+        kwargs["credentials"].access_token.get_secret_value() == "ya29.sign-in-access"
+    )
+    assert kwargs["credentials"].refresh_token is None
