@@ -1,6 +1,7 @@
 "use client";
 
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { normalizeOrg } from "@/services/org-team/normalize";
@@ -294,7 +295,12 @@ export default function OrgTeamProvider({ children }: Props) {
         previousScope.current.teamId !== activeTeamID)
     ) {
       const queryClient = getQueryClient();
-      queryClient.resetQueries();
+      // Flags are account-scoped. Clearing their answer restarts this provider's
+      // initialization and switches scope again before the workspace can load.
+      const flagQueryKey = getGetFeatureFlagsQueryKey();
+      queryClient.resetQueries({
+        predicate: (query) => query.queryKey[0] !== flagQueryKey[0],
+      });
     }
     previousScope.current = { orgId: activeOrgID, teamId: activeTeamID };
   }, [activeOrgID, activeTeamID]);

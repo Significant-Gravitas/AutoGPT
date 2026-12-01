@@ -168,6 +168,7 @@ describe("CredentialsProvider keeps the connection lists fresh", () => {
       expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
     }
 
+    apiMock.listCredentials.mockResolvedValue([savedCredential]);
     await act(async () => {
       await change(current!);
     });

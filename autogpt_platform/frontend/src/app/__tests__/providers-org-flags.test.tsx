@@ -126,10 +126,10 @@ it.each(["enabled", "disabled", "timeout"])(
     await screen.findByText("resource actions");
 
     const enabled = resolution === "enabled";
-    // Teams aren't context switches: the shared org stays, at its org home.
+    // The restored team remains selected after live membership is confirmed.
     expect(useOrgTeamStore.getState()).toMatchObject({
       activeOrgID: enabled ? "shared-org" : "personal-org",
-      activeTeamID: enabled ? null : "default-team",
+      activeTeamID: enabled ? "shared-team" : "default-team",
     });
     expect(fetchMock.mock.calls.map(([url]) => url)).toContain(
       enabled ? "/api/proxy/api/orgs" : "/api/proxy/api/orgs/default",

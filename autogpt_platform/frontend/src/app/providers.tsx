@@ -46,9 +46,9 @@ export function Providers({ children }: Props) {
                 <AdsConversionTracker />
                 <PostHogPageViewTracker />
               </Suspense>
-              <CredentialsProvider>
-                <FeatureFlagProvider>
-                  <OrgTeamProvider>
+              <FeatureFlagProvider>
+                <OrgTeamProvider>
+                  <CredentialsProvider>
                     <OnboardingProvider>
                       <ThemeProvider
                         attribute="data-theme"
@@ -58,9 +58,9 @@ export function Providers({ children }: Props) {
                         <TooltipProvider>{children}</TooltipProvider>
                       </ThemeProvider>
                     </OnboardingProvider>
-                  </OrgTeamProvider>
-                </FeatureFlagProvider>
-              </CredentialsProvider>
+                  </CredentialsProvider>
+                </OrgTeamProvider>
+              </FeatureFlagProvider>
             </BackendAPIProvider>
           </PostHogProvider>
         </NuqsAdapter>
