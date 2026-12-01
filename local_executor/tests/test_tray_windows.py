@@ -112,6 +112,10 @@ def test_a_command_too_long_for_windows_to_run_at_login_is_refused_in_words(
     shell = WindowsShell(["--config", config])
     assert len(windows.login_command(["--config", config])) > windows.RUN_CHARACTERS
 
+    # Asked first, it says so and changes nothing: what it would replace
+    # is then left in place.
+    assert shell.why_not_at_login() == windows.RUN_TOO_LONG
+    assert WindowsShell(["--config", r"C:\AutoGPT\config.toml"]).why_not_at_login() is None
     with pytest.raises(CantStartAtLogin) as refused:
         shell.set_start_at_login(True)
 

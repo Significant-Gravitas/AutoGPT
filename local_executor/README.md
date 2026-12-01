@@ -337,7 +337,10 @@ runs the connection from a menu: no terminal stays open.
 ```
 
 It takes `--config`, `--platform-url` and `--platform-oauth-url`, as
-`autogpt-shim` does, for a platform other than the hosted one.
+`autogpt-shim` does, for a platform other than the hosted one. A
+configuration that names one chat's session (`session_id`) is not run
+from the tray, which could neither show nor pause it: the tray program
+says a setting keeps it from starting. Use `autogpt-shim start` for that.
 
 | Icon | Means |
 |---|---|

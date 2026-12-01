@@ -390,13 +390,18 @@ class WindowsShell:
             return False
         return bool(value == login_command(self._arguments))
 
+    def why_not_at_login(self) -> str | None:
+        if len(login_command(self._arguments)) > RUN_CHARACTERS:
+            return RUN_TOO_LONG
+        return None
+
     def set_start_at_login(self, on: bool) -> None:
         if sys.platform != "win32":
             return
         import winreg
 
         command = login_command(self._arguments)
-        if on and len(command) > RUN_CHARACTERS:
+        if on and self.why_not_at_login() is not None:
             # Written all the same, the entry would read as on here and
             # start nothing at the next sign-in.
             raise CantStartAtLogin(RUN_TOO_LONG)

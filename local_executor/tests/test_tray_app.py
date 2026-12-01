@@ -122,6 +122,8 @@ class _Shell:
         self.at_login: bool | None = False
         # What setting it raises, for an OS that refuses.
         self.at_login_refused: Exception | None = None
+        # Why the program can't start at login as it was started, if it can't.
+        self.cant_at_login: str | None = None
         self.owned: list[int] = []
         self.quits = 0
 
@@ -141,6 +143,9 @@ class _Shell:
 
     def start_at_login(self) -> bool | None:
         return self.at_login
+
+    def why_not_at_login(self) -> str | None:
+        return self.cant_at_login
 
     def set_start_at_login(self, on: bool) -> None:
         if self.at_login_refused is not None:
@@ -651,10 +656,21 @@ def test_computer_use_goes_off_even_when_the_setting_cant_be_saved(
         write(path, data)
 
     monkeypatch.setattr(local_state, "write_file", the_setting_cant_be_written)
+    stopped_when_told: list[bool] = []
+    tell = desk.shell.tell
+
+    def told(title: str, text: str) -> None:
+        stopped_when_told.append(desk.programs.daemon(2).returncode is not None)
+        tell(title, text)
+
+    desk.shell.tell = told  # type: ignore[method-assign]
     desk.choose(Action.COMPUTER_USE)
 
     assert "--enable-computer-use" not in desk.programs.daemon(3).command
     assert desk.shell.told == [("AutoGPT", app.SETTING_NOT_SAVED)]
+    # The dialog waits for its button: the daemon that ran with computer
+    # use had stopped before it was shown, not when it was dismissed.
+    assert stopped_when_told == [True]
 
 
 def test_a_choice_made_while_the_question_stood_is_the_one_that_counts(desk: _Desk) -> None:
@@ -742,6 +758,62 @@ def test_the_daemon_starts_though_the_services_place_at_login_couldnt_be_taken(
         assert kept_when_told == [True]
     finally:
         desk.tray.end()
+
+
+def test_a_service_stays_where_the_tray_program_cant_start_at_login_in_its_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service was removed first, and the tray program's own entry
+    tried after. Where that entry can't be (a command too long for Windows
+    to run at login), the computer was left with nothing that starts its
+    connection at the next login. Nothing is taken away that can't be
+    replaced: the service stays, asked for in the menu or not."""
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    desk = _Desk(tmp_path, service_found=True)
+    desk.shell.cant_at_login = "Too long for this OS."
+    try:
+        desk.begin()
+
+        assert desk.services_removed == 0 and desk.shell.at_login is False
+        # Nothing was lost, so nothing is said: the person asked for nothing.
+        assert desk.shell.told == []
+
+        desk.choose(Action.START_AT_LOGIN)
+
+        assert desk.services_removed == 0 and desk.shell.at_login is False
+        assert desk.shell.told == [("AutoGPT", "Too long for this OS.")]
+    finally:
+        desk.tray.end()
+
+
+def test_what_the_tray_shows_is_written_again_until_it_is_kept(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A view that couldn't be written down was taken for said, and with
+    nothing changing no write was tried again: `--quit` then found no
+    tray program, though one ran and held the lock."""
+    desk.begin()
+    write = local_state.write_file
+    fails = True
+
+    def a_folder_that_takes_nothing_for_a_while(path: Path, data: bytes) -> None:
+        if fails and path == desk.own / "status.json":
+            raise OSError(28, "No space left on device")
+        write(path, data)
+
+    (desk.own / "status.json").unlink()
+    monkeypatch.setattr(local_state, "write_file", a_folder_that_takes_nothing_for_a_while)
+    desk.tray._said = None
+    desk.tray.tick()
+    drawn = len(desk.shell.shown)
+    assert not (desk.own / "status.json").exists()
+
+    fails = False
+    desk.tray.tick()
+
+    assert json.loads((desk.own / "status.json").read_bytes())["pid"] == os.getpid()
+    # Written again, and not drawn again: nothing it shows had changed.
+    assert len(desk.shell.shown) == drawn
 
 
 def test_a_stop_asked_of_the_tray_program_quits_it(desk: _Desk) -> None:
@@ -963,6 +1035,21 @@ def test_a_configuration_that_cant_be_loaded_is_said_in_a_dialog(
     program: _Desk, tmp_path: Path
 ) -> None:
     assert app.main(["--config", str(tmp_path / "no-such.toml")]) == 78
+
+    assert program.shell.told == [("AutoGPT", local_state.WHY["setting"])]
+    assert program.programs.started == []
+
+
+def test_a_configuration_for_one_chats_session_is_not_run_from_the_tray(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `session_id` set, `autogpt-shim start` connects one chat's
+    session, which says nothing of itself where the tray reads and looks
+    for no pause: the tray showed a computer that wasn't connected while
+    it was, and its Pause did nothing."""
+    monkeypatch.setenv("AUTOGPT_SHIM_SESSION_ID", "session-1")
+
+    assert app.main(ARGUMENTS) == 78
 
     assert program.shell.told == [("AutoGPT", local_state.WHY["setting"])]
     assert program.programs.started == []

@@ -90,6 +90,11 @@ class Shell(Protocol):
         """Whether the tray program starts at login; None where it can't
         be set."""
 
+    def why_not_at_login(self) -> str | None:
+        """Why the program, as it was started, could not be set to start
+        at login, in words for a person; None when it could. Nothing is
+        changed by asking."""
+
     def set_start_at_login(self, on: bool) -> None:
         """CantStartAtLogin where it can't be turned on for a reason a
         person can do something about, and OSError where the OS refused."""
@@ -256,6 +261,8 @@ class Tray:
         self._commands = threading.Lock()
         self._command_process: Any = None
         self._said: tuple[View, bool] | None = None
+        # Whether what the tray shows was written down the last time.
+        self._kept = False
         self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, own=shell.own)
 
     def _daemon_command(self) -> list[str]:
@@ -281,7 +288,15 @@ class Tray:
         that wins at the next login.
 
         The answer is what to tell the person when the program couldn't be
-        set to start at login: they asked for it, or had it until now."""
+        set to start at login: they asked for it, or had it until now.
+
+        Where the program can't start at login as it was started, nothing
+        is taken away: a service that is there stays what starts the
+        connection at login, and this program shows its daemon."""
+        cant = self.shell.why_not_at_login()
+        if cant is not None:
+            logger.warning("Any autostart service is left in place: %s", cant)
+            return cant if at_login else None
         try:
             done = self._remove_service()
         except (OSError, ValueError) as exc:
@@ -337,12 +352,15 @@ class Tray:
             self.shell.quit()
             return
         view = model.view(self.facts())
-        if self._said is None or self._said[0] != view or not self._said[1]:
-            shown = self.shell.show(view)
-            # Shown again each second while the OS takes no icon, and
-            # written down only when what there is to say changed.
-            if self._said != (view, shown):
-                self._say(view, shown)
+        drawn = self._said
+        if drawn is None or drawn[0] != view or not drawn[1]:
+            # Shown again each second while the OS takes no icon.
+            drawn = (view, self.shell.show(view))
+        # Written down when what there is to say changed, and again, with
+        # nothing drawn again, for as long as the last write failed: `--quit`
+        # finds the program by what is written.
+        if drawn != self._said or not self._kept:
+            self._say(*drawn)
 
     def _say(self, view: View | None, shown: bool) -> None:
         """Keep what the tray shows in the program's own folder: how
@@ -357,8 +375,12 @@ class Tray:
                 for entry in view.menu
                 if entry.label
             ]
-        with contextlib.suppress(OSError):
+        try:
             local_state.write_file(self.own / "status.json", json.dumps(said).encode("utf-8"))
+        except OSError:
+            self._kept = False
+        else:
+            self._kept = True
 
     # ── What a person chooses ────────────────────────────────────────────
 
@@ -451,16 +473,20 @@ class Tray:
         again with it."""
         self._with_computer_use = not self._with_computer_use
         settings = json.dumps({"computer_use": self._with_computer_use}).encode("utf-8")
+        saved = True
         try:
             local_state.write_file(self.where / "tray.json", settings)
         except OSError as exc:
-            # Said, and the daemon started again as chosen all the same:
-            # turned off, computer use must be off now, whatever was kept.
             logger.warning("The computer use setting could not be saved: %s", exc)
-            self.shell.tell(model.NAME, SETTING_NOT_SAVED)
+            saved = False
         if self.keeper.keeping:
             self.keeper.stop()
             self.keeper.start()
+        if not saved:
+            # Said once the daemon runs as chosen, and not before: turned
+            # off, computer use must be off now, whatever was kept, and a
+            # dialog waits for its button.
+            self.shell.tell(model.NAME, SETTING_NOT_SAVED)
 
     def _set_start_at_login(self, on: bool) -> str | None:
         """Have the OS's tray set it. Where it couldn't, the answer is what
@@ -592,6 +618,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = load_config(config_path=config_file, overrides=overrides)
     except (ValidationError, ConfigFileError) as exc:
         logger.error("The configuration could not be loaded: %s", exc)
+        shell.tell(model.NAME, local_state.WHY["setting"])
+        return 78
+    if config.session_id and config.session_id.strip():
+        # `autogpt-shim start` would connect one chat's session, which says
+        # nothing of itself here and looks for no pause and no stop: the
+        # tray would show a computer that isn't connected, and its Pause
+        # would do nothing.
+        logger.error(
+            "This configuration names one chat's session (session_id), which the tray "
+            "program can neither show nor pause. Run it with `autogpt-shim start`, or "
+            "leave session_id out for the connection the tray program keeps."
+        )
         shell.tell(model.NAME, local_state.WHY["setting"])
         return 78
     tray = Tray(
