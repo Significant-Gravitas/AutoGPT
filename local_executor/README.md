@@ -148,14 +148,30 @@ the two share one sign-in and one connection: use one or the other.
 **It keeps itself up to date.** The app looks for a newer version when it
 starts and about every six hours, at the newest platform release's files.
 It fetches one in the background and puts it in place when nothing is
-using this computer: no request of a chat under way, and none in the last
-five minutes. Until then the menu has **An update is ready: install now**,
-which puts it in place at once, after asking if a chat is using the
-computer. Putting it in place stops the connection, swaps the app's
-folder and starts the app again, in a few seconds: this computer is still
-signed in, still paused if it was, and still starts at login. A version
-that was fetched when the app quit goes in at the next start. The app
-never goes back to an older version.
+using this computer: no request under way, and none in the last five
+minutes. The connection says for itself whether that is so, at the moment
+the app asks: it stops only if nothing is using the computer, and from
+that moment takes no new request. Otherwise it goes on as it was, and the
+app asks again a minute later. Until then the menu has **An update is
+ready: install now**, which puts it in place at once, after asking if a
+chat is using the computer. Putting it in place stops the connection,
+swaps the app's folder and starts the app again, in a few seconds: this
+computer is still signed in, still paused if it was, and still starts at
+login. A version that was fetched when the app quit goes in at the next
+start. The app never goes back to an older version.
+
+Two things hold an update back:
+
+- **A connection you started another way** (`autogpt-shim start` in a
+  terminal). While it runs, the app puts no update in place by itself,
+  at its start or later. **An update is ready: install now** asks first,
+  and says that the connection will be stopped. On yes it is asked to
+  stop, and the app starts its own connection after the update.
+- **Another program of the app that is still running** from
+  `%LOCALAPPDATA%\AutoGPTLocalPC` (an `autogpt-shim.exe` in a terminal,
+  say). Windows' updater would end it, so the app waits up to 15 seconds
+  for it to end and otherwise leaves the update for later. `tray.log`
+  names the program.
 
 - **What an update is checked against.** The package is held to the
   SHA-256 that the release's feed (`releases.win-x64.json`) gives for it,

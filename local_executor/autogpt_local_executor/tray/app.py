@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -46,6 +47,13 @@ logger = logging.getLogger(__name__)
 
 # How long the daemon gets to stop once it is asked, before it is ended.
 STOP_SECONDS = 10.0
+# How long after the program stopped waiting for a daemon it had asked to
+# stop if nothing was using the computer, a stop of that daemon is still
+# taken for the answer, and the daemon started again (Keeper.stop_if_idle).
+LATE_STOP_SECONDS = 120.0
+# What a daemon that stopped so is taken to have exited with: a code its
+# supervisor starts it again after.
+START_AGAIN = 75
 # How long `--quit` waits for the tray program that runs to be gone.
 QUIT_SECONDS = 30.0
 # Past this size a log is set aside, once, when the tray program starts.
@@ -152,6 +160,10 @@ class Keeper:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._process: Any = None
+        # A daemon that was asked to stop if nothing was using the computer
+        # and neither said no nor stopped while the program waited, and
+        # until when a stop of it is still taken for its answer.
+        self._late_stop: tuple[Any, float] | None = None
 
     @property
     def keeping(self) -> bool:
@@ -186,6 +198,50 @@ class Keeper:
                 self._thread.join()
             self._thread = None
 
+    def stop_if_idle(self, quiet: float) -> bool:
+        """Ask the daemon to stop if nothing has been using this computer
+        for `quiet` seconds, and say whether it has ended for that: True
+        once it has, and is not started again.
+
+        Whether anything is using the computer is the daemon's own to say
+        (local_state.ask_to_stop_if_idle): what it writes of itself is a
+        moment old, and a daemon stopped on the strength of that had a
+        request cut off that began in between. One that says no, or gives
+        no answer in the time, is left running."""
+        process = self._process
+        if process is None or process.poll() is not None:
+            # None to ask. Between two runs of one that is being started
+            # again is not the moment either.
+            return not self.keeping
+        try:
+            ask = local_state.ask_to_stop_if_idle(self._where, process.pid, quiet)
+        except OSError as exc:
+            logger.warning("The daemon could not be asked to stop if it is idle: %s", exc)
+            return False
+        while process.poll() is None:
+            if local_state.declined(self._where, ask):
+                return False
+            now = time.time()
+            if now > ask.by and (self._where / "stop-if-idle").exists():
+                # The daemon never came to it, and no longer takes it.
+                local_state.withdraw_stop_if_idle(self._where)
+                logger.warning("The daemon gave no answer when asked to stop if it is idle")
+                return False
+            if now > ask.by + STOP_SECONDS:
+                # Taken, with no word since: a no that couldn't be written,
+                # or a stop that is taking long. If it stops yet, it stopped
+                # for this, and nothing has taken its place.
+                self._late_stop = (process, time.monotonic() + LATE_STOP_SECONDS)
+                logger.warning("The daemon neither stopped nor said that this computer is in use")
+                return False
+            time.sleep(0.05)
+        # Ended. Whether it is started again is the supervisor's rule, which
+        # the thread that keeps it applies: not after a stop.
+        thread = self._thread
+        if thread is not None:
+            thread.join(STOP_SECONDS)
+        return not self.keeping
+
     def _run(self, stop: threading.Event) -> int:
         """One run of the daemon, to its exit code. What it prints goes to
         the logs a service manager's daemon writes."""
@@ -210,7 +266,20 @@ class Keeper:
                 if stop.is_set():
                     # Asked while the process was being made.
                     self._end(process)
-                return int(process.wait())
+                code = int(process.wait())
+                late, self._late_stop = self._late_stop, None
+                if (
+                    code == 0
+                    and late is not None
+                    and late[0] is process
+                    and time.monotonic() < late[1]
+                    and not stop.is_set()
+                ):
+                    # It stopped for an ask the program had stopped waiting
+                    # on (stop_if_idle), so no update took its place.
+                    logger.info("The daemon stopped late for an update that waits: starting it")
+                    return START_AGAIN
+                return code
             finally:
                 self._process = None
 
@@ -430,11 +499,12 @@ class Tray:
             self._say(*drawn)
         if self.updates is not None:
             self.updates.tick()
-            if self.updates.due(model.idle(facts)):
-                # Nothing is using this computer: the version that waits
-                # goes in now.
-                self._doing = Doing.UPDATING
-                self._in_a_thread(self._update)
+            if self.updates.due(model.by_itself(facts)):
+                # Nothing is using this computer, by what the daemon last
+                # wrote: it is asked, and the version that waits goes in if
+                # it says the same.
+                self._doing = Doing.WORKING
+                self._in_a_thread(self._update_if_idle)
 
     def _say(self, view: View | None, shown: bool, asking: Asked | None = None) -> None:
         """Keep what the tray shows in the program's own folder: how
@@ -474,19 +544,29 @@ class Tray:
             self.shell.open_folder(self.logs)
         elif self._doing is None:
             question = None
+            # Whether the update would stop a connection the program didn't
+            # start, which is what the person is then asked.
+            stops_other = False
             if action is Action.COMPUTER_USE and not self._with_computer_use:
                 # Asked once, before it is turned on, and not when it is turned off.
                 question = (COMPUTER_USE_TITLE, COMPUTER_USE_TEXT)
-            elif action is Action.UPDATE and not model.idle(self.facts()):
-                # A chat's work would be cut off: a person says so first.
-                question = (model.UPDATE_TITLE, model.UPDATE_TEXT)
+            elif action is Action.UPDATE:
+                facts = self.facts()
+                if model.other_connection(facts):
+                    # A connection the program didn't start would be
+                    # stopped: a person says so first, whatever it is doing.
+                    question = (model.UPDATE_TITLE, model.UPDATE_OTHER_TEXT)
+                    stops_other = True
+                elif not model.idle(facts):
+                    # A chat's work would be cut off: a person says so first.
+                    question = (model.UPDATE_TITLE, model.UPDATE_TEXT)
             if question is not None and not self.shell.confirm(*question):
                 return
             if self._doing is not None:
                 # Something else was chosen while the question stood.
                 return
-            work = {
-                Action.UPDATE: self._update,
+            works: dict[Action, Callable[[], None]] = {
+                Action.UPDATE: functools.partial(self._update, stops_other),
                 Action.SIGN_IN: self._sign_in,
                 Action.SIGN_OUT: self._sign_out,
                 Action.PAUSE: self._pause,
@@ -494,9 +574,9 @@ class Tray:
                 Action.CONNECT: self.keeper.start,
                 Action.COMPUTER_USE: self._switch_computer_use,
                 Action.START_AT_LOGIN: self._switch_start_at_login,
-            }[action]
+            }
             self._doing = _DOING.get(action, Doing.WORKING)
-            self._in_a_thread(work)
+            self._in_a_thread(works[action])
 
     def _in_a_thread(self, work: Callable[[], None]) -> None:
         def run() -> None:
@@ -576,13 +656,21 @@ class Tray:
             # dialog waits for its button.
             self.shell.tell(model.NAME, SETTING_NOT_SAVED)
 
-    def _update(self) -> None:
-        """Put the version that is ready in place. The daemon is stopped
-        as quitting stops it, the updater is handed the package, and the
-        program ends: the updater waits for that, swaps the program's
-        folder and starts the program again with the options this one was
-        started with. Signed in, paused, starting at login: each is kept
-        outside the program's folder, and is as it was.
+    def _update(self, stops_other: bool = False) -> None:
+        """Put the version that is ready in place, as a person chose in the
+        menu. The daemon is stopped as quitting stops it, the updater is
+        handed the package, and the program ends: the updater waits for
+        that, swaps the program's folder and starts the program again with
+        the options this one was started with. Signed in, paused, starting
+        at login: each is kept outside the program's folder, and is as it
+        was.
+
+        A daemon the program didn't start is asked to stop as well, where
+        the person agreed to that (`stops_other`), and waited for: the
+        updater would end it with no word, where it runs from the
+        program's folder. The program starts its own afterwards, as after
+        any update. One that nobody was asked about stays, and the version
+        waits.
 
         Where the updater doesn't take it, the daemon is started again and
         the program goes on as the version it is."""
@@ -591,6 +679,42 @@ class Tray:
             return
         kept = self.keeper.keeping
         self.keeper.stop()
+        other = None if kept else local_state.read(self.where, clock=self._clock)
+        if other is not None and other.live:
+            if not stops_other or not self._stop_the_other(other.pid):
+                logger.warning(
+                    "A connection that was started outside this app is running, so "
+                    "version %s is not put in place",
+                    ready.ready.version,
+                )
+                ready.put_off(updates.ASK_AGAIN_SECONDS)
+                return
+            kept = True
+        self._hand_over(ready, kept)
+
+    def _update_if_idle(self) -> None:
+        """Put the version that is ready in place if nothing is using this
+        computer, with nobody asked: the daemon says whether anything is,
+        and stops only if nothing is (Keeper.stop_if_idle). One that says
+        no runs on, and is asked again after ASK_AGAIN_SECONDS. With no
+        daemon running there is nothing to ask and nothing to cut off."""
+        ready = self.updates
+        if ready is None or ready.ready is None:
+            return
+        kept = self.keeper.keeping
+        if kept and not self.keeper.stop_if_idle(model.HELD_SECONDS):
+            ready.put_off(updates.ASK_AGAIN_SECONDS)
+            return
+        if not kept and model.other_connection(self.facts()):
+            # One that something else started came up meanwhile.
+            return
+        self._doing = Doing.UPDATING
+        self._hand_over(ready, kept)
+
+    def _hand_over(self, ready: Updates, kept: bool) -> None:
+        """Hand the version to the updater and end, with the daemon
+        stopped. `kept` when there was a connection before: it is started
+        again where nothing was handed over."""
         if self._ended:
             return
         if ready.put_in_place(self._arguments):
@@ -598,6 +722,22 @@ class Tray:
             self.shell.quit()
         elif kept:
             self.keeper.start()
+
+    def _stop_the_other(self, pid: int) -> bool:
+        """Ask a daemon the program didn't start to stop, as its service
+        manager's signal would, and wait until its process has gone:
+        whether it has, by STOP_SECONDS."""
+        try:
+            local_state.ask_to_stop(self.where, pid)
+        except OSError as exc:
+            logger.warning("The connection could not be asked to stop: %s", exc)
+            return False
+        give_up = time.monotonic() + STOP_SECONDS
+        while local_state.process_runs(pid):
+            if time.monotonic() >= give_up or self._ended:
+                return False
+            time.sleep(0.05)
+        return True
 
     def _set_start_at_login(self, on: bool) -> str | None:
         """Have the OS's tray set it. Where it couldn't, the answer is what
@@ -751,7 +891,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 78
     restarted = hooks.take_restarted()
     keeps_up_to_date = updates.installed(config.update_source)
-    if keeps_up_to_date is not None and keeps_up_to_date.begin(arguments, restarted=restarted):
+    where = local_state.folder(config)
+    # This program has started no daemon yet: one that runs for this
+    # computer's connection is one that something else started.
+    running = local_state.read(where)
+    if keeps_up_to_date is not None and keeps_up_to_date.begin(
+        arguments, restarted=restarted, daemon_runs=running is not None and running.live
+    ):
         # A version fetched earlier is being put in place: the updater
         # waits for this program to end, and starts the new one.
         return 0
@@ -760,7 +906,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     tray = Tray(
         shell,
         arguments,
-        local_state.folder(config),
+        where,
         own=own,
         logs=logs,
         updates=keeps_up_to_date,

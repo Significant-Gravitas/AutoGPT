@@ -16,7 +16,8 @@ task dialog, which Windows draws: `TaskDialogIndirect`.
 
 What decides anything is outside the calls and tested without them:
 `menu_rows` (what each entry looks like), `login_command` (what starts at
-login), `starts` (whose entry one is), `button_ids` and `tip`.
+login), `starts` (whose entry one is), `runs_from` (whose program one is),
+`button_ids` and `tip`.
 """
 
 from __future__ import annotations
@@ -133,6 +134,63 @@ def forget_login_entry(program: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def runs_from(program: str, folder: str) -> bool:
+    """Whether the file `program` is in `folder` or below it. Windows
+    compares a path without regard to case."""
+    inside = os.path.normcase(folder).rstrip("\\/") + os.sep
+    return os.path.normcase(program).startswith(inside)
+
+
+def programs_running_from(folder: str, *, but: int) -> list[str]:
+    """Each program that is running from `folder` or below it, but for
+    process `but`, as `<file> (process <pid>)`. For the app's own folder
+    before an update: the updater ends every program it finds there.
+
+    A process that can't be opened is another account's, or has ended:
+    not one of an app that is installed for this account and runs as it."""
+    if sys.platform != "win32":
+        return []
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    room = 4096
+    while True:
+        pids = (wintypes.DWORD * room)()
+        filled = wintypes.DWORD()
+        if not kernel32.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(filled)):
+            # No list, which must not read as "none".
+            raise ctypes.WinError(ctypes.get_last_error())
+        count = filled.value // ctypes.sizeof(wintypes.DWORD)
+        if count < room:
+            break
+        # As many as there was room for: there may be more.
+        room *= 2
+    query_limited = 0x1000
+    found = []
+    for pid in pids[:count]:
+        if pid in (0, but):
+            continue
+        handle = kernel32.OpenProcess(query_limited, False, pid)
+        if not handle:
+            continue
+        try:
+            size = wintypes.DWORD(32768)
+            name = ctypes.create_unicode_buffer(size.value)
+            asked = kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+            if asked and runs_from(name.value, folder):
+                found.append(f"{os.path.basename(name.value)} (process {pid})")
+        finally:
+            kernel32.CloseHandle(handle)
+    return sorted(found)
 
 
 def button_ids(asked: Asked) -> list[int]:
@@ -577,6 +635,8 @@ __all__ = [
     "forget_login_entry",
     "login_command",
     "menu_rows",
+    "programs_running_from",
+    "runs_from",
     "starts",
     "tip",
 ]

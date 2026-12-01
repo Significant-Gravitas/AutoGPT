@@ -24,7 +24,9 @@ from autogpt_local_executor.tray.model import (
     Entry,
     Facts,
     Icon,
+    by_itself,
     idle,
+    other_connection,
     view,
     welcome,
 )
@@ -327,6 +329,7 @@ def test_no_word_a_person_reads_names_a_part_of_the_program() -> None:
     for said in (welcome(signed_in=signed_in, starts_at_login=True) for signed_in in (True, False)):
         words += [said.heading, *said.text.split("\n\n"), *said.buttons]
     words += [model.UPDATE_TITLE, *model.UPDATE_TEXT.split("\n\n")]
+    words += model.UPDATE_OTHER_TEXT.split("\n\n")
 
     assert not [text for text in words for part in PARTS if part in text.lower()]
     # Sentence case: each sentence starts with a capital and has no other,
@@ -572,6 +575,60 @@ def test_a_chat_holds_the_computer_for_longer_than_the_icon_shows_it() -> None:
 
 def test_a_clock_set_back_doesnt_hold_an_update_for_good() -> None:
     assert idle(_facts(_state(CONNECTED, last_work_at=NOW + 3600)))
+
+
+@pytest.mark.parametrize(
+    ("facts", "other", "unasked", "why"),
+    [
+        (_facts(_state(CONNECTED)), False, True, "the program's own daemon, with nothing to do"),
+        (_facts(_state(CONNECTED, busy=True)), False, False, "its own, with a request under way"),
+        (
+            _facts(_state(CONNECTED), keeping=False),
+            True,
+            False,
+            "a daemon something else started, with nothing to do",
+        ),
+        (
+            _facts(_state(CONNECTED, busy=True), keeping=False),
+            True,
+            False,
+            "a daemon something else started, with a request under way",
+        ),
+        (
+            _facts(_state(PAUSED), keeping=False, paused=True),
+            True,
+            False,
+            "a daemon something else started, paused",
+        ),
+        (
+            _facts(_state(CONNECTING, why="retrying"), keeping=False),
+            True,
+            False,
+            "a daemon something else started, not connected yet",
+        ),
+        (
+            _facts(_state(STOPPED, why="stopped"), keeping=False),
+            False,
+            True,
+            "one that something else started, and that has stopped",
+        ),
+        (_facts(_state(CONNECTED, live=False), keeping=False), False, True, "one that died"),
+        (_facts(None, keeping=False), False, True, "no daemon has said anything"),
+        (
+            _facts(_state(CONNECTED), doing=Doing.SIGNING_OUT),
+            False,
+            False,
+            "a sign-out is under way",
+        ),
+    ],
+)
+def test_an_update_is_never_the_apps_own_to_start_while_a_daemon_it_didnt_start_runs(
+    facts: Facts, other: bool, unasked: bool, why: str
+) -> None:
+    """The updater ends every program that runs from the app's folder,
+    which that daemon may be."""
+    assert other_connection(facts) is other, why
+    assert by_itself(facts) is unasked, why
 
 
 # ── The first start after Setup ──────────────────────────────────────────────

@@ -12,11 +12,15 @@ folder and starts the app again. What is decided here is when:
   `update_source` setting names, which is for testing. A build that is for
   no release looks nowhere unless that setting says where.
 - What it finds is fetched in the background, and put in place only when
-  nothing is using this computer (model.idle). Until then the menu says an
+  nothing is using this computer, which the daemon that has the connection
+  says for itself (app.Tray._update_if_idle). Until then the menu says an
   update is ready, and a person can have it put in place at once.
 - A version fetched and not yet put in place when the app last ended is
   put in place at the next start, before the daemon starts
-  (Updates.begin).
+  (Updates.begin), unless a daemon that something else started is running.
+- Before a version is handed to the updater, nothing of the app but this
+  program may still be running from the app's folder: the updater ends
+  every program it finds there (Updates.put_in_place).
 - Only ever a newer version, and only ever a whole package: a part-package
   made against the release before would be laid over whatever this
   computer has, with nothing to tell that it fits.
@@ -34,6 +38,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import random
 import re
 import sys
@@ -60,6 +65,13 @@ LOOK_JITTER_SECONDS = 30 * 60.0
 # How long an update that could not be put in place waits before the app
 # tries by itself again. The menu's entry stays meanwhile.
 TRY_AGAIN_SECONDS = LOOK_SECONDS
+# How long after the daemon said that this computer is in use the app asks
+# it again.
+ASK_AGAIN_SECONDS = 60.0
+# How long the app waits, before it hands a version over, for its other
+# programs to have ended (a daemon that was just stopped, and what that
+# daemon had started).
+ALONE_SECONDS = 15.0
 # The longest a look or a fetch may take over the network. Velopack's own
 # default is no limit, and a connection that stalled would hold every later
 # look behind it.
@@ -135,11 +147,17 @@ class Updates:
         clock: Callable[[], float] = time.monotonic,
         jitter: Callable[[float, float], float] = random.uniform,
         in_a_thread: Callable[[Callable[[], None]], None] | None = None,
+        others: Callable[[], Sequence[str]] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._source = source
         self._looks = looks
         self._clock = clock
         self._jitter = jitter
+        # The app's other programs that are running from its folder now,
+        # each named for the log.
+        self._others = others or (lambda: ())
+        self._sleep = sleep
         self._in_a_thread = in_a_thread or _in_a_thread
         self._next_look = clock() + FIRST_LOOK_SECONDS
         self._looking = threading.Lock()
@@ -152,7 +170,9 @@ class Updates:
             logger.warning("Could not read which version is installed: %s", exc)
             self.version = None
 
-    def begin(self, arguments: Sequence[str], *, restarted: bool) -> bool:
+    def begin(
+        self, arguments: Sequence[str], *, restarted: bool, daemon_runs: bool = False
+    ) -> bool:
         """At the app's start, before the daemon's: put in place a version
         that was fetched before the app last ended. True when it was handed
         over, and the program is to end at once.
@@ -160,7 +180,12 @@ class Updates:
         Not when the updater started this program: then a version still
         waiting is one that did not go in a moment ago, and handing it over
         again would have the app start and end without end. It waits as
-        any update does, and the app tries again after TRY_AGAIN_SECONDS."""
+        any update does, and the app tries again after TRY_AGAIN_SECONDS.
+
+        And not while a daemon runs for this computer's connection
+        (`daemon_runs`), which something else started, since this program
+        has started none yet: a chat may be using the computer through it.
+        The version waits as any other does."""
         waiting = self._accepted(self._safely(self._source.fetched, "look at what was fetched"))
         if waiting is None:
             if restarted:
@@ -174,6 +199,13 @@ class Updates:
                 waiting.version,
             )
             self._not_before = self._clock() + TRY_AGAIN_SECONDS
+            return False
+        if daemon_runs:
+            logger.info(
+                "Version %s is fetched. A connection that was not started from this app "
+                "is running, so it is not put in place now.",
+                waiting.version,
+            )
             return False
         logger.info("Putting version %s in place, which was fetched earlier", waiting.version)
         return self.put_in_place(arguments)
@@ -208,21 +240,44 @@ class Updates:
         now, by itself."""
         return self.ready is not None and idle and self._clock() >= self._not_before
 
+    def put_off(self, seconds: float) -> None:
+        """Not tried by the app itself for `seconds`: the daemon said that
+        this computer is in use."""
+        self._not_before = self._clock() + seconds
+
     def put_in_place(self, arguments: Sequence[str]) -> bool:
         """Hand the version that is ready to the updater. True when it took
         it: the program then ends, and the updater starts the app again
         with `arguments`. False when it didn't, which is written down, and
-        the app goes on as it was."""
+        the app goes on as it was.
+
+        Not while another program of the app is running from the app's
+        folder: the updater ends every program it finds there, whatever
+        that program is in the middle of. They are waited for, for
+        ALONE_SECONDS, and with one still there nothing is handed over."""
         ready = self.ready
         if ready is None:
             return False
         try:
+            still = self._still_running()
+            if still:
+                raise RuntimeError(f"still running from the app's folder: {', '.join(still)}")
             self._source.put_in_place(ready, arguments)
         except Exception as exc:
             logger.warning("Version %s could not be put in place: %s", ready.version, exc)
             self._not_before = self._clock() + TRY_AGAIN_SECONDS
             return False
         return True
+
+    def _still_running(self) -> list[str]:
+        """The app's other programs that are still running from its folder
+        once ALONE_SECONDS have been waited for them."""
+        give_up = self._clock() + ALONE_SECONDS
+        while True:
+            still = list(self._others())
+            if not still or self._clock() >= give_up:
+                return still
+            self._sleep(0.25)
 
     def _accepted(self, found: Fetched | None) -> Fetched | None:
         """`found` if it is a later version than the one installed: never
@@ -334,10 +389,28 @@ def installed(setting: str | None = None) -> Updates | None:
     except Exception as exc:
         logger.warning("Velopack's own start did not finish: %s", exc)
     logger.info("Installed by Setup. Looks for a newer version at: %s", where or "nowhere")
-    return Updates(Velopack(package, manager), looks=where is not None)
+    # The folder Setup installed the app into: besides the build's own
+    # folder it holds the updater and the Start menu's starter, and the
+    # updater ends every program that runs from it.
+    return Updates(
+        Velopack(package, manager),
+        looks=where is not None,
+        others=_others_in(packaged.installed_in()),
+    )
+
+
+def _others_in(folder: str) -> Callable[[], Sequence[str]]:
+    def others() -> Sequence[str]:
+        from . import windows
+
+        return windows.programs_running_from(folder, but=os.getpid())
+
+    return others
 
 
 __all__ = [
+    "ALONE_SECONDS",
+    "ASK_AGAIN_SECONDS",
     "FIRST_LOOK_SECONDS",
     "LOOK_JITTER_SECONDS",
     "LOOK_SECONDS",

@@ -11,8 +11,10 @@ Velopack itself does is proven where it runs, on a Windows machine
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -366,6 +368,110 @@ def test_with_nothing_waiting_nothing_is_handed_over() -> None:
     assert source.handed_over == []
 
 
+def _slept(clock: _Clock) -> Callable[[float], None]:
+    def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    return sleep
+
+
+def test_nothing_is_handed_over_while_another_program_of_the_app_runs_from_its_folder(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The updater ends every program it finds in the app's folder,
+    whatever that program is in the middle of. They are waited for a
+    while, and with one still there the version waits."""
+    source, clock = _Source(), _Clock()
+    source.offers = Fetched("0.12.2")
+    looked: list[float] = []
+
+    def others() -> list[str]:
+        looked.append(clock.now)
+        return ["autogpt-shim.exe (process 4242)", "cua-driver.exe (process 4250)"]
+
+    looking = _updates(source, clock, others=others, sleep=_slept(clock))
+    looking.look()
+    began = clock.now
+
+    assert looking.put_in_place(ARGUMENTS) is False
+
+    assert source.handed_over == []
+    assert (
+        "Version 0.12.2 could not be put in place: still running from the app's folder: "
+        "autogpt-shim.exe (process 4242), cua-driver.exe (process 4250)"
+    ) in caplog.text
+    # Looked at again and again for the whole wait, and no longer.
+    assert len(looked) > 2 and looked[-1] - began == updates.ALONE_SECONDS
+    assert 5 <= updates.ALONE_SECONDS <= 60
+    # It still waits, for a person to choose and for a later try.
+    assert looking.ready == Fetched("0.12.2") and not looking.due(True)
+    clock.now += TRY_AGAIN_SECONDS
+    assert looking.due(True)
+
+
+def test_a_program_that_ends_while_it_is_waited_for_doesnt_hold_the_version() -> None:
+    """A daemon that was just stopped, and what it had started."""
+    source, clock = _Source(), _Clock()
+    source.offers = Fetched("0.12.2")
+    still = [["autogpt-shim.exe (process 4242)"], ["autogpt-shim.exe (process 4242)"], []]
+    looking = _updates(source, clock, others=lambda: still.pop(0), sleep=_slept(clock))
+    looking.look()
+
+    assert looking.put_in_place(ARGUMENTS) is True
+
+    assert source.handed_over == [("0.12.2", ARGUMENTS)] and still == []
+
+
+def test_a_list_of_programs_that_cant_be_made_hands_nothing_over(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No list is not "none are running"."""
+    source = _Source()
+    source.offers = Fetched("0.12.2")
+
+    def others() -> list[str]:
+        raise OSError("the processes could not be listed")
+
+    looking = _updates(source, others=others)
+    looking.look()
+
+    assert looking.put_in_place(ARGUMENTS) is False
+    assert source.handed_over == []
+    assert "could not be put in place: the processes could not be listed" in caplog.text
+
+
+def test_the_programs_looked_for_are_those_in_the_folder_setup_installed_into(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`current` holds the build, and the folder above it the updater and
+    the starter as well: the updater ends what runs from any of it. This
+    program itself is left out."""
+    program = tmp_path / "AutoGPTLocalPC" / "current" / "autogpt-tray.exe"
+    program.parent.mkdir(parents=True)
+    program.write_bytes(b"")
+    package = _package()
+    _as_installed(monkeypatch, package, "autogpt-platform-beta-v0.12.1")
+    monkeypatch.setattr(sys, "executable", str(program))
+    asked: list[tuple[str, int]] = []
+
+    def running_from(folder: str, *, but: int) -> list[str]:
+        asked.append((folder, but))
+        return ["autogpt-shim.exe (process 4242)"]
+
+    from autogpt_local_executor.tray import windows
+
+    monkeypatch.setattr(windows, "programs_running_from", running_from)
+    monkeypatch.setattr(updates, "ALONE_SECONDS", 0.0)
+    looking = updates.installed()
+    assert looking is not None
+    looking.ready = Fetched("0.12.2")
+
+    assert packaged.installed_in() == str((tmp_path / "AutoGPTLocalPC").resolve())
+    assert looking.put_in_place(ARGUMENTS) is False
+    assert asked == [(packaged.installed_in(), os.getpid())]
+    assert not [call for call in package.made[0].calls if call[0] == "apply"]
+
+
 # ── At the app's start ───────────────────────────────────────────────────────
 
 
@@ -387,6 +493,24 @@ def test_a_start_with_nothing_fetched_goes_on_as_any_start() -> None:
 
     assert _updates(source).begin(ARGUMENTS, restarted=False) is False
     assert source.handed_over == []
+
+
+def test_a_version_fetched_earlier_waits_at_the_start_while_a_daemon_runs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One that something else started, since the app has started none
+    yet: a chat may be using the computer through it."""
+    source = _Source("0.12.1")
+    source.waiting = Fetched("0.12.2")
+    looking = _updates(source)
+    caplog.set_level(logging.INFO)
+
+    assert looking.begin(ARGUMENTS, restarted=False, daemon_runs=True) is False
+
+    assert source.handed_over == []
+    assert looking.ready == Fetched("0.12.2"), "the menu offers it"
+    assert "Version 0.12.2 is fetched" in caplog.text
+    assert "is running, so it is not put in place now" in caplog.text
 
 
 def test_an_update_that_didnt_go_in_is_not_handed_over_again_at_once(

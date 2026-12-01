@@ -18,10 +18,13 @@ from .. import local_state
 from ..local_state import CONNECTED, STOPPED, State
 
 NAME = "AutoGPT"
-# How long after a chat's last request this computer still counts as held
-# by that chat, for an update (idle): a chat's work is many requests with
-# the model's thinking between them, and an update that went in between
-# two of them would take the computer away in the middle of that work.
+# How long after the last request this computer still counts as in use, for
+# an update: a chat's work is many requests with the model's thinking
+# between them, and an update that went in between two of them would take
+# the computer away in the middle of that work. The daemon counts it, from
+# the end of the last request, when it is asked to stop if nothing is using
+# the computer (local_state.ask_to_stop_if_idle). What it wrote of a chat's
+# last request is held to the same time here, to tell when to ask (idle).
 HELD_SECONDS = 5 * 60.0
 
 
@@ -131,11 +134,33 @@ def view(facts: Facts) -> View:
     return View(icon, f"{NAME}\n{said}", menu)
 
 
+def other_connection(facts: Facts) -> bool:
+    """Whether a daemon has this computer's connection that the program
+    didn't start: one from a terminal, say."""
+    return facts.state is not None and facts.state.live and not facts.keeping
+
+
+def by_itself(facts: Facts) -> bool:
+    """Whether the app may now try, unasked, to put a version that waits in
+    place.
+
+    Never while a daemon it didn't start has the connection: the updater
+    ends every program that runs from the app's folder, which that daemon
+    may be, and it is not the app's to stop unasked. And only while what
+    the daemon wrote says that nothing is using this computer (idle). That
+    is a moment old, so it only says when to ask: the daemon is then asked
+    to stop if nothing is using the computer, and says for itself whether
+    that is so (app.Tray._update_if_idle)."""
+    return not other_connection(facts) and idle(facts)
+
+
 def idle(facts: Facts) -> bool:
-    """Whether nothing is using this computer, so that the app may be
-    replaced by a newer version now: no request of a chat is under way, no
+    """Whether nothing is using this computer, as far as the daemon that
+    has the connection has written: no request of a chat is under way, no
     chat had one within HELD_SECONDS, and nothing a person chose in the
-    menu is still going on.
+    menu is still going on. What decides whether a question is asked
+    before an update a person chose, and when the app asks its daemon for
+    one of its own (by_itself).
 
     It goes by what the daemon that has the connection says, whichever
     program started it. With none running (signed out, stopped) and with
@@ -185,6 +210,13 @@ UPDATE_TITLE = "Install the update now?"
 UPDATE_TEXT = (
     "A chat is using this computer. Installing the update disconnects the computer for "
     "a moment, and what the chat is doing may fail.\n\nInstall it now?"
+)
+# With a connection the program didn't start: said whether or not a chat is
+# using it, since stopping it is not something the menu otherwise does.
+UPDATE_OTHER_TEXT = (
+    "This computer's connection to AutoGPT is running, and was started outside this app. "
+    "Installing the update stops that connection, and what a chat is doing on this "
+    "computer may fail. AutoGPT then starts the connection itself.\n\nInstall it now?"
 )
 
 
@@ -292,7 +324,9 @@ __all__ = [
     "Facts",
     "Icon",
     "View",
+    "by_itself",
     "idle",
+    "other_connection",
     "view",
     "welcome",
 ]

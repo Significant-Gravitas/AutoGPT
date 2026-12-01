@@ -594,3 +594,59 @@ def test_the_task_dialog_is_called_with_the_arguments_it_takes(
 
     assert not thread.is_alive()
     assert answer == ["Not now"]
+
+
+# ── Which programs run from the app's folder ─────────────────────────────────
+
+_APP = r"C:\Users\Ada\AppData\Local\AutoGPTLocalPC"
+
+
+@pytest.mark.parametrize(
+    ("program", "from_the_folder"),
+    [
+        (_APP + r"\current\autogpt-shim.exe", True),
+        (_APP + r"\current\_internal\cua_driver\bin\cua-driver.exe", True),
+        (_APP + r"\Update.exe", True),
+        (_APP.upper() + r"\CURRENT\AUTOGPT-TRAY.EXE", True),
+        (_APP.replace("\\", "/") + "/current/autogpt-shim.exe", True),
+        # A folder whose name only begins the same.
+        (_APP + r"-other\current\autogpt-shim.exe", False),
+        (_APP + "2" + r"\autogpt-shim.exe", False),
+        # The download unpacked elsewhere, and a pipx install.
+        (r"C:\Users\Ada\AppData\Local\autogpt-local-executor\autogpt-shim\autogpt-shim.exe", False),
+        (r"C:\Users\Ada\.local\bin\autogpt-shim.exe", False),
+        (_APP, False),
+        ("", False),
+    ],
+)
+def test_a_program_is_the_apps_when_its_file_is_in_the_apps_folder(
+    program: str, from_the_folder: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ntpath
+
+    monkeypatch.setattr(windows.os.path, "normcase", ntpath.normcase)
+    monkeypatch.setattr(windows.os, "sep", "\\")
+
+    assert windows.runs_from(program, _APP) is from_the_folder
+    assert windows.runs_from(program, _APP + "\\") is from_the_folder
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the list of processes is Windows'")
+def test_off_windows_no_program_is_listed() -> None:
+    assert windows.programs_running_from("/", but=0) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' list of processes")
+def test_the_programs_running_from_a_folder_are_listed_but_for_the_one_left_out() -> None:
+    """This test's own process, by the file Windows says it runs."""
+    import ctypes
+    import os
+
+    name = ctypes.create_unicode_buffer(32768)
+    ctypes.WinDLL("kernel32").GetModuleFileNameW(None, name, len(name))
+    folder, file = os.path.split(name.value)
+    this = f"{file} (process {os.getpid()})"
+
+    assert this in windows.programs_running_from(folder, but=0)
+    assert this not in windows.programs_running_from(folder, but=os.getpid())
+    assert this not in windows.programs_running_from(os.path.join(folder, "no-such-folder"), but=0)
