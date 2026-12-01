@@ -135,6 +135,8 @@ class _User32:
         # as _a_click makes it) unless a click on another closed the menu.
         self.in_front = 1
         self.notified: list[int] = []
+        # Whether the notification area takes an icon that is added.
+        self.takes_icons = True
 
     def CreatePopupMenu(self) -> int:
         return 1
@@ -158,7 +160,7 @@ class _User32:
 
     def Shell_NotifyIconW(self, what: int, _data: Any) -> int:
         self.notified.append(what)
-        return 1
+        return int(self.takes_icons or what != windows._NIM_ADD)
 
     def __getattr__(self, _name: str) -> Any:
         return lambda *_arguments: 1
@@ -244,6 +246,33 @@ def test_what_is_picked_is_the_entry_the_menu_showed(monkeypatch: pytest.MonkeyP
     shell._on_message(1, windows._WM_ICON, 0, windows._WM_RBUTTONUP)
 
     assert chosen == [Action.SIGN_OUT]
+
+
+def test_an_icon_that_a_new_taskbar_didnt_take_is_put_back_at_the_next_tick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explorer restarted, and the new taskbar didn't take the icon at
+    once. The program had shown it and shows it again only when what it
+    says has changed: the icon, and the menu with it, stayed away until the
+    connection's state moved. The tray's own timer puts it back."""
+    user32 = _User32(picks=0)
+    shell, _chosen = _a_click(monkeypatch, user32)
+    shell._taskbar_created, shell._added = 0xC0DE, True
+    ticks: list[int] = []
+    shell._tick = lambda: ticks.append(1)
+
+    user32.takes_icons = False
+    shell._on_message(1, shell._taskbar_created, 0, 0)
+    shell._on_message(1, windows._WM_TIMER, 0, 0)
+    assert not shell._added and user32.notified.count(windows._NIM_ADD) == 2
+
+    user32.takes_icons = True
+    shell._on_message(1, windows._WM_TIMER, 0, 0)
+    assert shell._added and user32.notified.count(windows._NIM_ADD) == 3
+
+    # Back, and left alone: the program's own ticks went on all the while.
+    shell._on_message(1, windows._WM_TIMER, 0, 0)
+    assert user32.notified.count(windows._NIM_ADD) == 3 and len(ticks) == 3
 
 
 def test_other_messages_are_windows_own_to_answer(monkeypatch: pytest.MonkeyPatch) -> None:
