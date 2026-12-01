@@ -1,3 +1,7 @@
+import {
+  getPwAnalytics,
+  PW_ANALYTICS_CONSENT,
+} from "@/services/analytics/pw-analytics";
 import { environment } from "@/services/environment";
 import {
   COOKIEBOT_CONSENT_EVENTS,
@@ -57,6 +61,7 @@ export function getConsent(): ConsentState {
 /** The visitor's answer, or null while there is none to act on. */
 export function getConsentAnswer(): ConsentState | null {
   if (typeof window === "undefined") return null;
+  if (getPwAnalytics()) return PW_ANALYTICS_CONSENT;
   if (!isConsentManagerConfigured()) return null;
   const answer = readBrowserConsent();
   return answer ? toConsentState(answer) : null;

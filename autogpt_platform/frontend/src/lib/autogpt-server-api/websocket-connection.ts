@@ -1,11 +1,16 @@
 import { getWebSocketToken } from "@/lib/auth/actions";
+import {
+  isUnrecognizedActionError,
+  promptForNewDeployment,
+  reloadForNewDeployment,
+} from "@/lib/auth/deployment-reload";
 import { hasWebSocketDisconnectIntent } from "@/lib/auth/helpers";
 import { environment } from "@/services/environment";
+import { FailedAttempts } from "./websocket-failed-attempts";
 import {
   describeErrorEvent,
   isAuthenticationClose,
   logWebSocketClose,
-  logWebSocketIssue,
 } from "./websocket-logging";
 import {
   SubscribeRetries,
@@ -29,10 +34,13 @@ const FIRST_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 30_000;
 // The server can accept a socket and close it again at once (its event
 // stream keeps failing), so only a connection that stays up this long
-// resets the backoff.
+// resets the backoff and the count of failed attempts.
 const HEALTHY_AFTER_MS = 10_000;
 const HEARTBEAT_INTERVAL_MS = 100_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
+// The first pong waits for the server to check the token as well as to open
+// the socket's event stream.
+const SIGN_IN_TIMEOUT_MS = 30_000;
 // The server answers the ordering ping only after every resubscription, and
 // opening a shard's event stream for one can take it up to 15 s (OPEN_TIMEOUT_S
 // in backend/data/sharded_pubsub.py); each answer to a subscribe restarts this.
@@ -55,6 +63,9 @@ export class BackendWebSocket {
   private stopped = false;
   private hasConnected = false;
   private retryDelay = FIRST_RETRY_DELAY_MS;
+  private failedAttempts = new FailedAttempts();
+  // The open socket whose connection has lasted HEALTHY_AFTER_MS.
+  private lastingSocket: WebSocket | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private healthyTimer: ReturnType<typeof setTimeout> | undefined;
   private resubscribedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -117,6 +128,8 @@ export class BackendWebSocket {
     this.cancelRetry();
     // Signing out ends the session: the next connection is a first one.
     this.retryDelay = FIRST_RETRY_DELAY_MS;
+    this.failedAttempts.clear();
+    this.lastingSocket = null;
     this.hasConnected = false;
     this.stopHealthChecks();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
@@ -140,13 +153,22 @@ export class BackendWebSocket {
         else this.finishConnecting();
         return;
       }
-      const socket = new WebSocket(
-        `${this.url}?token=${encodeURIComponent(token)}`,
-      );
+      const socket = new WebSocket(this.url);
       this.socket = socket;
-      this.attach(socket, generation);
+      this.attach(socket, generation, token);
     } catch (error) {
       if (generation !== this.generation) return;
+      if (hasDisconnectIntent()) {
+        this.finishConnecting();
+        return;
+      }
+      if (isUnrecognizedActionError(error)) {
+        // A deploy replaced the server this build talks to, so no retry can
+        // get a token until the tab loads the new build.
+        this.finishConnecting();
+        handOffToNewDeployment();
+        return;
+      }
       console.warn("[BackendAPI] Could not connect WebSocket:", error);
       this.scheduleRetry(generation);
     }
@@ -169,28 +191,29 @@ export class BackendWebSocket {
     return this.socket === socket && this.generation === generation;
   }
 
-  private attach(socket: WebSocket, generation: number) {
+  private attach(socket: WebSocket, generation: number, token: string) {
     socket.onopen = () => {
       if (!this.current(socket, generation) || hasDisconnectIntent()) {
         socket.close();
         return;
       }
-      this.ping(socket, generation);
+      // The token goes in the first message, never in the URL. The server
+      // handles messages in order, so the pong to this ping confirms it.
+      socket.send(JSON.stringify({ method: "authenticate", data: { token } }));
+      this.ping(socket, generation, SIGN_IN_TIMEOUT_MS);
     };
     socket.onmessage = (event) => this.receive(socket, generation, event);
     socket.onclose = (event) => this.closed(socket, generation, event);
+    // The browser fires `close` after every `error`, and closed() reports the
+    // drop with its close code, so this event is not reported again.
     socket.onerror = (event) => {
       if (
         !this.current(socket, generation) ||
         this.authenticatedSocket !== socket
       )
         return;
-      const { summary, extra } = describeErrorEvent(event, this.url);
-      logWebSocketIssue(
-        "error",
-        `[BackendAPI] WebSocket error: ${summary}`,
-        extra,
-      );
+      const { summary } = describeErrorEvent(event, this.url);
+      console.debug(`[BackendAPI] WebSocket error: ${summary}`);
     };
   }
 
@@ -296,9 +319,12 @@ export class BackendWebSocket {
   }
 
   private startHealthyTimer() {
+    const socket = this.socket;
     clearTimeout(this.healthyTimer);
     this.healthyTimer = setTimeout(() => {
       this.retryDelay = FIRST_RETRY_DELAY_MS;
+      this.failedAttempts.clear();
+      this.lastingSocket = socket;
     }, HEALTHY_AFTER_MS);
   }
 
@@ -310,14 +336,19 @@ export class BackendWebSocket {
       !this.current(socket, generation);
     logWebSocketClose(event, this.url, connected, intentional);
     if (!this.current(socket, generation)) return;
+    const lasted = this.lastingSocket === socket;
     this.socket = null;
     this.authenticatedSocket = null;
+    this.lastingSocket = null;
     this.stopHealthChecks();
     const terminal = intentional || isAuthenticationClose(event.code);
     if (terminal) this.finishConnecting();
     else this.pendingConnection();
     if (!intentional && connected) this.handlers.onDisconnect();
     if (terminal || generation !== this.generation || this.stopped) return;
+    // Signed in or not: a server that signs a socket in and closes it again
+    // at once fails each attempt as surely as one that turns it away.
+    if (!lasted) this.failedAttempts.add(event, this.url, connected);
     this.scheduleRetry(generation);
   }
 
@@ -413,6 +444,13 @@ export class BackendWebSocket {
       void this.open(this.generation);
     }
   };
+}
+
+// A reload could lose what the user is typing or building in a tab they can
+// see, so that tab is only asked to refresh.
+function handOffToNewDeployment() {
+  if (document.visibilityState === "visible") promptForNewDeployment();
+  else reloadForNewDeployment();
 }
 
 function hasDisconnectIntent(): boolean {
