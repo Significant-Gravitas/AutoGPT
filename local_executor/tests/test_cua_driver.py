@@ -804,6 +804,43 @@ async def test_a_missing_driver_is_a_missing_dependency(tmp_path: Path) -> None:
     assert raised.value.code == ErrorCode.DEPENDENCY_MISSING
 
 
+async def test_a_driver_that_cannot_be_run_is_named_as_what_is_missing(tmp_path: Path) -> None:
+    """A driver that is there and can't be started (its permission to run
+    was lost, say) was reported as a missing dependency that named none, so
+    the platform advised the package's extras, which have nothing to do
+    with it."""
+
+    class CannotRun:
+        alive = False
+
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:
+            pass
+
+        async def start(self, *, timeout: float) -> Any:
+            raise PermissionError(13, "Permission denied")
+
+        def stderr_tail(self, lines: int) -> str:
+            return ""
+
+        async def close(self) -> None:
+            pass
+
+    there = tmp_path / "cua-driver"
+    there.write_bytes(b"")
+    there.chmod(0o755)
+    bridge = CuaDriverBridge(
+        tools=frozenset({"click"}),
+        binary=there,
+        client_factory=CannotRun,
+    )
+    with pytest.raises(DriverUnavailable) as raised:
+        await bridge.snapshot()
+
+    assert "did not start" in raised.value.message
+    assert raised.value.code == ErrorCode.DEPENDENCY_MISSING
+    assert raised.value.details == {"dependency": "cua-driver"}
+
+
 async def test_a_driver_that_fails_to_start_says_why(fake_log, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_CUA_EXIT_AT_START", "1")
     bridge = _bridge()

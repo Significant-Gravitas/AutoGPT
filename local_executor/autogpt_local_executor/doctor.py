@@ -31,10 +31,15 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import platform_info
+from . import packaged, platform_info
 from .computer_use import CuaDriverBridge, DriverUnavailable, find_driver_binary, offered_tools
 from .computer_use.catalog import REVIEWED_DRIVER_VERSION, same_minor
-from .computer_use.driver import COMPUTER_USE_INSTALL, driver_environment, ensure_executable
+from .computer_use.driver import (
+    COMPUTER_USE_INSTALL,
+    driver_environment,
+    ensure_executable,
+    without_the_driver,
+)
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowser
@@ -54,7 +59,7 @@ class CheckResult:
 
 def run_doctor(config: ShimConfig) -> int:
     """Run all checks, print results, return shell exit code."""
-    checks: list[CheckResult] = []
+    checks: list[CheckResult] = [_which_shim()]
     if config.session_id and config.session_id.strip():
         checks.append(_check_allowed_root(config))
     else:
@@ -69,6 +74,16 @@ def run_doctor(config: ShimConfig) -> int:
     if any(c.blocking for c in checks):
         return EX_CONFIG
     return 0
+
+
+def _which_shim() -> CheckResult:
+    """The shim that is reporting, as `--version` names it: its version
+    and, in a build made for a release, that release's tag. The version is
+    the same from one weekly release to the next, so the tag is what says
+    which download an install came from."""
+    from ._version import __version__
+
+    return CheckResult("INFO", "autogpt-shim", packaged.version_line(__version__))
 
 
 def _print_checks(checks: list[CheckResult]) -> None:
@@ -220,8 +235,10 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
             CheckResult(
                 "FAIL",
                 "cua-driver",
-                "not installed — add computer use's packages to this install with "
-                f"`{COMPUTER_USE_INSTALL}`",
+                "not installed — "
+                + without_the_driver(
+                    f"add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+                ),
                 blocking=True,
             )
         ]
@@ -410,19 +427,23 @@ async def _check_macos_permissions(bridge: CuaDriverBridge) -> list[CheckResult]
                     "FAIL",
                     label,
                     f"not granted — System Settings → Privacy & Security → {label}, enable "
-                    f"{MACOS_GRANT_HOLDER}, then restart the local executor",
+                    f"{macos_grant_holder()}, then restart the local executor",
                     blocking=True,
                 )
             )
     return out
 
 
-# Who holds the macOS grants: the driver is a child of the shim, so macOS
-# asks for the app that started the shim.
-MACOS_GRANT_HOLDER = (
-    "the app that runs the local executor (your terminal, or for the autostart "
-    "service, the Python that runs it)"
-)
+def macos_grant_holder() -> str:
+    """Who holds the macOS grants: the driver is a child of the shim, so
+    macOS asks for the app that started the shim. Under launchd that is the
+    program the service starts: a Python, or the packaged shim itself,
+    which has none."""
+    service = "`autogpt-shim` itself" if packaged.is_packaged() else "the Python that runs it"
+    return (
+        "the app that runs the local executor (your terminal, or for the autostart "
+        f"service, {service})"
+    )
 
 
 def _request_macos_grants(missing: list[str]) -> None:
@@ -479,11 +500,11 @@ def _check_windows_elevation() -> CheckResult:
     except Exception:
         elevated = False
     if elevated:
-        return CheckResult("OK", "UAC", "running elevated — can drive UAC-elevated windows")
+        return CheckResult("OK", "UAC", "running elevated: can drive UAC-elevated windows")
     return CheckResult(
         "INFO",
         "UAC",
-        "not elevated — computer use cannot drive windows of apps running as Administrator",
+        "not elevated: computer use cannot drive windows of apps running as Administrator",
     )
 
 
