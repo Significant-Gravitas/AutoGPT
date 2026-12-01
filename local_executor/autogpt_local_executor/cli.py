@@ -74,7 +74,9 @@ def main() -> None:
     elif args.command == "status":
         _cmd_status(config, args)
     elif args.command in ("pause", "resume"):
-        _cmd_pause(config, paused=args.command == "pause")
+        exit_code = _cmd_pause(config, paused=args.command == "pause")
+        if exit_code:
+            sys.exit(exit_code)
     elif args.command == "revoke":
         exit_code = asyncio.run(_cmd_revoke(config))
         if exit_code:
@@ -499,11 +501,22 @@ def _cmd_status(config, args) -> None:
     _print_autostart_status()
 
 
-def _cmd_pause(config, *, paused: bool) -> None:
+def _cmd_pause(config, *, paused: bool) -> int:
     """`pause` and `resume`: a file the daemon looks for (local_state), so
-    either works on a daemon whatever started it, and with none running."""
+    either works on a daemon whatever started it, and with none running.
+
+    Not for a legacy session, whose daemon looks for no such file: saying
+    "paused" of a connection that stays up would be worse than refusing."""
     from . import local_state
 
+    if config.session_id and config.session_id.strip():
+        print(
+            "A legacy session (session_id) has no pause: its `autogpt-shim start` keeps "
+            "its connection until it is stopped. Stop it there, or leave session_id out "
+            "for the persistent connection, which `pause` and `resume` are for.",
+            file=sys.stderr,
+        )
+        return 1
     where = local_state.folder(config)
     if paused:
         local_state.pause(where)
@@ -514,6 +527,7 @@ def _cmd_pause(config, *, paused: bool) -> None:
     else:
         local_state.resume(where)
         print("Resumed. A running `autogpt-shim start` connects again within a few seconds.")
+    return 0
 
 
 async def _cmd_revoke(config) -> int:

@@ -339,10 +339,16 @@ class DaemonState:
         *,
         computer_use: bool = False,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
         lock: IO[bytes] | None = None,
     ) -> None:
         self.where = where
+        # The time of day, which the file says, and a clock that only goes
+        # forward, which the heartbeat goes by: set back an hour, the time
+        # of day would hold the next heartbeat off for that hour, and a
+        # reader would take the daemon for one that had stopped.
         self._clock = clock
+        self._monotonic = monotonic
         self._lock = lock
         self._pid = os.getpid()
         self._fields: dict[str, Any] = {
@@ -417,7 +423,7 @@ class DaemonState:
         """Write the state if it changed or a heartbeat is due, and say
         what is asked of the daemon. The file work is done in a thread: a
         home folder that stalls holds the heartbeat, not the daemon."""
-        due = self._changed or self._clock() - self._written_at >= HEARTBEAT_SECONDS
+        due = self._changed or self._monotonic() - self._written_at >= HEARTBEAT_SECONDS
         payload = self._payload() if due else None
         self._changed = False
         return await asyncio.to_thread(self._look, payload)
@@ -431,7 +437,8 @@ class DaemonState:
 
     def close(self, why: str) -> None:
         """The daemon's last word, and the lock let go."""
-        self.set(STOPPED, why=why)
+        # A sign-in the daemon had and the platform then refused is none.
+        self.set(STOPPED, why=why, signed_in=False if why == "signed_out" else None)
         self._working = 0
         # After a write that is under way, so that it can't land on top of
         # this one, or on the next daemon's first. Not waited for without
@@ -450,15 +457,14 @@ class DaemonState:
             lock.close()
 
     def _payload(self) -> bytes:
-        now = self._clock()
         held = {
             "v": STATE_VERSION,
             "pid": self._pid,
-            "written_at": now,
+            "written_at": self._clock(),
             "busy": self._working > 0,
             **self._fields,
         }
-        self._written_at = now
+        self._written_at = self._monotonic()
         return json.dumps(held, sort_keys=True).encode("utf-8")
 
     def _put(self, payload: bytes) -> None:

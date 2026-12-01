@@ -679,6 +679,8 @@ class ShimDaemon:
         self._stop_asked = False
         # Set when a pause comes or goes, which cuts a wait to reconnect short.
         self._pause_changed = asyncio.Event()
+        # Whether the run is ending: a stop was taken, or its clean-up began.
+        self._ending = False
         # The closing of the connection and the chats that a pause started.
         self._pausing: asyncio.Future[None] | None = None
         self._run_task: asyncio.Task[Any] | None = None
@@ -765,7 +767,11 @@ class ShimDaemon:
         pause closes the connection and the chats, and none is made until
         the pause is taken away: the daemon keeps running meanwhile, so
         that whatever started it needn't start it again."""
-        if asked.stop and self._run_task is not None:
+        if asked.stop and self._run_task is not None and not self._ending:
+            # Once: a stop asked for again, or one that comes while the run
+            # is ending for another reason, would cancel its clean-up (the
+            # chats' stop, the audit log's last record) part way.
+            self._ending = True
             self._run_task.cancel()
         if asked.paused == self._paused:
             return
@@ -937,6 +943,7 @@ class ShimDaemon:
                     )
                     attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
         finally:
+            self._ending = True
             if self._control_mode:
                 await self._shutdown_children()
             await self._command_handler.close()
