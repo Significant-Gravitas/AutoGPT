@@ -49,15 +49,19 @@ export function IntegrationsPanel({
       />
       <AIConnectionsSection />
       <section aria-labelledby="tool-connections-heading">
-        <Text
-          variant="small-medium"
-          as="h2"
-          id="tool-connections-heading"
-          tone="body"
-          className="pb-3 pl-4 tracking-eyebrow uppercase"
-        >
-          Tools your experts and workflows use
-        </Text>
+        <div className="pb-3 pl-4">
+          <Text
+            variant="small"
+            weight="medium"
+            as="h2"
+            id="tool-connections-heading"
+            tone="body"
+            transform="uppercase"
+            tracking="eyebrow"
+          >
+            Tools your experts and workflows use
+          </Text>
+        </div>
         <IntegrationsList
           query={query}
           onQueryChange={setQuery}

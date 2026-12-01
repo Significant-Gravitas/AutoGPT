@@ -44,8 +44,9 @@ export function PaymentDueAction({
       </Button>
       <Text
         variant="small"
+        leading="4"
         tone="muted"
-        className={cn("!text-xs", stacked && "text-center")}
+        align={stacked ? "center" : undefined}
       >
         Opens a secure Stripe page. You can use a different card there.
       </Text>

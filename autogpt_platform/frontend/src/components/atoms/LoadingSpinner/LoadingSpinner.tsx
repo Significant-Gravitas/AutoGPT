@@ -43,8 +43,9 @@ export function LoadingSpinner({
     <Icon
       data-slot="loading-spinner"
       icon={iconMap[variant]}
+      spin
+      tone="inherit"
       className={cn(
-        "animate-spin text-inherit",
         size === "small" && "h-4 w-4",
         size === "medium" && "h-6 w-6",
         size === "large" && "h-10 w-10",
@@ -58,7 +59,7 @@ export function LoadingSpinner({
     return (
       <div
         data-slot="loading-spinner-cover"
-        className="fixed inset-0 z-50 flex items-center justify-center"
+        className="fixed inset-0 z-overlay flex items-center justify-center"
       >
         {spinner}
       </div>

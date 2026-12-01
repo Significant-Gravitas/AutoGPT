@@ -107,7 +107,7 @@ export function PendingReviewCard({
         >
           <span
             data-slot="pending-review-card-toggle-label"
-            className="text-sm text-foreground-tertiary"
+            className="text-body text-foreground-tertiary"
           >
             {data ? "Enabled" : "Disabled"}
           </span>
@@ -146,7 +146,11 @@ export function PendingReviewCard({
       )}
 
       <div data-slot="pending-review-card-body" className="space-y-3">
-        {instructions && <Text variant="body-semibold">{instructions}</Text>}
+        {instructions && (
+          <Text variant="body" weight="semibold">
+            {instructions}
+          </Text>
+        )}
 
         {isPlainObject(currentData) ? (
           renderFields(!isDataEditable || autoApproveFuture)
@@ -185,10 +189,12 @@ export function PendingReviewCard({
             </Text>
           </div>
           {autoApproveFuture && (
-            <Text variant="small" tone="muted" className="pl-11">
-              Original data will be used for this and all future reviews from
-              this block.
-            </Text>
+            <div className="pl-11">
+              <Text variant="small" tone="muted">
+                Original data will be used for this and all future reviews from
+                this block.
+              </Text>
+            </div>
           )}
         </div>
       )}

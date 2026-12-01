@@ -35,26 +35,31 @@ export function CollapsibleNavGroup({
       onOpenChange={onOpenChange}
       className="group/collapsible"
     >
-      <SidebarGroup className="py-1">
+      <SidebarGroup spacing="tight">
         <SidebarGroupLabel
           asChild
-          className="leading-inherit text-foreground-tertiary group-data-[collapsible=icon]:hidden max-md:h-11"
+          className="leading-inherit group-data-[collapsible=icon]:hidden max-md:h-11"
         >
           <CollapsibleTrigger>
             <Text
               as="span"
-              variant="body-sm-medium-inherit-touch"
-              tone="inherit"
+              variant="body-sm"
+              weight="medium"
+              leading="inherit"
+              narrowSize="body"
+              tone="muted"
             >
               {label}
             </Text>
             <Icon
               icon={ArrowDown01Icon}
-              className="ml-auto size-4 text-sidebar-foreground/90 transition-transform duration-200 group-data-[collapsible=icon]:size-4.5 group-data-[state=open]/collapsible:rotate-180 motion-reduce:transition-none max-md:size-5"
+              motion="transform"
+              tone="emphasis-soft"
+              className="ml-auto size-4 group-data-[collapsible=icon]:size-4.5 group-data-[state=open]/collapsible:rotate-180 max-md:size-5"
             />
           </CollapsibleTrigger>
         </SidebarGroupLabel>
-        <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
+        <CollapsibleContent motion="height" className="overflow-hidden">
           <SidebarGroupContent>{children}</SidebarGroupContent>
         </CollapsibleContent>
       </SidebarGroup>

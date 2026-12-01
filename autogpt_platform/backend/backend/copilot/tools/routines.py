@@ -16,7 +16,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from backend.api.features.experts.models import ExpertRoutine
+from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
+from backend.copilot.context import get_current_permissions
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.model import ChatSession, get_chat_session
 from backend.data.activity_event import ActivityEventDraft
@@ -175,6 +176,7 @@ class ScheduleRoutineTool(BaseTool):
                 "crons": {
                     "type": "array",
                     "items": {"type": "string"},
+                    "maxItems": MAX_ROUTINE_CRONS,
                     "description": (
                         "Repeating work: 5-field crons in the user's timezone, "
                         "one per fire time. Minute 'H' means any minute in "
@@ -477,6 +479,8 @@ class ScheduleRoutineTool(BaseTool):
             # Only read when the mode is PINNED; passed always so the tool
             # never has to know which modes want it.
             pinned_session_id=pinned_session_id,
+            # Its turns run under this turn's filter as well as their own.
+            permissions=get_current_permissions(),
             # Absent means "leave the grant alone", so rewording a routine
             # never quietly widens what it can touch.
             grants_credentials=grant,

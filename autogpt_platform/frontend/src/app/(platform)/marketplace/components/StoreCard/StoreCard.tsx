@@ -51,8 +51,7 @@ export function StoreCard({
 
   return (
     <div
-      // oxlint-disable-next-line design-system/no-arbitrary-values -- the card's hover lift shadow has no shadow token
-      className="group relative flex h-[26rem] w-full max-w-md cursor-pointer flex-col items-start rounded-2xl border border-border-base/80 bg-surface p-5 shadow-message-table transition-all duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[0_16px_40px_-16px_rgba(16,24,40,0.18)]"
+      className="group relative flex h-[26rem] w-full max-w-md cursor-pointer flex-col items-start rounded-2xl border border-border-base/80 bg-surface p-5 shadow-message-table transition-all duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift"
       onClick={handleClick}
       data-testid="store-card"
       role="button"
@@ -88,7 +87,7 @@ export function StoreCard({
 
       <div className="mt-4 flex w-full flex-1 flex-col">
         <h3
-          className="line-clamp-1 font-sans text-lg font-semibold tracking-title text-foreground-strong"
+          className="line-clamp-1 font-sans text-lead font-semibold tracking-title text-foreground-strong"
           title={agentName}
         >
           {agentName}
@@ -109,13 +108,13 @@ export function StoreCard({
             </span>
           </div>
         )}
-        <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-foreground-secondary">
+        <p className="mt-3 line-clamp-3 text-body leading-relaxed text-foreground-secondary">
           {description}
         </p>
       </div>
 
       <div className="mt-auto flex w-full items-center pt-3">
-        <span className="flex items-center gap-2 text-xs text-foreground-tertiary">
+        <span className="flex items-center gap-2 text-caption text-foreground-tertiary">
           {runs === 0 ? "No runs" : `${runs.toLocaleString()} runs`}
           {rating >= 1 && (
             <span

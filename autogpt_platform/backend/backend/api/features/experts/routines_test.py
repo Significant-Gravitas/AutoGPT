@@ -7,21 +7,33 @@ ship unattended standing work fails in a fast test rather than on someone's
 account.
 """
 
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import prisma.enums
+import pytest
 from apscheduler.triggers.cron import CronTrigger
 
-from backend.api.features.experts.routine_jobs import spread_cron
+from backend.api.features.experts.models import MAX_ROUTINE_CRONS
+from backend.api.features.experts.routine_jobs import (
+    create_routine_schedules,
+    spread_cron,
+)
 from backend.api.features.experts.routines import (
     UNREADABLE_PIN,
     _credential_pins,
     _session_mode,
+    create_routine,
+    enable_routine,
 )
 from backend.copilot.credential_selection import CredentialPin
 from backend.copilot.permissions import (
     CAPABILITY_GATE_NAMES,
     ROUTINE_SELF_ESCALATION_TOOLS,
+    CopilotPermissions,
     routine_disabled_tools,
 )
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.executor.scheduler import CopilotTurnJobInfo
 
 # Every routine the roster ships, as (expert, key). A routine fires unattended
 # once its owner switches it on, and what it says is written by whoever wrote
@@ -54,6 +66,7 @@ EXPECTED_ROSTER_ROUTINES: set[tuple[str, str]] = {
     ("Max", "monday-list-top-up"),
     ("Max", "weekday-prospecting-batch"),
     ("Max", "wednesday-forecast-and-deal-inspection"),
+    ("Max", "weekly-perfect-fit-leads"),
     ("Maya", "marketing-competitor-watch"),
     ("Maya", "marketing-content-pipeline-check"),
     ("Maya", "marketing-weekly-read"),
@@ -311,3 +324,176 @@ async def test_an_unreadable_pin_stops_the_step_instead_of_switching_accounts():
     assert usable == []
     assert error.error == "pinned_credential_missing"
     assert UNREADABLE_PIN.title in error.message
+
+
+def test_roster_routines_fit_the_repeat_limit(real_roster):
+    # enable_routine refuses more repeat times than this, so a roster routine
+    # over it could never be switched on.
+    for entry in real_roster:
+        for routine in entry["routines"]:
+            assert len(routine["crons"]) <= MAX_ROUTINE_CRONS, (
+                entry["name"],
+                routine["key"],
+            )
+
+
+async def test_create_routine_refuses_more_repeat_times_than_the_limit():
+    with patch(f"{_ROUTINES}._owned_owner", AsyncMock()):
+        with pytest.raises(ValueError, match="at most"):
+            await create_routine(
+                "user-1",
+                None,
+                title="Pulse",
+                prompt="Check in",
+                crons=["0 9 * * *"] * (MAX_ROUTINE_CRONS + 1),
+            )
+
+
+async def test_enable_routine_refuses_more_repeat_times_than_the_limit():
+    schedules = AsyncMock()
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.create_routine_schedules", schedules),
+    ):
+        with pytest.raises(ValueError, match="at most"):
+            await enable_routine(
+                "user-1",
+                None,
+                "routine-1",
+                crons=[f"{minute} 9 * * *" for minute in range(MAX_ROUTINE_CRONS + 1)],
+            )
+    schedules.assert_not_awaited()
+
+
+async def test_enable_routine_refuses_a_cron_that_never_fires_before_any_job():
+    schedules = AsyncMock()
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.create_routine_schedules", schedules),
+    ):
+        with pytest.raises(ValueError, match="never fires"):
+            await enable_routine(
+                "user-1", None, "routine-1", crons=["0 9 * * *", "0 0 30 2 *"]
+            )
+    schedules.assert_not_awaited()
+
+
+async def test_enable_routine_schedules_each_distinct_cron_once():
+    schedules = AsyncMock(side_effect=_StopAfterScheduling)
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.create_routine_schedules", schedules),
+    ):
+        with pytest.raises(_StopAfterScheduling):
+            await enable_routine(
+                "user-1",
+                None,
+                "routine-1",
+                crons=["0 9 * * *", "0 9 * * *", "0 13 * * *", "0 9 * * *"],
+            )
+    assert schedules.await_args.kwargs["crons"] == ["0 9 * * *", "0 13 * * *"]
+
+
+async def test_enable_routine_schedules_a_repeated_spread_cron_once():
+    schedules = AsyncMock(side_effect=_StopAfterScheduling)
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=_row())),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.create_routine_schedules", schedules),
+    ):
+        with pytest.raises(_StopAfterScheduling):
+            await enable_routine(
+                "user-1", None, "routine-1", crons=["H 9 * * 1", "H 9 * * 1"]
+            )
+    assert len(schedules.await_args.kwargs["crons"]) == 1
+
+
+async def test_enable_routine_names_the_jobs_its_new_times_replace():
+    # The replacements are created before the old jobs are deleted, so without
+    # this the owner would be at the schedule limit against itself.
+    row = _row()
+    row.scheduleIds = ["old-1", "old-2"]
+    schedules = AsyncMock(side_effect=_StopAfterScheduling)
+    with (
+        patch(f"{_ROUTINES}._owned_routine", AsyncMock(return_value=row)),
+        patch(f"{_ROUTINES}.get_user_by_id", AsyncMock(return_value=None)),
+        patch(f"{_ROUTINES}.create_routine_schedules", schedules),
+    ):
+        with pytest.raises(_StopAfterScheduling):
+            await enable_routine(
+                "user-1", None, "routine-1", crons=["0 9 * * *"], permissions=_LIMITS
+            )
+    assert schedules.await_args.kwargs["replaces"] == ["old-1", "old-2"]
+    # And the filter of the turn switching it on, which its jobs fire under.
+    assert schedules.await_args.kwargs["permissions"] == _LIMITS
+
+
+_ROUTINES = "backend.api.features.experts.routines"
+
+
+_LIMITS = CopilotPermissions(tools=["web_fetch"], tools_exclude=False)
+_OWN = CopilotPermissions(tools=["bash_exec"])
+
+
+@pytest.mark.parametrize(
+    "passed, expected",
+    [(None, _LIMITS), (_OWN, _OWN)],
+    ids=["new-cadence", "new-filter"],
+)
+async def test_new_times_for_a_routine_keep_the_filter_its_jobs_ran_under(
+    passed, expected
+):
+    """A new cadence replaces the jobs, and the filter they were set under goes
+    with them unless the turn making the change has its own."""
+    old = CopilotTurnJobInfo(
+        user_id="user-1",
+        message="Check in",
+        routine_id="routine-1",
+        permissions=_LIMITS,
+        id="old-1",
+        name="Pulse",
+        next_run_time="",
+    )
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[old])
+    scheduler.add_copilot_turn_schedule = AsyncMock(return_value=MagicMock(id="new-1"))
+    with patch(
+        "backend.api.features.experts.routine_jobs.get_scheduler_client",
+        return_value=scheduler,
+    ):
+        await create_routine_schedules(
+            user_id="user-1",
+            expert_id=None,
+            row=_row(),
+            prompt="Check in",
+            crons=["0 9 * * 1"],
+            run_at=None,
+            session_id=None,
+            user_timezone="UTC",
+            replaces=["old-1"],
+            permissions=passed,
+        )
+    stored = scheduler.add_copilot_turn_schedule.await_args.kwargs["permissions"]
+    assert stored == expected
+
+
+class _StopAfterScheduling(Exception):
+    pass
+
+
+def _row() -> MagicMock:
+    return MagicMock(
+        prompt="Check in",
+        asks=[],
+        customizedAt=None,
+        crons=[],
+        runAt=None,
+        key=None,
+        id="routine-1",
+        title="Pulse",
+        sessionMode=prisma.enums.ExpertRoutineSession.FRESH,
+        sessionId=None,
+    )

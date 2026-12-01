@@ -29,15 +29,16 @@ export function SupportOffer({
         <span className="flex size-7 items-center justify-center rounded-lg bg-surface text-foreground-secondary ring-1 ring-border-base">
           <Icon icon={ready ? SparklesIcon : Message01Icon} size={17} />
         </span>
-        <Text variant="small-medium" tone="secondary">
+        <Text variant="small" weight="medium" tone="secondary">
           {eyebrow}
         </Text>
       </div>
       <Text
         variant="h4"
         as="h2"
-        // oxlint-disable-next-line design-system/no-restyle -- the plan title is set tight on a 32px line; no Text variant has it
-        className="mt-4 mb-3 leading-8 tracking-display"
+        tracking="display"
+        // oxlint-disable-next-line design-system/no-restyle -- the plan title sits on a 32px line; no Text variant has it
+        className="mt-4 mb-3 leading-8"
       >
         {title}
       </Text>

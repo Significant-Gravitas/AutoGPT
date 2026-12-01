@@ -3,7 +3,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import {
   ArrowRight01Icon,
   CreditCardIcon,
@@ -35,7 +35,7 @@ export function WalletCompactPanel({
   onOpenExplainer,
   onNavigate,
 }: Props) {
-  const isPaymentEnabled = useGetFlag(Flag.ENABLE_PLATFORM_PAYMENT);
+  const { isPaymentEnabled } = usePlatformPayment();
   const creditsHeadingID = useId();
   const { data: trial } = useTrialStatus();
 
@@ -53,16 +53,13 @@ export function WalletCompactPanel({
           <Text
             as="h2"
             id={creditsHeadingID}
-            variant="large-medium"
+            variant="large"
+            weight="medium"
             tone="primary"
           >
             Automation credits
           </Text>
-          <Text
-            variant="large-semibold"
-            tone="primary"
-            className="tabular-nums"
-          >
+          <Text variant="large" weight="semibold" tone="primary" tabular>
             {formattedCredits}
           </Text>
         </div>
@@ -85,6 +82,7 @@ export function WalletCompactPanel({
           type="button"
           variant="ghost"
           size="xs"
+          shape="sharp"
           leadingIcon={InformationCircleIcon}
           onClick={onOpenExplainer}
         >
@@ -95,6 +93,7 @@ export function WalletCompactPanel({
           href="/settings/billing"
           variant="ghost"
           size="xs"
+          shape="sharp"
           rightIcon={<Icon icon={ArrowRight01Icon} size={14} aria-hidden />}
           onClick={onNavigate}
         >

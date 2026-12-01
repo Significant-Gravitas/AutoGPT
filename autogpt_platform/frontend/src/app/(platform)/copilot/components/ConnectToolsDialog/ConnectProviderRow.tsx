@@ -63,7 +63,8 @@ export function ConnectProviderRow({
         <span className="flex min-w-0 items-center gap-1.5">
           <Text
             tone="emphasis"
-            variant="body-medium"
+            variant="body"
+            weight="medium"
             as="span"
             className="truncate"
           >
@@ -75,16 +76,18 @@ export function ConnectProviderRow({
             <Icon
               icon={CheckmarkCircle02Icon}
               size={15}
-              className="shrink-0 text-success"
+              tone="success"
+              className="shrink-0"
             />
           )}
         </span>
         {description && (
           <Text
             variant="small"
+            leading="4"
             as="span"
             tone="muted"
-            className="truncate leading-4"
+            className="truncate"
           >
             {description}
           </Text>

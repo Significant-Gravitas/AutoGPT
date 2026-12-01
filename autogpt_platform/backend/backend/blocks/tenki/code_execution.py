@@ -3,8 +3,8 @@ import logging
 import time
 import uuid
 
+from luxor_ai import AsyncClient, AsyncSandbox, CommandResult
 from pydantic import BaseModel
-from tenki import AsyncClient, AsyncSandbox, CommandResult
 
 from backend.sdk import (
     APIKeyCredentials,
@@ -54,10 +54,10 @@ class SandboxExecution(BaseModel):
 class TenkiRunCodeBlock(Block):
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = tenki.credentials_field(
-            description="Tenki API key from https://app.tenki.cloud"
+            description="Luxor API key from https://luxor.ai"
         )
         command: str = SchemaField(
-            description="Shell command to run in a fresh Tenki sandbox",
+            description="Shell command to run in a fresh Luxor sandbox",
             placeholder="python3 -c \"print('hello from Tenki')\"",
             min_length=1,
         )
@@ -107,7 +107,7 @@ class TenkiRunCodeBlock(Block):
         super().__init__(
             id="327a0cac-3947-4d90-a32c-66509bf156c4",
             description=(
-                "Run a shell command in a fresh Tenki cloud sandbox. The sandbox "
+                "Run a shell command in a fresh Luxor cloud sandbox. The sandbox "
                 "is always terminated after the command finishes or fails."
             ),
             categories={BlockCategory.DEVELOPER_TOOLS},

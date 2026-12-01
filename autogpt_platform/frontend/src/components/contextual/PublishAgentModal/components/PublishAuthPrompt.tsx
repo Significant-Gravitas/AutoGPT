@@ -9,19 +9,16 @@ export const PublishAuthPrompt = () => {
     <div>
       <div className="mx-auto inline-flex h-[370px] w-full flex-col items-center justify-center gap-6 px-4 py-5 sm:px-6">
         <div className="flex flex-col items-center gap-4 text-center">
-          <Text variant="h3-semibold">Share your AI creations</Text>
+          <Text variant="h3" weight="semibold">
+            Share your AI creations
+          </Text>
           <Text variant="lead" tone="secondary" className="max-w-[80%]">
             Log in or create an account to publish your workflows to the
             marketplace and join a community of creators
           </Text>
         </div>
         <div className="flex flex-col items-center gap-3 sm:flex-row">
-          <Button
-            onClick={() => router.push("/login")}
-            className="bg-action text-action-foreground hover:bg-action-hover"
-          >
-            Log in
-          </Button>
+          <Button onClick={() => router.push("/login")}>Log in</Button>
           <Button onClick={() => router.push("/signup")} variant="secondary">
             Create account
           </Button>

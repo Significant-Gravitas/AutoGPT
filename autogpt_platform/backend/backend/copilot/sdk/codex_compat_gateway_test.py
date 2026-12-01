@@ -3,12 +3,16 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import cast
 
+import httpx
 import pytest
 from aiohttp import ClientSession, ClientTimeout, web
+from openai import AuthenticationError
 
 from backend.copilot.pending_messages import PendingMessage, format_pending_as_followup
+from backend.copilot.provider_failure import ProviderFailureKind
 from backend.copilot.sdk import codex_compat_gateway
 from backend.copilot.sdk.codex_compat_gateway import (
     CodexAnthropicGateway,
@@ -80,6 +84,37 @@ class _FailingAgentSession(_FakeAgentSession):
         event_handler=None,
     ) -> CodexInvocationResult:
         raise self.error
+
+
+class _FailingOnTheRelaunchSession(_FakeAgentSession):
+    """A tool call, then an attempt that dies, then one that works."""
+
+    def __init__(self) -> None:
+        super().__init__(use_tool=True)
+
+    async def invoke(
+        self,
+        request,
+        dynamic_tools,
+        tool_handler,
+        event_handler=None,
+    ) -> CodexInvocationResult:
+        self.requests.append(request)
+        self.tools.append(dynamic_tools)
+        if len(self.requests) == 1:
+            self.tool_result = await tool_handler(
+                CodexDynamicToolCall(
+                    thread_id="thread-1",
+                    turn_id="turn-1",
+                    call_id="call-1",
+                    tool=dynamic_tools[0].name,
+                    arguments={"query": "status"},
+                )
+            )
+            return _result("done")
+        if len(self.requests) == 2:
+            raise RuntimeError("codex transport blew up")
+        return _result("recovered")
 
 
 class _FinalWithoutDeltaSession:
@@ -199,7 +234,9 @@ def _result(text: str) -> CodexInvocationResult:
 
 
 def _lease() -> CredentialLease:
-    return cast(CredentialLease, object())
+    # A failure names the account it spent, as a real lease carries.
+    credentials = SimpleNamespace(id="codex-test-credential")
+    return cast(CredentialLease, SimpleNamespace(credentials=credentials))
 
 
 def _headers(gateway: CodexAnthropicGateway) -> dict[str, str]:
@@ -862,7 +899,15 @@ async def test_duplicate_tool_result_request_is_claimed_once_without_new_turn() 
 
 
 @pytest.mark.asyncio
-async def test_completed_tool_result_cannot_start_a_new_conversation() -> None:
+async def test_a_relaunched_attempt_starts_a_new_conversation() -> None:
+    """What a building-mode relaunch sends after the model used some tools.
+
+    The service interrupts the CLI and resumes the same session with the
+    guide added, so the replayed request carries results the abandoned
+    conversation already consumed, plus the continuation message -- which no
+    claim fingerprint can match. Refusing it killed the whole turn and sent
+    the refusal to the user as the reply (SECRT-3333).
+    """
     agent_session = _FakeAgentSession(use_tool=True)
     transport = _FakeTransport(agent_session)
     async with CodexAnthropicGateway(
@@ -876,34 +921,213 @@ async def test_completed_tool_result_cannot_start_a_new_conversation() -> None:
                 headers=_headers(gateway),
                 json=_tool_request("run"),
             )
-            gateway_call_id = _tool_use_id(await first.json())
-            continuation = _tool_result_request(gateway_call_id, "one result")
-            completed = await client.post(
+            abandoned_call_id = _tool_use_id(await first.json())
+            answered = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_result_request(abandoned_call_id, "one result"),
+            )
+            assert answered.status == 200
+            await answered.read()
+
+            relaunch = _tool_result_request(abandoned_call_id, "one result")
+            relaunch_messages = relaunch["messages"]
+            assert isinstance(relaunch_messages, list)
+            replayed_result = relaunch_messages[0]
+            relaunch_messages.append(
+                {"role": "user", "content": "Building mode is now active"}
+            )
+            # Every request carries the tool list, this one included: it is
+            # the one that has to open a conversation of its own.
+            relaunch["tools"] = _tool_request("run")["tools"]
+            resumed = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=relaunch,
+            )
+            assert resumed.status == 200
+            resumed_call_id = _tool_use_id(await resumed.json())
+
+            # The resumed session replays the abandoned result alongside the
+            # new one on every later round, so they must not refuse it either.
+            continuation = _tool_result_request(resumed_call_id, "second result")
+            continuation_messages = continuation["messages"]
+            assert isinstance(continuation_messages, list)
+            continuation_messages.insert(0, replayed_result)
+            continued = await client.post(
                 f"{gateway.base_url}/v1/messages",
                 headers=_headers(gateway),
                 json=continuation,
             )
-            assert completed.status == 200
-            await completed.read()
+            assert continued.status == 200
+            await continued.read()
 
-            replay = _tool_result_request(gateway_call_id, "one result")
-            replay_messages = replay["messages"]
-            assert isinstance(replay_messages, list)
-            replay_messages.insert(
-                0,
-                {"role": "user", "content": "different request fingerprint"},
-            )
-            duplicate = await client.post(
+    assert resumed_call_id != abandoned_call_id
+    assert len(agent_session.requests) == 2
+    assert "Building mode is now active" in agent_session.requests[1].prompt
+    assert agent_session.tool_result == CodexDynamicToolResult(
+        content="second result",
+        success=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_resent_relaunch_is_replayed_without_a_second_invocation() -> None:
+    """A relaunch is resent verbatim like any other request, and costs quota.
+
+    Nothing claimable is left behind a relaunch, so its fingerprint is the
+    only thing that can answer its own resend: unregistered, every CLI retry
+    opens another Codex invocation and leaves it waiting on tools.
+    """
+    agent_session = _FakeAgentSession(use_tool=True)
+    transport = _FakeTransport(agent_session)
+    async with CodexAnthropicGateway(
+        credential_lease=_lease(),
+        model="gpt-5.6-terra",
+        transport=transport,
+    ) as gateway:
+        async with ClientSession() as client:
+            first = await client.post(
                 f"{gateway.base_url}/v1/messages",
                 headers=_headers(gateway),
-                json=replay,
+                json=_tool_request("run"),
             )
-            duplicate_payload = await duplicate.json()
+            abandoned_call_id = _tool_use_id(await first.json())
+            answered = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_result_request(abandoned_call_id, "one result"),
+            )
+            assert answered.status == 200
+            await answered.read()
 
-    assert duplicate.status == 409
-    assert duplicate_payload["error"]["message"] == (
-        "This tool-result request refers to a completed model call"
-    )
+            relaunch = _tool_result_request(abandoned_call_id, "one result")
+            relaunch_messages = relaunch["messages"]
+            assert isinstance(relaunch_messages, list)
+            relaunch_messages.append(
+                {"role": "user", "content": "Building mode is now active"}
+            )
+            relaunch["tools"] = _tool_request("run")["tools"]
+            resumed = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=relaunch,
+            )
+            assert resumed.status == 200
+            resumed_body = await resumed.json()
+
+            # What the CLI sends when it times out or disconnects waiting on
+            # the relaunch: the same bytes again.
+            resent = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=relaunch,
+            )
+            assert resent.status == 200
+            resent_body = await resent.json()
+
+    assert resent_body == resumed_body
+    assert gateway.last_refusal is None
+    assert len(agent_session.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_failed_relaunch_opens_a_new_attempt() -> None:
+    """A relaunch that dies leaves nothing to replay, so its retry must run.
+
+    Holding the fingerprint past a failure would answer the CLI's retry with
+    409 "already accepted" -- the refusal that killed the turn in SECRT-3333,
+    reintroduced one layer down.
+    """
+    agent_session = _FailingOnTheRelaunchSession()
+    transport = _FakeTransport(agent_session)
+    async with CodexAnthropicGateway(
+        credential_lease=_lease(),
+        model="gpt-5.6-terra",
+        transport=transport,
+    ) as gateway:
+        async with ClientSession() as client:
+            first = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_request("run"),
+            )
+            abandoned_call_id = _tool_use_id(await first.json())
+            answered = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_result_request(abandoned_call_id, "one result"),
+            )
+            assert answered.status == 200
+            await answered.read()
+
+            relaunch = _tool_result_request(abandoned_call_id, "one result")
+            relaunch_messages = relaunch["messages"]
+            assert isinstance(relaunch_messages, list)
+            relaunch_messages.append(
+                {"role": "user", "content": "Building mode is now active"}
+            )
+            relaunch["tools"] = _tool_request("run")["tools"]
+            failed = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=relaunch,
+            )
+            assert failed.status >= 500
+            await failed.read()
+
+            retried = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=relaunch,
+            )
+            assert retried.status == 200
+            recovered = await retried.json()
+
+    assert recovered["content"][0]["text"] == "recovered"
+    assert len(agent_session.requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_two_results_for_one_call_are_refused_and_remembered() -> None:
+    """The guard a relaunch must not cost: one call, one answer.
+
+    ``last_refusal`` is how the service layer tells our own 4xx, which the
+    CLI reports as an assistant-message error, from the model's answer.
+    """
+    agent_session = _FakeAgentSession(use_tool=True)
+    transport = _FakeTransport(agent_session)
+    async with CodexAnthropicGateway(
+        credential_lease=_lease(),
+        model="gpt-5.6-terra",
+        transport=transport,
+    ) as gateway:
+        assert gateway.last_refusal is None
+        async with ClientSession() as client:
+            first = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_request("run"),
+            )
+            gateway_call_id = _tool_use_id(await first.json())
+            answered = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_result_request(gateway_call_id, "one result"),
+            )
+            assert answered.status == 200
+            await answered.read()
+
+            conflicting = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_result_request(gateway_call_id, "another result"),
+            )
+            refused = await conflicting.json()
+
+    assert conflicting.status == 409
+    assert refused["error"]["message"].startswith("Conflicting result for tool_use_id")
+    assert gateway.last_refusal == refused["error"]["message"]
     assert len(agent_session.requests) == 1
 
 
@@ -1015,6 +1239,88 @@ async def test_identical_tool_result_retry_replays_the_streamed_response() -> No
     assert retried.status == 200
     assert retried_body == accepted_body
     assert retried.headers["Content-Type"] == accepted.headers["Content-Type"]
+    assert len(agent_session.requests) == 1
+
+
+class _TextThenSignedOutSession(_FakeAgentSession):
+    """A tool call, then some text, then ChatGPT refusing an expired login."""
+
+    def __init__(self) -> None:
+        super().__init__(use_tool=True)
+
+    async def invoke(
+        self,
+        request,
+        dynamic_tools,
+        tool_handler,
+        event_handler=None,
+    ) -> CodexInvocationResult:
+        self.requests.append(request)
+        self.tools.append(dynamic_tools)
+        self.tool_result = await tool_handler(
+            CodexDynamicToolCall(
+                thread_id="thread-1",
+                turn_id="turn-1",
+                call_id="call-1",
+                tool=dynamic_tools[0].name,
+                arguments={"query": "status"},
+            )
+        )
+        if event_handler is not None:
+            await event_handler(CodexStreamEvent(type="text_delta", delta="partial"))
+        refused = httpx.Request("POST", "https://chatgpt.test/responses")
+        raise AuthenticationError(
+            "Error code: 401",
+            response=httpx.Response(401, request=refused),
+            body=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_error_stream_keeps_the_failure_it_named() -> None:
+    # The CLI resends a tool-result request it gave up waiting on, and gets
+    # the cached answer. That answer failed after some text, so the turn must
+    # still stop on the failure it named, not on nothing.
+    agent_session = _TextThenSignedOutSession()
+    transport = _FakeTransport(agent_session)
+    async with CodexAnthropicGateway(
+        credential_lease=_lease(),
+        model="gpt-5.6-terra",
+        transport=transport,
+    ) as gateway:
+        async with ClientSession() as client:
+            first = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_request("run", stream=True),
+            )
+            gateway_call_id = _streamed_tool_use_id(_events(await first.text()))
+            continuation = _tool_result_request(
+                gateway_call_id,
+                "one result",
+                stream=True,
+            )
+            accepted = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=continuation,
+            )
+            accepted_body = await accepted.read()
+            named = gateway.last_failure
+            retried = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=continuation,
+            )
+            retried_body = await retried.read()
+            replayed = gateway.last_failure
+
+    assert named is not None
+    assert named.kind is ProviderFailureKind.AUTH_EXPIRED
+    assert retried_body == accepted_body
+    assert b"partial" in retried_body
+    assert replayed is not None
+    assert replayed.kind is ProviderFailureKind.AUTH_EXPIRED
     assert len(agent_session.requests) == 1
 
 

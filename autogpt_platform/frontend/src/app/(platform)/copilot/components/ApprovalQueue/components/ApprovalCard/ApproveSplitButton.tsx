@@ -80,17 +80,17 @@ export function ApproveSplitButton({
                 onSelect={() => onApprove(rule, scope)}
                 className="flex flex-col items-start gap-0.5 py-2"
               >
-                <Text variant="body-tight" as="span" tone="primary">
+                <Text variant="body" leading="5" as="span" tone="primary">
                   {title}
                 </Text>
-                <Text variant="small-tight" as="span" tone="muted">
+                <Text variant="small" leading="4" as="span" tone="muted">
                   {detail}
                 </Text>
               </DropdownMenuItem>
             );
           })}
           <DropdownMenuSeparator />
-          <DropdownMenuLabel className="text-xs font-normal text-foreground-tertiary">
+          <DropdownMenuLabel className="text-caption font-normal text-foreground-tertiary">
             Applies to
           </DropdownMenuLabel>
           <DropdownMenuRadioGroup
@@ -103,7 +103,7 @@ export function ApproveSplitButton({
                 value={option}
                 // Picking a scope keeps the menu open so the action can follow.
                 onSelect={(event) => event.preventDefault()}
-                className="text-sm text-foreground-strong"
+                className="text-body text-foreground-strong"
               >
                 {scopeLabel(option, who)}
               </DropdownMenuRadioItem>

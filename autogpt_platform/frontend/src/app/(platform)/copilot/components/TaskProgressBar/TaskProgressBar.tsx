@@ -3,7 +3,6 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { memo, useState } from "react";
-import { EASE_OUT } from "./animations";
 import { StatusIcon } from "./components/StatusIcon/StatusIcon";
 import { TaskRow } from "./components/TaskRow/TaskRow";
 import {
@@ -20,6 +19,7 @@ import {
   CheckmarkBadge01Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { duration, ease } from "@/components/styles/motion";
 
 // BlurText-style swap for the collapsed header's cycling current task only.
 const BLUR_SWAP = {
@@ -28,13 +28,17 @@ const BLUR_SWAP = {
     filter: ["blur(10px)", "blur(4px)", "blur(0px)"],
     opacity: [0, 0.6, 1],
     y: [-10, 3, 0],
-    transition: { duration: 0.22, times: [0, 0.5, 1], ease: EASE_OUT },
+    transition: { duration: duration.base, times: [0, 0.5, 1], ease: ease.out },
   },
   exit: {
     filter: ["blur(0px)", "blur(4px)", "blur(10px)"],
     opacity: [1, 0.6, 0],
     y: [0, 4, 10],
-    transition: { duration: 0.14, times: [0, 0.5, 1], ease: EASE_OUT },
+    transition: {
+      duration: duration.instant,
+      times: [0, 0.5, 1],
+      ease: ease.out,
+    },
   },
 };
 
@@ -68,13 +72,10 @@ export const TaskProgressBar = memo(function TaskProgressBar({
 
   const reveal = reduceMotion
     ? { duration: 0 }
-    : { duration: 0.22, ease: EASE_OUT };
+    : { duration: duration.base, ease: ease.out };
 
   return (
-    <div
-      // oxlint-disable-next-line design-system/no-arbitrary-values -- inset highlight of the tab that joins the composer; no shadow token has it
-      className="mx-auto w-[95%] overflow-hidden rounded-t-3xl border border-b-0 border-border-base bg-surface-hover shadow-[inset_0_1px_0_0_rgba(255,255,255,0.9),inset_0_5px_6px_-4px_rgba(255,255,255,0.7)]"
-    >
+    <div className="mx-auto w-[95%] overflow-hidden rounded-t-3xl border border-b-0 border-border-base bg-surface-hover shadow-sheen">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
@@ -87,12 +88,15 @@ export const TaskProgressBar = memo(function TaskProgressBar({
               <Icon
                 icon={CheckmarkBadge01Icon}
                 size={22}
-                className="flex-shrink-0 text-success"
+                tone="success"
+                className="flex-shrink-0"
               />
               <Text
+                variant="body"
+                weight="medium"
+                leading="5"
                 tone="emphasis"
-                variant="body-medium"
-                className="min-w-0 flex-1 truncate text-sm"
+                className="min-w-0 flex-1 truncate"
               >
                 All tasks complete
               </Text>
@@ -108,9 +112,11 @@ export const TaskProgressBar = memo(function TaskProgressBar({
                   status={toDisplayStatus(current.status, isStreaming)}
                 />
                 <Text
+                  variant="body"
+                  weight="medium"
+                  leading="5"
                   tone="emphasis"
-                  variant="body-medium"
-                  className="min-w-0 flex-1 truncate text-sm"
+                  className="min-w-0 flex-1 truncate"
                 >
                   {toDisplayStatus(current.status, isStreaming) === "stopped"
                     ? current.content
@@ -123,12 +129,15 @@ export const TaskProgressBar = memo(function TaskProgressBar({
               <Icon
                 icon={CheckListIcon}
                 size={16}
-                className="flex-shrink-0 text-foreground-tertiary"
+                tone="muted"
+                className="flex-shrink-0"
               />
               <Text
+                variant="body"
+                weight="medium"
+                leading="5"
                 tone="emphasis"
-                variant="body-medium"
-                className="min-w-0 flex-1 text-sm"
+                className="min-w-0 flex-1"
               >
                 Task Progress
               </Text>
@@ -137,17 +146,21 @@ export const TaskProgressBar = memo(function TaskProgressBar({
         </div>
 
         <Text
-          variant="body-tight"
+          variant="body"
+          leading="5"
           as="span"
           tone="primary"
-          className="flex-shrink-0 tabular-nums"
+          tabular
+          className="flex-shrink-0"
         >
           {allDone ? todos.length : currentIndex + 1}/{todos.length}
         </Text>
         <motion.span
           animate={{ rotate: expanded ? 180 : 0 }}
           transition={
-            reduceMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_OUT }
+            reduceMotion
+              ? { duration: 0 }
+              : { duration: duration.base, ease: ease.out }
           }
           className="flex-shrink-0 text-foreground-subtle"
         >

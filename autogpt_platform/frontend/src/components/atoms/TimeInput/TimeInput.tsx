@@ -95,19 +95,24 @@ export const TimeInput: React.FC<TimeInputProps> = ({
       className={cn("relative mb-6", wrapperClassName)}
     >
       {input}
-      <Text
-        data-slot="time-input-error"
-        variant="small-medium"
-        as="span"
-        tone="error"
+      <span
         className={cn(
           "absolute top-full left-0 mt-1 transition-opacity duration-200",
           error ? "opacity-100" : "opacity-0",
         )}
       >
-        {error || " "}{" "}
-        {/* Always render with space to maintain consistent height calculation */}
-      </Text>
+        <Text
+          data-slot="time-input-error"
+          variant="small"
+          weight="medium"
+          as="span"
+          tone="error"
+          className="block"
+        >
+          {error || " "}{" "}
+          {/* Always render with space to maintain consistent height calculation */}
+        </Text>
+      </span>
     </div>
   );
 
@@ -119,7 +124,12 @@ export const TimeInput: React.FC<TimeInputProps> = ({
         data-slot="time-input-header"
         className="flex items-center justify-between"
       >
-        <Text data-slot="time-input-label" variant="body-medium" as="span">
+        <Text
+          data-slot="time-input-label"
+          variant="body"
+          weight="medium"
+          as="span"
+        >
           {label}
         </Text>
         {hint ? (

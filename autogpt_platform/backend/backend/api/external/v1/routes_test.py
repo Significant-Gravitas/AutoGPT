@@ -24,8 +24,8 @@ client = fastapi.testclient.TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def setup_auth(test_user_id):
-    """Override require_auth to return a synthetic API-key principal with all scopes."""
+def setup_auth(test_user_id, v1_counter):
+    """Give each case an authenticated principal and a fresh quota counter."""
 
     async def fake_require_auth() -> APIAuthorizationInfo:
         return APIAuthorizationInfo(
@@ -66,6 +66,15 @@ def _stub_block(
 
     block.execute = _execute
     return block
+
+
+@pytest.fixture(autouse=True)
+def stub_personal_org(monkeypatch: pytest.MonkeyPatch):
+    """The principal names no organization, so it acts in its owner's personal one."""
+    monkeypatch.setattr(
+        "backend.api.external.middleware.get_user_default_team",
+        AsyncMock(return_value=("personal-org", "personal-team")),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -272,8 +281,11 @@ def test_disabled_block_still_403(monkeypatch: pytest.MonkeyPatch):
 
 def test_registry_blocks_needing_a_workflow_are_refused(
     monkeypatch: pytest.MonkeyPatch,
+    v1_counter: AsyncMock,
 ):
-    """The registry's own blocks are refused before they are charged or run."""
+    """Check graph-only blocks before charging or running, independent of quota."""
+    v1_counter.side_effect = None
+    v1_counter.return_value = 1
     ran: list[str] = []
 
     async def _record_run(self, _data, **_kwargs):
@@ -354,6 +366,7 @@ def test_execute_graph_paywall_error_propagates_not_400(
         "add_graph_execution",
         AsyncMock(side_effect=UserPaywalledError("subscription required")),
     )
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
 
     with pytest.raises(UserPaywalledError):
         client.post(
@@ -370,6 +383,7 @@ def test_execute_graph_other_errors_still_return_400(monkeypatch: pytest.MonkeyP
         "add_graph_execution",
         AsyncMock(side_effect=ValueError("graph missing")),
     )
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
 
     response = client.post(
         "/graphs/00000000-0000-0000-0000-000000000001/execute/1",
@@ -399,6 +413,7 @@ def test_execute_graph_uses_key_org_not_user_default(
     app.dependency_overrides[require_auth] = fake_require_auth
 
     monkeypatch.setattr(routes_mod, "enforce_payment_paywall", AsyncMock())
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
     captured: dict = {}
 
     async def fake_add(**kwargs):
@@ -409,7 +424,7 @@ def test_execute_graph_uses_key_org_not_user_default(
     # If the key-org path is honored, the user-default resolver is never hit.
     default_team = AsyncMock(return_value=("personal-org", "personal-team"))
     monkeypatch.setattr(
-        "backend.api.features.orgs.db.get_user_default_team", default_team
+        "backend.api.external.middleware.get_user_default_team", default_team
     )
 
     response = client.post(
@@ -442,6 +457,7 @@ def test_execute_graph_honors_key_team_restriction(
     app.dependency_overrides[require_auth] = fake_require_auth
 
     monkeypatch.setattr(routes_mod, "enforce_payment_paywall", AsyncMock())
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
     captured: dict = {}
 
     async def fake_add(**kwargs):

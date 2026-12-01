@@ -57,7 +57,7 @@ export function StatusPill({ status, className }: StatusPillProps) {
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-caption-sm leading-inherit font-medium",
+        "inline-flex shrink-0 items-center gap-1 rounded-pill px-2 py-0.5 text-caption-sm leading-inherit font-medium",
         STATUS_STYLES[normalized] ??
           "bg-surface-hover text-foreground-tertiary",
         className,
@@ -78,17 +78,21 @@ export function StatusCard({ label, ok }: StatusCardProps) {
         <Icon
           icon={CheckmarkCircle02Icon}
           size={16}
-          className="shrink-0 text-success"
+          tone="success"
+          className="shrink-0"
         />
       ) : (
         <Icon
           icon={CancelCircleIcon}
           size={16}
-          className="shrink-0 text-error"
+          tone="error"
+          className="shrink-0"
         />
       )}
       <Text
-        variant="body-sm-medium-inherit"
+        variant="body-sm"
+        weight="medium"
+        leading="inherit"
         tone="body"
         className="min-w-0 truncate"
       >
@@ -101,11 +105,12 @@ export function StatusCard({ label, ok }: StatusCardProps) {
 export function StatCard({ value, label }: StatCardProps) {
   return (
     <div className={`${CARD} ${HALF} flex items-baseline gap-2 p-2.5`}>
-      <span className="text-lg leading-none font-semibold text-foreground-emphasis">
+      <span className="text-lead leading-none font-semibold text-foreground-emphasis">
         {value.toLocaleString()}
       </span>
       <Text
-        variant="small-tight"
+        variant="small"
+        leading="4"
         as="span"
         tone="muted"
         className="min-w-0 truncate"
@@ -126,7 +131,7 @@ export function ChipList({ label, items }: ChipListProps) {
         {Array.from(new Set(items)).map((item) => (
           <span
             key={item}
-            className="max-w-full truncate rounded-full bg-surface-hover px-2 py-0.5 text-xs text-foreground-secondary"
+            className="max-w-full truncate rounded-pill bg-surface-hover px-2 py-0.5 text-caption text-foreground-secondary"
           >
             {item}
           </span>
@@ -149,27 +154,26 @@ export function LinkCard({ url, title, meta, secret }: LinkCardProps) {
       )}
     >
       <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-hover">
-        <Icon
-          icon={GlobeIcon}
-          size={15}
-          className="shrink-0 text-foreground-subtle"
-        />
+        <Icon icon={GlobeIcon} size={15} tone="subtle" className="shrink-0" />
       </div>
       <div className="min-w-0 flex-1">
         <Text
-          variant="body-sm-medium-inherit"
+          variant="body-sm"
+          weight="medium"
+          leading="inherit"
           tone="emphasis"
           className="truncate"
         >
           {title ?? domain}
         </Text>
-        <Text variant="small-tight" tone="muted" className="truncate">
+        <Text variant="small" leading="4" tone="muted" className="truncate">
           {title ? domain : url}
         </Text>
       </div>
       {meta && (
         <Text
-          variant="small-tight"
+          variant="small"
+          leading="4"
           as="span"
           tone="subtle"
           className="shrink-0"
@@ -182,7 +186,7 @@ export function LinkCard({ url, title, meta, secret }: LinkCardProps) {
         target="_blank"
         rel="noreferrer"
         aria-label="Open link"
-        className="shrink-0 rounded-full p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
+        className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
       >
         <Icon icon={LinkSquare01Icon} size={14} />
       </Link>

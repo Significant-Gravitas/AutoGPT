@@ -30,6 +30,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
 export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
+  const outputsLabel = "Workflow Outputs";
   const hasOutputs = useGraphStore(useShallow((state) => state.hasOutputs));
   const nodes = useNodeStore(useShallow((state) => state.nodes));
 
@@ -96,6 +97,8 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
               <Button
                 variant="outline"
                 size="icon"
+                aria-label={outputsLabel}
+                withTooltip={false}
                 data-id="agent-outputs-button"
                 disabled={!flowID || !hasOutputs()}
               >
@@ -104,7 +107,7 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             </SheetTrigger>
           </TooltipTrigger>
           <TooltipContent>
-            <p>Workflow Outputs</p>
+            <p>{outputsLabel}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -114,7 +117,8 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             <div>
               <SheetTitle>
                 <Text
-                  variant="lead-semibold"
+                  variant="lead"
+                  weight="semibold"
                   as="span"
                   tone="inherit"
                   className="block"
@@ -122,17 +126,21 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                   Run Outputs
                 </Text>
               </SheetTitle>
-              <SheetDescription className="mt-1 text-muted-foreground">
+              <SheetDescription className="mt-1">
                 <span className="inline-flex items-center gap-1.5">
-                  <Text
-                    variant="small-medium-tight"
-                    as="span"
-                    // oxlint-disable-next-line design-system/no-raw-colors -- mustard yellow has no role; the warning roles are amber, deferred until approved
-                    className="rounded-md bg-yellow-100 px-2 py-0.5 text-yellow-800"
-                  >
-                    Beta
-                  </Text>
-                  <Text variant="body-tight" as="span" tone="inherit">
+                  <span className="rounded-md bg-yellow/30 px-2 py-0.5 text-yellow-foreground">
+                    <Text
+                      variant="small"
+                      weight="medium"
+                      leading="4"
+                      as="span"
+                      tone="inherit"
+                      className="block"
+                    >
+                      Beta
+                    </Text>
+                  </span>
+                  <Text variant="body" leading="5" as="span" tone="inherit">
                     This feature is in beta and may contain bugs
                   </Text>
                 </span>
@@ -150,7 +158,9 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                     <div>
                       <Label>
                         <Text
-                          variant="large-semibold-tight"
+                          variant="large"
+                          weight="semibold"
+                          leading="6"
                           as="span"
                           tone="inherit"
                         >
@@ -158,11 +168,13 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
                         </Text>
                       </Label>
                       {group.metadata.description && (
-                        <Label className="mt-1 block text-foreground-secondary">
+                        <Label className="mt-1 block">
                           <Text
-                            variant="body-medium-tight"
+                            variant="body"
+                            weight="medium"
+                            leading="5"
                             as="span"
-                            tone="inherit"
+                            tone="secondary"
                           >
                             {group.metadata.description}
                           </Text>

@@ -1,7 +1,6 @@
 import { Handle, Position } from "@xyflow/react";
 import { useEdgeStore } from "../../../stores/edgeStore";
 import { cleanUpHandleId } from "@/components/renderers/InputRenderer/helpers";
-import { cn } from "@/lib/utils";
 import { useNodeStore } from "../../../stores/nodeStore";
 import { CircleIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -34,10 +33,7 @@ const InputNodeHandle = ({
           icon={CircleIcon}
           size={16}
           fill={isInputConnected ? "currentColor" : "none"}
-          className={cn(
-            "text-handle opacity-100",
-            isInputBroken && "text-error",
-          )}
+          tone={isInputBroken ? "error" : "handle"}
         />
       </div>
     </Handle>
@@ -47,18 +43,12 @@ const InputNodeHandle = ({
 const OutputNodeHandle = ({
   field_name,
   nodeId,
-  hexColor,
   isBroken,
 }: {
   field_name: string;
   nodeId: string;
-  hexColor: string;
   isBroken: boolean;
 }) => {
-  const isOutputConnected = useEdgeStore((state) =>
-    state.isOutputConnected(nodeId, field_name),
-  );
-
   return (
     <Handle
       type={"source"}
@@ -71,8 +61,7 @@ const OutputNodeHandle = ({
         <Icon
           icon={CircleIcon}
           size={16}
-          color={isOutputConnected ? hexColor : "gray"}
-          className={cn("text-handle opacity-100", isBroken && "text-error")}
+          tone={isBroken ? "error" : "handle"}
         />
       </div>
     </Handle>

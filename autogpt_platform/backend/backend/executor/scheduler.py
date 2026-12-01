@@ -1,20 +1,32 @@
 import asyncio
 import concurrent.futures
+import copy
 import functools
 import hashlib
+import json
 import logging
 import os
-import re
+import sys
 import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, Protocol, Union
+from time import sleep
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Literal,
+    Optional,
+    Protocol,
+    Union,
+    cast,
+)
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -25,16 +37,27 @@ from apscheduler.events import (
     EVENT_JOB_MISSED,
 )
 from apscheduler.job import Job as JobObj
-from apscheduler.jobstores.base import JobLookupError
+from apscheduler.jobstores.base import ConflictingIdError, JobLookupError
 from apscheduler.jobstores.memory import MemoryJobStore
+from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from apscheduler.util import ZoneInfo
+from apscheduler.util import ZoneInfo, obj_to_ref
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import MetaData, create_engine, or_
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
+from pydantic.json_schema import SkipJsonSchema
+from sqlalchemy import MetaData, create_engine, inspect, or_, select
 
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.onboarding_dump.retention import (
@@ -43,19 +66,22 @@ from backend.api.features.onboarding_dump.retention import (
 )
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
 from backend.blocks import get_blocks
-from backend.copilot.active_turns import ConcurrentTurnLimitError
+from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
 from backend.copilot.at_reset import (
     AT_RESET_JOB_NAMES,
     AtResetKind,
+    FireVerdict,
     at_reset_schedule_id,
     fire_verdict,
     load_at_reset_chat,
 )
 from backend.copilot.at_reset_lock import at_reset_job_lock
+from backend.copilot.background_delivery import reconcile_background_subtasks
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.continuation import RESUMED_AT_RESET_NOTE
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.db import PaginatedMessages
+from backend.copilot.dream.community_sweep import rebuild_due_communities
 from backend.copilot.dream.deadline import bridge_timeout
 from backend.copilot.dream.scheduling import (
     COMMUNITY_REBUILD_JOB_PREFIX,
@@ -87,9 +113,23 @@ from backend.copilot.dream.scope_reconcile import (
 from backend.copilot.executor.utils import ScheduledTurnOrigin, schedule_turn
 from backend.copilot.graphiti.communities import rebuild_communities_for_user
 from backend.copilot.graphiti.scope import MemoryScope
-from backend.copilot.model import ChatSessionInfo, create_chat_session, get_chat_session
+from backend.copilot.limit_tracking import (
+    track_chat_blocked,
+    track_turn_cap,
+    track_turn_refusal,
+)
+from backend.copilot.model import (
+    ChatSessionInfo,
+    create_chat_session,
+    get_chat_session,
+    get_chat_session_metadata,
+)
 from backend.copilot.optimize_blocks import optimize_block_descriptions
-from backend.copilot.permissions import CopilotPermissions, routine_disabled_tools
+from backend.copilot.permissions import (
+    ALL_TOOL_NAMES,
+    CopilotPermissions,
+    routine_disabled_tools,
+)
 from backend.copilot.scheduled_chats.notices import (
     SkippedRun,
     post_notice,
@@ -99,17 +139,31 @@ from backend.copilot.scheduled_chats.notices import (
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
-from backend.data.db_accessors import experts_db
+from backend.data.api_activity import no_plan_report_enabled
+from backend.data.db_accessors import experts_db, orgs_db
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.memory_schedule import ScopeRunKind
 from backend.data.model import CredentialsMetaInput, GraphInput
 from backend.data.redis_client import get_redis_async
-from backend.data.schedule import normalize_schedule_name
-from backend.data.user import is_user_banned
-from backend.executor import schedule_events
+from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH, normalize_schedule_name
+from backend.data.user import is_user_refused
+from backend.executor import schedule_events, schedule_skips
 from backend.executor import utils as execution_utils
-from backend.executor.jobstore import WRITE_TIMEOUT, ResilientSQLAlchemyJobStore
+from backend.executor.jobstore import (
+    WRITE_TIMEOUT,
+    ResilientSQLAlchemyJobStore,
+    limited_reads,
+    stored_job,
+    write_job_if_unchanged,
+)
 from backend.executor.schedule_index import ScheduleIndex, ScheduleIndexEntry
+from backend.executor.schedule_skip_notice import (
+    NoticeState,
+    RunsSkipped,
+    SkippedRunsView,
+    skipped_runs_view,
+)
+from backend.executor.scheduler_shutdown import StopSafeBackgroundScheduler
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.monitoring import (
     flush_matured_alerts,
@@ -117,17 +171,23 @@ from backend.monitoring import (
     report_execution_accuracy_alerts,
     report_late_executions,
     report_orphaned_auth_identities,
+    report_stalled_account_erasures,
     send_due_briefings,
 )
 from backend.monitoring.instrumentation import SCHEDULER_JOBS
-from backend.util import product_analytics
+from backend.monitoring.no_plan_activity_monitor import report_no_plan_api_activity
+from backend.notifications.alert_causes import ScheduleSkippedAlertRef
+from backend.util import product_analytics, tracing
 from backend.util.clients import (
     get_database_manager_async_client,
     get_database_manager_client,
     get_scheduler_client,
 )
 from backend.util.cloud_storage import cleanup_expired_files_async
+from backend.util.cron import check_cron_fires, validate_cron
 from backend.util.exceptions import (
+    BlockDisabledError,
+    ConflictError,
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
     ExpertRunPausedError,
@@ -136,9 +196,11 @@ from backend.util.exceptions import (
     GraphValidationError,
     NotAuthorizedError,
     NotFoundError,
+    ScheduleLimitError,
     UserBannedError,
     UserPaywalledError,
 )
+from backend.util.json import dumps as json_dumps
 from backend.util.logging import PrefixFilter
 from backend.util.process import freeze_startup_heap
 from backend.util.retry import func_retry
@@ -183,6 +245,18 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+# A notice's write that loses its compare-and-set to another process's write
+# reads the job again and decides again, this many times in all.
+_RUNS_SKIPPED_WRITE_ATTEMPTS = 3
+# How long each statement of a notice's write (its two reads and the write)
+# may wait for a lock another transaction holds, or run, on PostgreSQL. It
+# holds this process's jobstore lock meanwhile, which every pause, resume,
+# edit and tick here waits on; a statement that waits this out raises, and
+# so ends the write. The send check's reads of the notices take it too.
+_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS = 5
+# How long the check of skipped-runs alerts waits on the database for the runs
+# their schedules started since: well inside the alert engine's own limit.
+_RUN_LOOKUP_TIMEOUT_SECONDS = 5
 # Dream / nightly / community-rebuild operations call into OpenRouter
 # with 50K-token prompts and FalkorDB-backed Leiden passes that
 # legitimately take >5 min. Match the dream lock's 30 min TTL so the
@@ -193,6 +267,9 @@ SCHEDULER_DREAM_OPERATION_TIMEOUT_SECONDS = 1800
 # The Stripe tier sweep pages through every active subscription, so it needs a
 # generous ceiling relative to the per-op default.
 STRIPE_RECONCILE_TIMEOUT_SECONDS = 1800  # 30 minutes
+# The trial last-call pass makes one Stripe round trip per due trial; give it
+# the same ceiling so a slow pass cannot overlap the next hourly one.
+TRIAL_LAST_CALL_TIMEOUT_SECONDS = 1800
 
 # The memory cron reconcile reads every registry row; it must finish well
 # inside its own interval (``scope_reconcile.RECONCILE_INTERVAL_MINUTES``).
@@ -205,6 +282,11 @@ MEMORY_CRON_LISTING_TIMEOUT_SECONDS = 60
 # transaction holds (``jobstore.WRITE_TIMEOUT``), failing only its scope.
 MEMORY_CRON_WRITE_TIMEOUT_SECONDS = 10
 _MEMORY_CRON_RECONCILE_JOB_ID = "reconcile_memory_scope_crons"
+# The hourly community sweep ends before its next run is due.
+COMMUNITY_SWEEP_TIMEOUT_SECONDS = 55 * 60
+_COMMUNITY_SWEEP_JOB_ID = "rebuild_due_communities"
+# Job ids read per query while the sweep removes the old per-scope crons.
+COMMUNITY_CRON_REMOVAL_BATCH = 1000
 
 
 def job_listener(event):
@@ -253,6 +335,11 @@ def reconcile_schedule_index():
         logger.warning("Schedule index reconcile skipped: scheduler not running")
         return
     _scheduler_instance._reconcile_schedule_index()
+
+
+def deliver_background_subtasks() -> None:
+    """Keep max_instances guarding the sweep until reconciliation finishes."""
+    run_async(reconcile_background_subtasks(), timeout=None)
 
 
 @func_retry
@@ -324,6 +411,7 @@ async def _execute_graph(**kwargs):
             trigger_ref=args.schedule_id,
             schedule_id=args.schedule_id,
         )
+        await schedule_skips.note_run_started(args)
         await db.increment_onboarding_runs(args.user_id)
         product_analytics.track_schedule_fired(
             user_id=args.user_id,
@@ -349,8 +437,19 @@ async def _execute_graph(**kwargs):
         await _handle_graph_not_available(e, args, start_time)
     except GraphNotInLibraryError as e:
         await _handle_graph_not_available(e, args, start_time)
-    except GraphValidationError:
-        await _handle_graph_validation_error(args)
+    except GraphValidationError as e:
+        if e.credentials_lookup_failed:
+            # The owner's keys couldn't be read, so none is known to be
+            # unusable: the run fails this attempt as any other error does,
+            # and the next tick tries again. Telling the owner to fix a key
+            # here would be wrong about one that works.
+            _log_failed_run(args, start_time, e)
+        else:
+            # A removed key or inputs that no longer pass: kept, like the
+            # skips below, and its owner is told once (#17245).
+            await schedule_skips.skip_invalid_run(args, e)
+    except BlockDisabledError as e:
+        await schedule_skips.skip_run_of_disabled_step(args, e)
     except ExpertRunPausedError as e:
         # Expected while an expert is paused (budget/archive): skip quietly;
         # the schedule stays registered for one-click resume.
@@ -378,11 +477,17 @@ async def _execute_graph(**kwargs):
             "expert unavailable"
         )
     except Exception as e:
-        elapsed = asyncio.get_event_loop().time() - start_time
-        logger.error(
-            f"Error executing graph {args.graph_id} after {elapsed:.2f}s: "
-            f"{type(e).__name__}: {e}"
-        )
+        _log_failed_run(args, start_time, e)
+
+
+def _log_failed_run(
+    args: "GraphExecutionJobArgs", start_time: float, error: Exception
+) -> None:
+    elapsed = asyncio.get_event_loop().time() - start_time
+    logger.error(
+        f"Error executing graph {args.graph_id} after {elapsed:.2f}s: "
+        f"{type(error).__name__}: {error}"
+    )
 
 
 def execute_held_wake(user_id: str, session_id: str):
@@ -505,6 +610,26 @@ def _routine_turn_permissions(routine: ExpertRoutine | None) -> CopilotPermissio
     return CopilotPermissions(tools=sorted(routine_disabled_tools(granted=granted)))
 
 
+def _scheduled_turn_permissions(
+    args: "CopilotTurnJobArgs", routine: ExpertRoutine | None
+) -> CopilotPermissions | None:
+    """The filter a fire runs under: the scheduling turn's, kept with the job,
+    and a routine's own on top of it."""
+    if args.routine_id is None:
+        return args.permissions
+    own = _routine_turn_permissions(routine)
+    if args.permissions is None:
+        return own
+    allowed = args.permissions.effective_allowed_tools(ALL_TOOL_NAMES)
+    # Both as one deny-list: an allow-list left empty would read as no filter.
+    return args.permissions.model_copy(
+        update={
+            "tools": sorted((ALL_TOOL_NAMES - allowed) | set(own.tools)),
+            "tools_exclude": True,
+        }
+    )
+
+
 async def _execute_copilot_turn(**kwargs):
     expert_scope_was_persisted = "expert_id" in kwargs
     args = CopilotTurnJobArgs(**kwargs)
@@ -534,6 +659,7 @@ async def _execute_copilot_turn(**kwargs):
         args = args.model_copy(update={"session_id": routine.session_id})
     start_time = asyncio.get_event_loop().time()
     try:
+        args = await _in_current_membership(args)
         # Resolve the target session.  ``session_id=None`` means "fire into
         # a fresh chat" — create one now so the user has somewhere visible
         # for the scheduled message to land.  For an explicit session_id
@@ -620,10 +746,21 @@ async def _execute_copilot_turn(**kwargs):
             )
         else:
             session = await get_chat_session(args.session_id, args.user_id)
-            if session is None:
+            # A reset evicts the cached chat only best-effort, so a stale copy
+            # can still say it is open: read whether it is archived from the
+            # database instead.
+            stored = (
+                await get_chat_session_metadata(args.session_id, args.user_id)
+                if session is not None
+                else None
+            )
+            if session is None or stored is None or stored.archived_at is not None:
+                # An archived chat belongs to an expert that was reset: it is
+                # closed, so a follow-up aimed at it retires with it.
                 logger.info(
                     f"Copilot turn schedule {args.schedule_id} skipped — session "
-                    f"{args.session_id[:12]} no longer exists; removing schedule"
+                    f"{args.session_id[:12]} no longer exists or is archived; "
+                    "removing schedule"
                 )
                 await _self_delete_copilot_turn_schedule(args)
                 return
@@ -687,11 +824,7 @@ async def _execute_copilot_turn(**kwargs):
             # user also drives themselves, and muting the conversation would
             # take capabilities away from the person sitting in it. What is
             # unattended is this turn.
-            permissions=(
-                _routine_turn_permissions(routine)
-                if args.routine_id is not None
-                else None
-            ),
+            permissions=_scheduled_turn_permissions(args, routine),
             # Nobody watches a scheduled turn, so the executor alerts when it
             # fails after this dispatch succeeded (SECRT-2799).
             scheduled=ScheduledTurnOrigin(
@@ -739,16 +872,10 @@ async def _execute_copilot_turn(**kwargs):
         if args.run_at is not None:
             await _reschedule_one_shot_after_expert_unavailable(args)
     except ConcurrentTurnLimitError as e:
-        # User is at their per-user concurrency cap. For cron schedules the
-        # next tick retries automatically; for one-shot (run_at) schedules
-        # APScheduler removes the job after fire regardless of our error,
-        # so re-schedule a copy 5 min out to give the slot time to free.
-        logger.warning(
-            f"Scheduled copilot turn for session {_session_id_label(args)} "
-            f"hit concurrency cap; cron={args.cron is not None}: {e}"
-        )
-        if args.run_at is not None:
-            await _reschedule_one_shot_after_cap(args)
+        track_turn_cap(args.user_id, e, surface="schedule", outcome="refused")
+        await _skip_fire_without_slot(args, e)
+    except SessionNotIdle as e:
+        await _skip_fire_without_slot(args, e)
     except Exception as e:
         elapsed = asyncio.get_event_loop().time() - start_time
         logger.error(
@@ -756,6 +883,32 @@ async def _execute_copilot_turn(**kwargs):
             f"{_session_id_label(args)} after {elapsed:.2f}s: "
             f"{type(e).__name__}: {e}"
         )
+
+
+async def _in_current_membership(args: "CopilotTurnJobArgs") -> "CopilotTurnJobArgs":
+    """A turn runs in the org and team it was scheduled in only while its owner
+    still belongs to them; otherwise in the owner's default, as a run does."""
+    if not args.organization_id or await orgs_db().is_active_member(
+        args.user_id, args.organization_id, args.team_id
+    ):
+        return args
+    organization_id, team_id = await orgs_db().resolve_default_tenancy(args.user_id)
+    return args.model_copy(
+        update={"organization_id": organization_id, "team_id": team_id}
+    )
+
+
+async def _skip_fire_without_slot(args: "CopilotTurnJobArgs", e: Exception) -> None:
+    """The user's cap or a busy chat prevented admission. For cron schedules the
+    next tick retries automatically; for one-shot (run_at) schedules
+    APScheduler removes the job after fire regardless of our error, so
+    re-schedule a copy 5 min out to give the slot time to free."""
+    logger.warning(
+        f"Scheduled copilot turn for session {_session_id_label(args)} "
+        f"could not acquire a turn slot; cron={args.cron is not None}: {e}"
+    )
+    if args.run_at is not None:
+        await _reschedule_one_shot_after_cap(args)
 
 
 async def _refuse_if_turn_may_not_start(
@@ -810,6 +963,14 @@ async def _refuse_if_turn_may_not_start(
         )
     else:
         run, outcome = "dropped", "the one-shot is dropped"
+    # A one-shot moved to the window's reset is held back; any other fire
+    # doesn't run.
+    track_turn_refusal(
+        job_args.user_id,
+        refusal,
+        surface="schedule",
+        outcome="queued" if waits and run == "waits_for_reset" else "refused",
+    )
     logger.log(
         logging.WARNING if refusal.transient else logging.INFO,
         f"Skipping scheduled copilot turn {job_args.schedule_id}: owner "
@@ -927,7 +1088,7 @@ _NOTICE_TIMEOUT_SECONDS = 10
 async def _reschedule_one_shot_after_cap(args: "CopilotTurnJobArgs") -> None:
     await _reschedule_one_shot(
         args,
-        reason="concurrency cap",
+        reason="unavailable turn slot",
         name_suffix="cap-retry",
         retry_kind="cap",
     )
@@ -1059,6 +1220,8 @@ async def _reschedule_one_shot(
             # And the accounts it was set up to run on, or the retry would
             # take the first saved one instead.
             credential_pins=args.credential_pins,
+            # And the filter the scheduling turn ran under.
+            permissions=args.permissions,
         )
         logger.info(
             f"Rescheduled one-shot copilot turn for session "
@@ -1077,35 +1240,26 @@ async def _reschedule_one_shot(
 
 
 async def _best_effort_unschedule(
-    schedule_id: str | None, graph_id: str | None, user_id: str, *, reason: str
+    schedule_id: str | None, user_id: str, *, reason: str
 ) -> None:
-    """Self-delete a schedule whose firing condition is no longer satisfiable
-    (graph deleted, session deleted, validation failure, etc.).
+    """Self-delete a copilot-turn schedule whose firing condition is no longer
+    satisfiable (session deleted, scope mismatch).
 
-    ``graph_id`` enables targeted cleanup of legacy jobs that predate
-    ``schedule_id``; copilot-turn schedules have no graph to target and pass
-    ``None``. Best-effort: failures are logged and swallowed. For recurring
-    schedules the next cron tick will re-attempt the cleanup; for one-shot
-    schedules APScheduler removes the job after fire anyway, so a missed
-    delete here doesn't accumulate orphans indefinitely.
+    Best-effort: failures are logged and swallowed. For recurring schedules
+    the next cron tick will re-attempt the cleanup; for one-shot schedules
+    APScheduler removes the job after fire anyway, so a missed delete here
+    doesn't accumulate orphans indefinitely.
     """
+    if not schedule_id:
+        logger.warning(
+            f"Cannot unschedule (reason: {reason}) — no schedule_id "
+            f"available; this is an old job, remove manually"
+        )
+        return
     try:
-        if schedule_id:
-            await get_scheduler_client().delete_schedule(
-                schedule_id=schedule_id, user_id=user_id
-            )
-        elif graph_id is not None:
-            logger.warning(
-                f"Old scheduled job for graph {graph_id} (user {user_id}) "
-                f"has no schedule_id, attempting targeted cleanup"
-            )
-            await _cleanup_old_schedules_without_id(graph_id, user_id=user_id)
-        else:
-            logger.warning(
-                f"Cannot unschedule (reason: {reason}) — no schedule_id "
-                f"available; this is an old job, remove manually"
-            )
-            return
+        await get_scheduler_client().delete_schedule(
+            schedule_id=schedule_id, user_id=user_id
+        )
         logger.info(f"Unscheduled job {schedule_id} (reason: {reason})")
     except Exception:
         logger.warning(
@@ -1116,11 +1270,10 @@ async def _best_effort_unschedule(
 
 async def _self_delete_copilot_turn_schedule(args: "CopilotTurnJobArgs") -> None:
     """Remove a copilot schedule whose target is unavailable or out of scope."""
-    # Copilot-turn schedules aren't graph-bound — no graph target for legacy
-    # cleanup, so a schedule_id-less job can only be removed manually.
+    # A schedule_id-less job predates the field and can only be removed
+    # manually.
     await _best_effort_unschedule(
         args.schedule_id,
-        None,
         args.user_id,
         reason="session unavailable or scope mismatch",
     )
@@ -1193,8 +1346,14 @@ async def _execute_at_reset_turn(args: "CopilotTurnJobArgs", kind: AtResetKind) 
                 "while it ran; dropping it"
             )
             return
+        _track_at_reset_verdict(args.user_id, verdict)
         if verdict.action == "fire":
-            await _dispatch_at_reset_turn(args, kind, chat.session)
+            args = await _in_current_membership(args)
+            try:
+                await _dispatch_at_reset_turn(args, kind, chat.session)
+            except ConcurrentTurnLimitError as cap:
+                track_turn_cap(args.user_id, cap, surface="schedule", outcome="refused")
+                raise
         elif verdict.action == "wait" and verdict.run_at is not None:
             logger.info(
                 f"{kind}-at-reset turn for session {label} is still out of "
@@ -1215,6 +1374,22 @@ async def _execute_at_reset_turn(args: "CopilotTurnJobArgs", kind: AtResetKind) 
         await _rearm_at_reset_turn(args, reason=f"{type(e).__name__}: {e}")
 
 
+def _track_at_reset_verdict(user_id: str, verdict: FireVerdict) -> None:
+    """``chat_blocked`` for an at-reset turn a used-up window holds back:
+    ``queued`` when it moves to the next reset, ``refused`` when nothing
+    refills."""
+    if verdict.window is None or verdict.action not in ("wait", "drop"):
+        return
+    track_chat_blocked(
+        user_id,
+        limit=verdict.window,
+        outcome="queued" if verdict.action == "wait" else "refused",
+        surface="schedule",
+        reading=verdict.reading,
+        resets_at=verdict.refills_at if verdict.action == "wait" else None,
+    )
+
+
 async def _at_reset_chat(args: "CopilotTurnJobArgs") -> PaginatedMessages | None:
     """The chat an at-reset turn fires into, or None once that's been handled.
 
@@ -1226,10 +1401,16 @@ async def _at_reset_chat(args: "CopilotTurnJobArgs") -> PaginatedMessages | None
         if args.session_id
         else None
     )
-    if chat is None or chat.session.expert_id != args.expert_id:
+    if (
+        chat is None
+        or chat.session.expert_id != args.expert_id
+        # Archived by an expert reset: closed, so its turns retire with it.
+        or chat.session.archived_at is not None
+    ):
         logger.info(
             f"At-reset turn {args.schedule_id} skipped — session "
-            f"{_session_id_label(args)} is gone or out of scope; removing it"
+            f"{_session_id_label(args)} is gone, archived or out of scope; "
+            "removing it"
         )
         await _self_delete_copilot_turn_schedule(args)
         return None
@@ -1346,6 +1527,7 @@ async def _put_back_at_reset_turn(
             purpose=args.purpose,
             schedule_id=args.schedule_id,
             created_at=args.created_at,
+            permissions=args.permissions,
         )
     except Exception:
         logger.warning(
@@ -1435,18 +1617,6 @@ async def _at_reset_cancelled_at(job_id: str) -> datetime | None:
     return max((at for at in (here, anywhere) if at is not None), default=None)
 
 
-async def _handle_graph_validation_error(args: "GraphExecutionJobArgs") -> None:
-    logger.warning(
-        f"Scheduled Graph {args.graph_id} failed validation. Unscheduling graph"
-    )
-    await _best_effort_unschedule(
-        args.schedule_id,
-        args.graph_id,
-        args.user_id,
-        reason=f"graph {args.graph_id} validation failed",
-    )
-
-
 async def _handle_graph_not_available(
     e: Exception, args: "GraphExecutionJobArgs", start_time: float
 ) -> None:
@@ -1487,35 +1657,6 @@ async def _cleanup_orphaned_schedules_for_graph(graph_id: str, user_id: str) -> 
             )
 
 
-async def _cleanup_old_schedules_without_id(graph_id: str, user_id: str) -> None:
-    """Remove only schedules that have no schedule_id in their job args.
-
-    Unlike _cleanup_orphaned_schedules_for_graph (which removes ALL schedules
-    for a graph), this only targets legacy jobs created before schedule_id was
-    added to GraphExecutionJobArgs, preserving any valid newer schedules.
-    """
-    scheduler_client = get_scheduler_client()
-    schedules = await scheduler_client.get_execution_schedules(
-        graph_id=graph_id, user_id=user_id
-    )
-
-    for schedule in schedules:
-        if schedule.schedule_id is not None:
-            continue
-        try:
-            await scheduler_client.delete_schedule(
-                schedule_id=schedule.id, user_id=user_id
-            )
-            logger.info(
-                f"Cleaned up old schedule {schedule.id} (no schedule_id) "
-                f"for graph {graph_id}"
-            )
-        except Exception:
-            logger.exception(
-                f"Failed to delete old schedule {schedule.id} for graph {graph_id}"
-            )
-
-
 def cleanup_expired_files():
     """Clean up expired files from cloud storage."""
     # Wait for completion
@@ -1533,12 +1674,9 @@ async def _purge_expired_recordings() -> RecordingPurgeResult:
 
 
 def execute_community_rebuild(user_id: str, expert_id: str | None = None):
-    """Weekly community-rebuild cron body of one memory scope (P-1.7).
-
-    The job is ``community_rebuild_{scope_key}``. The account's jobs pass
-    only ``user_id``, as they did when the crons were per user. Runs only
-    while ``_memory_scope_may_fire`` lets it, and stamps
-    ``lastCommunityRunAt`` when the rebuild finishes without an error.
+    """Body of the per-scope ``community_rebuild_{scope_key}`` crons, which
+    are no longer registered. Kept so one that fires before the hourly sweep
+    removes it (``_remove_community_crons``) still loads and runs.
     """
     scope = MemoryScope.build(user_id, expert_id)
     if not _memory_scope_may_fire(scope):
@@ -1567,18 +1705,23 @@ def _memory_scope_may_fire(scope: MemoryScope) -> bool:
     """The registry gate of a dream-system cron (``memory_scope_may_fire``),
     run on the scheduler loop. The gate bounds itself; if the bridge still
     gives up, the gate's cancellation is requested and the run skipped."""
-    # A banned owner's crons stay registered and resume if the ban is lifted.
+    # A banned or closed owner's crons stay registered, and resume if the ban
+    # is lifted or the owner keeps the account.
     try:
-        banned = run_async(
-            is_user_banned(scope.owner_user_id),
+        refused = run_async(
+            is_user_refused(scope.owner_user_id),
             timeout=bridge_timeout(),
             cancel_on_timeout=True,
         )
     except Exception:
-        logger.warning(f"Memory cron of {scope_label(scope)} skipped: ban unreadable")
+        logger.warning(
+            f"Memory cron of {scope_label(scope)} skipped: ban or closure unreadable"
+        )
         return False
-    if banned:
-        logger.info(f"Memory cron of {scope_label(scope)} skipped: owner is banned")
+    if refused:
+        logger.info(
+            f"Memory cron of {scope_label(scope)} skipped: owner is banned or closed"
+        )
         return False
     try:
         return run_async(
@@ -1616,6 +1759,7 @@ def _morning_briefing_crontab(user_id: str) -> str:
 
 
 _POSTHOG_LIFECYCLE_JOB_ID = "sync_posthog_lifecycles"
+_NO_PLAN_ACTIVITY_REPORT_JOB_ID = "report_no_plan_api_activity"
 RECORDING_PURGE_JOB_ID = "purge_expired_brain_dump_recordings"
 
 
@@ -2109,11 +2253,9 @@ def execute_community_rebuild_with_status(user_id: str, job_id: str):
         )
 
 
-# Each dream-system cron's body and crontab, by job-id prefix: weekly
-# community rebuild at owner-local 04:00 on Mondays (APScheduler counts
-# weekdays from 0 = Monday), nightly batch at owner-local 03:00.
+# Each dream-system cron's body and crontab, by job-id prefix: nightly batch
+# and skill learning at owner-local 03:00.
 _MEMORY_CRONS: dict[str, tuple[Callable[..., object], str]] = {
-    COMMUNITY_REBUILD_JOB_PREFIX: (execute_community_rebuild, "0 4 * * 0"),
     NIGHTLY_BATCH_JOB_PREFIX: (execute_nightly_batch_sync, "0 3 * * *"),
     SKILL_LEARNING_JOB_PREFIX: (execute_skill_learning_sync, "0 3 * * *"),
 }
@@ -2141,6 +2283,16 @@ def reconcile_memory_scope_crons() -> None:
         logger.warning("Memory cron reconcile skipped: scheduler not running")
         return
     _scheduler_instance._reconcile_memory_crons()
+
+
+def rebuild_due_communities_job() -> None:
+    """System task, hourly: the weekly community rebuild of every scope that
+    is due (``copilot/dream/community_sweep.py``), after removing the
+    per-scope crons that did it before."""
+    if _scheduler_instance is None:
+        logger.warning("Community sweep skipped: scheduler not running")
+        return
+    _scheduler_instance._sweep_communities()
 
 
 def listed_cron(job: JobObj) -> ListedCron | None:
@@ -2255,6 +2407,11 @@ def cleanup_auth_ip_events():
     run_async(_cleanup())
 
 
+def no_plan_api_activity_report():
+    """Post the daily report of API activity by accounts without a plan."""
+    return run_async(report_no_plan_api_activity())
+
+
 def cleanup_failed_push_subscriptions():
     """Delete push subscriptions that have exceeded the failure threshold."""
 
@@ -2285,6 +2442,16 @@ def reconcile_stripe_tiers():
     run_async(_reconcile(), timeout=STRIPE_RECONCILE_TIMEOUT_SECONDS)
 
 
+def send_trial_last_calls():
+    """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
+
+    async def _send():
+        db = get_database_manager_async_client()
+        return await db.send_trial_last_calls()
+
+    run_async(_send(), timeout=TRIAL_LAST_CALL_TIMEOUT_SECONDS)
+
+
 def sync_posthog_lifecycles():
     """Resend subscription status and lifecycle dates to PostHog (SECRT-2778).
 
@@ -2294,6 +2461,24 @@ def sync_posthog_lifecycles():
     async def _start():
         db = get_database_manager_async_client()
         return await db.start_posthog_lifecycle_sweep()
+
+    run_async(_start())
+
+
+def erase_closed_accounts():
+    """Erase the accounts closed from Settings, the paywall or by email
+    (SECRT-2854).
+
+    Only starts the sweep; it runs inside the database manager, which has the
+    Prisma connection and the settings the erasure needs.
+    """
+    # Also stops a job persisted while the sweep was on.
+    if not config.account_erasure_sweep_enabled:
+        return
+
+    async def _start():
+        db = get_database_manager_async_client()
+        return await db.start_account_erasure_sweep()
 
     run_async(_start())
 
@@ -2376,6 +2561,65 @@ def _register_dream_pass_jobs(scheduler: _SystemJobs) -> None:
     )
 
 
+class _KeptScheduleJobs:
+    """``add_job`` for the system jobs every start re-adds. An interval job whose
+    interval is unchanged keeps its stored next run: re-added afresh, the run
+    moves a whole interval past each restart, so a scheduler restarted more often
+    than that never runs it."""
+
+    def __init__(
+        self,
+        scheduler: BackgroundScheduler,
+        stores: Mapping[str, ResilientSQLAlchemyJobStore],
+    ):
+        self._scheduler = scheduler
+        self._stores = stores
+
+    def add_job(
+        self, func: Callable[..., object], *args: Any, **options: Any
+    ) -> JobObj:
+        trigger = args[0] if args else options.get("trigger")
+        if trigger == "interval" and "next_run_time" not in options:
+            stored = self._stored_job(options["id"], options["jobstore"])
+            if stored is not None and _same_interval(stored.trigger, options):
+                # None for a paused job, which stays paused.
+                options["next_run_time"] = stored.next_run_time
+        return self._scheduler.add_job(func, *args, **options)
+
+    def _stored_job(self, job_id: str, jobstore: str) -> JobObj | None:
+        store = self._stores.get(jobstore)
+        if store is None:
+            return None
+        try:
+            return store.lookup_job(job_id)
+        except Exception as e:
+            # The store creates its table at start, so a first start has none yet.
+            if not _has_table(store):
+                return None
+            logger.warning(f"Stored job {job_id} unreadable, scheduling it afresh: {e}")
+            return None
+
+
+def _has_table(store: ResilientSQLAlchemyJobStore) -> bool:
+    try:
+        return inspect(store.engine).has_table(
+            store.jobs_t.name, schema=store.jobs_t.schema
+        )
+    except Exception:
+        # Can't tell: report the lookup failure rather than hide it.
+        return True
+
+
+def _same_interval(trigger: object, options: dict[str, Any]) -> bool:
+    units = ("weeks", "days", "hours", "minutes", "seconds")
+    interval = IntervalTrigger(
+        **{unit: options[unit] for unit in units if unit in options}
+    )
+    return (
+        isinstance(trigger, IntervalTrigger) and trigger.interval == interval.interval
+    )
+
+
 def ensure_embeddings_coverage():
     """
     Ensure all content types (store agents, blocks, docs) have embeddings for search.
@@ -2448,7 +2692,7 @@ def ensure_embeddings_coverage():
                 break
 
             # Small delay between batches to avoid rate limits
-            time.sleep(1)
+            sleep(1)
 
         logger.info(
             f"Embedding backfill completed: {total_success}/{total_processed} succeeded, "
@@ -2524,6 +2768,34 @@ class GraphExecutionJobArgs(BaseModel):
     # every execution this schedule fires. Optional for backward compat
     # with rows persisted before expert attribution.
     expert_id: str | None = None
+    # True while the job is paused only because its expert was let go: set
+    # when the archive pauses a running job, and re-hiring resumes exactly
+    # the jobs carrying it. Any other pause or resume clears it, so one the
+    # user paused stays paused across the re-hire. Jobs stored without the
+    # field read False, so re-hire leaves them paused.
+    paused_by_expert_archive: bool = False
+    # The notice of the runs it skips because they fail the workflow's checks,
+    # and of the alert about them (``schedule_skips``). Released by the next
+    # run that starts, and dropped by an edit of its inputs or keys.
+    # The scheduler's own state: out of the API's schema, and the schedule
+    # routes leave it out of their answers. A client sees ``skipped_runs``.
+    runs_skipped: SkipJsonSchema[RunsSkipped | None] = None
+
+    @field_validator("runs_skipped", mode="wrap")
+    @classmethod
+    def _a_notice_this_build_cannot_read_is_none(
+        cls, value: Any, read: ValidatorFunctionWrapHandler
+    ) -> RunsSkipped | None:
+        """A notice this build can't parse, such as one with no generation or
+        in a state a newer build names, reads as none: the notice is state
+        about the schedule, not part of it, and the schedule still lists,
+        fires, and can be edited or deleted. Its alert is out of date to this
+        build's alert engine, which finds no notice naming it. A problem a
+        newer build names still parses: ``RunsSkipped`` keeps it as written."""
+        try:
+            return read(value)
+        except ValidationError:
+            return None
 
 
 class CopilotTurnJobArgs(BaseModel):
@@ -2587,6 +2859,9 @@ class CopilotTurnJobArgs(BaseModel):
     # When the job was first set, kept when it is put back for a retry; a
     # resume stands down if the user carried the chat on after it.
     created_at: datetime | None = None
+    # The filter of the turn that set the job, which every fire runs under.
+    # None when it had none, and on rows persisted before this field.
+    permissions: CopilotPermissions | None = None
 
 
 def _timezone_from_job(job_obj: JobObj) -> str:
@@ -2666,6 +2941,14 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     name: str
     next_run_time: str
     timezone: str = Field(default="UTC", description="Timezone used for scheduling")
+    # Why the schedule skips its runs, and since when, while its page should
+    # say so: always read from ``runs_skipped``, which no client sees.
+    skipped_runs: SkippedRunsView | None = None
+
+    @model_validator(mode="after")
+    def _show_skipped_runs(self) -> "GraphExecutionJobInfo":
+        self.skipped_runs = skipped_runs_view(self.runs_skipped)
+        return self
 
     @staticmethod
     def from_db(
@@ -2694,6 +2977,44 @@ ScheduleInfo = Annotated[
     Field(discriminator="kind"),
 ]
 
+# A schedule create whose key holds a different schedule (HTTP 409): that
+# key can never create one, so only a new key can.
+_SCHEDULE_KEY_TAKEN = (
+    "This conflicts with a schedule an earlier attempt made. Check your "
+    "schedules before trying again."
+)
+
+# What a graph schedule create asks for, which a create sent again must match.
+# The archive's mark and the skipped-runs notice are state, set later like
+# ``next_run_time``.
+_GRAPH_CREATE_FIELDS = set(GraphExecutionJobArgs.model_fields) - {
+    "paused_by_expert_archive",
+    "runs_skipped",
+}
+# What each of its runs is made of: a new name or time changes no run.
+_GRAPH_RUN_FIELDS = _GRAPH_CREATE_FIELDS - {"agent_name", "cron"}
+
+
+def _as_json(args: dict[str, Any]) -> str:
+    """*args* as JSON text with sorted keys, for comparing two creates: in
+    Python ``True == 1``, so a request sending ``1`` where the schedule holds
+    ``true`` would match it."""
+    return json.dumps(args, sort_keys=True)
+
+
+def _fires_alike(stored: BaseTrigger, built: BaseTrigger) -> bool:
+    """Whether two cron triggers from ``_build_trigger``, which sets no start,
+    end or jitter, fire at the same times. Triggers have no equality of their
+    own, and a field's ignores a range's step (``0-30/5`` equals ``0-30/10``),
+    so each field's text is compared, with the timezone."""
+    return (
+        isinstance(stored, CronTrigger)
+        and isinstance(built, CronTrigger)
+        and [str(field) for field in stored.fields]
+        == [str(field) for field in built.fields]
+        and str(stored.timezone) == str(built.timezone)
+    )
+
 
 def _resolve_timezone(user_timezone: str | None, user_id: str) -> str:
     if user_timezone:
@@ -2705,65 +3026,6 @@ def _resolve_timezone(user_timezone: str | None, user_id: str) -> str:
     return "UTC"
 
 
-_DOW_DIGIT_RE = re.compile(r"\d")
-
-
-def _unix_dow_to_apscheduler(n: int) -> int:
-    """Map Unix-cron day-of-week (0=Sun..6=Sat, 7=Sun) to APScheduler's
-    (0=Mon..6=Sun). APScheduler's ``CronTrigger.from_crontab`` does NOT
-    perform this translation despite the docstring implying Unix semantics,
-    so numeric day-of-week fields silently fire one day late.
-    """
-    return (n - 1) % 7
-
-
-def _convert_dow_token(token: str) -> str:
-    """Convert a single comma-separated token of a day-of-week field from
-    Unix-cron numbering to APScheduler numbering. Handles ``*``, plain
-    numbers, ranges (including wrap-around like ``5-2``), step modifiers,
-    and lets named tokens (``mon-fri``) pass through unchanged."""
-    if "/" in token:
-        body, step = token.split("/", 1)
-    else:
-        body, step = token, None
-
-    if body in ("*", "?"):
-        result = body
-    elif "-" in body:
-        start, end = body.split("-", 1)
-        if start.isdigit() and end.isdigit():
-            start_aps = _unix_dow_to_apscheduler(int(start))
-            end_aps = _unix_dow_to_apscheduler(int(end))
-            if start_aps > end_aps:
-                # Unix wrap-around (e.g. Sat→Tue = 6-2) → split into two
-                # APS-valid ranges joined by a comma.
-                tail = f"/{step}" if step else ""
-                return f"{start_aps}-6{tail},0-{end_aps}{tail}"
-            result = f"{start_aps}-{end_aps}"
-        else:
-            result = f"{start}-{end}"
-    elif body.isdigit():
-        result = str(_unix_dow_to_apscheduler(int(body)))
-    else:
-        result = body
-
-    return f"{result}/{step}" if step else result
-
-
-def _normalize_cron_day_of_week(cron: str) -> str:
-    """Rewrite the day-of-week field of a 5-field Unix cron string into the
-    numbering APScheduler expects. Leaves the field untouched if it contains
-    no digits (``mon-fri``), is ``*``/``?``, or the cron is malformed."""
-    parts = cron.split()
-    if len(parts) != 5:
-        return cron
-    dow = parts[4]
-    if dow in ("*", "?") or not _DOW_DIGIT_RE.search(dow):
-        return cron
-    parts[4] = ",".join(_convert_dow_token(t) for t in dow.split(","))
-    return " ".join(parts)
-
-
 def _build_trigger(
     *, cron: str | None, run_at: datetime | None, user_timezone: str
 ) -> Union[CronTrigger, DateTrigger]:
@@ -2771,9 +3033,7 @@ def _build_trigger(
         raise ValueError("Exactly one of `cron` or `run_at` must be provided")
     try:
         if cron is not None:
-            return CronTrigger.from_crontab(
-                _normalize_cron_day_of_week(cron), timezone=user_timezone
-            )
+            return validate_cron(cron, user_timezone)
         return DateTrigger(run_date=run_at, timezone=user_timezone)
     except ZoneInfoNotFoundError as e:
         # A KeyError, which the API would turn into a 500, not a 400.
@@ -2789,7 +3049,12 @@ def _updated_graph_job_args(
     input_credentials: dict[str, CredentialsMetaInput] | None,
 ) -> GraphExecutionJobArgs:
     """The stored job args with each provided field replaced. Identity fields
-    (schedule id, owner, graph, tenancy, expert) are never editable."""
+    (schedule id, owner, graph, tenancy, expert) are never editable.
+
+    New inputs or keys may fix what the skipped-runs notice is about, so the
+    notice is dropped: its alert is out of date from then on, and a run of the
+    edited schedule that fails the checks tells its owner again. A new name or
+    time fixes nothing, and the notice stays as it was."""
     current = info.model_dump(include=set(GraphExecutionJobArgs.model_fields))
     overrides = {
         "agent_name": normalize_schedule_name(name) if name else None,
@@ -2797,9 +3062,36 @@ def _updated_graph_job_args(
         "input_data": input_data,
         "input_credentials": input_credentials,
     }
-    return GraphExecutionJobArgs.model_validate(
-        current | {k: v for k, v in overrides.items() if v is not None}
-    )
+    edited = current | {k: v for k, v in overrides.items() if v is not None}
+    if _refits(input_data, input_credentials):
+        edited["runs_skipped"] = None
+    return GraphExecutionJobArgs.model_validate(edited)
+
+
+def _refits(
+    input_data: GraphInput | None,
+    input_credentials: dict[str, CredentialsMetaInput] | None,
+) -> bool:
+    """Whether an edit gives the schedule new inputs or keys: the only edit
+    that can make a run pass the checks it failed."""
+    return input_data is not None or input_credentials is not None
+
+
+def _notice_state(notice: RunsSkipped | None) -> tuple[str, NoticeState] | None:
+    """What the notice's writes compare the stored notice by: its generation
+    and state."""
+    return None if notice is None else (notice.generation, notice.state)
+
+
+class _NoticeChange(BaseModel):
+    """What a notice write does with the notice it read: answer without
+    writing, or write *notice* (None drops it) and answer True once it lands."""
+
+    model_config = ConfigDict(frozen=True)
+
+    answer: bool
+    write: bool = False
+    notice: RunsSkipped | None = None
 
 
 def _job_to_info(
@@ -2971,7 +3263,7 @@ class Scheduler(AppService):
         # unrestorable row rather than deleting it.
         self._execution_jobstore = self._persistent_jobstores[Jobstores.EXECUTION.value]
 
-        self.scheduler = BackgroundScheduler(
+        self.scheduler = StopSafeBackgroundScheduler(
             executors={
                 "default": ThreadPoolExecutor(
                     max_workers=self.db_pool_size()
@@ -2993,10 +3285,11 @@ class Scheduler(AppService):
         )
 
         if self.register_system_tasks:
+            system_jobs = _KeptScheduleJobs(self.scheduler, self._persistent_jobstores)
             # ALERTS — empty the ten-minute debounce window. Runs every
             # minute so a condition raised at :01 goes out at :11, not at the
             # next quarter hour.
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 flush_matured_alerts,
                 id="flush_matured_alerts",
                 trigger="interval",
@@ -3012,7 +3305,7 @@ class Scheduler(AppService):
 
             # BRIEFINGS — hourly, because "07:30 in the user's own timezone"
             # is a different UTC hour for each of them.
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 send_due_briefings,
                 CronTrigger.from_crontab("30 * * * *"),
                 id="send_due_briefings",
@@ -3022,8 +3315,20 @@ class Scheduler(AppService):
                 jobstore=Jobstores.WEEKLY_NOTIFICATIONS.value,
             )
 
-            # Notification LATE EXECUTIONS ALERT
+            # TRIAL LAST CALL — hourly, so the one-day reminder goes out
+            # within an hour of a canceled trial's last day starting.
             self.scheduler.add_job(
+                send_trial_last_calls,
+                CronTrigger.from_crontab("15 * * * *"),
+                id="send_trial_last_calls",
+                kwargs={},
+                replace_existing=True,
+                max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # Notification LATE EXECUTIONS ALERT
+            system_jobs.add_job(
                 report_late_executions,
                 id="report_late_executions",
                 trigger="interval",
@@ -3033,7 +3338,7 @@ class Scheduler(AppService):
             )
 
             # Block Error Rate Monitoring
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 report_block_error_rates,
                 id="report_block_error_rates",
                 trigger="interval",
@@ -3045,7 +3350,7 @@ class Scheduler(AppService):
             # Auth identity <-> platform User invariant. Heals any auth
             # identity that has no platform User row and pages when it had to.
             if config.auth_identity_orphan_sweep_enabled:
-                self.scheduler.add_job(
+                system_jobs.add_job(
                     report_orphaned_auth_identities,
                     id="report_orphaned_auth_identities",
                     trigger="interval",
@@ -3055,8 +3360,33 @@ class Scheduler(AppService):
                     jobstore=Jobstores.EXECUTION.value,
                 )
 
+            # Account erasure: works through the closed accounts not erased
+            # yet. Off by default (account_erasure_sweep_enabled).
+            if config.account_erasure_sweep_enabled:
+                system_jobs.add_job(
+                    erase_closed_accounts,
+                    id="erase_closed_accounts",
+                    trigger="interval",
+                    replace_existing=True,
+                    max_instances=1,
+                    seconds=config.account_erasure_sweep_interval_secs,
+                    jobstore=Jobstores.EXECUTION.value,
+                )
+
+            # Account erasures that started and did not finish, from the job
+            # or the CLI. Runs whether the job is on or not.
+            system_jobs.add_job(
+                report_stalled_account_erasures,
+                id="report_stalled_account_erasures",
+                trigger="interval",
+                replace_existing=True,
+                max_instances=1,
+                seconds=config.account_erasure_stall_check_interval_secs,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
             # Cloud Storage Cleanup - configurable interval
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 cleanup_expired_files,
                 id="cleanup_expired_files",
                 trigger="interval",
@@ -3067,7 +3397,7 @@ class Scheduler(AppService):
             )
 
             # OAuth Token Cleanup - configurable interval
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 cleanup_oauth_tokens,
                 id="cleanup_oauth_tokens",
                 trigger="interval",
@@ -3078,7 +3408,7 @@ class Scheduler(AppService):
             )
 
             # Sign-in IP log retention - daily
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 cleanup_auth_ip_events,
                 id="cleanup_auth_ip_events",
                 trigger="interval",
@@ -3089,7 +3419,7 @@ class Scheduler(AppService):
             )
 
             # Failed Push Subscription Cleanup - configurable interval
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 cleanup_failed_push_subscriptions,
                 id="cleanup_failed_push_subscriptions",
                 trigger="interval",
@@ -3099,7 +3429,7 @@ class Scheduler(AppService):
             )
 
             # Platform Link Token Cleanup - configurable interval
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 cleanup_platform_link_tokens,
                 id="cleanup_platform_link_tokens",
                 trigger="interval",
@@ -3111,7 +3441,7 @@ class Scheduler(AppService):
             # Stripe Subscription Tier Reconciliation - configurable interval
             # Safety net for missed/lost Stripe webhooks: makes Stripe the
             # eventual source of truth for STRIPE-sourced tiers (incl. downgrades).
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 reconcile_stripe_tiers,
                 id="reconcile_stripe_tiers",
                 trigger="interval",
@@ -3122,7 +3452,7 @@ class Scheduler(AppService):
             )
 
             # Execution Accuracy Monitoring - configurable interval
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 execution_accuracy_alerts,
                 id="report_execution_accuracy_alerts",
                 trigger="interval",
@@ -3135,7 +3465,7 @@ class Scheduler(AppService):
             # Embedding Coverage - Every 6 hours
             # Ensures all approved agents have embeddings for hybrid search
             # Critical: missing embeddings = agents invisible in search
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 ensure_embeddings_coverage,
                 id="ensure_embeddings_coverage",
                 trigger="interval",
@@ -3156,7 +3486,7 @@ class Scheduler(AppService):
             # Block Description Optimization - Every 24 hours
             # Generates concise LLM-optimized block descriptions for
             # agent generation. Only processes blocks missing descriptions.
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 optimize_block_descriptions,
                 id="optimize_block_descriptions",
                 trigger="interval",
@@ -3166,15 +3496,26 @@ class Scheduler(AppService):
                 jobstore=Jobstores.EXECUTION.value,
             )
 
+            system_jobs.add_job(
+                deliver_background_subtasks,
+                id="deliver_background_subtasks",
+                trigger="interval",
+                seconds=5,
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
             # Dream passes: close those that outlived their lease, and delete
             # the closed ones past their retention.
-            _register_dream_pass_jobs(self.scheduler)
+            _register_dream_pass_jobs(system_jobs)
 
             # Schedule Index Reconcile - Every 24 hours
             # Safety net for the best-effort index writes: re-adds rows a
             # failed write missed and clears rows for jobs APScheduler
             # auto-removed (fired one-shots) outside our delete path.
-            self.scheduler.add_job(
+            system_jobs.add_job(
                 reconcile_schedule_index,
                 id="reconcile_schedule_index",
                 trigger="interval",
@@ -3198,8 +3539,16 @@ class Scheduler(AppService):
             # jobstore, so the "leave an unchanged job alone" check can't work.
             self._register_idle_credential_sweep()
             self._register_posthog_lifecycle_sweep()
+            self._register_no_plan_activity_report()
             self._register_recording_purge()
             self._register_memory_cron_reconcile()
+            self._register_community_sweep()
+            # Off the startup path: a full scan of the jobstore.
+            threading.Thread(
+                target=self._drop_stored_misfire_graces,
+                daemon=True,
+                name="DropStoredMisfireGraces",
+            ).start()
         self._report_parked_jobs()
         self._start_schedule_index_backfill()
         threading.Thread(
@@ -3220,7 +3569,7 @@ class Scheduler(AppService):
         while not (self.http_server and self.http_server.started):
             if not self.scheduler.running:
                 return
-            time.sleep(0.1)
+            sleep(0.1)
         load_started = time.monotonic()
         try:
             block_count = len(get_blocks())
@@ -3290,6 +3639,47 @@ class Scheduler(AppService):
                     f"not run until repaired: {parked}"
                 )
 
+    def _drop_stored_misfire_graces(self) -> None:
+        """Put user schedules saved before the job defaults on them: their stored
+        one-second grace skips any run that fires over a second late. Selected
+        by function, because the memory crons' grace is deliberate."""
+        dropped = 0
+        token = WRITE_TIMEOUT.set(MEMORY_CRON_WRITE_TIMEOUT_SECONDS)
+        try:
+            # The store's own bounded read, so the scan holds no APScheduler lock.
+            for job in self._execution_jobstore._get_jobs(
+                statement_timeout=MEMORY_CRON_LISTING_TIMEOUT_SECONDS
+            ):
+                if (
+                    job.func_ref not in _USER_SCHEDULE_FUNC_REFS
+                    or job.misfire_grace_time is None
+                ):
+                    continue
+                try:
+                    self.scheduler.modify_job(
+                        job.id,
+                        jobstore=Jobstores.EXECUTION.value,
+                        misfire_grace_time=None,
+                    )
+                except JobLookupError:
+                    continue  # Deleted since the scan.
+                except Exception:
+                    logger.warning(
+                        f"Could not drop the misfire grace of schedule {job.id}; "
+                        "the next start retries it",
+                        exc_info=True,
+                    )
+                    continue
+                dropped += 1
+        except Exception:
+            logger.exception(
+                f"Dropping stored misfire graces stopped after {dropped} schedule(s)"
+            )
+            return
+        finally:
+            WRITE_TIMEOUT.reset(token)
+        logger.info(f"Dropped the misfire grace of {dropped} stored user schedule(s)")
+
     def cleanup(self):
         # `run_service` builds the scheduler before it starts it, and a stopped
         # scheduler's `shutdown()` raises.
@@ -3321,33 +3711,141 @@ class Scheduler(AppService):
         job_args: GraphExecutionJobArgs | CopilotTurnJobArgs,
         trigger,
         name: str | None,
+        replaces: list[str] | None = None,
+        replace_existing: bool = True,
     ) -> JobObj:
         """Register *job_args* with APScheduler.
 
         Centralizes the ``add_job`` call shape so all scheduled jobs use the
-        same persistence flags (jobstore, ``replace_existing``, JSON-mode
-        kwargs serialization that round-trips datetimes correctly, and
-        ``id=schedule_id`` so the row is addressable by our generated UUID).
+        same persistence flags (jobstore, JSON-mode kwargs serialization that
+        round-trips datetimes correctly, and ``id=schedule_id`` so the row is
+        addressable by our generated UUID). A job already under that id is
+        replaced, unless *replace_existing* is False: then
+        ``ConflictingIdError`` is raised and the job is left as it was.
         """
         assert job_args.schedule_id is not None
-        job = self.scheduler.add_job(
-            dispatch_func,
-            kwargs=job_args.model_dump(mode="json"),
-            name=name,
-            trigger=trigger,
-            jobstore=Jobstores.EXECUTION.value,
-            replace_existing=True,
-            id=job_args.schedule_id,
-        )
-        # Index AFTER add_job: a pre-add row would race the read path's
-        # dangling-row cleanup (row visible, job not yet persisted → row
-        # deleted → schedule invisible until reconcile).
-        self._upsert_schedule_index_row(job.id, job_args)
-        # Invalidate the read cache so the new job shows up on the next
-        # ``get_execution_schedules`` call instead of waiting up to
-        # ``_JOBS_CACHE_TTL_S`` seconds for the cached list to expire.
-        self._invalidate_jobs_cache()
+        kwargs = job_args.model_dump(mode="json")
+        _check_schedule_size(kwargs)
+        # Counting the owner's schedules and what they store, and adding this
+        # one, are one step: two creates that both counted the last free slot
+        # would both take it (#16910). The lock holds through the index row and
+        # the cache invalidation, which the next count reads. It serializes the
+        # creates of one scheduler process. Rollouts recreate the scheduler, so
+        # two never run at once there. A pod deleted outside a rollout, or a
+        # drained node, can briefly overlap its replacement, and in that
+        # window an account can go one over its limit.
+        with self._schedule_capacity_lock:
+            self._check_schedule_capacity(job_args, replaces=replaces)
+            self._check_schedule_storage(job_args, kwargs, replaces=replaces)
+            job = self.scheduler.add_job(
+                dispatch_func,
+                kwargs=kwargs,
+                # Copilot and routine callers pass names no request model bounds.
+                name=name[:MAX_SCHEDULE_NAME_LENGTH] if name else name,
+                trigger=trigger,
+                jobstore=Jobstores.EXECUTION.value,
+                replace_existing=replace_existing,
+                id=job_args.schedule_id,
+            )
+            # Index AFTER add_job: a pre-add row would race the read path's
+            # dangling-row cleanup (row visible, job not yet persisted → row
+            # deleted → schedule invisible until reconcile).
+            self._upsert_schedule_index_row(job.id, job_args)
+            # Invalidate the read cache so the new job shows up on the next
+            # ``get_execution_schedules`` call instead of waiting up to
+            # ``_JOBS_CACHE_TTL_S`` seconds for the cached list to expire.
+            self._invalidate_jobs_cache()
         return job
+
+    def _check_schedule_capacity(
+        self,
+        job_args: GraphExecutionJobArgs | CopilotTurnJobArgs,
+        replaces: list[str] | None = None,
+    ) -> None:
+        """Refuse a new schedule once its owner holds the per-user limit.
+        A job that replaces one under its own id, or takes the place of the
+        jobs named in *replaces*, adds nothing and is always allowed."""
+        assert job_args.schedule_id is not None
+        if (
+            self.scheduler.get_job(
+                job_args.schedule_id, jobstore=Jobstores.EXECUTION.value
+            )
+            is not None
+        ):
+            return
+        limit = config.max_schedules_per_user
+        held = self._schedule_count(job_args.user_id, replaces=replaces)
+        if held >= limit:
+            raise ScheduleLimitError(
+                f"You already have {held} schedules, the most one account "
+                f"can have ({limit}). Delete one to add another."
+            )
+
+    def _schedule_count(self, user_id: str, replaces: list[str] | None = None) -> int:
+        """How many schedules *user_id* holds, paused ones included.
+
+        A pause clears ``next_run_time`` without giving up the schedule, so a
+        paused one still counts; a spent one-shot is removed rather than
+        cleared, so nothing dead does.
+        """
+        replaced = set(replaces or ())
+        return sum(job.id not in replaced for job in self._held_jobs(user_id))
+
+    def _check_schedule_storage(
+        self,
+        job_args: GraphExecutionJobArgs | CopilotTurnJobArgs,
+        kwargs: dict[str, Any],
+        replaces: list[str] | None = None,
+    ) -> None:
+        """Refuse a schedule that would take what its owner and their
+        organization store in schedules past the storage limit."""
+        replaced = {job_args.schedule_id, *(replaces or ())}
+        held = self._held_jobs(job_args.user_id, job_args.organization_id or None)
+        # Without the skipped-runs notices, the scheduler's state: an owner at
+        # the limit can still make the edit that fixes a schedule.
+        total = _stored_size(_without_notice(kwargs)) + sum(
+            _stored_size(_without_notice(job.kwargs))
+            for job in held
+            if job.id not in replaced
+        )
+        limit = config.max_schedule_storage_bytes
+        if total > limit:
+            raise ScheduleLimitError(
+                f"Your schedules and your organization's can store {limit:,} "
+                f"bytes together, and this one would take them to {total:,}. "
+                "Shorten its inputs or delete a schedule and try again."
+            )
+
+    def _held_jobs(
+        self, user_id: str, organization_id: str | None = None
+    ) -> list[JobObj]:
+        """*user_id*'s schedules and, with an organization, every schedule
+        tagged with it, paused ones included."""
+        if not self._persistent_jobstores:
+            # Not started through run_service, so there is no filtered scan.
+            jobs = self.scheduler.get_jobs(jobstore=Jobstores.EXECUTION.value)
+        else:
+            jobs = self._get_schedule_jobs(
+                user_id=user_id,
+                graph_id=None,
+                session_id=None,
+                kind=None,
+                organization_id=organization_id,
+                include_paused=True,
+            )
+        # What the index holds: a briefing or memory job names its user too.
+        return [
+            job
+            for job in jobs
+            if (
+                job.kwargs.get("user_id") == user_id
+                or (
+                    organization_id is not None
+                    and job.kwargs.get("organization_id") == organization_id
+                )
+            )
+            and _job_to_info(job) is not None
+        ]
 
     @expose
     def add_graph_execution_schedule(
@@ -3363,13 +3861,48 @@ class Scheduler(AppService):
         organization_id: Optional[str] = None,
         team_id: Optional[str] = None,
         expert_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ) -> GraphExecutionJobInfo:
+        """Create a recurring agent schedule.
+
+        *schedule_id* is the caller's key for this create, sent again with a
+        retry, and becomes the schedule's id: a create sent again after its
+        answer was lost gets the schedule it made, not a second one. Nothing
+        is ever replaced; any other create under that id is refused with a
+        ``ConflictError``.
+        """
+        if schedule_id is not None:
+            # A UUID, so it can't take the id of a system job sharing the
+            # jobstore (``ValueError`` otherwise).
+            schedule_id = str(uuid.UUID(schedule_id))
         name = normalize_schedule_name(name)
 
         if expert_id is not None:
             organization_id, team_id = run_async(
                 experts_db().resolve_private_expert_tenancy(user_id, expert_id)
             )
+
+        user_timezone = _resolve_timezone(user_timezone, user_id)
+        trigger = _build_trigger(cron=cron, run_at=None, user_timezone=user_timezone)
+        job_args = GraphExecutionJobArgs(
+            schedule_id=schedule_id or str(uuid.uuid4()),
+            user_id=user_id,
+            graph_id=graph_id,
+            graph_version=graph_version,
+            agent_name=name,
+            cron=cron,
+            input_data=input_data,
+            input_credentials=input_credentials,
+            organization_id=organization_id or "",
+            team_id=team_id,
+            expert_id=expert_id,
+        )
+        # Ahead of validation, the account's limit and the created record: a
+        # create sent again adds nothing, so it is neither refused nor counted.
+        if schedule_id is not None:
+            replayed = self._replayed_graph_schedule(job_args, trigger)
+            if replayed is not None:
+                return replayed
 
         # Validate the graph before scheduling to prevent runtime failures
         # We don't need the return value, just want the validation to run
@@ -3382,27 +3915,36 @@ class Scheduler(AppService):
                 graph_credentials_inputs=input_credentials,
             )
         )
+        if expert_id is not None:
+            # Each run would be refused for a key the expert was never
+            # granted, and a scheduled run's refusal is only logged.
+            run_async(
+                execution_utils._enforce_expert_credential_scope(
+                    user_id, expert_id, input_credentials
+                )
+            )
 
-        user_timezone = _resolve_timezone(user_timezone, user_id)
-        job_args = GraphExecutionJobArgs(
-            schedule_id=str(uuid.uuid4()),
-            user_id=user_id,
-            graph_id=graph_id,
-            graph_version=graph_version,
-            agent_name=name,
-            cron=cron,
-            input_data=input_data,
-            input_credentials=input_credentials,
-            organization_id=organization_id or "",
-            team_id=team_id,
-            expert_id=expert_id,
-        )
-        job = self._persist_schedule(
-            dispatch_func=execute_graph,
-            job_args=job_args,
-            trigger=_build_trigger(cron=cron, run_at=None, user_timezone=user_timezone),
-            name=name,
-        )
+        try:
+            job = self._persist_schedule(
+                dispatch_func=execute_graph,
+                job_args=job_args,
+                trigger=trigger,
+                name=name,
+                replace_existing=False,
+            )
+        except ConflictingIdError:
+            # Sent again while this copy validated, and that one got in first.
+            replayed = self._replayed_graph_schedule(job_args, trigger)
+            if replayed is None:  # And deleted again since.
+                raise ConflictError(_SCHEDULE_KEY_TAKEN) from None
+            return replayed
+        except ScheduleLimitError:
+            # The account's limit, perhaps filled by that other copy getting
+            # in between this one's lookup of its key and its count.
+            replayed = self._replayed_graph_schedule(job_args, trigger)
+            if replayed is None:
+                raise
+            return replayed
         logger.info(
             f"Added job {job.id} with cron schedule '{cron}' in timezone "
             f"{user_timezone}"
@@ -3411,6 +3953,33 @@ class Scheduler(AppService):
             job_args, job, title=name or "Scheduled agent run"
         )
         return GraphExecutionJobInfo.from_db(job_args, job)
+
+    def _replayed_graph_schedule(
+        self, job_args: GraphExecutionJobArgs, trigger: CronTrigger | DateTrigger
+    ) -> GraphExecutionJobInfo | None:
+        """The schedule an earlier attempt at this create made under its key,
+        or None when there is none yet.
+
+        A key names one create by one account. Anything else under it,
+        another account's schedule included, is a ``ConflictError``: never
+        answered with, and never replaced.
+        """
+        assert job_args.schedule_id is not None
+        job = self.scheduler.get_job(
+            job_args.schedule_id, jobstore=Jobstores.EXECUTION.value
+        )
+        if job is None:
+            return None
+        info = _job_to_info(job)
+        if not (
+            isinstance(info, GraphExecutionJobInfo)
+            and _as_json(info.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS))
+            == _as_json(job_args.model_dump(mode="json", include=_GRAPH_CREATE_FIELDS))
+            and _fires_alike(job.trigger, trigger)
+        ):
+            raise ConflictError(_SCHEDULE_KEY_TAKEN)
+        logger.info(f"Create of schedule {job.id} was sent again; answered with it")
+        return info
 
     @expose
     def add_copilot_turn_schedule(
@@ -3436,6 +4005,8 @@ class Scheduler(AppService):
         purpose: Literal["followup", "resume", "send"] = "followup",
         schedule_id: str | None = None,
         created_at: datetime | None = None,
+        replaces_schedule_ids: list[str] | None = None,
+        permissions: CopilotPermissions | None = None,
     ) -> CopilotTurnJobInfo:
         """Schedule a copilot turn at a future time.
 
@@ -3454,6 +4025,12 @@ class Scheduler(AppService):
         it was first set; a job put back after the user set a newer one
         under the same id while it ran doesn't overwrite that one (see
         ``_put_back_onto``).
+
+        *replaces_schedule_ids* names jobs this one takes the place of, so a
+        routine given a new cadence is not refused for its own current jobs.
+
+        *permissions* is the filter of the turn making the schedule; every
+        fire runs under it.
         """
         # Mirror add_graph_execution_schedule: validate the expert scope at
         # creation (active, owned, PRIVATE) and pin the schedule to the
@@ -3495,6 +4072,7 @@ class Scheduler(AppService):
             routine_schedule_id=routine_schedule_id,
             purpose=purpose,
             created_at=created_at or datetime.now(timezone.utc),
+            permissions=permissions,
         )
         if purpose != "followup":
             default_name = AT_RESET_JOB_NAMES[purpose]
@@ -3507,6 +4085,7 @@ class Scheduler(AppService):
             job_args=job_args,
             trigger=trigger,
             name=name or default_name,
+            replaces=replaces_schedule_ids,
         )
         session_label = session_id[:12] if session_id else "<new>"
         logger.info(
@@ -3598,52 +4177,111 @@ class Scheduler(AppService):
         jobstore writes as a single row update: a concurrent reader sees the
         old schedule or the new one, never a mix. Omitted fields keep their
         current value, and a paused schedule stays paused.
-        """
-        job, info = self._authorized_job(schedule_id, user_id, action="update")
-        if not isinstance(info, GraphExecutionJobInfo):
-            raise NotFoundError(f"Workflow schedule #{schedule_id} not found.")
 
-        job_args = _updated_graph_job_args(
+        New inputs are checked against the graph before the jobstore lock is
+        taken, since the check reads the database. The job is then read again
+        under the lock and the write built from that read, so a pause or
+        resume landing in between keeps its next run time and its archive
+        mark, and that write is what the size limits are checked against.
+        """
+        if _refits(input_data, input_credentials):
+            self._validate_schedule_inputs(
+                schedule_id, user_id, name, cron, input_data, input_credentials
+            )
+        # Measured and written under the lock _persist_schedule holds, so two
+        # edits or a create can't both take the last of the storage budget.
+        with self._schedule_capacity_lock:
+            _, info = self._authorized_graph_job(schedule_id, user_id)
+            measured = _updated_graph_job_args(
+                info,
+                name=name,
+                cron=cron,
+                input_data=input_data,
+                input_credentials=input_credentials,
+            )
+            self._check_schedule_storage(
+                measured, measured.model_dump(mode="json"), replaces=[schedule_id]
+            )
+            with self._jobstore_locked():
+                job, info = self._authorized_graph_job(schedule_id, user_id)
+                job_args = _updated_graph_job_args(
+                    info,
+                    name=name,
+                    cron=cron,
+                    input_data=input_data,
+                    input_credentials=input_credentials,
+                )
+                changes: dict[str, Any] = {"kwargs": job_args.model_dump(mode="json")}
+                _check_schedule_size(changes["kwargs"])
+                if name:
+                    changes["name"] = job_args.agent_name
+                if cron is not None or user_timezone:
+                    trigger = _build_trigger(
+                        cron=job_args.cron,
+                        run_at=None,
+                        user_timezone=user_timezone or info.timezone,
+                    )
+                    changes["trigger"] = trigger
+                    if job.next_run_time is not None:
+                        changes["next_run_time"] = trigger.get_next_fire_time(
+                            None, datetime.now(timezone.utc)
+                        )
+                updated = self.scheduler.modify_job(
+                    schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+                )
+            self._invalidate_jobs_cache()
+        logger.info(
+            f"Updated job {schedule_id}: cron '{job_args.cron}' in timezone "
+            f"{_timezone_from_job(updated)}"
+        )
+        return GraphExecutionJobInfo.from_db(job_args, updated)
+
+    def _validate_schedule_inputs(
+        self,
+        schedule_id: str,
+        user_id: str,
+        name: str | None,
+        cron: str | None,
+        input_data: GraphInput | None,
+        input_credentials: dict[str, CredentialsMetaInput] | None,
+    ) -> None:
+        """Check the edit against the size limits, a field left out at its
+        stored value, and its inputs against the schedule's graph. Runs
+        without the jobstore lock, which would hold up every pause, resume and
+        fire while the check reads the database."""
+        _, info = self._authorized_graph_job(schedule_id, user_id)
+        merged = _updated_graph_job_args(
             info,
             name=name,
             cron=cron,
             input_data=input_data,
             input_credentials=input_credentials,
         )
-        if input_data is not None or input_credentials is not None:
+        _check_schedule_size(merged.model_dump(mode="json"))
+        run_async(
+            execution_utils.validate_and_construct_node_execution_input(
+                graph_id=merged.graph_id,
+                user_id=user_id,
+                graph_inputs=merged.input_data,
+                graph_version=merged.graph_version,
+                graph_credentials_inputs=merged.input_credentials,
+            )
+        )
+        if merged.expert_id is not None:
+            # As at creation, on the keys each run will carry after the edit.
             run_async(
-                execution_utils.validate_and_construct_node_execution_input(
-                    graph_id=job_args.graph_id,
-                    user_id=user_id,
-                    graph_inputs=job_args.input_data,
-                    graph_version=job_args.graph_version,
-                    graph_credentials_inputs=job_args.input_credentials,
+                execution_utils._enforce_expert_credential_scope(
+                    user_id, merged.expert_id, merged.input_credentials
                 )
             )
 
-        changes: dict[str, Any] = {"kwargs": job_args.model_dump(mode="json")}
-        if name:
-            changes["name"] = job_args.agent_name
-        if cron is not None or user_timezone:
-            trigger = _build_trigger(
-                cron=job_args.cron,
-                run_at=None,
-                user_timezone=user_timezone or info.timezone,
-            )
-            changes["trigger"] = trigger
-            if job.next_run_time is not None:
-                changes["next_run_time"] = trigger.get_next_fire_time(
-                    None, datetime.now(timezone.utc)
-                )
-        updated = self.scheduler.modify_job(
-            schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
-        )
-        self._invalidate_jobs_cache()
-        logger.info(
-            f"Updated job {schedule_id}: cron '{job_args.cron}' in timezone "
-            f"{_timezone_from_job(updated)}"
-        )
-        return GraphExecutionJobInfo.from_db(job_args, updated)
+    def _authorized_graph_job(
+        self, schedule_id: str, user_id: str
+    ) -> tuple[JobObj, GraphExecutionJobInfo]:
+        job, info = self._authorized_job(schedule_id, user_id, action="update")
+        if not isinstance(info, GraphExecutionJobInfo):
+            raise NotFoundError(f"Workflow schedule #{schedule_id} not found.")
+        return job, info
 
     def _authorized_job(
         self, schedule_id: str, user_id: str, *, action: str
@@ -3670,40 +4308,365 @@ class Scheduler(AppService):
             raise NotAuthorizedError("User ID does not match the job's user ID")
         return job, info
 
+    def _jobstore_locked(self) -> AbstractContextManager[Any]:
+        """APScheduler's jobstore lock, held from a read of a job to the write
+        built from it. Pause, resume and both edits hold it, so none of them
+        writes back state another has changed meanwhile. Reentrant: APScheduler
+        takes it again inside ``modify_job``, and for each pass over due jobs.
+
+        The lock is per process. While two scheduler processes overlap, as
+        when a pod and its replacement both run, they can still race on one
+        schedule. The skipped-runs notice's writes also compare the stored row
+        (``_change_runs_skipped``), so they never write back over the other's.
+
+        ``_jobstores_lock`` is private to APScheduler 3.11, and
+        ``scheduler_shutdown_test`` fails if an upgrade renames it."""
+        return self.scheduler._jobstores_lock
+
     @expose
-    def pause_execution_schedule(self, schedule_id: str, user_id: str) -> bool:
+    def pause_execution_schedule(
+        self, schedule_id: str, user_id: str, for_expert_archive: bool = False
+    ) -> bool:
         """Suspend a schedule without discarding it.
 
         APScheduler persists a pause as ``next_run_time = NULL``, which
         ``get_execution_schedules`` already skips — so a paused schedule
         disappears from every read path while keeping its trigger, inputs
         and credentials intact for ``resume_execution_schedule``. Returns
-        False when it was already paused, so callers don't double-log.
+        whether this call stopped a running schedule, so callers don't
+        double-log.
+
+        *for_expert_archive* is the archive flow pausing a graph schedule for
+        re-hire: it marks the job ``paused_by_expert_archive``, but never one
+        that was already paused, since that pause was someone else's. Any
+        other pause clears the mark, even on a job already paused, so the
+        schedule stays paused when the expert is hired again.
         """
-        job, info = self._authorized_job(schedule_id, user_id, action="pause")
-        if job.next_run_time is None:
-            return False
-        logger.info(f"Pausing job {schedule_id} (kind={info.kind})")
-        self.scheduler.pause_job(schedule_id, jobstore=Jobstores.EXECUTION.value)
+        # The mark goes back with the job's other kwargs, which an edit or
+        # another pause could change between the read and the write.
+        with self._jobstore_locked():
+            job, info = self._authorized_job(schedule_id, user_id, action="pause")
+            running = job.next_run_time is not None
+            changes: dict[str, Any] = {"next_run_time": None} if running else {}
+            if isinstance(info, GraphExecutionJobInfo):
+                marked = for_expert_archive and (
+                    running or info.paused_by_expert_archive
+                )
+                if marked != info.paused_by_expert_archive:
+                    changes["kwargs"] = {
+                        **job.kwargs,
+                        "paused_by_expert_archive": marked,
+                    }
+            if not changes:
+                return False
+            logger.info(
+                f"Pausing job {schedule_id} (kind={info.kind}, "
+                f"for_expert_archive={for_expert_archive}, was_running={running})"
+            )
+            self.scheduler.modify_job(
+                schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+            )
         self._invalidate_jobs_cache()
-        return True
+        return running
 
     @expose
-    def resume_execution_schedule(self, schedule_id: str, user_id: str) -> bool:
+    def resume_execution_schedule(
+        self,
+        schedule_id: str,
+        user_id: str,
+        only_if_paused_by_expert_archive: bool = False,
+    ) -> bool:
         """Reverse of ``pause_execution_schedule``.
 
         APScheduler recomputes ``next_run_time`` from the trigger, so fires
         missed while paused are NOT backfilled — a re-hired expert picks up
         at her next cadence instead of replaying the whole archived window.
         Returns False when the schedule was not paused.
+
+        Re-hiring passes *only_if_paused_by_expert_archive*, which resumes
+        a schedule only if the archive paused it (the job's
+        ``paused_by_expert_archive`` mark) and otherwise returns False. Every
+        resume clears the mark.
         """
-        job, info = self._authorized_job(schedule_id, user_id, action="resume")
-        if job.next_run_time is not None:
-            return False
-        logger.info(f"Resuming job {schedule_id} (kind={info.kind})")
-        self.scheduler.resume_job(schedule_id, jobstore=Jobstores.EXECUTION.value)
+        with self._jobstore_locked():
+            job, info = self._authorized_job(schedule_id, user_id, action="resume")
+            if job.next_run_time is not None:
+                return False
+            marked = (
+                isinstance(info, GraphExecutionJobInfo)
+                and info.paused_by_expert_archive
+            )
+            if only_if_paused_by_expert_archive and not marked:
+                return False
+            # Resuming computes the next fire time from the stored trigger. The
+            # check changes the end date of the trigger it is given, so it gets
+            # a copy, and the next fire time below comes from the stored one.
+            if isinstance(job.trigger, CronTrigger):
+                check_cron_fires(copy.copy(job.trigger), info.cron or "")
+            logger.info(f"Resuming job {schedule_id} (kind={info.kind})")
+            # APScheduler's ``resume_job``, with the mark cleared in the same
+            # write: a trigger with no next fire time removes the job.
+            next_run_time = job.trigger.get_next_fire_time(
+                None, datetime.now(self.scheduler.timezone)
+            )
+            if next_run_time is None:
+                self.scheduler.remove_job(
+                    schedule_id, jobstore=Jobstores.EXECUTION.value
+                )
+            else:
+                changes: dict[str, Any] = {"next_run_time": next_run_time}
+                if marked:
+                    changes["kwargs"] = {
+                        **job.kwargs,
+                        "paused_by_expert_archive": False,
+                    }
+                self.scheduler.modify_job(
+                    schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+                )
         self._invalidate_jobs_cache()
         return True
+
+    @expose
+    def mark_runs_skipped(
+        self, user_id: str, fired: GraphExecutionJobArgs, runs_skipped: RunsSkipped
+    ) -> bool:
+        """Write a graph schedule's skipped-runs notice, before its alert is
+        raised (``schedule_skips``).
+
+        Written only while what its runs are made of, and its notice, are as
+        *fired* read them: one given other inputs or keys since would carry a
+        notice about ones it no longer has, one a newer run already wrote is
+        that run's, and one a run that started since released is over, its
+        problem one that run no longer had. A new name or time since changes
+        neither. Returns whether it was written, and True for a write sent
+        again after its answer was lost, so a retrying client can send it."""
+        if fired.schedule_id is None:
+            return False
+        fired_fields = _as_json(
+            fired.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
+        )
+
+        def mark(info: GraphExecutionJobInfo) -> _NoticeChange:
+            stored = info.model_dump(mode="json", include=_GRAPH_RUN_FIELDS)
+            if _as_json(stored) != fired_fields:
+                return _NoticeChange(answer=False)
+            if _notice_state(info.runs_skipped) == _notice_state(runs_skipped):
+                return _NoticeChange(answer=True)
+            if _notice_state(info.runs_skipped) != _notice_state(fired.runs_skipped):
+                return _NoticeChange(answer=False)
+            return _NoticeChange(answer=True, write=True, notice=runs_skipped)
+
+        return self._change_runs_skipped(fired.schedule_id, user_id, mark)
+
+    @expose
+    def confirm_runs_skipped(
+        self, schedule_id: str, user_id: str, generation: str
+    ) -> bool:
+        """The notice's alert is raised: mark it ``told``. False once a newer
+        run has replaced the notice, a run has released it, an edit has
+        dropped it, or the schedule is gone."""
+
+        def confirm(info: GraphExecutionJobInfo) -> _NoticeChange:
+            notice = info.runs_skipped
+            stored = _notice_state(notice)
+            if stored == (generation, "told"):
+                return _NoticeChange(answer=True)
+            if notice is None or stored != (generation, "raising"):
+                return _NoticeChange(answer=False)
+            told = notice.model_copy(update={"state": "told"})
+            return _NoticeChange(answer=True, write=True, notice=told)
+
+        return self._change_runs_skipped(schedule_id, user_id, confirm)
+
+    @expose
+    def release_runs_skipped(
+        self, schedule_id: str, user_id: str, generation: str
+    ) -> bool:
+        """A run started: mark the notice of *generation* ``released``, so a
+        skip after the run starts a new period and tells the owner again.
+        Kept rather than dropped: a notice write sent again from before the
+        run, its first answer lost, then finds the notice changed and is
+        refused, where a dropped one would be written back. True once
+        released, for a release sent again too, and when an edit has dropped
+        the notice; False while a newer notice stands."""
+
+        def release(info: GraphExecutionJobInfo) -> _NoticeChange:
+            notice = info.runs_skipped
+            stored = _notice_state(notice)
+            if stored is None or stored == (generation, "released"):
+                return _NoticeChange(answer=True)
+            if notice is None or stored[0] != generation:
+                return _NoticeChange(answer=False)
+            released = notice.model_copy(update={"state": "released"})
+            return _NoticeChange(answer=True, write=True, notice=released)
+
+        return self._change_runs_skipped(schedule_id, user_id, release)
+
+    @expose
+    def skipped_runs_alerts_current(
+        self, user_id: str, alerts: list[ScheduleSkippedAlertRef]
+    ) -> list[bool]:
+        """Whether each of a user's skipped-runs alerts still tells them
+        something true, in order: its schedule's notice names its generation,
+        and no run of the schedule started since the alert was raised. The
+        alert engine asks right before it sends or briefs them
+        (``still_current``), and resolves the rest unsent: an alert a newer
+        problem replaced, one whose notice a run released or an edit dropped,
+        and one whose schedule is gone. Nothing else withdraws them.
+
+        A run that started since is the schedule working again, even when its
+        release of the notice never landed: that notice is released here, so
+        a skip after it starts a new period and tells its owner again. So
+        this writes as well as reads, the release only: one a run would have
+        sent, which is safe to send again, as is asking again.
+
+        The notices are read last, after the database, so each answer is as
+        of a moment as close to the send as this call can make it."""
+        ran = self._schedules_run_since(user_id, alerts) if alerts else []
+        answers = []
+        # Each notice read holds the jobstore lock, as every job read does.
+        with limited_reads(_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS):
+            for alert, ran_since in zip(alerts, ran, strict=True):
+                if not self._notice_names(alert.schedule_id, user_id, alert.generation):
+                    answers.append(False)
+                elif ran_since:
+                    self._release_after_a_run(user_id, alert)
+                    answers.append(False)
+                else:
+                    answers.append(True)
+        return answers
+
+    def _notice_names(self, schedule_id: str, user_id: str, generation: str) -> bool:
+        """Whether the schedule, as *user_id* has it, has a notice naming
+        *generation* that no run has released."""
+        try:
+            _, info = self._authorized_graph_job(schedule_id, user_id)
+        except (NotFoundError, NotAuthorizedError):
+            return False
+        notice = info.runs_skipped
+        return (
+            notice is not None
+            and notice.generation == generation
+            and notice.state != "released"
+        )
+
+    def _schedules_run_since(
+        self, user_id: str, alerts: list[ScheduleSkippedAlertRef]
+    ) -> list[bool]:
+        """For each alert, whether a run of its schedule started since it was
+        raised, from the executions the runs created. Raises when the database
+        doesn't answer in time, so no alert is called current unasked; it is
+        a read, so it is cancelled there. How long it took, answered or not,
+        goes on the request's Sentry transaction as
+        ``schedule_skips.run_lookup_ms``, so a lookup nearing its limit
+        shows there."""
+        started = time.monotonic()
+        try:
+            return run_async(
+                get_database_manager_async_client().get_schedules_run_since(
+                    user_id, [(alert.schedule_id, alert.raised_at) for alert in alerts]
+                ),
+                timeout=_RUN_LOOKUP_TIMEOUT_SECONDS,
+                cancel_on_timeout=True,
+            )
+        finally:
+            tracing.set_timing(
+                "schedule_skips.run_lookup_ms", (time.monotonic() - started) * 1000
+            )
+            tracing.set_data("schedule_skips.run_lookup_alerts", len(alerts))
+
+    def _release_after_a_run(
+        self, user_id: str, alert: ScheduleSkippedAlertRef
+    ) -> None:
+        """Release a notice whose period a run ended, as that run would have.
+        Best effort: if this fails too, the next skip in this process sends
+        the release first (``schedule_skips.owe_release``)."""
+        try:
+            self.release_runs_skipped(alert.schedule_id, user_id, alert.generation)
+        except Exception:
+            schedule_skips.owe_release(alert.schedule_id, alert.generation)
+            logger.warning(
+                f"Could not release the skipped-runs notice of schedule "
+                f"{alert.schedule_id} after its run; its next skip tries again",
+                exc_info=True,
+            )
+
+    def _change_runs_skipped(
+        self,
+        schedule_id: str,
+        user_id: str,
+        decide: Callable[[GraphExecutionJobInfo], "_NoticeChange"],
+    ) -> bool:
+        """Apply *decide* to the schedule's notice as stored. The jobstore lock
+        orders this process's writers, but it is per process, and a pod and
+        its replacement can overlap. So the write lands only while the stored
+        row is the one *decide* read; losing that race reads the row again and
+        decides again. An edit another process saved meanwhile, or the next
+        run time a tick wrote, is never written back over.
+
+        Losing every attempt is no answer, not a refusal: it raises, as a
+        write that waited out ``_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS`` does, and
+        the caller handles it as a call that got no answer."""
+        for _ in range(_RUNS_SKIPPED_WRITE_ATTEMPTS):
+            with (
+                self._jobstore_locked(),
+                limited_reads(_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS),
+            ):
+                try:
+                    job, info, read = self._stored_graph_job(schedule_id, user_id)
+                except NotFoundError:
+                    return False
+                change = decide(info)
+                if not change.write:
+                    return change.answer
+                notice = (
+                    change.notice.model_dump(mode="json") if change.notice else None
+                )
+                # Private to APScheduler 3.11, like ``_lookup_jobstore`` below:
+                # ``scheduler_shutdown_test`` fails if an upgrade renames it.
+                job._modify(kwargs={**job.kwargs, "runs_skipped": notice})
+                written = write_job_if_unchanged(
+                    self._execution_store(),
+                    job,
+                    read,
+                    timeout=_RUNS_SKIPPED_WRITE_TIMEOUT_SECONDS,
+                )
+            if written:
+                self._invalidate_jobs_cache()
+                return True
+        raise ConflictError(
+            f"The skipped-runs notice of schedule #{schedule_id} changed under "
+            f"each of {_RUNS_SKIPPED_WRITE_ATTEMPTS} writes; none landed"
+        )
+
+    def _stored_graph_job(
+        self, schedule_id: str, user_id: str
+    ) -> tuple[JobObj, GraphExecutionJobInfo, bytes]:
+        """The graph schedule *user_id* owns, and the stored row it was read
+        from. Authorized as every other write is, then read as stored, for a
+        write that must land on that row alone. The first read is the one
+        every write's authorization makes (``_authorized_job``), so the write
+        races in ``scheduler_write_race_test`` stop the notice's writes where
+        they stop every other; the second gives the bytes to compare."""
+        self._authorized_graph_job(schedule_id, user_id)
+        stored = stored_job(self._execution_store(), schedule_id)
+        info = _job_to_info(stored[0]) if stored else None
+        if (
+            stored is None
+            or not isinstance(info, GraphExecutionJobInfo)
+            or info.user_id != user_id
+        ):
+            raise NotFoundError(f"Workflow schedule #{schedule_id} not found.")
+        return stored[0], info, stored[1]
+
+    def _execution_store(self) -> SQLAlchemyJobStore:
+        """The schedules' jobstore, SQLAlchemy's wherever the service runs.
+        ``_lookup_jobstore`` is private to APScheduler 3.11, and
+        ``scheduler_shutdown_test`` fails if an upgrade renames it."""
+        return cast(
+            SQLAlchemyJobStore,
+            self.scheduler._lookup_jobstore(Jobstores.EXECUTION.value),
+        )
 
     @expose
     def update_copilot_turn_cron(
@@ -3714,33 +4677,37 @@ class Scheduler(AppService):
         The job keeps its id, which is what its failure streak, its notes and
         Resume all name it by. A paused one stays paused: changing how often it
         runs is not the same thing as starting it again. A routine's jobs are
-        not changed here; its row owns their crons.
+        not changed here; its row owns their crons. Read and written under
+        the jobstore lock, so a pause landing in between is kept.
         """
-        job, info = self._authorized_job(schedule_id, user_id, action="reschedule")
-        if not isinstance(info, CopilotTurnJobInfo) or info.cron is None:
-            raise NotFoundError(f"Job #{schedule_id} is not a repeating follow-up.")
-        if info.routine_id is not None:
-            raise NotFoundError(f"Job #{schedule_id} belongs to a routine.")
-        # The zone the dialog showed its times in: a follow-up saved before
-        # user_timezone existed keeps its zone on the trigger alone.
-        trigger = _build_trigger(
-            cron=cron, run_at=None, user_timezone=info.user_timezone or info.timezone
-        )
-        args = CopilotTurnJobArgs.model_validate(job.kwargs).model_copy(
-            update={"cron": cron}
-        )
-        changes: dict[str, object] = {
-            "trigger": trigger,
-            "kwargs": args.model_dump(mode="json"),
-        }
-        if job.next_run_time is not None:
-            changes["next_run_time"] = trigger.get_next_fire_time(
-                None, datetime.now(timezone.utc)
+        with self._jobstore_locked():
+            job, info = self._authorized_job(schedule_id, user_id, action="reschedule")
+            if not isinstance(info, CopilotTurnJobInfo) or info.cron is None:
+                raise NotFoundError(f"Job #{schedule_id} is not a repeating follow-up.")
+            if info.routine_id is not None:
+                raise NotFoundError(f"Job #{schedule_id} belongs to a routine.")
+            # The zone the dialog showed its times in: a follow-up saved before
+            # user_timezone existed keeps its zone on the trigger alone.
+            trigger = _build_trigger(
+                cron=cron,
+                run_at=None,
+                user_timezone=info.user_timezone or info.timezone,
             )
-        logger.info(f"Changing the cadence of job {schedule_id}")
-        updated = self.scheduler.modify_job(
-            schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
-        )
+            args = CopilotTurnJobArgs.model_validate(job.kwargs).model_copy(
+                update={"cron": cron}
+            )
+            changes: dict[str, object] = {
+                "trigger": trigger,
+                "kwargs": args.model_dump(mode="json"),
+            }
+            if job.next_run_time is not None:
+                changes["next_run_time"] = trigger.get_next_fire_time(
+                    None, datetime.now(timezone.utc)
+                )
+            logger.info(f"Changing the cadence of job {schedule_id}")
+            updated = self.scheduler.modify_job(
+                schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+            )
         self._invalidate_jobs_cache()
         return CopilotTurnJobInfo.from_db(args, updated)
 
@@ -3782,6 +4749,9 @@ class Scheduler(AppService):
     # Process-wide; guards both lists and the version. A threading lock because
     # APScheduler's thread and the Pyro RPC workers both read.
     _jobs_cache_lock = threading.Lock()
+    # Held from a create's count of its owner's schedules through its
+    # add_job, index row and cache invalidation.
+    _schedule_capacity_lock = threading.RLock()
     # Bumped by every invalidation. A read that started before one must not
     # write its result back: it may predate the mutation.
     _jobs_cache_version: int = 0
@@ -4105,7 +5075,7 @@ class Scheduler(AppService):
 
         def _run():
             try:
-                time.sleep(_SCHEDULE_INDEX_SETTLE_S)
+                sleep(_SCHEDULE_INDEX_SETTLE_S)
                 self._reconcile_schedule_index()
             except Exception:
                 logger.exception(
@@ -4246,6 +5216,16 @@ class Scheduler(AppService):
         return report_orphaned_auth_identities()
 
     @expose
+    def execute_report_no_plan_api_activity(self):
+        """Manually post yesterday's report of no-plan API activity."""
+        return no_plan_api_activity_report()
+
+    @expose
+    def execute_report_stalled_account_erasures(self):
+        """Manually trigger the check for stalled account erasures."""
+        return report_stalled_account_erasures()
+
+    @expose
     def execute_cleanup_expired_files(self):
         """Manually trigger cleanup of expired cloud storage files."""
         return cleanup_expired_files()
@@ -4265,51 +5245,7 @@ class Scheduler(AppService):
         """Manually trigger embedding backfill for approved store agents."""
         return ensure_embeddings_coverage()
 
-    # --- Graphiti community detection (P-1.7) ---
-    #
-    # Rebuilds run weekly at owner-local 04:00 on Mondays
-    # (``0 4 * * 0``: APScheduler counts weekdays from 0 = Monday) to avoid
-    # the Leiden cost spike during active hours and to stagger from the
-    # nightly dream at 03:00.
-
-    @expose
-    def add_community_rebuild_schedule(
-        self,
-        user_id: str,
-        user_timezone: str = "UTC",
-    ) -> dict:
-        """The account's weekly community rebuild: the scope-keyed method
-        for ``MemoryScope.for_user(user_id)``, whose job id is unchanged."""
-        return self.add_scope_community_rebuild_schedule(
-            MemoryScope.for_user(user_id), user_timezone
-        )
-
-    @expose
-    def add_scope_community_rebuild_schedule(
-        self,
-        scope: MemoryScope,
-        user_timezone: str = "UTC",
-    ) -> dict:
-        """Register the weekly community rebuild of one memory scope.
-
-        Only adds the job: the registry row that
-        lets it fire is ``copilot/dream/registry.py``'s to write.
-        """
-        user_timezone = user_timezone or "UTC"
-        job = self._add_memory_job(
-            *_MEMORY_CRONS[COMMUNITY_REBUILD_JOB_PREFIX],
-            dream_system_job(COMMUNITY_REBUILD_JOB_PREFIX),
-            scope,
-            user_timezone,
-        )
-        return memory_job_result(scope, job.id, job.next_run_time, user_timezone)
-
-    @expose
-    def delete_community_rebuild_schedule(self, user_id: str) -> bool:
-        """Remove the account's weekly community rebuild."""
-        return self._delete_account_memory_job(
-            user_id, dream_system_job(COMMUNITY_REBUILD_JOB_PREFIX)
-        )
+    # --- Memory crons and the community sweep ---
 
     @expose
     def remove_scope_memory_jobs(self, scope: MemoryScope) -> list[str]:
@@ -4485,6 +5421,27 @@ class Scheduler(AppService):
             jobstore=Jobstores.EXECUTION.value,
         )
 
+    def _register_no_plan_activity_report(self) -> None:
+        """Daily just after the UTC day it reports ends, wherever it can list
+        anyone. Registered like the PostHog sweep, so a restart after 00:05
+        can't push that day's overdue report to tomorrow."""
+        if not no_plan_report_enabled():
+            return
+        trigger = CronTrigger(hour=0, minute=5, timezone=ZoneInfo("UTC"))
+        existing = self.scheduler.get_job(
+            _NO_PLAN_ACTIVITY_REPORT_JOB_ID, jobstore=Jobstores.EXECUTION.value
+        )
+        if existing is not None and str(existing.trigger) == str(trigger):
+            return
+        self.scheduler.add_job(
+            no_plan_api_activity_report,
+            trigger,
+            id=_NO_PLAN_ACTIVITY_REPORT_JOB_ID,
+            replace_existing=True,
+            max_instances=1,
+            jobstore=Jobstores.EXECUTION.value,
+        )
+
     def _register_recording_purge(self) -> None:
         """The brain-dump recording sweep, which keeps "deleted within 48
         hours" by running every ``RECORDING_PURGE_INTERVAL``.
@@ -4533,6 +5490,72 @@ class Scheduler(AppService):
             next_run_time=datetime.now(ZoneInfo("UTC")),
             jobstore=Jobstores.MEMORY_CRON_RECONCILE.value,
         )
+
+    def _register_community_sweep(self) -> None:
+        """The hourly community sweep (``rebuild_due_communities_job``),
+        process-local like the reconcile, with a pass at start so a deploy
+        removes the old per-scope crons at once."""
+        self.scheduler.add_job(
+            rebuild_due_communities_job,
+            IntervalTrigger(hours=1),
+            id=_COMMUNITY_SWEEP_JOB_ID,
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            next_run_time=datetime.now(ZoneInfo("UTC")),
+            jobstore=Jobstores.MEMORY_CRON_RECONCILE.value,
+        )
+
+    def _sweep_communities(self) -> None:
+        try:
+            removed = self._remove_community_crons()
+        except Exception:
+            logger.warning(
+                "Could not remove the per-scope community crons", exc_info=True
+            )
+        else:
+            if removed:
+                logger.info(f"Removed {removed} per-scope community rebuild crons")
+        try:
+            run_async(
+                rebuild_due_communities(
+                    _expert_scope_status, SCHEDULER_DREAM_OPERATION_TIMEOUT_SECONDS
+                ),
+                timeout=COMMUNITY_SWEEP_TIMEOUT_SECONDS,
+                cancel_on_timeout=True,
+            )
+        except concurrent.futures.TimeoutError:
+            logger.warning("Community sweep cut off; the next run takes the rest")
+
+    def _remove_community_crons(self) -> int:
+        """Remove every per-scope community rebuild cron from the EXECUTION
+        jobstore, a batch of ids at a time; how many it removed. Each goes
+        through ``remove_job``, which holds APScheduler's jobstore lock, so a
+        dispatch pass never loses a row it is about to update, and gives up
+        after ``MEMORY_CRON_WRITE_TIMEOUT_SECONDS`` on a row another
+        transaction holds rather than keep that lock."""
+        ids = self._execution_jobstore.jobs_t.c.id
+        query = (
+            select(ids)
+            .where(ids.startswith(f"{COMMUNITY_REBUILD_JOB_PREFIX}_", autoescape=True))
+            .limit(COMMUNITY_CRON_REMOVAL_BATCH)
+        )
+        removed = 0
+        token = WRITE_TIMEOUT.set(MEMORY_CRON_WRITE_TIMEOUT_SECONDS)
+        try:
+            while True:
+                with self._execution_jobstore.engine.connect() as connection:
+                    batch = connection.execute(query).scalars().all()
+                for job_id in batch:
+                    try:
+                        self.scheduler.remove_job(job_id, Jobstores.EXECUTION.value)
+                        removed += 1
+                    except JobLookupError:
+                        pass
+                if len(batch) < COMMUNITY_CRON_REMOVAL_BATCH:
+                    return removed
+        finally:
+            WRITE_TIMEOUT.reset(token)
 
     # --- Morning briefing ---
     #
@@ -4891,6 +5914,73 @@ class Scheduler(AppService):
         return result.model_dump(mode="json")
 
 
+def _check_schedule_size(kwargs: dict[str, Any]) -> None:
+    """Refuse a schedule whose stored job would exceed the configured size.
+
+    The skipped-runs notice isn't counted: it is the scheduler's state, not
+    the owner's, so a schedule near the limit still takes the edit that fixes
+    it. The notice is a few short fields, so it can't grow."""
+    kwargs = _without_notice(kwargs)
+    size = len(json_dumps(kwargs).encode())
+    limit = config.max_schedule_payload_bytes
+    if size > limit:
+        raise ValueError(
+            f"This schedule is too large to save: {size:,} bytes, over the "
+            f"limit of {limit:,}. Shorten its inputs or message and try again."
+        )
+    values = _json_value_count(kwargs)
+    value_limit = config.max_schedule_payload_values
+    if values > value_limit:
+        raise ValueError(
+            f"This schedule has too many items to save: {values:,}, over the "
+            f"limit of {value_limit:,}. Shorten its inputs or message and try again."
+        )
+
+
+def _without_notice(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """A schedule's stored kwargs less its skipped-runs notice."""
+    return {key: value for key, value in kwargs.items() if key != "runs_skipped"}
+
+
+def _json_value_count(data: Any) -> int:
+    """How many values JSON data holds, containers included."""
+    count, pending = 0, [data]
+    while pending:
+        value = pending.pop()
+        count += 1
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return count
+
+
+_STORED_VALUE_BYTES = 64
+
+
+def _stored_size(data: Any) -> int:
+    """JSON data's size as Python holds it: each string's own size, and a fixed
+    size for every other value."""
+    size, pending = 0, [data]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            size += sys.getsizeof(value)
+            continue
+        size += _STORED_VALUE_BYTES
+        if isinstance(value, dict):
+            pending.extend(value)
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return size
+
+
+_USER_SCHEDULE_FUNC_REFS = frozenset(
+    obj_to_ref(func) for func in (execute_graph, execute_copilot_turn)
+)
+
+
 class _JobList:
     """One cached job list, when it expires, and the fetch replacing it."""
 
@@ -4922,6 +6012,12 @@ class SchedulerClient(AppServiceClient):
     )
     pause_schedule = endpoint_to_async(Scheduler.pause_execution_schedule)
     resume_schedule = endpoint_to_async(Scheduler.resume_execution_schedule)
+    mark_runs_skipped = endpoint_to_async(Scheduler.mark_runs_skipped)
+    confirm_runs_skipped = endpoint_to_async(Scheduler.confirm_runs_skipped)
+    release_runs_skipped = endpoint_to_async(Scheduler.release_runs_skipped)
+    skipped_runs_alerts_current = endpoint_to_async(
+        Scheduler.skipped_runs_alerts_current
+    )
     update_copilot_turn_cron = endpoint_to_async(Scheduler.update_copilot_turn_cron)
     # Graph-only typed list — for legacy callers that need GraphExecutionJobInfo.
     get_graph_execution_schedules = endpoint_to_async(
@@ -4933,15 +6029,6 @@ class SchedulerClient(AppServiceClient):
     get_parked_jobs = endpoint_to_async(Scheduler.get_parked_jobs)
     reconcile_parked_jobs = endpoint_to_async(Scheduler.reconcile_parked_jobs)
 
-    add_community_rebuild_schedule = endpoint_to_async(
-        Scheduler.add_community_rebuild_schedule
-    )
-    add_scope_community_rebuild_schedule = endpoint_to_async(
-        Scheduler.add_scope_community_rebuild_schedule
-    )
-    delete_community_rebuild_schedule = endpoint_to_async(
-        Scheduler.delete_community_rebuild_schedule
-    )
     remove_scope_memory_jobs = endpoint_to_async(Scheduler.remove_scope_memory_jobs)
     execute_community_rebuild_pass = endpoint_to_async(
         Scheduler.execute_community_rebuild_pass

@@ -103,9 +103,9 @@ function RelatedExecution({
       {loaded ? (
         <Button
           variant="ghost"
-          size="small"
-          // oxlint-disable-next-line design-system/no-restyle -- a bare text toggle inside the receipt; no Button variant drops the padding
-          className="min-h-11 min-w-0 px-0 text-left whitespace-normal text-accent-strong"
+          size="inline"
+          tone="accent"
+          className="h-9 min-h-11 text-left whitespace-normal"
           onClick={() => onSelectRelated(execution.execution_id)}
         >
           {name}
@@ -113,17 +113,15 @@ function RelatedExecution({
       ) : href ? (
         <Link
           href={href}
-          // oxlint-disable-next-line design-system/no-restyle -- related-run links are brand-coloured; Link has no brand variant
-          className="inline-flex min-h-11 items-center text-accent-strong"
+          tone="accent"
+          className="inline-flex min-h-11 items-center"
         >
           {name}
         </Link>
       ) : (
         <Text variant="small">{name}</Text>
       )}
-      {amount != null && (
-        <TransactionAmount amount={amount} variant="small-medium" />
-      )}
+      {amount != null && <TransactionAmount amount={amount} variant="small" />}
     </div>
   );
 }

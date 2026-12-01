@@ -1,11 +1,11 @@
-from tenki import AsyncClient
+from luxor_ai import AsyncClient
 
 from backend.sdk import APIKeyCredentials, BlockCostType, ProviderBuilder, SecretStr
 
 tenki = (
     ProviderBuilder("tenki")
-    .with_description("Ephemeral cloud sandboxes for secure code execution")
-    .with_api_key("TENKI_API_KEY", "Tenki API Key")
+    .with_description("Luxor ephemeral cloud sandboxes for secure code execution")
+    .with_api_key("TENKI_API_KEY", "Luxor API Key")
     .with_base_cost(1, BlockCostType.SECOND, cost_divisor=10)
     .build()
 )

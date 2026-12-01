@@ -12,6 +12,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useEffect } from "react";
 import { useConnectToolsPanel } from "./useConnectToolsPanel";
 import { isKey } from "@/lib/keyboard";
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   onBack: () => void;
@@ -33,7 +34,7 @@ const reducedVariants = {
   exit: { opacity: 0 },
 };
 
-const STEP_TRANSITION = { duration: 0.15, ease: [0, 0, 0.2, 1] as const };
+const STEP_TRANSITION = { duration: duration.fast, ease: ease.out };
 
 // The provider picker embedded in the welcome dialog: same list → detail
 // flow as ConnectServiceDialog, but connecting never closes the dialog —
@@ -149,7 +150,8 @@ export function ConnectToolsPanel({
                     <Icon
                       icon={Search01Icon}
                       size={16}
-                      className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-foreground-subtle"
+                      tone="subtle"
+                      className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
                     />
                     <input
                       type="text"
@@ -157,18 +159,14 @@ export function ConnectToolsPanel({
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder="Search services..."
                       aria-label="Search services"
-                      className="h-9 w-full rounded-md border border-border-base bg-surface pr-3 pl-9 text-sm leading-5.5 text-foreground-strong transition-colors placeholder:text-foreground-subtle focus:border-action-hover focus:outline-none"
+                      className="h-9 w-full rounded-md border border-border-base bg-surface pr-3 pl-9 text-body leading-5.5 text-foreground-strong transition-colors placeholder:text-foreground-subtle focus:border-action-hover focus:outline-none"
                     />
                   </div>
 
                   {query.trim() ? (
                     providers.length === 0 ? (
                       <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border-base py-8 text-center">
-                        <Icon
-                          icon={Plug01Icon}
-                          size={16}
-                          className="text-foreground-subtle"
-                        />
+                        <Icon icon={Plug01Icon} size={16} tone="subtle" />
                         <Text variant="body" tone="secondary">
                           {`No services match "${query.trim()}"`}
                         </Text>
@@ -225,13 +223,19 @@ export function ConnectToolsPanel({
       <div className="flex items-center justify-end gap-2">
         {selectedProvider ? (
           <>
-            <Button variant="outline" size="xs" onClick={handleBackToList}>
+            <Button
+              variant="outline"
+              size="xs"
+              shape="sharp"
+              onClick={handleBackToList}
+            >
               Back
             </Button>
             {showContinue && (
               <Button
                 variant="primary"
                 size="xs"
+                shape="sharp"
                 disabled={isContinueDisabled}
                 loading={isConnecting}
                 onClick={handleContinue}
@@ -242,10 +246,10 @@ export function ConnectToolsPanel({
           </>
         ) : (
           <>
-            <Button variant="outline" size="xs" onClick={onBack}>
+            <Button variant="outline" size="xs" shape="sharp" onClick={onBack}>
               {backLabel}
             </Button>
-            <Button variant="primary" size="xs" onClick={onNext}>
+            <Button variant="primary" size="xs" shape="sharp" onClick={onNext}>
               {nextLabel}
             </Button>
           </>

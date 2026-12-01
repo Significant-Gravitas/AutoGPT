@@ -53,24 +53,24 @@ export const AllBlocksContent = () => {
     <div className={blockMenuContainerStyle}>
       {categories?.map((category, index) => (
         <Fragment key={category.name}>
-          {index > 0 && (
-            <Separator className="h-[1px] w-full text-foreground-disabled" />
-          )}
+          {index > 0 && <Separator className="h-[1px] w-full" />}
 
           {/* Category Section */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <Text variant="body-medium" tone="emphasis">
+              <Text variant="body" weight="medium" tone="emphasis">
                 {category.name && beautifyString(category.name)}
               </Text>
-              <Text
-                variant="body"
-                as="span"
-                tone="secondary"
-                className="rounded-full bg-surface-hover px-1.5"
-              >
-                {category.total_blocks}
-              </Text>
+              <span className="rounded-pill bg-surface-hover px-1.5">
+                <Text
+                  variant="body"
+                  as="span"
+                  tone="secondary"
+                  className="block"
+                >
+                  {category.total_blocks}
+                </Text>
+              </span>
             </div>
 
             <div className="space-y-2">
@@ -113,10 +113,11 @@ export const AllBlocksContent = () => {
                   onClick={() => handleRefetchBlocks(category.name)}
                 >
                   <Text
-                    variant="body-medium"
+                    variant="body"
+                    weight="medium"
                     as="span"
                     tone="inherit"
-                    className="underline"
+                    decoration="underline"
                   >
                     see all
                   </Text>

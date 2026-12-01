@@ -1,12 +1,13 @@
-import time
+from time import time
 from typing import ClassVar, Optional
 from urllib.parse import urlencode
 
 from backend.data.model import OAuth2Credentials
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import ProviderName, provider_key
 from backend.util.request import Requests
 
 from .base import BaseOAuthHandler, parse_granted_scopes
+from .refresh_failure import OAuthTokenRequestError
 
 
 # --8<-- [start:GithubOAuthHandlerExample]
@@ -100,10 +101,18 @@ class GitHubOAuthHandler(BaseOAuthHandler):
             self.token_url, data=request_body, headers=headers
         )
         token_data: dict = response.json()
+        if "access_token" not in token_data:
+            # GitHub reports token errors (bad_refresh_token, ...) in a 200 body.
+            error = token_data.get("error")
+            raise OAuthTokenRequestError(
+                provider_key(self.PROVIDER_NAME),
+                status_code=response.status,
+                error_code=error if isinstance(error, str) else None,
+            )
 
         username = await self._request_username(token_data["access_token"])
 
-        now = int(time.time())
+        now = int(time())
         new_credentials = OAuth2Credentials(
             provider=self.PROVIDER_NAME,
             title=current_credentials.title if current_credentials else None,

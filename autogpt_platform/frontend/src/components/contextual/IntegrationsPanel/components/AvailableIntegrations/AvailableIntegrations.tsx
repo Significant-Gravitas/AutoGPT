@@ -22,11 +22,13 @@ export function AvailableIntegrations({ query, onSelect }: Props) {
     >
       <div className="flex flex-col gap-1 px-4">
         <Text
-          variant="small-medium"
+          variant="small"
+          weight="medium"
           as="h2"
           id="available-integrations-heading"
           tone="secondary"
-          className="tracking-eyebrow uppercase"
+          transform="uppercase"
+          tracking="eyebrow"
         >
           Available integrations
         </Text>
@@ -60,13 +62,15 @@ export function AvailableIntegrations({ query, onSelect }: Props) {
               </li>
             ))}
           </ul>
-          <Text variant="small" tone="muted" className="px-4" role="status">
-            {catalog.total === 0
-              ? query.trim()
-                ? "No available services match your search."
-                : "No available services."
-              : `${catalog.providers.length} of ${catalog.total} services`}
-          </Text>
+          <div className="px-4">
+            <Text variant="small" tone="muted" role="status">
+              {catalog.total === 0
+                ? query.trim()
+                  ? "No available services match your search."
+                  : "No available services."
+                : `${catalog.providers.length} of ${catalog.total} services`}
+            </Text>
+          </div>
           {catalog.hasMore && (
             <Button variant="secondary" size="small" onClick={catalog.showMore}>
               Show more services

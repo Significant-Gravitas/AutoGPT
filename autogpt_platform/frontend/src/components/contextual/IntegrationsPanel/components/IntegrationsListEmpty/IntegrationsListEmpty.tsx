@@ -14,9 +14,11 @@ export function IntegrationsListEmpty({ query }: Props) {
   // is one quiet line rather than the full empty state.
   if (trimmed) {
     return (
-      <Text variant="body" tone="muted" className="px-4">
-        {`None of your connected integrations match "${trimmed}".`}
-      </Text>
+      <div className="px-4">
+        <Text variant="body" tone="muted">
+          {`None of your connected integrations match "${trimmed}".`}
+        </Text>
+      </div>
     );
   }
 
@@ -24,7 +26,7 @@ export function IntegrationsListEmpty({ query }: Props) {
     <div className="flex flex-col items-center justify-center gap-4 px-6 py-10 text-center">
       <IntegrationsMarquee />
       <div className="flex flex-col items-center gap-1">
-        <Text variant="large-medium" as="span">
+        <Text variant="large" weight="medium" as="span">
           No integration connected
         </Text>
         <Text variant="body" tone="muted" className="max-w-[360px]">

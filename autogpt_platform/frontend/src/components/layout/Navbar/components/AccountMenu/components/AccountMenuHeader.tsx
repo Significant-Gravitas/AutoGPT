@@ -53,12 +53,12 @@ export function AccountMenuHeader({
               </>
             ) : (
               <>
-                <span className="truncate text-sm leading-tight font-semibold text-foreground-strong">
+                <span className="truncate text-body leading-tight font-semibold text-foreground-strong">
                   {userName}
                 </span>
                 <span
                   data-testid="account-menu-user-email"
-                  className="truncate text-sm leading-tight text-foreground-body"
+                  className="truncate text-body leading-tight text-foreground-body"
                 >
                   {userEmail}
                 </span>
@@ -67,7 +67,8 @@ export function AccountMenuHeader({
           </div>
           <Icon
             icon={ArrowRight01Icon}
-            className="shrink-0 text-foreground-body"
+            tone="body"
+            className="shrink-0"
             size={16}
             aria-hidden="true"
           />
@@ -79,7 +80,8 @@ export function AccountMenuHeader({
         side="right"
         align="start"
         sideOffset={12}
-        className="w-64 rounded-2xl border border-border-base p-0 shadow-lg"
+        variant="menu"
+        className="w-64"
         data-testid="account-menu-org-popover"
       >
         <AccountMenuOrgList />

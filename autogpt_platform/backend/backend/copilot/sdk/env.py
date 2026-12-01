@@ -9,6 +9,7 @@ circular import through ``executor`` → ``credit`` → ``block_cost_config``).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -24,6 +25,7 @@ from backend.copilot.sdk.subscription import host_login_env, validate_subscripti
 # A singleton would require importing service.py which causes the circular dep
 # this module was created to avoid.
 config = ChatConfig()
+logger = logging.getLogger(__name__)
 
 # Both launch paths check the CLI binary themselves (``cli_version``), from the
 # allowlisted environment. The SDK's own check takes no environment, so before
@@ -83,14 +85,16 @@ def cli_user_message(content: list[dict[str, Any]], session_id: str) -> dict[str
     }
 
 
-def _loopback_no_proxy_value() -> str:
+def _no_proxy_value(*hosts: str) -> str:
+    """The backend's NO_PROXY with *hosts* added, for a model endpoint the
+    CLI must reach directly rather than through a configured proxy."""
     entries: list[str] = []
     for value in (os.environ.get("NO_PROXY", ""), os.environ.get("no_proxy", "")):
         for entry in value.split(","):
             entry = entry.strip()
             if entry and entry.lower() not in {item.lower() for item in entries}:
                 entries.append(entry)
-    for host in _LOOPBACK_NO_PROXY_HOSTS:
+    for host in hosts:
         if host.lower() not in {item.lower() for item in entries}:
             entries.append(host)
     return ",".join(entries)
@@ -103,6 +107,9 @@ def build_sdk_env(
     model: str | None = None,
     codex_gateway_url: str | None = None,
     codex_gateway_token: str | None = None,
+    stand_in_model_url: str | None = None,
+    *,
+    enable_computer_use_beta: bool = False,
 ) -> dict[str, str]:
     """Build env vars for the SDK CLI subprocess.
 
@@ -110,18 +117,22 @@ def build_sdk_env(
     and the network need, proxy settings as configured, credentials included
     (``launch_env.py``), so each mode states every credential it uses.
 
-    Four modes (checked in order):
+    Five modes (checked in order):
     1. **Codex gateway** — request-scoped loopback Anthropic compatibility.
-    2. **Subscription** — clears all keys; CLI uses ``claude login`` auth,
+    2. **Stand-in model** — a load-test account's turn
+       (``backend/copilot/load_test.py``): the CLI talks to the scripted model
+       at *stand_in_model_url*, an OpenAI-style base URL ending in ``/v1``,
+       with a placeholder token, so the deployment's key never goes to it.
+    3. **Subscription** — clears all keys; CLI uses ``claude login`` auth,
        or the login the host holds in ``CLAUDE_CODE_OAUTH_TOKEN``.
-    3. **Direct Anthropic** — carries the deployment's ``ANTHROPIC_API_KEY``,
+    4. **Direct Anthropic** — carries the deployment's ``ANTHROPIC_API_KEY``,
        and any auth token or base URL set beside it, over from the backend's
        environment.
-    4. **OpenRouter** (default) — overrides base URL and auth token to
+    5. **OpenRouter** (default) — overrides base URL and auth token to
        route through the proxy, with the headers and body fields OpenRouter
        Broadcast attributes generations by (user, chat session,
        environment). Only this mode reaches Broadcast, so only its
-       generations show in PostHog LLM analytics and Langfuse broadcast.
+       generations show in PostHog LLM analytics.
 
     All modes receive workspace isolation (``CLAUDE_CODE_TMPDIR``) and
     security hardening env vars to prevent .claude.md loading, prompt
@@ -129,8 +140,19 @@ def build_sdk_env(
 
     *model* is the resolved SDK model slug (e.g. ``"moonshotai/kimi-k2.6"``
     or ``"anthropic/claude-sonnet-4-6"``).  Used to gate model-specific env
-    vars (currently: ``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`` is skipped for
-    Moonshot since the cache-cost rationale doesn't apply there).
+    vars (``CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`` is skipped for Moonshot) and
+    the provider restriction, which only applies to Claude-only sessions.
+
+    *enable_computer_use_beta* opts the CLI into the Anthropic
+    ``computer-use-2025-11-24`` beta header via the ``ANTHROPIC_BETAS``
+    env var (which works across subscription, direct, and API-key auth).
+    This is gated by the caller on (a) the per-user Local PC and
+    computer-use flags, (b) the user's consent for the machine, and (c) the
+    connected shim advertising the ``computer_use`` capability.  This function adds the
+    final guard: **OpenRouter transport always rejects Anthropic beta
+    headers**, so even if the caller asks for it, OpenRouter mode keeps
+    the strip flag and skips the beta opt-in.  A Codex gateway or a
+    stand-in model answers in Anthropic's place, so neither gets it either.
     """
     if (codex_gateway_url is None) != (codex_gateway_token is None):
         raise ValueError(
@@ -138,6 +160,10 @@ def build_sdk_env(
         )
     if codex_gateway_token is not None and not codex_gateway_token:
         raise ValueError("Codex gateway token must not be empty")
+    if codex_gateway_url is not None and stand_in_model_url is not None:
+        raise ValueError(
+            "A turn has one model endpoint: a Codex gateway or a stand-in model"
+        )
     if codex_gateway_url is not None:
         parsed_gateway = urlparse(codex_gateway_url)
         if parsed_gateway.scheme != "http" or parsed_gateway.hostname not in {
@@ -152,10 +178,31 @@ def build_sdk_env(
     # gateway speaks the Anthropic wire protocol expected by Claude Code even
     # when the configured baseline provider does not.
     if codex_gateway_url is not None and codex_gateway_token is not None:
-        no_proxy = _loopback_no_proxy_value()
+        no_proxy = _no_proxy_value(*_LOOPBACK_NO_PROXY_HOSTS)
         env: dict[str, str] = {
             "ANTHROPIC_BASE_URL": codex_gateway_url.rstrip("/"),
             "ANTHROPIC_AUTH_TOKEN": codex_gateway_token,
+            "ANTHROPIC_API_KEY": "",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+            "CLAUDE_CODE_REFRESH_TOKEN": "",
+            "NO_PROXY": no_proxy,
+            "no_proxy": no_proxy,
+        }
+
+    elif stand_in_model_url is not None:
+        base = stand_in_model_url.rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+        parsed_stand_in = urlparse(base)
+        if parsed_stand_in.scheme not in {"http", "https"} or not (
+            parsed_stand_in.hostname
+        ):
+            raise ValueError("The stand-in model URL must be an http(s) URL")
+        no_proxy = _no_proxy_value(parsed_stand_in.hostname)
+        env = {
+            "ANTHROPIC_BASE_URL": base,
+            # The scripted model accepts any token; the CLI needs one to send.
+            "ANTHROPIC_AUTH_TOKEN": "load-test",
             "ANTHROPIC_API_KEY": "",
             "CLAUDE_CODE_OAUTH_TOKEN": "",
             "CLAUDE_CODE_REFRESH_TOKEN": "",
@@ -178,7 +225,7 @@ def build_sdk_env(
 
     # --- Mode 1: Claude Code subscription auth ---
     elif config.use_claude_code_subscription:
-        validate_subscription()
+        validate_subscription(config.claude_agent_cli_path)
         env = {
             "ANTHROPIC_API_KEY": "",
             "ANTHROPIC_AUTH_TOKEN": "",
@@ -226,7 +273,9 @@ def build_sdk_env(
             parts.append(f"x-user-id: {_safe(user_id)}")
         if parts:
             env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(parts)
-        env["CLAUDE_CODE_EXTRA_BODY"] = _broadcast_extra_body(session_id, user_id)
+        env["CLAUDE_CODE_EXTRA_BODY"] = _broadcast_extra_body(
+            session_id, user_id, model
+        )
 
     # --- Common: workspace isolation + security hardening (all modes) ---
     # A per-session temp dir of the backend's own (fixes /tmp/claude-0/
@@ -247,15 +296,38 @@ def build_sdk_env(
     # CLI has been closed, killing the sub-agent and losing its work.  This
     # also stops the CLI from moving long tool calls to the background.
     env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
+    # Run every sub-agent on the turn's model; without _FORCE the Agent tool's
+    # ``model`` argument and an agent type's own model both override ``inherit``.
+    env["CLAUDE_CODE_SUBAGENT_MODEL"] = "inherit"
+    env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
     # Keep TodoWrite, the checklist the UI renders; the CLI otherwise swaps in
     # its TaskCreate/TaskUpdate tools.
     env["CLAUDE_CODE_ENABLE_TASKS"] = "0"
-    # Strip Anthropic-specific beta headers that OpenRouter rejects.
-    # NOTE: this disables ALL experimental betas including
-    # context-management-2025-06-27.  This is intentional: OpenRouter
-    # compatibility takes priority, and Anthropic direct mode ignores this
-    # flag harmlessly (those betas are not enabled there either by default).
-    env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1"
+
+    # Request-scoped Codex or stand-in model routing overrides the deployment
+    # provider profile. Only effective Anthropic transports support its native
+    # computer-use beta.
+    computer_use_via_cli = (
+        enable_computer_use_beta
+        and codex_gateway_url is None
+        and stand_in_model_url is None
+        and config.transport.name in {"subscription", "direct_anthropic"}
+    )
+    if computer_use_via_cli:
+        existing_betas = (env.get("ANTHROPIC_BETAS") or "").strip()
+        if "computer-use-2025-11-24" not in existing_betas:
+            env["ANTHROPIC_BETAS"] = (
+                f"{existing_betas},computer-use-2025-11-24".lstrip(",")
+                if existing_betas
+                else "computer-use-2025-11-24"
+            )
+    else:
+        # Strip Anthropic-specific beta headers that OpenRouter rejects.
+        # NOTE: this disables ALL experimental betas including
+        # context-management-2025-06-27.  This is intentional: OpenRouter
+        # compatibility takes priority, and Anthropic direct mode ignores this
+        # flag harmlessly (those betas are not enabled there either by default).
+        env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1"
 
     # Pin the CLI's perceived context window explicitly.  This env var is the
     # highest-precedence input to the CLI's window resolution, so it preempts
@@ -337,10 +409,12 @@ def _autocompact_pct_for_model(model: str | None) -> int:
     return pct
 
 
-def _broadcast_extra_body(session_id: str | None, user_id: str | None) -> str:
+def _broadcast_extra_body(
+    session_id: str | None, user_id: str | None, model: str | None
+) -> str:
     """``CLAUDE_CODE_EXTRA_BODY``: JSON the CLI merges into every request body
     (main turn, sub-agents, compaction), carrying the fields OpenRouter
-    Broadcast attributes a generation by.
+    Broadcast attributes a generation by, and the providers to route it to.
 
     ``metadata.user_id`` replaces the CLI's own (a JSON blob of its device and
     session ids) so that every user field on the request names the same
@@ -351,4 +425,29 @@ def _broadcast_extra_body(session_id: str | None, user_id: str | None) -> str:
     )
     if user_id:
         body["metadata"] = {"user_id": body["user"]}
+    claude_only = _is_claude_model(model) and (
+        not config.claude_agent_fallback_model
+        or _is_claude_model(config.claude_agent_fallback_model)
+    )
+    if config.openrouter_provider_order and claude_only:
+        body["provider"] = {
+            "order": list(config.openrouter_provider_order),
+            "only": list(config.openrouter_provider_order),
+            "allow_fallbacks": False,
+        }
+    elif config.openrouter_provider_order:
+        logger.info(
+            "Skipping CHAT_OPENROUTER_PROVIDER_ORDER: requires Claude-only "
+            "primary and fallback models (model=%r, fallback=%r)",
+            model,
+            config.claude_agent_fallback_model,
+        )
     return json.dumps(body)
+
+
+def _is_claude_model(model: str | None) -> bool:
+    """Whether *model* is an Anthropic slug, routed (``anthropic/…``) or
+    bare (``claude-…``)."""
+    return model is not None and model.strip().lower().startswith(
+        ("anthropic/", "claude-")
+    )

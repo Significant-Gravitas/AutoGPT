@@ -41,7 +41,7 @@ export default function AuthFeedback({
     <div className="mt-4 w-full space-y-4">
       {/* Message feedback */}
       {displayMessage && (
-        <div className="text-center text-sm leading-normal font-medium">
+        <div className="text-center text-body leading-normal font-medium">
           {isError ? (
             <div className="flex items-center justify-center space-x-2 text-error">
               <Icon aria-hidden icon={AlertCircleIcon} className="h-4 w-4" />
@@ -63,14 +63,13 @@ export default function AuthFeedback({
       {/* Cloud-specific help */}
       {showCloudHelp &&
         (isSignupFlow ? (
-          <Card
-            variant="outlined"
-            className="overflow-hidden rounded-lg border border-border-base bg-surface shadow-sm"
-          >
-            <CardContent className="p-0">
+          <Card variant="panel" className="overflow-hidden">
+            <CardContent padding="none">
               <div className="divide-y divide-separator">
                 <Text
-                  variant="body-medium-tight"
+                  variant="body"
+                  weight="medium"
+                  leading="5"
                   as="span"
                   tone="error"
                   className="my-3 block text-center"
@@ -94,11 +93,8 @@ export default function AuthFeedback({
             </CardContent>
           </Card>
         ) : (
-          <Card
-            variant="outlined"
-            className="overflow-hidden rounded-lg border border-border-base bg-surface shadow-sm"
-          >
-            <CardContent className="p-0">
+          <Card variant="panel" className="overflow-hidden">
+            <CardContent padding="none">
               <div className="divide-y divide-separator">
                 <HelpItem
                   title="Having trouble logging in?"
@@ -113,10 +109,7 @@ export default function AuthFeedback({
 
       {/* Local-specific help */}
       {showLocalHelp && (
-        <Card
-          variant="outlined"
-          className="w-full overflow-hidden rounded-lg border border-border-base bg-surface shadow-sm"
-        >
+        <Card variant="panel" className="w-full overflow-hidden">
           <div className="w-full divide-y divide-separator">
             <HelpItem
               title="Having trouble getting AutoGPT running locally?"

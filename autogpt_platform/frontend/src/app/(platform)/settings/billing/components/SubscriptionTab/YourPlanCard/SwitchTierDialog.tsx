@@ -54,7 +54,8 @@ export function SwitchTierDialog({
             {title ? "Your subscription" : `Upgrade to ${targetTierLabel}`}
           </Text>
           <Text
-            variant="h3-tracking-tight"
+            variant="h3"
+            tracking="tight"
             as="span"
             // oxlint-disable-next-line design-system/no-restyle -- the dialog title sits on a 32px line under its eyebrow
             className="block leading-8"
@@ -80,7 +81,9 @@ export function SwitchTierDialog({
           <>
             {priceCents !== undefined && (
               <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3 rounded-2xl border border-border-base bg-surface-muted p-5">
-                <Text variant="large-medium">AutoGPT {targetTierLabel}</Text>
+                <Text variant="large" weight="medium">
+                  AutoGPT {targetTierLabel}
+                </Text>
                 <div>
                   <Text variant="h3" as="span">
                     {formatCents(priceCents)}
@@ -98,18 +101,20 @@ export function SwitchTierDialog({
           </>
         )}
         {usageCarriesOver && (
-          <Text
-            variant="small"
-            tone="secondary"
-            // oxlint-disable-next-line design-system/no-restyle -- the carry-over note is a tinted block at a 24px line height
-            className="mt-4 rounded-xl bg-surface-muted p-4 leading-6"
-          >
-            You can keep going once payment goes through. What you’ve already
-            used counts toward Max’s limit
-            {usageMultiplier
-              ? `, which is ${usageMultiplier} times as high as Pro’s.`
-              : "."}
-          </Text>
+          <div className="mt-4 rounded-xl bg-surface-muted p-4">
+            <Text
+              variant="small"
+              tone="secondary"
+              // oxlint-disable-next-line design-system/no-restyle -- the carry-over note is set at a 24px line height; no Text variant has it
+              className="leading-6"
+            >
+              You can keep going once payment goes through. What you’ve already
+              used counts toward Max’s limit
+              {usageMultiplier
+                ? `, which is ${usageMultiplier} times as high as Pro’s.`
+                : "."}
+            </Text>
+          </div>
         )}
         <Dialog.Footer
           className={

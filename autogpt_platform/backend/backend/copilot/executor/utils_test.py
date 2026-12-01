@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.copilot import usage_activation_fixtures
+from backend.copilot.active_turns import SessionNotIdle
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.credential_selection import CredentialPin
 from backend.copilot.executor import utils
@@ -21,6 +22,7 @@ from backend.copilot.executor.utils import (
     create_copilot_queue_config,
     declare_pod_cancel_queue,
 )
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.tree import ALL_TOOL_NAMES, root_envelope
@@ -369,19 +371,34 @@ async def test_schedule_chat_turn_leaves_an_already_saved_message_alone() -> Non
 
 
 @contextmanager
-def _scheduling(*, admitted: bool) -> Iterator[tuple[AsyncMock, AsyncMock]]:
-    """``schedule_chat_turn`` over a slot this call did or didn't admit."""
+def _scheduling(
+    *, admitted: bool, trailing_user_text: str | None = None
+) -> Iterator[tuple[AsyncMock, AsyncMock]]:
+    """``schedule_chat_turn`` over a slot this call did or didn't admit, on a
+    chat whose latest row is the user's ``trailing_user_text`` when given."""
     slot = MagicMock(admitted=admitted)
 
     @asynccontextmanager
     async def acquire(*_args, **_kwargs):
         yield slot
 
+    @asynccontextmanager
+    async def held_lock(_session_id: str):
+        yield True
+
+    session = ChatSession.new("u1", dry_run=False)
+    if trailing_user_text is not None:
+        session.messages.append(ChatMessage(role="user", content=trailing_user_text))
     append = AsyncMock()
     dispatch = AsyncMock()
     with (
         patch.object(utils, "acquire_turn_slot", new=acquire),
         patch("backend.copilot.model.append_and_save_message", new=append),
+        patch(
+            "backend.copilot.model.get_chat_session",
+            new=AsyncMock(return_value=session),
+        ),
+        patch("backend.copilot.model._get_session_lock", new=held_lock),
         patch("backend.copilot.tracking.track_user_message", new=MagicMock()),
         patch.object(utils, "dispatch_turn", new=dispatch),
     ):
@@ -423,16 +440,18 @@ async def test_schedule_chat_turn_needing_a_fresh_slot_dispatches_when_admitted(
 
 
 @pytest.mark.asyncio
-async def test_schedule_chat_turn_still_saves_and_dispatches_on_a_refreshed_slot():
-    # /stream doesn't ask for a fresh slot; its behaviour is unchanged.
-    with _scheduling(admitted=False) as (append, dispatch):
-        turn_id = await utils.schedule_chat_turn(
-            session_id="s1", user_id="u1", message="and the totals"
-        )
+async def test_schedule_chat_turn_refuses_a_lost_slot_before_saving_a_new_message():
+    with _scheduling(admitted=False, trailing_user_text="the report") as (
+        append,
+        dispatch,
+    ):
+        with pytest.raises(SessionNotIdle):
+            await utils.schedule_chat_turn(
+                session_id="s1", user_id="u1", message="and the totals"
+            )
 
-    assert turn_id is not None
-    append.assert_awaited_once()
-    dispatch.assert_awaited_once()
+    append.assert_not_awaited()
+    dispatch.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -460,19 +479,39 @@ async def test_schedule_chat_turn_passes_content_dedupe_off_to_the_save():
 
 
 @pytest.mark.asyncio
-async def test_schedule_chat_turn_dedupes_content_on_a_refreshed_slot_whatever_it_was_told():
+async def test_schedule_chat_turn_without_a_client_id_rides_the_same_texts_turn():
     # Two sends of one text racing past the in-flight check: the second only
-    # refreshes the first's slot, and must not start a second turn.
-    with _scheduling(admitted=False) as (append, _dispatch):
-        await utils.schedule_chat_turn(
+    # refreshes the first's slot, so it must neither start a second turn nor
+    # be refused back to the client.
+    with _scheduling(admitted=False, trailing_user_text="yes") as (
+        append,
+        dispatch,
+    ):
+        turn_id = await utils.schedule_chat_turn(
             session_id="s1",
             user_id="u1",
             message="yes",
-            message_id="client-send-2",
-            dedupe_content=False,
         )
 
-    assert append.await_args.kwargs["dedupe_content"] is True
+    assert turn_id is None
+    append.assert_not_awaited()
+    dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_schedule_chat_turn_keeps_a_distinct_client_send_retryable_on_a_busy_slot():
+    with _scheduling(admitted=False, trailing_user_text="yes") as (append, dispatch):
+        with pytest.raises(SessionNotIdle):
+            await utils.schedule_chat_turn(
+                session_id="s1",
+                user_id="u1",
+                message="yes",
+                message_id="client-send-2",
+                dedupe_content=False,
+            )
+
+    append.assert_not_awaited()
+    dispatch.assert_not_awaited()
 
 
 class TestNarrowPermissions:
@@ -519,18 +558,33 @@ class TestNarrowPermissions:
         assert merged is not None
         assert not merged.is_provider_allowed("github")
 
-    def test_a_parents_provider_ceiling_is_kept_through_the_queue(self) -> None:
+    @pytest.mark.parametrize(
+        "parent, allowed",
+        [
+            (
+                CopilotPermissions(providers=["github"], providers_exclude=True),
+                lambda p: p.is_provider_allowed("github"),
+            ),
+            (
+                CopilotPermissions(blocks=["SendWebRequestBlock"]),
+                lambda p: p.is_block_allowed(
+                    "6595ae1f-b924-42cb-9a41-551a0611c4b4", "SendWebRequestBlock"
+                ),
+            ),
+        ],
+        ids=["provider", "block"],
+    )
+    def test_a_parents_ceiling_is_kept_through_the_queue(self, parent, allowed) -> None:
         narrowed = root_envelope("t").model_copy(
             update={"tools": frozenset({"bash_exec"})}
         )
-        parent = CopilotPermissions(providers=["github"], providers_exclude=True)
         caller = CopilotPermissions().merged_with_parent(parent, ALL_TOOL_NAMES)
 
         merged = utils._narrow_permissions(caller, narrowed)
 
         assert merged is not None
         again = CopilotPermissions.model_validate_json(merged.model_dump_json())
-        assert not again.is_provider_allowed("github")
+        assert not allowed(again)
 
 
 @pytest.mark.asyncio
@@ -543,6 +597,13 @@ async def test_dispatch_turn_puts_impersonation_on_the_queued_entry() -> None:
             new=AsyncMock(return_value=root_envelope("t1")),
         ),
         patch("backend.copilot.stream_registry.create_session", new=AsyncMock()),
+        patch.object(
+            utils,
+            "chat_db",
+            return_value=MagicMock(
+                record_chat_session_turn=AsyncMock(return_value=True)
+            ),
+        ),
         patch(
             "backend.util.clients.get_async_copilot_queue",
             new=AsyncMock(return_value=queue),
@@ -564,8 +625,59 @@ async def test_dispatch_turn_puts_impersonation_on_the_queued_entry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_schedule_turn_hands_impersonation_to_the_turn() -> None:
-    slot = MagicMock(admitted=True)
+async def test_dispatch_turn_puts_a_merged_filters_ceilings_on_the_queued_entry() -> (
+    None
+):
+    parent = CopilotPermissions(
+        tools=["run_capability"], blocks=["SendWebRequestBlock"]
+    )
+    queue = MagicMock(publish_message=AsyncMock())
+    with (
+        patch.object(
+            utils,
+            "_admitted_turn_envelope",
+            new=AsyncMock(return_value=root_envelope("t1")),
+        ),
+        patch("backend.copilot.stream_registry.create_session", new=AsyncMock()),
+        patch.object(
+            utils,
+            "chat_db",
+            return_value=MagicMock(
+                record_chat_session_turn=AsyncMock(return_value=True)
+            ),
+        ),
+        patch(
+            "backend.util.clients.get_async_copilot_queue",
+            new=AsyncMock(return_value=queue),
+        ),
+    ):
+        await utils.dispatch_turn(
+            MagicMock(),
+            session_id="s1",
+            user_id="u1",
+            turn_id="t1",
+            message="hi",
+            permissions=CopilotPermissions().merged_with_parent(parent, ALL_TOOL_NAMES),
+        )
+
+    entry = CoPilotExecutionEntry.model_validate_json(
+        queue.publish_message.await_args.kwargs["message"]
+    )
+    assert entry.permissions is not None
+    assert not entry.permissions.is_block_allowed(
+        "6595ae1f-b924-42cb-9a41-551a0611c4b4", "SendWebRequestBlock"
+    )
+    assert "run_capability" not in entry.permissions.effective_allowed_tools(
+        ALL_TOOL_NAMES
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", ["u1", None])
+async def test_schedule_turn_hands_impersonation_to_the_turn(
+    user_id: str | None,
+) -> None:
+    slot = MagicMock(admitted=bool(user_id))
 
     @asynccontextmanager
     async def acquire(*_args, **_kwargs):
@@ -581,13 +693,13 @@ async def test_schedule_turn_hands_impersonation_to_the_turn() -> None:
         patch.object(utils, "dispatch_turn", new=dispatch),
     ):
         await utils.schedule_turn(
-            session_id="s1", user_id="u1", turn_id="t1", message="hi"
+            session_id="s1", user_id=user_id, turn_id="t1", message="hi"
         )
         assert dispatch.await_args.kwargs["impersonated"] is False
 
         await utils.schedule_turn(
             session_id="s1",
-            user_id="u1",
+            user_id=user_id,
             turn_id="t2",
             message="hi",
             impersonated=True,
@@ -630,6 +742,15 @@ async def test_queue_spawned_turn_stores_impersonation_with_the_queued_row() -> 
 usage_snapshot = usage_activation_fixtures.usage_snapshot
 
 
+def _turn_recorded():
+    """``dispatch_turn`` records its turn on the session before it publishes."""
+    return patch.object(
+        utils,
+        "chat_db",
+        return_value=MagicMock(record_chat_session_turn=AsyncMock(return_value=True)),
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_failed_publish_is_unconfirmed_not_unsent() -> None:
     """The broker may hold a message whose publish raised (a lost confirm),
@@ -644,6 +765,7 @@ async def test_a_failed_publish_is_unconfirmed_not_unsent() -> None:
             new=AsyncMock(return_value=root_envelope("t1")),
         ),
         patch.object(utils, "release_turn", new=AsyncMock()),
+        _turn_recorded(),
         patch("backend.copilot.stream_registry.create_session", new=AsyncMock()),
         patch("backend.copilot.stream_registry.delete_session_meta", new=AsyncMock()),
         patch(
@@ -674,6 +796,7 @@ async def test_a_failure_before_the_publish_keeps_its_own_type() -> None:
             new=AsyncMock(return_value=root_envelope("t1")),
         ),
         patch.object(utils, "release_turn", new=AsyncMock()),
+        _turn_recorded(),
         patch(
             "backend.copilot.stream_registry.create_session",
             new=AsyncMock(side_effect=ConnectionError("redis down")),
@@ -703,6 +826,7 @@ async def test_a_queue_client_that_cannot_connect_is_not_a_publish() -> None:
             new=AsyncMock(return_value=root_envelope("t1")),
         ),
         patch.object(utils, "release_turn", new=AsyncMock()),
+        _turn_recorded(),
         patch("backend.copilot.stream_registry.create_session", new=AsyncMock()),
         patch("backend.copilot.stream_registry.delete_session_meta", new=AsyncMock()),
         patch(
@@ -740,6 +864,7 @@ async def test_a_failed_publish_stays_unconfirmed_when_cleanup_fails_too() -> No
         patch.object(
             utils, "release_turn", new=AsyncMock(side_effect=ConnectionError("x"))
         ),
+        _turn_recorded(),
         patch("backend.copilot.stream_registry.create_session", new=AsyncMock()),
         patch("backend.copilot.stream_registry.delete_session_meta", new=delete_meta),
         patch(
