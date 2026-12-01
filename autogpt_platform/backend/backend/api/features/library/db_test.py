@@ -3105,9 +3105,9 @@ async def test_get_folder_agents_map_does_not_warn_when_it_finishes_within_the_c
 
 @pytest.mark.asyncio
 async def test_list_library_agents_filters_on_folder_ids(mocker):
-    mocker.patch(
-        "prisma.models.AgentGraph.prisma"
-    ).return_value.find_many = mocker.AsyncMock(return_value=[])
+    mocker.patch("prisma.models.AgentGraph.prisma").return_value.find_many = (
+        mocker.AsyncMock(return_value=[])
+    )
     find_many = mocker.AsyncMock(return_value=[])
     library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
     library_agent.return_value.find_many = find_many
@@ -3126,9 +3126,9 @@ async def test_list_library_agents_filters_on_folder_ids(mocker):
 async def test_list_library_agents_search_escapes_like_wildcards(mocker):
     """`_` in the search term reaches Prisma's `contains` escaped exactly once,
     so it matches a literal underscore (#15660)."""
-    mocker.patch(
-        "prisma.models.AgentGraph.prisma"
-    ).return_value.find_many = mocker.AsyncMock(return_value=[])
+    mocker.patch("prisma.models.AgentGraph.prisma").return_value.find_many = (
+        mocker.AsyncMock(return_value=[])
+    )
     mock_find_many = mocker.AsyncMock(return_value=[])
     mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
     mock_library_agent.return_value.find_many = mock_find_many
