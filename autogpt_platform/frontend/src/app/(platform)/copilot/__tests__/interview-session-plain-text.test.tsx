@@ -79,6 +79,19 @@ describe("an interview session opened on the copilot page", () => {
     ).toHaveLength(0);
     expect(reply.children).toHaveLength(0);
   });
+
+  it("leaves each message's colour and size to the message, so the person's words stay readable on their bubble", async () => {
+    openSession("onboarding_interview");
+
+    const reply = await screen.findByText(REPLY, undefined, { timeout: 5000 });
+    const log = reply.closest('[role="log"]') ?? document.body;
+    const words = [...log.querySelectorAll("p.whitespace-pre-wrap")];
+
+    expect(words.length).toBeGreaterThan(1);
+    for (const paragraph of words) {
+      expect(paragraph.className).not.toMatch(/text-/);
+    }
+  });
 });
 
 describe("an ordinary session on the copilot page", () => {

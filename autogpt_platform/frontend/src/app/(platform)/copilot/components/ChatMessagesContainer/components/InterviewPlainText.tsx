@@ -5,11 +5,8 @@ interface Props {
 }
 
 // An interview's words as typed: line breaks kept, nothing else read into
-// them.
+// them. The size and colour are the message's own, so the person's words
+// stay readable on their bubble.
 export function InterviewPlainText({ text }: Props) {
-  return (
-    <p className="text-body break-words whitespace-pre-wrap text-foreground-body">
-      {text}
-    </p>
-  );
+  return <p className="break-words whitespace-pre-wrap">{text}</p>;
 }
