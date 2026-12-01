@@ -5,6 +5,7 @@ import {
   type Agent,
   createTypedInputsAgent,
   escapeRegExp,
+  exactInteger,
   fillTable,
   inputField,
   isRunStart,
@@ -13,6 +14,7 @@ import {
   openRunDialog,
   pickDropdownOption,
   pickTime,
+  readIntegerOutputs,
   readShownOutputs,
   rerunTask,
   setToggle,
@@ -54,6 +56,8 @@ const LOOKS_LIKE_DATA = {
   price_text: "1.50",
 };
 const DATE_INPUT: TypedInput = { name: "date", kind: "date" };
+// 2^53 + 1, a default only exact digits keep: a JavaScript number rounds it.
+const BIG = "9007199254740993";
 
 const EVERY_INPUT: TypedInput[] = [
   { name: "short_text", kind: "short text" },
@@ -249,6 +253,64 @@ test.describe("typed inputs journey", () => {
       },
     );
   });
+
+  test(
+    "a Number input's default can be emptied and typed over, and the workflow gets exactly the number typed",
+    { annotation: issue(17602) },
+    async ({ page, journeyUser: _user }, testInfo) => {
+      const agent = await createTypedInputsAgent(page, [
+        { name: "count", kind: "number", settings: { value: 10 } },
+        { name: "big", kind: "number", settings: { value: exactInteger(BIG) } },
+      ]);
+      const dialog = await openRunDialog(page, agent);
+      const count = inputField(dialog, "count");
+      const big = inputField(dialog, "big");
+      await expect(count, "the form should open on the default").toHaveValue(
+        "10",
+      );
+      await expect(
+        big,
+        "the form should open on every digit of the default",
+      ).toHaveValue(BIG);
+
+      await selectAll(page, count);
+      await page.keyboard.press("Backspace");
+      await expect(count, "an emptied field should stay empty").toHaveValue("");
+      await page.keyboard.type("25");
+      await expect(
+        count,
+        "the field should hold what was typed, without the default",
+      ).toHaveValue("25");
+      // A lone minus is no number yet: the default must not come back then
+      // either.
+      await selectAll(page, count);
+      await page.keyboard.type("-5");
+      await expect(count, "the field should hold -5 as typed").toHaveValue(
+        "-5",
+      );
+      await selectAll(page, big);
+      await page.keyboard.type(`-${BIG}`);
+      await expect(
+        big,
+        "the field should hold the negative as typed",
+      ).toHaveValue(`-${BIG}`);
+
+      const { runID, sent } = await startTask(page, agent, dialog);
+      observe(testInfo, `the run form sent ${JSON.stringify(sent)}`);
+      const run = await waitForRunToEnd(page, agent, runID);
+      expect(run.status, "the run should complete").toBe("COMPLETED");
+      expect(
+        await readIntegerOutputs(page, agent, runID, ["count", "big"]),
+        "the workflow should get exactly the numbers typed, as integers",
+      ).toEqual({ count: "-5", big: `-${BIG}` });
+      await expect
+        .poll(
+          async () => pick(await readShownOutputs(page), ["count", "big"]),
+          { message: "the run view should show the numbers typed" },
+        )
+        .toEqual({ count: "-5", big: `-${BIG}` });
+    },
+  );
 
   for (const timezoneId of ["America/Los_Angeles", "Pacific/Auckland"]) {
     test.describe(`in ${timezoneId}`, () => {
@@ -462,6 +524,12 @@ function decimalRefusal(page: Page, dialog: Locator) {
     .getByText(DECIMAL_REFUSED)
     .filter({ visible: true })
     .first();
+}
+
+// Selects all of a field's text, as a person does to type over it.
+async function selectAll(page: Page, field: Locator) {
+  await field.click();
+  await page.keyboard.press("ControlOrMeta+a");
 }
 
 // Clicks `button`, or gives up once it has stayed disabled for a while.

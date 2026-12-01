@@ -55,7 +55,7 @@ from .auth import (
     SignInBusyError,
 )
 from .computer_use import DriverUnavailable
-from .computer_use.driver import COMPUTER_USE_INSTALL
+from .computer_use.driver import COMPUTER_USE_INSTALL, without_the_driver
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowseError, DirectoryBrowser, DirectoryListing
@@ -302,7 +302,32 @@ class TokenRefreshUnavailableError(RuntimeError):
 
     That says nothing about the credentials, so the reconnect loop retries;
     only a refresh token the platform refuses ends the session for good.
+
+    The retry sends the stored refresh token again, and the platform
+    replaces that token as it answers an exchange. So when the request may
+    have arrived and its answer didn't (anything but a connection that was
+    never made, _REFRESH_NEVER_SENT), the retry is right if the platform
+    never took the request and is refused as reuse if it did. Not retrying
+    would end the sign-in in both cases, and the shim can't get back a pair
+    it never received, so it retries, and its message says what the retry
+    may meet (_RETRY_MAY_BE_REFUSED).
     """
+
+
+# Failures of a refresh request before any connection was made for it: the
+# platform never saw the request, so the stored refresh token is still good.
+_REFRESH_NEVER_SENT = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.ProxyError,
+    httpx.UnsupportedProtocol,
+)
+_RETRY_MAY_BE_REFUSED = (
+    "If the platform took the request before its answer was lost, it has replaced the "
+    "stored sign-in's refresh token and will refuse the retry: `autogpt-shim auth` then "
+    "has to be run again."
+)
 
 
 class KeychainUnavailableError(RuntimeError):
@@ -1134,14 +1159,21 @@ class ShimDaemon:
                     f"The OS keychain could not be used during a token refresh "
                     f"({type(exc).__name__}); it may be locked. Retrying."
                 ) from None
-            except httpx.TransportError as exc:
+            except _REFRESH_NEVER_SENT as exc:
                 raise TokenRefreshUnavailableError(
                     f"The token endpoint could not be reached ({type(exc).__name__}); retrying."
+                ) from None
+            except httpx.TransportError as exc:
+                # The request was on its way or sent: whether the platform
+                # took it, and replaced the refresh token, can't be told.
+                raise TokenRefreshUnavailableError(
+                    f"The token endpoint's answer did not arrive ({type(exc).__name__}); "
+                    f"retrying. {_RETRY_MAY_BE_REFUSED}"
                 ) from None
             except ExchangeTimeoutError:
                 # Like a read that timed out: the answer never came.
                 raise TokenRefreshUnavailableError(
-                    "The token endpoint did not answer in time; retrying."
+                    f"The token endpoint did not answer in time; retrying. {_RETRY_MAY_BE_REFUSED}"
                 ) from None
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
@@ -2758,9 +2790,11 @@ class ShimDaemon:
             return
         if found is None:
             await self._fail_preflight(
-                "Computer use is enabled but cua-driver is not installed. Add computer "
-                f"use's packages to this install with `{COMPUTER_USE_INSTALL}`, then run "
-                "`autogpt-shim doctor`.",
+                "Computer use is enabled but cua-driver is not installed. "
+                + without_the_driver(
+                    f"Add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+                )
+                + ", then run `autogpt-shim doctor`.",
                 missing_permissions=["cua_driver"],
                 error_code=ErrorCode.DEPENDENCY_MISSING,
                 permanent=True,
