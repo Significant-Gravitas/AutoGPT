@@ -258,7 +258,13 @@ class RunAgentTool(BaseTool):
         # orchestrator block for real, and the usage allowance doesn't see all
         # of that spend.
         return parameters_without(
-            self.parameters, "preset_id", "wait_for_result", "dry_run"
+            self.parameters,
+            "preset_id",
+            "save_as_preset",
+            "preset_name",
+            "preset_description",
+            "wait_for_result",
+            "dry_run",
         )
 
     def external_permissions(self, args: dict[str, Any]) -> list[APIKeyPermission]:
@@ -307,6 +313,18 @@ class RunAgentTool(BaseTool):
                         "alone — not with an agent identifier or save_as_preset."
                     ),
                     "entity": "preset",
+                },
+                "save_as_preset": {
+                    "type": "boolean",
+                    "description": "Save these inputs as a reusable preset while running.",
+                },
+                "preset_name": {
+                    "type": "string",
+                    "description": "The preset's name; the workflow's name when omitted.",
+                },
+                "preset_description": {
+                    "type": "string",
+                    "description": "What the preset is for.",
                 },
                 "inputs": {
                     "type": "object",

@@ -38,6 +38,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
+from backend.copilot.capabilities.sources import as_group_calls
 from backend.copilot.learning.content_approvals import current_content_approvals
 from backend.copilot.learning.content_checks import (
     ContentCheckFailure,
@@ -677,8 +678,9 @@ def _skill_md_path(name: str, expert_id: str | None = None) -> str:
 def _load_default_body(skill: _DefaultSkill) -> str:
     """Read a default skill's body from disk (cached at module level
     via :func:`functools.lru_cache` would re-read on test reloads, so
-    we hit the disk each call — these files are small)."""
-    return skill.body_path.read_text(encoding="utf-8")
+    we hit the disk each call — these files are small). Only Otto reads skills,
+    so a ``tool:`` id of a group member reads as its group action."""
+    return as_group_calls(skill.body_path.read_text(encoding="utf-8"))
 
 
 def get_default_skill_with_body(name: str) -> ParsedSkill | None:

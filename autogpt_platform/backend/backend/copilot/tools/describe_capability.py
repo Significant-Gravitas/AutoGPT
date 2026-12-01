@@ -11,13 +11,14 @@ from backend.copilot.capabilities.schema_trim import (
     collapse_large_enums,
     collapse_nested_objects,
 )
-from backend.copilot.capabilities.sources import expert_dispatch
+from backend.copilot.capabilities.sources import expert_dispatch, set_action_member
 from backend.copilot.capabilities.sources.mcp_catalog import setup_hint
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
 
 from .base import BaseTool
 from .capability_gates import gate_denied, gate_denied_error
+from .helpers import BUILD_TOOLS, require_guide_read
 from .models import (
     BlockDetailsResponse,
     CapabilityDetailsResponse,
@@ -78,7 +79,10 @@ class DescribeCapabilityTool(BaseTool):
             "properties": {
                 "id": {
                     "type": "string",
-                    "description": "Capability id from find_capability.",
+                    "description": (
+                        "Capability id from find_capability, or a tool group's "
+                        "action as group.action (workflow.folder.create)."
+                    ),
                 },
                 "expand": {
                     "type": "boolean",
@@ -107,6 +111,8 @@ class DescribeCapabilityTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required", session_id=session_id
             )
+        if (group_action := set_action_member(id)) is not None:
+            return await _describe_set_action(group_action, user_id, session, expand)
         entry = await resolve_session_entry(user_id, session, id)
         if entry is None and id.strip().lower().startswith("https://"):
             entry = custom_mcp_entry(id.strip())
@@ -139,6 +145,35 @@ class DescribeCapabilityTool(BaseTool):
             message=f"Capabilities of kind '{entry.kind}' cannot be described yet.",
             session_id=session_id,
         )
+
+
+async def _describe_set_action(
+    group_action: tuple[str, str, str],
+    user_id: str,
+    session: ChatSession,
+    expand: bool,
+) -> ToolResponseBase:
+    """A tool group's action: its member tool's inputs, under the group's call."""
+    group, action, name = group_action
+    session_id = session.session_id
+    if name in BUILD_TOOLS and (refusal := require_guide_read(session, name)):
+        return refusal
+    if gate_denied(name):
+        return gate_denied_error(f"{group}.{action}", session_id, describing=True)
+    entry = await resolve_session_entry(user_id, session, f"tool:{name}")
+    tool = configured_tool(name)
+    if entry is None or tool is None:
+        return ErrorResponse(message=UNKNOWN_ID_HINT, session_id=session_id)
+    parameters = tool.model_parameters
+    return CapabilityDetailsResponse(
+        message=(
+            f'{tool.description} Run it with {group}(action="{action}", '
+            "input={...}) where input matches these parameters."
+        ),
+        capability={**entry.listing(), "id": f"{group}.{action}"},
+        parameters=parameters if expand else collapse_large_enums(parameters),
+        session_id=session_id,
+    )
 
 
 async def _describe_block(

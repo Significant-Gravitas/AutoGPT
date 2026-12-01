@@ -33,6 +33,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    McpSdkServerConfig,
     ResultError,
     ResultMessage,
     StreamEvent,
@@ -238,6 +239,7 @@ from ..tools import (
     origin_disabled_tools,
     tool_names_in_groups,
 )
+from ..tools.helpers import hidden_build_tools
 from ..tools.render_ui import render_ui_disabled_tools
 from ..tools.e2b_sandbox import (
     SandboxUnavailableError,
@@ -1059,7 +1061,7 @@ _BUILDING_MODE_CONTINUATION = (
 _BUILDING_MODE_UNAVAILABLE_CONTINUATION = (
     "The agent-building guide could not be loaded into your system prompt. "
     "Continue working on the user's request from where you left off, and do "
-    "not retry enter_agent_building_mode in this turn."
+    "not retry workflow.start_building in this turn."
 )
 
 # Synthetic message injected when a turn ends with extended thinking but no
@@ -2003,9 +2005,11 @@ async def _apply_building_mode_restart(
     message_id: str,
     log_prefix: str,
     provider_supplement: str = "",
+    tool_server: Callable[[], McpSdkServerConfig] | None = None,
 ) -> StreamStatus:
     """Reconfigure *state* to relaunch the attempt with the guide in the
-    system prompt, returning the status event to yield.
+    system prompt, returning the status event to yield. *tool_server* builds
+    the turn's tool server, which offers the build tools once the guide is in.
 
     Not an error, not a rollback — everything produced so far stands, so the
     fresh adapter only carries over the transient-retry flags. Detection
@@ -2066,6 +2070,12 @@ async def _apply_building_mode_restart(
     # new content is live on the resumed turn.
     sdk_options_restart.resume = session_id
     sdk_options_restart.session_id = None
+    if building_suffix and tool_server is not None:
+        # Retries copy ``sdk_options``, so they keep the build tools too. A new
+        # tool list costs one prompt-cache write.
+        sdk_options.mcp_servers = sdk_options_restart.mcp_servers = {
+            "copilot": tool_server()
+        }
     state.options = sdk_options_restart
     state.use_resume = True
     state.resume_file = session_id
@@ -5953,14 +5963,23 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             envelope=envelope,
             hidden_tools=hidden_tools,
         )
-        mcp_server = create_copilot_mcp_server(
+        mcp_server_args: dict[str, Any] = dict(
             use_e2b=use_e2b,
-            hidden_tool_names=hidden_tools,
             use_local_pc_computer=use_local_pc_computer,
             local_pc_computer_tool_names=local_pc_computer_tool_names,
             use_recording=use_recording,
             tool_display_bridge=tool_display_bridge,
         )
+
+        def copilot_tool_server() -> McpSdkServerConfig:
+            # The build tools are hidden from the offer only: reached another
+            # way, their own gate answers with the building-mode refusal.
+            return create_copilot_mcp_server(
+                hidden_tool_names=hidden_tools | hidden_build_tools(session),
+                **mcp_server_args,
+            )
+
+        mcp_server = copilot_tool_server()
 
         # Resolve model (request tier → LD per-user override → config default).
         # Done BEFORE build_sdk_env so model-aware env vars (e.g. the
@@ -6863,6 +6882,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session_id=session_id,
                     message_id=message_id,
                     log_prefix=log_prefix,
+                    tool_server=copilot_tool_server,
                 )
                 expert_identity_validated = True
                 yield restart_status

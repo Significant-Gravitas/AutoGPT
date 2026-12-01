@@ -59,7 +59,14 @@ UNCLASSIFIED = "unclassified"
 # outright, like a weekly report that finds its agent and then fails to run it
 # (SECRT-2799).
 _LOOKUP_TOOLS = frozenset(
-    {"find_capability", "describe_capability", "find_agent", "find_library_agent"}
+    {
+        "find_capability",
+        "describe_capability",
+        "find_agent",
+        "find_library_agent",
+        # A tool group called with no action reads its catalogue.
+        "workflow",
+    }
 )
 
 

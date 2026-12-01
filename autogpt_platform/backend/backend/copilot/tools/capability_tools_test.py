@@ -19,7 +19,7 @@ from backend.copilot.capabilities.mcp_review import (
 )
 from backend.copilot.capabilities.ranking import ConnectionState
 from backend.copilot.capabilities.registry import build_entries, get_registry
-from backend.copilot.capabilities.sources import EAGER_CORE
+from backend.copilot.capabilities.sources import EAGER_CORE, TOOL_SETS
 from backend.copilot.context import set_execution_context
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.prompting import SHARED_TOOL_NOTES
@@ -118,12 +118,11 @@ def test_eager_and_deferred_split_the_registry():
     assert len(get_available_tools(include_deferred=True)) > len(shown)
 
 
-def test_enter_building_mode_stays_eager_because_the_refusal_names_it():
-    """The building gate's refusal says to call ``enter_agent_building_mode``;
-    deferred, that instruction cannot be followed, because naming a deferred
-    tool directly is refused."""
-    assert "enter_agent_building_mode" in EAGER_CORE
-    assert "enter_agent_building_mode" not in DEFERRED_TOOL_NAMES
+def test_building_mode_stays_one_call_away_because_the_refusal_names_it():
+    """The building gate's refusal says to call ``workflow.start_building``;
+    behind ``find_capability`` that instruction could not be followed as given."""
+    assert "workflow" in EAGER_CORE
+    assert TOOL_SETS["workflow"]["start_building"] == "enter_agent_building_mode"
 
 
 def test_memory_search_stays_eager_because_the_prompt_demands_it():

@@ -201,7 +201,7 @@ async def test_create_agent_gated_until_library_check(tool):
     )
 
     assert isinstance(result, ErrorResponse)
-    assert "find_library_agent" in result.message
+    assert "workflow.find" in result.message
     assert "library_check_ack" in result.message
 
 

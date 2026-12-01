@@ -55,6 +55,7 @@ class ResponseType(str, Enum):
     # Capability registry (find/describe/run_capability)
     CAPABILITY_LIST = "capability_list"
     CAPABILITY_DETAILS = "capability_details"
+    TOOL_SET_CATALOGUE = "tool_set_catalogue"
 
     # Schedules
     SCHEDULE_LIST = "schedule_list"

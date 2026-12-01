@@ -34,6 +34,7 @@ from backend.copilot.sdk.tool_adapter import (
 from backend.copilot.sdk.tool_display import SDKToolDisplayBridge
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools.models import ExecutionStartedResponse
 
 
 def make_session():
@@ -76,12 +77,6 @@ async def test_display_bridge_preserves_domain_execution_ids():
 @pytest.mark.parametrize(
     "tool_name,args,display_name,name_key",
     [
-        (
-            "run_agent",
-            {"library_agent_id": "agent"},
-            "Actual Library Title",
-            "graph_name",
-        ),
         (
             "run_capability",
             {"id": "block:db7d8f02-2f44-4c55-ab7a-eae0941f0c30", "input": {}},
@@ -148,6 +143,54 @@ async def test_hook_to_mcp_handler_keeps_provider_identity_and_clean_stash(
             json.loads(pop_pending_tool_output(tool_name, args))[name_key]
             == display_name
         )
+    finally:
+        set_execution_context(None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_run_through_the_workflow_group_names_the_provider_call(mocker):
+    bridge = SDKToolDisplayBridge()
+    hooks = create_security_hooks(
+        "user", tool_display_bridge=bridge, allowed_tools=get_copilot_tool_names()
+    )
+    args = {"action": "run", "input": {"library_agent_id": "agent"}}
+    decision = await hooks["PreToolUse"][0].hooks[0](
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "mcp__copilot__workflow",
+            "tool_input": args,
+            "session_id": "session",
+            "transcript_path": "",
+            "cwd": "",
+            "tool_use_id": "toolu-provider",
+        },
+        "toolu-provider",
+        {"signal": None},
+    )
+    session = make_session()
+
+    async def run(self, user_id, session, **kwargs):
+        emit_tool_display_name("Actual Library Title")
+        return ExecutionStartedResponse(
+            message="started",
+            execution_id="exec",
+            graph_id="graph",
+            graph_name="Actual Library Title",
+            session_id=session.session_id,
+        )
+
+    mocker.patch.object(type(TOOL_REGISTRY["run_agent"]), "_execute", run)
+    set_execution_context("user", session)
+    wrapper = _make_truncating_wrapper(
+        AsyncMock(), "workflow", tool_display_bridge=bridge
+    )
+    try:
+        await wrapper(decision["hookSpecificOutput"]["updatedInput"])
+        [display] = bridge.drain()
+        assert display.id == "toolu-provider"
+        assert display.data.displayName == "Actual Library Title"
+        stashed = pop_pending_tool_output("run_agent", {"library_agent_id": "agent"})
+        assert stashed is not None and "Actual Library Title" in stashed
     finally:
         set_execution_context(None, None)
 

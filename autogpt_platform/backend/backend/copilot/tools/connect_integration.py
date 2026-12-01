@@ -104,7 +104,7 @@ class ConnectIntegrationTool(BaseTool):
             "For the other providers, call this ONLY when an external CLI or API "
             "call in the sandbox fails because the user has not connected the "
             "relevant account. "
-            "Do NOT call this for agent block credential issues — `run_agent` "
+            "Do NOT call this for agent block credential issues — `tool:run_agent` "
             "automatically detects and prompts for the correct provider based "
             "on the agent's graph metadata. Using this tool for agent blocks "
             "risks requesting the WRONG provider. "

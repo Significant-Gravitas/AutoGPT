@@ -8,7 +8,7 @@ from openai.types.chat import ChatCompletionToolParam
 
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
 from backend.copilot.capabilities.registry import configure_tools
-from backend.copilot.capabilities.sources import EAGER_CORE
+from backend.copilot.capabilities.sources import EAGER_CORE, TOOL_SET_OF, TOOL_SETS
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.tracking import track_tool_called
 
@@ -59,6 +59,7 @@ from .graphiti_forget import MemoryForgetConfirmTool, MemoryForgetSearchTool
 from .graphiti_search import MemorySearchTool
 from .graphiti_store import MemoryStoreTool
 from .handoff_to_expert import HandoffToExpertTool
+from .helpers import BUILD_TOOLS
 from .hire_expert import HireExpertTool
 from .list_agent_triggers import ListAgentTriggersTool
 from .list_team import ListTeamTool
@@ -93,6 +94,7 @@ from .setup_agent_webhook_trigger import SetupAgentWebhookTriggerTool
 from .skills import DeleteSkillTool, ListSkillsTool, ReadSkillTool, StoreSkillTool
 from .start_desktop import StartDesktopTool
 from .todo_write import TodoWriteTool
+from .tool_sets import TOOL_SET_TOOLS
 from .update_expert import UpdateExpertTool
 from .update_soul import ConfirmExpertSoulUpdateTool, UpdateExpertSoulTool
 from .validate_agent import ValidateAgentGraphTool
@@ -236,6 +238,8 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
     "grant_expert_credential": GrantExpertCredentialTool(),
     "revoke_expert_credential": RevokeExpertCredentialTool(),
     "request_credential_grant": RequestCredentialGrantTool(),
+    # Tool sets: one eager tool each, resolved into a member tool's call.
+    **TOOL_SET_TOOLS,
 }
 
 # Export individual tool instances for backwards compatibility
@@ -410,11 +414,12 @@ def get_available_tools(
     ``DEFERRED_TOOL_NAMES`` are left out unless *include_deferred*: the model
     reaches them through ``run_capability``.
     """
-    hidden = tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
-    if not include_deferred:
-        hidden |= DEFERRED_TOOL_NAMES
+    gated = with_hidden_sets(
+        tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    )
+    hidden = gated if include_deferred else gated | DEFERRED_TOOL_NAMES
     return [
-        tool.as_openai_tool()
+        tool.for_turn(gated).as_openai_tool()
         for name, tool in TOOL_REGISTRY.items()
         if tool.is_available and name not in hidden
     ]
@@ -438,7 +443,9 @@ def reachable_tool_names(
     session still do X" want this, not ``get_available_tools``; asking the
     schema list alone reads every deferred tool as removed.
     """
-    hidden = tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    hidden = with_hidden_sets(
+        tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    )
     declared = {
         name
         for name, tool in TOOL_REGISTRY.items()
@@ -493,9 +500,9 @@ async def execute_tool(
     # ``run_capability`` and the permission and envelope gates it applies.
     # Deferred-ness is a property of the tool, not of the turn, so it is
     # refused here rather than left to each caller's gate.
-    denied = tool_name in tool_names_in_groups(
-        disabled_groups
-    ) or tool_name in frozenset(disabled_tools)
+    denied = tool_name in with_hidden_sets(
+        tool_names_in_groups(disabled_groups) | frozenset(disabled_tools)
+    )
     if denied or tool_name in DEFERRED_TOOL_NAMES:
         logger.warning(
             "Refusing disabled tool: tool=%s user=%s session=%s",
@@ -553,7 +560,29 @@ def is_deferred_name_slip(name: str) -> bool:
 def deferred_name_message(name: str) -> str:
     """Send a model that named a deferred tool to the way it runs, instead of
     telling it the work cannot be done."""
+    if name in TOOL_SET_OF:
+        set_name, action = TOOL_SET_OF[name]
+        after = (
+            ' after workflow(action="start_building")' if name in BUILD_TOOLS else ""
+        )
+        return (
+            f"'{name}' is not called by name, so this call did not run. "
+            f'Run it with {set_name}(action="{action}", input={{...}}){after}.'
+        )
     return (
         f"'{name}' is not called by name, so this call did not run. "
         f'Run it with run_capability(id="tool:{name}", input={{...}}).'
+    )
+
+
+def with_hidden_sets(hidden: Iterable[str]) -> frozenset[str]:
+    """*hidden* plus every tool set with no member this turn can run."""
+    hidden = frozenset(hidden)
+    return hidden | frozenset(
+        name
+        for name, actions in TOOL_SETS.items()
+        if all(
+            tool in hidden or not TOOL_REGISTRY[tool].is_available
+            for tool in actions.values()
+        )
     )

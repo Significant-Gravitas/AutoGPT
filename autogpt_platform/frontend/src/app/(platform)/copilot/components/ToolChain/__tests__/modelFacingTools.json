@@ -99,6 +99,7 @@
   "view_agent_output",
   "web_fetch",
   "web_search",
+  "workflow",
   "write_file",
   "write_workspace_file"
 ]

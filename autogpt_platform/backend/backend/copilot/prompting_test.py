@@ -387,7 +387,7 @@ class TestSchedulingGuidance:
         # The gate's refusal used to be the only text naming the tool, so the
         # model met it by being refused and then stalled retrying the entry.
         result = prompting.get_sdk_supplement(use_e2b=False)
-        assert "call `enter_agent_building_mode` first" in result
+        assert "call `workflow.start_building` first" in result
         assert "tool:enter_agent_building_mode" not in result
 
     def test_supplement_names_schedule_followup_by_capability_id(self):
@@ -403,12 +403,12 @@ class TestSchedulingGuidance:
         assert "set up a routine for it rather than a" in result
         assert "schedule_routine" not in result
 
-    def test_supplement_keeps_agent_schedules_on_run_agent(self):
+    def test_supplement_keeps_agent_schedules_on_the_workflow_run(self):
         # "Run my report agent every morning" must stay a graph schedule, not
         # become a recurring copilot turn that re-decides what to run.
         result = prompting.get_sdk_supplement(use_e2b=False)
-        assert "use `run_agent` with `schedule_name` +" in result
-        assert "use `tool:setup_agent_webhook_trigger`" in result
+        assert "use `workflow.run` with `schedule_name` +" in result
+        assert "use `workflow.trigger.set_up`" in result
 
     def test_supplement_rejects_the_confirmed_but_dead_alternative(self):
         result = prompting.get_sdk_supplement(use_e2b=False)
