@@ -113,57 +113,72 @@ async def update_oauth_app(
         data["description"] = request.description
     if "redirect_uris" in sent and request.redirect_uris is not None:
         data["redirectUris"] = {"set": request.redirect_uris}
-    if "scopes" in sent and request.scopes is not None:
-        data["scopes"] = {"set": request.scopes}
     if "is_active" in sent and request.is_active is not None:
         data["isActive"] = request.is_active
+    if "scopes" in sent and request.scopes is not None:
+        data["scopes"] = {"set": request.scopes}
+        # Before the app changes, so an update that fails part-way leaves no
+        # grant holding more than the app it was made for.
+        await _end_grants_beyond(app_id, request.scopes)
     row = await OAuthApplication.prisma().update(
         where={"id": app_id}, data=data, include={"Owner": True}
     )
     if row is None:
         raise NotFoundError(f"OAuth app {app_id} not found")
-    if "scopes" in sent:
-        await _end_grants_beyond_the_apps_scopes(row)
+    if "scopes" in sent and request.scopes is not None:
+        # Again, for a sign-in that finished while the app still allowed more.
+        await _end_grants_beyond(app_id, request.scopes)
     return to_admin_oauth_app(row)
 
 
-async def _end_grants_beyond_the_apps_scopes(app: OAuthApplication) -> None:
-    """Revoke the tokens, and drop the unspent codes, that carry a scope the
-    app may no longer request. A token is checked against its own scopes and a
-    refresh renews them, so without this a grant made before the scope was
-    taken away would keep it. Goes by what the app allows now, not by what
-    this edit removed, so running it again finishes one that was cut short."""
-    not_allowed = [scope for scope in APIKeyPermission if scope not in app.scopes]
+async def _end_grants_beyond(app_id: str, allowed: list[APIKeyPermission]) -> None:
+    """End every grant of the app that carries a scope outside ``allowed``.
+
+    A token is checked against its own scopes and a refresh renews them, so
+    without this a grant made before a scope was taken away would keep it.
+
+    Refresh tokens are ended by family, the way reuse is: a refresh that has
+    already claimed its token mints the replacements and then asks whether its
+    family was revoked, so the mark reaches a pair minted a moment later. That
+    is also why this is not one transaction: its marks would stay hidden from
+    such a refresh until the commit. Each statement stands alone instead, and
+    the whole of it goes by what the app allows, so running it again finishes
+    a run that was cut short."""
+    not_allowed = [scope for scope in APIKeyPermission if scope not in allowed]
     if not not_allowed:
         return
     now = datetime.now(timezone.utc)
-    access = await OAuthAccessToken.prisma().update_many(
+    carried = await OAuthRefreshToken.prisma().find_many(
         where={
-            "applicationId": app.id,
-            "revokedAt": None,
-            "scopes": {"has_some": not_allowed},
-        },
-        data={"revokedAt": now},
-    )
-    refresh = await OAuthRefreshToken.prisma().update_many(
-        where={
-            "applicationId": app.id,
-            "revokedAt": None,
-            "scopes": {"has_some": not_allowed},
-        },
-        data={"revokedAt": now},
-    )
-    codes = await OAuthAuthorizationCode.prisma().delete_many(
-        where={
-            "applicationId": app.id,
-            "usedAt": None,
+            "applicationId": app_id,
+            "familyRevokedAt": None,
             "scopes": {"has_some": not_allowed},
         }
     )
+    families = sorted({token.familyId for token in carried})
+    refresh = await OAuthRefreshToken.prisma().update_many(
+        where={"familyId": {"in": families}},
+        data={"revokedAt": now, "familyRevokedAt": now},
+    )
+    access = await OAuthAccessToken.prisma().update_many(
+        where={
+            "applicationId": app_id,
+            "revokedAt": None,
+            "OR": [
+                {"scopes": {"has_some": not_allowed}},
+                {"refreshFamilyId": {"in": families}},
+            ],
+        },
+        data={"revokedAt": now},
+    )
+    # Spent ones too: an exchange under way has already marked its code.
+    codes = await OAuthAuthorizationCode.prisma().delete_many(
+        where={"applicationId": app_id, "scopes": {"has_some": not_allowed}}
+    )
     if access or refresh or codes:
         logger.info(
-            f"App {app.id}: its scopes were narrowed; revoked {access} access and "
-            f"{refresh} refresh tokens and dropped {codes} unspent codes"
+            f"App {app_id}: its scopes were narrowed; revoked {access} access and "
+            f"{refresh} refresh tokens and dropped {codes} authorization codes"
         )
 
 

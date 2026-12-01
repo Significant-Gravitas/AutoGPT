@@ -8,13 +8,16 @@ Needs only the database (no ``server`` fixture): the fixture connects itself.
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import httpx
 import pytest
 import pytest_asyncio
+import pytest_mock
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from prisma.enums import APIKeyPermission
 from prisma.models import (
     OAuthAccessToken,
     OAuthApplication,
@@ -24,7 +27,10 @@ from prisma.models import (
 
 from backend.api.rest_api import app as rest_app
 from backend.data import db
+from backend.data.auth import oauth as oauth_data
 
+from . import oauth_admin_db
+from .oauth_admin_models import UpdateOAuthAppRequest
 from .oauth_admin_routes import router
 
 app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
@@ -161,6 +167,8 @@ async def _grant(app_id: str, user_id: str, scopes: list[str]) -> dict[str, str]
             "code": uuid.uuid4().hex,
             "expiresAt": later,
             "redirectUri": "https://zapier.com/callback",
+            # Spent, as the code of a sign-in that went through is.
+            "usedAt": datetime.now(UTC),
         }
     )
     return {"access": access.id, "refresh": refresh.id, "code": code.id}
@@ -210,6 +218,74 @@ async def test_taking_a_scope_away_ends_the_grants_that_carry_it(
     assert await _is_live(both) == _ALL_ENDED
     assert await _is_live(kept_scope_only) == _ALL_LIVE
     assert await _is_live(another_apps) == _ALL_LIVE
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_refresh_under_way_cannot_keep_a_scope_taken_away(
+    api: httpx.AsyncClient, admin_id: str, mocker: pytest_mock.MockerFixture
+):
+    """A refresh claims its token, then mints the replacements with the same
+    scopes. The scope is taken away between the two here: the claimed token
+    no longer looks live, and the pair is minted after the clean-up ran, so
+    only ending the whole family reaches it."""
+    app = (await api.post("/admin/apps", json=_NEW_APP)).json()
+    held = await oauth_data.create_refresh_token(
+        app["id"],
+        admin_id,
+        [APIKeyPermission.EXECUTE_GRAPH, APIKeyPermission.READ_GRAPH],
+    )
+    mint = oauth_data.create_refresh_token
+
+    async def narrow_then_mint(*args, **kwargs):
+        narrowed = await api.patch(
+            f"/admin/apps/{app['id']}", json={"scopes": ["READ_GRAPH"]}
+        )
+        assert narrowed.status_code == 200
+        return await mint(*args, **kwargs)
+
+    mocker.patch.object(
+        oauth_data, "create_refresh_token", side_effect=narrow_then_mint
+    )
+
+    with pytest.raises(oauth_data.RefreshTokenFamilyRevokedError):
+        await oauth_data.refresh_tokens(held.token.get_secret_value(), app["id"])
+
+    assert (
+        await OAuthRefreshToken.prisma().count(
+            where={"applicationId": app["id"], "revokedAt": None}
+        ),
+        await OAuthAccessToken.prisma().count(
+            where={"applicationId": app["id"], "revokedAt": None}
+        ),
+    ) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_grants_are_ended_before_the_app_is_changed(
+    mocker: pytest_mock.MockerFixture,
+):
+    """Were the app narrowed first, an update that failed straight after would
+    leave grants holding more than the app allows, with nothing to end them."""
+    order: list[str] = []
+
+    async def end_grants(*_args) -> None:
+        order.append("end grants")
+
+    async def fail_to_update(**_kwargs) -> None:
+        order.append("change the app")
+        raise RuntimeError("the database went away")
+
+    mocker.patch.object(oauth_admin_db, "_end_grants_beyond", side_effect=end_grants)
+    table = MagicMock()
+    table.update = AsyncMock(side_effect=fail_to_update)
+    mocker.patch.object(OAuthApplication, "prisma", return_value=table)
+
+    with pytest.raises(RuntimeError):
+        await oauth_admin_db.update_oauth_app(
+            "app-1", UpdateOAuthAppRequest(scopes=[APIKeyPermission.READ_GRAPH])
+        )
+
+    assert order == ["end grants", "change the app"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
