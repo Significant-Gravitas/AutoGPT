@@ -19,8 +19,6 @@ interface Props {
   // What Otto heard, when the rows shown are the ones the person confirmed
   // since.
   heard?: ProfileRow[];
-  // Live, it fills in while the person talks, and has no button yet.
-  isLive?: boolean;
   isLeaving?: boolean;
   onConfirm?: (edits: ProfileEdits | null) => void;
 }
@@ -29,13 +27,11 @@ interface Props {
 export function ProfileCardEnding({
   rows,
   heard = rows,
-  isLive = false,
   isLeaving = false,
   onConfirm,
 }: Props) {
   const { edited, editing, change, edit, handleKeyDown, stopEditing } =
     useEditableRows(rows);
-  const shown = isLive ? rows : edited;
 
   return (
     <section
@@ -46,10 +42,10 @@ export function ProfileCardEnding({
       )}
     >
       <Text variant="small" weight="medium" tone="muted">
-        {isLive ? "What Otto has heard so far" : "Is this you?"}
+        Is this you?
       </Text>
       <dl className="flex flex-col gap-3">
-        {shown.map((row, index) => (
+        {edited.map((row, index) => (
           <div key={row.key} className="flex flex-col gap-1">
             <dt>
               <Text variant="small" tone="muted">
@@ -74,7 +70,7 @@ export function ProfileCardEnding({
                   {row.value}
                 </Text>
               )}
-              {!isLive && editing !== index && (
+              {editing !== index && (
                 <Button
                   id={rowActionId(row.key)}
                   variant="ghost"
@@ -90,7 +86,7 @@ export function ProfileCardEnding({
           </div>
         ))}
       </dl>
-      {!isLive && onConfirm && (
+      {onConfirm && (
         <Button
           variant="primary"
           size="large"

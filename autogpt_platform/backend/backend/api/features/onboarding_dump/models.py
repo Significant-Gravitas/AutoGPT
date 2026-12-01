@@ -560,15 +560,11 @@ class VoiceCallStartRequest(BaseModel):
 class InterviewStartRequest(BaseModel):
     """The typed interview's start."""
 
-    ending_pick: str | None = Field(default=None, max_length=64)
-    """A tester's pick of the interview's ending, honoured only while the
-    picker is on for them; ignored otherwise."""
-
     screen_ending: str | None = Field(default=None, max_length=64)
     """The ending the person's screen shows: ``06-coverage-ring`` on a
     narrow one, ``02-profile-card`` on a wide one. Kept for the interview
-    and stamped when it closes, unless a tester's pick wins; any other value
-    is ignored, as is a start without one."""
+    and stamped when it closes; any other value is ignored, as is a start
+    without one."""
 
     start_over: bool = False
     """The person asked to do their interview over: a closed interview is

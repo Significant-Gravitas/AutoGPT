@@ -3,14 +3,12 @@
 import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedProfile";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 import { Button } from "@/components/atoms/Button/Button";
-import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
 import { ProfileCardEnding } from "./components/ProfileCardEnding";
 import { SettledEnding } from "./components/SettledEnding";
 import {
   confirmedRowsOf,
   type EndingArm,
-  ENDING_NAMES,
   type ProfileEdits,
   profileSlotsOf,
   settledViewOf,
@@ -26,7 +24,6 @@ interface Props {
   arm: EndingArm | null;
   data: EndingData;
   isLeaving: boolean;
-  isTesterPick: boolean;
   // The step opened on an interview already over that can be put right no
   // more: the profile card shows read-only, and asks nothing again.
   isSettled?: boolean;
@@ -46,7 +43,6 @@ export function InterviewEnding({
   arm,
   data,
   isLeaving,
-  isTesterPick,
   isSettled = false,
   onConfirm,
   onLeaveWithoutChanges,
@@ -80,11 +76,6 @@ export function InterviewEnding({
         </Button>
       )}
       {startOver}
-      {arm && isTesterPick && (
-        <Text variant="small" tone="muted" align="center">
-          Ending: {ENDING_NAMES[arm]} (tester pick)
-        </Text>
-      )}
     </div>
   );
 }
@@ -96,11 +87,7 @@ function armScreen({
   onConfirm,
 }: Omit<
   Props,
-  | "isTesterPick"
-  | "isSettled"
-  | "startOver"
-  | "fallback"
-  | "onLeaveWithoutChanges"
+  "isSettled" | "startOver" | "fallback" | "onLeaveWithoutChanges"
 >) {
   const details = data.details ?? null;
   switch (arm) {

@@ -251,9 +251,6 @@ async def start_onboarding_interview(
     ``Retry-After``: the browser's API client keeps a refusal's body, not its
     headers.
 
-    ``ending_pick`` is a tester's pick of the ending, kept for the interview's
-    close while the ending picker is on for them, and ignored otherwise.
-
     ``screen_ending`` is the ending the person's screen shows, kept for the
     interview's close; each start says it again, so the last one decides.
 
@@ -266,9 +263,6 @@ async def start_onboarding_interview(
     ``onboarding_interview_closed`` naming it). An interview that is not
     over, or not the one named, opens as it would without it.
     """
-    await interview_endings.keep_text_pick(
-        user_id, request.ending_pick if request is not None else None
-    )
     try:
         started = await interview.start_onboarding_interview(
             user_id, start_over=start_over_of(request)

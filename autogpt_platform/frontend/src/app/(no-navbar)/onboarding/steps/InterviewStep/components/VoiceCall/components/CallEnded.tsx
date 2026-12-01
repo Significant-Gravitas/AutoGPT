@@ -164,7 +164,6 @@ export function CallEnded({
             arm={endsBeside ? null : "02-profile-card"}
             data={endingData}
             isLeaving={isLeaving}
-            isTesterPick={false}
             isSettled={isSettled}
             onConfirm={onConfirm}
             onLeaveWithoutChanges={

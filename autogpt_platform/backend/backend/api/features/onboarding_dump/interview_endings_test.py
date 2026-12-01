@@ -1,5 +1,5 @@
-"""The interview's endings: the one every voice call has, a tester's pick
-of the typed one, and the screen's ending."""
+"""The interview's endings: the one every voice call has, and the screen's
+ending for the typed one."""
 
 from unittest.mock import AsyncMock
 
@@ -13,6 +13,7 @@ from backend.api.features.onboarding_dump.interview_endings import (
     InterviewEnding,
 )
 from backend.data.experiments import Experiment
+from backend.util.feature_flag import Flag
 
 
 def test_the_typed_interview_offers_both_endings() -> None:
@@ -34,18 +35,6 @@ def test_no_interview_ending_is_an_experiment() -> None:
     assert not hasattr(interview_endings, "experiments")
 
 
-# ---------- a tester's pick ----------
-
-
-@pytest.fixture
-def picker(mocker: MockerFixture) -> AsyncMock:
-    return mocker.patch.object(
-        interview_endings,
-        "evaluate_feature_flag",
-        new=AsyncMock(return_value=(True, True)),
-    )
-
-
 @pytest.fixture
 def pick_store(mocker: MockerFixture):
     from fakeredis.aioredis import FakeRedis
@@ -57,58 +46,8 @@ def pick_store(mocker: MockerFixture):
     return redis
 
 
-@pytest.mark.asyncio
-async def test_a_testers_typed_pick_is_kept_until_the_close(picker, pick_store):
-    await interview_endings.keep_text_pick("user-1", "06-coverage-ring")
-
-    assert await interview_endings.text_pick("user-1") == "06-coverage-ring"
-
-
-@pytest.mark.asyncio
-async def test_default_in_the_picker_forgets_the_pick(picker, pick_store):
-    await interview_endings.keep_text_pick("user-1", "06-coverage-ring")
-    await interview_endings.keep_text_pick("user-1", None)
-
-    # No pick: the screen decides.
-    assert await interview_endings.text_pick("user-1") is None
-
-
-@pytest.mark.asyncio
-async def test_a_pick_is_ignored_while_the_picker_is_off(picker, pick_store):
-    picker.return_value = (False, True)
-
-    await interview_endings.keep_text_pick("user-1", "06-coverage-ring")
-
-    assert await pick_store.keys("*") == []
-    assert await interview_endings.text_pick("user-1") is None
-
-
-@pytest.mark.asyncio
-async def test_a_pick_kept_while_the_picker_was_on_lapses_once_it_is_off(
-    picker, pick_store
-):
-    await interview_endings.keep_text_pick("user-1", "02-profile-card")
-    picker.return_value = (False, True)
-
-    # The screen decides once the picker is off.
-    assert await interview_endings.text_pick("user-1") is None
-
-
-@pytest.mark.asyncio
-async def test_a_pick_that_cannot_be_read_leaves_the_screen_to_decide(
-    picker, mocker: MockerFixture
-):
-    mocker.patch.object(
-        interview_endings,
-        "get_redis_async",
-        new=AsyncMock(side_effect=ConnectionError("redis down")),
-    )
-
-    assert await interview_endings.text_pick("user-1") is None
-
-
 @pytest.mark.parametrize(
-    ("pick", "fits"),
+    ("ending", "fits"),
     [
         ("02-profile-card", True),
         ("06-coverage-ring", True),
@@ -116,8 +55,8 @@ async def test_a_pick_that_cannot_be_read_leaves_the_screen_to_decide(
         (None, False),
     ],
 )
-def test_only_a_typed_ending_fits_the_typed_interview(pick, fits) -> None:
-    assert interview_endings.fits_text(pick) is fits
+def test_only_a_typed_ending_fits_the_typed_interview(ending, fits) -> None:
+    assert interview_endings.fits_text(ending) is fits
 
 
 # ---------- the screen's ending ----------
@@ -167,10 +106,7 @@ async def test_a_screens_ending_that_cannot_be_kept_or_read_is_none(
     assert await interview_endings.screen_ending("session-1") is None
 
 
-@pytest.mark.asyncio
-async def test_the_screens_ending_reads_no_flag(pick_store, picker):
-
-    await interview_endings.keep_screen_ending("session-1", "06-coverage-ring")
-    await interview_endings.screen_ending("session-1")
-
-    picker.assert_not_awaited()
+def test_there_is_no_ending_picker() -> None:
+    assert not hasattr(interview_endings, "picker_enabled")
+    assert not hasattr(interview_endings, "text_pick")
+    assert "ONBOARDING_INTERVIEW_ENDING_PICKER" not in Flag.__members__

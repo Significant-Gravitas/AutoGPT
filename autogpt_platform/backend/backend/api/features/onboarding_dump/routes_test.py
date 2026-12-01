@@ -2782,27 +2782,27 @@ def test_a_start_over_while_the_interview_is_off_is_a_404_that_opens_nothing(
     start_interview.assert_not_awaited()
 
 
-def test_starting_the_interview_keeps_a_testers_pick_for_its_close(
-    start_interview: AsyncMock, mocker: MockerFixture, test_user_id: str
-):
-    start_interview.return_value = interview.StartedInterview(
-        session=_interview(test_user_id), turn_id="turn-1"
-    )
-    keep = mocker.patch.object(
-        routes.interview_endings, "keep_text_pick", new=AsyncMock()
-    )
-
-    response = client.post(INTERVIEW_URL, json={"ending_pick": "06-coverage-ring"})
-
-    assert response.status_code == 200
-    keep.assert_awaited_once_with(test_user_id, "06-coverage-ring")
-
-
 @pytest.fixture
 def keep_screen(mocker: MockerFixture) -> AsyncMock:
     return mocker.patch.object(
         routes.interview_endings, "keep_screen_ending", new=AsyncMock()
     )
+
+
+def test_a_start_that_still_carries_an_ending_pick_keeps_only_the_screens_ending(
+    start_interview: AsyncMock, keep_screen: AsyncMock, test_user_id: str
+):
+    start_interview.return_value = interview.StartedInterview(
+        session=_interview(test_user_id), turn_id="turn-1"
+    )
+
+    response = client.post(
+        INTERVIEW_URL,
+        json={"ending_pick": "06-coverage-ring", "screen_ending": "02-profile-card"},
+    )
+
+    assert response.status_code == 200
+    keep_screen.assert_awaited_once_with(INTERVIEW_SESSION_ID, "02-profile-card")
 
 
 @pytest.mark.parametrize("ending", ["06-coverage-ring", "02-profile-card"])

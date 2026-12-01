@@ -1,46 +1,13 @@
 import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedProfile";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 
-// The interview's endings, as the server names them, with the plain names
-// testers pick them by.
-export const ENDING_NAMES = {
-  "02-profile-card": "Profile card",
-  "06-coverage-ring": "Coverage ring",
-} as const;
+// The interview's endings, as the server names them (its TEXT_ENDINGS).
+const ENDING_ARMS = ["02-profile-card", "06-coverage-ring"] as const;
 
-export type EndingArm = keyof typeof ENDING_NAMES;
-
-// The endings a tester may pick for the typed interview, as the server's
-// TEXT_ENDINGS.
-export const TEXT_ARMS: EndingArm[] = ["02-profile-card", "06-coverage-ring"];
+export type EndingArm = (typeof ENDING_ARMS)[number];
 
 export function endingArmOf(value: unknown): EndingArm | null {
-  return typeof value === "string" && value in ENDING_NAMES
-    ? (value as EndingArm)
-    : null;
-}
-
-// --- A tester's pick of the typed ending ----------------------------------
-
-const PICK_KEY = "autogpt:onboarding-ending-pick:text";
-
-export function readEndingPick(): EndingArm | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const arm = endingArmOf(localStorage.getItem(PICK_KEY));
-    return arm && TEXT_ARMS.includes(arm) ? arm : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveEndingPick(arm: EndingArm | null) {
-  try {
-    if (arm) localStorage.setItem(PICK_KEY, arm);
-    else localStorage.removeItem(PICK_KEY);
-  } catch {
-    // The pick lasts for this page only.
-  }
+  return ENDING_ARMS.find((arm) => arm === value) ?? null;
 }
 
 // What a call's start carries: the closed interview the person asked to
@@ -58,23 +25,13 @@ export function screenEndingOf(isNarrow: boolean): EndingArm {
   return isNarrow ? "06-coverage-ring" : "02-profile-card";
 }
 
-// The typed ending on screen: a tester's pick, else the screen's.
-export function typedEndingOf(
-  pick: EndingArm | null,
-  isNarrow: boolean,
-): EndingArm {
-  return pick ?? screenEndingOf(isNarrow);
-}
-
 // A typed start: what any start carries, with the screen's ending, which
-// the server stamps at the close unless a pick wins.
+// the server stamps at the close.
 export function typedStartBody(
-  pick: EndingArm | null,
   screenEnding: EndingArm,
   startOverFrom: string | null,
 ) {
   return {
-    ...(pick ? { ending_pick: pick } : {}),
     screen_ending: screenEnding,
     ...(startOverFrom
       ? { start_over: true, start_over_from: startOverFrom }

@@ -1117,8 +1117,6 @@ describe("onboarding interview, with a slow flag service", () => {
 });
 
 describe("onboarding interview: the ending screens", () => {
-  const PICK_KEY = "autogpt:onboarding-ending-pick:text";
-
   function closedOnArm(ending: string | null) {
     returnsClosed();
     serverInterview = { ...serverInterview, ending };
@@ -1134,9 +1132,11 @@ describe("onboarding interview: the ending screens", () => {
     expect(finishBodies).toEqual([""]);
   });
 
-  it("sends a tester's pick with the start and names it on the ending", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    localStorage.setItem(PICK_KEY, "06-coverage-ring");
+  it("sends only the screen's ending with a start, and names no ending on screen", async () => {
+    localStorage.setItem(
+      "autogpt:onboarding-ending-pick:text",
+      "06-coverage-ring",
+    );
     closedOnArm("06-coverage-ring");
     const startBodies: string[] = [];
     server.use(
@@ -1156,73 +1156,13 @@ describe("onboarding interview: the ending screens", () => {
     render(<OnboardingPage />);
 
     expect(
-      await screen.findByText("Ending: Coverage ring (tester pick)"),
+      await screen.findByRole("button", { name: "Done, build my team" }),
     ).toBeDefined();
     expect(JSON.parse(startBodies[0])).toEqual({
-      ending_pick: "06-coverage-ring",
       screen_ending: "02-profile-card",
     });
-  });
-
-  it("counts a tester's topics on the meter on a wide screen, finishing from its I'm done", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    localStorage.setItem(PICK_KEY, "06-coverage-ring");
-    serverInterview = {
-      messages: [KICKOFF_ROW, GREETING_ROW],
-      stage: null,
-      activeTurn: null,
-    };
-    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
-    server.use(
-      ...interviewHandlers(),
-      getGetOnboardingInterviewDetailsMockHandler200({
-        details: { topics: ["work", "team"] },
-      }),
-    );
-
-    render(<OnboardingPage />);
-    await sendAnswer("I run a bakery with five staff.");
-
-    const meter = await screen.findByRole("group", {
-      name: "2 of 5 topics covered",
-    });
-    expect(
-      within(
-        screen.getByRole("region", { name: "Interview with Otto" }),
-      ).getByRole("group", { name: "2 of 5 topics covered" }),
-    ).toBe(meter);
-    await userEvent
-      .setup()
-      .click(await within(meter).findByRole("button", { name: "I'm done" }));
-    await expectPlanStep();
-    expect(finishCalls).toBe(1);
-  });
-
-  it("fills in a tester's profile card as they type, kept out of session replay", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    localStorage.setItem(PICK_KEY, "02-profile-card");
-    serverInterview = {
-      messages: [KICKOFF_ROW, GREETING_ROW],
-      stage: null,
-      activeTurn: null,
-    };
-    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
-    server.use(
-      ...interviewHandlers(),
-      getGetOnboardingInterviewDetailsMockHandler200({
-        details: { business: "Fernbrook Gardens" },
-      }),
-    );
-
-    render(<OnboardingPage />);
-    await sendAnswer("I run Fernbrook Gardens.");
-
-    expect(await screen.findByText("What Otto has heard so far")).toBeDefined();
-    expect(
-      screen
-        .getByRole("region", { name: "Your profile" })
-        .classList.contains("ph-no-capture"),
-    ).toBe(true);
+    expect(screen.queryByText(/tester pick/)).toBeNull();
+    expect(screen.queryByText("Ending (testers)")).toBeNull();
   });
 
   it("ends a profile-card interview on the card read from it", async () => {
@@ -1344,12 +1284,12 @@ describe("onboarding interview: the ending screens", () => {
 
   it("shows no customers row on a phone's card when the interview heard none", async () => {
     setScreenWidth(PHONE_WIDTH);
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    localStorage.setItem(PICK_KEY, "02-profile-card");
-    closesOnTheCard();
+    closedOnArm("02-profile-card");
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({ details: CARD_DETAILS }),
+    );
 
     render(<OnboardingPage />);
-    await sendAnswer("Yes, that's right.");
 
     const card = await screen.findByRole("region", { name: "Your profile" });
     await within(card).findByText("a crew of six");
@@ -1366,7 +1306,6 @@ describe("onboarding interview: the ending screens", () => {
         arm="02-profile-card"
         data={{ details }}
         isLeaving={false}
-        isTesterPick={false}
         onConfirm={vi.fn()}
         fallback={null}
       />
@@ -1434,14 +1373,7 @@ describe("onboarding interview: the ending screens", () => {
     expect(finishBodies.at(-1)).toBe("");
   });
 
-  it("offers the picker on an open interview only to testers", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    render(<OnboardingPage />);
-
-    expect(await screen.findByText("Ending (testers)")).toBeDefined();
-  });
-
-  it("shows no picker while it is off", async () => {
+  it("offers no ending picker on an open interview", async () => {
     serverInterview = {
       messages: [KICKOFF_ROW, GREETING_ROW],
       stage: null,
@@ -1565,11 +1497,6 @@ describe("onboarding interview: starting over", () => {
   });
 
   it("reads a started-over interview's own details, never the earlier interview's", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    localStorage.setItem(
-      "autogpt:onboarding-ending-pick:text",
-      "02-profile-card",
-    );
     returnsClosed();
     serverInterview = { ...serverInterview, ending: "02-profile-card" };
     server.use(
@@ -1860,38 +1787,6 @@ describe("onboarding interview: the screen decides the typed ending", () => {
     await sendAnswer("I run Juniper Print Shop.");
     await screen.findByRole("region", { name: "Your profile" });
     expect(startBodies).toHaveLength(1);
-  });
-
-  it("names the picker's default by screen size, and shows a tester's pick at once", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    const startBodies: unknown[] = [];
-    opensKeepingStarts(startBodies);
-    const user = userEvent.setup();
-
-    render(<OnboardingPage />);
-    await sendAnswer("I run Juniper Print Shop.");
-    await screen.findByRole("region", { name: "Your profile" });
-
-    const picker = screen.getByRole("combobox", { name: "Ending (testers)" });
-    expect(picker.textContent).toContain("By screen size");
-    await user.click(picker);
-    await user.click(
-      await screen.findByRole("option", { name: "Coverage ring" }),
-    );
-
-    expect(
-      await screen.findByRole("group", { name: "2 of 5 topics covered" }),
-    ).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
-    await waitFor(() =>
-      expect(startBodies.at(-1)).toEqual({
-        ending_pick: "06-coverage-ring",
-        screen_ending: "02-profile-card",
-      }),
-    );
-    expect(localStorage.getItem("autogpt:onboarding-ending-pick:text")).toBe(
-      "06-coverage-ring",
-    );
   });
 });
 
@@ -2427,13 +2322,9 @@ describe("onboarding interview: the ending waits for what was heard", () => {
   });
 
   it("keeps a narrow screen's card ending from offering Meet your team before the read answers", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    localStorage.setItem(
-      "autogpt:onboarding-ending-pick:text",
-      "02-profile-card",
-    );
     setScreenWidth(PHONE_WIDTH);
     returnsClosed();
+    serverInterview = { ...serverInterview, ending: "02-profile-card" };
     const release = detailsOnceReleased(CLOSING_DETAILS);
     const watch = watchForMeetYourTeam();
 

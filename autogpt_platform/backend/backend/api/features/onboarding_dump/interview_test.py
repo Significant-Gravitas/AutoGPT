@@ -192,13 +192,6 @@ def ending(mocker: MockerFixture) -> AsyncMock:
 
 
 @pytest.fixture(autouse=True)
-def tester_pick(mocker: MockerFixture) -> AsyncMock:
-    """A tester's pick of the ending kept from the start: none unless a test
-    says otherwise."""
-    return mocker.patch.object(interview, "text_pick", new=AsyncMock(return_value=None))
-
-
-@pytest.fixture(autouse=True)
 def jobs(mocker: MockerFixture) -> dict[str, AsyncMock]:
     """The three background jobs' model calls, and the reads around them."""
     module = "backend.api.features.onboarding_dump"
@@ -1284,29 +1277,13 @@ async def test_the_profile_card_is_handed_off_as_the_interview_closes(
 
 
 @pytest.mark.asyncio
-async def test_a_testers_pick_is_stamped_in_place_of_the_screens_ending(
-    stored: StoredInterview, dumps: DumpStore, ending: AsyncMock, tester_pick
-):
-    tester_pick.return_value = InterviewEnding.PROFILE_CARD.value
-    ending.return_value = InterviewEnding.COVERAGE_RING.value
-
-    closure = await _close(stored.session.session_id)
-
-    assert closure.ending == InterviewEnding.PROFILE_CARD.value
-    assert stored.endings == [InterviewEnding.PROFILE_CARD.value]
-    # Handed off as it closes, as every ending is.
-    assert closure.hand_off.status == BrainDumpStatus.transcribed
-
-
-@pytest.mark.asyncio
-async def test_without_a_testers_pick_the_screens_ending_is_stamped(
-    stored: StoredInterview, dumps: DumpStore, ending: AsyncMock, tester_pick
+async def test_the_screens_ending_is_stamped_at_the_close(
+    stored: StoredInterview, dumps: DumpStore, ending: AsyncMock
 ):
     ending.return_value = InterviewEnding.COVERAGE_RING.value
 
     closure = await _close(stored.session.session_id)
 
-    tester_pick.assert_awaited_once_with(USER_ID)
     ending.assert_awaited_once_with(stored.session.session_id)
     assert closure.ending == InterviewEnding.COVERAGE_RING.value
     assert stored.endings == [InterviewEnding.COVERAGE_RING.value]

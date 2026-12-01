@@ -10,7 +10,6 @@ import {
   profileEditsOf,
   profileSlotsOf,
   screenEndingOf,
-  typedEndingOf,
   typedStartBody,
 } from "../helpers";
 
@@ -55,19 +54,11 @@ describe("the typed ending by screen size", () => {
     expect(screenEndingOf(false)).toBe("02-profile-card");
   });
 
-  it("lets a tester's pick win over the screen", () => {
-    expect(typedEndingOf("02-profile-card", true)).toBe("02-profile-card");
-    expect(typedEndingOf(null, true)).toBe("06-coverage-ring");
-  });
-
   it("sends the screen's ending with every typed start", () => {
-    expect(typedStartBody(null, "06-coverage-ring", null)).toEqual({
+    expect(typedStartBody("06-coverage-ring", null)).toEqual({
       screen_ending: "06-coverage-ring",
     });
-    expect(
-      typedStartBody("02-profile-card", "06-coverage-ring", "session-1"),
-    ).toEqual({
-      ending_pick: "02-profile-card",
+    expect(typedStartBody("06-coverage-ring", "session-1")).toEqual({
       screen_ending: "06-coverage-ring",
       start_over: true,
       start_over_from: "session-1",

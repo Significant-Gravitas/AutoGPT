@@ -199,7 +199,6 @@ const OTHER_SURFACES: Surface[] = [
           ending={{
             arm: null,
             data: {},
-            isTesterPick: false,
             isSettled: false,
           }}
           startOver={null}

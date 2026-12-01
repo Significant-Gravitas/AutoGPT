@@ -12,11 +12,7 @@ import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
 import { CoverageMeter } from "./Endings/components/CoverageMeter";
 import { type EndingData, InterviewEnding } from "./Endings/InterviewEnding";
-import {
-  type EndingArm,
-  ENDING_NAMES,
-  type ProfileEdits,
-} from "./Endings/helpers";
+import { type EndingArm, type ProfileEdits } from "./Endings/helpers";
 
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
@@ -36,7 +32,6 @@ interface Props {
   ending: {
     arm: EndingArm | null;
     data: EndingData;
-    isTesterPick: boolean;
     isSettled: boolean;
     // The interview is over and the read of what it heard has not answered:
     // its ending waits, and no plain way on shows meanwhile.
@@ -125,23 +120,16 @@ export function InterviewChat({
             />
           ) : null}
           {isOver && isMeter ? (
-            <>
-              <Button
-                variant="primary"
-                size="large"
-                className="w-full"
-                loading={isLeaving}
-                disabled={isLeaving}
-                onClick={() => void onFinish()}
-              >
-                Done, build my team
-              </Button>
-              {ending.isTesterPick && (
-                <Text variant="small" tone="muted" align="center">
-                  Ending: {ENDING_NAMES["06-coverage-ring"]} (tester pick)
-                </Text>
-              )}
-            </>
+            <Button
+              variant="primary"
+              size="large"
+              className="w-full"
+              loading={isLeaving}
+              disabled={isLeaving}
+              onClick={() => void onFinish()}
+            >
+              Done, build my team
+            </Button>
           ) : isOver ? (
             // One element for every way the ending shows under the chat, so
             // Start over keeps its place, and whether it is open, as the
@@ -151,7 +139,6 @@ export function InterviewChat({
                 arm={endsBeside ? null : ending.arm}
                 data={ending.data}
                 isLeaving={isLeaving}
-                isTesterPick={ending.isTesterPick && !endsBeside}
                 isSettled={ending.isSettled}
                 startOver={startOver}
                 onConfirm={(edits) => void onFinish(edits)}

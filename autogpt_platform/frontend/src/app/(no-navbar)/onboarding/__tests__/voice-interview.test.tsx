@@ -3878,8 +3878,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     },
   );
 
-  it("offers testers no ending picker for the call and sends no pick, while the typed picker stays", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
+  it("offers no ending picker and sends no pick, for the call or the typed interview after it", async () => {
     localStorage.setItem(
       "autogpt:onboarding-ending-pick:voice",
       "02-profile-card",
@@ -3896,7 +3895,7 @@ describe("onboarding interview by voice: the ending screens", () => {
       .click(screen.getByRole("button", { name: "Type instead" }));
 
     expect(await screen.findByText(GREETING)).toBeDefined();
-    expect(screen.getByText("Ending (testers)")).toBeDefined();
+    expect(screen.queryByText("Ending (testers)")).toBeNull();
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
   });
 });

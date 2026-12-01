@@ -62,10 +62,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from backend.api.features.onboarding_dump import db as dump_db
 from backend.api.features.onboarding_dump import quality, service
-from backend.api.features.onboarding_dump.interview_endings import (
-    screen_ending,
-    text_pick,
-)
+from backend.api.features.onboarding_dump.interview_endings import screen_ending
 from backend.api.features.onboarding_dump.models import (
     INTERVIEW_RECORDING_PREFIX,
     MAX_CORRECTION_CHARS,
@@ -999,8 +996,8 @@ class InterviewClosure(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    # The ending stamped on the interview: a tester's pick, or the one the
-    # person's screen showed; None when neither was said.
+    # The ending stamped on the interview: the one the person's screen
+    # showed; None when none was said.
     ending: str | None
     # The take the answers became.
     hand_off: FinalizeResponse
@@ -1874,11 +1871,10 @@ async def _read_interview(
 
 
 async def _stamp_ending(user_id: str, session_id: str) -> str | None:
-    """Stamp the typed interview's ending onto it: a tester's pick kept from
-    its start, else the ending the person's screen showed as its last start
-    said, else none. No experiment is read. An ending that cannot be stamped
-    is still answered."""
-    ending = await text_pick(user_id) or await screen_ending(session_id)
+    """Stamp the typed interview's ending onto it: the ending the person's
+    screen showed as its last start said, else none. No experiment is read.
+    An ending that cannot be stamped is still answered."""
+    ending = await screen_ending(session_id)
     if ending is None:
         return None
     try:

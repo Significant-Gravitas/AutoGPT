@@ -20,7 +20,6 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import (
     interview,
-    interview_endings,
     quality,
     rate_limit,
     routes,
@@ -1108,21 +1107,15 @@ async def test_every_start_names_the_profile_card_ending_in_its_token(voice_on):
     assert tokens.verify_start(body["token"]).ending == "02-profile-card"
 
 
-async def test_a_start_reads_no_experiment_and_no_ending_picker(
-    voice_on, mocker: MockerFixture
-):
+async def test_a_start_reads_no_experiment(voice_on, mocker: MockerFixture):
     assign = mocker.patch(
         "backend.data.experiments.assign", AsyncMock(side_effect=AssertionError)
-    )
-    picker = mocker.patch.object(
-        interview_endings, "picker_enabled", AsyncMock(side_effect=AssertionError)
     )
 
     body = (await start()).json()
 
     assert tokens.verify_start(body["token"]).ending == "02-profile-card"
     assign.assert_not_called()
-    picker.assert_not_called()
 
 
 async def test_a_start_that_still_carries_an_ending_pick_ends_on_the_profile_card(

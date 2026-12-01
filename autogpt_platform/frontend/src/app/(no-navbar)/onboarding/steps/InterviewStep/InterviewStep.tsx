@@ -6,8 +6,6 @@ import { cn } from "@/lib/utils";
 import { MicBlockedNotice } from "../BrainDumpStep/components/MicBlockedNotice";
 import { SkipButton } from "../BrainDumpStep/components/SkipButton";
 import { InterviewChat } from "./components/InterviewChat";
-import { EndingPicker } from "./components/Endings/components/EndingPicker";
-import { LiveEnding } from "./components/Endings/components/LiveEnding";
 import { PanelFailure } from "./components/Endings/components/PanelFailure";
 import { SidePanel } from "./components/Endings/components/SidePanel";
 import { endsInPanel } from "./components/Endings/helpers";
@@ -100,15 +98,6 @@ export function InterviewStep() {
           <VoiceCall call={interview.voice} progress={interview.callProgress} />
         ) : (
           <>
-            {interview.isEndingPickerOn && !interview.isOver && (
-              <EndingPicker onPick={interview.repickEnding} />
-            )}
-            {!interview.isOver && interview.sessionId && !panel && (
-              <LiveEnding
-                arm={interview.liveEnding.arm}
-                details={interview.liveEnding.details}
-              />
-            )}
             <MicBlockedNotice
               isBlocked={interview.isMicBlocked}
               isUnavailable={interview.isMicUnavailable}
