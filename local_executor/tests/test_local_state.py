@@ -1639,6 +1639,83 @@ async def test_a_connection_revoked_by_a_frame_says_why_before_its_work_has_stop
 
 
 @pytest.mark.asyncio
+async def test_a_chat_activated_after_a_resume_finds_none_that_the_pause_is_still_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resumed computer says HELLO while the pause is still closing the
+    chats it cancelled. One of those, its connection slow to close, was
+    still among the machine's chats and looked as if it ran: an activation
+    for its session answered that the chat was active, and started none.
+    The pause's chats are its own from the moment it cancels them, and a
+    chat that is to start waits until they have gone."""
+    machine = _Machine(tmp_path, monkeypatch)
+    closing, closed, let_end = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    ran: list[ShimDaemon] = []
+
+    async def a_chat_that_takes_a_while_to_end(child: ShimDaemon) -> None:
+        ran.append(child)
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            # Cancelled, and not done: its records are still being written.
+            while not let_end.is_set():
+                try:
+                    await let_end.wait()
+                except asyncio.CancelledError:
+                    continue
+            raise
+
+    class _SlowToClose:
+        async def close(self, **_how: Any) -> None:
+            closing.set()
+            await closed.wait()
+
+    binding = RootBinding(
+        session_id="chat-1",
+        allowed_root=tmp_path,
+        fingerprint="0" * 64,
+        revision=1,
+        root_grant="grant",
+    )
+    monkeypatch.setattr(ShimDaemon, "run", a_chat_that_takes_a_while_to_end)
+    machine.daemon._ws = _Socket()
+    again: asyncio.Future[None] | None = None
+    try:
+        await machine.daemon._start_child_session(binding)
+        await _until(lambda: len(ran) == 1, "the chat runs")
+        before = machine.daemon._child_sessions["chat-1"]
+        before.daemon._ws = _SlowToClose()
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await asyncio.wait_for(closing.wait(), timeout=30)
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+
+        # What an activation looks for: no chat for the session, though
+        # the cancelled one hasn't ended, so it starts one. Not beside that
+        # one, whose connection is still closing: nothing holds the chats'
+        # lock yet.
+        assert not before.task.done() and not machine.daemon._children_lock.locked()
+        assert "chat-1" not in machine.daemon._child_sessions
+        again = asyncio.ensure_future(machine.daemon._start_child_session(binding))
+        for _wait in range(20):
+            await asyncio.sleep(0.01)
+        assert not again.done() and len(ran) == 1
+
+        closed.set()
+        let_end.set()
+        await asyncio.wait_for(again, timeout=30)
+        await _until(lambda: len(ran) == 2, "the chat runs again")
+        after = machine.daemon._child_sessions["chat-1"]
+        assert after is not before and before.task.done() and not after.task.done()
+    finally:
+        closed.set()
+        let_end.set()
+        if again is not None:
+            await asyncio.gather(again, return_exceptions=True)
+        await machine.daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
 async def test_a_resumed_computer_says_hello_before_the_paused_chats_have_ended(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -262,6 +262,9 @@ class WindowsShell:
         self._window_procedure: Any = None
         self._taskbar_created = 0
         self._added = False
+        # The icon went with a taskbar that was replaced, and is to be put
+        # back: tried each second until Windows takes it.
+        self._putting_back = False
         self._icons: dict[Icon, Any] = {}
         self._view: View | None = None
         self._menu_open = False
@@ -403,6 +406,11 @@ class WindowsShell:
     def _on_message(self, window: Any, message: int, wparam: int, lparam: int) -> int:
         user32, shell32 = _libraries()
         if message == _WM_TIMER:
+            if self._putting_back and not self._added and self._view is not None:
+                # The program shows the icon again only when what it says
+                # has changed: nothing else would bring it back.
+                self.show(self._view)
+            self._putting_back = self._putting_back and not self._added
             self._safely(self._tick)
         elif message == _WM_ICON and lparam in (_WM_LBUTTONUP, _WM_RBUTTONUP):
             # Either button, and the keyboard's menu key, which arrives as
@@ -410,6 +418,7 @@ class WindowsShell:
             self._safely(self._open_menu)
         elif message == self._taskbar_created:
             self._added = False
+            self._putting_back = True
             if self._view is not None:
                 self.show(self._view)
         elif message == _WM_CLOSE:

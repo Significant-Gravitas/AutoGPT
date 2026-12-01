@@ -700,8 +700,11 @@ class ShimDaemon:
         self._pause_changed = asyncio.Event()
         # Whether the run is ending: a stop was taken, or its clean-up began.
         self._ending = False
-        # The closing of the connection and the chats that a pause started.
+        # The closing of the connection and the chats that a pause started,
+        # and of the chats alone: what a new connection and a new chat wait
+        # for, or don't (_stop_the_last_connections_chats, _start_child_session).
         self._pausing: asyncio.Future[None] | None = None
+        self._paused_chats_ending: asyncio.Future[None] | None = None
         self._run_task: asyncio.Task[Any] | None = None
         # Why the connection ended for good, as local_state.WHY words it.
         self.ended_why: str | None = None
@@ -835,19 +838,29 @@ class ShimDaemon:
         # clear the counts of a session a resume had started meanwhile.
         self._cancel_dispatch_requests()
         chats = self._cancel_children()
-        # In a task of its own: closing the connections and waiting for the
+        # The chats are the pause's from here on, to close and to wait for,
+        # and no longer among the machine's: a connection that a resume
+        # makes before they have ended must not find one that only looks as
+        # if it ran, and answer for it that the chat is active.
+        for session_id, active, _ in chats:
+            if self._child_sessions.get(session_id) is active:
+                del self._child_sessions[session_id]
+        # In tasks of their own: closing the connections and waiting for the
         # cancelled chats to end takes seconds, and the state's heartbeat is
         # this task's.
-        self._pausing = asyncio.ensure_future(self._close_for_a_pause(chats))
+        ending = asyncio.ensure_future(self._close_and_drain_children(chats))
+        ending.add_done_callback(_retrieve_outcome)
+        self._paused_chats_ending = ending
+        self._pausing = asyncio.ensure_future(self._close_for_a_pause(ending))
         self._pausing.add_done_callback(_retrieve_outcome)
 
-    async def _close_for_a_pause(self, chats: tuple[tuple[str, _ActiveChild, Any], ...]) -> None:
-        """Close the machine's connection and the chats', whose work the
-        pause has cancelled already, and wait for the chats to end. The
+    async def _close_for_a_pause(self, chats_ending: asyncio.Future[None]) -> None:
+        """Close the machine's connection, and wait for the chats, whose
+        work the pause has cancelled already, to be closed and to end. The
         chats closed are the ones there were when the pause came: none
         starts while it is on (_start_child_session), and one that starts
         after a resume, on the new connection, is not among them."""
-        await asyncio.gather(_close_quietly(self._ws), self._close_and_drain_children(chats))
+        await asyncio.gather(_close_quietly(self._ws), chats_ending)
 
     async def _wait_to_reconnect(self, delay: float) -> bool:
         """Wait `delay` before the next connect. A pause or a resume ends
@@ -2829,6 +2842,12 @@ class ShimDaemon:
                 raise RuntimeError("Local-executor session binding limit reached")
 
     async def _start_child_session(self, binding: RootBinding) -> None:
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
+            # Chats that a pause cancelled are still ending, perhaps the one
+            # for this very session: it has gone before another starts. (The
+            # lock below is theirs only once their connections are closed.)
+            await asyncio.wait({ending})
         async with self._children_lock:
             if self._paused:
                 # An activation that was under way when the pause came: the
@@ -2895,14 +2914,13 @@ class ShimDaemon:
     async def _stop_the_last_connections_chats(self) -> None:
         """Before a new connection says HELLO: stop the chats the last one
         had, and wait for them. Not while a pause is still closing chats.
-        Those are the only ones there can be then (none starts while paused,
-        and none has started on this connection yet), they are cancelled
-        already, and the pause's own task waits for them, with the chats'
-        lock held so that none starts beside one of them. Waited for here as
-        well, a computer that was resumed said nothing to the platform until
-        the last of them had ended and written its records."""
-        pausing = self._pausing
-        if pausing is not None and not pausing.done():
+        Those are the pause's own (_do_as_asked), cancelled already and
+        waited for in its task, and a chat that is to start waits for them
+        there (_start_child_session). Waited for here as well, a computer
+        that was resumed said nothing to the platform until the last of
+        them had ended and written its records."""
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
             return
         await self._shutdown_children()
 
