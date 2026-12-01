@@ -848,11 +848,25 @@ class ShimDaemon:
         # In tasks of their own: closing the connections and waiting for the
         # cancelled chats to end takes seconds, and the state's heartbeat is
         # this task's.
-        ending = asyncio.ensure_future(self._close_and_drain_children(chats))
+        ending = asyncio.ensure_future(self._close_paused_chats(chats, self._paused_chats_ending))
         ending.add_done_callback(_retrieve_outcome)
         self._paused_chats_ending = ending
         self._pausing = asyncio.ensure_future(self._close_for_a_pause(ending))
         self._pausing.add_done_callback(_retrieve_outcome)
+
+    async def _close_paused_chats(
+        self,
+        chats: tuple[tuple[str, _ActiveChild, Any], ...],
+        earlier: asyncio.Future[None] | None,
+    ) -> None:
+        """Close the chats a pause cancelled and wait for them to end, and
+        for those of a pause before it that still are: paused, resumed and
+        paused again within the time a chat takes to end, the first pause's
+        chats would otherwise be waited for by nothing."""
+        if earlier is None or earlier.done():
+            await self._close_and_drain_children(chats)
+        else:
+            await asyncio.gather(self._close_and_drain_children(chats), asyncio.wait({earlier}))
 
     async def _close_for_a_pause(self, chats_ending: asyncio.Future[None]) -> None:
         """Close the machine's connection, and wait for the chats, whose
@@ -2909,7 +2923,15 @@ class ShimDaemon:
             await asyncio.gather(active.task, return_exceptions=True)
 
     async def _shutdown_children(self) -> None:
+        """Stop every chat and wait until it has ended: the machine's, and
+        the ones a pause cancelled and is still closing, which are no longer
+        among the machine's (_do_as_asked). A stop that didn't wait for
+        those closed what the chats share, and wrote that the daemon had
+        stopped, while a chat's work could still be ending."""
         await self._close_and_drain_children(self._cancel_children())
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
+            await asyncio.wait({ending})
 
     async def _stop_the_last_connections_chats(self) -> None:
         """Before a new connection says HELLO: stop the chats the last one

@@ -1716,6 +1716,80 @@ async def test_a_chat_activated_after_a_resume_finds_none_that_the_pause_is_stil
 
 
 @pytest.mark.asyncio
+async def test_a_stop_waits_for_the_chats_a_pause_is_still_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pause's chats are its own, and no longer among the machine's. A
+    stop waits for the machine's chats before it closes what the chats
+    share and writes that the daemon has stopped: it didn't wait for the
+    pause's, whose connections were still closing and whose work could
+    still be ending."""
+    machine = _Machine(tmp_path, monkeypatch)
+    closing, closed, let_end = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    running = asyncio.Event()
+
+    async def a_chat_that_takes_a_while_to_end(_child: ShimDaemon) -> None:
+        running.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            while not let_end.is_set():
+                try:
+                    await let_end.wait()
+                except asyncio.CancelledError:
+                    continue
+            raise
+
+    class _SlowToClose:
+        async def close(self, **_how: Any) -> None:
+            closing.set()
+            await closed.wait()
+
+    binding = RootBinding(
+        session_id="chat-1",
+        allowed_root=tmp_path,
+        fingerprint="0" * 64,
+        revision=1,
+        root_grant="grant",
+    )
+    monkeypatch.setattr(ShimDaemon, "run", a_chat_that_takes_a_while_to_end)
+    machine.daemon._ws = _Socket()
+    stopping: asyncio.Future[None] | None = None
+    try:
+        await machine.daemon._start_child_session(binding)
+        await asyncio.wait_for(running.wait(), timeout=30)
+        chat = machine.daemon._child_sessions["chat-1"]
+        chat.daemon._ws = _SlowToClose()
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await asyncio.wait_for(closing.wait(), timeout=30)
+
+        stopping = asyncio.ensure_future(machine.daemon._shutdown_children())
+        for _wait in range(20):
+            await asyncio.sleep(0.01)
+        assert not stopping.done() and not chat.task.done()
+
+        # Paused again after a resume, with that chat still ending: the
+        # second pause, which has no chats of its own, stands for it too.
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        for _wait in range(20):
+            await asyncio.sleep(0.01)
+        ending = machine.daemon._paused_chats_ending
+        assert ending is not None and not ending.done() and not stopping.done()
+
+        closed.set()
+        let_end.set()
+        await asyncio.wait_for(stopping, timeout=30)
+        assert chat.task.done()
+    finally:
+        closed.set()
+        let_end.set()
+        if stopping is not None:
+            await asyncio.gather(stopping, return_exceptions=True)
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
 async def test_a_resumed_computer_says_hello_before_the_paused_chats_have_ended(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
