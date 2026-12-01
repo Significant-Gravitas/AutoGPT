@@ -123,6 +123,15 @@ folders, but for the one file named below, on Linux with Wayland. A folder
 setting of cua-driver's that you made for your own install
 (`CUA_DRIVER_RS_HOME`, say) doesn't move the shim's copy.
 
+A browser profile keeps what a browser keeps: a site that was signed in to
+in a browser the agent opened stays signed in there. Deleting the folder
+removes those profiles and their sign-ins. Profiles made by a shim from
+before its driver had a folder of its own are not moved: they are still in
+cua-driver's own profile folder
+([CUA_DRIVER.md](CUA_DRIVER.md#a-cua-driver-the-person-installed-themselves)
+names it for each system), where a cua-driver of your own can open them, and
+that is where to delete them.
+
 cua-driver 0.38 has no setting to keep two things apart, so these of
 yours still reach the shim's copy:
 

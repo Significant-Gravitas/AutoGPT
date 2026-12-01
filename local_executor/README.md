@@ -246,15 +246,20 @@ Two things stay after any of these, and a later install uses them again:
   Windows), which holds the value this computer's ID is made from. With it
   kept, the platform knows a reinstalled shim as the same computer. Its
   `cua-driver/` folder holds what computer use's driver keeps: the
-  profiles of the browsers it opened for an agent
+  profiles of the browsers it opened for an agent, and with them any site
+  that was signed in to there
   ([COMPUTER_USE.md](docs/COMPUTER_USE.md#if-you-use-cua-driver-yourself)).
 - The audit log's key, in your system's keychain under the name
-  `autogpt-local-executor`.
+  `autogpt-local-executor`. The sign-in is kept under the same name, and
+  `autogpt-shim revoke` is what removes it: without that step it stays too.
 
-To leave nothing behind, delete that folder, and delete the keychain entry
-with your system's own tool: Keychain Access on macOS, Credential Manager on
-Windows (or `cmdkey /delete:autogpt-local-executor`), and on Linux whichever
-app shows your keyring (Passwords and Keys, KWallet Manager).
+To leave nothing behind, delete that folder, and delete what the keychain
+holds under that name with your system's own tool: Keychain Access on macOS,
+Credential Manager on Windows, and on Linux whichever app shows your keyring
+(Passwords and Keys, KWallet Manager). On Windows there can be two entries,
+`autogpt-local-executor` and one whose name ends with
+`@autogpt-local-executor`: `cmdkey /list` shows them, and
+`cmdkey /delete:<name>` removes one.
 
 ### Running it
 
