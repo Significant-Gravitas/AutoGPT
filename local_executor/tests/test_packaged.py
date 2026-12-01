@@ -772,7 +772,8 @@ def test_the_build_starts_its_driver_as_the_daemon_does_and_says_with_what(
 def test_a_build_without_its_driver_says_why_it_didnt_start(monkeypatch, capsys) -> None:
     monkeypatch.setattr(driver, "find_driver_binary", lambda explicit=None: None)
 
-    assert packaged.run_helper(packaged.DRIVER_START, []) == 0
+    # Its exit code says so too, for a person who runs it by hand.
+    assert packaged.run_helper(packaged.DRIVER_START, []) == 1
 
     started = json.loads(capsys.readouterr().out)["started"]
     assert set(started) == {"failed"} and "not installed" in started["failed"]
