@@ -100,6 +100,14 @@ and can pass. The platform still has to grant the `computer_use` capability
 to each chat session; the shim advertises it only once cua-driver has
 started.
 
+On Windows the tray program's menu has **Computer use**
+([README](../README.md#in-the-tray-windows)). Turning it on there asks
+once, saying what it allows, and starts the connection again with
+`--enable-computer-use`; it stays on, for the tray program's connection,
+until it is turned off there. The entry is ticked and greyed where the
+config file or the environment turns computer use on: that is turned off
+where it was turned on.
+
 | Setting | Default | Effect |
 |---|---|---|
 | `--enable-computer-use` | off | Offer computer use. |

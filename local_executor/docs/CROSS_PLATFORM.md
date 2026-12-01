@@ -316,6 +316,28 @@ disk or a file in its place doesn't. The exception is a folder the app may
 not open yet on macOS (Files and Folders), a missing permission that exits
 78, so launchd relaunches the shim until it is granted.
 
+#### The tray program (Windows)
+
+The Windows download holds `autogpt-tray.exe`, a windowed program beside
+the console `autogpt-shim.exe` ([README](../README.md#in-the-tray-windows)).
+It keeps the daemon running as a child process, with no console window,
+by the same rules as the task's supervisor: `supervise.supervise` decides
+after each exit for both. Windows ends the daemon, and what it started,
+when the tray program ends, however it ends (a job object).
+
+| Dimension | Windows | Notes |
+|---|---|---|
+| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. |
+| One for an account | A lock file, `~/.autogpt-local-executor/tray/lock` | A second start exits 0. `--quit` asks the running one to quit, through a `stop` file beside the lock. |
+| Its daemon's logs | `%LOCALAPPDATA%\autogpt-local-executor\logs\shim.out.log` and `shim.err.log`, with its own `tray.log` | Task Scheduler keeps no output of a task's program; the tray program writes the daemon's to the files the other OSes' services use. A log past 5 MB is set aside as `<name>.1` when the tray program starts. |
+| What it shows | `~/.autogpt-local-executor/tray/status.json` | The icon, the tooltip and the menu as last drawn: what the build check reads on a desktop with nobody at it. |
+
+The tray program's menu and icon for each state are decided in
+`tray/model.py`, with no OS code, and what the program does in
+`tray/app.py`. `tray/windows.py` is the layer that draws them, through
+`Shell_NotifyIconW` and `TrackPopupMenu`, with no package added. A macOS
+menu bar and a Linux tray are each such a layer, not yet written.
+
 ### The daemon's state on this computer
 
 `autogpt-shim start` says where its connection stands in a file other
