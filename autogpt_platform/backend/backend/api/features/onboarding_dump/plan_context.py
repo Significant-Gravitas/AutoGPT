@@ -176,8 +176,8 @@ def call_turns(transcript: Iterable[object]) -> Iterator[tuple[str, str]]:
     for entry in transcript:
         if not isinstance(entry, dict):
             continue
-        speaker = speakers.get(entry.get("who"))
-        text = entry.get("text")
+        who, text = entry.get("who"), entry.get("text")
+        speaker = speakers.get(who) if isinstance(who, str) else None
         if speaker and isinstance(text, str):
             yield speaker, text
 

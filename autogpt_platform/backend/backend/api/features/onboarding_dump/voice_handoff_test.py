@@ -590,7 +590,7 @@ async def test_a_hand_off_cut_inside_the_judge_is_judged_again_on_its_retry(
     )
 
     assert judge.judged == 1
-    jobs["greeting"].assert_awaited_once_with(SAID[0])
+    jobs["greeting"].assert_awaited_once_with(SAID[0], context=None)
 
 
 async def test_a_hand_off_whose_answer_was_lost_after_its_jobs_ran_runs_none_again(
@@ -796,7 +796,7 @@ async def test_an_accepted_take_hands_the_persons_words_off_and_takes_the_interv
     assert dumps.row.recordingId == f"interview-{call_id}"
     assert dumps.row.transcript == "\n".join(SAID)
     # The pipeline's own jobs ran on the same words.
-    jobs["greeting"].assert_awaited_once_with("\n".join(SAID))
+    jobs["greeting"].assert_awaited_once_with("\n".join(SAID), context=None)
     assert await locks.postcall_pending(rig.redis) == []
     assert await interview.call_that_took_the_interview(USER) == call_id
 
@@ -906,7 +906,7 @@ async def test_a_finish_with_edits_before_the_hand_off_hands_them_off_once(
     words = f"{SAID[0]}\nEight staff, not five."
     assert finished.status == BrainDumpStatus.transcribed
     assert dumps.row is not None and dumps.row.transcript == words
-    jobs["greeting"].assert_awaited_once_with(words)
+    jobs["greeting"].assert_awaited_once_with(words, context=None)
     record = await rig.read(call_id)
     assert record.status == locks.HANDED_OFF
     assert record.took_interview
@@ -1954,7 +1954,7 @@ async def test_a_hand_off_that_loses_its_claim_at_its_last_check_runs_no_jobs(
 
     assert (await rig.hand_off(call_id)).status == locks.HANDED_OFF
     assert quality_gate.await_count == 2
-    jobs["greeting"].assert_awaited_once_with(SAID[0])
+    jobs["greeting"].assert_awaited_once_with(SAID[0], context=None)
 
 
 async def test_a_record_on_the_row_that_is_not_the_persons_ends_the_walk(rig: Rig):
@@ -2016,7 +2016,7 @@ async def test_try_again_after_a_cut_retry_judges_the_take_it_left_on_the_row(
 
     assert again.status == BrainDumpStatus.transcribed
     assert rulings == 3
-    jobs["greeting"].assert_awaited_once_with(SAID[0])
+    jobs["greeting"].assert_awaited_once_with(SAID[0], context=None)
     assert (await rig.read(call_id)).took_interview
 
 

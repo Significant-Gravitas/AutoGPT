@@ -346,7 +346,7 @@ async def test_the_interview_runs_the_dump_pipeline_on_the_users_own_words(
     assert user_id == USER_ID
     assert understanding.additional_notes == f"Onboarding brain dump (typed): {SAID}"
     # The greeting, provider and team jobs all ran on the same words.
-    jobs["greeting"].assert_awaited_once_with(SAID)
+    jobs["greeting"].assert_awaited_once_with(SAID, context=None)
     jobs["providers"].assert_awaited_once_with(SAID)
     assert jobs["team"].await_args.args[0] == SAID
     assert dumps.row.status == BrainDumpStatus.completed
@@ -973,7 +973,7 @@ async def test_an_end_signal_close_is_handed_off_once_its_turn_ends(
     assert stored.stages == [INTERVIEW_STAGE_HANDED_OFF]
     assert dumps.row is not None
     assert dumps.row.status == BrainDumpStatus.completed
-    jobs["greeting"].assert_awaited_once_with(SAID)
+    jobs["greeting"].assert_awaited_once_with(SAID, context=None)
 
 
 @pytest.mark.asyncio
@@ -1012,7 +1012,7 @@ async def test_an_end_signal_close_hands_off_either_screens_ending(
     assert stored.endings == [arm]
     assert stored.stages == [INTERVIEW_STAGE_HANDED_OFF]
     assert dumps.row is not None
-    jobs["greeting"].assert_awaited_once_with(SAID)
+    jobs["greeting"].assert_awaited_once_with(SAID, context=None)
 
 
 @pytest.mark.asyncio
@@ -1076,7 +1076,7 @@ async def test_a_request_ahead_of_the_turn_s_settle_stamps_the_arm_and_hands_off
     assert stored.endings == [arm]
     assert stored.stages == [INTERVIEW_STAGE_HANDED_OFF]
     assert dumps.row is not None
-    jobs["greeting"].assert_awaited_once_with(SAID)
+    jobs["greeting"].assert_awaited_once_with(SAID, context=None)
 
 
 # ---------- admitting a turn ----------
@@ -1321,7 +1321,7 @@ async def test_a_finish_before_the_close_hands_off_with_the_person_s_corrections
     assert dumps.row.status == BrainDumpStatus.completed
     assert dumps.row.transcript == words
     # One run, on the corrected words: nothing to correct afterwards.
-    jobs["greeting"].assert_awaited_once_with(words)
+    jobs["greeting"].assert_awaited_once_with(words, context=None)
     assert await corrections_store.keys("*") == []
     assert stored.stages == [INTERVIEW_STAGE_CLOSED, INTERVIEW_STAGE_HANDED_OFF]
     ending.assert_awaited_once()
@@ -2263,7 +2263,7 @@ async def test_a_voice_call_hands_off_the_persons_words_not_its_end_tools_task(
     )
     await background()
 
-    jobs["greeting"].assert_awaited_once_with(SAID)
+    jobs["greeting"].assert_awaited_once_with(SAID, context=None)
     assert dumps.row is not None
     assert "Responder" not in (dumps.row.transcript or "")
 
@@ -2292,7 +2292,9 @@ async def test_a_voice_finish_hands_its_corrections_off_as_the_persons_words(
     )
     await background()
 
-    jobs["greeting"].assert_awaited_once_with(f"{SAID}\nStart with the invoices.")
+    jobs["greeting"].assert_awaited_once_with(
+        f"{SAID}\nStart with the invoices.", context=None
+    )
 
 
 @pytest.mark.asyncio
