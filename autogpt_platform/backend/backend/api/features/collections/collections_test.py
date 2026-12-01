@@ -31,7 +31,7 @@ from backend.blocks.collections import (
 )
 from backend.copilot.gate.policy import Effect, effect_for, is_irreversible
 from backend.copilot.model import ChatSession, create_chat_session
-from backend.copilot.tools.collections_tool import CollectionsTool
+from backend.copilot.tools.collections_tool import CollectionTool
 from backend.data.collections import db as collections_db
 from backend.data.collections.model import (
     CollectionError,
@@ -235,7 +235,7 @@ async def test_another_user_and_a_name_in_place_of_an_id_answer_404(client, ledg
 
 async def test_the_tool_does_each_action_for_otto_and_experts(ledger):
     user_id, collection = ledger
-    tool = CollectionsTool()
+    tool = CollectionTool()
     session = await create_chat_session(user_id, dry_run=False)
 
     async def call(**kwargs: Any) -> dict[str, Any]:
@@ -246,7 +246,7 @@ async def test_the_tool_does_each_action_for_otto_and_experts(ledger):
         return json.loads(output) if isinstance(output, str) else output
 
     with patch(
-        f"{CollectionsTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
+        f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
     ):
         catalogue = await call()
         listed = await call(action="list")
@@ -312,7 +312,7 @@ async def test_the_tool_does_each_action_for_otto_and_experts(ledger):
 
 async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledger):
     user_id, _ = ledger
-    tool = CollectionsTool()
+    tool = CollectionTool()
     session = ChatSession.new(user_id=user_id, dry_run=False)
 
     effects = {
@@ -335,8 +335,8 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
     assert [
         effects[a] for a in ("delete_rows", "change_schema", "delete_collection")
     ] == [None] * 3
-    assert effect_for("collections") is Effect.PLATFORM
-    assert is_irreversible("collections", {"action": "delete_collection"}) is True
+    assert effect_for("collection") is Effect.PLATFORM
+    assert is_irreversible("collection", {"action": "delete_collection"}) is True
 
 
 async def test_a_block_in_an_installed_workflow_stops_and_writes_nothing(
@@ -541,9 +541,9 @@ async def test_links_reach_the_tool_the_routes_and_a_delete_that_takes_children(
     )
     session = await create_chat_session(user_id, dry_run=False)
     with patch(
-        f"{CollectionsTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
+        f"{CollectionTool.__module__}.is_feature_enabled", AsyncMock(return_value=True)
     ):
-        result = await CollectionsTool().execute(
+        result = await CollectionTool().execute(
             user_id,
             session,
             "c-links",

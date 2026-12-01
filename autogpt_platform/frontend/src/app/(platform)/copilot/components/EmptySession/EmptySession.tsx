@@ -190,9 +190,6 @@ export function EmptySession({
               the greeting page instead of sitting under a bare hero. */}
           {!intro.isAwaitingGreeting && (
             <div className={cn("mb-6", intro.isVisible && "max-w-[48rem]")}>
-              {isLocalPCEnabled || newChatExecutionTarget.kind === "local" ? (
-                <ExecutionTargetPicker />
-              ) : null}
               <div
                 {...tourTarget("composer")}
                 className={cn(
@@ -240,6 +237,13 @@ export function EmptySession({
                     intro.isVisible ? recipientPicker : undefined
                   }
                 />
+                {/* Where the chat runs, as a quiet row on the composer's own
+                    edges. Not in the card's bottom row: that already holds
+                    the +, the overflow menu, the mic and send, and has no
+                    room for a computer and a folder at phone width. */}
+                {isLocalPCEnabled || newChatExecutionTarget.kind === "local" ? (
+                  <ExecutionTargetPicker />
+                ) : null}
                 {lowHint}
               </div>
             </div>

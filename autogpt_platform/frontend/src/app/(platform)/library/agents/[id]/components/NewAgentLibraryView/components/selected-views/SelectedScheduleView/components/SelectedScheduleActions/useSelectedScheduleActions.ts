@@ -13,12 +13,13 @@ import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-sc
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { getBuilderHref } from "@/app/(platform)/build/helpers/builderHref";
+import { refetchSchedulesAfterDelete } from "../../../../../helpers";
 
 interface UseSelectedScheduleActionsProps {
   agent: LibraryAgent;
   scheduleId: string;
   schedule?: GraphExecutionJobInfo;
-  onDeleted?: () => void;
+  onDeleted?: (deletedScheduleID: string) => void;
   onSelectRun?: (id: string) => void;
 }
 
@@ -35,13 +36,21 @@ export function useSelectedScheduleActions({
 
   const deleteMutation = useDeleteV1DeleteExecutionSchedule({
     mutation: {
-      onSuccess: () => {
+      // The ID comes from the request: the view may show another schedule by
+      // the time the delete answers.
+      onSuccess: async (_, { scheduleId: deletedScheduleID }) => {
         toast({ title: "Schedule deleted" });
+        // The other lists; the workflow's own is read again before the
+        // selection moves on.
+        invalidateAllScheduleQueries(queryClient);
+        await refetchSchedulesAfterDelete({
+          queryClient,
+          graphID: agent.graph_id,
+          deletedScheduleID,
+        });
+
         setShowDeleteDialog(false);
-
-        onDeleted?.();
-
-        invalidateAllScheduleQueries(queryClient, agent.graph_id);
+        onDeleted?.(deletedScheduleID);
       },
       onError: (error: unknown) =>
         toast({
