@@ -58,6 +58,8 @@ import {
   refusalOf,
   refusedMessageOf,
   rememberTyping,
+  RESEND_WAIT_MS,
+  resendWaitMs,
   STAGE_READ_INTERVAL_MS,
   STAGE_READ_WINDOW_MS,
   type StartFailure,
@@ -129,6 +131,10 @@ export function useInterviewStep() {
   // waits for it, so the server hears the endings in order.
   const isResendingRef = useRef(false);
   const [, setResends] = useState(0);
+  // After a start sent again failed: when it may be tried again, and the
+  // timer that tries it then.
+  const resendNotBeforeRef = useRef(0);
+  const resendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // A fresh interview asked for from an ending, waiting on the server; and
   // why one was refused, shown under the ending it left in place.
   const [isStartingOver, setIsStartingOver] = useState(false);
@@ -637,17 +643,37 @@ export function useInterviewStep() {
     if (!sessionId || isTypedOver || !hasGreeting) return;
     if (sentScreenRef.current === null || isResendingRef.current) return;
     if (sentScreenRef.current === screenEnding) return;
+    if (Date.now() < resendNotBeforeRef.current) return;
     isResendingRef.current = true;
     void typedStart(testerPick, null)
-      .then((response) => response.status === 200)
-      .catch(() => false)
-      .then((isTaken) => {
+      .then((response) => (response.status === 200 ? null : RESEND_WAIT_MS))
+      .catch((failure: unknown) => resendWaitMs(failure))
+      .then((waitMs) => {
         isResendingRef.current = false;
-        // Taken: the screen may have crossed again meanwhile. Not taken: it
-        // is sent again on the next render.
-        if (isTaken) setResends((count) => count + 1);
+        // Taken: the screen may have crossed again meanwhile.
+        if (waitMs === null) {
+          setResends((count) => count + 1);
+          return;
+        }
+        // Not taken: once more after the server's wait, whatever else
+        // renders the step meanwhile.
+        resendNotBeforeRef.current = Date.now() + waitMs;
+        resendTimerRef.current = setTimeout(
+          () => setResends((count) => count + 1),
+          waitMs,
+        );
       });
   });
+  useEffect(() => {
+    if (isTypedOver) clearResendTimer();
+    return clearResendTimer;
+  }, [isTypedOver]);
+
+  function clearResendTimer() {
+    if (resendTimerRef.current === null) return;
+    clearTimeout(resendTimerRef.current);
+    resendTimerRef.current = null;
+  }
 
   const shownArm = typedEndingOf(testerPick, isNarrow);
   if (isTypedOver && keptEnding === null) {

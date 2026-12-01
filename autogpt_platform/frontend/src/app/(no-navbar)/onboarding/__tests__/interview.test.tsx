@@ -2598,7 +2598,8 @@ describe("onboarding interview: a start sent again for the screen", () => {
 });
 
 describe("onboarding interview: a start sent again that fails", () => {
-  it("sends the screen's ending again after a start that failed, so the server ends on the newest one", async () => {
+  // The second start fails, asking for *retryAfterSeconds* before the next.
+  function failsTheSecondStart(retryAfterSeconds: number) {
     const startBodies: unknown[] = [];
     const taken: unknown[] = [];
     server.use(
@@ -2609,7 +2610,15 @@ describe("onboarding interview: a start sent again that fails", () => {
           const body = JSON.parse(await request.text());
           startBodies.push(body);
           if (startBodies.length === 2) {
-            return HttpResponse.json({ detail: "busy" }, { status: 503 });
+            return HttpResponse.json(
+              {
+                detail: {
+                  message: "busy",
+                  retry_after_seconds: retryAfterSeconds,
+                },
+              },
+              { status: 503 },
+            );
           }
           taken.push(body);
           return HttpResponse.json({
@@ -2620,6 +2629,31 @@ describe("onboarding interview: a start sent again that fails", () => {
         },
       ),
     );
+    return { startBodies, taken };
+  }
+
+  it("sends the screen's ending again by itself once the server's wait is over, so the server ends on the newest one", async () => {
+    const { startBodies, taken } = failsTheSecondStart(1);
+
+    render(<OnboardingPage />);
+    expect(await screen.findByText(GREETING)).toBeDefined();
+
+    setScreenWidth(PHONE_WIDTH);
+    await waitFor(() => expect(startBodies).toHaveLength(2));
+
+    await waitFor(() => expect(startBodies).toHaveLength(3), {
+      timeout: 4_000,
+    });
+    expect(startBodies).toEqual([
+      { screen_ending: "02-profile-card" },
+      { screen_ending: "06-coverage-ring" },
+      { screen_ending: "06-coverage-ring" },
+    ]);
+    expect(taken.at(-1)).toEqual({ screen_ending: "06-coverage-ring" });
+  });
+
+  it("sends nothing again before the server's wait is over, however often the step renders", async () => {
+    const { startBodies } = failsTheSecondStart(300);
 
     render(<OnboardingPage />);
     expect(await screen.findByText(GREETING)).toBeDefined();
@@ -2627,14 +2661,9 @@ describe("onboarding interview: a start sent again that fails", () => {
     setScreenWidth(PHONE_WIDTH);
     await waitFor(() => expect(startBodies).toHaveLength(2));
     await sendAnswer("I run Juniper Print Shop.");
+    expect(await screen.findByText("I run Juniper Print Shop.")).toBeDefined();
 
-    await waitFor(() => expect(startBodies).toHaveLength(3));
-    expect(startBodies).toEqual([
-      { screen_ending: "02-profile-card" },
-      { screen_ending: "06-coverage-ring" },
-      { screen_ending: "06-coverage-ring" },
-    ]);
-    expect(taken.at(-1)).toEqual({ screen_ending: "06-coverage-ring" });
+    expect(startBodies).toHaveLength(2);
   });
 });
 

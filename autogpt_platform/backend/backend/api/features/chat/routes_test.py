@@ -7662,9 +7662,15 @@ def _interview_send_behind_a_running_turn(
     )
     mocks.queue_pending = mocker.patch(
         "backend.api.features.chat.routes.queue_pending_for_http",
-        new_callable=AsyncMock,
+        side_effect=_queue_that_keeps_the_message,
     )
     return mocks
+
+
+async def _queue_that_keeps_the_message(**kwargs) -> None:
+    """The queue as it answers a message it kept: it tells the caller."""
+    if kwargs["on_queued"] is not None:
+        await kwargs["on_queued"]()
 
 
 def test_an_interview_send_queued_behind_a_running_turn_supersedes_an_ended_call(
@@ -7691,7 +7697,7 @@ def test_an_ordinary_send_queued_behind_a_running_turn_supersedes_nothing(
     )
     queue_pending = mocker.patch(
         "backend.api.features.chat.routes.queue_pending_for_http",
-        new_callable=AsyncMock,
+        side_effect=_queue_that_keeps_the_message,
     )
     accepted = mocker.patch(f"{_ROUTES}.typed_message_accepted", new_callable=AsyncMock)
 
@@ -7699,13 +7705,16 @@ def test_an_ordinary_send_queued_behind_a_running_turn_supersedes_nothing(
 
     assert response.status_code == 200
     queue_pending.assert_awaited_once()
+    assert queue_pending.await_args.kwargs["on_queued"] is None
     accepted.assert_not_awaited()
     mocks.enqueue.assert_not_awaited()
 
 
-def test_a_follow_up_the_queue_turns_away_supersedes_nothing(
-    mocker: pytest_mock.MockerFixture,
+def test_a_follow_up_kept_past_the_rate_cap_supersedes_an_ended_call(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
 ) -> None:
+    """The rate cap's 429 keeps the message in the queue, so it is in the
+    interview all the same."""
     from backend.copilot.pending_message_helpers import PENDING_CALL_LIMIT
 
     mocks = _interview_follow_up(mocker, call_count=PENDING_CALL_LIMIT + 1)
@@ -7715,7 +7724,7 @@ def test_a_follow_up_the_queue_turns_away_supersedes_nothing(
     )
 
     assert response.status_code == 429
-    mocks.accepted.assert_not_awaited()
+    mocks.accepted.assert_awaited_once_with(test_user_id)
 
 
 def test_attachments_in_an_interview_go_to_the_interview_s_admission(

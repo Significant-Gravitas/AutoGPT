@@ -160,6 +160,15 @@ export function refusalOf(error: unknown): Refusal {
   };
 }
 
+// How long a start sent again for the screen waits after a failure that
+// names no wait of its own.
+export const RESEND_WAIT_MS = 5_000;
+
+export function resendWaitMs(failure: unknown) {
+  const seconds = refusalOf(failure).retryAfterSeconds;
+  return seconds ? seconds * 1_000 : RESEND_WAIT_MS;
+}
+
 // A typed turn refused because a voice call holds the interview. The chat
 // transport reports a refused turn as an error carrying the response body.
 // A close that names no call is the typed interview's own.
