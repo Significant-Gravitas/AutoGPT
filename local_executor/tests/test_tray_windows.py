@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -91,6 +92,108 @@ def test_what_starts_at_login_is_the_tray_program_with_its_options(
         "--platform-url https://autogpt.example.test"
     )
     assert "start" not in command.split(), "the tray program, not the daemon alone"
+
+
+class _User32:
+    """Stands in for user32 where the menu is shown: it writes down the
+    rows it is given, and answers with the entry a person picks."""
+
+    def __init__(self, picks: int, during: Any = None) -> None:
+        self.picks, self.during = picks, during
+        self.rows: list[tuple[int, int, str]] = []
+        self.menus_shown = 0
+        self.messages_passed_on = 0
+
+    def CreatePopupMenu(self) -> int:
+        return 1
+
+    def AppendMenuW(self, _menu: int, flags: int, chosen: int, label: str) -> int:
+        self.rows.append((flags, chosen, label))
+        return 1
+
+    def TrackPopupMenu(self, *_how: Any) -> int:
+        self.menus_shown += 1
+        if self.during is not None:
+            self.during()
+        return self.picks
+
+    def DefWindowProcW(self, *_message: Any) -> int:
+        self.messages_passed_on += 1
+        return 0
+
+    def __getattr__(self, _name: str) -> Any:
+        return lambda *_arguments: 1
+
+
+def _a_click(monkeypatch: pytest.MonkeyPatch, user32: _User32) -> tuple[WindowsShell, list[Action]]:
+    chosen: list[Action] = []
+    shell = WindowsShell()
+    shell._view, shell._chosen, shell._window = VIEW, chosen.append, 1
+    monkeypatch.setattr(windows, "_libraries", lambda: (user32, user32))
+    return shell, chosen
+
+
+@pytest.mark.parametrize("button", [windows._WM_LBUTTONUP, windows._WM_RBUTTONUP])
+def test_a_click_on_the_icon_shows_the_menu_and_does_what_is_picked(
+    monkeypatch: pytest.MonkeyPatch, button: int
+) -> None:
+    user32 = _User32(picks=3)
+    shell, chosen = _a_click(monkeypatch, user32)
+
+    assert shell._on_message(1, windows._WM_ICON, 0, button) == 0
+
+    assert user32.rows == windows.menu_rows(VIEW)
+    assert chosen == [Action.SIGN_OUT]
+    assert user32.messages_passed_on == 0
+
+
+def test_a_menu_closed_with_nothing_picked_does_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    user32 = _User32(picks=0)
+    shell, chosen = _a_click(monkeypatch, user32)
+
+    shell._on_message(1, windows._WM_ICON, 0, windows._WM_RBUTTONUP)
+    # And a movement of the pointer over the icon is no click.
+    shell._on_message(1, windows._WM_ICON, 0, 0x0200)
+
+    assert chosen == [] and user32.menus_shown == 1
+
+
+def test_a_click_while_the_menu_is_open_opens_no_second_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user32 = _User32(picks=7)
+    shell, chosen = _a_click(monkeypatch, user32)
+    user32.during = lambda: shell._on_message(1, windows._WM_ICON, 0, windows._WM_LBUTTONUP)
+
+    shell._on_message(1, windows._WM_ICON, 0, windows._WM_RBUTTONUP)
+
+    assert user32.menus_shown == 1 and chosen == [Action.QUIT]
+    # The next click opens it again.
+    user32.during = None
+    shell._on_message(1, windows._WM_ICON, 0, windows._WM_RBUTTONUP)
+    assert user32.menus_shown == 2
+
+
+def test_what_is_picked_is_the_entry_the_menu_showed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The state can move while a menu is open. The entry picked is the one
+    that was drawn, not whatever has its place by then."""
+    user32 = _User32(picks=3)
+    shell, chosen = _a_click(monkeypatch, user32)
+    moved = View(VIEW.icon, VIEW.tooltip, (*VIEW.menu[:2], Entry("Sign in…", Action.SIGN_IN)))
+    user32.during = lambda: setattr(shell, "_view", moved)
+
+    shell._on_message(1, windows._WM_ICON, 0, windows._WM_RBUTTONUP)
+
+    assert chosen == [Action.SIGN_OUT]
+
+
+def test_other_messages_are_windows_own_to_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    user32 = _User32(picks=0)
+    shell, _chosen = _a_click(monkeypatch, user32)
+
+    shell._on_message(1, 0x0081, 0, 0)
+
+    assert user32.messages_passed_on == 1 and user32.menus_shown == 0
 
 
 def _icon_script() -> ModuleType:

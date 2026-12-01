@@ -45,7 +45,7 @@ TIP_CHARACTERS = 127
 
 MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR = 0x0, 0x1, 0x8, 0x800
 _WM_DESTROY, _WM_CLOSE, _WM_TIMER, _WM_NULL = 0x0002, 0x0010, 0x0113, 0x0000
-_WM_CONTEXTMENU, _WM_LBUTTONUP, _WM_RBUTTONUP = 0x007B, 0x0202, 0x0205
+_WM_LBUTTONUP, _WM_RBUTTONUP = 0x0202, 0x0205
 # The message the icon's clicks arrive as: WM_APP + 1.
 _WM_ICON = 0x8001
 _NIM_ADD, _NIM_MODIFY, _NIM_DELETE = 0, 1, 2
@@ -169,6 +169,7 @@ class WindowsShell:
         self._added = False
         self._icons: dict[Icon, Any] = {}
         self._view: View | None = None
+        self._menu_open = False
         self._tick: Callable[[], None] = lambda: None
         self._chosen: Callable[[Action], None] = lambda _action: None
 
@@ -212,23 +213,33 @@ class WindowsShell:
         return self._icons[icon]
 
     def _open_menu(self) -> None:
+        """Show the menu at the pointer and do what is chosen from it. The
+        menu is the view's as it was when the menu opened, so an entry is
+        what it said it was however the state moved meanwhile. One menu at
+        a time: a click on the icon while one is open arrives in the middle
+        of this, and opens no second one."""
         view = self._view
-        if view is None:
+        if view is None or self._menu_open:
             return
         user32, _shell32 = _libraries()
-        menu = user32.CreatePopupMenu()
-        for flags, chosen, label in menu_rows(view):
-            user32.AppendMenuW(menu, flags, chosen, label)
-        point = wintypes.POINT()
-        user32.GetCursorPos(ctypes.byref(point))
-        # Windows closes a menu when its window loses the foreground, so the
-        # window has to have it first; the empty message afterwards is what
-        # its documentation asks for, for the menu to close at a click away.
-        user32.SetForegroundWindow(self._window)
-        how = _TPM_RIGHTBUTTON | _TPM_NONOTIFY | _TPM_RETURNCMD
-        chosen = user32.TrackPopupMenu(menu, how, point.x, point.y, 0, self._window, None)
-        user32.PostMessageW(self._window, _WM_NULL, 0, 0)
-        user32.DestroyMenu(menu)
+        self._menu_open = True
+        try:
+            menu = user32.CreatePopupMenu()
+            for flags, chosen, label in menu_rows(view):
+                user32.AppendMenuW(menu, flags, chosen, label)
+            point = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(point))
+            # Windows closes a menu when its window loses the foreground, so
+            # the window has to have it first; the empty message afterwards
+            # is what its documentation asks for, for the menu to close at a
+            # click away.
+            user32.SetForegroundWindow(self._window)
+            how = _TPM_RIGHTBUTTON | _TPM_NONOTIFY | _TPM_RETURNCMD
+            chosen = user32.TrackPopupMenu(menu, how, point.x, point.y, 0, self._window, None)
+            user32.PostMessageW(self._window, _WM_NULL, 0, 0)
+            user32.DestroyMenu(menu)
+        finally:
+            self._menu_open = False
         action = view.menu[chosen - 1].action if chosen else None
         if action is not None:
             self._chosen(action)
@@ -290,7 +301,9 @@ class WindowsShell:
         user32, shell32 = _libraries()
         if message == _WM_TIMER:
             self._safely(self._tick)
-        elif message == _WM_ICON and lparam in (_WM_LBUTTONUP, _WM_RBUTTONUP, _WM_CONTEXTMENU):
+        elif message == _WM_ICON and lparam in (_WM_LBUTTONUP, _WM_RBUTTONUP):
+            # Either button, and the keyboard's menu key, which arrives as
+            # the right one.
             self._safely(self._open_menu)
         elif message == self._taskbar_created:
             self._added = False
