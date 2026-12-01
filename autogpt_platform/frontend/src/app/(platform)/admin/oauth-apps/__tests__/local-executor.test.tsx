@@ -78,16 +78,14 @@ describe("Local PC sign-in card", () => {
       check: {
         client_id: EXECUTOR_CLIENT_ID,
         registered: true,
-        problems: ["it is turned off (isActive is false)"],
+        problems: ["it is turned off"],
         notes: [],
       },
     });
 
     render(await OAuthAppsPage());
 
-    expect(
-      await screen.findByText("it is turned off (isActive is false)"),
-    ).toBeDefined();
+    expect(await screen.findByText("it is turned off")).toBeDefined();
     expect(within(card()).getByText("Can't sign in")).toBeDefined();
     expect(
       within(card()).getByText(

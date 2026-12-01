@@ -87,11 +87,11 @@ def test_a_callback_on_another_machine_is_a_note_not_a_problem():
 @pytest.mark.parametrize(
     "changes, problem",
     [
-        ({"isActive": False}, "it is turned off (isActive is false)"),
+        ({"isActive": False}, "it is turned off"),
         (
             {"isPublic": False},
             "it is registered as a confidential client, and the executor has "
-            "no secret to send (isPublic is false)",
+            "no secret to send",
         ),
         (
             {"scopes": [APIKeyPermission.READ_GRAPH]},

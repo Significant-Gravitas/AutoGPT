@@ -421,9 +421,11 @@ async def test_an_update_changes_only_what_was_sent(api: httpx.AsyncClient):
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_delete_removes_the_app_and_a_second_delete_is_a_404(
-    api: httpx.AsyncClient,
+    api: httpx.AsyncClient, admin_id: str
 ):
     created = (await api.post("/admin/apps", json=_NEW_APP)).json()
+    grant = await _grant(created["id"], admin_id, ["EXECUTE_GRAPH"])
+    assert await _is_live(grant) == _ALL_LIVE
 
     first = await api.delete(f"/admin/apps/{created['id']}")
     second = await api.delete(f"/admin/apps/{created['id']}")
@@ -437,6 +439,11 @@ async def test_delete_removes_the_app_and_a_second_delete_is_a_404(
     assert (
         await OAuthApplication.prisma().find_unique(where={"id": created["id"]}) is None
     )
+    # The dialog says deleting signs everyone out: the grants go with the app.
+    held = {"applicationId": created["id"]}
+    assert await OAuthAccessToken.prisma().count(where=held) == 0
+    assert await OAuthRefreshToken.prisma().count(where=held) == 0
+    assert await OAuthAuthorizationCode.prisma().count(where=held) == 0
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -508,7 +515,7 @@ async def test_an_executor_row_with_a_problem_is_reported_and_left_alone(
     registered = (await api.post("/admin/local-executor")).json()
 
     for answer in (checked, registered):
-        assert answer["problems"] == ["it is turned off (isActive is false)"]
+        assert answer["problems"] == ["it is turned off"]
         assert answer["notes"] == [
             "it may also request READ_GRAPH, which the executor never asks for"
         ]

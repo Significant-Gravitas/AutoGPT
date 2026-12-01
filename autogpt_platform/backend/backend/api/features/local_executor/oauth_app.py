@@ -110,14 +110,14 @@ def compare_registration(
         )
     check = RegistrationCheck(client_id=client_id, registered=True)
     if not app.isActive:
-        check.problems.append("it is turned off (isActive is false)")
+        check.problems.append("it is turned off")
     # Whether a client is public, and its grant types, are fixed when it is
     # registered: the admin routes change neither.
     if not app.isPublic:
         check.must_reregister = True
         check.problems.append(
             "it is registered as a confidential client, and the executor has "
-            "no secret to send (isPublic is false)"
+            "no secret to send"
         )
     missing_scopes = [s.value for s in SCOPES if s not in app.scopes]
     if missing_scopes:

@@ -79,6 +79,13 @@ callback URIs. On a self-hosted instance, make your account an administrator
 first (`autogpt-admin promote you@example.com`, see the platform's getting
 started guide).
 
+The app belongs to the account that registers it, so register it from an
+account that will stay. That account can't be erased while other accounts
+are signed in through the app: the erasure stops and asks for the app to be
+moved to another owner first, which today is a change to
+`OAuthApplication.ownerId` in the database. With nobody else signed in, the
+app is deleted with the account, and the card says **Not registered** again.
+
 The card also reports a registration that can't work (turned off, registered
 as a confidential client, a missing scope, grant type or callback port) and
 notes what differs without stopping sign-in (an extra scope, or a callback
