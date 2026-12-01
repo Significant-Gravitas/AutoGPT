@@ -9,20 +9,15 @@ from unittest.mock import AsyncMock
 
 import fastapi
 import jwt
-import posthog.client
 import pytest
-import urllib3.connectionpool
 from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 from httpx import ASGITransport, AsyncClient
 from livekit import api
-from posthog import Posthog
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus, SubscriptionTier
 from prometheus_client import REGISTRY
 from pytest_mock import MockerFixture
 
-import backend.util.feature_flag as ff
-import backend.util.feature_flag.posthog as ph
 from backend.api.features.onboarding_dump import (
     interview,
     interview_endings,
@@ -41,7 +36,6 @@ from backend.copilot.model import (
     ONBOARDING_INTERVIEW_KIND,
     ChatSession,
 )
-from backend.data.experiments import Experiment
 from backend.util.settings import AppEnvironment, BehaveAs
 from backend.voice_relay import locks, tokens
 from backend.voice_relay.config import CAPS
@@ -105,10 +99,6 @@ async def voice_on(mocker: MockerFixture, monkeypatch, redis) -> SimpleNamespace
         latest=mocker.patch.object(
             voice, "get_onboarding_voice_call_id", AsyncMock(return_value=None)
         ),
-        # Not enrolled in the voice ending experiment.
-        ending=mocker.patch.object(
-            voice, "assigned_ending", AsyncMock(return_value=None)
-        ),
     )
 
 
@@ -160,12 +150,10 @@ async def test_a_start_is_a_span_with_one_for_each_read_and_step(
     assert sorted(steps) == [
         f"voice.call.start.{step}"
         for step in (
-            "arm",
             "budget",
             "calls",
             "flag",
             "interview",
-            "pick",
             "register",
             "replace",
             "starts",
@@ -240,7 +228,7 @@ async def test_a_start_names_its_call_socket_caps_and_a_token_the_relay_trusts(
     claims = tokens.verify_start(body["token"])
     assert claims.user_id == test_user_id
     assert claims.call_id == body["call_id"]
-    assert claims.ending is None
+    assert claims.ending == "02-profile-card"
     # A start that names no language starts the call in English.
     assert claims.language == "en"
 
@@ -1050,153 +1038,41 @@ async def test_ending_a_started_call_counts_no_abandoned_start(redis, test_user_
     assert _abandoned() == before
 
 
-# ---------- the arm a call carries ----------
-
-VOICE_ENDING = Experiment.ONBOARDING_INTERVIEW_ENDING_VOICE.value
+# ---------- the ending a call carries ----------
 
 
-def _refuse_network(pool, method, url, *args, **kwargs):
-    raise urllib3.exceptions.ProtocolError(f"no network in tests: {method} {url}")
+async def test_every_start_names_the_profile_card_ending_in_its_token(voice_on):
+    """The relay reads no flags, so the ending reaches the call's record
+    this way, for analysis."""
+    body = (await start()).json()
+
+    assert tokens.verify_start(body["token"]).ending == "02-profile-card"
 
 
-@pytest.fixture
-def voice_ending_flag(mocker: MockerFixture, monkeypatch) -> dict:
-    """A real PostHog client holding the voice ending experiment, everyone on
-    the profile card, with no network; and the experiment table in memory."""
-    monkeypatch.setattr(
-        urllib3.connectionpool.HTTPConnectionPool, "urlopen", _refuse_network
-    )
-    client = Posthog(
-        "phc_test",
-        host="http://127.0.0.1:9",
-        secret_key="phx_test",
-        enable_local_evaluation=False,
-        send=False,
-        sync_mode=True,
-    )
-    client.feature_flags = [
-        {
-            "id": 1,
-            "key": VOICE_ENDING,
-            "active": True,
-            "filters": {
-                "groups": [{"properties": [], "rollout_percentage": 100}],
-                "multivariate": {
-                    "variants": [{"key": "02-profile-card", "rollout_percentage": 100}]
-                },
-            },
-        }
-    ]
-    mocker.patch.object(ph, "get_flag_client", return_value=client)
-    mocker.patch.object(posthog.client, "flags", side_effect=AssertionError)
-    mocker.patch.object(
-        ff,
-        "_fetch_user_context",
-        AsyncMock(side_effect=lambda user_id: ff._anonymous_context(user_id)),
-    )
-    rows: dict = {}
-
-    async def find_unique(where):
-        key = where["userId_experimentKey"]
-        return rows.get((key["userId"], key["experimentKey"]))
-
-    async def create(data):
-        row = SimpleNamespace(**data, createdAt=datetime.now(UTC))
-        rows[(row.userId, row.experimentKey)] = row
-        return row
-
-    table = mocker.patch("prisma.models.ExperimentAssignment.prisma")
-    table.return_value.find_unique = AsyncMock(side_effect=find_unique)
-    table.return_value.create = AsyncMock(side_effect=create)
-    return rows
-
-
-async def test_a_start_reads_the_persons_ending_arm_and_its_token_carries_it(
-    mocker: MockerFixture, voice_ending_flag: dict, test_user_id
+async def test_a_start_reads_no_experiment_and_no_ending_picker(
+    voice_on, mocker: MockerFixture
 ):
-    """The relay reads no flags, so the arm reaches the call this way."""
-    mocker.patch.object(voice, "assigned_ending", new=interview_endings.assigned_ending)
+    assign = mocker.patch(
+        "backend.data.experiments.assign", AsyncMock(side_effect=AssertionError)
+    )
+    picker = mocker.patch.object(
+        interview_endings, "picker_enabled", AsyncMock(side_effect=AssertionError)
+    )
 
     body = (await start()).json()
 
     assert tokens.verify_start(body["token"]).ending == "02-profile-card"
-    # Stored on the first read: the arm the person saw stays theirs.
-    assert voice_ending_flag[(test_user_id, VOICE_ENDING)].variant == (
-        "02-profile-card"
-    )
+    assign.assert_not_called()
+    picker.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "arm",
-    [
-        interview_endings.InterviewEnding.COVERAGE_RING.value,
-        "99-an-arm-from-a-later-release",
-    ],
-)
-async def test_a_start_carries_no_arm_the_voice_mode_does_not_offer(voice_on, arm):
-    """The call ends as an unenrolled one does, rather than on a screen the
-    call step does not have."""
-    voice_on.ending.return_value = arm
-
-    body = (await start()).json()
-
-    assert tokens.verify_start(body["token"]).ending is None
-    voice_on.ending.assert_awaited_once()
-
-
-# ---------- a tester's pick of the ending ----------
-
-
-def _picker(mocker: MockerFixture, enabled: bool) -> AsyncMock:
-    return mocker.patch.object(
-        interview_endings,
-        "evaluate_feature_flag",
-        AsyncMock(return_value=(enabled, True)),
-    )
-
-
-async def test_a_testers_pick_beats_the_experiments_arm(voice_on, mocker):
-    _picker(mocker, True)
-    voice_on.ending.return_value = None
-
-    body = (await start({"ending_pick": "02-profile-card"})).json()
-
-    assert tokens.verify_start(body["token"]).ending == "02-profile-card"
-    # The experiment is not read under a pick, so nobody is enrolled by it.
-    voice_on.ending.assert_not_awaited()
-
-
-async def test_a_pick_is_ignored_while_the_picker_is_off(voice_on, mocker):
-    _picker(mocker, False)
-    voice_on.ending.return_value = None
-
-    body = (await start({"ending_pick": "02-profile-card"})).json()
-
-    assert tokens.verify_start(body["token"]).ending is None
-    voice_on.ending.assert_awaited_once()
-
-
-@pytest.mark.parametrize("pick", ["06-coverage-ring", "09-first-task"])
-async def test_a_pick_that_does_not_fit_a_call_is_ignored(voice_on, mocker, pick):
-    picker = _picker(mocker, True)
-
-    body = (await start({"ending_pick": pick})).json()
-
-    assert tokens.verify_start(body["token"]).ending is None
-    voice_on.ending.assert_awaited_once()
-    picker.assert_not_awaited()
-
-
-async def test_a_testers_pick_writes_no_assignment(
-    mocker: MockerFixture, voice_ending_flag: dict
+async def test_a_start_that_still_carries_an_ending_pick_ends_on_the_profile_card(
+    voice_on,
 ):
-    mocker.patch.object(voice, "assigned_ending", new=interview_endings.assigned_ending)
-    _picker(mocker, True)
+    response = await start({"ending_pick": "06-coverage-ring"})
 
-    body = (await start({"ending_pick": "02-profile-card"})).json()
-
-    assert tokens.verify_start(body["token"]).ending == "02-profile-card"
-    assert voice_ending_flag == {}
+    assert response.status_code == 200
+    assert tokens.verify_start(response.json()["token"]).ending == "02-profile-card"
 
 
 # ---------- a call that no longer runs ----------

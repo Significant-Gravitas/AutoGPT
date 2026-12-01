@@ -397,10 +397,6 @@ async def start_onboarding_voice_call(
     or live-call ceiling, or while voice cannot be served. A 429 or 503 carries its wait
     in the body (``retry_after_seconds``) as well as in ``Retry-After``.
 
-    ``ending_pick`` is a tester's pick of the call's ending, honoured while
-    the ending picker is on for them and the arm fits a call, and ignored
-    otherwise.
-
     ``start_over`` asks for the call to start a fresh interview in place of
     the one that is over and named by ``start_over_from``: instead of the
     409, it is set aside once every other check passes. A live call still
@@ -413,7 +409,6 @@ async def start_onboarding_voice_call(
     try:
         return await voice.start_voice_call(
             user_id,
-            request.ending_pick if request is not None else None,
             start_over=start_over_of(request),
             language=request.language if request is not None else None,
         )

@@ -5,8 +5,7 @@ The relay stops at the transcript (``voice_relay.postcall``): it leaves the
 call ``transcribed``, with its transcript of record and no answer, pending in
 ``voice:postcall:pending``. The onboarding pipeline runs here, in the one
 process that holds its keys and its imports. A call is owed a hand-off
-(:func:`owed`) once its transcript is made, whatever its arm of the ending
-experiment.
+(:func:`owed`) once its transcript is made, whatever its ending.
 
 Three things hand a call off, all under the call's one claim
 (``voice:postcall:claim:<call id>``), and each re-reads the record once it
@@ -343,8 +342,8 @@ async def hand_off_call(
     and record the answer on the call. The pipeline refusing it for now (429
     or 503) is recorded as a failed answer, then raised.
 
-    The person's arm of the ending experiment is the one their call carries
-    (``CallRecord.ending``), stamped with the answer. *by_person* is the
+    The ending stamped with the answer is the one the call carries
+    (``CallRecord.ending``). *by_person* is the
     person's own finish of the call, which makes an accepted take the
     interview's whatever ended the call; its *corrections* go after the
     words as the person's own.

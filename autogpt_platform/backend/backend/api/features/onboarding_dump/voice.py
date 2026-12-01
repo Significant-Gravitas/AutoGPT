@@ -33,11 +33,12 @@ and ``VOICE_INTERVIEW_DAILY_STARTS``, every tier): one past it is a 429 with
 a 503 when it cannot, and mints the browser's token for it
 (``rooms.person_token``); the relay closes the room (``room_reaper``). The
 start replaces the person's earlier one whose call never began, whose room
-the next sweep closes (``locks.replace_start``). It reads the person's arm of the voice ending experiment,
-which stores it on first read (``experiments.assign``), and the start token
-carries the arm to the relay, which reads no flags. The relay records the
-call on the person's onboarding row once the call starts, and its record in
-Redis for a day, with the arm on it for the hand-off, and makes its
+the next sweep closes (``locks.replace_start``). The start token carries the
+call's ending, the profile card for every call
+(``interview_endings.VOICE_ENDING``), to the relay, which reads no flags.
+The relay records the call on the person's onboarding row once the call
+starts, and its record in Redis for a day, with the ending on it for the
+hand-off, and makes its
 transcript of record once it ends. Then the person's own routes read the
 call's state (:func:`call_status`, :func:`latest_call`, which name where a
 live call is rejoined), which also starts the call's hand-off here once it is
@@ -74,11 +75,7 @@ from backend.api.features.onboarding_dump.interview import (
     superseded_take,
     with_corrections,
 )
-from backend.api.features.onboarding_dump.interview_endings import (
-    MODE_ENDINGS,
-    assigned_ending,
-    honoured_pick,
-)
+from backend.api.features.onboarding_dump.interview_endings import VOICE_ENDING
 from backend.api.features.onboarding_dump.models import (
     FinalizeResponse,
     VoiceCallCaps,
@@ -146,16 +143,13 @@ ABANDONED_STARTS = Counter(
 
 async def start_voice_call(
     user_id: str,
-    ending_pick: str | None = None,
     *,
     start_over: str | None = None,
     language: str | None = None,
 ) -> VoiceCallStartResponse:
-    """Start a voice call for *user_id*'s onboarding interview.
-
-    *ending_pick* is a tester's pick of the call's ending, honoured in place
-    of the ending experiment's arm only while the picker is on for them and
-    the arm fits a call (``interview_endings.honoured_pick``).
+    """Start a voice call for *user_id*'s onboarding interview. Every call
+    ends on the profile card, which its start token carries
+    (``interview_endings.VOICE_ENDING``).
 
     *start_over* names the closed interview the person asked to set aside
     (``interview.read_start_over``). While it is still the person's closed
@@ -170,18 +164,16 @@ async def start_voice_call(
         HTTPException: 404, 409, 429 or 503, as the module describes.
     """
     with sentry_sdk.start_span(op="voice.call.start", name="Start a voice call"):
-        return await _start_voice_call(user_id, ending_pick, start_over, language)
+        return await _start_voice_call(user_id, start_over, language)
 
 
 async def _start_voice_call(
     user_id: str,
-    ending_pick: str | None,
     start_over: str | None = None,
     language: str | None = None,
 ) -> VoiceCallStartResponse:
     # Read side by side; refused in the module's order.
-    picked, enabled, (plan, refusals) = await asyncio.gather(
-        _timed("pick", honoured_pick(user_id, "voice", ending_pick)),
+    enabled, (plan, refusals) = await asyncio.gather(
         _timed("flag", _voice_enabled(user_id)),
         _refusals(
             _timed("interview", _interview_read(user_id, start_over)),
@@ -204,13 +196,10 @@ async def _start_voice_call(
     await _timed("starts", enforce_voice_start_budget(user_id))
     redis = await _bounded(get_redis_async())
     call_id = tokens.new_call_id()
-    # The arm is read only for a start that is going ahead, since reading it
-    # enrols the person, and never under a tester's pick, which is no
-    # enrolment. The room is registered before its token is minted, so every
-    # room a token can open is closed in the end, and this start replaces the
+    # The room is registered before its token is minted, so every room a
+    # token can open is closed in the end, and this start replaces the
     # person's earlier one whose call never began.
-    arm, *_ = await asyncio.gather(
-        _timed("arm", _arm(user_id, picked)),
+    await asyncio.gather(
         _timed(
             "register",
             _bounded(locks.register_room(redis, call_id, user_id, time.time())),
@@ -222,12 +211,14 @@ async def _start_voice_call(
     # closed at the sweep as any start that never began.
     if plan is not None:
         await _timed("start_over", apply_start_over(user_id, plan))
-    ending = _voice_arm(arm)
     return VoiceCallStartResponse(
         call_id=call_id,
         relay_url=relay_url,
         token=tokens.mint_start(
-            user_id, call_id, ending=ending, language=call_language(language)
+            user_id,
+            call_id,
+            ending=VOICE_ENDING.value,
+            language=call_language(language),
         ),
         expires_in=TOKEN_TTL_S,
         room=VoiceCallRoom(
@@ -254,20 +245,6 @@ async def voice_available(user_id: str) -> bool:
     if not voice_configured() or not settings.secrets.gemini_api_key:
         return False
     return await _voice_enabled(user_id)
-
-
-async def _arm(user_id: str, picked: str | None) -> str | None:
-    return picked if picked is not None else await assigned_ending(user_id)
-
-
-def _voice_arm(ending: str | None) -> str | None:
-    """*ending*, when it is an arm the voice mode offers; None otherwise, so
-    the call ends as an unenrolled one does."""
-    if ending in {arm.value for arm in MODE_ENDINGS["voice"]}:
-        return ending
-    if ending is not None:
-        logger.warning(f"Voice call: ending {ending!r} is no voice arm")
-    return None
 
 
 def relay_socket_url() -> str | None:

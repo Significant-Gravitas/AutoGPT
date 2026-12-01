@@ -21,7 +21,6 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import (
     interview,
-    interview_endings,
     quality,
     rate_limit,
     service,
@@ -145,10 +144,9 @@ def interviews(mocker: MockerFixture, redis) -> Interviews:
 @pytest.fixture(autouse=True)
 def typed_arm(mocker: MockerFixture) -> AsyncMock:
     """The typed interview's screen ending: none. A call's hand-off reads no
-    flag and no experiment: its arm comes with the call's record."""
-    mocker.patch.object(
-        interview_endings.experiments,
-        "assign",
+    experiment: its ending comes with the call's record."""
+    mocker.patch(
+        "backend.data.experiments.assign",
         new=AsyncMock(side_effect=AssertionError("a hand-off read an experiment")),
     )
     return mocker.patch.object(
@@ -2214,7 +2212,6 @@ async def voice_starts(rig: Rig, mocker: MockerFixture, monkeypatch) -> None:
     mocker.patch.object(
         voice, "find_onboarding_interview_session", AsyncMock(return_value=None)
     )
-    mocker.patch.object(voice, "assigned_ending", AsyncMock(return_value=None))
 
 
 @pytest.mark.parametrize("end_reason", ["superseded", HUNG_UP])

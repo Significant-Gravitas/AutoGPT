@@ -19,7 +19,6 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import (
     interview,
-    interview_endings,
     quality,
     service,
 )
@@ -1310,7 +1309,7 @@ async def test_without_a_testers_pick_the_screens_ending_is_stamped(
 async def test_a_typed_close_reads_no_ending_experiment(
     stored: StoredInterview, dumps: DumpStore, mocker: MockerFixture
 ):
-    assign = mocker.patch.object(interview_endings.experiments, "assign")
+    assign = mocker.patch("backend.data.experiments.assign")
 
     await _close(stored.session.session_id)
 

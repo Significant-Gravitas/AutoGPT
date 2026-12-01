@@ -31,10 +31,6 @@ class Experiment(str, Enum):
     SUBSCRIPTION_PRICING = "subscription-pricing-page-initial-state"
     # Backend-decided: the arm sets the trial's Stripe Checkout text.
     TRIAL_CHECKOUT_NO_CHARGE_COPY = "trial-checkout-no-charge-copy"
-    # How a voice call of the onboarding interview ends. The frontend shows
-    # the arm; the backend reads it when the call starts
-    # (``onboarding_dump.interview_endings``).
-    ONBOARDING_INTERVIEW_ENDING_VOICE = "onboarding-interview-ending-voice"
 
     @classmethod
     def __get_pydantic_json_schema__(

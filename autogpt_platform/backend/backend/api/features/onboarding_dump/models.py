@@ -458,8 +458,8 @@ class VoiceCallStatusResponse(BaseModel):
     ``vendor_error``, ``room_error``, ``server_restart``), or ``crashed`` when
     the server running it stopped."""
     ending: str | None = None
-    """The call's ending arm: the ending experiment's, or a tester's pick;
-    None for anyone not enrolled."""
+    """The call's ending: ``02-profile-card`` for every call; None on a call
+    whose record names none."""
     first_task: str | None = None
     """The first thing the team starts on, as Otto put it when he ended the
     call; None when he did not say."""
@@ -488,10 +488,6 @@ class InterviewDetailsResponse(BaseModel):
 
 class VoiceCallStartRequest(BaseModel):
     """A voice call's start."""
-
-    ending_pick: str | None = Field(default=None, max_length=64)
-    """A tester's pick of the call's ending, honoured only while the picker
-    is on for them and the arm fits a call; ignored otherwise."""
 
     start_over: bool = False
     """The person asked to do their interview over: a closed interview is

@@ -1430,9 +1430,8 @@ async def close_voice_interview(
     turn per line, and *call_id* names the take it becomes: each call is a
     take of its own, so a later call replaces an earlier one's take as any
     re-take does. The words go to the onboarding pipeline now, whatever the
-    person's arm of the voice ending experiment, *ending*, with a finish's
-    *corrections* after them. The arm is read by the call's start route,
-    where flags are read, and comes with the call's record.
+    call's *ending*, with a finish's *corrections* after them. The ending is
+    named by the call's start route and comes with the call's record.
     *first_task* is the task the call's end tool carried; the hand-off goes on
     the person's own words, as the typed interview's does, and the call's
     record keeps the task.
