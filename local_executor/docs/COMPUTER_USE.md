@@ -119,8 +119,9 @@ What the shim's copy keeps, it keeps in
 (`%USERPROFILE%\.autogpt-local-executor\cua-driver\` on Windows): today
 that is the profiles of the browsers it opens for the agent, and the folder
 isn't there until it opens one. None of it goes in your own cua-driver's
-folders. A folder setting of cua-driver's that you made for your own
-install (`CUA_DRIVER_RS_HOME`, say) doesn't move the shim's copy.
+folders, but for the one file named below, on Linux with Wayland. A folder
+setting of cua-driver's that you made for your own install
+(`CUA_DRIVER_RS_HOME`, say) doesn't move the shim's copy.
 
 cua-driver 0.38 has no setting to keep two things apart, so these of
 yours still reach the shim's copy:
@@ -132,7 +133,9 @@ yours still reach the shim's copy:
 - On Linux with `CUA_DRIVER_RS_ENABLE_WAYLAND=1`, the shim's copy uses the
   input permission you gave your own cua-driver
   (`~/.config/cua-driver/libei-persistent.token`), and you are not asked
-  again for it.
+  again for it. It writes that file too: the token the desktop answers
+  with takes the place of the one that was there, for your own cua-driver
+  as well.
 
 [CUA_DRIVER.md](CUA_DRIVER.md#a-cua-driver-the-person-installed-themselves)
 has the whole list, and what in cua-driver would end it.

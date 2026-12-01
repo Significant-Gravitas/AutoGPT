@@ -150,15 +150,14 @@ With telemetry and the update check off, the driver writes nothing to its
 folder until `browser_prepare` makes a profile, so the folder is not there
 before that.
 
-Without these settings the shim's driver used the person's places. Every
-start read their Computer History preference. A browser profile it made by
-name was one their own driver would open as well. And where a folder from
-before cua-driver 0.2.16 was still on the computer (`~/.cua-driver-rs`),
-`autogpt-shim doctor` had the driver move that install's telemetry identity
-and its install marker into `~/.cua-driver`, under a lock file it made
-there (`.telemetry_identity.lock`), with telemetry off: cua-driver's
-`doctor` reports whether there is an identity, and looking for one runs
-that move.
+Without these settings a driver uses the person's places. Every start
+reads their Computer History preference. A browser profile it makes by
+name is one their own driver opens as well. And where a folder from before
+cua-driver 0.2.16 is still on the computer (`~/.cua-driver-rs`), the
+driver's `doctor` moves that install's telemetry identity and its install
+marker into `~/.cua-driver`, under a lock file it makes there
+(`.telemetry_identity.lock`), with telemetry off as well: `doctor` reports
+whether there is an identity, and looking for one runs that move.
 
 Two more settings name a home, and the shim neither sets them nor passes
 them on. `CUA_HOME` is the home of cua's other programs. The driver reads

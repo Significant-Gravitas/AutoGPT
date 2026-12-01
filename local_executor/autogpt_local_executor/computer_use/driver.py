@@ -185,8 +185,9 @@ DRIVER_STATE_FOLDER = "cua-driver"
 # - CUA_DRIVER_TELEMETRY_HOME: the telemetry identity, its lock files and
 #   the markers of what was reported (`~/.cua-driver`). With this one unset
 #   the driver also moves an older install's identity out of
-#   `~/.cua-driver-rs`, under a lock file it makes in `~/.cua-driver`: the
-#   shim's `doctor` did that to a person's install, with telemetry off.
+#   `~/.cua-driver-rs`, under a lock file it makes in `~/.cua-driver`, and
+#   with telemetry off as well: its `doctor` looks for an identity, and
+#   looking for one runs the move.
 # - CUA_DRIVER_BROWSER_PROFILE_ROOT: the profiles of the browsers the driver
 #   launches (`browser_prepare`). A profile made by name there would be
 #   shared with the person's own driver, sign-ins and all.
