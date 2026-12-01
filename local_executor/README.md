@@ -257,10 +257,11 @@ Two things stay after any of these, and a later install uses them again:
 To leave nothing behind, delete that folder, and delete what the keychain
 holds under that name with your system's own tool: Keychain Access on macOS,
 Credential Manager on Windows, and on Linux whichever app shows your keyring
-(Passwords and Keys, KWallet Manager). On Windows there can be two entries,
-`autogpt-local-executor` and one whose name ends with
-`@autogpt-local-executor`: `cmdkey /list` shows them, and
-`cmdkey /delete:<name>` removes one.
+(Passwords and Keys, KWallet Manager). On Windows there can be several
+entries: `autogpt-local-executor`, and one or more whose names end with
+`@autogpt-local-executor` (a sign-in that was not revoked is one of
+those). `cmdkey /list` shows them, and `cmdkey /delete:<name>` removes
+each.
 
 ### Running it
 
