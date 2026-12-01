@@ -340,8 +340,17 @@ from ._test_data import make_session
 # carries every line above: end_interview beside render_ui.
 #     merged tree                                 83,904
 #     + headroom                       +300       84,204
+# Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
+# through a fixed action set. It must be eager, since the computer note names
+# it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
+#     dev 40072102bf                              83,394 (92 tools)
+#     + desktop_browser                +1,653     85,047 (93 tools)
+#     + headroom                         +300     85,347
+# Re-measured with both on one tree: end_interview beside desktop_browser.
+#     merged tree                                 85,774
+#     + headroom                       +300       86,074
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 84_204
+_CHAR_BUDGET = 86_074
 
 
 @pytest.fixture(scope="module")
@@ -588,8 +597,13 @@ def test_total_schema_char_budget() -> None:
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
+# desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
+# session (an Otto chat on E2B). Measured on this branch, dev 40072102bf:
+#     dev 40072102bf                              75,370
+#     + desktop_browser                +1,509     76,879
+#     + headroom                         +300     77,179
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 75_682
+_SESSION_WIRE_BUDGET = 77_179
 
 
 def test_largest_declared_session_wire_budget() -> None:

@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """Prove a standalone `autogpt-shim` that scripts/build_standalone.py made.
 
-    python scripts/check_standalone.py dist/autogpt-shim-<version>-<target>.tar.gz
+    python scripts/check_standalone.py dist/autogpt-shim-<target>.tar.gz
 
 It unpacks the archive and runs the program inside it, on this machine,
 with nothing of this machine's Python reachable: the build reports what it
 holds (`--packaged-helper self-check`) and runs the commands a person runs
 first. It fails when the archive has grown past --max-megabytes, so a new
 dependency that would make the download much larger is seen in review.
+
+It also starts the build's cua-driver, as the daemon starts it and as
+`doctor` runs it, in home folders that hold a cua-driver the person
+installed themselves, and holds that one's folders to what they were.
+
+--release <tag> is for a build that was made with it: the build must then
+name that release after its version. Without it, the build must name none.
 
 On Linux, --container runs the same program in a container image as well:
 one with no Python at all and the oldest C library the build supports. The
@@ -20,7 +27,9 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -29,9 +38,19 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-from build_standalone import DRIVER, DRIVER_FOLDER, NAME, PYTHON, ROOT, TARGETS
+from build_standalone import (
+    DRIVER,
+    DRIVER_FOLDER,
+    NAME,
+    PYTHON,
+    RELEASE_FILE,
+    RELEASE_TAG,
+    ROOT,
+    TARGETS,
+    archive_name,
+)
 
-# The download's size, which the setup card's command is to fetch. The
+# The download's size, which the setup card's command fetches. The
 # builds are 33 to 43 MB: the shim and its Python are 18 to 23 MB of that,
 # and computer use's driver the rest.
 MAX_MEGABYTES = 48.0
@@ -64,6 +83,24 @@ MACOS_NAMES = ["AXIsProcessTrustedWithOptions", "CGRequestScreenCaptureAccess", 
 # The library path the build is started with on this machine (Linux).
 THEIR_LIBRARY_PATH = "/opt/their-own-libraries"
 
+# Where a cua-driver the person installed themselves keeps its state, in
+# their home folder, and where one from before cua-driver 0.2.16 kept it.
+# With the second there, a driver given no telemetry folder of its own
+# moves what it holds into the first, under a lock file it makes there.
+THEIR_DRIVER = ".cua-driver"
+THEIR_OLDER_DRIVER = ".cua-driver-rs"
+# The updater an older cua-driver left on a Mac, among the person's
+# LaunchAgents. cua-driver's own `doctor` unloads and deletes it, which is
+# why the shim's doctor doesn't run that one on macOS.
+THEIR_OLDER_UPDATER = "Library/LaunchAgents/com.trycua.cua_driver_updater.plist"
+# The shim's own folder in a home folder, and its driver's inside it
+# (driver_state_folder in computer_use/driver.py).
+SHIM_FOLDER = ".autogpt-local-executor"
+SHIM_DRIVER_FOLDER = "cua-driver"
+# When the person's files were last written, as the check lays them out:
+# long before it runs, so that one written again with the same bytes shows.
+LONG_AGO = 1_000_000_000
+
 failures: list[str] = []
 
 
@@ -78,15 +115,20 @@ def pyproject_version() -> str:
         return tomllib.load(file)["project"]["version"]
 
 
-def target_of(archive: Path, version: str) -> str:
+def target_of(archive: Path) -> str:
     """The target in the archive's name, which must be one the build makes."""
     for target in TARGETS:
-        suffix = ".zip" if target.startswith("windows-") else ".tar.gz"
-        if archive.name == f"{NAME}-{version}-{target}{suffix}":
+        if archive.name == archive_name(target):
             return target
     raise SystemExit(
-        f"{archive.name} is not named {NAME}-{version}-<target>, for a target of {sorted(TARGETS)}"
+        f"{archive.name} is not named {NAME}-<target>, for a target of {sorted(TARGETS)}"
     )
+
+
+def says(version: str, release: str | None) -> str:
+    """What `--version` prints: the version, and the release the build was
+    made for after it."""
+    return f"{NAME} {version} ({release})" if release else f"{NAME} {version}"
 
 
 def sha256(path: Path) -> str:
@@ -131,7 +173,14 @@ def hostile_environment(scratch: Path) -> tuple[dict[str, str], dict[str, str], 
         (traps / name).write_text(trap, encoding="utf-8")
     for name in ("json.py", "keyring.py", "tkinter.py", "encodings.py"):
         (work / name).write_text(trap, encoding="utf-8")
-    env = dict(os.environ)
+    # None of the shim's own settings from the shell this is run in: one
+    # that names a driver, say, would have the build report that driver and
+    # not the one it holds.
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.upper().startswith("AUTOGPT_SHIM_")
+    }
     env.update(
         PYTHONHOME=str(scratch / "no-such-python"),
         PYTHONPATH=str(traps),
@@ -185,13 +234,125 @@ def _no_service_manager(scratch: Path) -> Path:
         stand_in = folder / name
         stand_in.write_text(
             "#!/bin/sh\n"
-            f"printf '%s\\n' \"{name} $*\" >> '{asked}'\n"
+            f"printf '%s\\n' \"{name} $*\" >> {shlex.quote(str(asked))}\n"
             "echo 'Could not find service' >&2\n"
             "exit 113\n",
             encoding="utf-8",
         )
         stand_in.chmod(0o755)
     return folder
+
+
+def a_persons_own_driver(home: Path, *, older: bool) -> list[Path]:
+    """Lay out under `home` what a cua-driver the person installed
+    themselves keeps there, and with `older` what one from before 0.2.16
+    left beside it. Their settings ask for telemetry and the update check,
+    which the shim's driver has off whatever a file says. The folders made,
+    every file and folder of them last written LONG_AGO."""
+    theirs = home / THEIR_DRIVER
+    theirs.mkdir(parents=True)
+    (theirs / "config.json").write_text(
+        '{"max_image_dimension": 1568, "telemetry_enabled": true, "update_check_enabled": true}\n',
+        encoding="utf-8",
+    )
+    (theirs / ".telemetry_id").write_text("3f0c2c6e-5a57-4f0e-9d3b-6f2d1f1b7a10", encoding="utf-8")
+    folders = [theirs]
+    if older:
+        old = home / THEIR_OLDER_DRIVER
+        old.mkdir()
+        (old / ".telemetry_id").write_text("9a1d7b52-0c44-4e8a-b1f6-2e5c3d4a6b7c", encoding="utf-8")
+        (old / ".installation_recorded").write_text("1", encoding="utf-8")
+        folders.append(old)
+    for folder in folders:
+        for path in [*folder.iterdir(), folder]:
+            os.utime(path, (LONG_AGO, LONG_AGO))
+    return folders
+
+
+def an_older_drivers_updater(home: Path) -> Path:
+    """Lay out under `home` the updater an older cua-driver left on a Mac
+    (THEIR_OLDER_UPDATER), last written LONG_AGO like the rest. The folder
+    that holds it."""
+    updater = home / THEIR_OLDER_UPDATER
+    updater.parent.mkdir(parents=True)
+    updater.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0"><dict>\n'
+        "<key>Label</key><string>com.trycua.cua_driver_updater</string>\n"
+        "<key>ProgramArguments</key>"
+        "<array><string>/usr/local/bin/cua-driver-update</string></array>\n"
+        "</dict></plist>\n",
+        encoding="utf-8",
+    )
+    for path in (updater, updater.parent):
+        os.utime(path, (LONG_AGO, LONG_AGO))
+    return updater.parent
+
+
+def kept(folders: list[Path]) -> dict[str, tuple[str, int, int | None]]:
+    """What `folders` hold, by path: for each folder and each thing under
+    it, its bytes (a file's SHA-256), when it was last written and, where
+    the OS has them, its permissions. A folder that is gone says so."""
+    found: dict[str, tuple[str, int, int | None]] = {}
+    for folder in folders:
+        if not folder.is_dir():
+            found[folder.as_posix()] = ("gone", 0, None)
+            continue
+        for path in [folder, *sorted(folder.rglob("*"))]:
+            status = path.lstat()
+            holds = "a folder" if stat.S_ISDIR(status.st_mode) else sha256(path)
+            mode = None if sys.platform == "win32" else stat.S_IMODE(status.st_mode)
+            found[path.as_posix()] = (holds, status.st_mtime_ns, mode)
+    return found
+
+
+def what_changed(
+    before: dict[str, tuple[str, int, int | None]], after: dict[str, tuple[str, int, int | None]]
+) -> list[str]:
+    """The paths that `before` and `after` (kept) differ in, each with how:
+    made, gone, or changed in its bytes, its time or its permissions."""
+    changed = []
+    for path in sorted(before.keys() | after.keys()):
+        was, now = before.get(path), after.get(path)
+        if was == now:
+            continue
+        if was is None:
+            changed.append(f"{path} was made")
+        elif now is None or now[0] == "gone":
+            changed.append(f"{path} is gone")
+        else:
+            how = [
+                word
+                for word, had, has in zip(("bytes", "time", "permissions"), was, now)
+                if had != has
+            ]
+            changed.append(f"{path} changed in its {' and '.join(how)}")
+    return changed
+
+
+def of_cua_outside(home: Path, folders: list[Path]) -> list[str]:
+    """What under `home` is named for cua (`cua-driver`, `CuaDriver`, `Cua
+    Driver`, `.cua`), outside `folders` and the shim's own folder: the
+    places a driver given no folders of its own makes for itself."""
+    spared = [*folders, home / SHIM_FOLDER]
+    return sorted(
+        path.relative_to(home).as_posix()
+        for path in home.rglob("*")
+        if "cua" in path.name.lower()
+        and not any(path == folder or folder in path.parents for folder in spared)
+    )
+
+
+def shim_driver_folders(home: Path) -> dict[str, str]:
+    """The folders the shim gives its driver, for a shim whose home folder
+    is `home` (driver_state_settings in computer_use/driver.py)."""
+    folder = home / SHIM_FOLDER / SHIM_DRIVER_FOLDER
+    return {
+        "CUA_DRIVER_RS_HOME": str(folder),
+        "CUA_DRIVER_TELEMETRY_HOME": str(folder),
+        "CUA_DRIVER_BROWSER_PROFILE_ROOT": str(folder / "browser-profiles"),
+        "CUA_DRIVER_CURSOR_THEME_DIR": str(folder / "cursor-themes"),
+    }
 
 
 def run(command: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -226,6 +387,7 @@ def driver_programs(system: str) -> list[str]:
 def check_report(
     report: dict,
     version: str,
+    release: str | None,
     system: str,
     where: str,
     inherited: dict[str, str],
@@ -239,6 +401,11 @@ def check_report(
     libraries of a desktop, which an image with nothing in it lacks."""
     expect(report.get("packaged") is True, f"{where}: it runs as the packaged build")
     expect(report.get("version") == version, f"{where}: its version is {version}")
+    expect(
+        report.get("release") == release,
+        f"{where}: the release it was made for is {release or 'none'} "
+        f"(it says {report.get('release')!r})",
+    )
     expect(report.get("python") == PYTHON, f"{where}: it runs on its own Python {PYTHON}")
     expect(report.get("templates") == TEMPLATES, f"{where}: it holds the autostart templates")
     expect(bool(report.get("tcl")), f"{where}: Tcl starts, for the consent dialog")
@@ -251,7 +418,7 @@ def check_report(
         f"({inherited}) and none of the build's own (found {report.get('environment')})",
     )
     expect(
-        report.get("started_again") == f"{NAME} {version}",
+        report.get("started_again") == says(version, release),
         f"{where}: it starts itself again (got {report.get('started_again')!r})",
     )
     look = report.get("keychain_look")
@@ -348,15 +515,18 @@ def check_driver_files(folder: Path, target: str, system: str) -> None:
             )
 
 
-def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path) -> None:
+def check_on_this_machine(
+    folder: Path, version: str, release: str | None, system: str, scratch: Path
+) -> None:
     env, at_home, work, marker = hostile_environment(scratch)
     shim = str(program(folder))
     where = "this machine"
 
     shown = run([shim, "--version"], env=env, cwd=work)
     expect(
-        shown.returncode == 0 and shown.stdout.strip() == f"{NAME} {version}",
-        f"{where}: --version says {NAME} {version} (got {shown.stdout.strip()!r} {shown.stderr[-300:]!r})",
+        shown.returncode == 0 and shown.stdout.strip() == says(version, release),
+        f"{where}: --version says {says(version, release)} "
+        f"(got {shown.stdout.strip()!r} {shown.stderr[-300:]!r})",
     )
 
     checked = run([shim, "--packaged-helper", "self-check"], env=env, cwd=work)
@@ -365,13 +535,27 @@ def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path
         print(checked.stdout, flush=True)
         inherited = {"LD_LIBRARY_PATH": THEIR_LIBRARY_PATH} if system == "linux" else {}
         check_report(
-            json.loads(checked.stdout), version, system, where, inherited, driver_starts=True
+            json.loads(checked.stdout),
+            version,
+            release,
+            system,
+            where,
+            inherited,
+            driver_starts=True,
         )
 
     doctor = run([shim, "--allowed-root", str(work), "doctor"], env=at_home, cwd=work)
     expect(
         "folder_browser" in doctor.stdout and "Traceback" not in doctor.stdout + doctor.stderr,
         f"{where}: doctor runs ({doctor.stdout[-300:]!r} {doctor.stderr[-300:]!r})",
+    )
+    named = says(version, release).removeprefix(f"{NAME} ")
+    expect(
+        any(
+            line.startswith("[INFO] autogpt-shim") and line.rstrip().endswith(f"  {named}")
+            for line in doctor.stdout.splitlines()
+        ),
+        f"{where}: doctor says which shim it is: {named} ({doctor.stdout[:200]!r})",
     )
 
     # With computer use asked for, doctor has the driver report on itself:
@@ -446,7 +630,94 @@ def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path
         )
         expect("no display" in dialog.stderr, f"{where}: and Tk says there is no display")
 
+    for older in (False, True):
+        check_their_driver_is_left_alone(folder, scratch, at_home, work, older=older)
+
     expect(not marker.exists(), f"{where}: nothing of this machine's Python settings was read")
+
+
+def check_their_driver_is_left_alone(
+    folder: Path, scratch: Path, at_home: dict[str, str], work: Path, *, older: bool
+) -> None:
+    """Start the build's cua-driver as the daemon starts it, and run
+    `doctor` with computer use on, in a home folder that already holds a
+    cua-driver the person installed themselves (a_persons_own_driver), and
+    with `older` one from before 0.2.16 beside it. That one's folders must
+    be as they were after each, in their names, bytes and times. So must,
+    on macOS, the updater an older cua-driver left among their LaunchAgents
+    (an_older_drivers_updater), which the driver's own `doctor` deletes.
+
+    The driver took the person's folder for its own. With the older folder
+    there, `doctor` had it move that install's telemetry identity into the
+    newer one, under a lock file it made there: the real driver, which the
+    tests' stand-in for it doesn't do."""
+    home = scratch / ("their-home-with-an-older-driver" if older else "their-home")
+    where = f"a home with {'two cua-drivers' if older else 'a cua-driver'} of the person's own"
+    theirs = a_persons_own_driver(home, older=older)
+    if sys.platform == "darwin":
+        # What the driver's own doctor deletes there, were it run.
+        theirs.append(an_older_drivers_updater(home))
+    before = kept(theirs)
+    env = dict(
+        at_home,
+        HOME=str(home),
+        USERPROFILE=str(home),
+        APPDATA=str(home / "AppData" / "Roaming"),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
+    )
+    shim = str(program(folder))
+
+    started = run([shim, "--packaged-helper", "driver-start"], env=env, cwd=work)
+    try:
+        report = json.loads(started.stdout) if started.returncode == 0 else {}
+    except ValueError:
+        report = {}
+    said = report.get("started") or {}
+    expect(
+        said.get("version") == driver_version() and bool(said.get("tools")),
+        f"{where}: the build starts its {DRIVER} {driver_version()} as the daemon does "
+        f"({said or started.stdout[-300:]!r} {started.stderr[-600:]!r})",
+    )
+    expect(
+        report.get("folders") == shim_driver_folders(home),
+        f"{where}: the driver is given folders in the shim's own, {SHIM_FOLDER}/"
+        f"{SHIM_DRIVER_FOLDER} ({report.get('folders')})",
+    )
+    changed = what_changed(before, kept(theirs))
+    expect(not changed, f"{where}: the driver's start leaves theirs as it was ({changed})")
+
+    wanting = dict(env, AUTOGPT_SHIM_ENABLE_COMPUTER_USE="true")
+    doctor = run([shim, "--allowed-root", str(work), "doctor"], env=wanting, cwd=work)
+    lines = [line for line in doctor.stdout.splitlines() if DRIVER in line]
+    expect(
+        any(f"{driver_version()} at " in line for line in lines)
+        and "Traceback" not in doctor.stdout + doctor.stderr,
+        f"{where}: doctor runs the build's {DRIVER} "
+        f"({doctor.stdout[-600:]!r} {doctor.stderr[-300:]!r})",
+    )
+    if sys.platform == "darwin":
+        # On macOS the shim's doctor doesn't run the driver's own, which
+        # removes an older cua-driver's updater there: it asks the version
+        # and says that the driver's probes were left out.
+        left_out = [line for line in lines if f"{DRIVER} probes" in line]
+        expect(
+            len(left_out) == 1 and "is not run on macOS" in left_out[0],
+            f"{where}: doctor says the driver's own doctor was not run ({left_out})",
+        )
+    else:
+        # Their settings ask for telemetry; the driver says what it goes by.
+        telemetry = [line for line in lines if f"{DRIVER} telemetry" in line]
+        expect(
+            len(telemetry) == 1 and "disabled via do_not_track" in telemetry[0],
+            f"{where}: the driver's telemetry is off, whatever their settings say ({telemetry})",
+        )
+    changed = what_changed(before, kept(theirs))
+    expect(not changed, f"{where}: doctor leaves theirs as it was ({changed})")
+    strays = of_cua_outside(home, theirs)
+    expect(
+        not strays,
+        f"{where}: the driver made nothing of its own outside the shim's folder ({strays})",
+    )
 
 
 def _autostart_entry(home: Path, system: str) -> str | None:
@@ -465,27 +736,32 @@ def _autostart_entry(home: Path, system: str) -> str | None:
     return found[0].read_text(encoding=encoding)
 
 
-def check_in_container(folder: Path, version: str, image: str) -> None:
+def check_in_container(folder: Path, version: str, release: str | None, image: str) -> None:
     """Run the program in `image`, which holds no Python and gets no
     network: the oldest C library the build supports, or a current one."""
     where = image.split("@")[0]
     docker = ["docker", "run", "--rm", "--network", "none", "-v", f"{folder}:/opt/{NAME}:ro"]
     env = dict(os.environ)
     python = run(
-        [*docker, image, "sh", "-c", "command -v python3 python || echo none"], env=env, cwd=folder
+        [*docker, image, "sh", "-c", "command -v python3 || command -v python || echo none"],
+        env=env,
+        cwd=folder,
     )
     expect(python.stdout.strip() == "none", f"{where}: the image holds no Python")
     shim = f"/opt/{NAME}/{NAME}"
     shown = run([*docker, image, shim, "--version"], env=env, cwd=folder)
     expect(
-        shown.returncode == 0 and shown.stdout.strip() == f"{NAME} {version}",
-        f"{where}: --version says {NAME} {version} (got {shown.stdout.strip()!r} {shown.stderr[-600:]!r})",
+        shown.returncode == 0 and shown.stdout.strip() == says(version, release),
+        f"{where}: --version says {says(version, release)} "
+        f"(got {shown.stdout.strip()!r} {shown.stderr[-600:]!r})",
     )
     checked = run([*docker, image, shim, "--packaged-helper", "self-check"], env=env, cwd=folder)
     expect(checked.returncode == 0, f"{where}: the self-check runs ({checked.stderr[-800:]!r})")
     if checked.returncode == 0:
         # No X11 libraries in the image, so the driver is there and can't start.
-        check_report(json.loads(checked.stdout), version, "linux", where, {}, driver_starts=False)
+        check_report(
+            json.loads(checked.stdout), version, release, "linux", where, {}, driver_starts=False
+        )
 
 
 def main() -> None:
@@ -499,7 +775,16 @@ def main() -> None:
         metavar="IMAGE",
         help="also run the build in this image with docker (Linux; may be given more than once)",
     )
+    parser.add_argument(
+        "--release",
+        metavar="TAG",
+        help="the release the build was made for (build_standalone.py --release), which it "
+        "must name; without this, the build must name none",
+    )
     args = parser.parse_args()
+    release: str | None = args.release
+    if release is not None and not RELEASE_TAG.fullmatch(release):
+        parser.error(f"{release!r} is not a release's tag as a build records one")
     # A check's line quotes what the program printed. On Windows that can
     # hold a character this console's code page has none for, and the line
     # must still be printed.
@@ -508,7 +793,7 @@ def main() -> None:
             stream.reconfigure(errors="backslashreplace")
     archive: Path = args.archive.resolve()
     version = pyproject_version()
-    target = target_of(archive, version)
+    target = target_of(archive)
     system = target.split("-")[0]
 
     megabytes = archive.stat().st_size / 1_000_000
@@ -518,10 +803,14 @@ def main() -> None:
     )
     digest = sha256(archive)
     recorded = Path(f"{archive}.sha256")
-    expect(
-        recorded.is_file() and recorded.read_bytes() == f"{digest}  {archive.name}\n".encode(),
-        f"{recorded.name} gives the archive's SHA-256",
-    )
+    matches = recorded.is_file() and recorded.read_bytes() == f"{digest}  {archive.name}\n".encode()
+    expect(matches, f"{recorded.name} gives the archive's SHA-256")
+    if not matches:
+        # Before anything of it is unpacked or run on this machine.
+        raise SystemExit(
+            f"\n{recorded.name} does not give the SHA-256 of {archive.name} ({digest}), "
+            "so the archive was not unpacked or run."
+        )
 
     # Resolved: the program reports its own path with links followed (macOS
     # keeps its temporary folders behind one) and Windows' short names spelled out.
@@ -550,10 +839,17 @@ def main() -> None:
             f"no path in the archive is over {MAX_PATH_CHARACTERS} characters "
             f"(the longest is {len(longest)}: {longest})",
         )
+        recorded = folder / RELEASE_FILE
+        expect(
+            recorded.is_file() == (release is not None)
+            and (release is None or recorded.read_bytes() == f"{release}\n".encode("ascii")),
+            f"{NAME}/{RELEASE_FILE.as_posix()} "
+            + (f"records the release {release}" if release else "is not there: no release"),
+        )
         check_driver_files(folder, target, system)
-        check_on_this_machine(folder, version, system, scratch)
+        check_on_this_machine(folder, version, release, system, scratch)
         for image in args.container:
-            check_in_container(folder, version, image)
+            check_in_container(folder, version, release, image)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

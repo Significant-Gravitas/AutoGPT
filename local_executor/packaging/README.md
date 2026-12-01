@@ -3,8 +3,8 @@
 ## The standalone download (`standalone/`)
 
 How the companion is released: as a download that runs on a computer with
-no Python, one for each OS and processor, attached to a GitHub pre-release
-([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
+no Python, one for each OS and processor, attached to every platform
+release ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
 
 - `standalone/autogpt-shim.spec` — what PyInstaller builds: one folder
   with the shim, the packages it needs and a Python to run them. The
@@ -25,6 +25,11 @@ no Python, one for each OS and processor, attached to a GitHub pre-release
 `scripts/build_standalone.py` makes a build for the computer it runs on,
 and `scripts/check_standalone.py` unpacks one and runs it. CI does both
 for every change to the companion, on each OS and processor.
+`scripts/prove_install_script.py` then installs a build with the setup
+card's own command, on Linux, macOS and Windows.
+`scripts/attach_release_downloads.py` is what the release workflow
+attaches the five builds to a platform release with, the list of their
+checksums last.
 
 ## Homebrew and Scoop stubs (on hold)
 
@@ -49,20 +54,26 @@ installs the wheel Scoop downloaded and checked into a virtual environment
 of its own; pip then fetches the package's dependencies from PyPI, which
 the manifest's `hash` doesn't cover.
 
-To install the package on a Python today, install it from the git
-repository at the revision your deployment's setup card names, as
-[the README](../README.md) does:
+People install with their deployment's install script, which fetches the
+newest platform release's standalone download for their computer
+([the README](../README.md#install-alpha)). To install the package on a
+Python instead, use pipx with the main repository at the tag of the
+platform release the deployment runs, as
+[the README](../README.md#with-pipx) does:
 
 ```bash
-pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"
+pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@autogpt-platform-beta-v<version>#subdirectory=local_executor"
 ```
 
+A release's downloads reach people as soon as they are attached to it:
+the install scripts name no release, and take the newest
+([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md#how-the-downloads-reach-people)).
 See the "Packaging & install" table in `docs/CROSS_PLATFORM.md`.
 
 ## What the stubs would need after a PyPI release
 
 1. Fill in the `PLACEHOLDER-*` `url` / `sha256` / `hash` values from the
-   PyPI release: `scripts/update_packaging.sh local-executor-v0.0.1`
+   PyPI release: `scripts/update_packaging.sh 0.0.1`
    fetches the published dists from PyPI, computes SHAs, and edits both
    files in place. Running it again replaces the values from the previous
    run.

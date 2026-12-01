@@ -1,35 +1,59 @@
 # Release Runbook
 
-> One-time setup and the steps of each release of the Local PC executor
-> (`autogpt-shim`).
+> How the Local PC executor (`autogpt-shim`) is released, and what to do
+> when a release's build goes wrong.
 >
-> A release is a set of downloads that run on a computer with no Python,
-> attached to a GitHub pre-release in the AutoGPT repository. They are
-> built from `local_executor/`, which is the package's only source, by
-> `.github/workflows/local-executor-release.yml`. (The package was
-> developed in `Significant-Gravitas/autogpt-local-executor`; nothing is
-> released from there.) The package is not published to PyPI.
+> The executor has no releases of its own. Its downloads, which run on a
+> computer with no Python, are attached to every platform release
+> (`autogpt-platform-beta-v<version>`) by
+> `.github/workflows/local-executor-release.yml`, built from
+> `local_executor/` at that release's commit. The platform's install
+> scripts take them from the newest release. (The package was developed
+> in `Significant-Gravitas/autogpt-local-executor`; nothing is released
+> from there.) The package is not published to PyPI.
 
 ---
 
 ## What a release holds
 
-One archive for each OS and processor, and `SHA256SUMS` with each
-archive's SHA-256:
+One archive for each OS and processor, and `autogpt-shim-SHA256SUMS` with
+each archive's SHA-256:
 
 | File | For |
 |---|---|
-| `autogpt-shim-<version>-linux-x86_64.tar.gz` | Linux on Intel and AMD processors (glibc 2.28 or later: Debian 10, Ubuntu 18.10, RHEL 8) |
-| `autogpt-shim-<version>-linux-aarch64.tar.gz` | Linux on ARM (the same) |
-| `autogpt-shim-<version>-macos-arm64.tar.gz` | Macs with Apple silicon |
-| `autogpt-shim-<version>-macos-x86_64.tar.gz` | Macs with Intel processors |
-| `autogpt-shim-<version>-windows-x86_64.zip` | Windows |
+| `autogpt-shim-linux-x86_64.tar.gz` | Linux on Intel and AMD processors (glibc 2.28 or later: Debian 10, Ubuntu 18.10, RHEL 8) |
+| `autogpt-shim-linux-aarch64.tar.gz` | Linux on ARM (the same) |
+| `autogpt-shim-macos-arm64.tar.gz` | Macs with Apple silicon |
+| `autogpt-shim-macos-x86_64.tar.gz` | Macs with Intel processors |
+| `autogpt-shim-windows-x86_64.zip` | Windows |
+| `autogpt-shim-SHA256SUMS` | The five archives' SHA-256, as `sha256sum` writes them |
+
+The names are the same in every release, with no version in them, so the
+newest release's files are always at
+`https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/<file>`,
+and a named release's at `.../releases/download/<tag>/<file>`. A platform
+release has other things on its page, which is why each name begins with
+`autogpt-shim-`.
 
 Each archive holds one folder, `autogpt-shim/`: the program
 (`autogpt-shim`, `autogpt-shim.exe` on Windows), an `_internal` folder
 with the packages it needs, a Python to run them and cua-driver, which
 computer use runs, and the licences of everything inside. A download is
 33 to 43 MB, about half of it the driver.
+
+A release's build records the release's tag, and says it after its
+version:
+
+```console
+$ autogpt-shim --version
+autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2)
+```
+
+`pyproject.toml`'s version does not move with the weekly release, so the
+tag is what tells one release's build from the next. `autogpt-shim doctor`
+gives the same in its first line. The tag is for people to read: it is not
+sent to the platform, and no check compares it. A build that is for no
+release (CI's, or one you make yourself) says its version alone.
 
 The driver is the one the package's `computer-use` extra pins
 (`packaging/standalone/driver.in`), and only its programs: they go in as
@@ -57,44 +81,176 @@ release builds nothing that wasn't already built and run.
 
 ---
 
-## First-time setup (one-time, ~15 min)
+## What happens at a release
 
-### GitHub: the `local-executor-release` environment and the tag rule
+Nothing has to be done for the executor. Publishing a platform release
+starts `local-executor-release.yml`, which runs four kinds of job, one
+after the other:
 
-Do this before the first tag. GitHub makes an environment that a workflow
-names and that doesn't exist yet, with no protection at all. The workflow
-checks for the environment and its reviewers before it builds anything
-for a tag, and stops without them.
+- `check the release` — goes on only for a platform release, one whose
+  tag starts with `autogpt-platform-`. This repository publishes other
+  releases too (the rolling `preview-seed-fixture`); for those every job
+  is skipped, which is not a failure.
+- `build` — builds each download from what
+  `packaging/standalone/requirements.txt` and `driver.txt` pin by hash,
+  with the release's tag recorded in it, runs it (the Linux ones also in
+  container images with no Python), and gives its SHA-256.
+- `attach the downloads to the release` — holds the archives to the
+  hashes the build jobs gave, then attaches the five archives and, last,
+  `autogpt-shim-SHA256SUMS` (`scripts/attach_release_downloads.py`). It
+  changes nothing else of the release: not its title, its notes, or
+  whether it is the latest.
+- `install from the release (<runner>)` — on Linux, macOS and Windows,
+  runs the setup card's command with the release named
+  (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts download the build from
+  GitHub, check it and install it; then `autogpt-shim --version` and
+  `autogpt-shim doctor` are run from the install, and it is removed. This
+  is where the download from GitHub is proved: a pull request has no
+  release to download from.
 
-1. In the AutoGPT repository's settings → Environments → create a
-   `local-executor-release` environment. It needs no secrets. Set these
-   on it:
-   - **Required reviewers:** the people who may release. The release
-     job waits for one of them, so a pushed tag alone publishes nothing.
-   - **Prevent self-review:** on, so the person who pushed the tag
-     can't be the one who approves it.
-   - **Allow administrators to bypass configured protection rules:**
-     off.
-   - **Deployment branches and tags:** "Selected branches and tags",
-     with the tag pattern `local-executor-v*` only.
-2. In the repository's settings → Rules → Rulesets, add a tag ruleset
-   for `local-executor-v*` that restricts creating, updating and
-   deleting those tags to the people who may release.
+Watch it at
+`https://github.com/Significant-Gravitas/AutoGPT/actions/workflows/local-executor-release.yml`.
+The builds take a few minutes.
 
-These two are what decides whether a release goes out. A tag's run
-reads the workflow from the tagged commit, so the workflow's own checks
-(that the tag names the version, that the commit is on `dev` or
-`master`, that the environment has reviewers) are there for mistakes:
-someone who may push the tag could tag a commit that leaves them out.
-The reviewer of the environment is the gate, and checks the commit
-before approving (step 2 of a release, below).
+There is no approval step and no environment. Whoever may publish a
+platform release deploys production by doing so, and the executor's
+downloads go out under that same decision. The build is the one every
+pull request already ran.
 
-### Signing (not set up yet)
+### How the downloads reach people
+
+The platform's Local PC setup card gives one command, which runs
+`install.sh` or `install.ps1` from
+`autogpt_platform/frontend/public/local-pc/`. Each script:
+
+1. downloads `autogpt-shim-SHA256SUMS` from the newest release
+   (`releases/latest/download/`), or from the release
+   `AUTOGPT_SHIM_INSTALL_RELEASE` names;
+2. downloads the archive for the computer from the same release, unless
+   the build that list names is installed already;
+3. holds the archive to its line in the list, unpacks it, runs it once,
+   and puts it in place.
+
+The scripts carry no version and no checksum of their own, so nothing in
+the platform has to change for a release to reach people. A fork that
+makes its own releases changes one line in each script (`SHIM_RELEASES`,
+`$ShimReleases`).
+
+### In the minutes before the downloads arrive
+
+From the moment a platform release is published until its run has
+attached `autogpt-shim-SHA256SUMS`, GitHub's `latest` names a release
+that has no downloads yet. A person who runs the setup card's command
+then is told so, and nothing is installed or changed:
+
+```text
+AutoGPT Local PC install failed: the newest AutoGPT release has no Local PC executor download yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before the executor came with releases: install with pipx instead (https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx).
+```
+
+An install that is already there is not touched by a release: nothing
+updates until its owner runs the command again.
+
+The list is attached last, so a release that has it has every archive.
+One request can still fall before a new release and the next after it,
+giving the script one release's list and the next one's archive. The
+archive then fails its checksum, the script reads the list once more, and
+installs the archive if it matches now. If it still doesn't, nothing is
+installed and the script says so.
+
+While a release is without downloads, a person can install the release
+before it by naming it:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
+```
+
+```powershell
+$env:AUTOGPT_SHIM_INSTALL_RELEASE = 'autogpt-platform-beta-v<version>'; irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
+```
+
+---
+
+## When the build for a release fails
+
+The run is red, the release has no `autogpt-shim-SHA256SUMS`, and for as
+long as it is the newest release the setup card's command answers that
+the downloads have not arrived. Installs that exist keep working. The
+platform's own deploy is another workflow and is not held up.
+
+- **A fault that passes** (a runner, the network, GitHub): run the
+  failed jobs again from the run's page. Attaching is safe to repeat:
+  archives that a run left without the list are replaced, and a release
+  that has the list is left as it is.
+- **A build that needs a fix:** fix it in a pull request to `dev`, whose
+  `standalone` jobs run the same build. Once it is merged, attach to the
+  release by hand from the fixed branch (next section). Those downloads
+  are built from that branch and not from the release's own commit, and
+  still say the release's tag.
+- **`install from the release` fails:** the downloads are on the release
+  by then, and the setup card's command installs them. Read the job's
+  log. If the build is at fault, take the list off the release, which
+  puts the release back to "no downloads yet" for everyone, and attach
+  again from a fixed branch:
+
+  ```bash
+  gh release delete-asset autogpt-platform-beta-v<version> autogpt-shim-SHA256SUMS --repo Significant-Gravitas/AutoGPT
+  ```
+
+## Attaching to a release by hand
+
+The workflow can be started by hand for a release that exists. It builds
+from the branch it is started on, records the release's tag in the
+builds, attaches them to that release, and installs from it, as above:
+
+```bash
+gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT --ref dev -f tag=autogpt-platform-beta-v<version>
+```
+
+- GitHub offers a run by hand only once the workflow file is on the
+  default branch (`master`).
+- The tag has to be a platform release's (`autogpt-platform-...`), and
+  the release has to be published already. The workflow makes no
+  release and no tag.
+- A release that has `autogpt-shim-SHA256SUMS` already is left as it is:
+  the run attaches nothing and says so, so that a download is never
+  replaced under someone who is installing it. To replace a release's
+  downloads, delete that file from the release first (the command above),
+  then start the run.
+- Runs for one release go one at a time.
+
+The job runs `scripts/attach_release_downloads.py <tag> --from <folder>`,
+which takes a folder with the five archives and the list and reaches
+GitHub through `gh`.
+
+## Trying a release's download
+
+On a computer of each OS you can reach, the setup card's command with the
+release named installs it as a person would. To look at an archive
+itself:
+
+```bash
+# macOS / Linux
+curl -fsSLO https://github.com/Significant-Gravitas/AutoGPT/releases/download/autogpt-platform-beta-v<version>/autogpt-shim-<target>.tar.gz
+shasum -a 256 autogpt-shim-<target>.tar.gz   # compare with autogpt-shim-SHA256SUMS
+tar -xzf autogpt-shim-<target>.tar.gz
+./autogpt-shim/autogpt-shim --version   # must end in (autogpt-platform-beta-v<version>)
+# With computer use asked for, or doctor passes over the driver and the permissions.
+AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true ./autogpt-shim/autogpt-shim doctor   # confirms permissions / TCC consent
+./autogpt-shim/autogpt-shim auth
+./autogpt-shim/autogpt-shim start       # opens the persistent outbound machine connection
+```
+
+On Windows, download the `.zip` in PowerShell (`Invoke-WebRequest`),
+compare `Get-FileHash` with `autogpt-shim-SHA256SUMS`, `Expand-Archive`
+it, and run `.\autogpt-shim\autogpt-shim.exe` the same way.
+
+---
+
+## Signing (not set up yet)
 
 The builds carry no publisher's signature. Until they do, the downloads
 are for fetching with a script (`curl`, PowerShell), as the setup card's
-install command is to do once it installs them (step 4 of a release), and
-not for a download button in a browser.
+install command does, and not for a download button in a browser.
 
 - **macOS:** an Apple Developer Program membership covers it. Its
   account holder makes a "Developer ID Application" certificate; the
@@ -112,114 +268,6 @@ committed, and never created or exported by a coding agent.
 
 ---
 
-## Per-release steps
-
-### Pre-flight
-
-- The release commit is on `dev` (or `master`), where it was reviewed.
-  The workflow refuses a commit neither branch holds, which catches a
-  tag put on the wrong commit.
-- All CI green on that commit (`.github/workflows/local-executor-ci.yml`:
-  the tests on macOS, Linux and Windows, and the five `standalone`
-  builds).
-- `pyproject.toml` `version` field bumped to the target version, in a
-  pull request merged before you tag — the release workflow's
-  `Check the tag names that version` step will fail loudly if not —
-  and `SOURCE_TREE_VERSION` in `autogpt_local_executor/_version.py`
-  with it, which `tests/test_packaging.py` checks. A shim reports the
-  distribution's version (`--version`, HELLO, the audit log); the
-  constant is for a source tree that isn't installed.
-
-To rehearse, run the workflow by hand. A run by hand never publishes:
-it builds every download, runs each one and lists their hashes, and
-stops there, before the release job. So the first tag is also that
-job's first run. GitHub offers a run by hand only once the workflow file
-is on the default branch (`master`):
-
-```bash
-gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT --ref dev
-```
-
-### 1. Tag + push
-
-The tag is `local-executor-v` and the version. A bare `v<version>` tag
-is the platform's.
-
-```bash
-git fetch origin dev
-git tag local-executor-v0.0.1 origin/dev  # or the dev commit to release
-git push origin local-executor-v0.0.1
-```
-
-`local-executor-release.yml` triggers automatically on the tag push. Watch
-`https://github.com/Significant-Gravitas/AutoGPT/actions/workflows/local-executor-release.yml`.
-
-Push the tag and nothing else: the workflow makes the GitHub release
-itself. It is a pre-release that is never marked the latest, so the
-repository's latest release stays the platform's. The platform's own
-release workflows act only on their own tags (`autogpt-platform-`,
-`autogpt-v`). People who watch the repository's releases are notified of
-it, as of any release.
-
-### 2. Approve and verify
-
-The workflow does three things, one after the other:
-
-- `check the tag and the commit` — checks the tag against
-  `pyproject.toml`'s version, the commit against `dev` and `master`, and
-  that the `local-executor-release` environment has reviewers.
-- `build` — builds each download from what
-  `packaging/standalone/requirements.txt` and `driver.txt` pin by hash,
-  runs it (the Linux ones also in container images with no Python), and
-  gives its SHA-256.
-- `publish the GitHub release` — waits for a reviewer of the
-  environment, holds the archives to the hashes the build jobs gave,
-  then makes the pre-release with the archives and `SHA256SUMS`.
-
-Before approving, the reviewer opens the run and confirms two things:
-the commit it runs on is one of `dev`'s or `master`'s (the run's page
-names the commit; `git branch -r --contains <commit>` lists `origin/dev`
-or `origin/master`), and
-the `check` and `build` jobs are this repository's own and green.
-Approving is what publishes.
-
-Once green, the release is at
-`https://github.com/Significant-Gravitas/AutoGPT/releases/tag/local-executor-v<version>`.
-Its `SHA256SUMS` holds the hashes in the run's summary.
-
-### 3. Try a download
-
-On a computer of each OS you can reach, with the archive for it:
-
-```bash
-# macOS / Linux
-curl -fsSLO https://github.com/Significant-Gravitas/AutoGPT/releases/download/local-executor-v<version>/autogpt-shim-<version>-<target>.tar.gz
-shasum -a 256 autogpt-shim-<version>-<target>.tar.gz   # compare with SHA256SUMS
-tar -xzf autogpt-shim-<version>-<target>.tar.gz
-./autogpt-shim/autogpt-shim --version   # must print <version>
-./autogpt-shim/autogpt-shim doctor      # confirms permissions / TCC consent
-./autogpt-shim/autogpt-shim auth
-./autogpt-shim/autogpt-shim start       # opens the persistent outbound machine connection
-```
-
-On Windows, download the `.zip` in PowerShell (`Invoke-WebRequest`),
-compare `Get-FileHash` with `SHA256SUMS`, `Expand-Archive` it, and run
-`.\autogpt-shim\autogpt-shim.exe` the same way.
-
-### 4. Point the platform's install at the release
-
-The platform's Local PC setup names what it installs: the build whose
-protocol that deployment speaks. It does not install these downloads
-yet. It installs the package from its source, which needs a Python or a
-tool that fetches one. Having it fetch a release's archive for the
-computer, checked against its SHA-256 from `SHA256SUMS`, is a change
-still to be made (SECRT-3815); after it, a release is put in front of
-people by moving those names and hashes in a pull request, with the
-README's install section. Until that merges and deploys, people still
-install what the setup card named before.
-
----
-
 ## Building a download yourself
 
 With [uv](https://docs.astral.sh/uv/) on `PATH`, in `local_executor/`:
@@ -230,11 +278,16 @@ python scripts/check_standalone.py dist/autogpt-shim-*.tar.gz
 ```
 
 On Windows the archive is a `.zip`, and neither `cmd.exe` nor PowerShell
-fills in a `*`, so name the file the first command printed:
+fills in a `*`, so name the file:
 
 ```powershell
-python scripts\check_standalone.py dist\autogpt-shim-<version>-windows-x86_64.zip
+python scripts\check_standalone.py dist\autogpt-shim-windows-x86_64.zip
 ```
+
+The archive is `autogpt-shim-<target>.tar.gz` (`.zip` on Windows), with
+no version in its name. `--release <tag>`, given to both commands, makes
+and checks a build that names that release after its version, as a
+release's does; without it the build names none.
 
 The first builds for the computer it runs on: uv makes an environment
 on a Python it downloads, with the packages
@@ -285,7 +338,7 @@ PyPI and patches them in place. Running it again replaces the values
 from the previous run:
 
 ```bash
-scripts/update_packaging.sh local-executor-v0.0.1
+scripts/update_packaging.sh 0.0.1
 ```
 
 Output:
@@ -380,37 +433,32 @@ checker) becomes worth the time.
 
 ## What goes wrong (recoveries)
 
-- **`check the tag and the commit` fails on `Check the tag names that
-  version`** — you tagged before the version bump merged. Delete the tag
-  (`git tag -d local-executor-v0.0.1 && git push --delete origin
-  local-executor-v0.0.1`), merge the bump, re-tag, push.
-- **It fails on `Check the commit is on dev or master`** — the tag is on
-  a commit of another branch. Delete the tag, merge the work, and tag
-  the merged commit.
-- **It fails on `Check the release environment has reviewers`** — the
-  `local-executor-release` environment is missing, or has no required
-  reviewers. Set it up (First-time setup, above) and run the workflow's
-  failed jobs again.
+- **The run is skipped for a release** — its tag does not start with
+  `autogpt-platform-`, so it is not a platform release and gets no
+  downloads. Nothing to do.
+- **`check the release` fails on a run started by hand** — the tag given
+  is not a platform release's, or the repository has no published
+  release of that tag. Publish the release first, or give its tag.
 - **A `build` job fails** — the download for that OS didn't build, or
-  didn't pass when it was run; the job's log names the check. Nothing
-  is released. Fix it in a pull request, whose `standalone` jobs run the
-  same build, and release the next version.
-- **`publish the GitHub release` fails on `Check the tag still names
-  the commit that was built`** — the tag was deleted and pushed again on
-  another commit while this run waited. Nothing was published. The run
-  the tag's later push started is the one to approve.
-- **`publish the GitHub release` fails fetching the archives** — the
-  approval came after the run's artifacts had gone (they are kept 30
-  days). Running that job again can't bring them back: run the whole
-  workflow again from the run's page, which builds them afresh.
-- **`publish the GitHub release` never starts** — it is waiting for a
-  reviewer of the environment, or the environment's "Deployment
-  branches and tags" rule doesn't allow the tag (it should allow
-  `local-executor-v*`).
-- **`publish the GitHub release` fails because the release exists** — a
-  release is never replaced, so that the files behind a published
-  SHA-256 can't change. Release the next version. (To take a release
-  back, delete it and its tag by hand.)
+  didn't pass when it was run; the job's log names the check. Nothing is
+  attached. See
+  [When the build for a release fails](#when-the-build-for-a-release-fails).
+- **`attach the downloads to the release` fails on `Check the archives
+  are the ones the build jobs hashed`** — an archive is not the file its
+  build job hashed, or one is missing. Nothing is attached. Run the whole
+  workflow again, which builds them afresh.
+- **It fails while attaching** — some archives may be on the release,
+  without the list, so the install scripts take nothing from it. Run the
+  failed job again: it replaces them and attaches the list.
+- **It says the release has its list already** — an earlier run attached
+  the downloads. Nothing was replaced. To replace them, see
+  [Attaching to a release by hand](#attaching-to-a-release-by-hand).
+- **`install from the release` fails** — see
+  [When the build for a release fails](#when-the-build-for-a-release-fails).
+- **The setup card's command says the newest release has no download
+  yet, long after the release** — the release's run failed or never
+  started. Open the workflow's runs, and attach by hand if there is none
+  for the release.
 - **Homebrew's `autogpt-shim` fails with `ModuleNotFoundError`** for
   pydantic or another dependency — the formula reached the tap without
   its resource blocks. Generate them ("Refresh the stubs"), add a

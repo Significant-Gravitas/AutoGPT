@@ -15,8 +15,10 @@ the commands, on a Python and packaged, and the helper that stands in for
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +33,9 @@ from autogpt_local_executor.computer_use.driver import CuaDriverBridge, DriverUn
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.recording import consent as consent_module
 from autogpt_local_executor.recording.consent import ConsentBroker
+from tests.cua_fakes import fake_bridge, fake_log, records
+
+__all__ = ["fake_log"]  # a fixture, used by name
 
 SHIM = str(Path(os.sep, "opt", "autogpt-shim", "autogpt-shim").absolute())
 
@@ -75,6 +80,7 @@ def test_every_script_a_packaged_shim_can_be_asked_for_is_text() -> None:
     for name in packaged.SCRIPTS:
         compile(packaged.script(name), f"<{name}>", "exec")
     assert packaged.SELF_CHECK not in packaged.SCRIPTS
+    assert packaged.DRIVER_START not in packaged.SCRIPTS
 
 
 def test_the_helper_option_is_no_option_of_the_command_line() -> None:
@@ -432,6 +438,118 @@ def test_without_the_helper_option_the_entry_point_is_the_command_line() -> None
     assert shown.stdout.strip() == f"autogpt-shim {__version__}"
 
 
+# ── The release a build was made for ─────────────────────────────────────────
+
+_A_RELEASE = "autogpt-platform-beta-v0.12.2"
+
+
+def _a_build_made_for(
+    recorded: bytes | None, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This process as a packaged build whose folder of packages is
+    `folder`, with `recorded` in the file a build keeps its release in."""
+    monkeypatch.setattr(sys, "_MEIPASS", str(folder), raising=False)
+    if recorded is not None:
+        (folder / packaged.RELEASE_FILE).write_bytes(recorded)
+
+
+def test_a_build_made_for_a_release_names_it_after_the_version(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """The package's version is the same from one weekly release to the
+    next, so the tag is what tells a person which download they have."""
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(f"{_A_RELEASE}\n".encode("ascii"), tmp_path, monkeypatch)
+
+    assert packaged.release() == _A_RELEASE
+    assert packaged.version_line(__version__) == f"{__version__} ({_A_RELEASE})"
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "--version"])
+    with pytest.raises(SystemExit) as ended:
+        cli.main()
+    assert ended.value.code == 0
+    # On one line.
+    assert capsys.readouterr().out == f"autogpt-shim {__version__} ({_A_RELEASE})\n"
+
+
+def test_a_build_with_no_release_recorded_prints_the_version_alone(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """CI's builds, and a developer's own."""
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(None, tmp_path, monkeypatch)
+
+    assert packaged.release() is None
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "--version"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert capsys.readouterr().out == f"autogpt-shim {__version__}\n"
+
+
+def test_an_install_on_a_python_has_no_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a packaged build reads the file, from its own folder."""
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(f"{_A_RELEASE}\n".encode("ascii"), tmp_path, monkeypatch)
+
+    assert not packaged.is_packaged()
+    assert packaged.release() is None
+    assert packaged.version_line(__version__) == __version__
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        b"",
+        b"\n",
+        b"two words\n",
+        b"a/b\n",
+        b"../elsewhere\n",
+        b"$(id)\n",
+        b"-v1\n",
+        b".hidden\n",
+        b"v1.0'; echo\n",
+        "v1.0-é\n".encode(),
+        b"\xff\xfe\n",
+        b"v" * 300 + b"\n",
+        b"\n" + _A_RELEASE.encode("ascii") + b"\n",
+    ],
+)
+def test_a_file_that_holds_no_tag_is_not_printed(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bytes
+) -> None:
+    """What `--version` prints is quoted by the install scripts and read by
+    people. Only a plain tag is taken from the file, from its first line."""
+    _a_build_made_for(recorded, tmp_path, monkeypatch)
+
+    assert packaged.release() is None
+    assert packaged.version_line("1.2.3") == "1.2.3"
+
+
+def test_doctor_says_which_shim_is_reporting(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(f"{_A_RELEASE}\n".encode("ascii"), tmp_path, monkeypatch)
+    config = ShimConfig(
+        allowed_root=tmp_path,
+        audit_log_path=tmp_path / "_audit.log",
+        platform_url="http://localhost:9999",
+        machine_id="test-machine",
+    )
+
+    doctor.run_doctor(config)
+
+    first = capsys.readouterr().out.splitlines()[0]
+    assert re.fullmatch(
+        rf"\[INFO\] autogpt-shim\s+{re.escape(__version__)} \({re.escape(_A_RELEASE)}\)", first
+    ), first
+
+
 # ── What the programs the shim starts inherit ────────────────────────────────
 
 
@@ -604,6 +722,157 @@ def test_what_the_builds_self_check_reaches_for_is_there() -> None:
     assert callable(audit._fresh_keychain_look)
     assert callable(driver.find_driver_binary)
     assert driver.driver_environment(None)["DO_NOT_TRACK"] == "1"
+
+
+# ── The build's driver beside a cua-driver of the person's own ───────────────
+
+
+def _check_script():
+    """scripts/check_standalone.py, as a module."""
+    import importlib.util
+
+    scripts = Path(__file__).parents[1] / "scripts"
+    spec = importlib.util.spec_from_file_location(
+        "check_standalone", scripts / "check_standalone.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # It imports the build script by name, as it does when it is run.
+    sys.path.insert(0, str(scripts))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(scripts))
+    return module
+
+
+def test_the_build_starts_its_driver_as_the_daemon_does_and_says_with_what(
+    fake_log: Path, monkeypatch, capsys
+) -> None:
+    """What scripts/check_standalone.py asks a build in a home folder that
+    holds a cua-driver of the person's own. It runs only in a packaged
+    build, on CI's build machines; here the driver is the tests' own."""
+    import autogpt_local_executor.computer_use as computer_use
+
+    monkeypatch.setattr(computer_use, "CuaDriverBridge", lambda *, tools: fake_bridge())
+
+    assert packaged.run_helper(packaged.DRIVER_START, []) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["started"] == {"runtime": "direct", "tools": 38, "version": "0.38.0"}
+    assert report["folders"] == driver.driver_state_settings()
+    [started] = records(fake_log, "initialize")
+    assert started["argv"] == ["mcp", "--direct"]
+    assert (
+        started["env"]["CUA_DRIVER_TELEMETRY_HOME"]
+        == report["folders"]["CUA_DRIVER_TELEMETRY_HOME"]
+    )
+
+
+def test_a_build_without_its_driver_says_why_it_didnt_start(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(driver, "find_driver_binary", lambda explicit=None: None)
+
+    assert packaged.run_helper(packaged.DRIVER_START, []) == 0
+
+    started = json.loads(capsys.readouterr().out)["started"]
+    assert set(started) == {"failed"} and "not installed" in started["failed"]
+
+
+def test_the_check_expects_the_folders_the_shim_gives_its_driver(tmp_path, monkeypatch) -> None:
+    """The check runs a build and can't import the package: it spells the
+    settings and the folder out, for a shim whose home folder it chose."""
+    check = _check_script()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("AUTOGPT_SHIM_FALLBACK_DIR")
+
+    assert check.shim_driver_folders(tmp_path) == driver.driver_state_settings()
+    assert tuple(check.shim_driver_folders(tmp_path)) == driver.DRIVER_STATE_SETTINGS
+    assert check.SHIM_DRIVER_FOLDER == driver.DRIVER_STATE_FOLDER
+
+
+def test_the_check_sees_what_the_driver_did_to_a_persons_own(tmp_path) -> None:
+    """What cua-driver 0.38 did in the person's folders when the shim ran
+    its `doctor` with an older install's folder beside the newer one: a
+    lock file made in the newer, the older one's marker moved into it. And
+    what it may still do there: read."""
+    check = _check_script()
+    theirs, older = check.a_persons_own_driver(tmp_path, older=True)
+    before = check.kept([theirs, older])
+
+    (theirs / "config.json").read_bytes()
+    list(theirs.iterdir())
+
+    assert check.what_changed(before, check.kept([theirs, older])) == []
+
+    (theirs / ".telemetry_identity.lock").touch()
+    (older / ".installation_recorded").rename(theirs / ".installation_recorded")
+
+    changed = check.what_changed(before, check.kept([theirs, older]))
+    assert [line.removeprefix(tmp_path.as_posix() + "/") for line in changed] == [
+        ".cua-driver changed in its time",
+        ".cua-driver-rs changed in its time",
+        ".cua-driver-rs/.installation_recorded is gone",
+        ".cua-driver/.installation_recorded was made",
+        ".cua-driver/.telemetry_identity.lock was made",
+    ]
+
+
+def test_the_check_sees_a_file_written_again_and_a_folder_removed(tmp_path) -> None:
+    check = _check_script()
+    [theirs] = check.a_persons_own_driver(tmp_path, older=False)
+    before = check.kept([theirs])
+    same = (theirs / "config.json").read_bytes()
+
+    (theirs / "config.json").write_bytes(same)
+
+    assert check.what_changed(before, check.kept([theirs])) == [
+        f"{theirs.as_posix()}/config.json changed in its time"
+    ]
+
+    shutil.rmtree(theirs)
+
+    assert f"{theirs.as_posix()} is gone" in check.what_changed(before, check.kept([theirs]))
+
+
+def test_the_check_sees_an_older_drivers_updater_removed(tmp_path) -> None:
+    """On macOS cua-driver's own `doctor` deletes the updater an older
+    cua-driver left among the person's LaunchAgents. The check lays one out
+    there, and would see it go."""
+    check = _check_script()
+    agents = check.an_older_drivers_updater(tmp_path)
+    updater = tmp_path / check.THEIR_OLDER_UPDATER
+    before = check.kept([agents])
+
+    updater.read_bytes()
+
+    assert agents == updater.parent
+    assert check.what_changed(before, check.kept([agents])) == []
+    # Named for cua, and spared as theirs: not something the driver made.
+    assert check.of_cua_outside(tmp_path, [agents]) == []
+
+    updater.unlink()
+
+    assert f"{updater.as_posix()} is gone" in check.what_changed(before, check.kept([agents]))
+
+
+def test_the_check_finds_a_folder_the_driver_made_for_itself(tmp_path) -> None:
+    """Given no folders, cua-driver makes its own under the home folder,
+    by other names on each OS."""
+    check = _check_script()
+    theirs = check.a_persons_own_driver(tmp_path, older=True)
+    (tmp_path / check.SHIM_FOLDER / check.SHIM_DRIVER_FOLDER / "browser-profiles").mkdir(
+        parents=True
+    )
+
+    assert check.of_cua_outside(tmp_path, theirs) == []
+
+    (tmp_path / "AppData" / "Local" / "CuaDriver" / "BrowserProfiles").mkdir(parents=True)
+    (tmp_path / ".local" / "state" / "cua-driver").mkdir(parents=True)
+
+    assert check.of_cua_outside(tmp_path, theirs) == [
+        ".local/state/cua-driver",
+        "AppData/Local/CuaDriver",
+    ]
 
 
 # ── Nothing else starts a Python ─────────────────────────────────────────────
