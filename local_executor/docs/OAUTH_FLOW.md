@@ -83,8 +83,13 @@ The card also reports a registration that can't work (turned off, registered
 as a confidential client, a missing scope, grant type or callback port) and
 notes what differs without stopping sign-in (an extra scope, or a callback
 that is not on the computer signing in). Registering never changes a row that
-is already there; correct one by editing the app in the list on the same
-page. Preview deployments get the same registration from their seed.
+is already there. An app that is turned off, or lacks a scope or a callback
+port, is corrected from its row in the list on the same page. One registered
+as a confidential client, or without a grant type, can't be: neither is
+changed after registration, so delete that app in the list (which signs out
+every computer connected through it) and register it again from the card.
+The card says which of the two applies. Preview deployments get the same
+registration from their seed.
 
 **Without the admin area.** The `oauth-tool` CLI inside the backend
 container prints SQL for the same row:

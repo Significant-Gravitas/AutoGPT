@@ -122,6 +122,7 @@ def test_registering_the_executor_makes_the_admin_its_owner(
         "client_id": "autogpt-local-executor",
         "registered": True,
         "problems": [],
+        "must_reregister": False,
         "notes": [],
         "outcome": "created",
     }

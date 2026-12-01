@@ -111,6 +111,28 @@ def test_each_problem_that_stops_sign_in_is_named(changes: dict, problem: str):
     assert check.problems == [problem]
 
 
+@pytest.mark.parametrize(
+    "changes, must_reregister",
+    [
+        # What the admin routes can change.
+        ({"isActive": False}, False),
+        ({"scopes": [APIKeyPermission.READ_GRAPH]}, False),
+        ({"redirectUris": REDIRECT_URIS[:-2]}, False),
+        # What is fixed when the app is registered.
+        ({"isPublic": False}, True),
+        ({"grantTypes": ["authorization_code"]}, True),
+        ({"isActive": False, "isPublic": False}, True),
+    ],
+)
+def test_a_problem_no_edit_can_correct_asks_for_registering_again(
+    changes: dict, must_reregister: bool
+):
+    check = compare_registration(CLIENT_ID, _row(**changes))
+
+    assert check.problems
+    assert check.must_reregister is must_reregister
+
+
 def test_an_extra_scope_is_a_note_not_a_problem():
     row = _row(scopes=[*SCOPES, APIKeyPermission.EXECUTE_GRAPH])
 

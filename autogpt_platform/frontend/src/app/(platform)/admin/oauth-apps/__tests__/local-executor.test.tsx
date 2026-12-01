@@ -75,9 +75,38 @@ describe("Local PC sign-in card", () => {
     expect(within(card()).getByText("Can't sign in")).toBeDefined();
     expect(
       within(card()).getByText(
-        "Correct it by editing that app in the list below.",
+        "Correct it from that app's row in the list below.",
       ),
     ).toBeDefined();
+    expect(within(card()).queryByRole("button", REGISTER)).toBeNull();
+  });
+
+  test("says to delete and register again when no edit can correct the app", async () => {
+    serve({
+      check: {
+        client_id: EXECUTOR_CLIENT_ID,
+        registered: true,
+        problems: ["it lacks the grant type refresh_token"],
+        must_reregister: true,
+        notes: [],
+      },
+    });
+
+    render(await OAuthAppsPage());
+
+    expect(
+      await screen.findByText("it lacks the grant type refresh_token"),
+    ).toBeDefined();
+    expect(
+      within(card()).getByText(
+        /Editing the app can't correct this\. Delete that app in the list below, then register it again here\./,
+      ),
+    ).toBeDefined();
+    expect(
+      within(card()).queryByText(
+        "Correct it from that app's row in the list below.",
+      ),
+    ).toBeNull();
     expect(within(card()).queryByRole("button", REGISTER)).toBeNull();
   });
 

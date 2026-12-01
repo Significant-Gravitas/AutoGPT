@@ -113,7 +113,9 @@ function CardBody({ check, onRegister, isRegistering }: BodyProps) {
             items={check.problems ?? []}
           />
           <Text variant="body" tone="body">
-            Correct it by editing that app in the list below.
+            {check.must_reregister
+              ? "Editing the app can't correct this. Delete that app in the list below, then register it again here. Deleting it signs out every computer connected through it."
+              : "Correct it from that app's row in the list below."}
           </Text>
         </>
       )}

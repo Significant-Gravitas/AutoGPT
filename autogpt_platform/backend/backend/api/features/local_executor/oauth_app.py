@@ -44,6 +44,10 @@ class RegistrationCheck(BaseModel):
         default_factory=list,
         description="What stops `autogpt-shim auth`; empty when it can sign in.",
     )
+    must_reregister: bool = Field(
+        default=False,
+        description="A problem no edit can correct: delete the app, register it again.",
+    )
     notes: list[str] = Field(
         default_factory=list,
         description="What differs from the definition without stopping sign-in.",
@@ -103,7 +107,10 @@ def compare_registration(
     check = RegistrationCheck(client_id=client_id, registered=True)
     if not app.isActive:
         check.problems.append("it is turned off (isActive is false)")
+    # Whether a client is public, and its grant types, are fixed when it is
+    # registered: the admin routes change neither.
     if not app.isPublic:
+        check.must_reregister = True
         check.problems.append(
             "it is registered as a confidential client, and the executor has "
             "no secret to send (isPublic is false)"
@@ -113,6 +120,7 @@ def compare_registration(
         check.problems.append(f"it may not request {', '.join(missing_scopes)}")
     missing_grants = [g for g in GRANT_TYPES if g not in app.grantTypes]
     if missing_grants:
+        check.must_reregister = True
         check.problems.append(f"it lacks the grant type {', '.join(missing_grants)}")
     missing_ports = [
         str(port)

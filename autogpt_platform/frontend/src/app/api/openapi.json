@@ -32251,6 +32251,12 @@
             "title": "Problems",
             "description": "What stops `autogpt-shim auth`; empty when it can sign in."
           },
+          "must_reregister": {
+            "type": "boolean",
+            "title": "Must Reregister",
+            "description": "A problem no edit can correct: delete the app, register it again.",
+            "default": false
+          },
           "notes": {
             "items": { "type": "string" },
             "type": "array",
@@ -36483,6 +36489,12 @@
             "type": "array",
             "title": "Problems",
             "description": "What stops `autogpt-shim auth`; empty when it can sign in."
+          },
+          "must_reregister": {
+            "type": "boolean",
+            "title": "Must Reregister",
+            "description": "A problem no edit can correct: delete the app, register it again.",
+            "default": false
           },
           "notes": {
             "items": { "type": "string" },
