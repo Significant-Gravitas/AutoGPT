@@ -2134,7 +2134,8 @@ def test_pause_says_when_nothing_it_reaches_is_running(
     assert f"Paused for {config.platform_url}." in said.out
     assert "No `autogpt-shim start` is running for it now" in said.out
     assert "1 other `autogpt-shim start` is running" in said.err
-    assert "still connected" in said.err
+    # It runs; whether it is connected, this pause can't tell (it isn't).
+    assert "which this pause doesn't reach" in said.err and "connected" not in said.err
 
     # With its own daemon running, and no other, it says what it did before.
     mine = DaemonState.open(config)
@@ -2143,7 +2144,10 @@ def test_pause_says_when_nothing_it_reaches_is_running(
         said = capsys.readouterr()
     finally:
         mine.close("stopped")
-    assert "Paused. This computer keeps no connection" in said.out and not said.err
+    # Its state still says what it said before the pause: nothing is said
+    # to be closed that the daemon hasn't closed yet.
+    assert "Paused. The running `autogpt-shim start` closes its connection" in said.out
+    assert "keeps no connection" not in said.out and not said.err
 
 
 def test_pause_that_cant_be_written_says_so(
@@ -2175,6 +2179,27 @@ def test_status_doesnt_say_a_legacy_session_is_not_running(
 
     assert "Not running." not in out
     assert "a legacy session's connection is not reported here" in out
+
+
+def test_status_of_a_legacy_session_says_nothing_of_the_persistent_daemons_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With a persistent daemon paused for the same address, `status` of a
+    legacy session said no connection is made until `resume`: its own
+    connection ignores that pause, and `resume` with its settings refuses."""
+    persistent = DaemonState.open(_config(tmp_path))
+    try:
+        persistent.set(CONNECTED, signed_in=True)
+        persistent._put(persistent._payload())
+        local_state.pause(persistent.where)
+        legacy = _run(monkeypatch, capsys, _config(tmp_path, session_id="session-1"), "status")
+        own = _run(monkeypatch, capsys, _config(tmp_path), "status")
+    finally:
+        persistent.close("stopped")
+
+    for said_of_the_daemon in ("Paused:", "Signed in:", "Computer use:"):
+        assert said_of_the_daemon not in legacy, said_of_the_daemon
+        assert said_of_the_daemon in own, said_of_the_daemon
 
 
 @pytest.mark.parametrize("command", ["pause", "resume"])
