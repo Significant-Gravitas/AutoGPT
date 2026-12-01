@@ -1172,7 +1172,7 @@ class ShimDaemon:
         self._ws = ws
         self._session_started_at = now_ts()
         if self._control_mode and self._directory_browser is not None:
-            await self._shutdown_children()
+            await self._stop_the_last_connections_chats()
             self._directory_browser.reset()
             self._connection_id = None
         # Closed to say HELLO again, the last connection refused requests from
@@ -1890,6 +1890,9 @@ class ShimDaemon:
         # finish, so the record and the close come before any wait for it.
         cancelled = self._cancel_dispatch_requests()
         chats = self._stop_chats_at_once()
+        # Said now, as for a close code that ends the connection for good,
+        # and not once the record is written and the work has ended.
+        self._report_the_session_over()
         reason = msg.payload.reason
         new_machine = msg.payload.new_shim_machine_id
         logger.warning(
@@ -2888,6 +2891,20 @@ class ShimDaemon:
 
     async def _shutdown_children(self) -> None:
         await self._close_and_drain_children(self._cancel_children())
+
+    async def _stop_the_last_connections_chats(self) -> None:
+        """Before a new connection says HELLO: stop the chats the last one
+        had, and wait for them. Not while a pause is still closing chats.
+        Those are the only ones there can be then (none starts while paused,
+        and none has started on this connection yet), they are cancelled
+        already, and the pause's own task waits for them, with the chats'
+        lock held so that none starts beside one of them. Waited for here as
+        well, a computer that was resumed said nothing to the platform until
+        the last of them had ended and written its records."""
+        pausing = self._pausing
+        if pausing is not None and not pausing.done():
+            return
+        await self._shutdown_children()
 
     def _cancel_children(self) -> tuple[tuple[str, _ActiveChild, Any], ...]:
         """Cancel every chat, with nothing awaited, for
