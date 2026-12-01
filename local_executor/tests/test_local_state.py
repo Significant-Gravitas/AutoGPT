@@ -290,6 +290,30 @@ async def test_the_file_is_written_when_something_changed_or_the_heartbeat_is_du
     assert _written(tmp_path)["written_at"] == clock.now
 
 
+def test_a_write_windows_refused_for_a_moment_goes_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to replace a file while a reader has it open. A
+    pause or a stop asked for at that instant must not be lost."""
+    replace = os.replace
+    refusals = [PermissionError(13, "a reader has it open")] * (local_state.REPLACE_TRIES - 1)
+
+    def refused_at_first(source: Any, target: Any) -> None:
+        if refusals:
+            raise refusals.pop()
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", refused_at_first)
+    local_state.ask_to_stop(tmp_path, 4321)
+    assert local_state.stop_asked(tmp_path, 4321)
+
+    # One that stays refused is an error, and leaves no file half written.
+    refusals += [PermissionError(13, "still open")] * local_state.REPLACE_TRIES
+    with pytest.raises(PermissionError):
+        local_state.pause(tmp_path)
+    assert not local_state.is_paused(tmp_path) and list(tmp_path.iterdir()) == []
+
+
 def test_a_process_that_ended_is_told_from_one_that_runs() -> None:
     ended = subprocess.Popen([sys.executable, "-c", "pass"])
     ended.wait()

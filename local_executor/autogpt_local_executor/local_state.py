@@ -66,6 +66,8 @@ TICK_SECONDS = 1.0
 # file be: three writes missed.
 HEARTBEAT_SECONDS = 3.0
 STALE_SECONDS = 10.0
+# How often a file is put in place before the write is given up (_write).
+REPLACE_TRIES = 5
 # How long after a chat's last request the computer still counts as in
 # use. A chat's work is many short requests, and a sign that went out
 # between two of them would flicker.
@@ -281,6 +283,14 @@ def _write(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(os.open(temp, flags, 0o600), "wb") as file:
             file.write(data)
+        for _refused in range(REPLACE_TRIES - 1):
+            try:
+                os.replace(temp, path)
+                return
+            except PermissionError:
+                # Windows won't replace a file another process has open,
+                # which a reader here has for the instant a read takes.
+                time.sleep(0.02)
         os.replace(temp, path)
     except BaseException:
         with contextlib.suppress(OSError):
