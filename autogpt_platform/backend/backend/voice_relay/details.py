@@ -1,9 +1,10 @@
-"""The relay's reader of what the person has said, for the ending screens.
+"""The relay's reader of what the person has said, for the call's screen.
 
-A call whose ending shows the person's profile card filling in reads it after
-each of their turns, from the captions so far (live); the post-call job reads
-it once more from the transcript of record for the card the call ends on. Both go through ``onboarding_interview_details``, so the
-prompt and schema are the REST API's too.
+Every call reads it after each of the person's turns, from the captions so
+far, for the profile that fills in while they talk (live); the post-call job
+reads it once more from the transcript of record for the profile the call
+ends on. Both go through ``onboarding_interview_details``, so the prompt and
+schema are the REST API's too.
 """
 
 from typing import Protocol, runtime_checkable
@@ -12,10 +13,6 @@ from google.genai import Client
 
 from backend.copilot.onboarding_interview_details import DetailsRead, extract_details
 from backend.voice_relay.config import DETAILS_MODEL
-
-# The arm whose card fills in while the person talks, and shows the details
-# once the call is over.
-DETAILS_ENDINGS = frozenset({"02-profile-card"})
 
 
 @runtime_checkable

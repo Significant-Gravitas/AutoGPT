@@ -711,9 +711,9 @@ async def test_a_calls_transcript_is_made_from_its_recording_once_it_ends(redis)
         assert await locks.postcall_pending(redis) == [ready["call_id"]]
 
 
-async def test_a_call_carries_the_arm_its_token_named_onto_its_record(redis):
+async def test_a_call_carries_the_ending_its_token_named_onto_its_record(redis):
     call_id = tokens.new_call_id()
-    token = tokens.mint_start(USER, call_id, ending="09-first-task")
+    token = tokens.mint_start(USER, call_id, ending="02-profile-card")
     async with running_relay(redis, FakeVendor([Reply(text="Hi")])) as running:
         ws = await open_socket(running.url)
         await ws.send(json.dumps({"type": "start", "token": token}))
@@ -721,7 +721,7 @@ async def test_a_call_carries_the_arm_its_token_named_onto_its_record(redis):
 
         record = await locks.read_call(redis, call_id)
         assert record is not None
-        assert (record.uid, record.ending) == (USER, "09-first-task")
+        assert (record.uid, record.ending) == (USER, "02-profile-card")
         await ws.send(json.dumps({"type": "hangup"}))
         await read_until(ws, "ended")
 

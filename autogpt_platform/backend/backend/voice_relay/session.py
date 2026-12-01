@@ -49,7 +49,7 @@ binary frame is counted and dropped, and after ``MAX_UNREADABLE_TEXT`` text
 frames the call cannot read the socket is closed (1008). Relay to browser: JSON ``ready``,
 ``user_text``, ``agent_text``, ``interrupted``, ``turn_complete``,
 ``wrap_up``, ``duplex {mode, by}``, ``details {details}`` (what the person
-has said, for an ending whose card fills in as they talk), ``resumed``,
+has said, for the profile that fills in as they talk), ``resumed``,
 ``ended`` and ``pong``. The
 browser has no way to put text into the conversation: the server's notes are
 the server's alone.
@@ -89,7 +89,7 @@ from backend.voice_relay.config import (
     RoomCloseWhy,
     Timing,
 )
-from backend.voice_relay.details import DETAILS_ENDINGS, DetailsReader
+from backend.voice_relay.details import DetailsReader
 from backend.voice_relay.echo import (
     ECHO_NOTE,
     Duplex,
@@ -337,7 +337,6 @@ class Session:
         classifier: ScopeClassifier | None,
         edge: RoomEdge,
         details_reader: DetailsReader | None = None,
-        ending: str | None = None,
         language: str = DEFAULT_CALL_LANGUAGE,
         first_name: str | None = None,
         read_first_name: Callable[[], Awaitable[str | None]] | None = None,
@@ -366,9 +365,9 @@ class Session:
         self.store = store
         self.meter = meter
         self.classifier = classifier
-        # The call's ending arm; one whose card fills in as the person talks
-        # has their details read after each of their turns.
-        self.details_reader = details_reader if ending in DETAILS_ENDINGS else None
+        # Reads the person's details after each of their turns, for the
+        # profile that fills in while they talk.
+        self.details_reader = details_reader
         self._details_task: asyncio.Task | None = None
         self._details_again = False
         # The language the call started in, and how many of Otto's turns came

@@ -6,11 +6,10 @@ key, so the relay trusts the user a token names without ever seeing the
 platform session:
 
 - a start token, minted by the REST API's start route, names one user, one
-  call, the person's arm of the voice ending experiment and the language the
-  call starts in, lives
+  call, the call's ending and the language the call starts in, lives
   ``TOKEN_TTL_S``, and is spent by the first socket that presents it
-  (:func:`spend`). The relay reads no flags: the arm reaches the call's record
-  this way;
+  (:func:`spend`). The relay reads no flags: the ending reaches the call's
+  record this way;
 - a resume ticket, which the relay hands the browser in ``ready``, lets the
   same user re-attach a new socket to the same live call until the call cap
   has passed.
@@ -46,7 +45,7 @@ MIN_KEY_CHARS = 32
 MAX_TOKEN_CHARS = 1_024
 MAX_USER_ID_CHARS = 128
 CALL_ID = re.compile(r"[0-9a-f]{32}")
-# An ending arm is a flag's variant key, such as ``02-profile-card``.
+# An ending is named by a key such as ``02-profile-card``.
 ENDING = re.compile(r"[0-9a-z-]{1,64}")
 
 _START = "start"
@@ -63,7 +62,8 @@ class StartClaims(BaseModel):
     user_id: str
     call_id: str
     expires_at: float
-    # The person's arm of the voice ending experiment; None when not enrolled.
+    # The call's ending, stamped on its record for analysis; None when the
+    # token named none.
     ending: str | None = None
     # The language the call starts in, one of ``CALL_LANGUAGES``.
     language: str = DEFAULT_CALL_LANGUAGE
@@ -102,9 +102,8 @@ def mint_start(
     ttl_s: float = TOKEN_TTL_S,
     now: float | None = None,
 ) -> str:
-    """A start token for *user_id*'s call *call_id*, carrying their arm of
-    the voice ending experiment, *ending*, and the language the call starts
-    in, *language*."""
+    """A start token for *user_id*'s call *call_id*, carrying the call's
+    ending, *ending*, and the language the call starts in, *language*."""
     issued = time.time() if now is None else now
     claims: dict[str, object] = {
         "kind": _START,
@@ -133,7 +132,7 @@ def verify_start(token: object, *, now: float | None = None) -> StartClaims:
     claims = _verify(token, _START, now)
     ending = claims.get("ending")
     if not (isinstance(ending, str) and ENDING.fullmatch(ending)):
-        # An arm this relay cannot read ends the call as an unenrolled one.
+        # An ending this relay cannot read is recorded as none.
         ending = None
     return StartClaims(
         user_id=claims["uid"],

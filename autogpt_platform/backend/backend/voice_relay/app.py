@@ -90,7 +90,7 @@ class RelayDeps(BaseModel):
 
     vendor: VendorConnector
     classifier: ScopeClassifier | None
-    # Reads what the person has said for the ending screens; None reads none.
+    # Reads what the person has said for the call's screen; None reads none.
     details_reader: DetailsReader | None = None
     redis: Callable[[], Awaitable[AsyncRedisClient]]
     # The display name on a user's account, or None.
@@ -425,7 +425,6 @@ async def _start_call(
             ),
             classifier=deps.classifier,
             details_reader=deps.details_reader,
-            ending=claims.ending,
             language=claims.language,
             edge=deps.edge,
             # Read beside the call's opening, not before it.

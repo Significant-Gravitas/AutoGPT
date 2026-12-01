@@ -263,8 +263,8 @@ def keep_frame_locals_out_of_sentry() -> None:
 
 
 class VoiceRelay(AppProcess):
-    # The REST API reads every flag a call needs: who may call, and the voice
-    # ending arm, which the start token carries to the call's record.
+    # The REST API reads every flag a call needs, and names the call's
+    # ending, which the start token carries to the call's record.
     reads_feature_flags = False
 
     def run(self) -> None:

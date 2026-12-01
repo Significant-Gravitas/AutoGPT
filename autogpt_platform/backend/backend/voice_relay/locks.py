@@ -513,8 +513,8 @@ class CallRecord(BaseModel):
     # How long the call took to go live, written only once it did.
     connect_s: float | None = None
     end_reason: str | None = None
-    # The person's arm of the voice ending experiment, read by the start route
-    # and carried in the start token; None for anyone not enrolled.
+    # The call's ending, which the start route names and the start token
+    # carries, for analysis; None on a token that named none.
     ending: str | None = None
     # The language the call started in, carried in the start token; None on
     # a record written before calls had one.

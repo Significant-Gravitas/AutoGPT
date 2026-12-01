@@ -385,9 +385,7 @@ class ReadsDetails:
         )
 
 
-async def test_a_profile_card_call_keeps_the_details_of_its_transcript(
-    rig: Rig,
-):
+async def test_a_call_keeps_the_details_of_its_transcript(rig: Rig):
     pcm, marks = recording_of(answer(), answer())
     call_id = await rig.call(pcm, marks, ending="02-profile-card")
     reader = ReadsDetails()
@@ -427,9 +425,11 @@ async def test_details_are_written_only_while_the_job_holds_its_claim(rig: Rig):
     assert record.transcript_of_record is None
 
 
-async def test_a_call_on_an_arm_this_code_dropped_reads_no_details(rig: Rig):
+async def test_a_call_whose_record_names_no_ending_still_keeps_its_details(
+    rig: Rig,
+):
     pcm, marks = recording_of(answer())
-    call_id = await rig.call(pcm, marks, ending="09-first-task")
+    call_id = await rig.call(pcm, marks, ending=None)
     reader = ReadsDetails()
 
     record = await rig.run(
@@ -438,8 +438,8 @@ async def test_a_call_on_an_arm_this_code_dropped_reads_no_details(rig: Rig):
         pcm=pcm,
     )
 
-    assert reader.seen == []
-    assert record.details is None
+    assert reader.seen == [[("user", SAID[0])]]
+    assert record.details is not None
 
 
 async def test_a_details_read_that_fails_never_holds_the_transcript_back(rig: Rig):

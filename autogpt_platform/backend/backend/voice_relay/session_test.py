@@ -131,7 +131,6 @@ def _session(
     timing: Timing = FAST,
     classifier=None,
     details_reader=None,
-    ending: str | None = None,
     language: str = "en",
     first_name: str | None = None,
     on_end=None,
@@ -163,7 +162,6 @@ def _session(
         ),
         classifier=classifier,
         details_reader=details_reader,
-        ending=ending,
         language=language,
         edge=edge or livekit_edge(FakeMedia()),
         first_name=first_name,
@@ -407,7 +405,7 @@ class ScriptedDetails:
             raise RuntimeError("vendor down")
         said = " ".join(text for who, text in lines if who == "user")
         return DetailsRead(
-            details=InterviewDetails(business=said),
+            details=InterviewDetails(business=said, topics=["work"]),
             tokens_in=500,
             tokens_out=60,
             latency_s=0.0,
@@ -424,12 +422,10 @@ def _two_turn_vendor() -> FakeVendor:
     )
 
 
-async def test_a_profile_card_call_sends_the_persons_details_after_their_turns(redis):
+async def test_a_call_sends_the_persons_details_after_their_turns(redis):
     reader = ScriptedDetails()
     vendor = _two_turn_vendor()
-    call = await open_call(
-        redis, vendor, details_reader=reader, ending="02-profile-card"
-    )
+    call = await open_call(redis, vendor, details_reader=reader)
     await call.ws.wait_for("turn_complete", count=1)
     await call.answer(speech(0.2))
 
@@ -444,24 +440,20 @@ async def test_a_profile_card_call_sends_the_persons_details_after_their_turns(r
     assert any(row.model == DETAILS_MODEL for row in call.rows)
 
 
-async def test_a_call_on_an_arm_this_code_dropped_reads_no_details(redis):
+async def test_the_details_sent_carry_the_topics_the_person_covered(redis):
     reader = ScriptedDetails()
-    call = await open_call(
-        redis, _two_turn_vendor(), details_reader=reader, ending="09-first-task"
-    )
+    call = await open_call(redis, _two_turn_vendor(), details_reader=reader)
     await call.ws.wait_for("turn_complete", count=1)
     await call.answer(speech(0.2))
-    await call.ws.wait_for("turn_complete", count=2)
 
-    assert reader.seen == []
-    assert not [m for m in call.ws.sent if m.get("type") == "details"]
+    sent = await call.ws.wait_for("details")
+
+    assert sent["details"]["topics"] == ["work"]
 
 
 async def test_a_details_read_that_fails_is_dropped_and_the_call_goes_on(redis):
     reader = ScriptedDetails(fails=True)
-    call = await open_call(
-        redis, _two_turn_vendor(), details_reader=reader, ending="02-profile-card"
-    )
+    call = await open_call(redis, _two_turn_vendor(), details_reader=reader)
     await call.ws.wait_for("turn_complete", count=1)
     await call.answer(speech(0.2))
     await call.ws.wait_for("turn_complete", count=2)
