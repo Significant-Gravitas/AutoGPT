@@ -433,15 +433,61 @@ def test_the_plain_dialog_says_which_button_is_which(monkeypatch: pytest.MonkeyP
     assert how & 0x4, "Yes and No"
 
 
+def test_the_task_dialogs_call_is_described_as_it_is_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ctypes refuses a call that is given more arguments than it was told
+    of, before Windows sees it: the four the call takes are the four it is
+    described with. With a stand-in for the library, on any OS."""
+    import ctypes
+    from types import SimpleNamespace
+
+    class Show:
+        argtypes: Any = None
+        restype: Any = None
+
+        def __call__(self, *given: Any) -> int:
+            assert len(given) == len(self.argtypes) == 4
+            config = given[0]._obj
+            assert config.cbSize == ctypes.sizeof(config) and config.cButtons == 2
+            assert (config.pszWindowTitle, config.pszMainInstruction) == (
+                "AutoGPT",
+                "AutoGPT is on this computer",
+            )
+            assert [config.pButtons[place].pszButtonText for place in range(2)] == [
+                "Sign in",
+                "Not now",
+            ]
+            given[1]._obj.value = 101
+            return 0
+
+    show = Show()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda name, **_options: SimpleNamespace(TaskDialogIndirect=show),
+        raising=False,
+    )
+
+    assert WindowsShell()._task_dialog(_asked()) == 101
+    assert show.restype is ctypes.c_long
+
+
 @on_windows
-def test_the_task_dialog_is_called_with_the_arguments_it_takes() -> None:
-    """The call's four arguments, as ctypes is told of them: a call given
-    one too many is refused before Windows sees it. A window nobody
-    answers would hold the test, so the dialog is closed from another
-    thread as soon as it is up."""
+def test_the_task_dialog_is_called_with_the_arguments_it_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real dialog, shown and answered: the call's four arguments as
+    ctypes is told of them (a call given one too many is refused before
+    Windows sees it), and the structure as Windows reads it. A window
+    nobody answers would hold the test, so the second button is pressed
+    from this thread as soon as the dialog is up, and the plain dialog,
+    which is what a refused call falls back to, is not shown at all."""
     import ctypes
 
     shell = WindowsShell()
+    monkeypatch.setattr(shell, "_plain_dialog", lambda asked: "asked in a plain dialog")
     asked = _asked()
     answer: list[Any] = []
     thread = threading.Thread(target=lambda: answer.append(shell.ask(asked)), daemon=True)
@@ -459,6 +505,4 @@ def test_the_task_dialog_is_called_with_the_arguments_it_takes() -> None:
     thread.join(30)
 
     assert not thread.is_alive()
-    # On a desktop that shows it, the second button; where it couldn't be
-    # shown at all, the plain dialog was asked instead and is not waited on.
-    assert answer in (["Not now"], [None])
+    assert answer == ["Not now"]

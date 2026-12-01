@@ -458,6 +458,11 @@ def test_the_update_has_its_entry_only_while_one_waits() -> None:
         ),
         (_facts(_state(STOPPED, why="stopped"), keeping=False), True, "stopped"),
         (_facts(_state(CONNECTED, live=False)), True, "a daemon that died"),
+        (
+            _facts(_state(CONNECTED, busy=True, live=False)),
+            True,
+            "a daemon that died in the middle of a request: its last word is not the state",
+        ),
         (_facts(_state(CONNECTED)), True, "connected, and no chat has used it"),
         (_facts(_state(CONNECTING, why="retrying")), True, "not connected yet"),
         (_facts(_state(PAUSED), paused=True), True, "paused"),

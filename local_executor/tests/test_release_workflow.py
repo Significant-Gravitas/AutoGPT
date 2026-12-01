@@ -1037,8 +1037,13 @@ def test_what_a_run_that_did_not_finish_left_is_replaced(a_release: Release) -> 
     ran = a_release.attach()
 
     assert ran.returncode == 0, ran.stdout + ran.stderr
-    assert "Replacing what a run that did not finish left" in ran.stdout
-    assert a_release.feed in ran.stdout
+    (replaced,) = (
+        line
+        for line in ran.stdout.splitlines()
+        if line.startswith("Replacing what a run that did not finish left")
+    )
+    for name in (*a_release.names[:3], a_release.names[-1], a_release.feed):
+        assert name in replaced
     there = a_release.attached()
     assert {there[name] for name in (*a_release.names, a_release.feed, a_release.sums)} == {
         "this run"
@@ -1263,6 +1268,9 @@ def test_the_windows_build_is_made_into_setup_after_it_was_run() -> None:
     and the files kept. No other OS has an app yet."""
     build = _job(_workflow(STANDALONE), "build")
 
+    # The step that runs the build on Windows is the one for every OS but
+    # Linux, which has a step of its own.
+    assert "      - name: Run the build\n        if: runner.os != 'Linux'\n" in build
     ran = build.index("scripts/check_standalone.py")
     packed = build.index('scripts/pack_windows_setup.py "$ARCHIVE" --out dist/setup')
     proved = build.index('scripts/check_windows_setup.py "$ARCHIVE" --setup dist/setup')
