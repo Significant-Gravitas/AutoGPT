@@ -194,8 +194,8 @@ platform's own deploy is another workflow and is not held up.
 
 - **A fault that passes** (a runner, the network, GitHub): run the
   failed jobs again from the run's page. Attaching is safe to repeat:
-  files that a run left without the list are replaced, and a release
-  that has the list is left as it is.
+  what it does goes by what the release holds
+  ([A second run for a release](#a-second-run-for-a-release)).
 - **Installed Windows apps meanwhile:** the newest release has no feed,
   so each app's look for an update gets a 404, writes one line to its
   log, and looks again some hours later. Nobody is shown anything.
@@ -203,16 +203,23 @@ platform's own deploy is another workflow and is not held up.
   `standalone` jobs run the same build. Once it is merged, attach to the
   release by hand from the fixed branch (next section). Those downloads
   are built from that branch and not from the release's own commit, and
-  still say the release's tag.
+  still say the release's tag. Where the release has its feed already,
+  only the archives come from the fixed branch: the Windows app's files
+  stay the ones the release has
+  ([A second run for a release](#a-second-run-for-a-release)).
 - **`install from the release` fails:** the downloads are on the release
   by then, and the setup card's command installs them. Read the job's
   log. If the build is at fault, take the list off the release, which
-  puts the release back to "no downloads yet" for everyone, and attach
-  again from a fixed branch:
+  puts the release back to "no downloads yet" for the setup card's
+  command, and attach again from a fixed branch:
 
   ```bash
   gh release delete-asset autogpt-platform-beta-v<version> autogpt-shim-SHA256SUMS --repo Significant-Gravitas/AutoGPT
   ```
+
+  That replaces the five archives. Installed Windows apps do not read
+  the list: they have the release's feed all the while, and the next run
+  keeps the Windows app's three files as they are.
 
 ## Attaching to a release by hand
 
@@ -232,13 +239,63 @@ gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT -
 - A release that has `autogpt-shim-SHA256SUMS` already is left as it is:
   the run attaches nothing and says so, so that a download is never
   replaced under someone who is installing it. To replace a release's
-  downloads, delete that file from the release first (the command above),
-  then start the run.
+  archives, delete that file from the release first (the command above),
+  then start the run. The Windows app's files are not replaced that way
+  (next section).
 - Runs for one release go one at a time.
 
 The job runs `scripts/attach_release_downloads.py <tag> --from <folder>`,
 which takes a folder with the five archives, the Windows app's three
 files and the list, and reaches GitHub through `gh`.
+
+## A second run for a release
+
+The files go up in the order they are read in: the archives, Setup and
+the package; then the feed, which an installed Windows app reads first;
+then the list, which the install scripts read first. An installed app
+never reads the list. So from the moment the feed is on a release,
+computers can have updated to the package it names, and an app takes a
+release for newer by its version alone: a second package under the same
+version would never reach them. A run that finds files on the release
+therefore goes by which are there:
+
+| The release holds | What a run does |
+|---|---|
+| `autogpt-shim-SHA256SUMS` | Nothing. The release has its downloads, and none is replaced. |
+| The feed, and no list | Keeps Setup, the package and the feed as the release has them: it fetches the three, holds the package to the SHA-256 and the size the feed gives, and attaches none of its own three. It attaches its five archives, in the place of any that are there, and then a list that gives the release's own three files by their SHA-256 and its archives by theirs. |
+| No feed and no list: nothing of the executor's, or archives, Setup or the package that a run left | Attaches everything it built, in the place of what is there, in the order above. |
+| The feed, with Setup or the package missing, or a package that is not the file the feed names, or a feed that does not list that one package | Stops, says which, and changes nothing. |
+
+- **The job run again by itself** (`Re-run failed jobs`) has the builds
+  of the first try, so what it keeps and what it built are the same
+  files. A whole run again, or one from another branch, builds anew, and
+  no build is the same bytes twice: that is the case the second row is
+  for. Its Windows files are made, proved and then left off the release.
+- **The fourth row is not a state a run leaves.** It means a file was
+  taken off the release, or put there, by hand. The run that attached
+  the feed keeps its three files for seven days as the artifact
+  `local-executor-standalone-windows-x86_64-setup`; a file that went
+  missing can be put back from there (`gh run download`, then
+  `gh release upload` without `--clobber`), and the run started again.
+  Otherwise that version is spent, and the Windows app's next files come
+  with the next release.
+- **To replace the Windows app's files under the same version**, the
+  list and the feed both have to come off the release first, and then
+  every computer that updated from that feed keeps the build it has
+  until the next release. Do it only where no computer can have read the
+  feed: the release was never the newest, say.
+
+  ```bash
+  gh release delete-asset autogpt-platform-beta-v<version> autogpt-shim-SHA256SUMS --repo Significant-Gravitas/AutoGPT
+  gh release delete-asset autogpt-platform-beta-v<version> releases.win-x64.json --repo Significant-Gravitas/AutoGPT
+  ```
+
+- **Setup with no feed is replaced.** Setup goes up before the feed, so a
+  run that stopped between the two leaves a Setup that a person can
+  download by its address, though no installed app is offered anything.
+  The next run puts another build there under the same version. A
+  computer that was set up from the first one keeps that build until the
+  next release, whose higher version it takes like any other.
 
 ## Trying a release's download
 
@@ -294,10 +351,11 @@ macOS has no app yet.
 - **Sizes.** Setup is about 59 MB and the package about 51 MB, beside
   the `.zip`'s 47 MB. A release's files for the executor come to about
   310 MB with them, from about 200 MB.
-- **A second run for a release** follows the rule the archives have: a
-  release with the list is left as it is, so a version an app has updated
-  to is never built again under the same number. Files that a failed run
-  left, the feed among them, are replaced.
+- **A second run for a release** never replaces what an app can have
+  updated to. Once the feed is on a release, Setup, the package and the
+  feed stay as they are, whether or not the list is there yet, and a
+  later run attaches only what is missing beside them
+  ([A second run for a release](#a-second-run-for-a-release)).
 
 `scripts/check_windows_setup.py` opens Setup on the Windows build machine,
 in that machine's own account, after every build. It installs, reads and
@@ -585,9 +643,17 @@ checker) becomes worth the time.
   are the ones the build jobs hashed`** — an archive is not the file its
   build job hashed, or one is missing. Nothing is attached. Run the whole
   workflow again, which builds them afresh.
-- **It fails while attaching** — some archives may be on the release,
+- **It fails while attaching** — some files may be on the release,
   without the list, so the install scripts take nothing from it. Run the
-  failed job again: it replaces them and attaches the list.
+  failed job again: it attaches what is missing and then the list. If the
+  feed went up, the Windows app's files are kept as they are
+  ([A second run for a release](#a-second-run-for-a-release)).
+- **It stops with "Nothing was attached, and nothing on the release was
+  replaced"** — the release has its feed, and Setup, the package and the
+  feed can't be held to each other, or could not be fetched. The message
+  says which. See the fourth row of
+  [A second run for a release](#a-second-run-for-a-release); for a fetch
+  that failed, run the job again.
 - **It says the release has its list already** — an earlier run attached
   the downloads. Nothing was replaced. To replace them, see
   [Attaching to a release by hand](#attaching-to-a-release-by-hand).
