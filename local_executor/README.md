@@ -333,7 +333,9 @@ program or the autostart service, never both:
 
 To go back to the service, turn Start at login off in the menu, quit, and
 run `autogpt-shim install`. Before [updating](#updating), quit the tray
-program: Windows won't replace a folder a program runs from.
+program: Windows won't replace a folder a program runs from. Before
+[removing the shim](#removing-it), turn Start at login off and quit, or
+your sign-in keeps an entry for a program that is gone.
 
 macOS and Linux have no tray program yet: run `autogpt-shim start` there,
 or set up the autostart service.

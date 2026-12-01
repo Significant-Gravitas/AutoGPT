@@ -548,6 +548,19 @@ def test_turning_computer_use_on_asks_once_in_the_docs_words(desk: _Desk) -> Non
     assert allows in app.COMPUTER_USE_TEXT
 
 
+def test_no_dialog_names_a_part_of_the_program() -> None:
+    dialogs = [
+        app.COMPUTER_USE_TITLE,
+        app.COMPUTER_USE_TEXT,
+        app.SIGN_IN_FAILED,
+        app.SIGN_OUT_FAILED,
+        local_state.WHY["setting"],
+    ]
+    parts = ("shim", "daemon", "executor", "cua-driver")
+
+    assert not [text for text in dialogs for part in parts if part in text.lower()]
+
+
 def test_computer_use_is_a_setting_the_daemon_is_started_again_with(desk: _Desk) -> None:
     first = desk.begin()
 

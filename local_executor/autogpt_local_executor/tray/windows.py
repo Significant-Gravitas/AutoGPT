@@ -37,7 +37,9 @@ ICONS = Path(__file__).parent / "icons"
 # Where Windows keeps what an account starts at its sign-in, which Task
 # Manager and Settings list under Startup apps.
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_NAME = NAME
+# The entry's own name there, which no other AutoGPT program takes: the
+# desktop app would write over one named for AutoGPT alone.
+RUN_NAME = "AutoGPT Local PC"
 # The longest tooltip the notification area takes, without its ending NUL.
 TIP_CHARACTERS = 127
 
