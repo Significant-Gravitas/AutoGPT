@@ -1719,6 +1719,30 @@ class ShimDaemon:
             # We somehow got a request before HELLO_ACK; be defensive.
             self._semaphore = asyncio.Semaphore(self.config.max_concurrent)
 
+        if self._paused:
+            # Paused, and this connection not closed yet (_close_for_a_pause
+            # is closing it): this computer's own state already says paused,
+            # and a request served now, a folder listing for the folder
+            # chooser say, would be work done by a computer that says it does
+            # none. Nothing ran, and the answer says so, as for a request
+            # that meets a reconnect. Only the machine's own daemon is ever
+            # paused: a chat's session has no pause of its own, and is
+            # closed by the machine's.
+            logger.info("Refused %s: this computer is paused", type(msg).__name__)
+            response = make_error(
+                msg.id,
+                ErrorCode.SHIM_OVERLOADED,
+                "This computer is paused; nothing runs on it until it is resumed.",
+                details={"reason": "paused"},
+            )
+            response.pending_capacity = 0
+            try:
+                await self._send_frame(ws, response)
+            except Exception:
+                # The connection is on its way out, which is the answer too.
+                logger.debug("The refusal of a paused computer was not sent", exc_info=True)
+            return
+
         if self._detaching or self._reconnecting or self._machine_reconnecting:
             # Being detached for idleness, or reconnecting to say HELLO again:
             # a request started now would be cut off by the stop. Nothing ran,

@@ -40,6 +40,10 @@ from autogpt_local_executor.local_state import (
     State,
 )
 from autogpt_local_executor.protocol import (
+    DirectoryListRequestMessage,
+    DirectoryListRequestPayload,
+    ErrorCode,
+    ErrorMessage,
     FileStatMessage,
     FileStatPayload,
     HelloAckMessage,
@@ -49,6 +53,7 @@ from autogpt_local_executor.protocol import (
     dump_message,
     make_ack,
     now_ts,
+    parse_message,
 )
 from autogpt_local_executor.session_grants import RootBinding
 
@@ -846,6 +851,74 @@ async def test_no_chat_starts_on_a_paused_computer(
         assert dict(machine.daemon._child_sessions) == {}
     finally:
         await machine.daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_arrives_once_the_pause_is_on_is_not_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The state says paused from the moment the pause is on, and the
+    connection takes a while to close. A request that arrived in between,
+    a folder listing for the folder chooser, was served by a computer that
+    said it was doing nothing. After a resume, requests are served again."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    daemon._semaphore = asyncio.Semaphore(4)
+    served: list[str] = []
+    closing, closed = asyncio.Event(), asyncio.Event()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    class _SlowToClose:
+        def __init__(self) -> None:
+            self.sent: list[Any] = []
+
+        async def send(self, raw: str) -> None:
+            self.sent.append(parse_message(raw))
+
+        async def close(self, **_how: Any) -> None:
+            closing.set()
+            await closed.wait()
+
+    def a_folder_listing(request: str) -> str:
+        return dump_message(
+            DirectoryListRequestMessage(
+                id=request, ts=now_ts(), payload=DirectoryListRequestPayload()
+            )
+        )
+
+    monkeypatch.setattr(daemon, "_handle", handle)
+    connection = _SlowToClose()
+    daemon._ws = connection
+    try:
+        await daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await asyncio.wait_for(closing.wait(), timeout=30)
+        assert _written(machine.where)["phase"] == STARTING and daemon._paused
+        await machine.state.tick()
+        assert _written(machine.where)["phase"] == PAUSED
+
+        await daemon._on_frame(connection, a_folder_listing("while-paused"))
+        await daemon._cancel_dispatch_tasks()
+
+        assert served == []
+        [refused] = connection.sent
+        assert isinstance(refused, ErrorMessage) and refused.id == "while-paused"
+        assert refused.payload.code == ErrorCode.SHIM_OVERLOADED
+        assert refused.payload.details == {"reason": "paused"}
+
+        await daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        await daemon._on_frame(connection, a_folder_listing("after-the-resume"))
+        await _until(lambda: served == ["after-the-resume"], "the request was served")
+        await _until(lambda: len(connection.sent) == 2, "and answered")
+        assert connection.sent[1].id == "after-the-resume"
+    finally:
+        closed.set()
+        assert daemon._pausing is not None
+        await asyncio.wait_for(daemon._pausing, timeout=30)
+        await daemon._cancel_dispatch_tasks()
         machine.state.close("stopped")
 
 

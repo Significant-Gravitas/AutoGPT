@@ -359,7 +359,9 @@ writing, and `status` then says `Not running.` whatever the file's last
 phase was. A daemon that stops on purpose writes `stopped` and why first.
 
 Paused, the daemon closes its connection and its chats' and makes no
-connection, and it keeps running. The pause is the file, so it holds
+connection, and it keeps running. From the moment the pause is on, no chat
+starts and a request that still reaches the closing connection is refused
+unserved. The pause is the file, so it holds
 across restarts of the daemon and of whatever asked for it, and taking the
 file away connects the daemon again, whatever started it: a terminal,
 launchd, systemd or the Windows task. A daemon that exited to pause would
