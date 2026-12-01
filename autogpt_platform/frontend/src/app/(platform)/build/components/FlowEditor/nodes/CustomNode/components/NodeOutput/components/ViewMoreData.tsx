@@ -167,6 +167,12 @@ export const ViewMoreData = ({
                                     size="icon-sm"
                                     shape="pill"
                                     tone="base"
+                                    aria-label={
+                                      dataType === "input"
+                                        ? "Copy input"
+                                        : "Copy output"
+                                    }
+                                    withTooltip={false}
                                     onClick={() =>
                                       handleCopy(
                                         `${result.node_exec_id}-${key}`,

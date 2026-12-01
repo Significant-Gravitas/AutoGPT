@@ -73,5 +73,8 @@ describe("node output buttons", () => {
     expect(
       within(dialog).getByRole("button", { name: "Copy execution ID" }),
     ).toBeDefined();
+    expect(
+      within(dialog).getByRole("button", { name: "Copy output" }),
+    ).toBeDefined();
   });
 });
