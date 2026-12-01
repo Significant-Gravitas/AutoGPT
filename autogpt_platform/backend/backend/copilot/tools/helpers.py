@@ -1030,7 +1030,8 @@ def _credential_rejected_response(
         )
     elif status_code is not None:
         refused = (
-            f"{provider_name} rejected the saved credential{named} (HTTP {status_code})"
+            f"{provider_name} rejected the saved credential{named} "
+            f"(HTTP {status_code})"
         )
     elif expired:
         refused = f"The saved {provider_name} credential{named} has expired"
