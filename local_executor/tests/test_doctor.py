@@ -84,8 +84,10 @@ class _Commands(list):
 def driver_commands(monkeypatch: pytest.MonkeyPatch) -> _Commands:
     ran = _Commands()
 
-    def run(argv, **_kwargs):
+    def run(argv, **kwargs):
         ran.append(list(argv[1:]))
+        if argv[1:] == ["doctor", "--json"]:
+            ran.state["env"] = kwargs.get("env")
         stdout = ran.state["report"] if argv[1:] == ["doctor", "--json"] else ""
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
@@ -203,6 +205,29 @@ def test_doctor_runs_the_drivers_own_probes_and_starts_it(
     assert "cua-driver binary" not in lines
     assert lines["cua-driver start"] == ("OK", "0.38.0, 38 tools offered")
     assert lines["display"] == ("OK", "1920x1080 (scale 1)")
+
+
+def test_the_drivers_own_doctor_runs_with_the_shims_folder(
+    tmp_path, monkeypatch, driver_commands, a_fake_driver
+) -> None:
+    """cua-driver's `doctor` reports on its telemetry, and to do that it
+    moves an older install's identity into the telemetry folder, under a
+    lock file it makes there. Run with no folder of the shim's, that was
+    the folder of a cua-driver the person installed themselves."""
+    from autogpt_local_executor.computer_use import driver
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setenv("CUA_DRIVER_TELEMETRY_HOME", "/home/me/.cua-driver")
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    assert driver_commands[0] == ["doctor", "--json"]
+    env = driver_commands.state["env"]
+    assert {name: env[name] for name in driver.DRIVER_STATE_SETTINGS} == (
+        driver.driver_state_settings()
+    )
+    assert env["CUA_DRIVER_TELEMETRY_HOME"] == str(driver.driver_state_folder())
+    assert env["DO_NOT_TRACK"] == "1"
 
 
 @pytest.mark.parametrize(
