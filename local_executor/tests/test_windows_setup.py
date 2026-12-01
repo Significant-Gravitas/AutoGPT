@@ -416,3 +416,69 @@ def test_the_pinned_vpk_is_installed_from_its_own_folder_alone(
     assert "<clear />" in config
     assert re.findall(r'<add key="[^"]+" value="([^"]+)" />', config) == [str(work / "vpk-package")]
     assert [path.name for path in (work / "vpk-package").iterdir()] == ["vpk.9.9.9.nupkg"]
+
+
+# ── The check that opens Setup ───────────────────────────────────────────────
+
+
+@pytest.fixture
+def check(pack: ModuleType) -> ModuleType:
+    return importlib.import_module("check_windows_setup")
+
+
+@pytest.mark.parametrize(
+    ("version", "first", "second"),
+    [
+        ("0.12.1", "0.12.2-check.1", "0.12.2-check.2"),
+        ("0.0.0-dev.41", "0.0.1-check.1", "0.0.1-check.2"),
+    ],
+)
+def test_the_versions_the_check_updates_to_are_above_the_builds_and_no_releases(
+    check: ModuleType, version: str, first: str, second: str
+) -> None:
+    from autogpt_local_executor.tray.updates import newer
+
+    assert (check.later_version(version, 1), check.later_version(version, 2)) == (first, second)
+    assert newer(first, version) and newer(second, first)
+    # Below the release after: no release's version is ever one of these.
+    major, minor, patch = (int(part) for part in first.split("-")[0].split("."))
+    assert newer(f"{major}.{minor}.{patch}", second)
+
+
+def test_the_check_tells_an_install_that_is_not_the_build(check: ModuleType) -> None:
+    build = {"autogpt-tray.exe": "a", "_internal/base_library.zip": "b", "LICENSE": "c"}
+
+    assert check.differences(build, {**build, "sq.version": "velopack's own"}) == []
+    assert check.differences(
+        build, {"autogpt-tray.exe": "changed", "LICENSE": "c", "extra.dll": "d"}
+    ) == [
+        "_internal/base_library.zip is missing",
+        "autogpt-tray.exe is not the build's",
+        "extra.dll was added",
+    ]
+
+
+def test_the_check_reads_the_version_velopack_keeps_in_an_install(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    assert check.installed_version(tmp_path) is None
+    (tmp_path / "current").mkdir()
+    (tmp_path / "current" / "sq.version").write_text(
+        "<package><metadata><id>AutoGPTLocalPC</id><version>0.0.1-check.3</version>"
+        "</metadata></package>",
+        encoding="utf-8",
+    )
+
+    assert check.installed_version(tmp_path) == "0.0.1-check.3"
+
+
+def test_the_check_presses_the_buttons_the_dialog_has(check: ModuleType) -> None:
+    from autogpt_local_executor.tray import model, windows
+
+    asked = model.welcome(signed_in=False, starts_at_login=True)
+
+    assert dict(zip(asked.buttons, windows.button_ids(asked))) == {
+        "Sign in": check.SIGN_IN_BUTTON,
+        "Not now": check.NOT_NOW_BUTTON,
+    }
+    assert check.UPDATE_ENTRY == model.UPDATE_READY

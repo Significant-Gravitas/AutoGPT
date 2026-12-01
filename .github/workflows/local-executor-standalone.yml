@@ -7,6 +7,13 @@ name: Local Executor - Standalone build
 # the machine that made it and, for Linux, in container images that hold no
 # Python (local_executor/scripts/check_standalone.py).
 #
+# The Windows build is also made into the app a person installs: a Setup
+# file, the package an installed app updates itself from and the feed that
+# names the package (local_executor/scripts/pack_windows_setup.py). Setup is
+# then opened on the machine that made it, and the app is updated and
+# removed there (local_executor/scripts/check_windows_setup.py). Linux
+# keeps the command, and macOS has no app yet.
+#
 # This file only builds. The CI workflow calls it for every change to the
 # companion, so a change that breaks the download fails there; the release
 # workflow calls it for each platform release and attaches what it made.
@@ -41,6 +48,16 @@ on:
       windows-x86_64:
         description: "sha256sum's line for the windows-x86_64 archive"
         value: ${{ jobs.build.outputs.windows-x86_64 }}
+      # And the Windows app's three files, the same way.
+      windows-x86_64-setup:
+        description: "sha256sum's line for the Windows Setup"
+        value: ${{ jobs.build.outputs.windows-x86_64-setup }}
+      windows-x86_64-package:
+        description: "sha256sum's line for the package an installed Windows app updates from"
+        value: ${{ jobs.build.outputs.windows-x86_64-package }}
+      windows-x86_64-feed:
+        description: "sha256sum's line for the feed that names that package"
+        value: ${{ jobs.build.outputs.windows-x86_64-feed }}
 
 permissions:
   contents: read
@@ -72,6 +89,9 @@ jobs:
       macos-arm64: ${{ steps.sum.outputs.macos-arm64 }}
       macos-x86_64: ${{ steps.sum.outputs.macos-x86_64 }}
       windows-x86_64: ${{ steps.sum.outputs.windows-x86_64 }}
+      windows-x86_64-setup: ${{ steps.setup-sum.outputs.setup }}
+      windows-x86_64-package: ${{ steps.setup-sum.outputs.package }}
+      windows-x86_64-feed: ${{ steps.setup-sum.outputs.feed }}
     defaults:
       run:
         shell: bash
@@ -159,16 +179,98 @@ jobs:
           fi
           python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}"
 
+      # Windows: the build that was just run, as the app a person installs.
+      # A release's build takes the release's version. Any other is
+      # 0.0.0-dev.<this run's number>, which is below every release's: an
+      # app a release installed is never offered a pull request's build.
+      #
+      # The files are signed only where the repository's variables say how,
+      # and only for a release: any other build runs a pull request's code,
+      # which must not get to sign as this project. No certificate is kept
+      # in the repository.
+      - name: Make the Windows Setup
+        if: runner.os == 'Windows'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS: ${{ inputs.release != '' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS || '' }}
+          AUTOGPT_SHIM_WINDOWS_SIGN_TEMPLATE: ${{ inputs.release != '' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE || '' }}
+          AUTOGPT_SHIM_WINDOWS_TRUSTED_SIGNING_FILE: ${{ inputs.release != '' && vars.LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE || '' }}
+        run: |
+          made_for=(--build-number "$BUILD_NUMBER")
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/pack_windows_setup.py "$ARCHIVE" --out dist/setup "${made_for[@]}"
+
+      # Setup is opened as a person's download is, in this machine's own
+      # account: it installs the app, the app says it is here, updates
+      # itself from folders laid out as releases are, and is removed
+      # through Windows' own list of apps. The account is left as it was.
+      - name: Install, update and remove the app with Setup (Windows)
+        if: runner.os == 'Windows'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          made_for=(--build-number "$BUILD_NUMBER" --keep-next dist/try-an-update)
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_windows_setup.py "$ARCHIVE" --setup dist/setup "${made_for[@]}"
+
       - name: Give the archive's hash to the workflow that called
         id: sum
         env:
           ARCHIVE: ${{ steps.archive.outputs.path }}
         run: echo "$TARGET=$(cat "$ARCHIVE.sha256")" >> "$GITHUB_OUTPUT"
 
+      # The package's name has the version in it, so it is found by its
+      # pattern: one file, or the step stops.
+      - name: Give the hashes of Setup, the package and the feed to the workflow that called
+        id: setup-sum
+        if: runner.os == 'Windows'
+        run: |
+          cd dist/setup
+          packages=(AutoGPTLocalPC-*-win-x64-full.nupkg.sha256)
+          if [ "${#packages[@]}" != 1 ] || [ ! -f "${packages[0]}" ]; then
+            echo "::error::dist/setup does not hold exactly one package."
+            exit 1
+          fi
+          {
+            echo "setup=$(cat AutoGPTLocalPC-win-x64-Setup.exe.sha256)"
+            echo "package=$(cat "${packages[0]}")"
+            echo "feed=$(cat releases.win-x64.json.sha256)"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Keep the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: local-executor-standalone-${{ matrix.target }}
           path: local_executor/dist/autogpt-shim-*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep Setup, the package and the feed (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-standalone-${{ matrix.target }}-setup
+          path: local_executor/dist/setup/*
+          if-no-files-found: error
+          retention-days: 7
+
+      # For trying an update by hand, from a build that is for no release:
+      # a later version of the same build, which the check above made and
+      # the installed app can be pointed at (the update_source setting). It
+      # is never attached to a release.
+      - name: Keep a later version to try an update with (Windows)
+        if: runner.os == 'Windows' && inputs.release == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-try-an-update-${{ matrix.target }}
+          path: local_executor/dist/try-an-update/*
           if-no-files-found: error
           retention-days: 7

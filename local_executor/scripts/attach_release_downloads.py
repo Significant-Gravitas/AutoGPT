@@ -5,18 +5,25 @@
 
 The release workflow runs it once the five builds are made and run
 (.github/workflows/local-executor-release.yml). `dist` holds the five
-archives and `autogpt-shim-SHA256SUMS`, the list of their checksums, and
-nothing else.
+archives, the Windows app's three files (Setup, the package an installed
+app updates from, and the feed that names the package:
+scripts/pack_windows_setup.py) and `autogpt-shim-SHA256SUMS`, the list of
+all eight's checksums, and nothing else.
 
-The archives go up first and the list last. The install scripts read the
-list before anything else, so a release that has the list has every
-archive. That order also makes a second run for the same release safe:
+They go up in three steps: the archives, Setup and the package; then the
+feed; then the list. Each is read first by what uses the files before it:
+an installed Windows app reads the feed and then fetches the package the
+feed names, and the install scripts read the list and then fetch an
+archive. So a release that has the feed has its package, and one that has
+the list has everything. That order also makes a second run for the same
+release safe:
 
 - A release that has the list already has its downloads. It is left as it
   is and nothing is attached, so that a download is never replaced under
-  someone who is installing it.
-- A release with archives and no list is what a run that failed left
-  behind. Its archives are replaced by this run's.
+  someone who is installing it, and a version an app has updated to is
+  never built a second time under the same number.
+- A release with files and no list is what a run that failed left behind.
+  Its files are replaced by this run's.
 
 It reaches GitHub through `gh` alone, and changes nothing of a release but
 the files attached to it: not its title, its notes, or whether it is the
@@ -36,6 +43,7 @@ import sys
 from pathlib import Path
 
 from build_standalone import NAME, RELEASE_TAG, TARGETS, archive_name
+from pack_windows_setup import FEED, SETUP, package_name, version_of_release
 
 # The list of the archives' checksums, as `sha256sum` writes one. Its name
 # says whose it is: a platform release has other files on its page.
@@ -51,16 +59,26 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def downloads(folder: Path) -> list[Path]:
-    """The five archives in `folder`, in the order the build lists its
-    targets. Stops unless the folder holds exactly them and the list of
-    their checksums, and each archive is the file the list says it is."""
-    wanted = [archive_name(target) for target in TARGETS]
+def windows_app(tag: str) -> list[str]:
+    """The Windows app's files for the release `tag`: Setup, whose name is
+    the same for every release, the package, which is named for the
+    release's version, and the feed."""
+    return [SETUP, package_name(version_of_release(tag)), FEED]
+
+
+def downloads(folder: Path, tag: str) -> tuple[list[Path], Path]:
+    """What goes onto the release from `folder`: the five archives, in the
+    order the build lists its targets, then Setup and the package; and the
+    feed, which goes up after them. Stops unless the folder holds exactly
+    these and the list of their checksums, and each is the file the list
+    says it is."""
+    setup, package, feed = windows_app(tag)
+    wanted = [*(archive_name(target) for target in TARGETS), setup, package, feed]
     found = sorted(path.name for path in folder.iterdir())
     if found != sorted([*wanted, SUMS]):
         raise SystemExit(
-            f"{folder} does not hold exactly the five archives and {SUMS}. "
-            f"It holds: {', '.join(found) or 'nothing'}."
+            f"{folder} does not hold exactly the five archives, {setup}, {package}, "
+            f"{feed} and {SUMS}. It holds: {', '.join(found) or 'nothing'}."
         )
     listed: dict[str, str] = {}
     for line in (folder / SUMS).read_text(encoding="ascii").splitlines():
@@ -68,11 +86,14 @@ def downloads(folder: Path) -> list[Path]:
         if match is None or match[2] in listed:
             raise SystemExit(
                 f"{SUMS} has a line that is not one SHA-256, two spaces and one "
-                f"archive's name: {line!r}"
+                f"file's name: {line!r}"
             )
         listed[match[2]] = match[1]
     if sorted(listed) != sorted(wanted):
-        raise SystemExit(f"{SUMS} does not list exactly the five archives: {sorted(listed)}")
+        raise SystemExit(
+            f"{SUMS} does not list exactly the five archives and the Windows app's "
+            f"three files: {sorted(listed)}"
+        )
     for name in wanted:
         actual = sha256(folder / name)
         if actual != listed[name]:
@@ -80,7 +101,7 @@ def downloads(folder: Path) -> list[Path]:
                 f"{name} is not the file {SUMS} lists (it lists {listed[name]}, and the "
                 f"file's SHA-256 is {actual}). Nothing was attached."
             )
-    return [folder / name for name in wanted]
+    return [folder / name for name in wanted if name != feed], folder / feed
 
 
 def gh(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -134,7 +155,7 @@ def attach(tag: str, repository: str, folder: Path) -> bool:
     checksums last. Returns whether anything was attached."""
     if not RELEASE_TAG.fullmatch(tag):
         raise SystemExit(f"{tag!r} is not a release's tag.")
-    archives = downloads(folder)
+    files, feed = downloads(folder, tag)
     there = attached(tag, repository)
     if SUMS in there:
         print(
@@ -142,14 +163,20 @@ def attach(tag: str, repository: str, folder: Path) -> bool:
             "Nothing was attached, and what is there was not replaced."
         )
         return False
-    left = sorted(set(there) & {archive.name for archive in archives})
+    left = sorted(set(there) & {file.name for file in (*files, feed)})
     if left:
         print(f"Replacing what a run that did not finish left on {tag}: {', '.join(left)}.")
-    upload(tag, repository, archives)
+    upload(tag, repository, files)
+    # After the package: an installed Windows app reads the feed first, and
+    # fetches the package it names.
+    upload(tag, repository, [feed])
     # Last: the install scripts read it first, and take it to mean that
     # every archive is there.
     upload(tag, repository, [folder / SUMS])
-    print(f"Attached to {tag}: {', '.join(archive.name for archive in archives)}, then {SUMS}.")
+    print(
+        f"Attached to {tag}: {', '.join(file.name for file in files)}, then {feed.name}, "
+        f"then {SUMS}."
+    )
     return True
 
 
@@ -161,7 +188,7 @@ def main() -> None:
         dest="folder",
         type=Path,
         required=True,
-        help=f"the folder with the five archives and {SUMS}",
+        help=f"the folder with the five archives, the Windows app's files and {SUMS}",
     )
     parser.add_argument(
         "--repository",
