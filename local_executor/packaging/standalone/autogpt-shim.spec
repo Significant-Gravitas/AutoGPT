@@ -30,6 +30,10 @@ hidden = [
     "keyring.backends.chainer",
     "keyring.backends.fail",
     "keyring.backends.null",
+    # TRIAL (SECRT-3823): Velopack's package, which velopack_trial imports
+    # by name, and the compiled module inside it.
+    "velopack",
+    "velopack.velopack",
 ]
 if ON_LINUX:
     hidden += ["keyring.backends.SecretService", "keyring.backends.libsecret", "secretstorage"]

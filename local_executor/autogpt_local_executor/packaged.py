@@ -154,6 +154,13 @@ def main() -> None:
             raise SystemExit(2)
         raise SystemExit(run_helper(arguments[1], arguments[2:]))
     restore_environment_for_children()
+    # TRIAL (SECRT-3823): what Velopack asks of an entry point, and the
+    # trial's own command. Neither is in an install that runs on a Python.
+    from . import velopack_trial
+
+    velopack_trial.startup()
+    if arguments[:1] == [velopack_trial.COMMAND]:
+        raise SystemExit(velopack_trial.main(arguments[1:]))
     from .cli import main as cli_main
 
     cli_main()
@@ -268,6 +275,11 @@ def _self_check() -> int:
     report["keychain"] = _keychain_backend()
     report["keychain_look"] = _keychain_look()
     report["driver"] = _driver()
+    # TRIAL (SECRT-3823): the build holds Velopack's package, and says
+    # whether Velopack installed it.
+    from . import velopack_trial
+
+    report["velopack"] = velopack_trial.describe()
     if sys.platform == "darwin":
         report["macos"] = _macos_frameworks()
     # The shim started again from the restored environment, as the

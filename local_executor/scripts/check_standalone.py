@@ -298,6 +298,13 @@ def check_report(
         )
     if system == "macos":
         expect(report.get("macos") == MACOS_NAMES, f"{where}: it holds the macOS frameworks")
+    # TRIAL (SECRT-3823): Velopack's package loads in the build, and a
+    # build that was unpacked from the archive is not a Velopack install.
+    velopack = report.get("velopack") or {}
+    expect(
+        velopack.get("importable") is True and velopack.get("installed") is False,
+        f"{where}: it holds Velopack's package, and Velopack did not install it ({velopack})",
+    )
     driver = report.get("driver") or {}
     expect(
         driver.get("inside") is True and driver.get("runnable") is True,

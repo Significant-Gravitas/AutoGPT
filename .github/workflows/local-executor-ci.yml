@@ -277,3 +277,82 @@ jobs:
           $found = @(Invoke-ScriptAnalyzer -Path install.ps1 -Severity Warning, Error -ExcludeRule PSAvoidUsingWriteHost)
           $found | Format-List RuleName, Severity, Line, Message
           if ($found.Count -gt 0) { exit 1 }
+
+  # TRIAL (SECRT-3823), not for merging: whether Velopack (velopack.io) can
+  # install and update the standalone build. Started by hand only. Each job
+  # makes the build twice, with one line of the program changed between the
+  # two, packages both with Velopack's `vpk`, then installs the first on the
+  # runner and updates it to the second
+  # (local_executor/scripts/velopack_trial.py). Everything vpk made and what
+  # was seen is kept as the run's artifact, for a real desktop to try.
+  velopack-trial:
+    name: velopack trial (${{ matrix.target }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x86_64
+            runner: windows-2025
+            archive: autogpt-shim-windows-x86_64.zip
+          - target: macos-arm64
+            runner: macos-15
+            archive: autogpt-shim-macos-arm64.tar.gz
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+            archive: autogpt-shim-linux-x86_64.tar.gz
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+            archive: autogpt-shim-linux-aarch64.tar.gz
+    env:
+      ARCHIVE: ${{ matrix.archive }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv, held to its hash
+        run: python -m pip install --require-hashes -r packaging/standalone/tools.txt
+
+      # The driver's libraries, as the standalone job installs them, and
+      # what vpk asks for to make an AppImage.
+      - name: Install what the build's check and vpk need (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libx11-6 libxi6 libxkbcommon0 squashfs-tools
+
+      # Twice, the second time with one line of the program changed. The
+      # first is held to the standalone build's own check, with Velopack's
+      # package inside it.
+      - name: Build two versions, and check the first
+        run: python scripts/velopack_trial.py build --out dist-trial
+
+      - name: Package both versions with vpk
+        run: python scripts/velopack_trial.py pack --v1 "dist-trial/v1/$ARCHIVE" --v2 "dist-trial/v2/$ARCHIVE" --out "$RUNNER_TEMP/velopack-trial"
+
+      - name: Install version 1, update it to version 2, remove it
+        run: python scripts/velopack_trial.py prove --out "$RUNNER_TEMP/velopack-trial"
+
+      - name: Keep everything vpk made, and what was seen
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: velopack-trial-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/velopack-trial/v1
+            ${{ runner.temp }}/velopack-trial/feed
+            ${{ runner.temp }}/velopack-trial/logs
+            ${{ runner.temp }}/velopack-trial/report-*.md
+          if-no-files-found: warn
+          retention-days: 14

@@ -291,10 +291,16 @@ MACOS_FRAMEWORKS = (
 )
 
 
+# TRIAL (SECRT-3823): Velopack's package is in the build without being a
+# requirement of the package itself, so its licence is asked for by name.
+# Its wheel ships none: the text is under notices/, from Velopack's source.
+TRIAL_PACKAGES = ("velopack",)
+
+
 def describe(python: Path) -> dict:
     import json
 
-    extra = MACOS_FRAMEWORKS if sys.platform == "darwin" else ()
+    extra = (*TRIAL_PACKAGES, *(MACOS_FRAMEWORKS if sys.platform == "darwin" else ()))
     answer = subprocess.run(
         [str(python), "-I", "-c", _DESCRIBE, *extra], check=True, capture_output=True, text=True
     )

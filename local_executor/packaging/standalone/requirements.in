@@ -29,3 +29,9 @@ hatchling==1.33.0
 pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'
 pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'
 pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'
+
+# TRIAL (SECRT-3823): Velopack's Python package, which checks a source for
+# an update, downloads it and hands it to Velopack's updater. It is a
+# compiled module (abi3) with wheels for all five targets. Not a decision:
+# the trial asks whether Velopack can install and update this program.
+velopack==1.2.161
