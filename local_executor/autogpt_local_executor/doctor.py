@@ -242,7 +242,13 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
                 blocking=True,
             )
         ]
-    out = _driver_doctor(binary)
+    # cua-driver's own `doctor` is not run on macOS. There it also tidies up
+    # after older installs of cua-driver: it unloads and deletes the updater
+    # a cua-driver the person installed themselves may still be using (a
+    # LaunchAgent and a script), and no setting turns that off. The driver
+    # is asked its version instead, and the start below and the checks after
+    # it give the screen and the permissions.
+    out = _driver_by_its_version(binary) if plat == "darwin" else _driver_doctor(binary)
     if any(check.blocking for check in out):
         return out
     if plat == "linux":
@@ -258,6 +264,52 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
     if plat == "windows":
         out.append(_check_windows_elevation())
     return out
+
+
+def _another_version(binary: Path, version: str) -> CheckResult:
+    """What doctor says of a cua-driver that isn't the release the shim
+    works with, however its version was asked."""
+    return CheckResult(
+        "FAIL",
+        "cua-driver",
+        f"{binary} is {version or 'an unknown version'}; this shim works with "
+        f"cua-driver {REVIEWED_DRIVER_VERSION}",
+        blocking=True,
+    )
+
+
+def _driver_by_its_version(binary: Path) -> list[CheckResult]:
+    """Which cua-driver this is, from what `--version` prints: asking that
+    changes nothing on the computer, which the driver's `doctor` on macOS
+    does (_check_computer_use)."""
+    ensure_executable(binary)
+    try:
+        completed = subprocess.run(
+            [str(binary), "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=DRIVER_COMMAND_SECONDS,
+            env=driver_environment(None),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", True)]
+    # It prints its name and then its version.
+    words = completed.stdout.split()
+    version = words[-1] if completed.returncode == 0 and words else ""
+    if not same_minor(version):
+        return [_another_version(binary, version)]
+    return [
+        CheckResult("OK", "cua-driver", f"{version} at {binary}"),
+        CheckResult(
+            "INFO",
+            "cua-driver probes",
+            "cua-driver's own doctor is not run on macOS: it removes an older "
+            "cua-driver's updater (docs/CUA_DRIVER.md)",
+        ),
+    ]
 
 
 def _driver_doctor(binary: Path) -> list[CheckResult]:
@@ -286,15 +338,7 @@ def _driver_doctor(binary: Path) -> list[CheckResult]:
     build = report.get("build")
     version = str(build.get("version") or "") if isinstance(build, dict) else ""
     if not same_minor(version):
-        return [
-            CheckResult(
-                "FAIL",
-                "cua-driver",
-                f"{binary} is {version or 'an unknown version'}; this shim works with "
-                f"cua-driver {REVIEWED_DRIVER_VERSION}",
-                blocking=True,
-            )
-        ]
+        return [_another_version(binary, version)]
     out = [CheckResult("OK", "cua-driver", f"{version} at {binary}")]
     probes = report.get("probes") or []
     readable = (
