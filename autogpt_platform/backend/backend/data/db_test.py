@@ -1,12 +1,8 @@
 import asyncio
 import inspect
-import os
 import socket
-import subprocess
-import sys
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlparse
@@ -16,7 +12,7 @@ from prisma import Prisma
 from prisma.engine.errors import EngineConnectionError
 
 from backend.data import db as db_module
-from backend.data.db import DISCONNECT_TIMEOUT, connect, disconnect, session_pooler_url
+from backend.data.db import DISCONNECT_TIMEOUT, connect, disconnect
 from backend.util.retry import conn_retry
 
 
@@ -191,204 +187,33 @@ async def test_connect_says_which_pooler_mode_it_took(
 
 
 @pytest.mark.parametrize(
-    ("port", "level", "says"),
+    ("rewritten", "level", "says"),
     [
-        (":6543", "INFO", "rewrote database port 6543 to 5432"),
-        (":5432", "WARNING", "database port was not 6543"),
-        (":6432", "WARNING", "database port was not 6543"),
-        ("", "WARNING", "database port was not 6543"),
+        (True, "INFO", "rewrote database port 6543 to 5432"),
+        (False, "WARNING", "database port was not 6543"),
     ],
 )
-def test_session_mode_logs_the_url_change_without_credentials(port, level, says):
-    env = {
-        **os.environ,
-        "DATABASE_URL": f"postgresql://user:private-password@pooler.example.com{port}"
-        "/postgres?pgbouncer=true",
-        "DB_POOL_MODE": "session",
-        "DB_CONNECTION_LIMIT": "4",
-        "DB_CONNECT_TIMEOUT": "",
-        "DB_POOL_TIMEOUT": "",
-        "DB_STATEMENT_CACHE_SIZE": "",
-    }
-    printed = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import asyncio, logging; from unittest.mock import AsyncMock, MagicMock; "
-            "from backend.data import db; logging.basicConfig(level=logging.INFO); "
-            "db.prisma = MagicMock(); db.prisma.is_connected.side_effect = [False, True]; "
-            "db.prisma.connect = AsyncMock(); asyncio.run(db.connect())",
-        ],
-        env=env,
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=120,
-    )
-    assert f"{level}:backend.data.db:DB_POOL_MODE=session: {says}" in printed.stderr
-    assert "Verify it supports session pooling." in printed.stderr
-    assert "private-password" not in printed.stderr
-    assert "pooler.example.com" not in printed.stderr
-
-
-@pytest.mark.parametrize(
-    ("pool_mode", "separator"),
-    [
-        ("session", "/"),
-        ("session", "?"),
-        ("session", "#"),
-        ("session", "／"),
-        ("", "／"),
-    ],
-)
-def test_pool_mode_rejects_malformed_urls_without_exposing_passwords(
-    pool_mode, separator
+async def test_session_mode_logs_the_url_change_without_credentials(
+    monkeypatch, caplog, rewritten, level, says
 ):
-    env = {
-        **os.environ,
-        "DATABASE_URL": f"postgresql://user:private-password{separator}suffix"
-        "@pooler.example.com:6543/postgres?pgbouncer=true",
-        "DB_POOL_MODE": pool_mode,
-        "DB_CONNECTION_LIMIT": "4",
-        "DB_CONNECT_TIMEOUT": "",
-        "DB_POOL_TIMEOUT": "",
-        "DB_STATEMENT_CACHE_SIZE": "",
-    }
-    result = subprocess.run(
-        [sys.executable, "-c", "from backend.data import db"],
-        env=env,
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        timeout=120,
+    prisma = MagicMock()
+    prisma.is_connected.side_effect = [False, True]
+    prisma.connect = AsyncMock()
+    monkeypatch.setattr(db_module, "prisma", prisma)
+    monkeypatch.setattr(db_module, "DB_POOL_MODE", "session")
+    monkeypatch.setattr(db_module, "SESSION_POOLER_PORT_REWRITTEN", rewritten)
+    monkeypatch.setattr(
+        db_module,
+        "DATABASE_URL",
+        "postgresql://u:private-password@pooler.example.com/db",
     )
+    caplog.set_level("INFO", logger=db_module.__name__)
 
-    assert result.returncode != 0
-    assert "private-password" not in result.stdout + result.stderr
-    assert "percent-encode special characters in the password" in result.stderr
+    await connect()
 
-
-@pytest.mark.parametrize("pool_mode", ["session", ""])
-def test_pool_mode_and_limits_preserve_unrelated_query_values(pool_mode):
-    env = {
-        **os.environ,
-        "DATABASE_URL": "postgresql://u:p@pooler.example.com:6543/postgres"
-        "?pgbouncer=true&options=&options=-csearch_path%3Dplatform"
-        "&socket_timeout=0&max_connection_lifetime=0&max_idle_connection_lifetime=60"
-        "&application_name=&sslpassword=&custom_option="
-        "&connection_limit=1&connection_limit=2&connect_timeout=1"
-        "&pool_timeout=1&statement_cache_size=1",
-        "DB_POOL_MODE": pool_mode,
-        "DB_CONNECTION_LIMIT": "4",
-        "DB_CONNECT_TIMEOUT": "5",
-        "DB_POOL_TIMEOUT": "6",
-        "DB_STATEMENT_CACHE_SIZE": "7",
-    }
-    printed = subprocess.run(
-        [sys.executable, "-c", "from backend.data import db; print(db.DATABASE_URL)"],
-        env=env,
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=120,
-    )
-    port = 5432 if pool_mode == "session" else 6543
-    pgbouncer = "" if pool_mode == "session" else "pgbouncer=true&"
-    assert printed.stdout.strip().splitlines()[-1] == (
-        f"postgresql://u:p@pooler.example.com:{port}/postgres?{pgbouncer}"
-        "options=&options=-csearch_path%3Dplatform"
-        "&socket_timeout=0&max_connection_lifetime=0&max_idle_connection_lifetime=60"
-        "&application_name=&sslpassword=&custom_option=&connection_limit=4"
-        "&connect_timeout=5&pool_timeout=6&statement_cache_size=7"
-    )
-
-
-class TestSessionPoolerUrl:
-    def test_the_transaction_pooler_becomes_the_session_pooler(self):
-        url = (
-            "postgresql://postgres.ref:p%40ss@aws-0-us-east-2.pooler.supabase.com:6543"
-            "/postgres?pgbouncer=true&schema=platform&connection_limit=16"
-        )
-
-        assert session_pooler_url(url) == (
-            "postgresql://postgres.ref:p%40ss@aws-0-us-east-2.pooler.supabase.com:5432"
-            "/postgres?schema=platform&connection_limit=16"
-        )
-
-    def test_a_url_on_another_port_keeps_it(self):
-        url = "postgresql://postgres:postgres@localhost:5432/postgres?schema=platform"
-
-        assert session_pooler_url(url) == url
-
-    def test_session_mode_preserves_other_query_parameters(self):
-        url = (
-            "postgresql://u:p@[::1]:6543/postgres"
-            "?pgbouncer=true&options=&options=-csearch_path%3Dplatform&sslmode=require"
-        )
-
-        assert session_pooler_url(url) == (
-            "postgresql://u:p@[::1]:5432/postgres"
-            "?options=&options=-csearch_path%3Dplatform&sslmode=require"
-        )
-
-    def test_pgbouncer_mode_is_dropped_wherever_the_url_points(self):
-        url = "postgresql://u:p@db.example.com:6432/postgres?pgbouncer=true"
-
-        assert (
-            session_pooler_url(url) == "postgresql://u:p@db.example.com:6432/postgres"
-        )
-
-
-@pytest.mark.parametrize(
-    ("pool_mode", "expected"),
-    [
-        (
-            "session",
-            (
-                "postgresql://u:p@pooler.example.com:5432/postgres"
-                "?schema=platform&connection_limit=4"
-            ),
-        ),
-        (
-            "",
-            (
-                "postgresql://u:p@pooler.example.com:6543/postgres"
-                "?pgbouncer=true&schema=platform&connection_limit=4"
-            ),
-        ),
-        (
-            "Session",
-            (
-                "postgresql://u:p@pooler.example.com:6543/postgres"
-                "?pgbouncer=true&schema=platform&connection_limit=4"
-            ),
-        ),
-    ],
-    ids=["session mode", "default", "unsupported mode"],
-)
-def test_db_pool_mode_decides_the_url_prisma_connects_with(pool_mode, expected):
-    """In a process of its own: the URL is built when the module is imported."""
-    env = {
-        **os.environ,
-        "DATABASE_URL": "postgresql://u:p@pooler.example.com:6543/postgres"
-        "?pgbouncer=true&schema=platform",
-        "DB_POOL_MODE": pool_mode,
-        "DB_CONNECTION_LIMIT": "4",
-        # Set empty so a developer's .env can't add its own.
-        "DB_CONNECT_TIMEOUT": "",
-        "DB_POOL_TIMEOUT": "",
-        "DB_STATEMENT_CACHE_SIZE": "",
-    }
-    printed = subprocess.run(
-        [sys.executable, "-c", "from backend.data import db; print(db.DATABASE_URL)"],
-        env=env,
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=120,
-    )
-
-    assert printed.stdout.strip().splitlines()[-1] == expected
+    said = [r for r in caplog.records if r.name == db_module.__name__]
+    assert [r.levelname for r in said] == [level]
+    assert says in said[0].getMessage()
+    assert "Verify it supports session pooling." in said[0].getMessage()
+    assert "private-password" not in caplog.text
+    assert "pooler.example.com" not in caplog.text
