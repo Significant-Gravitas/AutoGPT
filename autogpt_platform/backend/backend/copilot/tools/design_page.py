@@ -237,7 +237,7 @@ def catalogue() -> dict[str, Any]:
             "section on the page.",
             "'cards' holds fixed content you write; everything else is read live.",
             "collection_table and collection_numbers show one of the user's "
-            "collections (the collections tool lists them): source "
+            "collections (the collection tool lists them): source "
             "{type: 'collection', id}, naming its fields exactly.",
             "Lead with what the user checks most: the result or number they asked "
             "about, then what they act on.",

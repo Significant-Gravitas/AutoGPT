@@ -38,7 +38,7 @@ EAGER_CORE: frozenset[str] = frozenset(
         "design_page",
         # Otto keeps a list when the user mentions one in passing, so it must
         # know the tool is there without searching for it.
-        "collections",
+        "collection",
         "web_search",
         "web_fetch",
         # The three go together: read and write take a file id or path that
