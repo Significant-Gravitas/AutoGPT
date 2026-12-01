@@ -56,7 +56,12 @@ async def get_oauth_apps(
     return await list_oauth_apps(page=page, page_size=page_size, search=search)
 
 
-@router.post("/apps", summary="Register OAuth app", status_code=201)
+@router.post(
+    "/apps",
+    summary="Register OAuth app",
+    status_code=201,
+    responses={409: {"description": "The client ID is already taken"}},
+)
 async def post_oauth_app(
     request: CreateOAuthAppRequest,
     admin: AuthUser = Security(requires_admin_user),
@@ -72,7 +77,11 @@ async def post_oauth_app(
     return app
 
 
-@router.patch("/apps/{app_id}", summary="Update OAuth app")
+@router.patch(
+    "/apps/{app_id}",
+    summary="Update OAuth app",
+    responses={404: {"description": "No app with this ID"}},
+)
 async def patch_oauth_app(
     app_id: str,
     request: UpdateOAuthAppRequest,
@@ -88,7 +97,12 @@ async def patch_oauth_app(
     return app
 
 
-@router.delete("/apps/{app_id}", summary="Delete OAuth app", status_code=204)
+@router.delete(
+    "/apps/{app_id}",
+    summary="Delete OAuth app",
+    status_code=204,
+    responses={404: {"description": "No app with this ID"}},
+)
 async def remove_oauth_app(
     app_id: str,
     admin: AuthUser = Security(requires_admin_user),
