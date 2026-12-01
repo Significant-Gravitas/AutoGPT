@@ -1,0 +1,122 @@
+"""How a deployment's row for the executor's OAuth app is held to the one
+definition in ``oauth_app``."""
+
+from datetime import UTC, datetime
+
+import pytest
+from prisma.enums import APIKeyPermission
+from prisma.models import OAuthApplication
+
+from .oauth_app import (
+    GRANT_TYPES,
+    REDIRECT_URIS,
+    SCOPES,
+    RegistrationCheck,
+    compare_registration,
+)
+
+CLIENT_ID = "autogpt-local-executor"
+
+
+def _row(**changes) -> OAuthApplication:
+    fields = {
+        "id": "app-1",
+        "createdAt": datetime(2026, 12, 1, tzinfo=UTC),
+        "updatedAt": datetime(2026, 12, 1, tzinfo=UTC),
+        "name": "AutoGPT Local Executor",
+        "description": None,
+        "logoUrl": None,
+        "clientId": CLIENT_ID,
+        "clientSecret": "hash",
+        "clientSecretSalt": "salt",
+        "redirectUris": list(REDIRECT_URIS),
+        "grantTypes": list(GRANT_TYPES),
+        "scopes": list(SCOPES),
+        "ownerId": "admin-1",
+        "isActive": True,
+        "isPublic": True,
+    }
+    return OAuthApplication.model_validate(fields | changes)
+
+
+def test_no_row_is_not_registered():
+    assert compare_registration(CLIENT_ID, None) == RegistrationCheck(
+        client_id=CLIENT_ID, registered=False, problems=["it is not registered"]
+    )
+
+
+def test_the_defined_row_has_no_problems_or_notes():
+    assert compare_registration(CLIENT_ID, _row()) == RegistrationCheck(
+        client_id=CLIENT_ID, registered=True
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "http://localhost:50000/callback",
+        "http://127.0.0.1:50000/callback",
+        "http://[::1]:50000/callback",
+    ],
+)
+def test_an_operators_extra_port_on_the_computer_is_neither_problem_nor_note(
+    extra: str,
+):
+    row = _row(redirectUris=[*REDIRECT_URIS, extra])
+    assert compare_registration(CLIENT_ID, row) == RegistrationCheck(
+        client_id=CLIENT_ID, registered=True
+    )
+
+
+def test_a_callback_on_another_machine_is_a_note_not_a_problem():
+    row = _row(redirectUris=[*REDIRECT_URIS, "https://example.com/callback"])
+
+    check = compare_registration(CLIENT_ID, row)
+
+    assert check.problems == []
+    assert check.notes == [
+        "it also sends a sign-in to https://example.com/callback, which is "
+        "not on the computer signing in"
+    ]
+
+
+@pytest.mark.parametrize(
+    "changes, problem",
+    [
+        ({"isActive": False}, "it is turned off (isActive is false)"),
+        (
+            {"isPublic": False},
+            "it is registered as a confidential client, and the executor has "
+            "no secret to send (isPublic is false)",
+        ),
+        (
+            {"scopes": [APIKeyPermission.READ_GRAPH]},
+            "it may not request CONNECT_LOCAL_EXECUTOR",
+        ),
+        (
+            {"grantTypes": ["authorization_code"]},
+            "it lacks the grant type refresh_token",
+        ),
+        (
+            {"redirectUris": REDIRECT_URIS[:-2]},
+            "it does not accept the executor's callback on port 41909, 41910 "
+            "(http://localhost:<port>/callback)",
+        ),
+    ],
+)
+def test_each_problem_that_stops_sign_in_is_named(changes: dict, problem: str):
+    check = compare_registration(CLIENT_ID, _row(**changes))
+
+    assert check.registered
+    assert check.problems == [problem]
+
+
+def test_an_extra_scope_is_a_note_not_a_problem():
+    row = _row(scopes=[*SCOPES, APIKeyPermission.EXECUTE_GRAPH])
+
+    check = compare_registration(CLIENT_ID, row)
+
+    assert check.problems == []
+    assert check.notes == [
+        "it may also request EXECUTE_GRAPH, which the executor never asks for"
+    ]

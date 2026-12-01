@@ -1,0 +1,151 @@
+"""The Local PC executor's OAuth app: what a deployment has to hold for
+`autogpt-shim auth` to sign a computer in.
+
+The executor is the public OAuth client named by
+``ChatConfig.local_pc_executor_oauth_client_id``. Each deployment registers
+it in its own database: an admin through ``POST /api/oauth/admin/local-executor``
+on a real deployment, and the preview seed (``seed-preview-marketplace``) on a
+preview. Both write the row defined here, and
+``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
+"""
+
+import secrets
+import uuid
+from typing import Literal
+from urllib.parse import urlsplit
+
+from autogpt_libs.api_key.keysmith import APIKeySmith
+from prisma.enums import APIKeyPermission
+from prisma.models import OAuthApplication
+from pydantic import BaseModel, Field
+
+from backend.copilot.config import ChatConfig
+
+APP_NAME = "AutoGPT Local Executor"
+APP_DESCRIPTION = (
+    "The Local PC companion (autogpt-shim), which links a computer to AutoGPT."
+)
+# `autogpt-shim auth` listens on the first free port of these.
+CALLBACK_PORTS = range(41899, 41911)
+REDIRECT_URIS = [f"http://localhost:{port}/callback" for port in CALLBACK_PORTS]
+GRANT_TYPES = ["authorization_code", "refresh_token"]
+SCOPES = [APIKeyPermission.CONNECT_LOCAL_EXECUTOR]
+# Where a browser on the computer signing in reaches that computer.
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+class RegistrationCheck(BaseModel):
+    """How a deployment's row for the executor's app compares with the one
+    defined here."""
+
+    client_id: str
+    registered: bool = Field(description="Whether the deployment holds a row at all.")
+    problems: list[str] = Field(
+        default_factory=list,
+        description="What stops `autogpt-shim auth`; empty when it can sign in.",
+    )
+    notes: list[str] = Field(
+        default_factory=list,
+        description="What differs from the definition without stopping sign-in.",
+    )
+
+
+async def ensure_local_executor_oauth_app(
+    owner_id: str,
+) -> Literal["created", "existing"]:
+    """Register the executor's public OAuth app unless one with its client
+    id exists: "created", or "existing" for one left as it is."""
+    client_id = ChatConfig().local_pc_executor_oauth_client_id
+    app_id = str(uuid.uuid4())
+    # A public client never presents a secret; the columns hold a random
+    # placeholder, as oauth-tool writes for one.
+    secret_hash, secret_salt = APIKeySmith().hash_key(
+        f"agpt_secret_{secrets.token_urlsafe(32)}"
+    )
+    app = await OAuthApplication.prisma().upsert(
+        where={"clientId": client_id},
+        data={
+            "create": {
+                "id": app_id,
+                "name": APP_NAME,
+                "description": APP_DESCRIPTION,
+                "clientId": client_id,
+                "clientSecret": secret_hash,
+                "clientSecretSalt": secret_salt,
+                "redirectUris": REDIRECT_URIS,
+                "grantTypes": GRANT_TYPES,
+                "scopes": SCOPES,
+                "ownerId": owner_id,
+                "isActive": True,
+                "isPublic": True,
+            },
+            "update": {},
+        },
+    )
+    return "created" if app.id == app_id else "existing"
+
+
+async def check_local_executor_oauth_app() -> RegistrationCheck:
+    """Read this deployment's row for the executor's app and say what in it
+    stops a computer signing in. Changes nothing."""
+    client_id = ChatConfig().local_pc_executor_oauth_client_id
+    app = await OAuthApplication.prisma().find_unique(where={"clientId": client_id})
+    return compare_registration(client_id, app)
+
+
+def compare_registration(
+    client_id: str, app: OAuthApplication | None
+) -> RegistrationCheck:
+    if app is None:
+        return RegistrationCheck(
+            client_id=client_id, registered=False, problems=["it is not registered"]
+        )
+    check = RegistrationCheck(client_id=client_id, registered=True)
+    if not app.isActive:
+        check.problems.append("it is turned off (isActive is false)")
+    if not app.isPublic:
+        check.problems.append(
+            "it is registered as a confidential client, and the executor has "
+            "no secret to send (isPublic is false)"
+        )
+    missing_scopes = [s.value for s in SCOPES if s not in app.scopes]
+    if missing_scopes:
+        check.problems.append(f"it may not request {', '.join(missing_scopes)}")
+    missing_grants = [g for g in GRANT_TYPES if g not in app.grantTypes]
+    if missing_grants:
+        check.problems.append(f"it lacks the grant type {', '.join(missing_grants)}")
+    missing_ports = [
+        str(port)
+        for port, uri in zip(CALLBACK_PORTS, REDIRECT_URIS)
+        if uri not in app.redirectUris
+    ]
+    if missing_ports:
+        check.problems.append(
+            "it does not accept the executor's callback on port "
+            f"{', '.join(missing_ports)} (http://localhost:<port>/callback)"
+        )
+    # The client has no secret, so any program on a computer can present its
+    # id: what it may be granted should stay at what the executor needs.
+    # Prisma stores enum values, so a row's scopes are plain strings.
+    extra_scopes = [str(s) for s in app.scopes if s not in SCOPES]
+    if extra_scopes:
+        check.notes.append(
+            "it may also request "
+            f"{', '.join(extra_scopes)}, which the executor never asks for"
+        )
+    # The executor only ever listens on the computer it runs on, so a callback
+    # anywhere else hands a sign-in for this client to another machine.
+    elsewhere = [uri for uri in app.redirectUris if not _is_loopback(uri)]
+    if elsewhere:
+        check.notes.append(
+            "it also sends a sign-in to "
+            f"{', '.join(elsewhere)}, which is not on the computer signing in"
+        )
+    return check
+
+
+def _is_loopback(redirect_uri: str) -> bool:
+    try:
+        return urlsplit(redirect_uri).hostname in LOOPBACK_HOSTS
+    except ValueError:
+        return False
