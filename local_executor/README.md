@@ -209,8 +209,11 @@ way, so that `autogpt-shim` names one install.
 you won't use the shim here again, while the shim is still installed. It
 signs out of the one AutoGPT its settings name. So run it once for each
 AutoGPT this computer signed in to, with the settings that sign-in was made
-with (the same `--platform-url` and `--platform-oauth-url`, or the same
-`--config`), and look for `Tokens revoked.` each time.
+with, which go before the command (`autogpt-shim --platform-url <address>
+revoke`, with the same `--platform-oauth-url` if one was given, or
+`autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
+time: where no sign-in is kept for those settings, it says that nothing was
+revoked.
 
 `autogpt-shim uninstall` stops the autostart service and removes its entry,
 if you set one up. Stop a shim you started yourself as well. Then remove the
@@ -267,7 +270,8 @@ entries: `autogpt-local-executor`, and one or more whose names end with
 `@autogpt-local-executor`. Which of them holds a sign-in changes as the
 shim writes to them, so delete every one:
 `cmdkey /list | findstr autogpt-local-executor` shows them, and
-`cmdkey /delete:<name>` removes each.
+`cmdkey /delete:<name>` removes each, `<name>` being what follows
+`target=` in its line.
 
 Deleting a sign-in from the keychain removes this computer's copy of it
 and nothing else: AutoGPT goes on accepting it until it runs out, and
