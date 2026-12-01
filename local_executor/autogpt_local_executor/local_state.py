@@ -147,7 +147,11 @@ def describe(state: State | None, now: float | None = None) -> str:
     if state.phase == CONNECTED:
         if state.in_use(now):
             return "A chat is using this computer."
-        return f"Connected since {time.strftime('%H:%M', time.localtime(state.since))}."
+        try:
+            return f"Connected since {time.strftime('%H:%M', time.localtime(state.since))}."
+        except (OverflowError, OSError, ValueError):
+            # A time no clock gives, in a file something else wrote.
+            return "Connected."
     if state.phase == CONNECTING and state.why:
         return WHY.get(state.why, WHY["retrying"])
     return "Connecting." if state.phase == CONNECTING else "Starting."
@@ -224,7 +228,11 @@ def process_runs(pid: int) -> bool:
 
 
 def is_paused(where: Path) -> bool:
-    return (where / "paused").exists()
+    try:
+        return (where / "paused").exists()
+    except OSError:
+        # A folder that can't be looked in holds no pause anyone set.
+        return False
 
 
 def pause(where: Path) -> None:
@@ -351,12 +359,19 @@ class DaemonState:
         """Take the lock of `config`'s deployment and say `starting`.
         AlreadyRunning when another daemon holds the lock."""
         where = folder(config)
-        lock, free = take_lock(where / "lock")
+        try:
+            lock, free = take_lock(where / "lock")
+        except OSError as exc:
+            # A home folder the state can't be kept in doesn't keep the
+            # computer from connecting: nothing is said of it here, is all.
+            logger.warning("The daemon's state can't be kept in %s: %s", where, exc)
+            lock, free = None, True
         if not free:
             running = read(where)
             raise AlreadyRunning(running.pid if running is not None and running.live else None)
-        # A stop that was asked of a daemon before this one.
-        (where / "stop").unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            # A stop that was asked of a daemon before this one.
+            (where / "stop").unlink(missing_ok=True)
         state = cls(where, computer_use=config.enable_computer_use, lock=lock)
         state._put(state._payload())
         return state

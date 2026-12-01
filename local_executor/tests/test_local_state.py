@@ -184,6 +184,10 @@ def test_a_state_stands_only_while_it_is_fresh_and_its_process_runs(
     assert (local_state.describe(read, now=clock.now) == "Not running.") is not live
 
 
+def test_a_time_no_clock_gives_doesnt_stop_a_reader() -> None:
+    assert local_state.describe(_state(CONNECTED, since=1e300), now=1.0) == "Connected."
+
+
 def test_a_last_word_is_not_live_and_still_says_why(tmp_path: Path) -> None:
     state = DaemonState(tmp_path)
     state.set(CONNECTED, signed_in=True)
@@ -345,6 +349,44 @@ def test_a_second_daemon_for_the_deployment_does_not_start(tmp_path: Path) -> No
 
     again = DaemonState.open(config)
     again.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_folder_the_state_cant_be_kept_in_doesnt_stop_the_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shim's own folder is a file here, so nothing can be made in it.
+    The computer still connects; `status` has nothing to say of it."""
+    (tmp_path / "a-file").write_bytes(b"")
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "a-file"))
+    config = _config(tmp_path)
+
+    state = DaemonState.open(config)
+    state.set(CONNECTED)
+    asked = await state.tick()
+    state.close("stopped")
+
+    assert (asked.paused, asked.stop) == (False, False)
+    assert local_state.read(local_state.folder(config)) is None
+    assert not local_state.is_paused(local_state.folder(config))
+
+
+@pytest.mark.asyncio
+async def test_a_paused_daemon_that_is_told_to_stop_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine = _Machine(tmp_path, monkeypatch)
+    local_state.pause(machine.where)
+    machine.start()
+    assert machine.task is not None
+    try:
+        await machine.says(PAUSED)
+
+        await machine.daemon.stop()
+
+        await asyncio.wait_for(machine.task, timeout=30)
+    finally:
+        await machine.stop()
 
 
 def test_another_deployment_has_a_daemon_and_a_state_of_its_own(tmp_path: Path) -> None:

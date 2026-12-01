@@ -910,6 +910,8 @@ class ShimDaemon:
 
     async def stop(self) -> None:
         self._running = False
+        # A paused run waits for this; it then finds it is to stop.
+        self._resumed.set()
         if self._control_mode:
             await self._shutdown_children()
         if self._ws is not None:
