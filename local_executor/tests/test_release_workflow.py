@@ -275,8 +275,10 @@ def test_the_downloads_have_no_gate_and_no_tag_of_their_own() -> None:
         assert gone not in release, gone
     assert re.findall(r"\bgh (\w+ \w+)", release) == ["release view"]
     assert "gh api" not in release
-    # The script's two commands, in the order it defines them.
-    assert re.findall(r'"release",\s*"(\w+)"', attach) == ["view", "upload"]
+    # The script's three commands, in the order it defines them: it reads
+    # which files a release has, attaches files, and fetches the Windows
+    # app's files from a release that keeps them.
+    assert re.findall(r'"release",\s*"(\w+)"', attach) == ["view", "upload", "download"]
     for changes in ("--notes", "--title", "--latest", "--draft", "--prerelease", "--target"):
         assert changes not in attach, changes
     assert re.search(r"^cache-mode: none$", release, re.MULTILINE)
@@ -882,6 +884,12 @@ def test_what_is_attached_is_what_the_build_jobs_hashed() -> None:
 # \037 after each argument. `upload` puts files there one by one, refuses
 # one that is there unless --clobber is given, and stops at a file named in
 # $STAND_IN_GH/fails-at, as an upload that fails part of the way does.
+# `download` copies the files named with --pattern into the folder --dir
+# names: as gh does, it fails where none of them is on the release, and
+# gives the ones that are where only some are. It leaves out a file named
+# in $STAND_IN_GH/download-leaves-out, and with $STAND_IN_GH/download-fails
+# there it fails once the files are written, as a download does that
+# breaks off part of the way through the last of them.
 _STAND_IN_GH = r"""#!/bin/sh
 state=$STAND_IN_GH
 { printf '%s\037' "$@"; printf '\n'; } >> "$state/calls"
@@ -939,8 +947,43 @@ case "$2" in
             cp "$argument" "$state/release/$name" || exit 1
         done
         ;;
+    download)
+        shift 3
+        into=.
+        wanted=''
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --repo) shift 2 ;;
+                --dir) into=$2; shift 2 ;;
+                --pattern) wanted="$wanted $2"; shift 2 ;;
+                *)
+                    echo "gh: this stand-in's download knows --pattern, --dir and --repo" >&2
+                    exit 2
+                    ;;
+            esac
+        done
+        found=no
+        for name in $wanted; do
+            if [ -e "$state/download-leaves-out" ] &&
+                [ "$(cat "$state/download-leaves-out")" = "$name" ]; then
+                continue
+            fi
+            if [ -e "$state/release/$name" ]; then
+                cp "$state/release/$name" "$into/$name" || exit 1
+                found=yes
+            fi
+        done
+        if [ "$found" != yes ]; then
+            echo "no assets match the file pattern" >&2
+            exit 1
+        fi
+        if [ -e "$state/download-fails" ]; then
+            echo "HTTP 502: Bad Gateway" >&2
+            exit 1
+        fi
+        ;;
     *)
-        echo "gh: this stand-in knows only 'release view' and 'release upload'" >&2
+        echo "gh: this stand-in knows only 'release view', 'upload' and 'download'" >&2
         exit 2
         ;;
 esac
@@ -964,10 +1007,34 @@ class Release:
         self.archives = [_build_script().archive_name(target) for target in _build_script().TARGETS]
         # The Windows app's files: Setup and the package go up with the
         # archives, and the feed after them.
-        setup, package, self.feed = attach.windows_app(_A_TAG)
-        self.names = [*self.archives, setup, package]
+        self.setup, self.package, self.feed = attach.windows_app(_A_TAG)
+        self.windows = [self.setup, self.package, self.feed]
+        self.version = attach.version_of_release(_A_TAG)
+        self.names = [*self.archives, self.setup, self.package]
         self.sums = attach.SUMS
         self.build("this run")
+
+    def feed_of(self, what: str, **changed: object) -> bytes:
+        """The feed of the run `what`, as vpk writes one: it names that
+        run's package, with its SHA-256 and its size. (`BuiltBy` is these
+        tests' own, to tell one run's feed from another's.)"""
+        package = self.content(self.package, what)
+        entry: dict[str, object] = {
+            "PackageId": "AutoGPTLocalPC",
+            "Version": self.version,
+            "Type": "Full",
+            "FileName": self.package,
+            "SHA256": hashlib.sha256(package).hexdigest().upper(),
+            "Size": len(package),
+        }
+        entry.update(changed)
+        return json.dumps({"Assets": [entry], "BuiltBy": what}).encode()
+
+    def content(self, name: str, what: str) -> bytes:
+        """A file as the run `what` built it."""
+        if name == self.feed:
+            return self.feed_of(what)
+        return f"{name}, built by {what}\n".encode()
 
     def build(self, what: str) -> None:
         """The files of a run, and the list of their checksums."""
@@ -975,16 +1042,33 @@ class Release:
         self.dist.mkdir()
         lines = []
         for name in (*self.names, self.feed):
-            content = f"{name}, built by {what}\n".encode()
+            content = self.content(name, what)
             (self.dist / name).write_bytes(content)
             lines.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
         (self.dist / self.sums).write_text("".join(lines), encoding="ascii", newline="\n")
 
     def has(self, name: str, what: str) -> None:
         """Put a file on the release, as `what` left it."""
-        (self.files / name).write_bytes(f"{name}, built by {what}\n".encode())
+        (self.files / name).write_bytes(self.content(name, what))
 
-    def attach(self, tag: str = _A_TAG) -> subprocess.CompletedProcess[str]:
+    def stops_before_the_list(self) -> dict[str, bytes]:
+        """A first run that attaches everything but the list, which fails
+        to go up: the release has its feed, and what an installed app
+        reads is all there. The release's files, as that run left them."""
+        (self.state / "fails-at").write_text(self.sums, encoding="utf-8")
+        failed = self.attach()
+        assert failed.returncode != 0, failed.stdout + failed.stderr
+        (self.state / "fails-at").unlink()
+        (self.state / "calls").unlink()
+        return self.held()
+
+    def held(self) -> dict[str, bytes]:
+        """Every file on the release, with its bytes."""
+        return {path.name: path.read_bytes() for path in sorted(self.files.iterdir())}
+
+    def attach(
+        self, tag: str = _A_TAG, *, summary: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         env = {
             name: value
             for name, value in os.environ.items()
@@ -992,6 +1076,8 @@ class Release:
         }
         env.update(PATH=f"{self.stand_ins}{os.pathsep}/usr/bin{os.pathsep}/bin")
         env.update(STAND_IN_GH=str(self.state))
+        if summary is not None:
+            env.update(GITHUB_STEP_SUMMARY=str(summary))
         script = ROOT / "scripts" / "attach_release_downloads.py"
         return subprocess.run(
             [sys.executable, str(script), tag, "--from", str(self.dist)]
@@ -1016,7 +1102,12 @@ class Release:
         whose = {}
         for path in sorted(self.files.iterdir()):
             text = path.read_text(encoding="utf-8")
-            if "built by " in text:
+            if path.name == self.feed:
+                try:
+                    whose[path.name] = json.loads(text)["BuiltBy"]
+                except (ValueError, TypeError, KeyError):
+                    whose[path.name] = "no run"
+            elif "built by " in text:
                 whose[path.name] = text.strip().rsplit("built by ", 1)[-1]
         if (self.files / self.sums).is_file() and self.sums not in whose:
             listed = set()
@@ -1080,10 +1171,11 @@ def test_a_release_that_has_the_list_is_left_as_it_is(a_release: Release) -> Non
 
 @posix
 def test_what_a_run_that_did_not_finish_left_is_replaced(a_release: Release) -> None:
-    """Archives and no list: nothing has been installed from them, and
-    they may be of a build that was since fixed. The Windows app's files
-    likewise, the feed among them."""
-    for name in (*a_release.names[:3], a_release.names[-1], a_release.feed):
+    """Archives and no list: the install scripts take nothing from them,
+    and they may be of a build that was since fixed. Setup and the package
+    likewise, on a release with no feed: an installed app reads the feed
+    first, and fetches nothing without it."""
+    for name in (*a_release.names[:3], a_release.setup, a_release.package):
         a_release.has(name, "a run that failed")
     a_release.has("some-other-file.zip", "the platform")
 
@@ -1095,8 +1187,10 @@ def test_what_a_run_that_did_not_finish_left_is_replaced(a_release: Release) -> 
         for line in ran.stdout.splitlines()
         if line.startswith("Replacing what a run that did not finish left")
     )
-    for name in (*a_release.names[:3], a_release.names[-1], a_release.feed):
+    for name in (*a_release.names[:3], a_release.setup, a_release.package):
         assert name in replaced
+    # No file of the release was fetched: with no feed, none is kept.
+    assert "download" not in [call[1] for call in a_release.calls()]
     there = a_release.attached()
     assert {there[name] for name in (*a_release.names, a_release.feed, a_release.sums)} == {
         "this run"
@@ -1152,6 +1246,255 @@ def test_a_list_that_fails_to_attach_leaves_the_release_without_one(a_release: R
 
     assert failed.returncode != 0
     assert sorted(a_release.attached()) == sorted([*a_release.names, a_release.feed])
+
+
+def _listed(sums: Path) -> dict[str, str]:
+    """A list of checksums: each file's name, with the SHA-256 it gives."""
+    lines = sums.read_text(encoding="ascii").splitlines()
+    return {name: digest for digest, name in (line.split("  ") for line in lines)}
+
+
+@posix
+def test_a_release_that_has_its_feed_keeps_its_windows_files(a_release: Release) -> None:
+    """A run put everything up but the list. An installed Windows app reads
+    the feed and never the list, so computers can have updated to that
+    package already, and they take a release for newer by its version
+    alone. A second run, whose builds are other bytes under the same
+    version, replaces none of the Windows app's three files: it attaches
+    its archives beside them, and a list that gives each file the release
+    holds."""
+    first = a_release.stops_before_the_list()
+    a_release.build("the next run")
+
+    again = a_release.attach()
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    there = a_release.attached()
+    assert {name: there[name] for name in a_release.windows} == dict.fromkeys(
+        a_release.windows, "this run"
+    )
+    assert {there[name] for name in a_release.archives} == {"the next run"}
+    now = a_release.held()
+    for name in a_release.windows:
+        assert now[name] == first[name], name
+        assert now[name] != (a_release.dist / name).read_bytes(), name
+    # The list gives each of the eight as the release holds it, in the
+    # order this run's list has them.
+    assert _listed(a_release.files / a_release.sums) == {
+        name: hashlib.sha256(now[name]).hexdigest() for name in (*a_release.names, a_release.feed)
+    }
+    assert list(_listed(a_release.files / a_release.sums)) == list(
+        _listed(a_release.dist / a_release.sums)
+    )
+    assert there[a_release.sums] == "the next run and this run"
+
+    # The three are fetched from the release, into a folder that is not the
+    # builds'. Then the archives go up, and the list last. Nothing else.
+    on = ["--repo", "an-owner/a-repository"]
+    view, fetch, archives, the_list = a_release.calls()
+    assert view[:2] == ["release", "view"]
+    patterns = [part for name in a_release.windows for part in ("--pattern", name)]
+    assert fetch[:-3] == ["release", "download", _A_TAG, *patterns, "--dir"]
+    assert fetch[-2:] == on and Path(fetch[-3]) != a_release.dist
+    assert archives == [
+        "release",
+        "upload",
+        _A_TAG,
+        *(str(a_release.dist / name) for name in a_release.archives),
+        *on,
+        "--clobber",
+    ]
+    assert the_list[:3] == ["release", "upload", _A_TAG] and the_list[4:] == [*on, "--clobber"]
+    assert Path(the_list[3]).name == a_release.sums
+    assert Path(the_list[3]).parent != a_release.dist
+    assert "are kept as they are" in again.stdout
+    assert "another build under the same version, are not attached" in again.stdout
+
+
+@posix
+def test_the_job_run_again_with_the_same_builds_finishes_the_release(a_release: Release) -> None:
+    """The job that attaches, run again by itself: its builds are the ones
+    the first try put up. The Windows app's files are not sent again, and
+    the list is this run's own, byte for byte."""
+    first = a_release.stops_before_the_list()
+
+    again = a_release.attach()
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    now = a_release.held()
+    assert now.pop(a_release.sums) == (a_release.dist / a_release.sums).read_bytes()
+    assert now == first
+    sent = [Path(part).name for call in a_release.calls() if call[1] == "upload" for part in call]
+    assert not set(sent) & set(a_release.windows)
+    assert "are this run's own files" in again.stdout
+
+
+@posix
+def test_archives_a_failed_run_left_beside_the_feed_are_replaced(a_release: Release) -> None:
+    """The install scripts read the list first, and there is none: an
+    archive that is there was never installed from, so it is this run's
+    that the list gives."""
+    a_release.stops_before_the_list()
+    a_release.build("the next run")
+    (a_release.files / a_release.archives[4]).unlink()
+
+    again = a_release.attach()
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    (replaced,) = (
+        line
+        for line in again.stdout.splitlines()
+        if line.startswith("Replacing what a run that did not finish left")
+    )
+    assert all(name in replaced for name in a_release.archives[:4])
+    assert not any(name in replaced for name in (a_release.archives[4], *a_release.windows))
+    there = a_release.attached()
+    assert {there[name] for name in a_release.archives} == {"the next run"}
+
+
+@posix
+def test_the_runs_summary_says_which_of_the_three_it_did(
+    a_release: Release, tmp_path: Path
+) -> None:
+    """On the run's page: everything attached, nothing attached, or the
+    archives and the list beside Windows files that were kept."""
+    summary = tmp_path / "summary.md"
+
+    first = a_release.attach(summary=summary)
+    second = a_release.attach(summary=summary)
+    (a_release.files / a_release.sums).unlink()
+    third = a_release.attach(summary=summary)
+
+    for ran in (first, second, third):
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert summary.read_text(encoding="utf-8").split("\n\n")[:3] == [
+        f"Attached the downloads and `{a_release.sums}` to `{_A_TAG}`.",
+        f"`{_A_TAG}` had its `{a_release.sums}` already. Nothing was attached.",
+        f"`{_A_TAG}` had its Windows feed already, so Setup, the package and the feed were "
+        f"kept as they are. Attached the archives and `{a_release.sums}`.",
+    ]
+
+
+def _the_package_gone(release: Release) -> str:
+    (release.files / release.package).unlink()
+    return f"and not {release.package}"
+
+
+def _setup_gone(release: Release) -> str:
+    (release.files / release.setup).unlink()
+    return f"and not {release.setup}"
+
+
+def _the_package_of_another_build(release: Release) -> str:
+    release.has(release.package, "a third run")
+    return "is not the file its releases.win-x64.json names"
+
+
+def _a_package_of_another_size(release: Release) -> str:
+    """The SHA-256 the feed gives, and another size than the file has."""
+    package = (release.files / release.package).read_bytes()
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Size=len(package) + 1))
+    return "is not the file its releases.win-x64.json names"
+
+
+def _a_feed_that_is_no_feed(release: Release) -> str:
+    (release.files / release.feed).write_bytes(b"\xff not a feed\n")
+    return "does not list the one whole package"
+
+
+def _a_feed_that_is_a_list(release: Release) -> str:
+    (release.files / release.feed).write_bytes(b"[1, 2]")
+    return "does not list the one whole package"
+
+
+def _a_feed_of_another_version(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Version="0.12.3"))
+    return "does not list the one whole package"
+
+
+def _a_feed_that_names_another_file(release: Release) -> str:
+    (release.files / release.feed).write_bytes(
+        release.feed_of("this run", FileName=release.archives[4])
+    )
+    return "does not list the one whole package"
+
+
+def _a_feed_of_a_part_package(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Type="Delta"))
+    return "does not list the one whole package"
+
+
+def _a_feed_with_no_sha256(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", SHA256=None))
+    return "does not list the one whole package"
+
+
+def _a_feed_whose_size_is_no_number(release: Release) -> str:
+    (release.files / release.feed).write_bytes(release.feed_of("this run", Size=True))
+    return "does not list the one whole package"
+
+
+def _a_feed_with_two_packages(release: Release) -> str:
+    feed = json.loads(release.feed_of("this run"))
+    feed["Assets"] *= 2
+    (release.files / release.feed).write_bytes(json.dumps(feed).encode())
+    return "does not list the one whole package"
+
+
+def _a_download_that_breaks_off(release: Release) -> str:
+    """Every file is written, and gh says the download failed: one of them
+    may be cut short, and nothing but that says so of Setup."""
+    (release.state / "download-fails").write_text("", encoding="utf-8")
+    return "Could not fetch"
+
+
+def _a_download_that_leaves_setup_out(release: Release) -> str:
+    """gh ends with 0 where one of the names it was given matched no file."""
+    (release.state / "download-leaves-out").write_text(release.setup, encoding="utf-8")
+    return "Could not fetch"
+
+
+@posix
+@pytest.mark.parametrize(
+    "change",
+    [
+        _the_package_gone,
+        _setup_gone,
+        _the_package_of_another_build,
+        _a_package_of_another_size,
+        _a_feed_that_is_no_feed,
+        _a_feed_that_is_a_list,
+        _a_feed_of_another_version,
+        _a_feed_that_names_another_file,
+        _a_feed_of_a_part_package,
+        _a_feed_with_no_sha256,
+        _a_feed_whose_size_is_no_number,
+        _a_feed_with_two_packages,
+        _a_download_that_breaks_off,
+        _a_download_that_leaves_setup_out,
+    ],
+    ids=lambda change: change.__name__.strip("_"),
+)
+def test_windows_files_that_cannot_be_held_to_each_other_stop_the_run(
+    a_release: Release, change
+) -> None:
+    """The release has its feed, and what is there besides is not what a
+    run leaves: the package the feed names is gone, or is another file, or
+    the feed is none this build makes. Putting this run's files beside a
+    feed computers may have read would give them a second build under one
+    version, so the run stops, says which, and changes nothing."""
+    a_release.stops_before_the_list()
+    says = change(a_release)
+    before = a_release.held()
+    a_release.build("the next run")
+
+    ran = a_release.attach()
+
+    assert ran.returncode != 0, ran.stdout
+    assert says in ran.stderr, ran.stderr
+    assert "Nothing was attached, and nothing on the release was replaced." in ran.stderr
+    assert "upload" not in [call[1] for call in a_release.calls()]
+    assert a_release.held() == before
 
 
 @posix

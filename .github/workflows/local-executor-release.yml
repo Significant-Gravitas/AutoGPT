@@ -165,9 +165,11 @@ jobs:
       # The archives, Setup and the package; then the feed, which an
       # installed Windows app reads first; then the list of checksums, which
       # the install scripts read first. So a release that has the feed has
-      # its package, and one that has the list has everything. A release
-      # that has the list already is left as it is, which is what makes a
-      # second run for the same release safe.
+      # its package, and one that has the list has everything. A second run
+      # for the same release replaces nothing that was read: a release that
+      # has the list already is left as it is, and one that has the feed
+      # keeps Setup, the package and the feed, which the script fetches from
+      # it to list their checksums.
       - name: Attach the archives, and the list of their checksums last
         shell: bash
         env:
