@@ -106,9 +106,7 @@ def conversation_text(turns: Iterable[tuple[str, str]]) -> str:
     cleaned, each cut to :data:`MAX_LINE_CHARS`, and the whole cut to
     :data:`MAX_CONVERSATION_CHARS` by dropping lines from the start."""
     lines = [
-        f"{speaker}: {line}"
-        for speaker, text in turns
-        if (line := clean_line(text))
+        f"{speaker}: {line}" for speaker, text in turns if (line := clean_line(text))
     ]
     return _keep_end(lines)
 

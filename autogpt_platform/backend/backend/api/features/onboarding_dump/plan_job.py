@@ -56,9 +56,7 @@ async def store_ranked_plan(
     context: PlanContext | None = None,
 ) -> None:
     try:
-        await _store(
-            user_id, recording_id, transcript, user_role, pain_points, context
-        )
+        await _store(user_id, recording_id, transcript, user_role, pain_points, context)
     except Exception as e:  # background task, nowhere to raise
         logger.warning(f"Brain dump plan not stored for user {user_id}: {e}")
 

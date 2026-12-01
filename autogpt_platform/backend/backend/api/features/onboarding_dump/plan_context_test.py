@@ -69,7 +69,9 @@ def _message(role: str, content: str | None, **fields: Any) -> ChatMessage:
 
 def test_a_typed_interview_reads_as_labelled_lines_in_order():
     messages = [
-        _message("user", ONBOARDING_INTERVIEW_KICKOFF_MESSAGE, metadata={"hidden": True}),
+        _message(
+            "user", ONBOARDING_INTERVIEW_KICKOFF_MESSAGE, metadata={"hidden": True}
+        ),
         _message("assistant", "Hi, I'm Otto. What does your week look like?"),
         _message(
             "user",
@@ -339,7 +341,9 @@ def greeting_client(mocker: MockerFixture) -> MagicMock:
     fake = MagicMock()
     fake.chat.completions.create = AsyncMock(return_value=completion)
     mocker.patch.object(intro, "get_openai_client", return_value=fake)
-    mocker.patch.object(intro, "_fetch_langfuse_prompt", new=AsyncMock(return_value=None))
+    mocker.patch.object(
+        intro, "_fetch_langfuse_prompt", new=AsyncMock(return_value=None)
+    )
     mocker.patch.object(intro, "known_providers", return_value={"gmail": "Email"})
     return fake
 
@@ -510,9 +514,7 @@ async def test_a_brain_dump_s_jev_state_is_unchanged(jev: AsyncMock):
 async def test_an_interview_s_jev_state_carries_the_task_and_the_conversation(
     jev: AsyncMock,
 ):
-    await plan.judge_plan(
-        TRANSCRIPT, "Founder/CEO", [], PROMPTS, TEAM, context=CONTEXT
-    )
+    await plan.judge_plan(TRANSCRIPT, "Founder/CEO", [], PROMPTS, TEAM, context=CONTEXT)
 
     sent = jev.await_args.args[1]
     assert list(sent) == [
