@@ -602,9 +602,18 @@ def test_the_stand_in_daemon_says_of_itself_what_the_app_reads_of_a_daemon(
             time.sleep(0.02)
 
     until(lambda: (control / "up.txt").is_file(), "the stand-in came up")
-    until(lambda: local_state.read(folder) is not None, "it wrote its state")
-    said = local_state.read(folder)
-    assert said is not None and said.live and said.connected and said.signed_in is True
+    read: list[local_state.State] = []
+
+    def wrote() -> bool:
+        # Read once: on Windows a read can meet the file being replaced.
+        said = local_state.read(folder)
+        if said is not None:
+            read.append(said)
+        return said is not None
+
+    until(wrote, "it wrote its state")
+    said = read[-1]
+    assert said.live and said.connected and said.signed_in is True
     assert said.pid == os.getpid() and not said.busy and said.last_work_at is None
 
     first = local_state.ask_to_stop_if_idle(folder, os.getpid(), 300)

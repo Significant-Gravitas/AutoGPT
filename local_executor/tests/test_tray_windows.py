@@ -644,9 +644,17 @@ def test_the_programs_running_from_a_folder_are_listed_but_for_the_one_left_out(
 
     name = ctypes.create_unicode_buffer(32768)
     ctypes.WinDLL("kernel32").GetModuleFileNameW(None, name, len(name))
-    folder, file = os.path.split(name.value)
-    this = f"{file} (process {os.getpid()})"
+    # As Windows itself names the file: in full, whatever it was started as.
+    folder = os.path.dirname(os.path.realpath(name.value))
+    this = f"(process {os.getpid()})"
 
-    assert this in windows.programs_running_from(folder, but=0)
-    assert this not in windows.programs_running_from(folder, but=os.getpid())
-    assert this not in windows.programs_running_from(os.path.join(folder, "no-such-folder"), but=0)
+    def lists_this(programs: list[str]) -> bool:
+        return any(program.endswith(this) for program in programs)
+
+    listed = windows.programs_running_from(folder, but=0)
+    assert lists_this(listed), (folder, listed)
+    assert all(program.lower().startswith("python") for program in listed if program.endswith(this))
+    assert not lists_this(windows.programs_running_from(folder, but=os.getpid()))
+    elsewhere = os.path.join(folder, "no-such-folder")
+    assert not lists_this(windows.programs_running_from(elsewhere, but=0))
+    assert listed == sorted(listed)
