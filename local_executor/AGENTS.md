@@ -8,6 +8,7 @@ This file guides coding agents working in `local_executor/`. It holds `autogpt-s
 - Set up: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 - Test: `.venv/bin/python -m pytest tests/`. CI (`.github/workflows/local-executor-ci.yml`) runs the tests on Linux, macOS and Windows with Python 3.11 and 3.12.
 - Lint and format with Ruff: `ruff check .` and `ruff format .`. Black does not run here. Types: `mypy autogpt_local_executor`.
+- Releases are standalone downloads that run with no Python on the computer (`docs/RELEASE_RUNBOOK.md`). With uv on `PATH`, `python scripts/build_standalone.py --out dist` builds one for this machine and `python scripts/check_standalone.py dist/autogpt-shim-*.tar.gz` runs it. On Windows the archive is a `.zip`, and neither `cmd.exe` nor PowerShell fills in a `*`, so name the file: `python scripts\check_standalone.py dist\autogpt-shim-<version>-windows-x86_64.zip`. CI builds and runs all five on every change. Each comes with cua-driver: `packaging/standalone/driver.in` pins the version the `computer-use` extra in `pyproject.toml` names, so move the two together, with the driver's licence text in `packaging/standalone/notices/`.
 
 ## How it fits with the platform
 
@@ -19,4 +20,5 @@ This file guides coding agents working in `local_executor/`. It holds `autogpt-s
 
 - It runs on people's computers with their permissions. Read `docs/SECURITY.md` before changing anything that touches files, commands, credentials or the network.
 - Keep it working on Windows, macOS and Linux (`docs/CROSS_PLATFORM.md`).
+- Keep it working with no Python to start. In the standalone download `sys.executable` is the shim itself, so code that starts the shim again, or a short script in a process of its own, gets the command from `autogpt_local_executor/packaged.py` (`shim_command`, `script_command`), never from `sys.executable` with `-m` or `-c`. A package the shim imports by a name PyInstaller can't see (through a string, or only inside a script's text) is named in `packaging/standalone/autogpt-shim.spec`, and a new requirement is resolved into `packaging/standalone/requirements.txt`.
 - Text that reaches the platform UI or Otto follows the root `AGENTS.md` "User-facing copy" rules.

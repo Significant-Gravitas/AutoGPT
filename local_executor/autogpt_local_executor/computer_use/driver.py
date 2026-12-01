@@ -27,7 +27,7 @@ from typing import Any, Literal, TypeVar
 
 from pydantic import ValidationError
 
-from .. import platform_info
+from .. import packaged, platform_info
 from ..protocol import ComputerDriverInfo, ErrorCode
 from .catalog import REVIEWED_DRIVER_VERSION, policy_document, same_minor
 from .mcp_client import McpClosedError, McpError, StdioMcpClient
@@ -93,6 +93,32 @@ def computer_use_install(platform: str | None = None) -> str:
 
 # The hint for the computer this runs on.
 COMPUTER_USE_INSTALL = computer_use_install()
+# Where docs/COMPUTER_USE.md says how to turn computer use on, for a
+# message read on a computer that has the download and not the docs.
+COMPUTER_USE_GUIDE = (
+    "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/docs/"
+    "COMPUTER_USE.md#turning-it-on"
+)
+# For a packaged shim (packaged.py), which comes with its driver
+# (scripts/build_standalone.py, add_driver) and has no environment to add
+# packages to: the driver is missing only from a download that was unpacked
+# in part, or changed since. However the download got onto the computer,
+# putting it there again brings the driver back. Worded to follow "not
+# installed" in each place that says it.
+COMPUTER_USE_PACKAGED = (
+    f"{DRIVER_NAME} {REVIEWED_DRIVER_VERSION} comes inside this download of the local "
+    "executor and is missing from it: install this download again, or name a driver "
+    f"with `cua_driver_path` in config.toml ({COMPUTER_USE_GUIDE})"
+)
+
+
+def without_the_driver(on_a_python: str) -> str:
+    """What to tell a person whose shim found no cua-driver: `on_a_python`,
+    the caller's words for an install that packages can be added to, or
+    COMPUTER_USE_PACKAGED for a packaged shim."""
+    return COMPUTER_USE_PACKAGED if packaged.is_packaged() else on_a_python
+
+
 START_TIMEOUT_SECONDS = 30.0
 LIST_TIMEOUT_SECONDS = 30.0
 # A driver that keeps stopping is given up on until the window has passed.
@@ -632,9 +658,11 @@ class CuaDriverBridge:
                 ) from None
             if binary is None:
                 raise DriverUnavailable(
-                    "cua-driver is not installed. Add computer use's packages to this "
-                    "install, which leaves the local executor itself as it is: "
-                    f"{COMPUTER_USE_INSTALL}",
+                    "cua-driver is not installed. "
+                    + without_the_driver(
+                        "Add computer use's packages to this install, which leaves the "
+                        f"local executor itself as it is: {COMPUTER_USE_INSTALL}"
+                    ),
                     code=ErrorCode.DEPENDENCY_MISSING,
                     details={"dependency": DRIVER_NAME},
                 )
@@ -940,7 +968,9 @@ def _retrieved(task: asyncio.Future[Any]) -> None:
 
 
 __all__ = [
+    "COMPUTER_USE_GUIDE",
     "COMPUTER_USE_INSTALL",
+    "COMPUTER_USE_PACKAGED",
     "COMPUTER_USE_PACKAGES",
     "COMPUTER_USE_PACKAGES_MACOS",
     "computer_use_install",
@@ -955,4 +985,5 @@ __all__ = [
     "driver_runtime",
     "find_driver_binary",
     "home_folder",
+    "without_the_driver",
 ]

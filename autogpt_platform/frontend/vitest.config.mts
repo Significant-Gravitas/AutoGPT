@@ -6,6 +6,11 @@ export default defineConfig({
   plugins: [tsconfigPaths(), react()],
   test: {
     environment: "happy-dom",
+    // Every machine runs the tests in UTC, as CI does. A fixture such as
+    // "2099-10-12T00:00:00Z" reads back as Oct 11 in Chicago, so a test that
+    // checks the date passed on CI and failed elsewhere. A test about a time
+    // zone sets process.env.TZ itself, as date-input.test.tsx does.
+    env: { TZ: "UTC" },
     // Any test that mounts a real-URL iframe (desktop-stream, YouTube embeds) must not have
     // happy-dom actually fetch it: vitest teardown cuts the socket mid-connect and the resulting
     // ECANCELED/AbortError/NetworkError reads as a test failure (#16544).
