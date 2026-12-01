@@ -599,7 +599,7 @@ async def _cmd_revoke(config) -> int:
     store = KeychainTokenStore(config)
     flow = OAuthFlow(config=config, token_store=store)
     try:
-        await flow.revoke_tokens()
+        revoked = await flow.revoke_tokens()
     except Exception as exc:
         detail = (
             str(exc)
@@ -611,6 +611,16 @@ async def _cmd_revoke(config) -> int:
             f"where possible so you can retry. {detail}"
         )
         return 1
+    if not revoked:
+        # Not "Tokens revoked.": nothing was, and a person removing the shim
+        # takes that line as leave to delete what the keychain still holds.
+        print(
+            f"No sign-in for {config.platform_url} is kept on this computer, so nothing "
+            "was revoked. A sign-in made with other settings is kept under those: give "
+            "the same --platform-url and --platform-oauth-url, or the same --config, "
+            "before `revoke`."
+        )
+        return 0
     print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
     return 0
 

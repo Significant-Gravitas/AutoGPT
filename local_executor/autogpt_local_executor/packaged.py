@@ -382,7 +382,8 @@ def _driver_start() -> int:
     with the shim's policy, in the environment the shim gives it), list its
     tools and stop it. Print what came of that, as JSON: the folders the
     driver was given for what it keeps, and its version and how many tools
-    it offers, or why it didn't start.
+    it offers, or why it didn't start. The exit code says which: 0 for a
+    driver that started, 1 for one that didn't.
 
     scripts/check_standalone.py runs this in a home folder that holds a
     cua-driver of the person's own, and holds that one's folder to what it
@@ -408,9 +409,10 @@ def _driver_start() -> int:
             "tools": len(snapshot.tools),
         }
 
-    report = {"folders": driver_state_settings(), "started": asyncio.run(start())}
+    started = asyncio.run(start())
+    report = {"folders": driver_state_settings(), "started": started}
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+    return 1 if "failed" in started else 0
 
 
 def _keychain_look() -> str:

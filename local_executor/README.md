@@ -206,13 +206,24 @@ way, so that `autogpt-shim` names one install.
 ### Removing it
 
 `autogpt-shim revoke` signs this computer out of AutoGPT: run it first if
-you won't use the shim here again. `autogpt-shim uninstall` stops the
-autostart service and removes its entry, if you set one up. Stop a shim you
-started yourself as well. On Windows, if you used the tray program, turn
-**Start at login** off in its menu and choose **Quit**: the entry is the
-tray program's own, which `uninstall` leaves, and Windows won't remove a
-folder a program runs from. Then remove the install. One the script made, on
-macOS and Linux:
+you won't use the shim here again, while the shim is still installed. It
+signs out of the one AutoGPT its settings name. So run it once for each
+AutoGPT this computer signed in to, with the settings that sign-in was made
+with, which go before the command (`autogpt-shim --platform-url <address>
+revoke`, with the same `--platform-oauth-url` if one was given, or
+`autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
+time: where no sign-in is kept for those settings, it says that nothing was
+revoked, and nothing is left to revoke or to delete for them. Go on when
+each has given one of those two answers. A revoke that failed gives
+neither: it keeps its sign-in to be tried again, and the steps after this
+one take away the command that tries it.
+
+`autogpt-shim uninstall` stops the autostart service and removes its entry,
+if you set one up. Stop a shim you started yourself as well. On Windows, if
+you used the tray program, turn **Start at login** off in its menu and
+choose **Quit**: the entry is the tray program's own, which `uninstall`
+leaves, and Windows won't remove a folder a program runs from. Then remove
+the install. One the script made, on macOS and Linux:
 
 ```bash
 rm -f ~/.local/bin/autogpt-shim
@@ -246,18 +257,40 @@ One made with pipx: `pipx uninstall autogpt-local-executor`.
 Two things stay after any of these, and a later install uses them again:
 
 - `~/.autogpt-local-executor/` (`%USERPROFILE%\.autogpt-local-executor\` on
-  Windows), which holds the value this computer's ID is made from. With it
+  Windows), or the folder `AUTOGPT_SHIM_FALLBACK_DIR` names if you set that,
+  which holds the value this computer's ID is made from. With it
   kept, the platform knows a reinstalled shim as the same computer. Its
   `cua-driver/` folder holds what computer use's driver keeps: the
-  profiles of the browsers it opened for an agent
+  profiles of the browsers it opened for an agent, and with them any site
+  that was signed in to there
   ([COMPUTER_USE.md](docs/COMPUTER_USE.md#if-you-use-cua-driver-yourself)).
 - The audit log's key, in your system's keychain under the name
-  `autogpt-local-executor`.
+  `autogpt-local-executor`. The sign-in is kept under the same name, and
+  `autogpt-shim revoke` is what removes it: without that step it stays too.
 
-To leave nothing behind, delete that folder, and delete the keychain entry
-with your system's own tool: Keychain Access on macOS, Credential Manager on
-Windows (or `cmdkey /delete:autogpt-local-executor`), and on Linux whichever
-app shows your keyring (Passwords and Keys, KWallet Manager).
+To leave nothing behind, delete that folder, and delete what the keychain
+holds under that name with your system's own tool: Keychain Access on macOS,
+Credential Manager on Windows, and on Linux whichever app shows your keyring
+(Passwords and Keys, KWallet Manager). On Windows there can be several
+entries: `autogpt-local-executor`, and one or more whose names end with
+`@autogpt-local-executor`. Which of them holds a sign-in changes as the
+shim writes to them, so delete every one:
+`cmdkey /list | findstr autogpt-local-executor` shows them, and
+`cmdkey /delete:<name>` removes each, `<name>` being what follows
+`target=` in its line.
+
+Deleting a sign-in from the keychain removes this computer's copy of it
+and nothing else: AutoGPT goes on accepting it until it runs out, and
+without the copy there is nothing left here to revoke it with. That is why
+the revokes come first, before the shim is removed: delete an entry only
+when the revoke for its sign-in has answered `Tokens revoked.` One that
+fails keeps the sign-in where it can, so that it can be tried again.
+
+Entries named `access_token` and `refresh_token` are from a release that
+kept one sign-in for every AutoGPT. `revoke` doesn't reach them, and the
+shim never uses or removes them: end that authorization at the AutoGPT it
+was made with before deleting them
+([OAUTH_FLOW.md](docs/OAUTH_FLOW.md#deployment-bound-credentials)).
 
 ### Running it
 
