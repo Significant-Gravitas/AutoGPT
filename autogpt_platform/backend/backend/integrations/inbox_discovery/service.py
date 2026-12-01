@@ -1,0 +1,408 @@
+"""Orchestration, Redis caching, and PII-free PostHog analytics for inbox discovery."""
+
+import asyncio
+import logging
+from collections.abc import Sequence
+from typing import Any, Protocol
+
+import httpx
+
+from backend.data import redis_client
+from backend.data.model import OAuth2Credentials
+from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
+from backend.integrations.inbox_discovery.gmail_scanner import (
+    has_gmail_search_scope,
+    scan_gmail_inbox,
+)
+from backend.integrations.inbox_discovery.microsoft_scanner import (
+    has_microsoft_mail_read_scope,
+    scan_microsoft_inbox,
+)
+from backend.integrations.inbox_discovery.models import (
+    Confidence,
+    DetectedTool,
+    InboxDiscoveryResult,
+    MailProvider,
+)
+from backend.integrations.providers import ProviderName, provider_key
+from backend.util import product_analytics
+from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.posthog_events import PostHogEvent
+
+logger = logging.getLogger(__name__)
+
+
+class AsyncKVClient(Protocol):
+    async def get(self, name: str) -> Any: ...
+
+    async def set(
+        self, name: str, value: Any, *, ex: int | None = None, nx: bool = False
+    ) -> Any: ...
+
+    async def delete(self, *names: str) -> Any: ...
+
+
+CACHE_KEY_PREFIX = "inbox-tool-discovery:"
+LOCK_KEY_PREFIX = "inbox-tool-discovery:lock:"
+CACHE_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
+LOCK_TTL_SECONDS = 60
+REDIS_READ_TIMEOUT_S = 1.0
+_ALL_MAIL_PROVIDERS: tuple[MailProvider, ...] = ("google", "microsoft")
+
+_creds_manager = IntegrationCredentialsManager()
+# Held so background scans are never garbage-collected mid-flight.
+_active_scans: set[asyncio.Task[None]] = set()
+
+
+def _cache_key(user_id: str) -> str:
+    return f"{CACHE_KEY_PREFIX}{user_id}"
+
+
+def _lock_key(user_id: str, provider: MailProvider) -> str:
+    return f"{LOCK_KEY_PREFIX}{user_id}:{provider}"
+
+
+def credential_has_mail_read_scope(provider: str, scopes: Sequence[str]) -> bool:
+    """Return True if *provider* and *scopes* support inbox tool discovery."""
+    key = provider_key(provider)
+    if key == ProviderName.GOOGLE.value:
+        return has_gmail_search_scope(scopes)
+    if key == ProviderName.MICROSOFT.value:
+        return has_microsoft_mail_read_scope(scopes)
+    return False
+
+
+async def get_cached_inbox_discovery(
+    user_id: str,
+    *,
+    redis: AsyncKVClient | None = None,
+    timeout_s: float = REDIS_READ_TIMEOUT_S,
+) -> InboxDiscoveryResult | None:
+    """Read the user's cached PII-free inbox discovery result. Never raises."""
+    if not user_id:
+        return None
+    try:
+        client = redis or await asyncio.wait_for(
+            redis_client.get_redis_async(), timeout=timeout_s
+        )
+        raw = await asyncio.wait_for(client.get(_cache_key(user_id)), timeout=timeout_s)
+    except Exception:
+        logger.debug(
+            "Inbox discovery cache read failed for user %s", user_id, exc_info=True
+        )
+        return None
+    if not raw:
+        return None
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        return InboxDiscoveryResult.model_validate_json(text)
+    except Exception:
+        logger.warning("Corrupt inbox discovery cache entry for user %s", user_id)
+        return None
+
+
+async def _write_cached_inbox_discovery(
+    user_id: str,
+    result: InboxDiscoveryResult,
+    *,
+    redis: AsyncKVClient | None = None,
+) -> None:
+    try:
+        client = redis or await asyncio.wait_for(
+            redis_client.get_redis_async(), timeout=REDIS_READ_TIMEOUT_S
+        )
+        await asyncio.wait_for(
+            client.set(
+                _cache_key(user_id),
+                result.model_dump_json(),
+                ex=CACHE_TTL_SECONDS,
+            ),
+            timeout=REDIS_READ_TIMEOUT_S,
+        )
+    except Exception:
+        logger.warning(
+            "Failed to cache inbox discovery result for user %s",
+            user_id,
+            exc_info=True,
+        )
+
+
+async def _try_acquire_scan_lock(
+    user_id: str,
+    provider: MailProvider,
+    *,
+    redis: AsyncKVClient | None = None,
+) -> bool:
+    try:
+        client = redis or await asyncio.wait_for(
+            redis_client.get_redis_async(), timeout=REDIS_READ_TIMEOUT_S
+        )
+        acquired = await asyncio.wait_for(
+            client.set(_lock_key(user_id, provider), "1", ex=LOCK_TTL_SECONDS, nx=True),
+            timeout=REDIS_READ_TIMEOUT_S,
+        )
+        return bool(acquired)
+    except Exception:
+        # Fail open if Redis is unavailable; the scan itself is still bounded.
+        return True
+
+
+async def _release_scan_lock(
+    user_id: str,
+    provider: MailProvider,
+    *,
+    redis: AsyncKVClient | None = None,
+) -> None:
+    try:
+        client = redis or await asyncio.wait_for(
+            redis_client.get_redis_async(), timeout=REDIS_READ_TIMEOUT_S
+        )
+        await asyncio.wait_for(
+            client.delete(_lock_key(user_id, provider)), timeout=REDIS_READ_TIMEOUT_S
+        )
+    except Exception:
+        pass
+
+
+async def _find_eligible_credential(
+    user_id: str,
+    provider: MailProvider,
+    *,
+    creds_manager: IntegrationCredentialsManager,
+) -> OAuth2Credentials | None:
+    provider_name = (
+        ProviderName.GOOGLE if provider == "google" else ProviderName.MICROSOFT
+    )
+    stored = await creds_manager.store.get_creds_by_provider(user_id, provider_name)
+    for cred in stored:
+        if not isinstance(cred, OAuth2Credentials):
+            continue
+        if not credential_has_mail_read_scope(provider, cred.scopes):
+            continue
+        refreshed = await creds_manager.get(user_id, cred.id)
+        if isinstance(refreshed, OAuth2Credentials) and credential_has_mail_read_scope(
+            provider, refreshed.scopes
+        ):
+            return refreshed
+    return None
+
+
+def _track_discovery(
+    user_id: str,
+    result: InboxDiscoveryResult,
+    *,
+    trigger: str,
+) -> None:
+    """Emit strictly PII-free aggregate metrics to PostHog."""
+    if len(result.scanned_providers) >= 2:
+        mail_provider = "both"
+    elif result.scanned_providers:
+        mail_provider = result.scanned_providers[0]
+    else:
+        return
+
+    supported_slugs = sorted({t.slug for t in result.detected_tools})
+    native_providers = sorted(set(result.native_provider_ids()))
+    unsupported_slugs = sorted({u.slug for u in result.unsupported_tools})
+
+    product_analytics.track(
+        user_id,
+        PostHogEvent.INBOX_TOOLS_DISCOVERED,
+        {
+            "mail_provider": mail_provider,
+            "trigger": trigger,
+            "detected_supported_tools": supported_slugs,
+            "detected_supported_count": len(supported_slugs),
+            "detected_native_providers": native_providers,
+            "detected_unsupported_tools": unsupported_slugs,
+            "detected_unsupported_count": len(unsupported_slugs),
+            "queries_run": result.stats.queries_run,
+            "messages_inspected": result.stats.messages_inspected,
+            "duration_ms": result.stats.duration_ms,
+            "partial": result.stats.partial,
+        },
+    )
+
+
+async def discover_inbox_tools(
+    user_id: str,
+    *,
+    provider: MailProvider | None = None,
+    trigger: str = "connect",
+    force_refresh: bool = False,
+    creds_manager: IntegrationCredentialsManager | None = None,
+    redis: AsyncKVClient | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> InboxDiscoveryResult | None:
+    """Scan eligible connected inbox(es), cache PII-free results, and track analytics.
+
+    When *provider* is ``None``, scans any connected Google/Microsoft mailbox
+    with mail-read scope that has not yet been scanned. Merges smoothly with
+    existing cached results from the other provider. Never raises.
+    """
+    if not user_id:
+        return None
+    try:
+        enabled = await is_feature_enabled(
+            Flag.ONBOARDING_INBOX_TOOL_DISCOVERY, user_id, default=True
+        )
+    except Exception:
+        enabled = True
+    if not enabled:
+        return None
+
+    cached = await get_cached_inbox_discovery(user_id, redis=redis)
+    target_providers: list[MailProvider] = (
+        [provider] if provider is not None else list(_ALL_MAIL_PROVIDERS)
+    )
+    if not force_refresh and cached is not None:
+        missing: list[MailProvider] = [
+            p for p in target_providers if p not in cached.scanned_providers
+        ]
+        if not missing:
+            return cached
+        target_providers = missing
+
+    manager = creds_manager or _creds_manager
+    merged = cached
+    scanned_any = False
+
+    for mail_provider in target_providers:
+        if not await _try_acquire_scan_lock(user_id, mail_provider, redis=redis):
+            continue
+        try:
+            cred = await _find_eligible_credential(
+                user_id, mail_provider, creds_manager=manager
+            )
+            if cred is None:
+                continue
+
+            token = cred.access_token.get_secret_value()
+            if mail_provider == "google":
+                headers, stats = await scan_gmail_inbox(token, client=http_client)
+            else:
+                headers, stats = await scan_microsoft_inbox(token, client=http_client)
+
+            if stats.partial and stats.messages_inspected == 0:
+                logger.info(
+                    "Skipping inbox discovery cache update after empty partial scan "
+                    "(user=%s provider=%s)",
+                    user_id,
+                    mail_provider,
+                )
+                continue
+
+            user_email = (
+                cred.username if cred.username and "@" in cred.username else None
+            )
+            scan_result = classify_inbox_headers(
+                headers,
+                source=mail_provider,
+                user_email=user_email,
+                stats=stats,
+            )
+            merged = scan_result if merged is None else merged.merge(scan_result)
+            scanned_any = True
+        except Exception:
+            logger.warning(
+                "Inbox tool discovery failed for user=%s provider=%s",
+                user_id,
+                mail_provider,
+                exc_info=True,
+            )
+        finally:
+            await _release_scan_lock(user_id, mail_provider, redis=redis)
+
+    if scanned_any and merged is not None:
+        await _write_cached_inbox_discovery(user_id, merged, redis=redis)
+        _track_discovery(user_id, merged, trigger=trigger)
+
+    return merged
+
+
+async def get_detected_tool_display_names(
+    user_id: str,
+    *,
+    limit: int = 12,
+    min_confidence: Confidence = "medium",
+    redis: AsyncKVClient | None = None,
+    timeout_s: float = REDIS_READ_TIMEOUT_S,
+) -> list[str]:
+    """Fast cached lookup of detected tool names for Otto's interview context."""
+    result = await get_cached_inbox_discovery(user_id, redis=redis, timeout_s=timeout_s)
+    if result is None:
+        return []
+    return result.tool_display_names(limit=limit, min_confidence=min_confidence)
+
+
+async def get_detected_native_tools(
+    user_id: str,
+    *,
+    min_confidence: Confidence = "medium",
+    redis: AsyncKVClient | None = None,
+    timeout_s: float = REDIS_READ_TIMEOUT_S,
+) -> list[DetectedTool]:
+    """Fast cached lookup of detected natively-connectable tools."""
+    result = await get_cached_inbox_discovery(user_id, redis=redis, timeout_s=timeout_s)
+    if result is None:
+        return []
+    min_rank = 2 if min_confidence == "high" else 1
+    out: list[DetectedTool] = []
+    seen: set[str] = set()
+    for tool in result.detected_tools:
+        rank = 2 if tool.confidence == "high" else 1
+        if rank < min_rank or not tool.native_provider:
+            continue
+        if (
+            tool.native_provider in ("google", "microsoft")
+            or tool.native_provider in seen
+        ):
+            continue
+        seen.add(tool.native_provider)
+        out.append(tool)
+    return out
+
+
+def trigger_inbox_discovery_in_background(
+    user_id: str,
+    provider: str,
+    *,
+    scopes: Sequence[str] | None = None,
+    trigger: str = "connect",
+) -> asyncio.Task[None] | None:
+    """Fire-and-forget inbox tool discovery after a Google or Microsoft connect.
+
+    No-ops immediately for other providers or when *scopes* are supplied and do
+    not include mail-read access. Never raises or blocks the caller.
+    """
+    key = provider_key(provider)
+    if key not in ("google", "microsoft"):
+        return None
+    if scopes is not None and not credential_has_mail_read_scope(key, scopes):
+        return None
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+    async def _run() -> None:
+        try:
+            await discover_inbox_tools(
+                user_id,
+                provider=key,  # type: ignore[arg-type]
+                trigger=trigger,
+            )
+        except Exception:
+            logger.warning(
+                "Background inbox discovery crashed for user=%s provider=%s",
+                user_id,
+                key,
+                exc_info=True,
+            )
+
+    task = loop.create_task(_run())
+    _active_scans.add(task)
+    task.add_done_callback(_active_scans.discard)
+    return task

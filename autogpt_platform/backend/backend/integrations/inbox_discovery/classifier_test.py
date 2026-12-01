@@ -1,0 +1,210 @@
+"""Tests for the provider-agnostic inbox header precision classifier."""
+
+from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
+from backend.integrations.inbox_discovery.models import InboxMessageHeader
+
+
+def test_subject_proof_overrides_named_sender_and_unsubscribe():
+    """Billing/security proof beats named-sender + List-Unsubscribe noise."""
+    headers = [
+        # Real billing alert sent by a named person with List-Unsubscribe -> KEEP (high)
+        InboxMessageHeader(
+            from_name="Ben from PostHog",
+            from_email="ben@posthog.com",
+            subject="Your PostHog usage limit reached 80%",
+            has_list_unsubscribe=True,
+        ),
+        # Product newsletter from a named sender on an unsupported tool -> DROP
+        InboxMessageHeader(
+            from_name="Alex from Retool",
+            from_email="alex@retool.com",
+            subject="What's new in Retool this month",
+            has_list_unsubscribe=True,
+        ),
+    ]
+
+    result = classify_inbox_headers(headers, source="google", user_email="nick@agpt.co")
+    assert [t.slug for t in result.detected_tools] == ["mcp_posthog"]
+    assert result.detected_tools[0].confidence == "high"
+    assert "billing" in result.detected_tools[0].evidence
+    assert result.unsupported_tools == []
+
+
+def test_filters_via_relays_stripe_merchant_receipts_and_human_replies():
+    headers = [
+        # External user relay ("via Linear") -> DROP
+        InboxMessageHeader(
+            from_name="Sarah via Linear",
+            from_email="notifications@linear.app",
+            subject="Sarah invited you to Acme workspace",
+        ),
+        # Third-party merchant receipt via Stripe -> DROP
+        InboxMessageHeader(
+            from_name="Blue Bottle Coffee",
+            from_email="receipts@stripe.com",
+            subject="Your receipt from Blue Bottle Coffee #1234",
+        ),
+        # Actual Stripe platform payout -> KEEP
+        InboxMessageHeader(
+            from_name="Stripe",
+            from_email="notifications@stripe.com",
+            subject="Your Stripe payout of $4,200 is on the way",
+        ),
+        # 1:1 human reply with a vendor sales rep -> DROP
+        InboxMessageHeader(
+            from_name="Jordan Smith",
+            from_email="jordan@hubspot.com",
+            subject="Re: HubSpot Enterprise pricing",
+        ),
+        # Automated GitHub PR notification reply with List-Unsubscribe -> KEEP
+        InboxMessageHeader(
+            from_name="Alice",
+            from_email="notifications@github.com",
+            subject="Re: [Significant-Gravitas/AutoGPT] Add inbox discovery (#16759)",
+            has_list_unsubscribe=True,
+        ),
+        # Same-org sender -> DROP
+        InboxMessageHeader(
+            from_name="Billing",
+            from_email="billing@agpt.co",
+            subject="Your invoice is ready",
+        ),
+        # Quarantine digest echoing a vendor subject -> DROP
+        InboxMessageHeader(
+            from_name="Google Workspace",
+            from_email="noreply-spamdigest@google.com",
+            subject="Quarantine digest: Your invoice from Figma",
+        ),
+    ]
+
+    result = classify_inbox_headers(headers, source="google", user_email="nick@agpt.co")
+    slugs = {t.slug for t in result.detected_tools}
+    assert slugs == {"stripe", "github"}
+    assert result.unsupported_tools == []
+
+
+def test_detects_supported_and_unsupported_roadmap_demand_without_leaking_unknowns():
+    headers = [
+        # Supported native + MCP
+        InboxMessageHeader(
+            from_email="notifications@slack.com",
+            subject="New sign-in to your Slack workspace",
+        ),
+        InboxMessageHeader(
+            from_email="billing@openai.com",
+            subject="Your OpenAI invoice for March is ready",
+        ),
+        # Unsupported allowlisted SaaS
+        InboxMessageHeader(
+            from_email="no-reply@vercel.com",
+            subject="Deployment failed on production",
+        ),
+        InboxMessageHeader(
+            from_email="no-reply@figma.com",
+            subject="Alex invited you to edit Design System",
+        ),
+        # Unknown random company -> MUST NOT appear anywhere in output
+        InboxMessageHeader(
+            from_email="billing@secret-customer-corp.io",
+            subject="Your invoice #9999",
+        ),
+        # Personal Gmail -> MUST NOT appear
+        InboxMessageHeader(
+            from_email="friend@gmail.com",
+            subject="Your invoice from dinner",
+        ),
+    ]
+
+    result = classify_inbox_headers(
+        headers, source="microsoft", user_email="nick@agpt.co"
+    )
+    assert result.scanned_providers == ["microsoft"]
+    assert {t.slug for t in result.detected_tools} == {"slack", "openai"}
+    assert {u.slug for u in result.unsupported_tools} == {"vercel", "figma"}
+
+    # Ensure zero raw PII / unknown domains appear in serialized JSON.
+    serialized = result.model_dump_json()
+    assert "secret-customer-corp" not in serialized
+    assert "friend@gmail.com" not in serialized
+    assert "nick@agpt.co" not in serialized
+    assert "#9999" not in serialized
+
+
+def test_single_generic_notification_promotes_only_with_proof_or_multi_hit():
+    single_weak = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_email="noreply@datadoghq.com",
+                subject="Something happened",
+                has_list_unsubscribe=None,
+            )
+        ],
+        source="microsoft",
+    )
+    # Single generic notification on unknown subject without proof -> dropped
+    assert single_weak.unsupported_tools == []
+
+    # Two distinct messages from an automated local-part -> medium confidence
+    two_hits = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_email="noreply@datadoghq.com",
+                subject="Monitor status update",
+                has_list_unsubscribe=None,
+            ),
+            InboxMessageHeader(
+                from_email="alerts@datadoghq.com",
+                subject="Service check changed",
+                has_list_unsubscribe=None,
+            ),
+        ],
+        source="microsoft",
+    )
+    assert [u.slug for u in two_hits.unsupported_tools] == ["datadog"]
+    assert two_hits.unsupported_tools[0].confidence == "medium"
+
+
+def test_merge_combines_google_and_microsoft_and_upgrades_confidence():
+    google_res = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_email="notifications@linear.app",
+                subject="Issue assigned to you: ENG-42",
+            ),
+            InboxMessageHeader(
+                from_email="noreply@slack.com",
+                subject="Message activity",
+            ),
+            InboxMessageHeader(
+                from_email="alerts@slack.com",
+                subject="Channel activity",
+            ),
+        ],
+        source="google",
+    )
+    msft_res = classify_inbox_headers(
+        [
+            InboxMessageHeader(
+                from_email="billing@slack.com",
+                subject="Your Slack invoice is ready",
+            ),
+            InboxMessageHeader(
+                from_email="no-reply@notion.so",
+                subject="Verify your email address",
+            ),
+        ],
+        source="microsoft",
+    )
+
+    merged = google_res.merge(msft_res)
+    assert merged.scanned_providers == ["google", "microsoft"]
+    by_slug = {t.slug: t for t in merged.detected_tools}
+    assert set(by_slug.keys()) == {"linear", "slack", "notion"}
+    assert by_slug["slack"].confidence == "high"
+    assert by_slug["slack"].sources == ["google", "microsoft"]
+    assert "billing" in by_slug["slack"].evidence
+    assert "slack" in merged.native_provider_ids()
+    assert "linear" in merged.native_provider_ids()
+    assert "notion" in merged.native_provider_ids()
+    assert "google" not in merged.native_provider_ids()
+    assert "microsoft" not in merged.native_provider_ids()

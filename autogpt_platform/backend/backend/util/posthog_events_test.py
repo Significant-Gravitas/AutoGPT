@@ -19,6 +19,7 @@ LIVE_EVENT_NAMES = {
     "integration_connected",
     "credential_oauth_started",
     "credential_oauth_exchange_failed",
+    "inbox_tools_discovered",
     "hire_failed",
     "plan_experts_hired",
     "writing_style_added",
