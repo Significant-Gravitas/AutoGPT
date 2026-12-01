@@ -327,7 +327,7 @@ when the tray program ends, however it ends (a job object).
 
 | Dimension | Windows | Notes |
 |---|---|---|
-| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT Local PC`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. |
+| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT Local PC`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. Windows runs an entry of 260 characters at most: a longer one (a long path to a config file) is refused, and said in a dialog. |
 | One for an account | A lock file, `~/.autogpt-local-executor/tray/lock` | A second start exits 0. `--quit` asks the running one to quit, through a `stop` file beside the lock. |
 | Its daemon's logs | `%LOCALAPPDATA%\autogpt-local-executor\logs\shim.out.log` and `shim.err.log`, with its own `tray.log` | Task Scheduler keeps no output of a task's program; the tray program writes the daemon's to the files the other OSes' services use. A log past 5 MB is set aside as `<name>.1` when the tray program starts. |
 | What it shows | `~/.autogpt-local-executor/tray/status.json` | The icon, the tooltip and the menu as last drawn: what the build check reads on a desktop with nobody at it. |
@@ -353,10 +353,14 @@ from the address the daemon connects to, so each deployment has its own.
 | `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have. |
 | `lock` | Held by the daemon for as long as it runs. |
 
-A reader believes the file only while it is younger than 10 s and the
-process that wrote it still runs. A daemon that died, or hangs, stops
-writing, and `status` then says `Not running.` whatever the file's last
-phase was. A daemon that stops on purpose writes `stopped` and why first.
+A reader believes a phase other than `stopped` only while the file is
+younger than 10 s and the process that wrote it still runs. A daemon that
+died, or hangs, stops writing, and `status` then says `Not running.`
+whatever that phase was. A daemon that stops on purpose writes `stopped`
+and why as its last word, and that is read however old it is: `status`
+gives the reason until the next start writes over it. The last word is
+written if the folder takes it within two seconds. Where it doesn't, the
+file keeps the phase before it, and goes stale as a daemon's that died.
 
 Paused, the daemon closes its connection and its chats' and makes no
 connection, and it keeps running. From the moment the pause is on, no chat

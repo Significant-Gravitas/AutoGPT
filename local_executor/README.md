@@ -350,7 +350,9 @@ The menu has **Sign in** or **Sign out** (the browser opens, as for
 `autogpt-shim auth`), **Pause** or **Resume**, **Computer use** (asks
 before it is turned on, and starts the connection again with it),
 **Open logs**, **Start at login** and **Quit**. Quit stops the connection
-too. The shell stays a command-line setting: the menu has no entry for it.
+the tray program started, too. The shell stays a command-line setting: the
+menu has no entry for it. Where computer use is on in the config file or
+the environment, its entry is ticked and can't be turned off from the menu.
 
 The tray program runs `autogpt-shim start` itself, with no window, and
 starts it again when it exits to be started again. So it is the tray
@@ -363,7 +365,9 @@ program or the autostart service, never both:
   program, and with it the connection.
 - While a daemon you started another way has the connection (a terminal's
   `autogpt-shim start`), the tray program starts none: it shows that
-  daemon's state, and its Pause works on it.
+  daemon's state, and its Pause works on it. Computer use shows what that
+  daemon runs with and can't be changed from the menu, and Quit leaves it
+  running: stop it where you started it.
 - A second `autogpt-tray.exe` does nothing and exits: one runs for an
   account. `autogpt-tray.exe --quit` asks the one that runs to quit.
 
