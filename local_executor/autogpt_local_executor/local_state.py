@@ -89,6 +89,7 @@ WHY: dict[str, str] = {
     "retrying": "Can't reach AutoGPT right now. Trying again.",
     "waiting": "Waiting for this computer to be ready. Trying again.",
     "signed_out": "Not signed in.",
+    "refused": "AutoGPT didn't accept this computer's sign-in. Sign in again; the logs say why.",
     "setting": "A setting or a missing part keeps AutoGPT from starting. The logs say which.",
     "replaced": "Another copy of AutoGPT connected as this computer.",
     "revoked": "AutoGPT ended this computer's connection. Sign in again to reconnect.",
@@ -463,7 +464,7 @@ class DaemonState:
     def close(self, why: str) -> None:
         """The daemon's last word, and the lock let go."""
         # A sign-in the daemon had and the platform then refused is none.
-        self.set(STOPPED, why=why, signed_in=False if why == "signed_out" else None)
+        self.set(STOPPED, why=why, signed_in=False if why in ("signed_out", "refused") else None)
         self._working = 0
         # After a write that is under way, so that it can't land on top of
         # this one. Not waited for without end: a home folder that stalls

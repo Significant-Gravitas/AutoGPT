@@ -351,6 +351,12 @@ class DaemonAuthenticationError(RuntimeError):
     """Terminal WebSocket authentication or session-authorization failure."""
 
 
+class NoSignInError(DaemonAuthenticationError):
+    """No sign-in is kept for this deployment: there was nothing for the
+    platform to refuse, which is another thing to tell a person than that
+    the sign-in they made was not accepted."""
+
+
 class KeychainNotUpError(DaemonPreflightError):
     """No keychain to read the sign-in from. The shim couldn't have signed in
     without one, so it is most often one that hasn't started yet: a Secret
@@ -936,7 +942,11 @@ class ShimDaemon:
                         # The drop ended a working session, not a run of failed
                         # connects, so reconnect promptly.
                         attempt = 0
-                    self._report(CONNECTING, why="retrying")
+                    if not self._pause_changed.is_set():
+                        # Not after a resume that came while this session was
+                        # closing: the next connect is made at once, and "can't
+                        # reach AutoGPT" is not what is happening.
+                        self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     logger.warning(
                         "Disconnected (%s). Reconnecting in %.1fs (attempt %d)",
@@ -954,7 +964,11 @@ class ShimDaemon:
                     # after HELLO_ACK is a failed connect, and the delay grows.
                     if self._session_was_stable():
                         attempt = 0
-                    self._report(CONNECTING, why="retrying")
+                    if not self._pause_changed.is_set():
+                        # Not after a resume that came while this session was
+                        # closing: the next connect is made at once, and "can't
+                        # reach AutoGPT" is not what is happening.
+                        self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     logger.warning(
                         "Connection closed cleanly. Reconnecting in %.1fs (attempt %d)",
@@ -1040,7 +1054,7 @@ class ShimDaemon:
         token = await self._get_access_token(refresh_on_fail=False)
         self._ensure_credential_scope()
         if not token:
-            raise DaemonAuthenticationError(
+            raise NoSignInError(
                 "No credentials for this deployment. Run `autogpt-shim auth` "
                 "with the same deployment configuration before starting."
             )

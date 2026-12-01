@@ -366,6 +366,7 @@ async def _cmd_start(config) -> int:
     from .daemon import (
         DaemonAuthenticationError,
         DaemonPreflightError,
+        NoSignInError,
         ShimDaemon,
         resolve_machine_id,
     )
@@ -437,7 +438,11 @@ async def _cmd_start(config) -> int:
         return 78
     except DaemonAuthenticationError as exc:
         print(f"Authentication failed: {exc}", file=sys.stderr, flush=True)
-        why = "signed_out"
+        # No sign-in kept, or one the platform didn't take (a permission it
+        # lacks, an account Local PC isn't on for): "Not signed in." of the
+        # second would send a person to sign in with nothing said of why
+        # that didn't hold.
+        why = "signed_out" if isinstance(exc, NoSignInError) else "refused"
         if os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
             # The LaunchAgent's KeepAlive restarts any non-zero exit, so 77
             # would retry the rejected credentials every few seconds. Signing

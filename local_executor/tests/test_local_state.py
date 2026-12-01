@@ -26,6 +26,7 @@ from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import (
     DaemonAuthenticationError,
     DaemonPreflightError,
+    NoSignInError,
     ShimDaemon,
 )
 from autogpt_local_executor.local_state import (
@@ -128,6 +129,10 @@ async def _until(holds: Callable[[], bool], what: str) -> None:
         (_state(CONNECTING, why="retrying"), "Can't reach AutoGPT right now. Trying again."),
         (_state(PAUSED), "Paused."),
         (_state(STOPPED, why="signed_out", live=False), "Not signed in."),
+        (
+            _state(STOPPED, why="refused", live=False),
+            "AutoGPT didn't accept this computer's sign-in. Sign in again; the logs say why.",
+        ),
         (
             _state(STOPPED, why="replaced", live=False),
             "Another copy of AutoGPT connected as this computer.",
@@ -414,6 +419,12 @@ def test_a_sign_in_the_platform_refused_is_not_said_to_stand(tmp_path: Path) -> 
 
     state.close("signed_out")
 
+    read = local_state.read(tmp_path)
+    assert read is not None and read.signed_in is False
+    # A sign-in that was kept and not accepted is none that stands either.
+    refused = DaemonState(tmp_path)
+    refused.set(CONNECTING, signed_in=True)
+    refused.close("refused")
     read = local_state.read(tmp_path)
     assert read is not None and read.signed_in is False
     # Any other end leaves what the daemon knew of the sign-in.
@@ -1239,6 +1250,14 @@ async def test_a_resume_while_the_session_closes_connects_without_the_old_delay(
     monkeypatch.setattr(machine.daemon, "_session", session)
     # The next try is an hour off.
     monkeypatch.setattr(machine.daemon, "_backoff_delay", lambda _attempt: 3600)
+    said: list[str | None] = []
+    report = machine.daemon._report
+
+    def reported(phase: str | None = None, **more: Any) -> None:
+        said.append(more.get("why"))
+        report(phase, **more)
+
+    monkeypatch.setattr(machine.daemon, "_report", reported)
     machine.start()
     try:
         await asyncio.wait_for(in_session.wait(), timeout=30)
@@ -1247,6 +1266,8 @@ async def test_a_resume_while_the_session_closes_connects_without_the_old_delay(
         let_close.set()
 
         await asyncio.wait_for(connected_again.wait(), timeout=30)
+        # And it was never said to be out of reach: it was resumed.
+        assert "retrying" not in said
     finally:
         await machine.stop()
 
@@ -1322,7 +1343,8 @@ class _Ends:
 @pytest.mark.parametrize(
     ("error", "ended_why", "status", "why"),
     [
-        (DaemonAuthenticationError("no credentials"), None, 77, "signed_out"),
+        (NoSignInError("no credentials"), None, 77, "signed_out"),
+        (DaemonAuthenticationError("denied (HTTP 403)"), None, 77, "refused"),
         (DaemonPreflightError("the keychain is locked", transient=True), None, 75, "waiting"),
         (DaemonPreflightError("a preview is on", permanent=True), None, 78, "setting"),
         (asyncio.CancelledError(), None, 0, "stopped"),
