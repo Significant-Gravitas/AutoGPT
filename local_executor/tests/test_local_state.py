@@ -747,13 +747,13 @@ async def test_a_pause_closes_the_connection_and_a_resume_makes_one_again(
     platform = _Platform(monkeypatch)
     machine = _Machine(tmp_path, monkeypatch)
     chats_stopped: list[bool] = []
-    stop_chats = machine.daemon._shutdown_children
+    cancel_chats = machine.daemon._cancel_children
 
-    async def shutdown_children() -> None:
+    def cancel_children() -> Any:
         chats_stopped.append(machine.daemon._paused)
-        await stop_chats()
+        return cancel_chats()
 
-    monkeypatch.setattr(machine.daemon, "_shutdown_children", shutdown_children)
+    monkeypatch.setattr(machine.daemon, "_cancel_children", cancel_children)
 
     def no_delay(_attempt: int) -> float:
         raise AssertionError("a pause is no failed connect to wait after")
@@ -793,15 +793,15 @@ async def test_the_state_is_kept_while_a_pause_stops_the_chats(
     platform = _Platform(monkeypatch)
     machine = _Machine(tmp_path, monkeypatch)
     stopping, let_go = asyncio.Event(), asyncio.Event()
-    stop_chats = machine.daemon._shutdown_children
+    close_chats = machine.daemon._close_and_drain_children
 
-    async def chats_that_take_long_to_stop() -> None:
+    async def chats_that_take_long_to_stop(cancelled: Any) -> None:
         if machine.daemon._paused:
             stopping.set()
             await let_go.wait()
-        await stop_chats()
+        await close_chats(cancelled)
 
-    monkeypatch.setattr(machine.daemon, "_shutdown_children", chats_that_take_long_to_stop)
+    monkeypatch.setattr(machine.daemon, "_close_and_drain_children", chats_that_take_long_to_stop)
     machine.start()
     try:
         await platform.connected(1)
@@ -934,14 +934,14 @@ async def test_a_request_that_arrives_once_the_pause_is_on_is_not_served(
 
 
 @pytest.mark.asyncio
-async def test_a_chat_that_is_open_when_the_pause_comes_serves_no_request_either(
+async def test_a_chat_that_is_open_when_the_pause_comes_is_stopped_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The chats are stopped once the machine's connection has closed,
-    which takes a while. A chat that was open when the pause came has a
-    connection of its own, and a request on it in between, a write to a
-    file say, was served by a computer that said it was doing nothing.
-    Resumed before it was stopped, the chat serves again."""
+    """Closing the connections takes a while. A chat that was open when
+    the pause came went on working meanwhile, and took new requests on its
+    own connection: a write to a file, on a computer whose state said
+    paused. Its work is cancelled the moment the pause is on, and a
+    request that still reaches it is refused."""
     machine = _Machine(tmp_path, monkeypatch)
     served: list[str] = []
     closing, closed = asyncio.Event(), asyncio.Event()
@@ -983,13 +983,22 @@ async def test_a_chat_that_is_open_when_the_pause_comes_serves_no_request_either
                 root_grant="grant",
             )
         )
-        chat = machine.daemon._child_sessions["open-when-the-pause-came"].daemon
+        open_chat = machine.daemon._child_sessions["open-when-the-pause-came"]
+        chat = open_chat.daemon
         chat._semaphore = asyncio.Semaphore(4)
         monkeypatch.setattr(chat, "_handle", handle)
+        under_way = asyncio.ensure_future(asyncio.sleep(3600))
+        chat._dispatch_tasks.add(under_way)
         its_connection = _Connection()
 
         await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
-        await asyncio.wait_for(closing.wait(), timeout=30)
+
+        # Before any connection has closed: the chat takes no more work, and
+        # what it was doing is cancelled.
+        assert not closed.is_set()
+        assert chat._running is False
+        assert open_chat.task.cancelling() or open_chat.task.cancelled()
+        assert under_way.cancelling() or under_way.cancelled()
         await chat._on_frame(its_connection, a_request("while-paused"))
         await chat._cancel_dispatch_tasks()
 
@@ -998,10 +1007,6 @@ async def test_a_chat_that_is_open_when_the_pause_comes_serves_no_request_either
         assert isinstance(refused, ErrorMessage) and refused.id == "while-paused"
         assert refused.payload.code == ErrorCode.SHIM_OVERLOADED
         assert refused.payload.details == {"reason": "paused"}
-
-        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
-        await chat._on_frame(its_connection, a_request("after-the-resume"))
-        await _until(lambda: served == ["after-the-resume"], "the chat's request was served")
     finally:
         closed.set()
         assert machine.daemon._pausing is not None
@@ -1014,33 +1019,47 @@ async def test_a_chat_that_is_open_when_the_pause_comes_serves_no_request_either
 async def test_a_resume_while_the_connection_closes_leaves_the_new_chats_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pause closes the connection and then stops the chats. Resumed
-    while the connection was still closing, it went on to stop chats that
-    had started on the new connection."""
+    """The pause stops the chats there were when it came, and goes on
+    closing their connections for a while. Resumed meanwhile, the computer
+    gets new chats on its new connection, and those are none of the
+    pause's to close."""
     machine = _Machine(tmp_path, monkeypatch)
     closing, closed = asyncio.Event(), asyncio.Event()
-    chats_stopped: list[bool] = []
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
 
     class _SlowToClose:
         async def close(self, **_how: Any) -> None:
             closing.set()
             await closed.wait()
 
-    async def stop_chats() -> None:
-        chats_stopped.append(True)
+    def chat(session_id: str) -> RootBinding:
+        return RootBinding(
+            session_id=session_id,
+            allowed_root=tmp_path,
+            fingerprint="0" * 64,
+            revision=1,
+            root_grant="grant",
+        )
 
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
     machine.daemon._ws = _SlowToClose()
-    monkeypatch.setattr(machine.daemon, "_shutdown_children", stop_chats)
     try:
+        await machine.daemon._start_child_session(chat("before-the-pause"))
         await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
         await asyncio.wait_for(closing.wait(), timeout=30)
         await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        await machine.daemon._start_child_session(chat("after-the-resume"))
         closed.set()
         assert machine.daemon._pausing is not None
         await asyncio.wait_for(machine.daemon._pausing, timeout=30)
 
-        assert chats_stopped == []
+        assert list(machine.daemon._child_sessions) == ["after-the-resume"]
+        assert not machine.daemon._child_sessions["after-the-resume"].task.done()
     finally:
+        closed.set()
+        await machine.daemon._shutdown_children()
         machine.state.close("stopped")
 
 
