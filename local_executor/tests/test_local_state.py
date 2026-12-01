@@ -1625,6 +1625,78 @@ def test_status_says_when_a_daemon_runs_for_another_address(
     assert "1 other `autogpt-shim start` is running" in out
 
 
+@pytest.mark.asyncio
+async def test_a_stop_while_the_state_is_written_leaves_its_thread_nothing_to_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon's stop cancels the look that is under way, and the cancel
+    reaches the answer its thread is to give. Giving it then raised in the
+    thread, at every stop that met a write."""
+    state = DaemonState(tmp_path)
+    writing, let_write = threading.Event(), threading.Event()
+    raised: list[BaseException | None] = []
+    threads: list[threading.Thread | None] = []
+
+    def a_write_that_takes_a_while(_payload: bytes | None) -> Asked:
+        writing.set()
+        let_write.wait(30)
+        return Asked(paused=False, stop=False)
+
+    def hook(args: threading.ExceptHookArgs) -> None:
+        raised.append(args.exc_value)
+
+    monkeypatch.setattr(state, "_look", a_write_that_takes_a_while)
+    monkeypatch.setattr(threading, "excepthook", hook)
+    look = asyncio.ensure_future(state.tick())
+    await asyncio.to_thread(writing.wait, 30)
+    threads.extend(
+        thread for thread in threading.enumerate() if thread.name == "autogpt-shim-state"
+    )
+
+    look.cancel()
+    await asyncio.gather(look, return_exceptions=True)
+    let_write.set()
+    for thread in threads:
+        assert thread is not None
+        await asyncio.to_thread(thread.join, 30)
+
+    assert threads and raised == []
+
+
+def test_a_write_that_stalls_doesnt_hold_the_programs_end(tmp_path: Path) -> None:
+    """The state is written in a thread. In one of the event loop's own, a
+    write to a home folder that stalled kept `asyncio.run` from returning,
+    and the interpreter from exiting: a daemon told to stop stayed for as
+    long as the stall lasted."""
+    program = """
+import asyncio, sys, threading
+from pathlib import Path
+from autogpt_local_executor.local_state import DaemonState
+
+state = DaemonState(Path(sys.argv[1]))
+state._look = lambda payload: threading.Event().wait()  # a folder that stalls
+
+async def stop_while_it_writes():
+    try:
+        await asyncio.wait_for(state.tick(), timeout=0.2)
+    except asyncio.TimeoutError:
+        print("gave up on the write", flush=True)
+
+asyncio.run(stop_while_it_writes())
+print("the loop ended", flush=True)
+"""
+    ended = subprocess.run(
+        [sys.executable, "-c", program, str(tmp_path)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+
+    assert ended.returncode == 0, ended.stderr
+    assert ended.stdout.split("\n")[:2] == ["gave up on the write", "the loop ended"]
+
+
 def test_a_state_with_a_number_no_process_can_have_is_no_state(tmp_path: Path) -> None:
     where = tmp_path / "state"
     where.mkdir()
