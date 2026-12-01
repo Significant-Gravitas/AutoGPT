@@ -37,6 +37,7 @@ import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
+from typing import Any
 
 from build_standalone import (
     DRIVER,
@@ -636,6 +637,24 @@ def check_on_this_machine(
     expect(not marker.exists(), f"{where}: nothing of this machine's Python settings was read")
 
 
+def driver_start_report(printed: str) -> dict[str, Any]:
+    """What `--packaged-helper driver-start` printed, whatever it exited
+    with: it exits 1 for a driver that didn't start, and its report is
+    where the reason is. Nothing, for output that isn't a report."""
+    try:
+        report = json.loads(printed)
+    except ValueError:
+        return {}
+    return report if isinstance(report, dict) else {}
+
+
+def driver_start_exit_code(report: dict[str, Any]) -> int:
+    """What the helper exits with for a report it printed: 1 for a driver
+    that didn't start, 0 for one that did."""
+    said = report.get("started")
+    return 1 if isinstance(said, dict) and "failed" in said else 0
+
+
 def check_their_driver_is_left_alone(
     folder: Path, scratch: Path, at_home: dict[str, str], work: Path, *, older: bool
 ) -> None:
@@ -668,16 +687,19 @@ def check_their_driver_is_left_alone(
     shim = str(program(folder))
 
     started = run([shim, "--packaged-helper", "driver-start"], env=env, cwd=work)
-    try:
-        report = json.loads(started.stdout) if started.returncode == 0 else {}
-    except ValueError:
-        report = {}
+    report = driver_start_report(started.stdout)
     said = report.get("started") or {}
     expect(
         said.get("version") == driver_version() and bool(said.get("tools")),
         f"{where}: the build starts its {DRIVER} {driver_version()} as the daemon does "
         f"({said or started.stdout[-300:]!r} {started.stderr[-600:]!r})",
     )
+    if said:
+        expect(
+            started.returncode == driver_start_exit_code(report),
+            f"{where}: the helper's exit code says whether the driver started "
+            f"({started.returncode} for {said})",
+        )
     expect(
         report.get("folders") == shim_driver_folders(home),
         f"{where}: the driver is given folders in the shim's own, {SHIM_FOLDER}/"
