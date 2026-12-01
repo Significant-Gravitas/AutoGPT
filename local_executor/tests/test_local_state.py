@@ -1098,6 +1098,82 @@ async def test_a_stop_asked_for_again_doesnt_cut_the_daemons_clean_up_short(
         await machine.stop()
 
 
+@pytest.mark.asyncio
+async def test_a_stop_asked_for_while_a_signal_ends_the_daemon_leaves_its_session_to_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signal ends the run by cancelling it, and the run says it is
+    ending only once its session has let its requests end. A stop asked
+    for in between cancelled the run again, in the middle of that."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    let_end: list[bool] = []
+    drain = machine.daemon._drain_dispatch_tasks
+
+    async def requests_that_take_a_while_to_end(tasks: tuple[asyncio.Task[None], ...]) -> None:
+        if machine.task is not None and machine.task.cancelling():
+            local_state.ask_to_stop(machine.where, os.getpid())
+            await _until(lambda: not (machine.where / "stop").exists(), "the stop was seen")
+            await asyncio.sleep(0.05)
+            await drain(tasks)
+            let_end.append(True)
+            return
+        await drain(tasks)
+
+    monkeypatch.setattr(machine.daemon, "_drain_dispatch_tasks", requests_that_take_a_while_to_end)
+    machine.start()
+    assert machine.task is not None
+    try:
+        await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        # As the signal's handler does.
+        machine.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(machine.task, timeout=30)
+
+        assert let_end and all(let_end)
+    finally:
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_resume_while_the_session_closes_connects_without_the_old_delay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paused and resumed while its session was still closing, the daemon
+    came to the wait before its next connect with the resume already
+    past, forgot it there, and waited the delay out."""
+    _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    in_session, let_close, connected_again = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sessions = 0
+
+    async def session() -> None:
+        nonlocal sessions
+        sessions += 1
+        if sessions == 1:
+            in_session.set()
+            await let_close.wait()
+            raise OSError("the connection closed")
+        connected_again.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(machine.daemon, "_session", session)
+    # The next try is an hour off.
+    monkeypatch.setattr(machine.daemon, "_backoff_delay", lambda _attempt: 3600)
+    machine.start()
+    try:
+        await asyncio.wait_for(in_session.wait(), timeout=30)
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        let_close.set()
+
+        await asyncio.wait_for(connected_again.wait(), timeout=30)
+    finally:
+        await machine.stop()
+
+
 def test_a_stop_asked_of_an_earlier_daemon_is_not_the_next_ones(tmp_path: Path) -> None:
     config = _config(tmp_path)
     local_state.ask_to_stop(local_state.folder(config), os.getpid())

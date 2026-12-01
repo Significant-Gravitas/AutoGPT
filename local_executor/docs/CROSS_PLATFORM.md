@@ -361,7 +361,8 @@ network homes), the daemon says so in its log and runs without one, as it
 did before there was a lock: run one daemon there, or point
 `AUTOGPT_SHIM_FALLBACK_DIR` at a folder on a local disk. The process the
 refusal names is the one the state file names, so it names none when that
-daemon has written no state yet.
+daemon has written no state yet, or when the state there can't be read or
+is too old to be that daemon's word.
 
 ### Packaging & install
 

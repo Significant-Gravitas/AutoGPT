@@ -767,10 +767,17 @@ class ShimDaemon:
         pause closes the connection and the chats, and none is made until
         the pause is taken away: the daemon keeps running meanwhile, so
         that whatever started it needn't start it again."""
-        if asked.stop and self._run_task is not None and not self._ending:
+        if (
+            asked.stop
+            and self._run_task is not None
+            and not self._ending
+            and not self._run_task.cancelling()
+        ):
             # Once: a stop asked for again, or one that comes while the run
             # is ending for another reason, would cancel its clean-up (the
-            # chats' stop, the audit log's last record) part way.
+            # chats' stop, the audit log's last record) part way. A run a
+            # signal has cancelled is ending too, before it says so: its
+            # session is still letting its requests end.
             self._ending = True
             self._run_task.cancel()
         if asked.paused == self._paused:
@@ -805,11 +812,13 @@ class ShimDaemon:
     async def _wait_to_reconnect(self, delay: float) -> bool:
         """Wait `delay` before the next connect. A pause or a resume ends
         the wait, and is said by the answer: a computer that was resumed
-        connects now, not when a delay from before the pause runs out."""
+        connects now, not when a delay from before the pause runs out. One
+        that came while the session before this wait was still closing
+        counts as well: it is forgotten when the next session starts
+        (_run), not here."""
         if self._local_state is None:
             await asyncio.sleep(delay)
             return False
-        self._pause_changed.clear()
         try:
             async with asyncio.timeout(delay):
                 await self._pause_changed.wait()
@@ -874,6 +883,9 @@ class ShimDaemon:
                     if self._stop_asked:
                         break
                     continue
+                # From here on a pause or a resume is news for the wait
+                # that follows this session (_wait_to_reconnect).
+                self._pause_changed.clear()
                 try:
                     await self._session()
                 except asyncio.CancelledError:
