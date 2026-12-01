@@ -135,6 +135,7 @@ from .protocol import (
     VERSION as PROTOCOL_VERSION,
 )
 from .session_grants import RootBinding, RootGrantError, RootGrantSigner
+from .task_ends import cancel_and_wait
 
 _T = TypeVar("_T")
 
@@ -1277,20 +1278,14 @@ class ShimDaemon:
             # Cancel the periodic STATUS ticker first so it doesn't fight
             # us for the dying WS.
             await self._stop_status_ticker()
+            # Each waited for through cancel_and_wait: a stop of the daemon
+            # that lands during the wait is the daemon's, not the task's.
             if self._child_reaper_task is not None:
-                self._child_reaper_task.cancel()
-                try:
-                    await self._child_reaper_task
-                except (asyncio.CancelledError, Exception):
-                    pass
-                self._child_reaper_task = None
+                reaper, self._child_reaper_task = self._child_reaper_task, None
+                await cancel_and_wait(reaper)
             if self._display_watch_task is not None:
-                self._display_watch_task.cancel()
-                try:
-                    await self._display_watch_task
-                except (asyncio.CancelledError, Exception):
-                    pass
-                self._display_watch_task = None
+                watch, self._display_watch_task = self._display_watch_task, None
+                await cancel_and_wait(watch)
             self._ws = None
             self._session_started_at = None
             if self.audit is not None:
@@ -1301,12 +1296,8 @@ class ShimDaemon:
 
     async def _stop_status_ticker(self) -> None:
         if self._status_task is not None:
-            self._status_task.cancel()
-            try:
-                await self._status_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._status_task = None
+            ticker, self._status_task = self._status_task, None
+            await cancel_and_wait(ticker)
 
     async def _cancel_dispatch_tasks(self) -> None:
         await self._drain_dispatch_tasks(self._cancel_dispatch_requests())

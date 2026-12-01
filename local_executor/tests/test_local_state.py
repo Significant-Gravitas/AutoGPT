@@ -1716,6 +1716,50 @@ async def test_a_chat_activated_after_a_resume_finds_none_that_the_pause_is_stil
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("its_task", ["_status_ticker", "_child_reaper"])
+async def test_a_stop_that_lands_while_a_session_closes_is_not_taken_for_its_tasks_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, its_task: str
+) -> None:
+    """A session that ends cancels its own tasks and waits for each. A stop
+    of the daemon that landed during such a wait was caught there with the
+    task's cancel: the daemon went on, connected again, or, paused, waited
+    for a resume that nothing sent. On a Windows test job that was a test
+    that never ended; on a computer, a daemon that ignored its stop."""
+    machine = _Machine(tmp_path, monkeypatch)
+    ending, let_end = asyncio.Event(), asyncio.Event()
+
+    async def a_task_that_takes_a_moment_to_end(_ws: Any) -> None:
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            ending.set()
+            while not let_end.is_set():
+                try:
+                    await let_end.wait()
+                except asyncio.CancelledError:
+                    continue
+            raise
+
+    monkeypatch.setattr(machine.daemon, its_task, a_task_that_takes_a_moment_to_end)
+    socket = _Socket()
+    session = asyncio.ensure_future(machine.daemon._run_session(socket))
+    try:
+        await _until(lambda: machine.daemon._child_reaper_task is not None, "the session is up")
+        socket.drop()
+        await asyncio.wait_for(ending.wait(), timeout=30)
+
+        session.cancel()
+        let_end.set()
+        await asyncio.gather(session, return_exceptions=True)
+
+        assert session.cancelled()
+    finally:
+        let_end.set()
+        await asyncio.gather(session, return_exceptions=True)
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
 async def test_a_stop_waits_for_the_chats_a_pause_is_still_closing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
