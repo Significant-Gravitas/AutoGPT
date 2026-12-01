@@ -40,6 +40,7 @@ signal a daemon could end cleanly on.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -203,6 +204,29 @@ def read(
         # None yet, one being replaced this moment (Windows), or not a state
         # (a number no process ID or time can be, say).
         return None
+
+
+def _in_a_thread_of_its_own(work: Callable[[], Asked]) -> concurrent.futures.Future[Asked]:
+    """Do `work` in a thread of its own that the program's end doesn't wait
+    for, and give what it answers.
+
+    Not `asyncio.to_thread`: its threads are the event loop's own, which
+    `asyncio.run` waits for before it returns (for good on Python 3.11, for
+    five minutes on 3.12), and the interpreter again as it exits. A write
+    to a home folder that stalls would hold a daemon that was told to stop
+    for as long as the stall lasted."""
+    answer: concurrent.futures.Future[Asked] = concurrent.futures.Future()
+
+    def run() -> None:
+        try:
+            said = work()
+        except BaseException as exc:
+            answer.set_exception(exc)
+        else:
+            answer.set_result(said)
+
+    threading.Thread(target=run, name="autogpt-shim-state", daemon=True).start()
+    return answer
 
 
 def process_runs(pid: int) -> bool:
@@ -449,7 +473,7 @@ class DaemonState:
         due = self._changed or self._monotonic() - self._written_at >= HEARTBEAT_SECONDS
         payload = self._payload() if due else None
         self._changed = False
-        return await asyncio.to_thread(self._look, payload)
+        return await asyncio.wrap_future(_in_a_thread_of_its_own(lambda: self._look(payload)))
 
     def _look(self, payload: bytes | None) -> Asked:
         if payload is not None:
