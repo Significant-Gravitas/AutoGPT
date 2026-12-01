@@ -302,12 +302,18 @@ MACOS_FRAMEWORKS = (
     "pyobjc-framework-Cocoa",
     "pyobjc-framework-Quartz",
 )
+# And on Windows: what the app that Setup installs updates itself with.
+WINDOWS_PACKAGES = ("velopack",)
 
 
 def describe(python: Path) -> dict:
     import json
 
-    extra = MACOS_FRAMEWORKS if sys.platform == "darwin" else ()
+    extra: tuple[str, ...] = ()
+    if sys.platform == "darwin":
+        extra = MACOS_FRAMEWORKS
+    elif sys.platform == "win32":
+        extra = WINDOWS_PACKAGES
     answer = subprocess.run(
         [str(python), "-I", "-c", _DESCRIBE, *extra], check=True, capture_output=True, text=True
     )
