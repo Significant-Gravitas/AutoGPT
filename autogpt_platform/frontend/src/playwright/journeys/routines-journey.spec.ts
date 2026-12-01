@@ -341,10 +341,12 @@ test.describe("routines journey", () => {
     // Saving the key on the card resumes the routine, as the connect route
     // already does in the background: whichever comes second finds it
     // running and is answered 404, which the card takes quietly.
+    // Two entries go in as [value, options]: Playwright reads any array whose
+    // second item is an object as that pair, and would keep the first alone.
     test.use({
       expectedResponses: [
-        TRIMMED_RESUME,
-        { status: 404, method: "POST", url: RESUME },
+        [TRIMMED_RESUME, { status: 404, method: "POST", url: RESUME }],
+        { scope: "test" },
       ],
     });
 
