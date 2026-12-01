@@ -206,10 +206,15 @@ way, so that `autogpt-shim` names one install.
 ### Removing it
 
 `autogpt-shim revoke` signs this computer out of AutoGPT: run it first if
-you won't use the shim here again. `autogpt-shim uninstall` stops the
-autostart service and removes its entry, if you set one up. Stop a shim you
-started yourself as well. Then remove the install. One the script made, on
-macOS and Linux:
+you won't use the shim here again, while the shim is still installed. It
+signs out of the one AutoGPT its settings name. So run it once for each
+AutoGPT this computer signed in to, with the settings that sign-in was made
+with (the same `--platform-url` and `--platform-oauth-url`, or the same
+`--config`), and look for `Tokens revoked.` each time.
+
+`autogpt-shim uninstall` stops the autostart service and removes its entry,
+if you set one up. Stop a shim you started yourself as well. Then remove the
+install. One the script made, on macOS and Linux:
 
 ```bash
 rm -f ~/.local/bin/autogpt-shim
@@ -266,10 +271,9 @@ shim writes to them, so delete every one:
 
 Deleting a sign-in from the keychain removes this computer's copy of it
 and nothing else: AutoGPT goes on accepting it until it runs out, and
-without the copy there is nothing left here to revoke it with. So revoke
-first, and delete after: once for each AutoGPT this computer was signed in
-to (`autogpt-shim revoke` with that one's `--platform-url`, or its
-`--config`), and only when the command answers `Tokens revoked.` One that
+without the copy there is nothing left here to revoke it with. That is why
+the revokes come first, before the shim is removed: delete an entry only
+when the revoke for its sign-in has answered `Tokens revoked.` One that
 fails keeps the sign-in where it can, so that it can be tried again.
 
 ### Running it
