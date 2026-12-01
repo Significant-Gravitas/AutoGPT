@@ -29597,6 +29597,12 @@
             "title": "Timezone",
             "description": "Timezone used for scheduling",
             "default": "UTC"
+          },
+          "skipped_runs": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SkippedRunsView" },
+              { "type": "null" }
+            ]
           }
         },
         "type": "object",
@@ -38453,6 +38459,25 @@
           "description"
         ],
         "title": "SkillVersionSummary"
+      },
+      "SkippedRunsView": {
+        "properties": {
+          "problem": {
+            "type": "string",
+            "enum": [
+              "key_removed",
+              "key_unusable",
+              "inputs_invalid",
+              "step_disabled"
+            ],
+            "title": "Problem"
+          },
+          "since": { "type": "string", "format": "date-time", "title": "Since" }
+        },
+        "type": "object",
+        "required": ["problem", "since"],
+        "title": "SkippedRunsView",
+        "description": "What a schedule's page says about the runs it skips."
       },
       "SkippedWebhookPreset": {
         "properties": {

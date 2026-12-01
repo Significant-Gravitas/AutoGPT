@@ -4205,6 +4205,21 @@ def test_autopilot_codex_credentials_slot_is_not_required():
     assert _slots(graph) == {"codex_oauth2_credentials": ({"codex"}, {"oauth2"}, False)}
 
 
+# Some saved MCP Tool steps carry `credentials_optional`; others don't.
+@pytest.mark.parametrize(
+    "metadata", [{}, {"credentials_optional": True}], ids=["unmarked", "marked"]
+)
+def test_a_run_need_not_name_an_mcp_tool_steps_credential(metadata: dict):
+    """Its server often needs none, and the step says when it does, so a run
+    form must not wait for a credential that may not exist."""
+    node = _node("n1", MCPToolBlock().id, {"server_url": "https://mcp.example/mcp"})
+    node.metadata = metadata
+
+    slots = _slots(_graph_with([node]))
+
+    assert [required for _, _, required in slots.values()] == [False]
+
+
 def test_codex_transport_node_merges_with_autopilot_codex_slot():
     """Both resolve to (codex, oauth2), so they share one slot instead of
     presenting the user two separate codex rows."""

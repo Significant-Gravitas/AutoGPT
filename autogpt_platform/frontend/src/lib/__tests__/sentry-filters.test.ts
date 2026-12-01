@@ -23,6 +23,7 @@ import {
   isFromBot,
   isHandledTransientFailure,
   isNextRSCNavigationFallback,
+  isPostHogResetConsentWarning,
   stripLogUserPII,
   stripSpanDataPII,
   stripSpanPII,
@@ -52,6 +53,7 @@ beforeAll(() => {
     ],
     beforeSend(event, hint) {
       if (isNextRSCNavigationFallback(event)) return null;
+      if (isPostHogResetConsentWarning(event)) return null;
       sent.push(event);
       hints.push(hint);
       return null;
@@ -126,6 +128,33 @@ describe("Sentry filter for Next's RSC navigation fallback", () => {
       "Failed to fetch RSC payload for https://platform.agpt.co/login",
       new TypeError("Failed to fetch"),
     );
+    await Sentry.flush(2000);
+
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe("Sentry filter for posthog-js's reset() consent warning", () => {
+  // Verbatim from posthog-js, which logs its prefix as a separate argument.
+  const RESET_WARNING =
+    "reset() cleared the stored consent, and capturing is now off because of `opt_out_capturing_by_default`. Call opt_in_capturing() again, and prefer calling reset() before opting in rather than after.";
+
+  it("drops the warning reset() logs on a consented sign-out", async () => {
+    console.warn("[PostHog.js]", RESET_WARNING);
+    await Sentry.flush(2000);
+
+    expect(sent).toHaveLength(0);
+  });
+
+  it("still reports posthog-js's other warnings", async () => {
+    console.warn("[PostHog.js]", "Failed to load remote config");
+    await Sentry.flush(2000);
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it("still reports the same words logged by our own code", async () => {
+    console.warn(`PostHog: ${RESET_WARNING}`);
     await Sentry.flush(2000);
 
     expect(sent).toHaveLength(1);
