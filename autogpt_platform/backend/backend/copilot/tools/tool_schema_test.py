@@ -330,26 +330,29 @@ from ._test_data import make_session
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 83,410
 #     + headroom                       +300       83,710
-# Raised for design_page (SECRT-3755), whose schema counts here; only
-# sessions with the pages flag on declare it. Measured on that PR merged with
-# dev e8f6ffc2881 (93 tools):
-#     merged tree                                 84,528
-#     + headroom                       +300       84,828
+# Raised for design_page (SECRT-3755) and desktop_browser (SECRT-2652); the
+# latter must be eager, since the computer note names it next to start_desktop.
+# Measured on SECRT-3755's PR merged with dev 9bc5fb01023 (94 tools):
+#     merged tree                                 86,426
+#     + headroom                       +300       86,726
 # Raised for collections (SECRT-3756), stacked on design_page; only sessions
-# with the collections flag on declare it. Measured on that branch at its
-# base 8df02d4371b plus the tool:
-#     tree                                        86,108
-#     + headroom                       +300       86,408
+# with the collections flag on declare it. Measured on that branch merged with
+# SECRT-3755 at 3a7d71b4ec (95 tools):
+#     merged tree                                 88,062
+#     + headroom                       +300       88,362
+# The tool then renamed to collection, -1:
+#     tree                                        88,061
+#     + headroom                       +300       88,361
+# Its collection views (SECRT-3756) then named the board, cards and chart, +20:
+#     tree                                        88,081
+#     + headroom                       +300       88,381
 # Raised for collection links, notes and history (SECRT-3808), stacked on the
-# collections PRs; behind the same flag. Measured on that branch with links
-# and the row view:
-#     tree                                        86,331
-#     + headroom                       +300       86,631
-# design_page's description then named collections and their views, +76:
-#     tree                                        86,407
-#     + headroom                       +300       86,707
+# collections PRs; behind the same flag. Measured on that branch merged with
+# its base at e3cde3491d:
+#     merged tree                                 88,304
+#     + headroom                       +300       88,604
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_707
+_CHAR_BUDGET = 88_604
 
 
 @pytest.fixture(scope="module")
@@ -596,22 +599,23 @@ def test_total_schema_char_budget() -> None:
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
-# design_page (SECRT-3755) rides the largest session. Measured on that PR
-# merged with dev e8f6ffc2881:
-#     dev e8f6ffc2881                             75,385
-#     + design_page                  +1,067       76,452
-#     + headroom                       +300       76,752
-# collections (SECRT-3756) rides it too, eager like design_page:
-#     base 8df02d4371b + collections              77,926
-#     + headroom                       +300       78,226
-# design_page's description then named collections, +56:
-#     tree                                        77,982
-#     + headroom                       +300       78,282
+# design_page (SECRT-3755) and desktop_browser (SECRT-2652) both ride the
+# largest session (an Otto chat on E2B). Measured on SECRT-3755's PR merged
+# with dev 9bc5fb01023:
+#     merged tree                                 78,197
+#     + headroom                       +300       78,497
+# collections (SECRT-3756) rides it too, eager like design_page. Measured on
+# that branch merged with SECRT-3755 at 3a7d71b4ec:
+#     merged tree                                 79,727
+#     + headroom                       +300       80,027
+# The tool then renamed to collection, -1:
+#     tree                                        79,726
+#     + headroom                       +300       80,026
 # Its collection views (SECRT-3756) then named the board, cards and chart, +20:
-#     tree                                        78,002
-#     + headroom                       +300       78,302
+#     tree                                        79,746
+#     + headroom                       +300       80,046
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 78_302
+_SESSION_WIRE_BUDGET = 80_046
 
 
 def test_largest_declared_session_wire_budget() -> None:
