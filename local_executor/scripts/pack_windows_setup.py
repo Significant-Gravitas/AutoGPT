@@ -28,7 +28,7 @@ before `dotnet` is given it, from a folder that holds nothing else.
 
 --release <tag> is for a build that was made for that platform release:
 its version is the release's (version_of_release). Without it the version
-is `0.0.0-dev.<n>` (version_of_no_release), which is lower than any
+is `0.0.1-dev.<n>` (version_of_no_release), which is lower than any
 release's, so that an app a release installed is never offered it.
 
 The files are not signed unless the environment says how (SIGNING): a
@@ -130,13 +130,15 @@ def version_of_release(tag: str) -> str:
 
 def version_of_no_release(number: int = 0) -> str:
     """The version of a build that is for no release (a pull request's, a
-    developer's): `0.0.0-dev.<number>`. It can't be taken for a release's,
+    developer's): `0.0.1-dev.<number>`. It can't be taken for a release's,
     and it is lower than every release's, so an app a release installed is
-    never offered it. A later build of the kind, by a higher number, is
-    newer than an earlier one."""
+    never offered it: a version with a `-` after it is below the same one
+    without, and vpk packs nothing below 0.0.1, which is therefore the
+    lowest a release can be. A later build of the kind, by a higher
+    number, is newer than an earlier one."""
     if number < 0:
         raise SystemExit(f"{number} is not a build's number: it starts at 0")
-    return f"0.0.0-dev.{number}"
+    return f"0.0.1-dev.{number}"
 
 
 def package_name(version: str) -> str:
@@ -335,7 +337,7 @@ def main() -> None:
         type=int,
         default=0,
         metavar="N",
-        help="for a build that is for no release: the N of its version, 0.0.0-dev.N",
+        help="for a build that is for no release: the N of its version, 0.0.1-dev.N",
     )
     args = parser.parse_args()
     if args.release is not None and not RELEASE_TAG.fullmatch(args.release):

@@ -343,3 +343,122 @@ def test_what_the_tray_program_owns_ends_with_it() -> None:
         if local_state.process_runs(owned):
             subprocess.run(["taskkill", "/PID", str(owned), "/F"], capture_output=True, check=False)
     assert callable(windows_jobs.end_with_this_process)
+
+
+# ── A question with buttons of its own ───────────────────────────────────────
+
+
+def _asked() -> Any:
+    from autogpt_local_executor.tray import model
+
+    return model.welcome(signed_in=False, starts_at_login=True)
+
+
+def test_a_task_dialogs_description_is_the_size_windows_goes_by() -> None:
+    """Windows reads the structure by the size it gives for itself, and
+    its header packs it to one byte: laid out as ctypes would by default,
+    it is larger, and every field after the first is read from the wrong
+    place."""
+    import ctypes
+
+    pointer = ctypes.sizeof(ctypes.c_void_p)
+    assert ctypes.sizeof(windows._TaskDialogButton) == 4 + pointer
+    # Eight 4-byte numbers and sixteen pointers, with no gaps between.
+    assert ctypes.sizeof(windows._TaskDialogConfig) == 8 * 4 + 16 * pointer
+    if pointer == 8:
+        assert ctypes.sizeof(windows._TaskDialogConfig) == 160
+
+
+def test_a_dialogs_buttons_are_numbered_above_windows_own() -> None:
+    """A dialog closed by its corner, or by Esc, answers with Cancel's
+    number: 2. No button of the dialog's own may have it."""
+    assert windows.button_ids(_asked()) == [100, 101]
+    assert windows.FIRST_BUTTON_ID > 9
+
+
+@pytest.mark.parametrize(("chosen", "answer"), [(100, "Sign in"), (101, "Not now"), (2, None)])
+def test_the_answer_is_the_button_that_was_chosen(
+    monkeypatch: pytest.MonkeyPatch, chosen: int, answer: str | None
+) -> None:
+    shell = WindowsShell()
+    monkeypatch.setattr(shell, "_task_dialog", lambda asked: chosen)
+
+    assert shell.ask(_asked()) == answer
+
+
+@pytest.mark.parametrize(
+    "failure", [OSError("no comctl32 v6"), AttributeError("TaskDialogIndirect"), TypeError("x")]
+)
+def test_where_windows_has_no_task_dialog_the_question_is_still_asked(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """In a plain message box: a first start that showed nothing would
+    leave a person with an icon Windows keeps out of sight."""
+    shell = WindowsShell()
+
+    def fails(asked: Any) -> int:
+        raise failure
+
+    asked_plainly: list[Any] = []
+    monkeypatch.setattr(shell, "_task_dialog", fails)
+    monkeypatch.setattr(
+        shell, "_plain_dialog", lambda asked: asked_plainly.append(asked) or "Not now"
+    )
+
+    assert shell.ask(_asked()) == "Not now"
+    assert asked_plainly == [_asked()]
+
+
+def test_the_plain_dialog_says_which_button_is_which(monkeypatch: pytest.MonkeyPatch) -> None:
+    class User32:
+        def __init__(self) -> None:
+            self.shown: list[tuple[str, str, int]] = []
+            self.pressed = 6  # Yes
+
+        def MessageBoxW(self, _window: Any, text: str, title: str, how: int) -> int:  # noqa: N802
+            self.shown.append((title, text, how))
+            return self.pressed
+
+    user32 = User32()
+    monkeypatch.setattr(windows, "_libraries", lambda: (user32, None))
+    shell = WindowsShell()
+
+    assert shell._plain_dialog(_asked()) == "Sign in"
+    user32.pressed = 7  # No
+    assert shell._plain_dialog(_asked()) == "Not now"
+
+    title, text, how = user32.shown[0]
+    assert title == "AutoGPT" and text.startswith("AutoGPT is on this computer\n\n")
+    assert text.endswith("Yes: Sign in. No: Not now.")
+    assert how & 0x4, "Yes and No"
+
+
+@on_windows
+def test_the_task_dialog_is_called_with_the_arguments_it_takes() -> None:
+    """The call's four arguments, as ctypes is told of them: a call given
+    one too many is refused before Windows sees it. A window nobody
+    answers would hold the test, so the dialog is closed from another
+    thread as soon as it is up."""
+    import ctypes
+
+    shell = WindowsShell()
+    asked = _asked()
+    answer: list[Any] = []
+    thread = threading.Thread(target=lambda: answer.append(shell.ask(asked)), daemon=True)
+    thread.start()
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowW.restype = ctypes.c_void_p
+    give_up = time.monotonic() + 30
+    window = None
+    while window is None and time.monotonic() < give_up and thread.is_alive():
+        window = user32.FindWindowW("#32770", asked.title)
+        time.sleep(0.05)
+    if window is not None:
+        # TDM_CLICK_BUTTON, with the second button's number.
+        user32.PostMessageW(ctypes.c_void_p(window), 0x0400 + 102, 101, 0)
+    thread.join(30)
+
+    assert not thread.is_alive()
+    # On a desktop that shows it, the second button; where it couldn't be
+    # shown at all, the plain dialog was asked instead and is not waited on.
+    assert answer in (["Not now"], [None])

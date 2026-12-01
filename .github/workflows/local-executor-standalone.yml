@@ -181,7 +181,7 @@ jobs:
 
       # Windows: the build that was just run, as the app a person installs.
       # A release's build takes the release's version. Any other is
-      # 0.0.0-dev.<this run's number>, which is below every release's: an
+      # 0.0.1-dev.<this run's number>, which is below every release's: an
       # app a release installed is never offered a pull request's build.
       #
       # The files are signed only where the repository's variables say how,

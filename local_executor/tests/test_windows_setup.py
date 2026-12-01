@@ -103,15 +103,20 @@ def test_a_tag_that_gives_no_version_stops_the_build_and_says_so(
 
 
 def test_a_build_for_no_release_is_never_newer_than_a_release(pack: ModuleType) -> None:
-    """Its version is a pre-release of 0.0.0, the lowest there is: every
-    release's version is above it, so an app a release installed is never
-    offered a pull request's build. And it reads as what it is."""
-    assert pack.version_of_no_release() == "0.0.0-dev.0"
-    assert pack.version_of_no_release(41) == "0.0.0-dev.41"
+    """Its version is a pre-release of 0.0.1, the lowest version vpk packs
+    (it refuses 0.0.0-dev.1): every release's version is above it, so an
+    app a release installed is never offered a pull request's build. And
+    it reads as what it is."""
+    from autogpt_local_executor.tray.updates import newer
+
+    assert pack.version_of_no_release() == "0.0.1-dev.0"
+    assert pack.version_of_no_release(41) == "0.0.1-dev.41"
+    assert newer(pack.version_of_no_release(42), pack.version_of_no_release(41))
     for tag in ("autogpt-platform-beta-v0.0.1", "autogpt-platform-beta-v0.12.1"):
         release = pack.version_of_release(tag)
         assert "-" not in release
-        assert tuple(int(part) for part in release.split(".")) > (0, 0, 0)
+        assert newer(release, pack.version_of_no_release(10**9))
+        assert not newer(pack.version_of_no_release(10**9), release)
     with pytest.raises(SystemExit, match="not a build's number"):
         pack.version_of_no_release(-1)
 
@@ -430,7 +435,7 @@ def check(pack: ModuleType) -> ModuleType:
     ("version", "first", "second"),
     [
         ("0.12.1", "0.12.2-check.1", "0.12.2-check.2"),
-        ("0.0.0-dev.41", "0.0.1-check.1", "0.0.1-check.2"),
+        ("0.0.1-dev.41", "0.0.2-check.1", "0.0.2-check.2"),
     ],
 )
 def test_the_versions_the_check_updates_to_are_above_the_builds_and_no_releases(

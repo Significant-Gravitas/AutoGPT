@@ -438,7 +438,7 @@ class WindowsShell:
         None for a dialog that was closed without one."""
         try:
             chosen = self._task_dialog(asked)
-        except (OSError, AttributeError) as exc:
+        except Exception as exc:
             # No task dialogs in this process: a program that wasn't built
             # to use Windows' newer controls, as a plain Python isn't.
             logger.warning("Asked in a plain dialog (%s)", exc)
@@ -451,9 +451,8 @@ class WindowsShell:
             raise OSError("Windows only")
         comctl32 = ctypes.WinDLL("comctl32", use_last_error=True)
         show = comctl32.TaskDialogIndirect
-        show.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p]
-        show.argtypes.append(ctypes.c_void_p)
-        show.restype = ctypes.c_long
+        pointer, number = ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+        show.argtypes, show.restype = [pointer, number, pointer, pointer], ctypes.c_long
         buttons = (_TaskDialogButton * len(asked.buttons))(
             *(
                 _TaskDialogButton(number, text)

@@ -98,14 +98,14 @@ def _updates(source: _Source, clock: _Clock | None = None, **more: Any) -> Updat
         ("1.0.0", "0.99.99"),
         ("0.12.10", "0.12.9"),
         # A release is newer than any build that is for none.
-        ("0.0.1", "0.0.0-dev.99999"),
-        ("0.12.1", "0.0.0-dev.3"),
-        ("0.0.0-dev.4", "0.0.0-dev.3"),
-        ("0.0.0-dev.10", "0.0.0-dev.9"),
+        ("0.0.1", "0.0.1-dev.99999"),
+        ("0.12.1", "0.0.1-dev.3"),
+        ("0.0.1-dev.4", "0.0.1-dev.3"),
+        ("0.0.1-dev.10", "0.0.1-dev.9"),
         ("0.12.2", "0.12.2-rc.1"),
         ("0.12.2-rc.1", "0.12.1"),
-        ("0.0.1-check.1", "0.0.0-dev.7"),
-        ("0.0.1-check.2", "0.0.1-check.1"),
+        ("0.0.2-check.1", "0.0.1-dev.7"),
+        ("0.0.2-check.2", "0.0.2-check.1"),
         ("1.0.0-alpha.beta", "1.0.0-alpha.1"),
         ("1.0.0-alpha.1", "1.0.0-alpha"),
     ],
@@ -120,7 +120,7 @@ def test_a_later_version_is_newer_and_an_earlier_one_is_not(version: str, than: 
     [
         ("0.12.1", "0.12.1"),
         ("0.12.1+build.5", "0.12.1"),
-        ("0.0.0-dev.3", "0.0.0-dev.3"),
+        ("0.0.1-dev.3", "0.0.1-dev.3"),
         ("newest", "0.12.1"),
         ("0.12", "0.12.1"),
         ("0.13", "0.12.1"),
@@ -256,7 +256,7 @@ def test_nothing_newer_leaves_nothing_waiting() -> None:
     assert looking.ready is None and source.looked == 1
 
 
-@pytest.mark.parametrize("offered", ["0.12.0", "0.12.1", "0.0.0-dev.9", "not-a-version", ""])
+@pytest.mark.parametrize("offered", ["0.12.0", "0.12.1", "0.0.1-dev.9", "not-a-version", ""])
 def test_it_is_never_a_downgrade(offered: str, caplog: pytest.LogCaptureFixture) -> None:
     """Whatever a source offers: an earlier version, the same one, a pull
     request's build to an app a release installed, or text that is no
