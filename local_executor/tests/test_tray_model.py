@@ -307,6 +307,30 @@ def test_the_icon_is_never_connected_for_a_daemon_that_isnt(
     assert "Connected" not in shown.tooltip and "using" not in shown.tooltip
 
 
+@pytest.mark.parametrize(
+    ("facts", "icon"),
+    [
+        (_facts(_state(CONNECTED)), Icon.CONNECTED),
+        (_facts(_state(CONNECTED), paused=True), Icon.PAUSED),
+        (_facts(_state(STOPPED, why="stopped"), keeping=False), Icon.DISCONNECTED),
+    ],
+    ids=["connected", "paused", "stopped"],
+)
+def test_a_moments_work_leaves_the_icon_what_the_connection_makes_it(
+    facts: Facts, icon: Icon
+) -> None:
+    """While a setting is being changed the menu says "One moment.". The
+    icon went to the one for no connection meanwhile, on a computer that
+    was connected."""
+    from dataclasses import replace
+
+    shown = view(replace(facts, doing=Doing.WORKING))
+
+    assert shown.icon is icon
+    assert shown.tooltip.endswith("One moment.")
+    assert view(facts).icon is icon
+
+
 def test_in_use_ends_a_while_after_the_chats_last_request() -> None:
     worked = _state(CONNECTED, last_work_at=NOW - 3)
 

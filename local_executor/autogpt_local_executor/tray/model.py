@@ -11,7 +11,7 @@ signed in. None names a part of the program.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .. import local_state
@@ -127,6 +127,12 @@ def _headline(facts: Facts) -> tuple[Icon, str]:
     """The icon, and the state in a sentence: the menu's first line and the
     tooltip's second."""
     state = facts.state
+    if facts.doing is Doing.WORKING:
+        # A moment's work (a setting being changed, a pause being set) says
+        # nothing of the connection: the icon stays what the connection
+        # makes it, under the words for the work.
+        icon, _ = _headline(replace(facts, doing=None))
+        return icon, facts.doing.value
     if facts.doing is not None and facts.doing is not Doing.STARTING:
         return Icon.DISCONNECTED, facts.doing.value
     if facts.signed_in is False:
