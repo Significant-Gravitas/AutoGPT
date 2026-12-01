@@ -28,7 +28,10 @@ from backend.api.features.onboarding_dump import (
     voice_handoff,
 )
 from backend.api.features.onboarding_dump.interview import StartOver
-from backend.api.features.onboarding_dump.models import FinalizeResponse
+from backend.api.features.onboarding_dump.models import (
+    ConfirmedProfile,
+    FinalizeResponse,
+)
 from backend.copilot.model import (
     INTERVIEW_STAGE_CLOSED,
     INTERVIEW_STAGE_HANDED_OFF,
@@ -813,6 +816,62 @@ async def test_finishing_a_call_that_took_the_interview_answers_its_take(
     assert response.status_code == 200
     assert response.json()["status"] == "transcribed"
     hand_off.assert_not_awaited()
+
+
+async def test_a_calls_state_carries_the_rows_the_person_confirmed(redis, test_user_id):
+    await _record(
+        redis,
+        test_user_id,
+        status="handed_off",
+        hand_off=_take().model_dump(mode="json"),
+        transcript_of_record="I run a flower shop.",
+        interview=locks.INTERVIEW_TAKEN,
+        corrections=1,
+        confirmed_profile={"work": "Owner, Fern & Fable Flowers"},
+    )
+
+    body = (await request("GET", f"/{CALL}")).json()
+
+    assert body["confirmed_profile"]["work"] == "Owner, Fern & Fable Flowers"
+    assert body["corrections_left"] == 2
+
+
+async def test_a_call_that_did_not_take_the_interview_has_no_corrections_left(
+    redis, test_user_id
+):
+    await _record(
+        redis,
+        test_user_id,
+        status="handed_off",
+        hand_off=_take().model_dump(mode="json"),
+        transcript_of_record="I run a flower shop.",
+        interview=locks.INTERVIEW_SUPERSEDED,
+    )
+
+    body = (await request("GET", f"/{CALL}")).json()
+
+    assert body["confirmed_profile"] is None
+    assert body["corrections_left"] == 0
+
+
+async def test_finishing_a_call_passes_on_the_rows_the_person_confirmed(
+    redis, test_user_id, mocker: MockerFixture
+):
+    finish = mocker.patch.object(
+        voice, "finish_call", new=AsyncMock(return_value=_take())
+    )
+
+    response = await request(
+        "POST",
+        f"/{CALL}/finish",
+        json={
+            "corrections": "Also: Your tools: Square",
+            "profile": {"tools": "Square"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert finish.await_args.kwargs["profile"] == ConfirmedProfile(tools="Square")
 
 
 async def test_finishing_a_call_whose_words_were_turned_away_answers_the_verdict(

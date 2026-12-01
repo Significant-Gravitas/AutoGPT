@@ -14,7 +14,8 @@ dispatched turn settles once it ends (:func:`close_after_turn`), so a turn
 that ended the interview is closed here whichever way it ended it. Every
 interview is handed off as it closes, whatever its ending
 (``interview_endings``); what the person changes on the profile
-card afterwards corrects the take once (:func:`correct_the_take`).
+card afterwards corrects the take, up to three times
+(:func:`correct_the_take`).
 
 An interview ends where a brain dump does: with what the user said. So it is
 handed over as a take with no recording to transcribe, ``typed`` for the typed
@@ -53,7 +54,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal, cast
 
 from fastapi import BackgroundTasks, HTTPException
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
@@ -68,7 +69,9 @@ from backend.api.features.onboarding_dump.interview_endings import (
 from backend.api.features.onboarding_dump.models import (
     INTERVIEW_RECORDING_PREFIX,
     MAX_CORRECTION_CHARS,
+    MAX_TAKE_CORRECTIONS,
     MAX_TYPED_CHARS,
+    ConfirmedProfile,
     FinalizeResponse,
 )
 from backend.api.features.onboarding_dump.rate_limit import (
@@ -1628,6 +1631,7 @@ async def finalize_onboarding_interview(
     background_tasks: BackgroundTasks | None,
     *,
     corrections: str | None = None,
+    profile: ConfirmedProfile | None = None,
 ) -> FinalizeResponse:
     """The person's finish: close the interview, if it is still open, and
     hand it to the brain-dump pipeline now.
@@ -1635,15 +1639,17 @@ async def finalize_onboarding_interview(
     What an ending screen's button calls, with any corrections the person
     made on it, and what a route calls when the person ends the interview on
     screen. Corrections made once the interview's take was handed off
-    correct that take (:func:`correct_the_take`), once, and only while the
-    interview last changed within :data:`TYPED_CORRECTION_WINDOW`; later or
-    repeated corrections are answered with the take as it stands and spend
-    nothing. Runs through :func:`close_onboarding_interview`, so it is
-    idempotent the same way: an interview already handed off is not handed
-    off again, so a newer take the user made since is never replaced by it,
-    and the response describes the take as it stands. Only the session's
-    owner can finalize it, and a session of any other kind is treated as
-    missing.
+    correct that take (:func:`correct_the_take`), up to
+    :data:`MAX_TAKE_CORRECTIONS` times, and only while the interview last
+    changed within :data:`TYPED_CORRECTION_WINDOW`; later corrections are
+    answered with the take as it stands and spend nothing. The *profile*
+    rows the person confirmed are kept with the take once it stands on
+    these corrections (:func:`take_stands_on`). Runs through
+    :func:`close_onboarding_interview`, so it is idempotent the same way: an
+    interview already handed off is not handed off again, so a newer take
+    the user made since is never replaced by it, and the response describes
+    the take as it stands. Only the session's owner can finalize it, and a
+    session of any other kind is treated as missing.
 
     The person's finish after their latest call ended is theirs to make
     over the call's words, as a message is (:func:`supersede_the_latest_call`).
@@ -1653,15 +1659,15 @@ async def finalize_onboarding_interview(
             and :func:`supersede_the_latest_call` raise while a voice call
             holds the interview: the step then shows the call, not the typed
             interview's ending; 503 while a finish with corrections cannot
-            read whether the interview was corrected before, with nothing
-            handed off; and whatever :func:`correct_the_take` raises.
+            read how often the interview was corrected, with nothing handed
+            off; and whatever :func:`correct_the_take` raises.
     """
     await refuse_while_a_call_holds_the_interview(user_id)
     await supersede_the_latest_call(user_id)
     edits = _own_corrections(corrections)
     # Read before the close queues any pipeline job on this response: a read
     # that fails then refuses the finish with nothing left half done.
-    corrected = bool(edits) and await _typed_corrected(session_id)
+    made = await _typed_corrections(session_id) if edits else 0
     closure = await close_onboarding_interview(
         user_id,
         session_id,
@@ -1669,31 +1675,47 @@ async def finalize_onboarding_interview(
         corrections=corrections,
         background_tasks=background_tasks,
     )
-    if not edits or closure.hand_off.status == BrainDumpStatus.failed:
-        return closure.hand_off
+    response = closure.hand_off
+    if profile is not None and profile.is_empty():
+        profile = None
+    if response.status == BrainDumpStatus.failed or not (edits or profile):
+        return response
     session, stored = await _read_interview(user_id, session_id)
-    if corrected or _past_its_correction(stored):
-        return closure.hand_off
-    tasks = background_tasks if background_tasks is not None else BackgroundTasks()
-    corrected = await correct_the_take(
-        user_id,
-        interview_recording_id(session_id),
-        interview_transcript(session.messages),
-        corrections,
-        tasks,
-        input_mode=BrainDumpInputMode.typed,
-        mark_corrected=lambda: _mark_typed_corrected(session_id),
-    )
-    if background_tasks is None:
-        await tasks()
-    return corrected or closure.hand_off
+    transcript = interview_transcript(session.messages)
+    recording_id = interview_recording_id(session_id)
+    if edits and made < MAX_TAKE_CORRECTIONS and not _past_its_correction(stored):
+        tasks = background_tasks if background_tasks is not None else BackgroundTasks()
+        corrected = await correct_the_take(
+            user_id,
+            recording_id,
+            transcript,
+            corrections,
+            tasks,
+            input_mode=BrainDumpInputMode.typed,
+            mark_corrected=lambda: _count_typed_correction(session_id),
+        )
+        if background_tasks is None:
+            await tasks()
+        response = corrected or response
+    if profile is not None:
+        await _keep_typed_profile(
+            user_id,
+            session_id,
+            profile,
+            words=take_words(transcript, corrections),
+        )
+    return response
 
 
-# A typed interview whose take a profile card's edits corrected
+# How often a typed interview's take was corrected from its profile
 # (:func:`correct_the_take`), kept as long as an owed hand-off could still
 # bring the take back.
 CORRECTED_KEY = "onboarding:interview:corrected:{session_id}"
 CORRECTED_TTL_S = 30 * 24 * 3600
+
+# The profile rows the person confirmed for a typed interview's take, kept
+# as long as its count of corrections.
+CONFIRMED_PROFILE_KEY = "onboarding:interview:confirmed_profile:{session_id}"
 
 
 # How long after a typed interview last changed its take can still be
@@ -1712,38 +1734,130 @@ def _past_its_correction(stored: ChatSessionInfo) -> bool:
     return datetime.now(UTC) - changed > TYPED_CORRECTION_WINDOW
 
 
-async def _typed_corrected(session_id: str) -> bool:
-    """Whether the typed interview *session_id* was corrected already: read
-    before a correction spends anything, and decided by
-    :func:`_mark_typed_corrected`.
+async def _typed_corrections(session_id: str) -> int:
+    """How often the typed interview *session_id* was corrected: read before
+    a correction spends anything, and counted by
+    :func:`_count_typed_correction`.
 
     Raises:
-        HTTPException: 503 while the mark cannot be read; the finish is
+        HTTPException: 503 while the count cannot be read; the finish is
             retried.
     """
     try:
         redis = await get_redis_async()
-        return bool(await redis.exists(CORRECTED_KEY.format(session_id=session_id)))
+        return _count_of(await redis.get(CORRECTED_KEY.format(session_id=session_id)))
     except Exception as exc:
         logger.warning(
-            f"Onboarding interview {session_id[:12]}: correction mark unreadable: "
+            f"Onboarding interview {session_id[:12]}: correction count unreadable: "
             f"{type(exc).__name__}"
         )
         raise _voice_calls_unreadable() from exc
 
 
-async def _mark_typed_corrected(session_id: str) -> bool:
-    """Record that the typed interview *session_id* was corrected,
-    set-if-absent; True for the call that set it."""
+def _count_of(value: bytes | str | None) -> int:
+    try:
+        return int(as_str(value) or 0)
+    except ValueError:
+        return 0
+
+
+# A correction counted while fewer than ARGV[1] were made, the count kept
+# ARGV[2] seconds from then.
+_COUNT_CORRECTION_LUA = """
+local made = tonumber(redis.call('GET', KEYS[1]) or '0') or 0
+if made >= tonumber(ARGV[1]) then return 0 end
+redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+
+
+async def _count_typed_correction(session_id: str) -> bool:
+    """Count a correction of the typed interview *session_id* while it has
+    had fewer than :data:`MAX_TAKE_CORRECTIONS`, in one atomic step; True
+    for a correction that was counted."""
     redis = await get_redis_async()
     return bool(
-        await redis.set(
-            CORRECTED_KEY.format(session_id=session_id),
-            "1",
-            nx=True,
-            ex=CORRECTED_TTL_S,
+        await cast(
+            Any,
+            redis.eval(
+                _COUNT_CORRECTION_LUA,
+                1,
+                CORRECTED_KEY.format(session_id=session_id),
+                MAX_TAKE_CORRECTIONS,
+                CORRECTED_TTL_S,
+            ),
         )
     )
+
+
+async def _keep_typed_profile(
+    user_id: str, session_id: str, profile: ConfirmedProfile, *, words: str
+) -> None:
+    """Keep the profile rows the person confirmed for the typed interview's
+    take, once the take stands on *words* (:func:`take_stands_on`), so the
+    rows shown back are the ones the plan is built from. A failure to keep
+    them is logged, never raised: the take stands either way."""
+    try:
+        if not await take_stands_on(user_id, interview_recording_id(session_id), words):
+            return
+        redis = await get_redis_async()
+        await redis.set(
+            CONFIRMED_PROFILE_KEY.format(session_id=session_id),
+            profile.model_dump_json(exclude_none=True),
+            ex=CORRECTED_TTL_S,
+        )
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding interview {session_id[:12]}: confirmed profile not kept: "
+            f"{type(exc).__name__}"
+        )
+
+
+class TakeStanding(BaseModel):
+    """What the person confirmed for their interview's take, and how many
+    more times they may correct it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    confirmed_profile: ConfirmedProfile | None = None
+    corrections_left: int = 0
+
+
+async def typed_take_standing(user_id: str, session_id: str) -> TakeStanding:
+    """The profile rows the person confirmed for their typed interview
+    *session_id*'s take, and how many more corrections it may take: none
+    once :data:`MAX_TAKE_CORRECTIONS` were made or the interview last
+    changed more than :data:`TYPED_CORRECTION_WINDOW` ago. Read as nothing
+    confirmed and none left while it cannot be read."""
+    try:
+        stored = await get_chat_session_metadata(session_id, user_id)
+        if stored is None or not is_onboarding_interview(stored):
+            return TakeStanding()
+        redis = await get_redis_async()
+        made = _count_of(await redis.get(CORRECTED_KEY.format(session_id=session_id)))
+        kept = await redis.get(CONFIRMED_PROFILE_KEY.format(session_id=session_id))
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding interview {session_id[:12]}: take standing unreadable: "
+            f"{type(exc).__name__}"
+        )
+        return TakeStanding()
+    left = 0 if _past_its_correction(stored) else MAX_TAKE_CORRECTIONS - made
+    return TakeStanding(
+        confirmed_profile=_kept_profile(kept), corrections_left=max(0, left)
+    )
+
+
+def _kept_profile(value: bytes | str | None) -> ConfirmedProfile | None:
+    text = as_str(value)
+    if not text:
+        return None
+    try:
+        return ConfirmedProfile.model_validate_json(text)
+    except ValidationError:
+        logger.warning("A kept confirmed profile could not be read")
+        return None
 
 
 async def _read_interview(
@@ -1852,12 +1966,14 @@ async def correct_the_take(
     pipeline runs again on them, under the same take
     (``service.rerun_corrected_take``).
 
-    At most once per interview: *mark_corrected* records that it was
-    corrected, set-if-absent, and only the call that set it re-runs. None
-    when there is nothing to correct and the finish answers as it stands:
-    no corrections left once cleaned, no words, the row holding another
-    take or this one failed (given up, superseded, a verdict), the take's
-    words already the corrected ones, or the interview corrected before.
+    At most :data:`MAX_TAKE_CORRECTIONS` times per interview:
+    *mark_corrected* counts the correction while fewer were made, and only
+    a call it counted re-runs. *corrections* are every edit the person has
+    made to Otto's read, so the words stay the interview's then all of
+    them. None when there is nothing to correct and the finish answers as
+    it stands: no corrections left once cleaned, no words, the row holding
+    another take or this one failed (given up, superseded, a verdict), the
+    take's words already the corrected ones, or the corrections used up.
 
     Raises:
         HTTPException: 409 ``take_not_ready`` while the take is still in the
@@ -1867,8 +1983,7 @@ async def correct_the_take(
     edits = _own_corrections(corrections)
     if not edits or not transcript.strip():
         return None
-    words = with_corrections(transcript, corrections).strip()[:MAX_TYPED_CHARS]
-    words = words.strip()
+    words = take_words(transcript, corrections)
     row = await dump_db.get_dump(user_id)
     if row is None or row.recordingId != recording_id or row.transcript == words:
         return None
@@ -1883,7 +1998,34 @@ async def correct_the_take(
         background_tasks,
         input_mode=input_mode,
         mark_corrected=mark_corrected,
-        corrections=_stated_corrections(edits),
+        corrections=_stated_corrections(_new_edits(edits, row.transcript or "")),
+    )
+
+
+def _new_edits(edits: str, before: str) -> str:
+    """The lines of *edits* the take's words *before* do not hold yet: the
+    page sends every edit it has, so the lines an earlier correction already
+    gave the take are left out of what reaches the memory graph again."""
+    held = {line.strip() for line in before.splitlines()}
+    return "\n".join(line for line in edits.splitlines() if line.strip() not in held)
+
+
+def take_words(transcript: str, corrections: str | None) -> str:
+    """The words a take handed off or corrected with *corrections* stands
+    on, as the dump row stores them."""
+    return with_corrections(transcript, corrections).strip()[:MAX_TYPED_CHARS].strip()
+
+
+async def take_stands_on(user_id: str, recording_id: str, words: str) -> bool:
+    """Whether the person's dump row holds the take *recording_id* on
+    *words*, not given up: what a finish keeps the confirmed profile rows
+    for, so the rows shown back are the ones the plan is built from."""
+    row = await dump_db.get_dump(user_id)
+    return (
+        row is not None
+        and row.recordingId == recording_id
+        and row.status != BrainDumpStatus.failed
+        and row.transcript == words
     )
 
 

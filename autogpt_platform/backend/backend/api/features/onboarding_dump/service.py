@@ -452,14 +452,14 @@ async def rerun_corrected_take(
     (``db.reopen_for_correction``), and its jobs are queued on
     *background_tasks*. The words were judged already, so the quality gate
     does not judge them again. The memory graph holds the take's words from
-    its first hand-off, so only *corrections*, what the person stated in
-    their edits, goes to it.
+    its first hand-off and any correction before, so only *corrections*,
+    what the person newly stated in their edits, goes to it.
 
     The spend is admitted against the personalization budget before
     anything is written, so a refusal changes nothing; then
-    *mark_corrected* records the correction, set-if-absent, so only one
-    correction of an interview runs. None when it was corrected before, or
-    the row no longer holds the take ``completed``.
+    *mark_corrected* counts the correction, atomically and only while the
+    interview has corrections left. None when it has none left, or the row
+    no longer holds the take ``completed``.
 
     Raises:
         HTTPException: 429 over the personalization budget, 503 while it

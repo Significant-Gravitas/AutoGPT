@@ -6,7 +6,11 @@ from datetime import UTC, datetime
 import pytest
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 
-from backend.api.features.onboarding_dump.models import FinalizeResponse
+from backend.api.features.onboarding_dump.models import (
+    MAX_TAKE_CORRECTIONS,
+    ConfirmedProfile,
+    FinalizeResponse,
+)
 from backend.voice_relay import locks
 from backend.voice_relay.config import (
     CALL_RECORD_TTL_S,
@@ -385,17 +389,36 @@ async def test_of_two_interview_claims_on_a_call_exactly_one_stands(redis):
     assert await locks.claim_interview(redis, "call-a", other) == standing[0]
 
 
-async def test_of_two_corrections_of_a_call_exactly_one_is_claimed(redis):
+async def test_of_concurrent_corrections_of_a_call_only_the_cap_is_claimed(redis):
     await locks.write_call_record(redis, "call-a", {"uid": USER})
 
     claims = await asyncio.gather(
-        locks.claim_correction(redis, "call-a"),
-        locks.claim_correction(redis, "call-a"),
+        *(
+            locks.claim_correction(redis, "call-a")
+            for _ in range(MAX_TAKE_CORRECTIONS + 2)
+        )
     )
 
-    assert sorted(claims) == [False, True]
+    assert sum(claims) == MAX_TAKE_CORRECTIONS
     record = await locks.read_call(redis, "call-a")
-    assert record is not None and record.corrected
+    assert record is not None and record.corrections == MAX_TAKE_CORRECTIONS
+
+
+async def test_confirmed_rows_are_kept_on_a_call_s_record(redis):
+    await locks.write_call_record(redis, "call-a", {"uid": USER})
+    profile = ConfirmedProfile(work="Florist", tools="Square")
+
+    assert await locks.keep_confirmed_profile(redis, "call-a", profile) is True
+
+    record = await locks.read_call(redis, "call-a")
+    assert record is not None and record.confirmed_profile == profile
+
+
+async def test_a_call_with_no_record_keeps_no_confirmed_rows(redis):
+    profile = ConfirmedProfile(work="Florist")
+
+    assert await locks.keep_confirmed_profile(redis, "call-a", profile) is False
+    assert await redis.exists(locks.call_record_key("call-a")) == 0
 
 
 async def test_a_call_with_no_record_takes_no_correction_claim(redis):

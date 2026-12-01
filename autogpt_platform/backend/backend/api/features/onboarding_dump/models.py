@@ -4,7 +4,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+)
 
 from backend.copilot.onboarding_interview_details import InterviewDetails
 
@@ -67,6 +74,13 @@ MAX_TYPED_CHARS = 20_000
 
 # What the person may change on an interview's ending screen.
 MAX_CORRECTION_CHARS = 2_000
+
+# How many times the person may correct their interview's take from its
+# profile, each a run of the plan-building pipeline.
+MAX_TAKE_CORRECTIONS = 3
+
+# How long one of the profile's rows the person confirmed may be.
+MAX_PROFILE_ROW_CHARS = 300
 
 # A voice call's id, as the start route mints it (``voice_relay.tokens``).
 VOICE_CALL_ID_PATTERN = r"^[0-9a-f]{32}$"
@@ -435,6 +449,33 @@ VoiceCallStatus = Literal[
 VoiceCallInterview = Literal["taken", "superseded"]
 
 
+def _profile_row(value: object) -> object:
+    if isinstance(value, str):
+        return value.strip()[:MAX_PROFILE_ROW_CHARS].strip()
+    return value
+
+
+ProfileRowText = Annotated[str | None, BeforeValidator(_profile_row)]
+
+
+class ConfirmedProfile(BaseModel):
+    """The profile's five rows as the person confirmed them on the ending
+    screen, each cut to :data:`MAX_PROFILE_ROW_CHARS`. Display text only:
+    shown back to them, never read by a model. A row not sent is left
+    out, and a key that names no row is dropped."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    work: ProfileRowText = None
+    customers: ProfileRowText = None
+    team: ProfileRowText = None
+    time: ProfileRowText = None
+    tools: ProfileRowText = None
+
+    def is_empty(self) -> bool:
+        return all(value is None for value in self.model_dump().values())
+
+
 class VoiceCallStatusResponse(BaseModel):
     """A voice call as it stands."""
 
@@ -476,6 +517,12 @@ class VoiceCallStatusResponse(BaseModel):
     """What the onboarding pipeline answered the call's hand-off, read the
     way the typed interview's finish answer is read; None until it has
     answered."""
+    confirmed_profile: ConfirmedProfile | None = None
+    """The profile's rows as the person last confirmed them for the call's
+    take; None until they confirmed any."""
+    corrections_left: int = 0
+    """How many more times the person may correct the call's take from its
+    profile; 0 for a call whose take is not the interview's."""
 
 
 class InterviewDetailsResponse(BaseModel):
@@ -484,6 +531,12 @@ class InterviewDetailsResponse(BaseModel):
     details: InterviewDetails | None = None
     """None before they have said anything, and while it cannot be read: the
     ending screen then falls back to the plain ending."""
+    confirmed_profile: ConfirmedProfile | None = None
+    """The profile's rows as the person last confirmed them for the
+    interview's take; None until they confirmed any."""
+    corrections_left: int = 0
+    """How many more times the person may correct the interview's take from
+    its profile; 0 once the limit or the time for it has passed."""
 
 
 class VoiceCallStartRequest(BaseModel):
@@ -545,6 +598,10 @@ class InterviewFinishRequest(BaseModel):
     """What they changed on the ending screen, handed off as their own words
     after the interview's."""
 
+    profile: ConfirmedProfile | None = None
+    """The profile's rows as they confirmed them, kept with the take once it
+    stands on these corrections; absent, nothing is kept."""
+
 
 class VoiceCallFinishRequest(BaseModel):
     """The person's finish of a voice call."""
@@ -552,3 +609,7 @@ class VoiceCallFinishRequest(BaseModel):
     corrections: str | None = Field(default=None, max_length=MAX_CORRECTION_CHARS)
     """What they changed on the ending screen, handed off as their own words
     after the call's."""
+
+    profile: ConfirmedProfile | None = None
+    """The profile's rows as they confirmed them, kept with the call's take
+    once it stands on these corrections; absent, nothing is kept."""

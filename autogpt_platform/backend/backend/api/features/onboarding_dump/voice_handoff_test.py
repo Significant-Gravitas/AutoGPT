@@ -37,6 +37,8 @@ from backend.api.features.onboarding_dump.interview_test import (
 )
 from backend.api.features.onboarding_dump.models import (
     MAX_CORRECTION_CHARS,
+    MAX_TAKE_CORRECTIONS,
+    ConfirmedProfile,
     FinalizeResponse,
 )
 from backend.api.features.onboarding_dump.service_test import (
@@ -908,7 +910,7 @@ async def test_a_finish_with_edits_before_the_hand_off_hands_them_off_once(
     record = await rig.read(call_id)
     assert record.status == locks.HANDED_OFF
     assert record.took_interview
-    assert not record.corrected
+    assert record.corrections == 0
     assert rig.interviews.taken == call_id
     assert await locks.postcall_pending(rig.redis) == []
 
@@ -947,22 +949,138 @@ async def test_edits_after_the_hand_off_correct_the_call_s_take_and_rerun_it(
     assert [c.args[0] for c in jobs["greeting"].await_args_list] == [SAID[0], words]
     # The words were judged once, at the hand-off.
     assert quality_gate.await_count == judged
-    assert (await rig.read(call_id)).corrected
+    assert (await rig.read(call_id)).corrections == 1
 
 
-async def test_a_call_is_corrected_once(
-    rig: Rig, dumps: DumpStore, jobs: dict[str, AsyncMock]
+# Every difference from Otto's read, as the page sends it each round.
+CALL_ROUNDS = [
+    EDITS,
+    f"{EDITS}\nAlso: Your tools: Square",
+    f"{EDITS}\nAlso: Your tools: Square\nAlso: Your customers: wholesale cafes",
+    f"{EDITS}\nAlso: Your tools: Square\nAlso: Your customers: wholesale cafes"
+    "\nAlso: Your tools: two delivery vans",
+]
+
+CALL_PROFILE = ConfirmedProfile(
+    work="Owner, Juniper Lane Bakery", team="Eight staff", tools="Gmail, Square"
+)
+
+
+async def test_a_call_is_corrected_three_times_and_a_fourth_changes_nothing(
+    rig: Rig,
+    dumps: DumpStore,
+    jobs: dict[str, AsyncMock],
+    personalization_admission: AsyncMock,
+):
+    call_id = await _handed_off_card_call(rig)
+    assert voice.corrections_left(await rig.read(call_id)) == MAX_TAKE_CORRECTIONS
+    for made, edits in enumerate(CALL_ROUNDS[:MAX_TAKE_CORRECTIONS], start=1):
+        await _finish(call_id, corrections=edits)
+        assert dumps.row is not None
+        assert dumps.row.transcript == f"{SAID[0]}\n{edits}"
+        record = await rig.read(call_id)
+        assert voice.corrections_left(record) == MAX_TAKE_CORRECTIONS - made
+    assert dumps.row is not None
+    third = dumps.row.transcript
+    admitted = personalization_admission.await_count
+
+    again = await _finish(call_id, corrections=CALL_ROUNDS[3])
+
+    assert again.status != BrainDumpStatus.failed
+    assert dumps.row.transcript == third
+    assert jobs["greeting"].await_count == 1 + MAX_TAKE_CORRECTIONS
+    assert personalization_admission.await_count == admitted
+    assert (await rig.read(call_id)).corrections == MAX_TAKE_CORRECTIONS
+
+
+async def test_the_same_corrected_words_of_a_call_use_up_nothing(
+    rig: Rig,
+    dumps: DumpStore,
+    jobs: dict[str, AsyncMock],
+    personalization_admission: AsyncMock,
 ):
     call_id = await _handed_off_card_call(rig)
     await _finish(call_id, corrections=EDITS)
-    assert dumps.row is not None
-    corrected = dumps.row.transcript
+    admitted = personalization_admission.await_count
 
-    again = await _finish(call_id, corrections="Also: two vans")
+    await _finish(call_id, corrections=EDITS)
 
-    assert again.status != BrainDumpStatus.failed
-    assert dumps.row.transcript == corrected
     assert jobs["greeting"].await_count == 2
+    assert personalization_admission.await_count == admitted
+    assert (await rig.read(call_id)).corrections == 1
+
+
+async def test_a_budget_refusal_of_a_later_round_of_a_call_uses_up_nothing(
+    rig: Rig,
+    dumps: DumpStore,
+    jobs: dict[str, AsyncMock],
+    personalization_admission: AsyncMock,
+):
+    call_id = await _handed_off_card_call(rig)
+    await _finish(call_id, corrections=EDITS, profile=CALL_PROFILE)
+    personalization_admission.side_effect = HTTPException(status_code=429)
+    later = CALL_PROFILE.model_copy(update={"tools": "Gmail, Square, Shopify"})
+
+    with pytest.raises(HTTPException) as refused:
+        await _finish(call_id, corrections=CALL_ROUNDS[1], profile=later)
+
+    assert refused.value.status_code == 429
+    record = await rig.read(call_id)
+    assert record.corrections == 1
+    assert record.confirmed_profile == CALL_PROFILE
+    assert dumps.row is not None and dumps.row.transcript == f"{SAID[0]}\n{EDITS}"
+
+
+async def test_the_rows_confirmed_for_a_call_are_kept_and_reported(
+    rig: Rig, dumps: DumpStore
+):
+    call_id = await _handed_off_card_call(rig)
+
+    await _finish(call_id, corrections=EDITS, profile=CALL_PROFILE)
+
+    status = voice._status_of(await rig.read(call_id))
+    assert status.confirmed_profile == CALL_PROFILE
+    assert status.corrections_left == MAX_TAKE_CORRECTIONS - 1
+
+
+async def test_rows_confirmed_with_edits_before_the_hand_off_are_kept(
+    rig: Rig, dumps: DumpStore
+):
+    call_id = await rig.call(ending=InterviewEnding.PROFILE_CARD.value)
+
+    await _finish(call_id, corrections=EDITS, profile=CALL_PROFILE)
+
+    record = await rig.read(call_id)
+    assert record.confirmed_profile == CALL_PROFILE
+    assert voice.corrections_left(record) == MAX_TAKE_CORRECTIONS
+
+
+async def test_a_call_finish_without_rows_keeps_none(rig: Rig, dumps: DumpStore):
+    call_id = await _handed_off_card_call(rig)
+
+    await _finish(call_id, corrections=EDITS)
+
+    status = voice._status_of(await rig.read(call_id))
+    assert status.confirmed_profile is None
+    assert status.corrections_left == MAX_TAKE_CORRECTIONS - 1
+
+
+async def test_another_persons_finish_keeps_no_rows_on_the_call(
+    rig: Rig, dumps: DumpStore
+):
+    call_id = await _handed_off_card_call(rig)
+
+    with pytest.raises(HTTPException) as refused:
+        await voice.finish_call(
+            "someone-else",
+            call_id,
+            BackgroundTasks(),
+            corrections=EDITS,
+            profile=CALL_PROFILE,
+        )
+
+    assert refused.value.status_code == 404
+    assert (await rig.read(call_id)).confirmed_profile is None
 
 
 async def test_edits_while_the_call_s_take_still_runs_are_not_ready(
@@ -977,7 +1095,7 @@ async def test_edits_while_the_call_s_take_still_runs_are_not_ready(
 
     assert refused.value.status_code == 409
     assert refused.value.detail == {"code": interview.TAKE_NOT_READY}
-    assert not (await rig.read(call_id)).corrected
+    assert (await rig.read(call_id)).corrections == 0
     assert dumps.row.transcript == SAID[0]
 
 
@@ -996,7 +1114,7 @@ async def test_a_budget_refusal_of_a_call_s_correction_changes_nothing(
     assert refused.value.status_code == 429
     assert dumps.row is not None and dumps.row.transcript == SAID[0]
     assert dumps.row.status == BrainDumpStatus.completed
-    assert not (await rig.read(call_id)).corrected
+    assert (await rig.read(call_id)).corrections == 0
     jobs["greeting"].assert_awaited_once()
 
 

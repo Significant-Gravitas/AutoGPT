@@ -52,6 +52,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from redis.typing import EncodableT, FieldT
 
 from backend.api.features.onboarding_dump.models import (
+    MAX_TAKE_CORRECTIONS,
+    ConfirmedProfile,
     FinalizeResponse,
     VoiceCallInterview,
     VoiceCallStatus,
@@ -415,21 +417,62 @@ async def claim_interview(
     return None
 
 
-# Set-if-absent of the correction on a record that still exists, so a record
+# A correction of the call's take, counted on its record while fewer than
+# ARGV[1] were made, and only on a record that still exists, so a record
 # that expired meanwhile is not made again with no expiry. KEYS[1]: the
 # record.
 _CLAIM_CORRECTION_LUA = """
 if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-return redis.call('HSETNX', KEYS[1], 'corrected', 'true')
+local made = tonumber(redis.call('HGET', KEYS[1], 'corrections') or '0') or 0
+if made >= tonumber(ARGV[1]) then return 0 end
+redis.call('HINCRBY', KEYS[1], 'corrections', 1)
+return 1
 """
 
 
 async def claim_correction(redis: AsyncRedisClient, call_id: str) -> bool:
-    """Record on the call's record that its take was corrected, once:
-    set-if-absent on the one record, so of two corrections one wins. True
-    for the claim that set it; a call with no record claims nothing."""
+    """Count a correction of the call's take on its record, while it has had
+    fewer than :data:`MAX_TAKE_CORRECTIONS`: one atomic step on the one
+    record, so two corrections never both take the last one. True for a
+    claim that was counted; a call with no record claims nothing."""
     return bool(
-        await cast(Any, redis.eval(_CLAIM_CORRECTION_LUA, 1, call_record_key(call_id)))
+        await cast(
+            Any,
+            redis.eval(
+                _CLAIM_CORRECTION_LUA,
+                1,
+                call_record_key(call_id),
+                MAX_TAKE_CORRECTIONS,
+            ),
+        )
+    )
+
+
+# A field set on a record that is still kept, its time to live untouched.
+_SET_IF_KEPT_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return 1
+"""
+
+
+async def keep_confirmed_profile(
+    redis: AsyncRedisClient, call_id: str, profile: ConfirmedProfile
+) -> bool:
+    """Keep the profile rows the person confirmed on the call's record, for
+    as long as the record is kept; a record that is gone keeps nothing.
+    True when they were kept."""
+    return bool(
+        await cast(
+            Any,
+            redis.eval(
+                _SET_IF_KEPT_LUA,
+                1,
+                call_record_key(call_id),
+                "confirmed_profile",
+                profile.model_dump_json(exclude_none=True),
+            ),
+        )
     )
 
 
@@ -548,9 +591,12 @@ class CallRecord(BaseModel):
     # Whether the call's words took the person's interview or their typing
     # superseded them, as first claimed (:func:`claim_interview`).
     interview: VoiceCallInterview | None = None
-    # Whether the person's edits on the profile card corrected the call's
-    # take, which happens once (:func:`claim_correction`).
-    corrected: bool = False
+    # How many times the person's edits on the profile corrected the call's
+    # take (:func:`claim_correction`).
+    corrections: int = 0
+    # The profile's rows as the person last confirmed them for the call's
+    # take (:func:`keep_confirmed_profile`); display text only.
+    confirmed_profile: ConfirmedProfile | None = None
     # Attempts at the transcript job, and at the hand-off, and when the
     # hand-off's next attempt is due, in seconds since the epoch.
     postcall_attempts: int = 0
@@ -594,7 +640,8 @@ _JSON_FIELDS = frozenset(
         "end_tool",
         "duplex",
         "transcribed_from_upload",
-        "corrected",
+        "corrections",
+        "confirmed_profile",
         "postcall_attempts",
         "handoff_attempts",
     }

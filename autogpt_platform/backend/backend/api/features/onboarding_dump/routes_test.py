@@ -39,6 +39,7 @@ from backend.api.features.onboarding_dump.models import (
     MAX_DURATION_SECS,
     MAX_PART_BYTES,
     MAX_RECORDING_BYTES,
+    ConfirmedProfile,
     ExpertRecommendations,
     FinalizeResponse,
     RecommendedExpert,
@@ -2648,13 +2649,49 @@ def test_the_details_of_the_persons_own_interview_are_read_for_its_ending(
         "read_interview_details",
         new=AsyncMock(return_value=InterviewDetails(business="Bakery")),
     )
+    standing = mocker.patch.object(
+        routes.interview,
+        "typed_take_standing",
+        new=AsyncMock(return_value=interview.TakeStanding()),
+    )
 
     response = client.get(f"{INTERVIEW_URL}/details")
 
     assert response.status_code == 200
     assert response.json()["details"]["business"] == "Bakery"
+    assert response.json()["confirmed_profile"] is None
+    assert response.json()["corrections_left"] == 0
     find_interview.assert_awaited_once_with(test_user_id)
     assert read.await_args.args[0].session_id == INTERVIEW_SESSION_ID
+    standing.assert_awaited_once_with(test_user_id, INTERVIEW_SESSION_ID)
+
+
+def test_the_details_carry_the_rows_the_person_confirmed_and_corrections_left(
+    find_interview: AsyncMock, mocker: MockerFixture
+):
+    mocker.patch.object(
+        routes.interview_details,
+        "read_interview_details",
+        new=AsyncMock(return_value=None),
+    )
+    mocker.patch.object(
+        routes.interview,
+        "typed_take_standing",
+        new=AsyncMock(
+            return_value=interview.TakeStanding(
+                confirmed_profile=ConfirmedProfile(work="Owner, Juniper Lane Bakery"),
+                corrections_left=2,
+            )
+        ),
+    )
+
+    response = client.get(f"{INTERVIEW_URL}/details")
+
+    assert response.status_code == 200
+    assert response.json()["confirmed_profile"]["work"] == (
+        "Owner, Juniper Lane Bakery"
+    )
+    assert response.json()["corrections_left"] == 2
 
 
 def test_the_details_of_no_interview_are_a_404(find_interview: AsyncMock):
@@ -2678,6 +2715,29 @@ def test_finishing_hands_off_the_corrections_made_on_the_ending_screen(
     assert response.status_code == 200
     assert finalize_interview.await_args.kwargs["corrections"] == (
         "My first task should be: chase unpaid invoices"
+    )
+    # A page that sends no rows keeps none.
+    assert finalize_interview.await_args.kwargs["profile"] is None
+
+
+def test_finishing_passes_on_the_rows_the_person_confirmed(
+    finalize_interview: AsyncMock, find_interview: AsyncMock
+):
+    finalize_interview.return_value = FinalizeResponse(
+        status=BrainDumpStatus.transcribed, input_mode=BrainDumpInputMode.typed
+    )
+
+    response = client.post(
+        INTERVIEW_FINISH_URL,
+        json={
+            "corrections": "Also: Your tools: Square",
+            "profile": {"tools": "Gmail, Square", "pet": "cat"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert finalize_interview.await_args.kwargs["profile"] == ConfirmedProfile(
+        tools="Gmail, Square"
     )
 
 

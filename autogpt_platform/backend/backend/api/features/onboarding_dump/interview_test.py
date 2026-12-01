@@ -24,9 +24,13 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.interview_endings import InterviewEnding
 from backend.api.features.onboarding_dump.models import (
+    MAX_PROFILE_ROW_CHARS,
+    MAX_TAKE_CORRECTIONS,
     MAX_TYPED_CHARS,
+    ConfirmedProfile,
     ExpertRecommendations,
     FinalizeResponse,
+    InterviewFinishRequest,
     RecommendedProvider,
     SuggestedPrompt,
 )
@@ -312,11 +316,14 @@ def voice_calls(mocker: MockerFixture) -> VoiceCalls:
 
 
 async def _finalize(
-    session_id: str, *, corrections: str | None = None
+    session_id: str,
+    *,
+    corrections: str | None = None,
+    profile: ConfirmedProfile | None = None,
 ) -> tuple[FinalizeResponse, BackgroundTasks]:
     background = BackgroundTasks()
     response = await interview.finalize_onboarding_interview(
-        USER_ID, session_id, background, corrections=corrections
+        USER_ID, session_id, background, corrections=corrections, profile=profile
     )
     await background()
     return response, background
@@ -1378,7 +1385,7 @@ async def test_a_finish_with_edits_that_cannot_read_its_mark_hands_nothing_off(
     mocker: MockerFixture,
 ):
     mocker.patch.object(
-        corrections_store, "exists", new=AsyncMock(side_effect=RuntimeError("down"))
+        corrections_store, "get", new=AsyncMock(side_effect=RuntimeError("down"))
     )
 
     with pytest.raises(HTTPException) as refused:
@@ -1443,8 +1450,24 @@ async def test_edits_after_the_hand_off_correct_the_take_and_run_the_plan_again(
     assert extraction["upsert_business_understanding"].await_count == 2
 
 
+# The person's edits as the page sends them each time: every difference from
+# Otto's read, so each round holds the rounds before it.
+ROUNDS = [
+    CORRECTION,
+    f"{CORRECTION}\nAlso: Your tools: Square",
+    f"{CORRECTION}\nAlso: Your tools: Square\nAlso: Your customers: wholesale cafes",
+    f"{CORRECTION}\nAlso: Your tools: Square\nAlso: Your customers: wholesale cafes"
+    "\nAlso: Your tools: two delivery vans",
+]
+
+
+async def _left(stored: StoredInterview) -> int:
+    standing = await interview.typed_take_standing(USER_ID, stored.session.session_id)
+    return standing.corrections_left
+
+
 @pytest.mark.asyncio
-async def test_a_take_is_corrected_once(
+async def test_a_take_is_corrected_three_times_and_a_fourth_changes_nothing(
     stored: StoredInterview,
     dumps: DumpStore,
     ending: AsyncMock,
@@ -1454,18 +1477,253 @@ async def test_a_take_is_corrected_once(
 ):
     ending.return_value = InterviewEnding.PROFILE_CARD.value
     await _close(stored.session.session_id)
-    await _finalize(stored.session.session_id, corrections=CORRECTION)
     assert dumps.row is not None
-    corrected = dumps.row.transcript
+    assert await _left(stored) == MAX_TAKE_CORRECTIONS
+
+    for made, edits in enumerate(ROUNDS[:MAX_TAKE_CORRECTIONS], start=1):
+        response, _ = await _finalize(stored.session.session_id, corrections=edits)
+        assert response.status == BrainDumpStatus.transcribed
+        assert dumps.row.transcript == f"{SAID}\n{edits}"
+        assert await _left(stored) == MAX_TAKE_CORRECTIONS - made
+    third = dumps.row.transcript
     admitted = personalization_admission.await_count
 
-    again, _ = await _finalize(stored.session.session_id, corrections="Also: vans")
+    fourth, _ = await _finalize(stored.session.session_id, corrections=ROUNDS[3])
+
+    assert fourth.status == BrainDumpStatus.completed
+    assert dumps.row.transcript == third
+    assert jobs["greeting"].await_count == 1 + MAX_TAKE_CORRECTIONS
+    # Answered before it spends anything.
+    assert personalization_admission.await_count == admitted
+    assert await _left(stored) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_later_round_hands_memory_only_the_lines_it_adds(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+    memory: AsyncMock,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+    await _finalize(stored.session.session_id, corrections=ROUNDS[0])
+    memory.reset_mock()
+
+    await _finalize(stored.session.session_id, corrections=ROUNDS[1])
+
+    assert dumps.row is not None
+    memory.assert_awaited_once_with(
+        USER_ID, dumps.row.recordingId, "Your tools: Square"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_same_corrected_words_again_run_nothing_and_use_up_nothing(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    jobs: dict[str, AsyncMock],
+    personalization_admission: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+    await _finalize(stored.session.session_id, corrections=ROUNDS[0])
+    admitted = personalization_admission.await_count
+
+    again, _ = await _finalize(stored.session.session_id, corrections=ROUNDS[0])
 
     assert again.status == BrainDumpStatus.completed
-    assert dumps.row.transcript == corrected
     assert jobs["greeting"].await_count == 2
-    # The repeat is answered before it spends anything.
     assert personalization_admission.await_count == admitted
+    assert await _left(stored) == MAX_TAKE_CORRECTIONS - 1
+
+
+@pytest.mark.asyncio
+async def test_a_budget_refusal_of_a_later_round_uses_up_nothing(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    jobs: dict[str, AsyncMock],
+    personalization_admission: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+    await _finalize(stored.session.session_id, corrections=ROUNDS[0])
+    assert dumps.row is not None
+    first = dumps.row.transcript
+    personalization_admission.side_effect = HTTPException(status_code=429)
+
+    with pytest.raises(HTTPException) as refused:
+        await _finalize(
+            stored.session.session_id,
+            corrections=ROUNDS[1],
+            profile=ConfirmedProfile(work="Bakery owner", tools="Square"),
+        )
+
+    assert refused.value.status_code == 429
+    assert dumps.row.transcript == first
+    assert jobs["greeting"].await_count == 2
+    assert await _left(stored) == MAX_TAKE_CORRECTIONS - 1
+    standing = await interview.typed_take_standing(USER_ID, stored.session.session_id)
+    assert standing.confirmed_profile is None
+
+
+# ---------- the rows the person confirmed ----------
+
+CONFIRMED = ConfirmedProfile(
+    work="Owner, Juniper Lane Bakery",
+    customers="Wholesale cafes",
+    team="Eight staff",
+    time="Order emails",
+    tools="Gmail, Square",
+)
+
+
+@pytest.mark.asyncio
+async def test_the_confirmed_rows_are_kept_with_the_take_and_read_back(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+
+    await _finalize(stored.session.session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+
+    standing = await interview.typed_take_standing(USER_ID, stored.session.session_id)
+    assert standing.confirmed_profile == CONFIRMED
+    assert standing.corrections_left == MAX_TAKE_CORRECTIONS - 1
+
+
+@pytest.mark.asyncio
+async def test_a_later_round_replaces_the_confirmed_rows(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+    await _finalize(stored.session.session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+    later = CONFIRMED.model_copy(update={"tools": "Gmail, Square, Shopify"})
+
+    await _finalize(stored.session.session_id, corrections=ROUNDS[1], profile=later)
+
+    standing = await interview.typed_take_standing(USER_ID, stored.session.session_id)
+    assert standing.confirmed_profile == later
+
+
+@pytest.mark.asyncio
+async def test_another_persons_read_of_the_interview_gets_no_confirmed_rows(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+    await _finalize(stored.session.session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+
+    standing = await interview.typed_take_standing(
+        "someone-else", stored.session.session_id
+    )
+
+    assert standing.confirmed_profile is None
+    assert standing.corrections_left == 0
+
+
+@pytest.mark.asyncio
+async def test_a_finish_without_rows_keeps_none_and_still_corrects(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+
+    response, _ = await _finalize(stored.session.session_id, corrections=ROUNDS[0])
+
+    assert response.status == BrainDumpStatus.transcribed
+    standing = await interview.typed_take_standing(USER_ID, stored.session.session_id)
+    assert standing.confirmed_profile is None
+    assert standing.corrections_left == MAX_TAKE_CORRECTIONS - 1
+
+
+@pytest.mark.asyncio
+async def test_rows_are_not_kept_while_the_take_is_not_ready_for_them(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+    assert dumps.row is not None
+    dumps.row.status = BrainDumpStatus.extracting
+
+    with pytest.raises(HTTPException):
+        await _finalize(
+            stored.session.session_id, corrections=ROUNDS[0], profile=CONFIRMED
+        )
+
+    assert await corrections_store.keys("*") == []
+
+
+@pytest.mark.asyncio
+async def test_the_window_leaves_no_corrections(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    await _close(stored.session.session_id)
+    await _finalize(stored.session.session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+    stored.session.updated_at = (
+        datetime.now(UTC) - interview.TYPED_CORRECTION_WINDOW - timedelta(hours=1)
+    )
+
+    standing = await interview.typed_take_standing(USER_ID, stored.session.session_id)
+
+    assert standing.corrections_left == 0
+    assert standing.confirmed_profile == CONFIRMED
+
+
+def test_a_confirmed_row_is_cut_to_its_limit_and_unknown_rows_are_dropped() -> None:
+    request = InterviewFinishRequest.model_validate(
+        {
+            "corrections": "Also: Your tools: Square",
+            "profile": {
+                "work": "  " + "w" * (MAX_PROFILE_ROW_CHARS + 50) + "  ",
+                "tools": "Square",
+                "favourite_colour": "teal",
+            },
+        }
+    )
+
+    assert request.profile is not None
+    assert request.profile.work == "w" * MAX_PROFILE_ROW_CHARS
+    assert request.profile.tools == "Square"
+    assert "favourite_colour" not in request.profile.model_dump()
+
+
+def test_a_finish_from_an_older_page_carries_no_rows() -> None:
+    request = InterviewFinishRequest.model_validate(
+        {"corrections": "Also: Your tools: Square"}
+    )
+
+    assert request.profile is None
+
+
+def test_a_confirmed_row_that_is_not_text_is_refused() -> None:
+    with pytest.raises(ValueError):
+        InterviewFinishRequest.model_validate({"profile": {"work": ["Bakery"]}})
 
 
 @pytest.mark.asyncio

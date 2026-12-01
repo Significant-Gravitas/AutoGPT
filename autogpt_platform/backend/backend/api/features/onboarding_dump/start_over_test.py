@@ -808,7 +808,7 @@ async def test_a_card_s_edits_for_a_call_started_over_from_change_nothing(
     assert jobs["greeting"].await_count == runs
     assert extraction["upsert_business_understanding"].await_count == upserts
     assert personalization_admission.await_count == admitted
-    assert not (await rig.read(first)).corrected
+    assert (await rig.read(first)).corrections == 0
 
 
 async def test_a_start_over_retires_the_take_on_the_row_when_it_is_applied(

@@ -58,7 +58,7 @@ from typing import TypeVar
 
 import sentry_sdk
 from fastapi import BackgroundTasks, HTTPException
-from prisma.enums import BrainDumpInputMode
+from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prometheus_client import Counter
 
 from backend.api.features.onboarding_dump import quality
@@ -73,10 +73,14 @@ from backend.api.features.onboarding_dump.interview import (
     interview_recording_id,
     read_start_over,
     superseded_take,
+    take_stands_on,
+    take_words,
     with_corrections,
 )
 from backend.api.features.onboarding_dump.interview_endings import VOICE_ENDING
 from backend.api.features.onboarding_dump.models import (
+    MAX_TAKE_CORRECTIONS,
+    ConfirmedProfile,
     FinalizeResponse,
     VoiceCallCaps,
     VoiceCallRoom,
@@ -481,6 +485,55 @@ async def finish_call(
     background_tasks: BackgroundTasks,
     *,
     corrections: str | None = None,
+    profile: ConfirmedProfile | None = None,
+) -> FinalizeResponse:
+    """The person's finish of their call (:func:`_finish_call`), keeping the
+    *profile* rows they confirmed on the call's record once its take stands
+    on their *corrections* (:func:`_keep_call_profile`).
+
+    Raises:
+        HTTPException: whatever :func:`_finish_call` raises, with nothing
+            kept.
+    """
+    answer = await _finish_call(
+        user_id, call_id, background_tasks, corrections=corrections
+    )
+    if (
+        profile is not None
+        and not profile.is_empty()
+        and answer.status != BrainDumpStatus.failed
+    ):
+        await _keep_call_profile(user_id, call_id, corrections, profile)
+    return answer
+
+
+async def _keep_call_profile(
+    user_id: str, call_id: str, corrections: str | None, profile: ConfirmedProfile
+) -> None:
+    """Keep *profile* on the person's call *call_id* when the call took
+    their interview and its take stands on the call's words with
+    *corrections*, so the rows shown back are the ones the plan is built
+    from. A failure to keep them is logged, never raised."""
+    try:
+        redis = await _bounded(get_redis_async())
+        record = await _bounded(locks.read_call(redis, call_id))
+        if record is None or record.uid != user_id or not record.took_interview:
+            return
+        words = take_words(record.transcript_of_record or "", corrections)
+        if await take_stands_on(user_id, interview_recording_id(call_id), words):
+            await _bounded(locks.keep_confirmed_profile(redis, call_id, profile))
+    except Exception as exc:
+        logger.warning(
+            f"Voice call {call_id}: confirmed profile not kept: {type(exc).__name__}"
+        )
+
+
+async def _finish_call(
+    user_id: str,
+    call_id: str,
+    background_tasks: BackgroundTasks,
+    *,
+    corrections: str | None = None,
 ) -> FinalizeResponse:
     """The person's finish of their call: their retry of its hand-off, their
     taking of the interview with a call cut off or hung up, or the profile
@@ -495,7 +548,8 @@ async def finish_call(
     transcript of record off now, with *corrections* after it as the person's
     own words, and its accepted take becomes the interview's. A call whose
     take already took the interview has it corrected with *corrections*
-    instead, once (:func:`_correct_the_call`). The record is read again once
+    instead, up to :data:`MAX_TAKE_CORRECTIONS` times
+    (:func:`_correct_the_call`). The record is read again once
     this finish holds the call, so a finish that ran meanwhile is answered,
     never repeated. The pipeline's jobs run after the response.
 
@@ -568,13 +622,13 @@ async def finish_call(
 def _correctable(record: CallRecord, corrections: str | None) -> bool:
     """Whether a finish with *corrections* corrects *record*'s take: the
     call's accepted take took the interview, the edits are not already its
-    words, and the call was not corrected before."""
+    words, and the call has corrections left."""
     transcript = record.transcript_of_record
     return (
         bool((corrections or "").strip())
         and record.took_interview
         and record.accepted
-        and not record.corrected
+        and record.corrections < MAX_TAKE_CORRECTIONS
         and transcript is not None
         and with_corrections(transcript, corrections) != transcript
     )
@@ -590,11 +644,11 @@ async def _correct_the_call(
 ) -> FinalizeResponse:
     """Correct the take *record*'s call handed off with the profile card's
     *corrections*, under the finish's *claim* (``interview.correct_the_take``):
-    the call's record says it was corrected, once. A correction there is
-    nothing to make for is answered with the call's take as it stands, and so
-    is one of a call the person has started over from: its record still says
-    it took the interview, and their onboarding row, which a start-over
-    clears, no longer names it."""
+    the call's record counts it, up to :data:`MAX_TAKE_CORRECTIONS`. A
+    correction there is nothing to make for is answered with the call's take
+    as it stands, and so is one of a call the person has started over from:
+    its record still says it took the interview, and their onboarding row,
+    which a start-over clears, no longer names it."""
 
     async def mark_corrected() -> bool:
         await claim.check()
@@ -726,7 +780,17 @@ def _status_of(record: CallRecord) -> VoiceCallStatusResponse:
         relay_url=relay_socket_url() if running else None,
         livekit_url=livekit_url() if running else None,
         hand_off=record.hand_off,
+        confirmed_profile=record.confirmed_profile,
+        corrections_left=corrections_left(record),
     )
+
+
+def corrections_left(record: CallRecord) -> int:
+    """How many more times the person may correct *record*'s take from its
+    profile: none unless the call's accepted take took the interview."""
+    if not (record.took_interview and record.accepted):
+        return 0
+    return max(0, MAX_TAKE_CORRECTIONS - record.corrections)
 
 
 def livekit_url() -> str | None:

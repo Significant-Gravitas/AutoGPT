@@ -352,13 +352,18 @@ async def get_onboarding_interview_details(
     where their week goes, their tools, facts in their own words, the topics
     covered and the first task. Read once per turn of theirs and kept;
     ``details`` is null before they have said anything and while it cannot
-    be read. 404 when they have no interview.
+    be read. ``confirmed_profile`` is the profile's rows as the person last
+    confirmed them for the interview's take, and ``corrections_left`` how
+    many more times they may correct it. 404 when they have no interview.
     """
     opened = await find_onboarding_interview_session(user_id)
     if opened is None:
         raise fastapi.HTTPException(status_code=404, detail="No onboarding interview")
+    standing = await interview.typed_take_standing(user_id, opened.session_id)
     return InterviewDetailsResponse(
-        details=await interview_details.read_interview_details(opened)
+        details=await interview_details.read_interview_details(opened),
+        confirmed_profile=standing.confirmed_profile,
+        corrections_left=standing.corrections_left,
     )
 
 
@@ -475,7 +480,9 @@ async def finish_onboarding_voice_call(
     cut off or hung up with its words accepted hands its words off now, with
     any ``corrections`` after them, and its accepted take becomes the
     interview's. ``corrections`` for a call whose take took the interview
-    correct that take once: the pipeline runs again on the words with them.
+    correct that take, up to three times: the pipeline runs again on the
+    words with them. ``profile``, the rows the person confirmed, is kept with
+    the call's take once it stands on those words.
     The client reads the answer as it reads the typed interview's finish. 404
     for a call that is not theirs; 409 (``call_not_ready``) while the call's
     words are not ready, and (``take_not_ready``) while the take a correction
@@ -488,6 +495,7 @@ async def finish_onboarding_voice_call(
             call_id,
             background_tasks,
             corrections=request.corrections if request is not None else None,
+            profile=request.profile if request is not None else None,
         )
     except fastapi.HTTPException as e:
         if e.status_code in (429, 503):
@@ -537,8 +545,10 @@ async def finish_onboarding_interview(
     (``retry_after_seconds``), as the start route's does. Any
     ``corrections`` the person made on the ending screen are handed off after
     the interview's words, as their own; for an interview already handed
-    off they correct its take once, and the pipeline runs again on the words
-    with them, 409 ``take_not_ready`` while the take is still in it.
+    off they correct its take, up to three times, and the pipeline runs
+    again on the words with them, 409 ``take_not_ready`` while the take is
+    still in it. ``profile``, the rows the person confirmed, is kept with
+    the take once it stands on those words.
     """
     opened = await find_onboarding_interview_session(user_id)
     if opened is None:
@@ -549,6 +559,7 @@ async def finish_onboarding_interview(
             opened.session_id,
             background_tasks,
             corrections=request.corrections if request is not None else None,
+            profile=request.profile if request is not None else None,
         )
     except NotFoundError as e:
         raise fastapi.HTTPException(
