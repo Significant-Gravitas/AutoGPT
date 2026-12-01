@@ -366,6 +366,7 @@ async def _cmd_start(config) -> int:
     from .daemon import (
         DaemonAuthenticationError,
         DaemonPreflightError,
+        NoSignInError,
         ShimDaemon,
         resolve_machine_id,
     )
@@ -437,7 +438,11 @@ async def _cmd_start(config) -> int:
         return 78
     except DaemonAuthenticationError as exc:
         print(f"Authentication failed: {exc}", file=sys.stderr, flush=True)
-        why = "signed_out"
+        # No sign-in kept, or one the platform didn't take (a permission it
+        # lacks, an account Local PC isn't on for): "Not signed in." of the
+        # second would send a person to sign in with nothing said of why
+        # that didn't hold.
+        why = "signed_out" if isinstance(exc, NoSignInError) else "refused"
         if os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
             # The LaunchAgent's KeepAlive restarts any non-zero exit, so 77
             # would retry the rejected credentials every few seconds. Signing
@@ -486,7 +491,12 @@ def _cmd_status(config, args) -> None:
 
     where = local_state.folder(config)
     state = local_state.read(where)
-    print(f"This computer: {local_state.describe(state)}")
+    if config.session_id and config.session_id.strip():
+        # Its daemon keeps no state here, and "Not running." of a session
+        # that is connected would be wrong.
+        print("This computer: a legacy session's connection is not reported here.")
+    else:
+        print(f"This computer: {local_state.describe(state)}")
     if state is not None and (state.live or state.phase == local_state.STOPPED):
         if state.signed_in is not None:
             print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
@@ -520,16 +530,59 @@ def _cmd_pause(config, *, paused: bool) -> int:
         )
         return 1
     where = local_state.folder(config)
-    if paused:
-        local_state.pause(where)
+    try:
+        if paused:
+            local_state.pause(where)
+        else:
+            local_state.resume(where)
+    except OSError as exc:
+        print(
+            f"Could not {'pause' if paused else 'resume'}: {where} can't be written "
+            f"({exc.strerror or exc}).",
+            file=sys.stderr,
+        )
+        return 1
+    if not paused:
+        print("Resumed. A running `autogpt-shim start` connects again within a few seconds.")
+        return 0
+    state = local_state.read(where)
+    if state is not None and state.live:
         print(
             "Paused. This computer keeps no connection to AutoGPT, now or after a "
             "restart, until `autogpt-shim resume`."
         )
     else:
-        local_state.resume(where)
-        print("Resumed. A running `autogpt-shim start` connects again within a few seconds.")
+        # Said of this AutoGPT alone: with none of its daemons running, "this
+        # computer keeps no connection" could be read of one that runs for
+        # another address, which this pause doesn't reach.
+        print(
+            f"Paused for {config.platform_url}. No `autogpt-shim start` is running for "
+            "it now; one that starts makes no connection until `autogpt-shim resume`."
+        )
+    others = _running_for_another_address(where)
+    if others:
+        print(
+            f"{others} other `autogpt-shim start` {'is' if others == 1 else 'are'} running "
+            "on this computer for another AutoGPT address, and still connected: pause "
+            "with the --platform-url or --config it was started with.",
+            file=sys.stderr,
+        )
     return 0
+
+
+def _running_for_another_address(where: Path) -> int:
+    """How many daemons run for another address than `where`'s: each has a
+    state folder of its own beside it (local_state.folder), which a pause
+    here doesn't reach."""
+    from . import local_state
+
+    try:
+        beside = [folder for folder in where.parent.iterdir() if folder != where]
+    except OSError:
+        return 0
+    return sum(
+        1 for folder in beside if (state := local_state.read(folder)) is not None and state.live
+    )
 
 
 async def _cmd_revoke(config) -> int:

@@ -26,6 +26,7 @@ from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import (
     DaemonAuthenticationError,
     DaemonPreflightError,
+    NoSignInError,
     ShimDaemon,
 )
 from autogpt_local_executor.local_state import (
@@ -128,6 +129,10 @@ async def _until(holds: Callable[[], bool], what: str) -> None:
         (_state(CONNECTING, why="retrying"), "Can't reach AutoGPT right now. Trying again."),
         (_state(PAUSED), "Paused."),
         (_state(STOPPED, why="signed_out", live=False), "Not signed in."),
+        (
+            _state(STOPPED, why="refused", live=False),
+            "AutoGPT didn't accept this computer's sign-in. Sign in again; the logs say why.",
+        ),
         (
             _state(STOPPED, why="replaced", live=False),
             "Another copy of AutoGPT connected as this computer.",
@@ -414,6 +419,12 @@ def test_a_sign_in_the_platform_refused_is_not_said_to_stand(tmp_path: Path) -> 
 
     state.close("signed_out")
 
+    read = local_state.read(tmp_path)
+    assert read is not None and read.signed_in is False
+    # A sign-in that was kept and not accepted is none that stands either.
+    refused = DaemonState(tmp_path)
+    refused.set(CONNECTING, signed_in=True)
+    refused.close("refused")
     read = local_state.read(tmp_path)
     assert read is not None and read.signed_in is False
     # Any other end leaves what the daemon knew of the sign-in.
@@ -923,6 +934,83 @@ async def test_a_request_that_arrives_once_the_pause_is_on_is_not_served(
 
 
 @pytest.mark.asyncio
+async def test_a_chat_that_is_open_when_the_pause_comes_serves_no_request_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chats are stopped once the machine's connection has closed,
+    which takes a while. A chat that was open when the pause came has a
+    connection of its own, and a request on it in between, a write to a
+    file say, was served by a computer that said it was doing nothing.
+    Resumed before it was stopped, the chat serves again."""
+    machine = _Machine(tmp_path, monkeypatch)
+    served: list[str] = []
+    closing, closed = asyncio.Event(), asyncio.Event()
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    class _Connection:
+        def __init__(self) -> None:
+            self.sent: list[Any] = []
+
+        async def send(self, raw: str) -> None:
+            self.sent.append(parse_message(raw))
+
+        async def close(self, **_how: Any) -> None:
+            closing.set()
+            await closed.wait()
+
+    def a_request(request: str) -> str:
+        return dump_message(
+            DirectoryListRequestMessage(
+                id=request, ts=now_ts(), payload=DirectoryListRequestPayload()
+            )
+        )
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    machine.daemon._ws = _Connection()
+    try:
+        await machine.daemon._start_child_session(
+            RootBinding(
+                session_id="open-when-the-pause-came",
+                allowed_root=tmp_path,
+                fingerprint="0" * 64,
+                revision=1,
+                root_grant="grant",
+            )
+        )
+        chat = machine.daemon._child_sessions["open-when-the-pause-came"].daemon
+        chat._semaphore = asyncio.Semaphore(4)
+        monkeypatch.setattr(chat, "_handle", handle)
+        its_connection = _Connection()
+
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await asyncio.wait_for(closing.wait(), timeout=30)
+        await chat._on_frame(its_connection, a_request("while-paused"))
+        await chat._cancel_dispatch_tasks()
+
+        assert served == []
+        [refused] = its_connection.sent
+        assert isinstance(refused, ErrorMessage) and refused.id == "while-paused"
+        assert refused.payload.code == ErrorCode.SHIM_OVERLOADED
+        assert refused.payload.details == {"reason": "paused"}
+
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        await chat._on_frame(its_connection, a_request("after-the-resume"))
+        await _until(lambda: served == ["after-the-resume"], "the chat's request was served")
+    finally:
+        closed.set()
+        assert machine.daemon._pausing is not None
+        await asyncio.wait_for(machine.daemon._pausing, timeout=30)
+        await machine.daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
 async def test_a_resume_while_the_connection_closes_leaves_the_new_chats_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1098,6 +1186,92 @@ async def test_a_stop_asked_for_again_doesnt_cut_the_daemons_clean_up_short(
         await machine.stop()
 
 
+@pytest.mark.asyncio
+async def test_a_stop_asked_for_while_a_signal_ends_the_daemon_leaves_its_session_to_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signal ends the run by cancelling it, and the run says it is
+    ending only once its session has let its requests end. A stop asked
+    for in between cancelled the run again, in the middle of that."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    let_end: list[bool] = []
+    drain = machine.daemon._drain_dispatch_tasks
+
+    async def requests_that_take_a_while_to_end(tasks: tuple[asyncio.Task[None], ...]) -> None:
+        if machine.task is not None and machine.task.cancelling():
+            local_state.ask_to_stop(machine.where, os.getpid())
+            await _until(lambda: not (machine.where / "stop").exists(), "the stop was seen")
+            await asyncio.sleep(0.05)
+            await drain(tasks)
+            let_end.append(True)
+            return
+        await drain(tasks)
+
+    monkeypatch.setattr(machine.daemon, "_drain_dispatch_tasks", requests_that_take_a_while_to_end)
+    machine.start()
+    assert machine.task is not None
+    try:
+        await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        # As the signal's handler does.
+        machine.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(machine.task, timeout=30)
+
+        assert let_end and all(let_end)
+    finally:
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_resume_while_the_session_closes_connects_without_the_old_delay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paused and resumed while its session was still closing, the daemon
+    came to the wait before its next connect with the resume already
+    past, forgot it there, and waited the delay out."""
+    _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    in_session, let_close, connected_again = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sessions = 0
+
+    async def session() -> None:
+        nonlocal sessions
+        sessions += 1
+        if sessions == 1:
+            in_session.set()
+            await let_close.wait()
+            raise OSError("the connection closed")
+        connected_again.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(machine.daemon, "_session", session)
+    # The next try is an hour off.
+    monkeypatch.setattr(machine.daemon, "_backoff_delay", lambda _attempt: 3600)
+    said: list[str | None] = []
+    report = machine.daemon._report
+
+    def reported(phase: str | None = None, **more: Any) -> None:
+        said.append(more.get("why"))
+        report(phase, **more)
+
+    monkeypatch.setattr(machine.daemon, "_report", reported)
+    machine.start()
+    try:
+        await asyncio.wait_for(in_session.wait(), timeout=30)
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        let_close.set()
+
+        await asyncio.wait_for(connected_again.wait(), timeout=30)
+        # And it was never said to be out of reach: it was resumed.
+        assert "retrying" not in said
+    finally:
+        await machine.stop()
+
+
 def test_a_stop_asked_of_an_earlier_daemon_is_not_the_next_ones(tmp_path: Path) -> None:
     config = _config(tmp_path)
     local_state.ask_to_stop(local_state.folder(config), os.getpid())
@@ -1169,7 +1343,8 @@ class _Ends:
 @pytest.mark.parametrize(
     ("error", "ended_why", "status", "why"),
     [
-        (DaemonAuthenticationError("no credentials"), None, 77, "signed_out"),
+        (NoSignInError("no credentials"), None, 77, "signed_out"),
+        (DaemonAuthenticationError("denied (HTTP 403)"), None, 77, "refused"),
         (DaemonPreflightError("the keychain is locked", transient=True), None, 75, "waiting"),
         (DaemonPreflightError("a preview is on", permanent=True), None, 78, "setting"),
         (asyncio.CancelledError(), None, 0, "stopped"),
@@ -1317,7 +1492,8 @@ def test_pause_and_resume_are_commands(
     config = _config(tmp_path)
     where = local_state.folder(config)
 
-    assert "Paused." in _run(monkeypatch, capsys, config, "pause")
+    # With none of its daemons running, the pause is said of this address.
+    assert f"Paused for {config.platform_url}." in _run(monkeypatch, capsys, config, "pause")
     assert local_state.is_paused(where)
     assert "no connection is made until" in _run(monkeypatch, capsys, config, "status")
 
@@ -1325,6 +1501,118 @@ def test_pause_and_resume_are_commands(
     assert not local_state.is_paused(where)
     # Resuming what isn't paused is no error.
     _run(monkeypatch, capsys, config, "resume")
+
+
+@pytest.mark.asyncio
+async def test_a_pause_that_cant_be_looked_for_is_still_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bad read of the state folder (a network home that stalls) was
+    taken for "not paused", and a paused daemon connected again."""
+    state = DaemonState.open(_config(tmp_path))
+    look = Path.stat
+    fails = False
+
+    def a_folder_that_stalls(self: Path, **how: Any) -> os.stat_result:
+        if fails and self.name == "paused":
+            raise OSError(5, "Input/output error")
+        return look(self, **how)
+
+    monkeypatch.setattr(Path, "stat", a_folder_that_stalls)
+    try:
+        assert not (await state.tick()).paused
+        fails = True
+        # Not known to be paused, and not taken for it either.
+        assert local_state.pause_set(state.where) is None
+        assert not (await state.tick()).paused
+
+        fails = False
+        local_state.pause(state.where)
+        assert (await state.tick()).paused
+        fails = True
+        assert (await state.tick()).paused
+        assert not local_state.is_paused(state.where)
+
+        fails = False
+        local_state.resume(state.where)
+        assert not (await state.tick()).paused
+    finally:
+        state.close("stopped")
+
+
+def test_a_state_with_a_number_no_process_can_have_is_no_state(tmp_path: Path) -> None:
+    where = tmp_path / "state"
+    where.mkdir()
+    held = {"v": local_state.STATE_VERSION, "pid": 1e400, "written_at": 0, "phase": "connected"}
+    (where / "status.json").write_text(
+        json.dumps(held).replace("Infinity", "1e400"), encoding="utf-8"
+    )
+
+    assert local_state.read(where) is None
+
+
+def test_pause_says_when_nothing_it_reaches_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`pause` said the computer kept no connection whatever ran. With no
+    daemon running for this address it says so, and says which address;
+    and it says when one runs for another address, which it doesn't
+    reach."""
+    config = _config(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "pause"])
+    monkeypatch.setattr(cli, "_build_config", lambda _args: config)
+    other = DaemonState.open(_config(tmp_path, platform_url="https://another.example"))
+    try:
+        capsys.readouterr()
+        cli.main()
+        said = capsys.readouterr()
+    finally:
+        other.close("stopped")
+
+    assert f"Paused for {config.platform_url}." in said.out
+    assert "No `autogpt-shim start` is running for it now" in said.out
+    assert "1 other `autogpt-shim start` is running" in said.err
+    assert "still connected" in said.err
+
+    # With its own daemon running, and no other, it says what it did before.
+    mine = DaemonState.open(config)
+    try:
+        cli.main()
+        said = capsys.readouterr()
+    finally:
+        mine.close("stopped")
+    assert "Paused. This computer keeps no connection" in said.out and not said.err
+
+
+def test_pause_that_cant_be_written_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+
+    def refused(_where: Path) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(local_state, "pause", refused)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "pause"])
+    monkeypatch.setattr(cli, "_build_config", lambda _args: config)
+
+    with pytest.raises(SystemExit) as failed:
+        cli.main()
+
+    assert failed.value.code == 1
+    said = capsys.readouterr()
+    assert "Could not pause" in said.err and "Traceback" not in said.err + said.out
+
+
+def test_status_doesnt_say_a_legacy_session_is_not_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A legacy session's daemon keeps no state, and `status` said "Not
+    running." of one that was connected."""
+    out = _run(monkeypatch, capsys, _config(tmp_path, session_id="session-1"), "status")
+
+    assert "Not running." not in out
+    assert "a legacy session's connection is not reported here" in out
 
 
 @pytest.mark.parametrize("command", ["pause", "resume"])

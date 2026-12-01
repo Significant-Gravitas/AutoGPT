@@ -90,6 +90,7 @@ WHY: dict[str, str] = {
     "retrying": "Can't reach AutoGPT right now. Trying again.",
     "waiting": "Waiting for this computer to be ready. Trying again.",
     "signed_out": "Not signed in.",
+    "refused": "AutoGPT didn't accept this computer's sign-in. Sign in again; the logs say why.",
     "setting": "A setting or a missing part keeps AutoGPT from starting. The logs say which.",
     "replaced": "Another copy of AutoGPT connected as this computer.",
     "revoked": "AutoGPT ended this computer's connection. Sign in again to reconnect.",
@@ -199,8 +200,9 @@ def read(
             written_at=written_at,
             live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
         )
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        # None yet, one being replaced this moment (Windows), or not a state.
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        # None yet, one being replaced this moment (Windows), or not a state
+        # (a number no process ID or time can be, say).
         return None
 
 
@@ -238,12 +240,22 @@ def process_runs(pid: int) -> bool:
     return True
 
 
-def is_paused(where: Path) -> bool:
+def pause_set(where: Path) -> bool | None:
+    """Whether a pause is set in `where`, or None where that can't be told:
+    a folder that for the moment can't be looked in (a network home that
+    stalls) says nothing either way."""
     try:
-        return (where / "paused").exists()
-    except OSError:
-        # A folder that can't be looked in holds no pause anyone set.
+        (where / "paused").stat()
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError:
+        return None
+    return True
+
+
+def is_paused(where: Path) -> bool:
+    """For a reader: a pause that is known to be set."""
+    return pause_set(where) is True
 
 
 def pause(where: Path) -> None:
@@ -370,6 +382,10 @@ class DaemonState:
         self._working = 0
         self._changed = True
         self._written_at = 0.0
+        # The pause as last seen. A look that fails leaves it as it was: a
+        # paused daemon that took "can't tell" for "not paused" connected
+        # again on one bad read of its folder.
+        self._paused = False
         # One write at a time, and none after the last word: a heartbeat's
         # write runs in a thread, which the daemon's stop doesn't wait for.
         self._writing = threading.Lock()
@@ -441,12 +457,15 @@ class DaemonState:
             with self._writing:
                 if not self._closed:
                     self._put(payload)
-        return Asked(paused=is_paused(self.where), stop=stop_asked(self.where, self._pid))
+        seen = pause_set(self.where)
+        if seen is not None:
+            self._paused = seen
+        return Asked(paused=self._paused, stop=stop_asked(self.where, self._pid))
 
     def close(self, why: str) -> None:
         """The daemon's last word, and the lock let go."""
         # A sign-in the daemon had and the platform then refused is none.
-        self.set(STOPPED, why=why, signed_in=False if why == "signed_out" else None)
+        self.set(STOPPED, why=why, signed_in=False if why in ("signed_out", "refused") else None)
         self._working = 0
         # After a write that is under way, so that it can't land on top of
         # this one. Not waited for without end: a home folder that stalls
@@ -512,6 +531,7 @@ __all__ = [
     "describe",
     "folder",
     "is_paused",
+    "pause_set",
     "own_folder",
     "pause",
     "process_runs",
