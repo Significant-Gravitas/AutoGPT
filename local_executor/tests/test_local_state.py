@@ -1470,7 +1470,8 @@ def test_pause_and_resume_are_commands(
     config = _config(tmp_path)
     where = local_state.folder(config)
 
-    assert "Paused." in _run(monkeypatch, capsys, config, "pause")
+    # With none of its daemons running, the pause is said of this address.
+    assert f"Paused for {config.platform_url}." in _run(monkeypatch, capsys, config, "pause")
     assert local_state.is_paused(where)
     assert "no connection is made until" in _run(monkeypatch, capsys, config, "status")
 
@@ -1478,6 +1479,118 @@ def test_pause_and_resume_are_commands(
     assert not local_state.is_paused(where)
     # Resuming what isn't paused is no error.
     _run(monkeypatch, capsys, config, "resume")
+
+
+@pytest.mark.asyncio
+async def test_a_pause_that_cant_be_looked_for_is_still_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bad read of the state folder (a network home that stalls) was
+    taken for "not paused", and a paused daemon connected again."""
+    state = DaemonState.open(_config(tmp_path))
+    look = Path.stat
+    fails = False
+
+    def a_folder_that_stalls(self: Path, **how: Any) -> os.stat_result:
+        if fails and self.name == "paused":
+            raise OSError(5, "Input/output error")
+        return look(self, **how)
+
+    monkeypatch.setattr(Path, "stat", a_folder_that_stalls)
+    try:
+        assert not (await state.tick()).paused
+        fails = True
+        # Not known to be paused, and not taken for it either.
+        assert local_state.pause_set(state.where) is None
+        assert not (await state.tick()).paused
+
+        fails = False
+        local_state.pause(state.where)
+        assert (await state.tick()).paused
+        fails = True
+        assert (await state.tick()).paused
+        assert not local_state.is_paused(state.where)
+
+        fails = False
+        local_state.resume(state.where)
+        assert not (await state.tick()).paused
+    finally:
+        state.close("stopped")
+
+
+def test_a_state_with_a_number_no_process_can_have_is_no_state(tmp_path: Path) -> None:
+    where = tmp_path / "state"
+    where.mkdir()
+    held = {"v": local_state.STATE_VERSION, "pid": 1e400, "written_at": 0, "phase": "connected"}
+    (where / "status.json").write_text(
+        json.dumps(held).replace("Infinity", "1e400"), encoding="utf-8"
+    )
+
+    assert local_state.read(where) is None
+
+
+def test_pause_says_when_nothing_it_reaches_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`pause` said the computer kept no connection whatever ran. With no
+    daemon running for this address it says so, and says which address;
+    and it says when one runs for another address, which it doesn't
+    reach."""
+    config = _config(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "pause"])
+    monkeypatch.setattr(cli, "_build_config", lambda _args: config)
+    other = DaemonState.open(_config(tmp_path, platform_url="https://another.example"))
+    try:
+        capsys.readouterr()
+        cli.main()
+        said = capsys.readouterr()
+    finally:
+        other.close("stopped")
+
+    assert f"Paused for {config.platform_url}." in said.out
+    assert "No `autogpt-shim start` is running for it now" in said.out
+    assert "1 other `autogpt-shim start` is running" in said.err
+    assert "still connected" in said.err
+
+    # With its own daemon running, and no other, it says what it did before.
+    mine = DaemonState.open(config)
+    try:
+        cli.main()
+        said = capsys.readouterr()
+    finally:
+        mine.close("stopped")
+    assert "Paused. This computer keeps no connection" in said.out and not said.err
+
+
+def test_pause_that_cant_be_written_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+
+    def refused(_where: Path) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(local_state, "pause", refused)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "pause"])
+    monkeypatch.setattr(cli, "_build_config", lambda _args: config)
+
+    with pytest.raises(SystemExit) as failed:
+        cli.main()
+
+    assert failed.value.code == 1
+    said = capsys.readouterr()
+    assert "Could not pause" in said.err and "Traceback" not in said.err + said.out
+
+
+def test_status_doesnt_say_a_legacy_session_is_not_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A legacy session's daemon keeps no state, and `status` said "Not
+    running." of one that was connected."""
+    out = _run(monkeypatch, capsys, _config(tmp_path, session_id="session-1"), "status")
+
+    assert "Not running." not in out
+    assert "a legacy session's connection is not reported here" in out
 
 
 @pytest.mark.parametrize("command", ["pause", "resume"])
