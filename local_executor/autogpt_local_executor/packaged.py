@@ -65,14 +65,6 @@ RELEASE_FILE = "autogpt-shim-release.txt"
 # a tag, and is not printed.
 _RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 
-# The file a build made for a release keeps that release's tag in, beside
-# the packages (RELEASE_FILE in scripts/build_standalone.py writes it). One
-# line of text; a build made by CI or by a developer has no such file.
-RELEASE_FILE = "autogpt-shim-release.txt"
-# A tag as the build script records one. Anything else in the file is not
-# a tag, and is not printed.
-_RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
-
 # Kept for as long as the process runs (_keep_bundled_libraries_findable).
 _dll_directories: list[Any] = []
 
