@@ -337,8 +337,11 @@ protected your PC" warning, and has to choose **More info** and **Run
 anyway**: the README says so.
 
 An update of the Windows app carries no signature of ours either. The app
-holds the package to the SHA-256 in the feed it came with, and fetches both
-over https from this repository's release.
+asks github.com for the newest release's feed and package over https,
+checks the feed's entry before it fetches (the file's name, a SHA-256, a
+size), and Velopack holds the package to the size and the SHA-256 in that
+feed ([SECURITY.md](SECURITY.md#how-the-windows-app-is-installed-and-updated)
+has all of it).
 
 - **macOS:** an Apple Developer Program membership covers it. Its
   account holder makes a "Developer ID Application" certificate; the

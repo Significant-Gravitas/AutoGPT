@@ -17,7 +17,7 @@ from types import ModuleType
 import pytest
 
 from autogpt_local_executor import packaged
-from autogpt_local_executor.tray import model
+from autogpt_local_executor.tray import model, updates
 
 ROOT = Path(__file__).resolve().parent.parent
 PINS = ROOT / "packaging" / "standalone"
@@ -60,6 +60,19 @@ def test_the_files_are_named_for_the_processor(pack: ModuleType) -> None:
     assert pack.SETUP == "AutoGPTLocalPC-win-x64-Setup.exe"
     assert pack.FEED == "releases.win-x64.json"
     assert pack.package_name("0.12.1") == "AutoGPTLocalPC-0.12.1-win-x64-full.nupkg"
+
+
+def test_the_installed_app_takes_only_packages_named_as_the_packer_names_them(
+    pack: ModuleType,
+) -> None:
+    """The app holds a feed's entry to the packer's own name for its
+    package before it fetches anything (tray.updates.unlike_ours). The
+    packer runs on a build machine without this package, so each has the
+    id and the channel written out: here they are held to each other."""
+    assert (updates.APP_ID, updates.CHANNEL) == (pack.PACK_ID, pack.CHANNEL)
+    for version in ("0.12.1", pack.version_of_no_release(7), "0.0.2-check.3"):
+        assert updates.package_name(version) == pack.package_name(version)
+        assert updates.is_version(version)
 
 
 # ── The version ──────────────────────────────────────────────────────────────

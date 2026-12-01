@@ -3,9 +3,10 @@
 On Windows the app is installed by Velopack's Setup
 (scripts/pack_windows_setup.py), and Velopack is what replaces it with a
 newer version: its package looks at a place that holds a release's files,
-fetches the newer package and checks it against the SHA-256 the release's
-feed gives, and its updater (Update.exe, beside the app) swaps the app's
-folder and starts the app again. What is decided here is when:
+fetches the newer package and checks it against the size and the SHA-256
+the release's feed gives, and its updater (Update.exe, beside the app)
+swaps the app's folder and starts the app again. What is decided here is
+when, and what of a feed is taken at all (unlike_ours):
 
 - The app looks when it starts and about every LOOK_SECONDS after, at the
   newest platform release's files (RELEASES), or at the place the
@@ -77,6 +78,14 @@ ALONE_SECONDS = 15.0
 # look behind it.
 FETCH_SECONDS = 30 * 60
 
+# What Windows knows the app by, and the feed it reads: the packer's own
+# PACK_ID and CHANNEL (scripts/pack_windows_setup.py, which a build machine
+# runs without this package; tests/test_windows_setup.py holds the two to
+# each other).
+APP_ID = "AutoGPTLocalPC"
+CHANNEL = "win-x64"
+_SHA256 = re.compile(r"[0-9A-Fa-f]{64}")
+
 # major.minor.patch, with what follows a `-` (and nothing of what follows a
 # `+`, which orders nothing).
 _VERSION = re.compile(
@@ -102,6 +111,45 @@ def _order(version: str) -> tuple[Any, ...] | None:
 def is_version(text: str) -> bool:
     """Whether `text` is a version, as Velopack writes one."""
     return _order(text) is not None
+
+
+def package_name(version: str) -> str:
+    """The file a release's whole package for `version` is, as the packer
+    names it."""
+    return f"{APP_ID}-{version}-{CHANNEL}-full.nupkg"
+
+
+def unlike_ours(entry: Any) -> str | None:
+    """Why a feed's entry for a package is not one this app's own packer
+    makes, or None for one that is.
+
+    Looked at before anything is fetched, since Velopack takes each of
+    these from the feed as it finds it: it asks for the file by whatever
+    the name is, joined to the address the feed came from, and writes it
+    under that name in the app's folder of packages, so a name that is an
+    address of its own, or a path, takes the fetch or the file somewhere
+    else. And with no SHA-256 given it holds the file to the feed's SHA-1
+    alone. So: the file's name is exactly the one the packer gives this
+    app's package of that version, which is a bare name; the SHA-256 is 64
+    hex digits; and the size is above zero."""
+    version, name = getattr(entry, "Version", None), getattr(entry, "FileName", None)
+    if not isinstance(version, str) or not is_version(version):
+        return f"its version is {_quoted(version)}"
+    if name != package_name(version):
+        return f"its file is named {_quoted(name)}, not {package_name(version)}"
+    sha256 = getattr(entry, "SHA256", None)
+    if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
+        return f"its SHA-256 is {_quoted(sha256)}, not 64 hex digits"
+    size = getattr(entry, "Size", None)
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        return f"its size is {_quoted(size)}"
+    return None
+
+
+def _quoted(value: Any) -> str:
+    """What a feed gave, for the log: on one line, and not at length."""
+    shown = repr(value)
+    return shown if len(shown) <= 120 else shown[:117] + "..."
 
 
 def newer(version: str, than: str) -> bool:
@@ -340,6 +388,12 @@ class Velopack:
             found = self._manager.check_for_updates()
             if found is None:
                 return None
+            unlike = unlike_ours(found.TargetFullRelease)
+            if unlike is not None:
+                raise ValueError(
+                    f"the feed's entry is not one this app's packer makes ({unlike}), "
+                    "so nothing was fetched"
+                )
             # The whole package, whatever else the feed lists: it is the one
             # Velopack checks against the feed's SHA-256.
             whole = self._package.UpdateInfo(found.TargetFullRelease, [], False, None)
@@ -415,7 +469,9 @@ def _others_in(folder: str) -> Callable[[], Sequence[str]]:
 
 __all__ = [
     "ALONE_SECONDS",
+    "APP_ID",
     "ASK_AGAIN_SECONDS",
+    "CHANNEL",
     "FIRST_LOOK_SECONDS",
     "LOOK_JITTER_SECONDS",
     "LOOK_SECONDS",
@@ -428,5 +484,7 @@ __all__ = [
     "installed",
     "is_version",
     "newer",
+    "package_name",
     "source_of",
+    "unlike_ours",
 ]

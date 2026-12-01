@@ -263,14 +263,32 @@ released and unchanged. What that means for trust:
   downloaded Setup with a browser, and shows no publisher. The release's
   `autogpt-shim-SHA256SUMS` gives Setup's SHA-256.
 - **An update is as trustworthy as the release it comes from.** The app
-  fetches the newest platform release's feed and the package the feed
-  names, both over https from this repository's releases, and Velopack
-  holds the package to the SHA-256 in that feed. The feed is not signed,
-  and the package carries no signature of ours. So whoever can publish a
-  platform release, or replace a release's files, decides what every
-  installed app becomes at its next look: the same people whose release
-  the install scripts already install from, now without a person running
-  a command first.
+  asks `https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/`
+  for the newest platform release's feed, and then for the package the
+  feed names. What is checked, and by which side:
+  - *The app, before anything is fetched* (`tray/updates.py`,
+    `unlike_ours`): the feed's entry for the whole package has a version
+    above the installed one; a file name that is exactly
+    `AutoGPTLocalPC-<that version>-win-x64-full.nupkg`; a SHA-256 of 64
+    hex digits; and a size above zero. Velopack takes each of these from
+    the feed as it finds it: it joins the name to the feed's address and
+    to the app's `packages` folder, so a name that is an address or a
+    path of its own would take the fetch, or the file, somewhere else,
+    and with no SHA-256 it holds the file to the feed's SHA-1 alone. An
+    entry that fails one of them is not fetched, which is one line in
+    `tray.log`.
+  - *Velopack, on the file it fetched*
+    (`manager.rs`, `verify_package_checksum`): its size and its SHA-256
+    are the feed's. A file that is not is not kept.
+  - *Nothing else.* The feed is not signed, and the package carries no
+    signature of ours. The app sets no rule for the redirects Velopack is
+    answered with (GitHub answers each of these addresses with one), so
+    nothing here holds them to https or to a host.
+
+  So whoever can publish a platform release, or replace a release's
+  files, decides what every installed app becomes at its next look: the
+  same people whose release the install scripts already install from,
+  now without a person running a command first.
 - **Only a newer version, and only a whole package.** The app refuses a
   version that is not above its own, whatever a feed offers, so a feed
   can't send it back to an older build. It asks for the whole package

@@ -173,15 +173,24 @@ Two things hold an update back:
   for it to end and otherwise leaves the update for later. `tray.log`
   names the program.
 
-- **What an update is checked against.** The package is held to the
-  SHA-256 that the release's feed (`releases.win-x64.json`) gives for it,
-  and both are fetched over https from this repository's release. An
-  update carries no signature of ours: whoever can publish a platform
-  release, or change its files, decides what an installed app becomes.
+- **What an update is checked against.** The app asks github.com, over
+  https, for the newest release's feed (`releases.win-x64.json`). Before
+  it fetches anything, the app checks the feed's entry for the package:
+  the version is newer than the installed one, the file has the name
+  this app's package of that version has
+  (`AutoGPTLocalPC-<version>-win-x64-full.nupkg`, with no folder or
+  address in it), the SHA-256 is 64 hex digits, and the size is above
+  zero. An entry that is not so is not fetched. Velopack, which installs
+  and updates the app, then asks for that file at the feed's address and
+  holds what arrives to that size and that SHA-256. That is all that is
+  checked. Neither the feed nor the package carries a signature of ours,
+  and the app sets no rule for where a redirect leads: whoever can
+  publish a platform release, or change its files, decides what an
+  installed app becomes.
 - **What a look sends.** A request to github.com for the feed, with the
   installed version, the app's name and an ID in its address. The ID is a
-  random one that Velopack, which installs and updates the app, makes for
-  each install. Nothing of this computer's account, files or chats.
+  random one that Velopack makes for each install. Nothing of this
+  computer's account, files or chats.
 - **When something goes wrong** (no network, a release with no Windows
   files, a package that is not the one its feed describes, a full disk)
   the app shows nothing and tries again at the next look. `tray.log`, in

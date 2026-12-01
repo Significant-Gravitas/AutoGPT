@@ -587,6 +587,21 @@ class _Manager:
         self.calls.append(("apply", *given))
 
 
+def _entry(version: str, **changed: Any) -> Any:
+    """A feed's entry for the whole package of `version`, as the packer
+    makes one."""
+    entry: dict[str, Any] = {
+        "PackageId": "AutoGPTLocalPC",
+        "Version": version,
+        "Type": "Full",
+        "FileName": f"AutoGPTLocalPC-{version}-win-x64-full.nupkg",
+        "SHA1": "ab" * 20,
+        "SHA256": "3cc2" * 16,
+        "Size": 51_000_000,
+    }
+    return SimpleNamespace(**{**entry, **changed})
+
+
 def _package(manager: _Manager | None = None, **more: Any) -> Any:
     made: list[_Manager] = []
 
@@ -630,7 +645,7 @@ def test_only_the_whole_package_is_fetched_whatever_the_feed_lists() -> None:
     together without a check that they fit, and the result is not checked
     against the feed either. The whole package is."""
     manager = _Manager()
-    whole = SimpleNamespace(Version="0.12.3", FileName="AutoGPTLocalPC-0.12.3-win-x64-full.nupkg")
+    whole = _entry("0.12.3")
     part = SimpleNamespace(Version="0.12.3", FileName="AutoGPTLocalPC-0.12.3-win-x64-delta.nupkg")
     manager.offers = SimpleNamespace(
         TargetFullRelease=whole,
@@ -654,6 +669,91 @@ def test_a_look_that_finds_nothing_fetches_nothing() -> None:
 
     assert Velopack(_package(), manager).look() is None
     assert manager.calls == [("check",)]
+
+
+_NAME = "AutoGPTLocalPC-0.12.3-win-x64-full.nupkg"
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        # Velopack joins the name to the address the feed came from, and to
+        # the app's folder of packages: each of these would take the fetch,
+        # or the file, somewhere else.
+        ({"FileName": f"https://elsewhere.example.test/{_NAME}"}, "its file is named"),
+        ({"FileName": f"//elsewhere.example.test/{_NAME}"}, "its file is named"),
+        ({"FileName": f"../{_NAME}"}, "its file is named"),
+        ({"FileName": f"..\\..\\Start Menu\\{_NAME}"}, "its file is named"),
+        ({"FileName": f"C:\\Users\\Public\\{_NAME}"}, "its file is named"),
+        ({"FileName": f"/{_NAME}"}, "its file is named"),
+        ({"FileName": f"packages/{_NAME}"}, "its file is named"),
+        # Not this app's package of that version.
+        ({"FileName": "AutoGPTLocalPC-0.12.4-win-x64-full.nupkg"}, "its file is named"),
+        ({"FileName": "AutoGPTLocalPC-0.12.3-win-x64-delta.nupkg"}, "its file is named"),
+        ({"FileName": "AutoGPTLocalPC-0.12.3-win-arm64-full.nupkg"}, "its file is named"),
+        ({"FileName": "AnotherApp-0.12.3-win-x64-full.nupkg"}, "its file is named"),
+        ({"FileName": _NAME.upper()}, "its file is named"),
+        ({"FileName": _NAME + " "}, "its file is named"),
+        ({"FileName": ""}, "its file is named"),
+        ({"FileName": None}, "its file is named"),
+        ({"Version": "newest"}, "its version is 'newest'"),
+        ({"Version": "0.12.3/../../x", "FileName": "x"}, "its version is"),
+        ({"Version": None}, "its version is None"),
+        # With no SHA-256, Velopack holds the file to the feed's SHA-1 alone.
+        ({"SHA256": ""}, "its SHA-256 is ''"),
+        ({"SHA256": "3cc2" * 10}, "not 64 hex digits"),
+        ({"SHA256": "3cc2" * 15 + "3cc"}, "not 64 hex digits"),
+        ({"SHA256": "3cc2" * 16 + "0"}, "not 64 hex digits"),
+        ({"SHA256": "zzzz" * 16}, "not 64 hex digits"),
+        ({"SHA256": None}, "its SHA-256 is None"),
+        ({"Size": 0}, "its size is 0"),
+        ({"Size": -5}, "its size is -5"),
+        ({"Size": None}, "its size is None"),
+        ({"Size": True}, "its size is True"),
+        ({"Size": "51000000"}, "its size is '51000000'"),
+    ],
+)
+def test_a_feeds_entry_that_is_not_as_the_packer_makes_them_is_not_fetched(
+    changed: dict[str, Any], why: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Checked before anything is asked for: one line in the log, and the
+    next look tries again."""
+    manager = _Manager()
+    entry = _entry("0.12.3", **changed)
+    manager.offers = SimpleNamespace(
+        TargetFullRelease=entry, DeltasToTarget=[], BaseRelease=None, IsDowngrade=False
+    )
+    looking = Updates(Velopack(_package(), manager), looks=False)
+
+    looking.look()
+
+    assert updates.unlike_ours(entry) is not None and why in str(updates.unlike_ours(entry))
+    assert manager.calls == [("check",)], "nothing was fetched"
+    assert looking.ready is None
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert "Could not look for an update: the feed's entry is not one this app's" in caplog.text
+    assert why in caplog.text and "so nothing was fetched" in caplog.text
+    assert len(caplog.text.splitlines()) == 1
+
+
+@pytest.mark.parametrize("version", ["0.12.3", "1.0.0", "0.0.2-check.4", "0.0.1-dev.7"])
+def test_an_entry_as_the_packer_makes_them_is_fetched(version: str) -> None:
+    manager = _Manager()
+    entry = _entry(version)
+    manager.offers = SimpleNamespace(
+        TargetFullRelease=entry, DeltasToTarget=[], BaseRelease=None, IsDowngrade=False
+    )
+
+    assert updates.unlike_ours(entry) is None
+    assert updates.unlike_ours(_entry(version, SHA256="AB" * 32)) is None
+    assert Velopack(_package(), manager).look() == Fetched(version)
+    assert [call[0] for call in manager.calls] == ["check", "download"]
+
+
+def test_what_a_feed_gave_is_logged_on_one_line_and_not_at_length() -> None:
+    said = updates.unlike_ours(_entry("0.12.3", FileName="a\n" + "b" * 5000))
+
+    assert said is not None and "\n" not in said and len(said) < 250
 
 
 def test_the_updater_is_handed_the_package_with_no_window_and_the_apps_options() -> None:
