@@ -19235,7 +19235,7 @@
             }
           },
           "428": {
-            "description": "Marketplace profile required, or slug taken"
+            "description": "Marketplace profile required, slug taken, or too many submissions waiting for review"
           }
         },
         "security": [{ "HTTPBearerJWT": [] }]
@@ -22368,6 +22368,20 @@
         "title": "BlockDetailsResponse",
         "description": "Response for block details (describe_capability / first run attempt)."
       },
+      "BlockFilter": {
+        "properties": {
+          "blocks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Blocks"
+          },
+          "blocks_exclude": { "type": "boolean", "title": "Blocks Exclude" }
+        },
+        "type": "object",
+        "required": ["blocks", "blocks_exclude"],
+        "title": "BlockFilter",
+        "description": "One block filter of a run that this one runs under."
+      },
       "BlockInfo": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -23013,6 +23027,12 @@
             "title": "Failed Total",
             "default": 0
           },
+          "completed_with_errors_total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Completed With Errors Total",
+            "default": 0
+          },
           "narrative": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Narrative"
@@ -23163,6 +23183,12 @@
           "trigger_source": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Trigger Source"
+          },
+          "failed_step_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed Step Count",
+            "default": 0
           }
         },
         "type": "object",
@@ -23234,6 +23260,14 @@
           "reason": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Reason"
+          },
+          "discarded_messages": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Discarded Messages",
+            "description": "The user's follow-ups the Stop discarded unread, oldest first; null when the server could not tell."
           }
         },
         "type": "object",
@@ -24140,6 +24174,52 @@
         "required": ["turn_id"],
         "title": "ContinueSessionResponse"
       },
+      "CopilotPermissions": {
+        "properties": {
+          "tools": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Tools",
+            "default": []
+          },
+          "tools_exclude": {
+            "type": "boolean",
+            "title": "Tools Exclude",
+            "default": true
+          },
+          "blocks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Blocks",
+            "default": []
+          },
+          "blocks_exclude": {
+            "type": "boolean",
+            "title": "Blocks Exclude",
+            "default": true
+          },
+          "block_ceilings": {
+            "items": { "$ref": "#/components/schemas/BlockFilter" },
+            "type": "array",
+            "title": "Block Ceilings",
+            "default": []
+          },
+          "providers": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Providers",
+            "default": []
+          },
+          "providers_exclude": {
+            "type": "boolean",
+            "title": "Providers Exclude",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "CopilotPermissions",
+        "description": "Capability filter for a single copilot execution.\n\nAttributes:\n    tools: Tool names to filter (short names, e.g. ``run_capability``).\n    tools_exclude: When True (default) ``tools`` is a blacklist;\n        when False it is a whitelist.  Ignored when *tools* is empty.\n    blocks: Block identifiers (name, full UUID, or 8-char partial UUID).\n    blocks_exclude: Same semantics as *tools_exclude* but for blocks.\n    block_ceilings: The block filters of the runs this one runs under;\n        a block must pass each of them as well.\n    providers: Provider slugs (``github``) whose connected accounts the\n        run's sandbox may use.\n    providers_exclude: Same semantics as *tools_exclude* but for\n        providers."
+      },
       "CopilotSkillDetail": {
         "properties": {
           "name": { "type": "string", "title": "Name" },
@@ -24317,6 +24397,12 @@
               { "type": "null" }
             ],
             "title": "Created At"
+          },
+          "permissions": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/CopilotPermissions" },
+              { "type": "null" }
+            ]
           },
           "id": { "type": "string", "title": "Id" },
           "name": { "type": "string", "title": "Name" },
@@ -29165,6 +29251,12 @@
             "title": "Timezone",
             "description": "Timezone used for scheduling",
             "default": "UTC"
+          },
+          "skipped_runs": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SkippedRunsView" },
+              { "type": "null" }
+            ]
           }
         },
         "type": "object",
@@ -30016,6 +30108,11 @@
             "title": "Window Started At"
           },
           "completed_count": { "type": "integer", "title": "Completed Count" },
+          "completed_with_errors_count": {
+            "type": "integer",
+            "title": "Completed With Errors Count",
+            "default": 0
+          },
           "failed_count": { "type": "integer", "title": "Failed Count" },
           "routine_count": { "type": "integer", "title": "Routine Count" },
           "outcomes": {
@@ -30063,8 +30160,13 @@
           "id": { "type": "string", "title": "Id" },
           "status": {
             "type": "string",
-            "enum": ["completed", "failed"],
+            "enum": ["completed", "completed_with_errors", "failed"],
             "title": "Status"
+          },
+          "failed_step_count": {
+            "type": "integer",
+            "title": "Failed Step Count",
+            "default": 0
           },
           "title": { "type": "string", "title": "Title" },
           "summary": { "type": "string", "title": "Summary" },
@@ -30209,6 +30311,11 @@
           "completed_count": {
             "type": "integer",
             "title": "Completed Count",
+            "default": 0
+          },
+          "completed_with_errors_count": {
+            "type": "integer",
+            "title": "Completed With Errors Count",
             "default": 0
           },
           "failed_count": {
@@ -36465,6 +36572,7 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 200,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Name"
@@ -36721,7 +36829,12 @@
         "properties": {
           "name": {
             "anyOf": [
-              { "type": "string", "minLength": 1, "pattern": "\\S" },
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1,
+                "pattern": "\\S"
+              },
               { "type": "null" }
             ],
             "title": "Name"
@@ -37838,6 +37951,25 @@
           "description"
         ],
         "title": "SkillVersionSummary"
+      },
+      "SkippedRunsView": {
+        "properties": {
+          "problem": {
+            "type": "string",
+            "enum": [
+              "key_removed",
+              "key_unusable",
+              "inputs_invalid",
+              "step_disabled"
+            ],
+            "title": "Problem"
+          },
+          "since": { "type": "string", "format": "date-time", "title": "Since" }
+        },
+        "type": "object",
+        "required": ["problem", "since"],
+        "title": "SkippedRunsView",
+        "description": "What a schedule's page says about the runs it skips."
       },
       "SkippedWebhookPreset": {
         "properties": {

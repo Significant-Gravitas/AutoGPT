@@ -414,6 +414,9 @@ export default function OnboardingProvider({
       }
 
       fetchOnboarding().catch((error) => {
+        // Leaving the page cuts this read off. The next notification or page
+        // load reads onboarding again, so it isn't an error to report.
+        if (isAbortError(error) || isNetworkError(error)) return;
         console.error(
           "Failed to refresh onboarding after notification:",
           error,
