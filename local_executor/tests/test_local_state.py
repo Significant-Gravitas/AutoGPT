@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -204,18 +205,48 @@ def test_a_write_that_was_under_way_doesnt_replace_the_last_word(tmp_path: Path)
     assert read is not None and (read.phase, read.why) == (STOPPED, "signed_out")
 
 
-def test_the_last_word_doesnt_wait_without_end_for_a_write_that_stalls(
+def test_a_write_that_stalls_holds_neither_the_stop_nor_the_next_daemons_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(local_state, "CLOSE_WAIT_SECONDS", 0.01)
-    state = DaemonState(tmp_path)
+    """A heartbeat's write stalled in a home folder that doesn't answer.
+    The stop doesn't wait for it without end, and doesn't write beside it
+    either: it keeps the lock, so that the write, whenever it lands, can't
+    land on the state of a daemon started since."""
+    monkeypatch.setattr(local_state, "CLOSE_WAIT_SECONDS", 0.05)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    config = _config(tmp_path)
+    state = DaemonState.open(config)
+    state.set(CONNECTED)
+    under_way = state._payload()
+    stalled, answers = threading.Event(), threading.Event()
+    write = local_state.write_file
 
-    # A write that a home folder which doesn't answer has stalled.
-    with state._writing:
+    def a_folder_that_doesnt_answer(path: Path, data: bytes) -> None:
+        stalled.set()
+        assert answers.wait(30)
+        write(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", a_folder_that_doesnt_answer)
+    heartbeat = threading.Thread(target=state._look, args=(under_way,))
+    heartbeat.start()
+    try:
+        assert stalled.wait(30)
+
         state.close("stopped")
 
-    read = local_state.read(tmp_path)
-    assert read is not None and read.phase == STOPPED
+        # Not written beside the stalled write, and the lock not let go.
+        assert _written(state.where)["phase"] == STARTING
+        with pytest.raises(AlreadyRunning):
+            DaemonState.open(config)
+    finally:
+        answers.set()
+        heartbeat.join()
+        # The process's end would let the lock go; the test does it here.
+        assert state._lock is not None
+        state._lock.close()
+
+    # What landed is the stalled write, in a file no daemon has taken over.
+    assert _written(state.where)["phase"] == CONNECTED
 
 
 def test_a_last_word_is_not_live_and_still_says_why(tmp_path: Path) -> None:
@@ -765,6 +796,16 @@ async def test_the_state_is_kept_while_a_pause_stops_the_chats(
 
         paused = await machine.says(PAUSED)
         assert paused.live and not let_go.is_set()
+        # And the heartbeat goes on for as long as the chats take.
+        monkeypatch.setattr(local_state, "HEARTBEAT_SECONDS", 0.01)
+        first = paused.written_at
+
+        def written_again() -> bool:
+            read = local_state.read(machine.where)
+            return read is not None and read.written_at > first
+
+        await _until(written_again, "another heartbeat while the chats were stopping")
+        assert not let_go.is_set()
     finally:
         let_go.set()
         await machine.stop()
@@ -805,6 +846,40 @@ async def test_no_chat_starts_on_a_paused_computer(
         assert dict(machine.daemon._child_sessions) == {}
     finally:
         await machine.daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_resume_while_the_connection_closes_leaves_the_new_chats_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pause closes the connection and then stops the chats. Resumed
+    while the connection was still closing, it went on to stop chats that
+    had started on the new connection."""
+    machine = _Machine(tmp_path, monkeypatch)
+    closing, closed = asyncio.Event(), asyncio.Event()
+    chats_stopped: list[bool] = []
+
+    class _SlowToClose:
+        async def close(self, **_how: Any) -> None:
+            closing.set()
+            await closed.wait()
+
+    async def stop_chats() -> None:
+        chats_stopped.append(True)
+
+    machine.daemon._ws = _SlowToClose()
+    monkeypatch.setattr(machine.daemon, "_shutdown_children", stop_chats)
+    try:
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await asyncio.wait_for(closing.wait(), timeout=30)
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        closed.set()
+        assert machine.daemon._pausing is not None
+        await asyncio.wait_for(machine.daemon._pausing, timeout=30)
+
+        assert chats_stopped == []
+    finally:
         machine.state.close("stopped")
 
 

@@ -67,7 +67,7 @@ TICK_SECONDS = 1.0
 # file be: three writes missed.
 HEARTBEAT_SECONDS = 3.0
 STALE_SECONDS = 10.0
-# How often a file is put in place before the write is given up (_write).
+# How often a file is put in place before the write is given up (write_file).
 REPLACE_TRIES = 5
 # How long the daemon's last word waits for a write that is under way.
 CLOSE_WAIT_SECONDS = 2.0
@@ -100,6 +100,13 @@ WHY: dict[str, str] = {
 NOT_RUNNING = "Not running."
 
 
+def own_folder() -> Path:
+    """The shim's own folder, which every shim of the account uses whatever
+    its config file: AUTOGPT_SHIM_FALLBACK_DIR, by default
+    ~/.autogpt-local-executor."""
+    return _fallback_path().parent
+
+
 def folder(config: ShimConfig) -> Path:
     """Where the state of the daemon for `config`'s deployment is kept:
     `state/<a name made from the address it connects to>` in the shim's own
@@ -107,7 +114,7 @@ def folder(config: ShimConfig) -> Path:
     whatever config file and audit log the daemon was started with."""
     address = _canonical_endpoint(config.derived_ws_url.rstrip("/"))
     name = hashlib.sha256(address.encode()).hexdigest()[:16]
-    return _fallback_path().parent / "state" / name
+    return own_folder() / "state" / name
 
 
 @dataclass(frozen=True)
@@ -241,7 +248,7 @@ def is_paused(where: Path) -> bool:
 def pause(where: Path) -> None:
     """Pause the daemon for this folder's deployment, now and at every
     start, until `resume`."""
-    _write(where / "paused", b"")
+    write_file(where / "paused", b"")
 
 
 def resume(where: Path) -> None:
@@ -251,7 +258,7 @@ def resume(where: Path) -> None:
 def ask_to_stop(where: Path, pid: int) -> None:
     """Ask the daemon that is process `pid` to stop as it does for its
     service manager's signal. Another process doesn't take it for itself."""
-    _write(where / "stop", str(pid).encode("ascii"))
+    write_file(where / "stop", str(pid).encode("ascii"))
 
 
 def stop_asked(where: Path, pid: int) -> bool:
@@ -285,7 +292,7 @@ def take_lock(path: Path) -> tuple[IO[bytes] | None, bool]:
     return None, False
 
 
-def _write(path: Path, data: bytes) -> None:
+def write_file(path: Path, data: bytes) -> None:
     """Put `data` at `path` in one step, in a file only its owner reads, in
     a folder only its owner opens."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -441,15 +448,22 @@ class DaemonState:
         self.set(STOPPED, why=why, signed_in=False if why == "signed_out" else None)
         self._working = 0
         # After a write that is under way, so that it can't land on top of
-        # this one, or on the next daemon's first. Not waited for without
-        # end: a home folder that stalls must not keep the daemon from going.
-        waited = self._writing.acquire(timeout=CLOSE_WAIT_SECONDS)
+        # this one. Not waited for without end: a home folder that stalls
+        # must not hold the daemon's stop.
+        if not self._writing.acquire(timeout=CLOSE_WAIT_SECONDS):
+            # Still writing. Two writes at once could leave either on top,
+            # so the last word isn't written, and the lock is kept until
+            # the process ends, which is after that write: it then can't
+            # land on the next daemon's state. A reader sees a state whose
+            # process is gone, and says the daemon isn't running.
+            self._closed = True
+            logger.warning("The daemon's last word wasn't written: a write is still under way")
+            return
         try:
             self._closed = True
             self._put(self._payload())
         finally:
-            if waited:
-                self._writing.release()
+            self._writing.release()
         lock, self._lock = self._lock, None
         if lock is not None:
             with contextlib.suppress(OSError):
@@ -469,7 +483,7 @@ class DaemonState:
 
     def _put(self, payload: bytes) -> None:
         try:
-            _write(self.where / "status.json", payload)
+            write_file(self.where / "status.json", payload)
         except OSError as exc:
             # A reader had it open (Windows), or the disk is full: the next
             # tick writes again, and a reader goes by the file's age.
@@ -497,10 +511,12 @@ __all__ = [
     "describe",
     "folder",
     "is_paused",
+    "own_folder",
     "pause",
     "process_runs",
     "read",
     "resume",
     "stop_asked",
     "take_lock",
+    "write_file",
 ]
