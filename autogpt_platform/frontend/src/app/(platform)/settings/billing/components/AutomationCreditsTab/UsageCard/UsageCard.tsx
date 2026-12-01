@@ -14,6 +14,7 @@ import {
 import { getSectionMotionProps } from "../../../helpers";
 import { useUsageCard, type DailyUsageRow } from "./useUsageCard";
 import { duration, ease } from "@/components/styles/motion";
+import { formatCount } from "@/lib/pluralize";
 
 interface Props {
   index?: number;
@@ -63,7 +64,7 @@ export function UsageCard({ index = 0 }: Props) {
               ${totalSpent.toFixed(2)}
             </Text>
             <Text variant="body" as="span" tone="muted">
-              · {totalRuns} runs
+              · {formatCount(totalRuns, "run")}
             </Text>
           </div>
           <Text variant="body" as="span" tone="body">

@@ -11,6 +11,7 @@ import { SubmissionStatus } from "../SubmissionStatus/SubmissionStatus";
 import { ImageNotFound01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useImageFallback } from "@/hooks/useImageFallback";
+import { formatCount } from "@/lib/pluralize";
 
 export interface AgentTableCardProps {
   storeAgentSubmission: StoreSubmission;
@@ -88,7 +89,7 @@ export const AgentTableCard = ({
           {submitted_at && submitted_at.toLocaleDateString()}
         </div>
         <div className="text-body text-foreground-secondary">
-          {(run_count ?? 0).toLocaleString()} runs
+          {formatCount(run_count ?? 0, "run")}
         </div>
         <div className="flex items-center gap-1 text-foreground-emphasis">
           <span className="text-body font-medium text-foreground-emphasis">

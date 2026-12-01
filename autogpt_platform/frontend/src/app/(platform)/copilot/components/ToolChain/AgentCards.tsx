@@ -11,6 +11,7 @@ import Link from "next/link";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
+import { formatCount } from "@/lib/pluralize";
 import { CARD, HALF, RESULT_GRID, StatusPill } from "./ResultCards";
 import { asObject, inline, resultItemKey, str } from "./resultHelpers";
 import { SubSessionLive, useSubSessionEffectiveStatus } from "./SubSessionLive";
@@ -100,7 +101,7 @@ export function AgentListCard({ agents }: AgentListCardProps) {
                   {runs !== null && (
                     <span className="flex items-center gap-1">
                       <Icon icon={PlayIcon} size={10} />
-                      {runs.toLocaleString()} runs
+                      {formatCount(runs, "run")}
                     </span>
                   )}
                   {rating !== null && (

@@ -2,6 +2,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { blockMenuButtonBase } from "./style";
 import { cn } from "@/lib/utils";
+import { formatCount } from "@/lib/pluralize";
 import Image from "next/image";
 import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import React, { ButtonHTMLAttributes } from "react";
@@ -106,7 +107,7 @@ export const MarketplaceAgentBlock: MarketplaceAgentBlockComponent = ({
             tone={rest.disabled ? "subtle" : "muted"}
             className="truncate"
           >
-            {number_of_runs} runs
+            {formatCount(number_of_runs ?? 0, "run")}
           </Text>
           <Text
             variant="body"

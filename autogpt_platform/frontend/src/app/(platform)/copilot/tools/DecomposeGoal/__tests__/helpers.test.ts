@@ -195,6 +195,16 @@ describe("getAnimationText", () => {
       output: DECOMPOSITION,
     });
     expect(text).toContain("3 steps");
+
+    const singular = getAnimationText({
+      state: "output-available",
+      output: {
+        ...DECOMPOSITION,
+        step_count: 1,
+        steps: DECOMPOSITION.steps.slice(0, 1),
+      },
+    });
+    expect(singular).toBe("Plan ready (1 step)");
   });
 
   it("shows analyzing when output-available but output is not a decomposition", () => {

@@ -15,6 +15,7 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { ExpertIdentityDetails } from "@/components/molecules/ExpertIdentityDetails/ExpertIdentityDetails";
 import { ExpertTagline } from "@/components/molecules/ExpertIdentityDetails/components/ExpertTagline";
 import { cn } from "@/lib/utils";
+import { pluralize } from "@/lib/pluralize";
 import { ArrowRight02Icon, Book04Icon } from "@hugeicons/core-free-icons";
 import Link from "next/link";
 import { CHIP_SHAPE, CHIP_SIZE } from "../../CategoryChip/CategoryChip";
@@ -122,7 +123,8 @@ export function ExpertCard({ expert, isHired, category }: Props) {
                         "h-6 cursor-default border-transparent px-0 text-foreground-tertiary outline-none focus-visible:ring-2 focus-visible:ring-brand",
                       )}
                     >
-                      +{restSkills.length} skills
+                      +{restSkills.length}{" "}
+                      {pluralize(restSkills.length, "skill")}
                     </span>
                   </TooltipTrigger>
                   <TooltipPortal>

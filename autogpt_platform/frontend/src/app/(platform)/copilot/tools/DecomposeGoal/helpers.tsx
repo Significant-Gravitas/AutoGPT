@@ -12,6 +12,7 @@ import {
   Loading03Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { formatCount } from "@/lib/pluralize";
 
 // Re-export generated step type for consumers that need it.
 export type DecompositionStep = DecompositionStepModel;
@@ -101,7 +102,7 @@ export function getAnimationText(part: {
     case "output-available": {
       const output = parseOutput(part.output);
       if (output && isDecompositionOutput(output))
-        return `Plan ready (${output.step_count} steps)`;
+        return `Plan ready (${formatCount(output.step_count, "step")})`;
       return "Analyzing your goal...";
     }
     case "output-error":

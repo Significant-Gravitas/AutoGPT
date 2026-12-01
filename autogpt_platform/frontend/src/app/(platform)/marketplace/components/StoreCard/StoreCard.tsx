@@ -12,6 +12,7 @@ import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import { useState } from "react";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
 import { isKey } from "@/lib/keyboard";
+import { formatCount } from "@/lib/pluralize";
 
 interface Props {
   agentName: string;
@@ -115,7 +116,7 @@ export function StoreCard({
 
       <div className="mt-auto flex w-full items-center pt-3">
         <span className="flex items-center gap-2 text-caption text-foreground-tertiary">
-          {runs === 0 ? "No runs" : `${runs.toLocaleString()} runs`}
+          {runs === 0 ? "No runs" : formatCount(runs, "run")}
           {rating >= 1 && (
             <span
               className="inline-flex items-center gap-1 text-foreground-base"
