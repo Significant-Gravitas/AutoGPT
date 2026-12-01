@@ -37,6 +37,7 @@ export function useCreateOrganizationForm({
   const [slug, setSlug] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [isSlugEdited, setIsSlugEdited] = React.useState(false);
+  const [hasEditedSlugSource, setHasEditedSlugSource] = React.useState(false);
   const [hasSubmitted, setHasSubmitted] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
 
@@ -50,6 +51,7 @@ export function useCreateOrganizationForm({
     setSlug("");
     setDescription("");
     setIsSlugEdited(false);
+    setHasEditedSlugSource(false);
     setHasSubmitted(false);
     setSubmitError(null);
   }
@@ -67,7 +69,7 @@ export function useCreateOrganizationForm({
     hasSubmitted && trimmedName.length === 0 ? "Name is required" : undefined;
 
   const slugError =
-    hasSubmitted && trimmedSlug.length === 0
+    (hasSubmitted || hasEditedSlugSource) && trimmedSlug.length === 0
       ? "Slug is required"
       : trimmedSlug.length > 0 && !ORG_SLUG_PATTERN.test(trimmedSlug)
         ? "Start with a lowercase letter or number, then lowercase letters, numbers, or hyphens"
@@ -86,6 +88,7 @@ export function useCreateOrganizationForm({
     if (!isSlugEdited) {
       setSlug(slugifyOrgName(nextName));
     }
+    setHasEditedSlugSource(true);
     if (submitError) setSubmitError(null);
   }
 
@@ -93,6 +96,7 @@ export function useCreateOrganizationForm({
     const nextSlug = event.target.value;
     setSlug(nextSlug);
     setIsSlugEdited(nextSlug.length > 0);
+    setHasEditedSlugSource(true);
     if (submitError) setSubmitError(null);
   }
 
@@ -139,12 +143,15 @@ export function useCreateOrganizationForm({
       });
       void getV2ListUserOrganizations()
         .then((listResponse) => {
+          const storeState = useOrgTeamStore.getState();
           if (
             refreshSeq === orgListRefreshSeq &&
+            storeState.activeOrgID !== null &&
+            storeState.orgs.length > 0 &&
             listResponse.status === 200 &&
             listResponse.data.some((org) => org.id === newOrg.id)
           ) {
-            useOrgTeamStore.getState().setOrgs(listResponse.data);
+            storeState.setOrgs(listResponse.data);
           }
         })
         .catch(() => {

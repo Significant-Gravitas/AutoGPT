@@ -37,6 +37,32 @@ const CREATED_ORG: OrgResponse = {
   created_at: new Date("2026-01-01T00:00:00Z"),
 };
 
+function createTrackedJsonResponse(data: unknown) {
+  let markConsumed!: () => void;
+  const bodyConsumed = new Promise<void>((resolve) => {
+    markConsumed = resolve;
+  });
+  let sent = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (!sent) {
+        sent = true;
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(data)));
+      } else {
+        controller.close();
+        setTimeout(markConsumed, 0);
+      }
+    },
+  });
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+    bodyConsumed,
+  };
+}
+
 describe("CreateOrganizationDialog", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -307,64 +333,140 @@ describe("CreateOrganizationDialog", () => {
     let resolveFirstGet: ((value: Response) => void) | undefined;
     let getCallCount = 0;
 
-    server.use(
-      http.post("*/api/orgs", async ({ request }) => {
-        const body = (await request.json()) as { name: string; slug: string };
-        return HttpResponse.json(
-          body.slug === CREATED_ORG.slug ? CREATED_ORG : SECOND_ORG,
-        );
-      }),
-      http.get("*/api/orgs", () => {
-        getCallCount += 1;
-        if (getCallCount === 1) {
-          return new Promise<Response>((resolve) => {
-            resolveFirstGet = resolve;
-          });
-        }
-        return HttpResponse.json([PERSONAL_ORG, CREATED_ORG, SECOND_ORG]);
-      }),
-    );
+    try {
+      server.use(
+        http.post("*/api/orgs", async ({ request }) => {
+          const body = (await request.json()) as {
+            name: string;
+            slug: string;
+          };
+          return HttpResponse.json(
+            body.slug === CREATED_ORG.slug ? CREATED_ORG : SECOND_ORG,
+          );
+        }),
+        http.get("*/api/orgs", () => {
+          getCallCount += 1;
+          if (getCallCount === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveFirstGet = resolve;
+            });
+          }
+          return HttpResponse.json([PERSONAL_ORG, CREATED_ORG, SECOND_ORG]);
+        }),
+      );
 
+      render(<AccountMenuOrgList />);
+
+      await user.click(
+        screen.getByRole("button", { name: "Create organization" }),
+      );
+      let dialog = await screen.findByRole("dialog", {
+        name: "Create organization",
+      });
+      await user.type(within(dialog).getByLabelText("Name"), "Acme Robotics");
+      await user.click(
+        within(dialog).getByRole("button", { name: "Create organization" }),
+      );
+
+      await waitFor(() => {
+        expect(useOrgTeamStore.getState().activeOrgID).toBe(CREATED_ORG.id);
+      });
+
+      await user.click(
+        screen.getByRole("button", { name: "Create organization" }),
+      );
+      dialog = await screen.findByRole("dialog", {
+        name: "Create organization",
+      });
+      await user.type(within(dialog).getByLabelText("Name"), "Beta Labs");
+      await user.click(
+        within(dialog).getByRole("button", { name: "Create organization" }),
+      );
+
+      await waitFor(() => {
+        expect(useOrgTeamStore.getState().activeOrgID).toBe(SECOND_ORG.id);
+      });
+
+      const { response: firstResponse, bodyConsumed: firstRefreshSettled } =
+        createTrackedJsonResponse([PERSONAL_ORG, CREATED_ORG]);
+
+      resolveFirstGet?.(firstResponse);
+      resolveFirstGet = undefined;
+      await firstRefreshSettled;
+
+      expect(useOrgTeamStore.getState().orgs.map((o) => o.id)).toEqual([
+        PERSONAL_ORG.id,
+        CREATED_ORG.id,
+        SECOND_ORG.id,
+      ]);
+      expect(useOrgTeamStore.getState().activeOrgID).toBe(SECOND_ORG.id);
+    } finally {
+      resolveFirstGet?.(HttpResponse.json([PERSONAL_ORG, CREATED_ORG]));
+    }
+  });
+
+  it("shows slug required error when name produces an empty derived slug", async () => {
+    const user = userEvent.setup();
     render(<AccountMenuOrgList />);
 
     await user.click(
       screen.getByRole("button", { name: "Create organization" }),
     );
-    let dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("dialog", {
       name: "Create organization",
     });
-    await user.type(within(dialog).getByLabelText("Name"), "Acme Robotics");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Create organization" }),
-    );
 
-    await waitFor(() => {
-      expect(useOrgTeamStore.getState().activeOrgID).toBe(CREATED_ORG.id);
-    });
+    await user.type(within(dialog).getByLabelText("Name"), "!!!");
 
-    await user.click(
-      screen.getByRole("button", { name: "Create organization" }),
-    );
-    dialog = await screen.findByRole("dialog", {
-      name: "Create organization",
-    });
-    await user.type(within(dialog).getByLabelText("Name"), "Beta Labs");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Create organization" }),
-    );
+    expect(within(dialog).getByText("Slug is required")).toBeTruthy();
+  });
 
-    await waitFor(() => {
-      expect(useOrgTeamStore.getState().activeOrgID).toBe(SECOND_ORG.id);
-    });
+  it("drops background org-list refresh after store context is cleared on logout", async () => {
+    const user = userEvent.setup();
+    let resolveGet: ((value: Response) => void) | undefined;
 
-    resolveFirstGet?.(HttpResponse.json([PERSONAL_ORG, CREATED_ORG]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    try {
+      server.use(
+        http.post("*/api/orgs", () => HttpResponse.json(CREATED_ORG)),
+        http.get(
+          "*/api/orgs",
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveGet = resolve;
+            }),
+        ),
+      );
 
-    expect(useOrgTeamStore.getState().orgs.map((o) => o.id)).toEqual([
-      PERSONAL_ORG.id,
-      CREATED_ORG.id,
-      SECOND_ORG.id,
-    ]);
-    expect(useOrgTeamStore.getState().activeOrgID).toBe(SECOND_ORG.id);
+      render(<AccountMenuOrgList />);
+
+      await user.click(
+        screen.getByRole("button", { name: "Create organization" }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Create organization",
+      });
+      await user.type(within(dialog).getByLabelText("Name"), "Acme Robotics");
+      await user.click(
+        within(dialog).getByRole("button", { name: "Create organization" }),
+      );
+
+      await waitFor(() => {
+        expect(useOrgTeamStore.getState().activeOrgID).toBe(CREATED_ORG.id);
+      });
+
+      useOrgTeamStore.getState().clearContext();
+
+      const { response: refreshResponse, bodyConsumed: refreshSettled } =
+        createTrackedJsonResponse([PERSONAL_ORG, CREATED_ORG]);
+
+      resolveGet?.(refreshResponse);
+      resolveGet = undefined;
+      await refreshSettled;
+
+      expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
+      expect(useOrgTeamStore.getState().orgs).toEqual([]);
+    } finally {
+      resolveGet?.(HttpResponse.json([PERSONAL_ORG, CREATED_ORG]));
+    }
   });
 });

@@ -55,7 +55,6 @@ export function CreateOrganizationDialog({
     <Dialog
       title="Create organization"
       variant="compact"
-      autoFocus
       styling={{ maxWidth: "30rem" }}
       getFallbackOpener={getFallbackOpener}
       controlled={{ isOpen: open, set: handleOpenChange }}
