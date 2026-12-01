@@ -106,6 +106,8 @@ export const ViewMoreData = ({
                       size="icon-2xs"
                       shape="pill"
                       onClick={() => copyExecutionId(result.node_exec_id)}
+                      aria-label="Copy execution ID"
+                      withTooltip={false}
                     >
                       <Icon icon={Copy01Icon} size={14} />
                     </Button>

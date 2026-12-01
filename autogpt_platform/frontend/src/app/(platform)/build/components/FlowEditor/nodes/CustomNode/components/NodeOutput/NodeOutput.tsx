@@ -66,6 +66,8 @@ export const NodeDataRenderer = ({ nodeId }: { nodeId: string }) => {
                     shape="pill"
                     onClick={() => handleCopy("input", latestInputData)}
                     tone="base"
+                    aria-label="Copy input"
+                    withTooltip={false}
                   >
                     {copiedKey === "input" ? (
                       <Icon icon={Tick02Icon} size={12} tone="success" />
@@ -125,6 +127,8 @@ export const NodeDataRenderer = ({ nodeId }: { nodeId: string }) => {
                               shape="pill"
                               onClick={() => handleCopy(key, value)}
                               tone="base"
+                              aria-label="Copy output"
+                              withTooltip={false}
                             >
                               {copiedKey === key ? (
                                 <Icon
