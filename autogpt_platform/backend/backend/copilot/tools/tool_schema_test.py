@@ -330,13 +330,13 @@ from ._test_data import make_session
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 83,410
 #     + headroom                       +300       83,710
-# Raised for design_page (SECRT-3755), whose schema counts here; only
-# sessions with the pages flag on declare it. Measured on that PR merged with
-# dev e8f6ffc2881 (93 tools):
-#     merged tree                                 84,528
-#     + headroom                       +300       84,828
+# Raised for design_page (SECRT-3755) and desktop_browser (SECRT-2652); the
+# latter must be eager, since the computer note names it next to start_desktop.
+# Measured on SECRT-3755's PR merged with dev 9bc5fb01023 (94 tools):
+#     merged tree                                 86,426
+#     + headroom                       +300       86,726
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 84_828
+_CHAR_BUDGET = 86_726
 
 
 @pytest.fixture(scope="module")
@@ -583,13 +583,13 @@ def test_total_schema_char_budget() -> None:
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
-# design_page (SECRT-3755) rides the largest session. Measured on that PR
-# merged with dev e8f6ffc2881:
-#     dev e8f6ffc2881                             75,385
-#     + design_page                  +1,067       76,452
-#     + headroom                       +300       76,752
+# design_page (SECRT-3755) and desktop_browser (SECRT-2652) both ride the
+# largest session (an Otto chat on E2B). Measured on SECRT-3755's PR merged
+# with dev 9bc5fb01023:
+#     merged tree                                 78,197
+#     + headroom                       +300       78,497
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 76_752
+_SESSION_WIRE_BUDGET = 78_497
 
 
 def test_largest_declared_session_wire_budget() -> None:

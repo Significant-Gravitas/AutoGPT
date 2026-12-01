@@ -220,6 +220,13 @@ platform's [public-client support](#public-client-support-a-platform-prerequisit
   pair. A shim that exits meanwhile loses it, as it does a pair it kept and
   hadn't stored yet, and an answer that never arrives (a timeout after the
   platform rotated the token), and then needs `autogpt-shim auth`.
+- An answer that never arrives is retried all the same, with the token the
+  keychain holds: the shim can't tell a request the platform never took,
+  whose retry succeeds, from one it took, whose retry the platform refuses
+  as reuse, and not retrying would end the sign-in in both cases. Where the
+  request may have arrived (anything but a connection that was never made),
+  the retry's message says that it may be refused and that
+  `autogpt-shim auth` is then needed.
 
 ### One change at a time, across processes
 
