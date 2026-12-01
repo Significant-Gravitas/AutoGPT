@@ -824,26 +824,25 @@ class ShimDaemon:
         # as it is when a session is revoked. A command that went on
         # running while the connections closed, for seconds, ran on a
         # computer whose state said paused.
-        requests = self._cancel_dispatch_requests()
+        # The machine's own requests are only cancelled here. The session
+        # that is closing waits for them and clears its own counts as it
+        # ends (_run_session): done from the pause's task, later, that would
+        # clear the counts of a session a resume had started meanwhile.
+        self._cancel_dispatch_requests()
         chats = self._cancel_children()
         # In a task of its own: closing the connections and waiting for the
-        # cancelled work to end takes seconds, and the state's heartbeat is
+        # cancelled chats to end takes seconds, and the state's heartbeat is
         # this task's.
-        self._pausing = asyncio.ensure_future(self._close_for_a_pause(requests, chats))
+        self._pausing = asyncio.ensure_future(self._close_for_a_pause(chats))
         self._pausing.add_done_callback(_retrieve_outcome)
 
-    async def _close_for_a_pause(
-        self,
-        requests: tuple[asyncio.Task[None], ...],
-        chats: tuple[tuple[str, _ActiveChild, Any], ...],
-    ) -> None:
+    async def _close_for_a_pause(self, chats: tuple[tuple[str, _ActiveChild, Any], ...]) -> None:
         """Close the machine's connection and the chats', whose work the
-        pause has cancelled already, and wait for that work to end. The
+        pause has cancelled already, and wait for the chats to end. The
         chats closed are the ones there were when the pause came: none
         starts while it is on (_start_child_session), and one that starts
         after a resume, on the new connection, is not among them."""
         await asyncio.gather(_close_quietly(self._ws), self._close_and_drain_children(chats))
-        await self._drain_dispatch_tasks(requests)
 
     async def _wait_to_reconnect(self, delay: float) -> bool:
         """Wait `delay` before the next connect. A pause or a resume ends

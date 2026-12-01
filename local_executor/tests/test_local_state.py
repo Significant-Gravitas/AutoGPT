@@ -1064,6 +1064,54 @@ async def test_a_resume_while_the_connection_closes_leaves_the_new_chats_alone(
 
 
 @pytest.mark.asyncio
+async def test_a_pause_that_is_still_closing_leaves_the_next_sessions_requests_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pause goes on closing connections for a while. Resumed
+    meanwhile, the computer serves requests on its new connection, and the
+    pause's own clean-up, when it got there, forgot them and their counts
+    with the ones it had cancelled."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    closing, closed = asyncio.Event(), asyncio.Event()
+
+    class _SlowToClose:
+        async def close(self, **_how: Any) -> None:
+            closing.set()
+            await closed.wait()
+
+    daemon._ws = _SlowToClose()
+    under_way = asyncio.ensure_future(asyncio.sleep(3600))
+    daemon._dispatch_tasks.add(under_way)
+    its_request: asyncio.Future[None] | None = None
+    try:
+        await daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await asyncio.wait_for(closing.wait(), timeout=30)
+        # Cancelled the moment the pause was on.
+        assert under_way.cancelling() or under_way.cancelled()
+
+        await daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        # The session a resume starts, with a request of its own under way.
+        daemon._dispatch_tasks.clear()
+        its_request = asyncio.ensure_future(asyncio.sleep(3600))
+        daemon._dispatch_tasks.add(its_request)  # type: ignore[arg-type]
+        daemon._in_flight = 1
+        closed.set()
+        assert daemon._pausing is not None
+        await asyncio.wait_for(daemon._pausing, timeout=30)
+
+        assert its_request in daemon._dispatch_tasks
+        assert daemon._in_flight == 1
+        assert not its_request.cancelled() and not its_request.cancelling()
+    finally:
+        closed.set()
+        for task in (under_way, its_request):
+            if task is not None:
+                task.cancel()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
 async def test_a_resume_connects_now_and_not_when_an_old_delay_runs_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
