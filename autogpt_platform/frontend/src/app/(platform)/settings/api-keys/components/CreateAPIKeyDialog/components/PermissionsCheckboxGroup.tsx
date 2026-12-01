@@ -22,17 +22,25 @@ export function PermissionsCheckboxGroup({ value, onChange }: Props) {
 
   return (
     <div className="flex flex-col gap-2">
-      <Text
-        id="api-key-permissions-label"
-        variant="large"
-        weight="medium"
-        as="span"
-      >
-        Permissions
-      </Text>
+      <div className="flex flex-col gap-0.5">
+        <Text
+          id="api-key-permissions-label"
+          variant="large"
+          weight="medium"
+          as="span"
+        >
+          Permissions
+        </Text>
+        <Text id="api-key-permissions-note" variant="small" tone="secondary">
+          A key can only do what your own account is allowed to do in this
+          organization. Ticking a permission never adds access you don’t already
+          have.
+        </Text>
+      </div>
       <div
         role="group"
         aria-labelledby="api-key-permissions-label"
+        aria-describedby="api-key-permissions-note"
         className="flex max-h-[min(320px,30vh)] flex-col gap-5 overflow-y-auto overscroll-contain pr-1"
       >
         {PERMISSION_GROUPS.map((group) => (
