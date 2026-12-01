@@ -7,6 +7,7 @@ Needs only the database (no ``server`` fixture): the fixture connects itself.
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 
 import fastapi
 import httpx
@@ -14,7 +15,12 @@ import pytest
 import pytest_asyncio
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
-from prisma.models import OAuthApplication
+from prisma.models import (
+    OAuthAccessToken,
+    OAuthApplication,
+    OAuthAuthorizationCode,
+    OAuthRefreshToken,
+)
 
 from backend.api.rest_api import app as rest_app
 from backend.data import db
@@ -136,6 +142,88 @@ async def test_a_taken_client_id_is_a_409_and_writes_nothing(
     assert second.status_code == 409
     rows = await OAuthApplication.prisma().find_many(where={"clientId": client_id})
     assert [r.name for r in rows] == ["Zapier"]
+
+
+async def _grant(app_id: str, user_id: str, scopes: list[str]) -> dict[str, str]:
+    """An access token, a refresh token and an unspent code carrying
+    ``scopes``, as a sign-in through the app would leave them."""
+    later = datetime.now(UTC) + timedelta(hours=1)
+    held = {"applicationId": app_id, "userId": user_id, "scopes": scopes}
+    access = await OAuthAccessToken.prisma().create(
+        data={**held, "token": uuid.uuid4().hex, "expiresAt": later}
+    )
+    refresh = await OAuthRefreshToken.prisma().create(
+        data={**held, "token": uuid.uuid4().hex, "expiresAt": later}
+    )
+    code = await OAuthAuthorizationCode.prisma().create(
+        data={
+            **held,
+            "code": uuid.uuid4().hex,
+            "expiresAt": later,
+            "redirectUri": "https://zapier.com/callback",
+        }
+    )
+    return {"access": access.id, "refresh": refresh.id, "code": code.id}
+
+
+async def _is_live(grant: dict[str, str]) -> dict[str, bool]:
+    access = await OAuthAccessToken.prisma().find_unique(where={"id": grant["access"]})
+    refresh = await OAuthRefreshToken.prisma().find_unique(
+        where={"id": grant["refresh"]}
+    )
+    code = await OAuthAuthorizationCode.prisma().find_unique(
+        where={"id": grant["code"]}
+    )
+    return {
+        "access": access is not None and access.revokedAt is None,
+        "refresh": refresh is not None and refresh.revokedAt is None,
+        "code": code is not None,
+    }
+
+
+_ALL_LIVE = {"access": True, "refresh": True, "code": True}
+_ALL_ENDED = {"access": False, "refresh": False, "code": False}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_taking_a_scope_away_ends_the_grants_that_carry_it(
+    api: httpx.AsyncClient, admin_id: str
+):
+    """A token is checked against its own scopes and a refresh renews them,
+    so a grant made before the scope was removed would otherwise keep it."""
+    app = (await api.post("/admin/apps", json=_NEW_APP)).json()
+    other = (await api.post("/admin/apps", json=_NEW_APP)).json()
+    both = await _grant(app["id"], admin_id, ["EXECUTE_GRAPH", "READ_GRAPH"])
+    kept_scope_only = await _grant(app["id"], admin_id, ["READ_GRAPH"])
+    another_apps = await _grant(other["id"], admin_id, ["EXECUTE_GRAPH"])
+
+    renamed = await api.patch(f"/admin/apps/{app['id']}", json={"name": "Zapier 2"})
+
+    assert renamed.status_code == 200
+    assert await _is_live(both) == _ALL_LIVE
+
+    narrowed = await api.patch(
+        f"/admin/apps/{app['id']}", json={"scopes": ["READ_GRAPH"]}
+    )
+
+    assert narrowed.status_code == 200
+    assert await _is_live(both) == _ALL_ENDED
+    assert await _is_live(kept_scope_only) == _ALL_LIVE
+    assert await _is_live(another_apps) == _ALL_LIVE
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_adding_a_scope_ends_no_grant(api: httpx.AsyncClient, admin_id: str):
+    app = (await api.post("/admin/apps", json=_NEW_APP)).json()
+    grant = await _grant(app["id"], admin_id, ["EXECUTE_GRAPH", "READ_GRAPH"])
+
+    widened = await api.patch(
+        f"/admin/apps/{app['id']}",
+        json={"scopes": ["EXECUTE_GRAPH", "READ_GRAPH", "IDENTITY"]},
+    )
+
+    assert widened.status_code == 200
+    assert await _is_live(grant) == _ALL_LIVE
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -4,12 +4,21 @@ Admin-wide by design: nothing here filters by user, because every function is
 reached only through the admin-gated router in ``oauth_admin_routes``.
 """
 
+import asyncio
+import logging
 import secrets
 import uuid
+from datetime import datetime, timezone
 
 from autogpt_libs.api_key.keysmith import APIKeySmith
+from prisma.enums import APIKeyPermission
 from prisma.errors import UniqueViolationError
-from prisma.models import OAuthApplication
+from prisma.models import (
+    OAuthAccessToken,
+    OAuthApplication,
+    OAuthAuthorizationCode,
+    OAuthRefreshToken,
+)
 from prisma.types import OAuthApplicationUpdateInput, OAuthApplicationWhereInput
 
 from backend.api.features.admin.oauth_admin_models import (
@@ -21,6 +30,8 @@ from backend.api.features.admin.oauth_admin_models import (
 )
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.models import Pagination
+
+logger = logging.getLogger(__name__)
 
 # A new app may use the authorization code flow and refresh its tokens.
 GRANT_TYPES = ["authorization_code", "refresh_token"]
@@ -61,7 +72,8 @@ async def create_oauth_app(
     (the columns can't be empty) and returns none. 409 for a taken client ID."""
     client_id = request.client_id or f"agpt_client_{secrets.token_urlsafe(16)}"
     secret = f"agpt_secret_{secrets.token_urlsafe(32)}"
-    secret_hash, secret_salt = _keysmith.hash_key(secret)
+    # Scrypt takes tens of milliseconds; keep it off the event loop.
+    secret_hash, secret_salt = await asyncio.to_thread(_keysmith.hash_key, secret)
     try:
         row = await OAuthApplication.prisma().create(
             data={
@@ -91,7 +103,8 @@ async def create_oauth_app(
 async def update_oauth_app(
     app_id: str, request: UpdateOAuthAppRequest
 ) -> AdminOAuthApp:
-    """Change only the fields the request sent."""
+    """Change only the fields the request sent. Taking a scope away also ends
+    every grant that carries it."""
     sent = request.model_fields_set
     data: OAuthApplicationUpdateInput = {}
     if "name" in sent and request.name is not None:
@@ -109,7 +122,49 @@ async def update_oauth_app(
     )
     if row is None:
         raise NotFoundError(f"OAuth app {app_id} not found")
+    if "scopes" in sent:
+        await _end_grants_beyond_the_apps_scopes(row)
     return to_admin_oauth_app(row)
+
+
+async def _end_grants_beyond_the_apps_scopes(app: OAuthApplication) -> None:
+    """Revoke the tokens, and drop the unspent codes, that carry a scope the
+    app may no longer request. A token is checked against its own scopes and a
+    refresh renews them, so without this a grant made before the scope was
+    taken away would keep it. Goes by what the app allows now, not by what
+    this edit removed, so running it again finishes one that was cut short."""
+    not_allowed = [scope for scope in APIKeyPermission if scope not in app.scopes]
+    if not not_allowed:
+        return
+    now = datetime.now(timezone.utc)
+    access = await OAuthAccessToken.prisma().update_many(
+        where={
+            "applicationId": app.id,
+            "revokedAt": None,
+            "scopes": {"has_some": not_allowed},
+        },
+        data={"revokedAt": now},
+    )
+    refresh = await OAuthRefreshToken.prisma().update_many(
+        where={
+            "applicationId": app.id,
+            "revokedAt": None,
+            "scopes": {"has_some": not_allowed},
+        },
+        data={"revokedAt": now},
+    )
+    codes = await OAuthAuthorizationCode.prisma().delete_many(
+        where={
+            "applicationId": app.id,
+            "usedAt": None,
+            "scopes": {"has_some": not_allowed},
+        }
+    )
+    if access or refresh or codes:
+        logger.info(
+            f"App {app.id}: its scopes were narrowed; revoked {access} access and "
+            f"{refresh} refresh tokens and dropped {codes} unspent codes"
+        )
 
 
 async def delete_oauth_app(app_id: str) -> AdminOAuthApp:

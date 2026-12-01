@@ -46,6 +46,10 @@ export function EditOAuthAppDialog({ app, onClose }: Props) {
           </Text>
           <OAuthAppNameFields />
           <OAuthAppAccessFields />
+          <Text variant="small" tone="secondary">
+            Taking a scope away signs out everyone who was granted it through
+            this app.
+          </Text>
           <FormError message={form.formState.errors.root?.server?.message} />
           <div className="flex justify-end gap-2">
             <Button
