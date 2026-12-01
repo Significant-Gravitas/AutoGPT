@@ -15,9 +15,14 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .. import local_state
-from ..local_state import STOPPED, State
+from ..local_state import CONNECTED, STOPPED, State
 
 NAME = "AutoGPT"
+# How long after a chat's last request this computer still counts as held
+# by that chat, for an update (idle): a chat's work is many requests with
+# the model's thinking between them, and an update that went in between
+# two of them would take the computer away in the middle of that work.
+HELD_SECONDS = 5 * 60.0
 
 
 class Icon(StrEnum):
@@ -40,6 +45,7 @@ class Action(StrEnum):
     COMPUTER_USE = "computer-use"
     OPEN_LOGS = "open-logs"
     START_AT_LOGIN = "start-at-login"
+    UPDATE = "update"
     QUIT = "quit"
 
 
@@ -50,6 +56,7 @@ class Doing(StrEnum):
     STARTING = "Starting."
     SIGNING_IN = "Finish signing in in your browser."
     SIGNING_OUT = "Signing out."
+    UPDATING = "Installing an update. AutoGPT starts again in a moment."
     WORKING = "One moment."
 
 
@@ -82,6 +89,9 @@ class Facts:
     # None where this OS's tray can't set it.
     start_at_login: bool | None
     doing: Doing | None = None
+    # A newer version that is fetched and waits to be put in place, where
+    # the app keeps itself up to date (updates.py): its number.
+    update: str | None = None
 
 
 @dataclass(frozen=True)
@@ -98,9 +108,12 @@ def view(facts: Facts) -> View:
     state = facts.state
     # On in the daemon's own settings, which this program can't turn off.
     forced = state is not None and state.live and state.computer_use and not facts.computer_use
+    # Chosen, it is put in place now. Left alone, it goes in by itself once
+    # nothing is using this computer.
+    update = (Entry(UPDATE_READY, Action.UPDATE, enabled=free),) if facts.update else ()
     menu = (
         Entry(said, enabled=False),
-        # Room for "An update is ready", when the program updates itself.
+        *update,
         Entry(),
         _sign_in_or_out(facts, free),
         _pause_or_resume(facts, free),
@@ -121,6 +134,75 @@ def view(facts: Facts) -> View:
         Entry("Quit", Action.QUIT),
     )
     return View(icon, f"{NAME}\n{said}", menu)
+
+
+def idle(facts: Facts) -> bool:
+    """Whether nothing is using this computer, so that the app may be
+    replaced by a newer version now: no request of a chat is under way, no
+    chat had one within HELD_SECONDS, and nothing a person chose in the
+    menu is still going on.
+
+    It goes by what the daemon that has the connection says, whichever
+    program started it. With none running (signed out, stopped) and with
+    one that isn't connected (paused, still connecting) no chat reaches
+    this computer."""
+    if facts.doing is not None:
+        return False
+    state = facts.state
+    if state is None or not state.live:
+        return True
+    if state.busy:
+        return False
+    if state.phase != CONNECTED or state.last_work_at is None:
+        return True
+    return not 0 <= facts.now - state.last_work_at < HELD_SECONDS
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A question for a small dialog: its title, a heading, the text under
+    it and the buttons, the first of which is the one to press."""
+
+    title: str
+    heading: str
+    text: str
+    buttons: tuple[str, ...]
+
+
+# What the first start after Setup shows. A person has just opened Setup,
+# and nothing else on the screen says that anything happened: Windows keeps
+# a new icon out of sight.
+WELCOME_HEADING = f"{NAME} is on this computer"
+WELCOME_ICON = (
+    "Its icon is in the notification area, by the clock. Windows may keep a new icon out "
+    "of sight: choose the arrow there to see it."
+)
+WELCOME_AT_LOGIN = (
+    f"{NAME} now starts when you sign in to Windows. To turn that off, choose its icon, "
+    "then Start at login."
+)
+WELCOME_SIGN_IN = f"Sign in to connect this computer to your {NAME} account."
+WELCOME_SIGNED_IN = f"This computer is signed in to {NAME}."
+SIGN_IN_NOW, NOT_NOW, OK = "Sign in", "Not now", "OK"
+
+UPDATE_READY = "An update is ready: install now"
+UPDATE_TITLE = "Install the update now?"
+UPDATE_TEXT = (
+    "A chat is using this computer. Installing the update disconnects the computer for "
+    "a moment, and what the chat is doing may fail.\n\nInstall it now?"
+)
+
+
+def welcome(*, signed_in: bool, starts_at_login: bool) -> Asked:
+    """The first start's dialog: that the app is here and where its icon
+    is, that it now starts at login (when that was turned on) and where to
+    turn it off, and the sign-in, which the first button starts."""
+    said = [WELCOME_ICON]
+    if starts_at_login:
+        said.append(WELCOME_AT_LOGIN)
+    said.append(WELCOME_SIGNED_IN if signed_in else WELCOME_SIGN_IN)
+    buttons = (OK,) if signed_in else (SIGN_IN_NOW, NOT_NOW)
+    return Asked(NAME, WELCOME_HEADING, "\n\n".join(said), buttons)
 
 
 def _headline(facts: Facts) -> tuple[Icon, str]:
@@ -180,4 +262,17 @@ def _pause_or_resume(facts: Facts, free: bool) -> Entry:
     return Entry("Pause", Action.PAUSE, enabled=free and bool(facts.signed_in))
 
 
-__all__ = ["NAME", "Action", "Doing", "Entry", "Facts", "Icon", "View", "view"]
+__all__ = [
+    "HELD_SECONDS",
+    "NAME",
+    "Action",
+    "Asked",
+    "Doing",
+    "Entry",
+    "Facts",
+    "Icon",
+    "View",
+    "idle",
+    "view",
+    "welcome",
+]

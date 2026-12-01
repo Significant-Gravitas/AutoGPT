@@ -20,9 +20,10 @@ import pytest
 
 from autogpt_local_executor import install, local_state, packaged, supervise
 from autogpt_local_executor.local_state import CONNECTED, DaemonState
-from autogpt_local_executor.tray import app
+from autogpt_local_executor.tray import app, hooks, model, updates
 from autogpt_local_executor.tray.app import Tray
-from autogpt_local_executor.tray.model import Action, Icon, View
+from autogpt_local_executor.tray.model import Action, Asked, Icon, View
+from autogpt_local_executor.tray.updates import Fetched, Updates
 
 ARGUMENTS = ["--platform-url", "https://autogpt.example.test"]
 # Before tests/conftest.py puts a stand-in in its place for every test.
@@ -122,6 +123,12 @@ class _Shell:
         self.at_login: bool | None = False
         self.owned: list[int] = []
         self.quits = 0
+        # The dialogs with buttons of their own, and the button pressed in
+        # each: None closes it. A dialog stays up while `held` is set.
+        self.dialogs: list[Asked] = []
+        self.presses: str | None = None
+        self.held = threading.Event()
+        self.held.set()
 
     def show(self, view: View) -> bool:
         self.shown.append(view)
@@ -133,6 +140,11 @@ class _Shell:
 
     def tell(self, title: str, text: str) -> None:
         self.told.append((title, text))
+
+    def ask(self, asked: Asked) -> str | None:
+        self.dialogs.append(asked)
+        self.held.wait(30)
+        return self.presses
 
     def open_folder(self, folder: Path) -> None:
         self.opened.append(folder)
@@ -174,7 +186,7 @@ class _Desk:
         self.services_removed = 0
         self.tray = self.again()
 
-    def again(self) -> Tray:
+    def again(self, **more: Any) -> Tray:
         """The program, started afresh."""
         return Tray(
             self.shell,
@@ -184,6 +196,7 @@ class _Desk:
             logs=self.logs,
             popen=self.programs,
             remove_service=self._remove_service,
+            **more,
         )
 
     def _remove_service(self) -> install.Uninstalled:
@@ -595,14 +608,22 @@ def test_turning_computer_use_on_asks_once_in_the_docs_words(desk: _Desk) -> Non
 
 
 def test_no_dialog_names_a_part_of_the_program() -> None:
+    first = model.welcome(signed_in=False, starts_at_login=True)
     dialogs = [
         app.COMPUTER_USE_TITLE,
         app.COMPUTER_USE_TEXT,
         app.SIGN_IN_FAILED,
         app.SIGN_OUT_FAILED,
         local_state.WHY["setting"],
+        first.heading,
+        first.text,
+        *first.buttons,
+        model.welcome(signed_in=True, starts_at_login=True).text,
+        model.UPDATE_TITLE,
+        model.UPDATE_TEXT,
+        model.UPDATE_READY,
     ]
-    parts = ("shim", "daemon", "executor", "cua-driver")
+    parts = ("shim", "daemon", "executor", "cua-driver", "velopack")
 
     assert not [text for text in dialogs for part in parts if part in text.lower()]
 
@@ -746,6 +767,371 @@ def test_a_second_daemon_is_told_of_the_tray_program_where_there_is_one(
 
     said = capsys.readouterr().err
     assert "(process 4321)" in said and ("tray program" in said) is named
+
+
+# ── The first start after Setup ──────────────────────────────────────────────
+
+
+def _no_sign_in(desk: _Desk) -> None:
+    """The daemon's last word: this computer has no sign-in."""
+    says = DaemonState(desk.where)
+    says.close("signed_out")
+
+
+def _first_start(desk: _Desk, **more: Any) -> None:
+    desk.tray.end()
+    desk.tray = desk.again(first_start=True, **more)
+    _no_sign_in(desk)
+    desk.tray.begin()
+    _until(lambda: desk.shell.dialogs, "the first start's dialog is up")
+
+
+def test_the_first_start_turns_start_at_login_on_and_says_so(desk: _Desk) -> None:
+    """A person has just opened Setup, and Windows keeps a new icon out of
+    sight: one dialog says that the program is here and where."""
+    desk.shell.presses = model.NOT_NOW
+
+    _first_start(desk)
+    desk.settled()
+
+    assert desk.shell.at_login is True
+    (asked,) = desk.shell.dialogs
+    assert asked == model.welcome(signed_in=False, starts_at_login=True)
+    assert "by the clock" in asked.text and "now starts when you sign in" in asked.text
+    assert asked.buttons == (model.SIGN_IN_NOW, model.NOT_NOW)
+    # "Not now" closes it, and nothing more.
+    assert desk.programs.ran("auth") == []
+    assert len(desk.programs.daemons) == 1, "the daemon is started as at any start"
+
+
+def test_sign_in_in_the_first_starts_dialog_is_the_menus_sign_in(desk: _Desk) -> None:
+    desk.shell.presses = model.SIGN_IN_NOW
+
+    _first_start(desk)
+
+    _until(lambda: desk.programs.ran("auth"), "the sign-in was started")
+    desk.settled()
+    assert desk.programs.ran("auth")[0].command == [*packaged.shim_command(), *ARGUMENTS, "auth"]
+    assert len(desk.programs.ran("auth")) == 1
+
+
+def test_a_dialog_closed_by_its_corner_starts_nothing(desk: _Desk) -> None:
+    desk.shell.presses = None
+
+    _first_start(desk)
+    desk.settled()
+
+    assert desk.programs.ran("auth") == []
+
+
+def test_later_starts_show_nothing(desk: _Desk) -> None:
+    _no_sign_in(desk)
+
+    desk.begin()
+    desk.settled()
+
+    assert desk.shell.dialogs == []
+    assert desk.shell.at_login is False, "and start at login is as a person left it"
+
+
+def test_the_menu_is_there_while_the_dialog_stands(desk: _Desk) -> None:
+    """The dialog says where the icon is: a person goes and looks."""
+    desk.shell.held.clear()
+
+    _first_start(desk)
+    desk.settled()
+
+    try:
+        assert desk.tray._doing is None
+        said = json.loads((desk.own / "status.json").read_bytes())
+        assert "dialog" not in said or said["dialog"]["buttons"] == ["Sign in", "Not now"]
+        desk.tray.tick()
+        said = json.loads((desk.own / "status.json").read_bytes())
+        # What a check without a mouse reads the dialog by.
+        assert said["dialog"] == {
+            "heading": "AutoGPT is on this computer",
+            "text": model.welcome(signed_in=False, starts_at_login=True).text,
+            "buttons": ["Sign in", "Not now"],
+        }
+        desk.choose(Action.PAUSE)
+        assert local_state.is_paused(desk.where)
+    finally:
+        desk.shell.held.set()
+    _until(lambda: desk.tray._asking is None, "the dialog closed")
+    desk.tray.tick()
+    assert "dialog" not in json.loads((desk.own / "status.json").read_bytes())
+
+
+def test_a_computer_already_signed_in_is_not_asked_to_sign_in(desk: _Desk) -> None:
+    desk.tray.end()
+    desk.tray = desk.again(first_start=True)
+    says = DaemonState(desk.where)
+    says.set(CONNECTED, signed_in=True)
+    says._put(says._payload())
+    desk.shell.presses = model.OK
+
+    desk.tray.begin()
+    _until(lambda: desk.shell.dialogs, "the first start's dialog is up")
+    desk.settled()
+
+    assert desk.shell.dialogs == [model.welcome(signed_in=True, starts_at_login=True)]
+    assert desk.programs.ran("auth") == []
+    says.close("stopped")
+
+
+def test_a_start_at_login_that_cant_be_set_is_not_claimed_and_stops_nothing(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(on: bool) -> None:
+        raise PermissionError("the registry said no")
+
+    desk.shell.set_start_at_login = refused  # type: ignore[method-assign]
+    desk.shell.presses = model.NOT_NOW
+
+    _first_start(desk)
+    desk.settled()
+
+    assert desk.shell.dialogs == [model.welcome(signed_in=False, starts_at_login=False)]
+    assert "starts when you sign in" not in desk.shell.dialogs[0].text
+    assert len(desk.programs.daemons) == 1
+
+
+# ── Updates ──────────────────────────────────────────────────────────────────
+
+
+class _Install:
+    """Stands in for Velopack: an install that has a version fetched, or is
+    offered one at a look, and writes down what it was handed."""
+
+    def __init__(self, desk: _Desk) -> None:
+        self.desk = desk
+        self.waiting: Fetched | None = None
+        self.offers: Fetched | None = None
+        self.refuses = False
+        self.handed_over: list[tuple[str, list[str]]] = []
+
+    def version(self) -> str:
+        return "0.12.1"
+
+    def fetched(self) -> Fetched | None:
+        return self.waiting
+
+    def look(self) -> Fetched | None:
+        return self.offers
+
+    def put_in_place(self, fetched: Fetched, arguments: Any) -> None:
+        self.desk.programs.order.append("handed to the updater")
+        if self.refuses:
+            raise RuntimeError("the updater is not where it should be")
+        self.handed_over.append((fetched.version, list(arguments)))
+
+
+def _with_updates(desk: _Desk, *, ready: str | None = "0.12.2") -> _Install:
+    """The program as Setup installed it, with a version fetched."""
+    install_ = _Install(desk)
+    keeps = Updates(install_, looks=False, in_a_thread=lambda work: work())
+    keeps.ready = Fetched(ready) if ready else None
+    desk.tray.end()
+    desk.tray = desk.again(updates=keeps)
+    return install_
+
+
+def _daemon_says(desk: _Desk, **fields: Any) -> DaemonState:
+    says = DaemonState(desk.where)
+    says.set(CONNECTED, signed_in=True)
+    for name, value in fields.items():
+        if name == "busy" and value:
+            says.work_started()
+        else:
+            says._fields[name] = value
+    says._put(says._payload())
+    return says
+
+
+def test_an_update_goes_in_once_nothing_is_using_the_computer(desk: _Desk) -> None:
+    """Stop the daemon as quitting does, hand over to the updater, end:
+    the updater starts the program again, with its options."""
+    installed = _with_updates(desk)
+    desk.begin()
+    says = _daemon_says(desk)
+
+    desk.tray.tick()
+    _until(lambda: desk.shell.quits, "the program ends for the updater")
+
+    assert installed.handed_over == [("0.12.2", ARGUMENTS)]
+    assert desk.programs.order[-2:] == ["the daemon stopped", "handed to the updater"]
+    assert desk.shell.quits == 1
+    # Nothing more is started while the program ends.
+    desk.tray.tick()
+    desk.tray.tick()
+    assert len(installed.handed_over) == 1 and len(desk.programs.daemons) == 1
+    says.close("stopped")
+
+
+def test_an_update_waits_while_a_chat_is_using_the_computer(desk: _Desk) -> None:
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk, busy=True)
+
+    for _second in range(3):
+        desk.tray.tick()
+
+    assert installed.handed_over == [] and daemon.returncode is None
+    shown = desk.view()
+    assert shown.icon is Icon.IN_USE
+    assert shown.menu[1].label == "An update is ready: install now"
+
+    # The chat's request ends, and it asks no more for a good while.
+    says.work_ended()
+    says._fields["last_work_at"] = time.time() - model.HELD_SECONDS
+    says._put(says._payload())
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+    says.close("stopped")
+
+
+def test_an_update_waits_while_a_chat_is_between_two_requests(desk: _Desk) -> None:
+    installed = _with_updates(desk)
+    desk.begin()
+    says = _daemon_says(desk, last_work_at=time.time() - 30)
+
+    desk.tray.tick()
+    desk.settled()
+
+    assert installed.handed_over == []
+    says.close("stopped")
+
+
+def test_a_paused_computer_is_updated_and_is_still_paused(desk: _Desk) -> None:
+    installed = _with_updates(desk)
+    desk.begin()
+    desk.choose(Action.PAUSE)
+
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+
+    assert local_state.is_paused(desk.where), "the pause is kept outside the program"
+
+
+def test_a_signed_out_computer_is_updated(desk: _Desk) -> None:
+    installed = _with_updates(desk)
+    _no_sign_in(desk)
+    desk.tray.begin()
+    desk.settled()
+
+    desk.tray.tick()
+
+    _until(lambda: installed.handed_over, "the update went in")
+
+
+def test_a_daemon_something_else_started_holds_an_update_while_it_works(desk: _Desk) -> None:
+    """A daemon from a terminal has the connection, and the tray program's
+    own stopped for it: what that daemon says is what counts."""
+    installed = _with_updates(desk)
+    desk.begin().exit(78)
+    _until(lambda: not desk.tray.keeper.keeping, "the program's own daemon stopped")
+    says = _daemon_says(desk, busy=True)
+
+    desk.tray.tick()
+    desk.settled()
+    assert installed.handed_over == []
+
+    says.work_ended()
+    says._fields["last_work_at"] = None
+    says._put(says._payload())
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+    # No daemon was the program's to stop, and none is started in its place.
+    assert len(desk.programs.daemons) == 1
+    says.close("stopped")
+
+
+def test_choosing_the_update_puts_it_in_place_at_once(desk: _Desk) -> None:
+    installed = _with_updates(desk)
+    _no_sign_in(desk)
+    desk.tray.begin()
+    desk.settled()
+
+    desk.tray.choose(Action.UPDATE)
+
+    _until(lambda: installed.handed_over, "the update went in")
+    assert desk.shell.asked == [], "nothing is using the computer: no question"
+
+
+def test_choosing_the_update_asks_first_while_a_chat_is_using_the_computer(desk: _Desk) -> None:
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk, busy=True)
+    desk.shell.answer = False
+
+    desk.choose(Action.UPDATE)
+
+    assert desk.shell.asked == [(model.UPDATE_TITLE, model.UPDATE_TEXT)]
+    assert installed.handed_over == [] and daemon.returncode is None
+
+    desk.shell.answer = True
+    desk.tray.choose(Action.UPDATE)
+    _until(lambda: installed.handed_over, "the update went in")
+    assert daemon.returncode == 0
+    says.close("stopped")
+
+
+def test_an_update_the_updater_doesnt_take_leaves_the_computer_connected(
+    desk: _Desk, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Quiet for the person: no dialog, the daemon started again, and the
+    program goes on as the version it is."""
+    installed = _with_updates(desk)
+    installed.refuses = True
+    desk.begin()
+    says = _daemon_says(desk)
+
+    desk.tray.tick()
+    second = desk.programs.daemon(2)
+    desk.settled()
+
+    assert installed.handed_over == [] and desk.shell.quits == 0
+    assert desk.shell.told == [] and desk.shell.dialogs == []
+    assert second.returncode is None and desk.tray.keeper.keeping
+    assert "Version 0.12.2 could not be put in place" in caplog.text
+    # Not tried again at the next tick, and still offered in the menu.
+    desk.tray.tick()
+    desk.settled()
+    assert len(desk.programs.daemons) == 2
+    assert desk.view().menu[1].label == "An update is ready: install now"
+    says.close("stopped")
+
+
+def test_a_program_setup_didnt_install_has_no_update_entry_and_never_looks(desk: _Desk) -> None:
+    desk.begin()
+    says = _daemon_says(desk)
+
+    shown = desk.view()
+
+    assert desk.tray.updates is None
+    assert Action.UPDATE not in [entry.action for entry in shown.menu]
+    assert "version" not in json.loads((desk.own / "status.json").read_bytes())
+    says.close("stopped")
+
+
+def test_the_program_says_which_version_it_is_and_looks_when_one_is_due(desk: _Desk) -> None:
+    installed = _with_updates(desk, ready=None)
+    now = [0.0]
+    looked: list[bool] = []
+    installed.look = lambda: looked.append(True)  # type: ignore[method-assign,assignment,return-value]
+    desk.tray.end()
+    desk.tray = desk.again(
+        updates=Updates(installed, clock=lambda: now[0], in_a_thread=lambda work: work())
+    )
+    desk.begin()
+
+    desk.tray.tick()
+    assert looked == []
+    now[0] += updates.FIRST_LOOK_SECONDS
+    desk.tray.tick()
+
+    assert looked == [True]
+    assert json.loads((desk.own / "status.json").read_bytes())["version"] == "0.12.1"
 
 
 # ── The program itself ───────────────────────────────────────────────────────
@@ -948,3 +1334,97 @@ def test_the_packaged_shim_names_the_tray_program_beside_it(
 
 def test_on_a_python_the_tray_program_is_a_module() -> None:
     assert packaged.tray_command() == [sys.executable, "-m", "autogpt_local_executor.tray"]
+
+
+# ── The program, as Setup installed it ───────────────────────────────────────
+
+
+def _installed_as(
+    monkeypatch: pytest.MonkeyPatch, program: _Desk, *, waiting: str | None
+) -> tuple[_Install, list[str | None]]:
+    """`main` with a stand-in for Velopack's install."""
+    install_ = _Install(program)
+    install_.waiting = Fetched(waiting) if waiting else None
+    sources: list[str | None] = []
+
+    def installed(setting: str | None = None) -> Updates:
+        sources.append(setting)
+        return Updates(install_, looks=False)
+
+    monkeypatch.setattr(updates, "installed", installed)
+    return install_, sources
+
+
+def test_a_version_fetched_earlier_goes_in_before_the_daemon_starts(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_, _sources = _installed_as(monkeypatch, program, waiting="0.12.2")
+
+    assert app.main(ARGUMENTS) == 0
+
+    assert install_.handed_over == [("0.12.2", ARGUMENTS)]
+    assert program.programs.started == [], "no daemon, and nothing else"
+    assert program.shell.shown == [] and program.shell.dialogs == []
+    # The lock went with the program: the updater's start is the one tray.
+    lock, free = local_state.take_lock(program.own / "lock")
+    assert free and lock is not None
+    lock.close()
+
+
+def test_the_start_the_updater_makes_doesnt_hand_the_same_version_over_again(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an update that didn't go in, the package still waits: handed
+    over again at once, the program would start and end without end."""
+    install_, _sources = _installed_as(monkeypatch, program, waiting="0.12.2")
+    monkeypatch.setenv("VELOPACK_RESTART", "true")
+    seen: dict[str, Any] = {}
+
+    def run(tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        program.programs.daemon(1)
+        program.settled()
+        tick()
+        seen["menu"] = [entry.label for entry in program.shell.shown[-1].menu]
+        seen["environment"] = os.environ.get("VELOPACK_RESTART")
+
+    program.shell.run = run  # type: ignore[method-assign]
+
+    assert app.main(ARGUMENTS) == 0
+
+    assert install_.handed_over == []
+    assert "An update is ready: install now" in seen["menu"]
+    assert seen["environment"] is None, "what the program starts is not told"
+
+
+def test_the_programs_setting_says_where_it_looks(
+    program: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install, sources = _installed_as(monkeypatch, program, waiting=None)
+    config = tmp_path / "config.toml"
+    config.write_text('update_source = "https://updates.example.test/next/"\n', encoding="utf-8")
+
+    assert app.main(["--config", str(config)]) == 0
+
+    assert sources == ["https://updates.example.test/next/"]
+
+
+def test_the_first_start_is_the_one_after_the_install_and_the_start_is_remembered(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starts: list[bool] = []
+    real = app.Tray
+
+    def tray(*given: Any, **options: Any) -> Tray:
+        starts.append(options["first_start"])
+        options["first_start"] = False
+        return real(*given, **options)
+
+    monkeypatch.setattr(app, "Tray", tray)
+    assert app.main([hooks.AFTER_INSTALL, "0.12.1"]) == 0
+    assert starts == []
+
+    assert app.main(ARGUMENTS) == 0
+    assert app.main(ARGUMENTS) == 0
+
+    assert starts == [True, False]
+    assert hooks.remembered(program.own) == [ARGUMENTS]

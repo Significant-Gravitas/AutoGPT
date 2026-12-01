@@ -11,9 +11,12 @@ message-only one: Explorer announces a new taskbar (`TaskbarCreated`, at a
 sign-in and when Explorer restarts) to top-level windows alone, and the
 icon has to be added again then.
 
+A question with buttons of its own (the first start's, after Setup) is a
+task dialog, which Windows draws: `TaskDialogIndirect`.
+
 What decides anything is outside the calls and tested without them:
 `menu_rows` (what each entry looks like), `login_command` (what starts at
-login) and `tip`.
+login), `starts` (whose entry one is), `button_ids` and `tip`.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import packaged, windows_jobs
-from .model import NAME, Action, Icon, View
+from .model import NAME, Action, Asked, Icon, View
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +58,13 @@ _TPM_RIGHTBUTTON, _TPM_NONOTIFY, _TPM_RETURNCMD = 0x2, 0x80, 0x100
 _MB_OK, _MB_YESNO, _MB_QUESTION, _MB_INFORMATION = 0x0, 0x4, 0x20, 0x40
 _MB_DEFBUTTON2, _MB_SETFOREGROUND, _MB_TOPMOST, _IDYES = 0x100, 0x10000, 0x40000, 6
 _TICK_MILLISECONDS = 1000
+# A task dialog's own buttons are numbered from here, in the order they are
+# given: above the numbers Windows keeps for OK, Cancel and the rest, the
+# second of which a dialog closed by its corner or by Esc answers with.
+FIRST_BUTTON_ID = 100
+_TDF_ALLOW_DIALOG_CANCELLATION, _TDF_SIZE_TO_CONTENT = 0x8, 0x1000000
+# The blue "i" of Windows' own, as MAKEINTRESOURCE(-3).
+_TD_INFORMATION_ICON = 0xFFFD
 
 
 def menu_rows(view: View) -> list[tuple[int, int, str]]:
@@ -81,6 +91,81 @@ def login_command(arguments: Sequence[str]) -> str:
     """What the account's sign-in runs: the tray program, with the options
     that say which platform it is for."""
     return subprocess.list2cmdline([*packaged.tray_command(), *arguments])
+
+
+def starts(entry: str, program: str) -> bool:
+    """Whether `entry`, a command the account's sign-in runs, starts
+    `program`, whatever options follow it. Windows compares a path without
+    regard to case."""
+    entry = entry.strip()
+    if entry.startswith('"'):
+        named = entry[1:].partition('"')[0]
+    else:
+        named = entry.partition(" ")[0]
+    return bool(named) and os.path.normcase(named) == os.path.normcase(program)
+
+
+def forget_login_entry(program: str) -> bool:
+    """Take away the entry that starts the tray program at the account's
+    sign-in, if the one it starts is `program`. Whether it did. For the
+    app's removal, where the program's own options are not known."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+        ) as key:
+            value, _kind = winreg.QueryValueEx(key, RUN_NAME)
+            if not starts(str(value), program):
+                return False
+            winreg.DeleteValue(key, RUN_NAME)
+    except OSError:
+        return False
+    return True
+
+
+def button_ids(asked: Asked) -> list[int]:
+    """The number each of a question's buttons answers with."""
+    return [FIRST_BUTTON_ID + place for place in range(len(asked.buttons))]
+
+
+class _TaskDialogButton(ctypes.Structure):
+    # TASKDIALOG_BUTTON (commctrl.h), which that header packs to one byte.
+    _pack_ = 1
+    _fields_ = [("nButtonID", ctypes.c_int), ("pszButtonText", wintypes.LPCWSTR)]
+
+
+class _TaskDialogConfig(ctypes.Structure):
+    # TASKDIALOGCONFIG (commctrl.h), whole and packed as there: 160 bytes.
+    _pack_ = 1
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("hwndParent", wintypes.HWND),
+        ("hInstance", wintypes.HANDLE),
+        ("dwFlags", ctypes.c_int),
+        ("dwCommonButtons", ctypes.c_int),
+        ("pszWindowTitle", wintypes.LPCWSTR),
+        ("pszMainIcon", ctypes.c_void_p),
+        ("pszMainInstruction", wintypes.LPCWSTR),
+        ("pszContent", wintypes.LPCWSTR),
+        ("cButtons", wintypes.UINT),
+        ("pButtons", ctypes.POINTER(_TaskDialogButton)),
+        ("nDefaultButton", ctypes.c_int),
+        ("cRadioButtons", wintypes.UINT),
+        ("pRadioButtons", ctypes.c_void_p),
+        ("nDefaultRadioButton", ctypes.c_int),
+        ("pszVerificationText", wintypes.LPCWSTR),
+        ("pszExpandedInformation", wintypes.LPCWSTR),
+        ("pszExpandedControlText", wintypes.LPCWSTR),
+        ("pszCollapsedControlText", wintypes.LPCWSTR),
+        ("pszFooterIcon", ctypes.c_void_p),
+        ("pszFooter", wintypes.LPCWSTR),
+        ("pfCallback", ctypes.c_void_p),
+        ("lpCallbackData", ctypes.c_ssize_t),
+        ("cxWidth", wintypes.UINT),
+    ]
 
 
 class _NotifyIconData(ctypes.Structure):
@@ -348,6 +433,63 @@ class WindowsShell:
         user32, _shell32 = _libraries()
         user32.MessageBoxW(None, text, title, _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND)
 
+    def ask(self, asked: Asked) -> str | None:
+        """Show `asked` and wait for its answer: the button chosen, or
+        None for a dialog that was closed without one."""
+        try:
+            chosen = self._task_dialog(asked)
+        except (OSError, AttributeError) as exc:
+            # No task dialogs in this process: a program that wasn't built
+            # to use Windows' newer controls, as a plain Python isn't.
+            logger.warning("Asked in a plain dialog (%s)", exc)
+            return self._plain_dialog(asked)
+        ids = button_ids(asked)
+        return asked.buttons[ids.index(chosen)] if chosen in ids else None
+
+    def _task_dialog(self, asked: Asked) -> int:
+        if sys.platform != "win32":
+            raise OSError("Windows only")
+        comctl32 = ctypes.WinDLL("comctl32", use_last_error=True)
+        show = comctl32.TaskDialogIndirect
+        show.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p]
+        show.argtypes.append(ctypes.c_void_p)
+        show.restype = ctypes.c_long
+        buttons = (_TaskDialogButton * len(asked.buttons))(
+            *(
+                _TaskDialogButton(number, text)
+                for number, text in zip(button_ids(asked), asked.buttons)
+            )
+        )
+        config = _TaskDialogConfig()
+        config.cbSize = ctypes.sizeof(config)
+        config.dwFlags = _TDF_ALLOW_DIALOG_CANCELLATION | _TDF_SIZE_TO_CONTENT
+        config.pszWindowTitle = asked.title
+        config.pszMainIcon = _TD_INFORMATION_ICON
+        config.pszMainInstruction = asked.heading
+        config.pszContent = asked.text
+        config.cButtons = len(asked.buttons)
+        config.pButtons = buttons
+        config.nDefaultButton = FIRST_BUTTON_ID
+        chosen = ctypes.c_int()
+        failed = show(ctypes.byref(config), ctypes.byref(chosen), None, None)
+        if failed:
+            raise OSError(f"TaskDialogIndirect: {failed & 0xFFFFFFFF:#010x}")
+        return int(chosen.value)
+
+    def _plain_dialog(self, asked: Asked) -> str | None:
+        """The same in a message box, whose buttons are Windows' own: Yes
+        for the first of two, and OK for an only one."""
+        user32, _shell32 = _libraries()
+        text = f"{asked.heading}\n\n{asked.text}"
+        if len(asked.buttons) < 2:
+            user32.MessageBoxW(
+                None, text, asked.title, _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND
+            )
+            return asked.buttons[0] if asked.buttons else None
+        how = _MB_YESNO | _MB_INFORMATION | _MB_SETFOREGROUND
+        text = f"{text}\n\nYes: {asked.buttons[0]}. No: {asked.buttons[1]}."
+        return asked.buttons[0 if user32.MessageBoxW(None, text, asked.title, how) == _IDYES else 1]
+
     def open_folder(self, folder: Path) -> None:
         """Open `folder` in Explorer, by Windows' own copy of it and not
         whichever `explorer` a PATH names first."""
@@ -387,4 +529,16 @@ class WindowsShell:
                 pass
 
 
-__all__ = ["ICONS", "RUN_KEY", "RUN_NAME", "WindowsShell", "login_command", "menu_rows", "tip"]
+__all__ = [
+    "FIRST_BUTTON_ID",
+    "ICONS",
+    "RUN_KEY",
+    "RUN_NAME",
+    "WindowsShell",
+    "button_ids",
+    "forget_login_entry",
+    "login_command",
+    "menu_rows",
+    "starts",
+    "tip",
+]

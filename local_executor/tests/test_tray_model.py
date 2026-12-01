@@ -16,12 +16,23 @@ from autogpt_local_executor.local_state import (
     STOPPED,
     State,
 )
-from autogpt_local_executor.tray.model import Action, Doing, Entry, Facts, Icon, view
+from autogpt_local_executor.tray import model
+from autogpt_local_executor.tray.model import (
+    HELD_SECONDS,
+    Action,
+    Doing,
+    Entry,
+    Facts,
+    Icon,
+    idle,
+    view,
+    welcome,
+)
 
 NOW = 1_700_000_000.0
 SINCE = time.strftime("%H:%M", time.localtime(NOW - 600))
 # Words for the program's parts, which no person is shown.
-PARTS = ("shim", "daemon", "executor", "cua-driver", "websocket", "token")
+PARTS = ("shim", "daemon", "executor", "cua-driver", "websocket", "token", "velopack", "setup")
 
 
 def _state(phase: str, **more: Any) -> State:
@@ -216,6 +227,34 @@ STATES: dict[str, tuple[Facts, Icon, str, dict[str, bool]]] = {
             "Quit": True,
         },
     ),
+    "connected, with an update that waits": (
+        _facts(_state(CONNECTED), update="0.12.2"),
+        Icon.CONNECTED,
+        f"Connected since {SINCE}.",
+        {
+            "An update is ready: install now": True,
+            "Sign out": True,
+            "Pause": True,
+            "Computer use": True,
+            "Open logs": True,
+            "Start at login": True,
+            "Quit": True,
+        },
+    ),
+    "installing an update": (
+        _facts(_state(STOPPED, why="stopped"), update="0.12.2", doing=Doing.UPDATING),
+        Icon.DISCONNECTED,
+        "Installing an update. AutoGPT starts again in a moment.",
+        {
+            "An update is ready: install now": False,
+            "Sign out": False,
+            "Pause": False,
+            "Computer use": False,
+            "Open logs": True,
+            "Start at login": False,
+            "Quit": True,
+        },
+    ),
 }
 
 
@@ -258,6 +297,7 @@ def test_each_entry_does_what_it_says() -> None:
         "Computer use": Action.COMPUTER_USE,
         "Open logs": Action.OPEN_LOGS,
         "Start at login": Action.START_AT_LOGIN,
+        "An update is ready: install now": Action.UPDATE,
         "Quit": Action.QUIT,
     }
 
@@ -269,13 +309,20 @@ def test_no_word_a_person_reads_names_a_part_of_the_program() -> None:
         for text in (view(facts).tooltip, *(entry.label for entry in view(facts).menu))
     ]
     words += [doing.value for doing in Doing]
+    for said in (welcome(signed_in=signed_in, starts_at_login=True) for signed_in in (True, False)):
+        words += [said.heading, *said.text.split("\n\n"), *said.buttons]
+    words += [model.UPDATE_TITLE, *model.UPDATE_TEXT.split("\n\n")]
 
     assert not [text for text in words for part in PARTS if part in text.lower()]
     # Sentence case: each sentence starts with a capital and has no other,
-    # but for AutoGPT's own name.
+    # but for a name: AutoGPT's own, Windows', and the menu entry a sentence
+    # tells a person to choose.
     for text in words:
         for sentence in text.replace("\n", ". ").split(". "):
-            rest = sentence.replace("AutoGPT", "")[1:]
+            rest = sentence
+            for name in ("AutoGPT", "Windows", "Start at login", "OK"):
+                rest = rest.replace(name, "")
+            rest = rest[1:] if rest[:1] == sentence[:1] else rest
             assert not sentence or (sentence[0].isupper() and rest == rest.lower()), text
 
 
@@ -382,3 +429,134 @@ def test_only_the_two_switches_take_a_tick() -> None:
     for facts, _icon, _said, _offered_there in STATES.values():
         ticked = {entry.action for entry in view(facts).menu if entry.checked is not None}
         assert ticked == {Action.COMPUTER_USE, Action.START_AT_LOGIN}
+
+
+# ── An update that waits ─────────────────────────────────────────────────────
+
+
+def test_the_update_has_its_entry_only_while_one_waits() -> None:
+    """Between the state in words and the rest of the menu, where a person
+    sees it first. With no update fetched, and where the program doesn't
+    keep itself up to date at all, the menu is as it always was."""
+    without = view(_facts(_state(CONNECTED)))
+    waiting = view(_facts(_state(CONNECTED), update="0.12.2"))
+
+    assert Action.UPDATE not in [entry.action for entry in without.menu]
+    assert waiting.menu[1] == Entry("An update is ready: install now", Action.UPDATE)
+    assert waiting.menu[:1] + waiting.menu[2:] == without.menu
+    assert (waiting.icon, waiting.tooltip) == (without.icon, without.tooltip)
+
+
+@pytest.mark.parametrize(
+    ("facts", "free", "why"),
+    [
+        (_facts(None, keeping=False), True, "no daemon has said anything"),
+        (
+            _facts(_state(STOPPED, why="signed_out", signed_in=False), signed_in=False),
+            True,
+            "signed out",
+        ),
+        (_facts(_state(STOPPED, why="stopped"), keeping=False), True, "stopped"),
+        (_facts(_state(CONNECTED, live=False)), True, "a daemon that died"),
+        (_facts(_state(CONNECTED)), True, "connected, and no chat has used it"),
+        (_facts(_state(CONNECTING, why="retrying")), True, "not connected yet"),
+        (_facts(_state(PAUSED), paused=True), True, "paused"),
+        (
+            _facts(_state(PAUSED, last_work_at=NOW - 1), paused=True),
+            True,
+            "paused a moment after a chat's request: it gets no more",
+        ),
+        (
+            _facts(_state(CONNECTED, last_work_at=NOW - HELD_SECONDS)),
+            True,
+            "the chat's last request is long enough ago",
+        ),
+        (_facts(_state(CONNECTED, busy=True)), False, "a request is under way"),
+        (
+            _facts(_state(CONNECTED, busy=True), paused=True),
+            False,
+            "a pause the daemon hasn't taken yet, with a request under way",
+        ),
+        (_facts(_state(CONNECTED, last_work_at=NOW - 1)), False, "a chat was here a second ago"),
+        (
+            _facts(_state(CONNECTED, last_work_at=NOW - HELD_SECONDS + 1)),
+            False,
+            "a chat that is thinking between two requests still holds it",
+        ),
+        (
+            _facts(_state(CONNECTED, busy=True), keeping=False),
+            False,
+            "a daemon something else started, with a request under way",
+        ),
+        (
+            _facts(_state(CONNECTED), keeping=False),
+            True,
+            "a daemon something else started, with nothing to do",
+        ),
+        (_facts(_state(CONNECTED), doing=Doing.SIGNING_OUT), False, "a sign-out is under way"),
+        (_facts(None, doing=Doing.STARTING), False, "the program is still starting"),
+        (_facts(_state(CONNECTED), doing=Doing.UPDATING), False, "an update is going in"),
+    ],
+)
+def test_an_update_goes_in_only_while_nothing_uses_the_computer(
+    facts: Facts, free: bool, why: str
+) -> None:
+    assert idle(facts) is free, why
+
+
+def test_a_chat_holds_the_computer_for_longer_than_the_icon_shows_it() -> None:
+    """The icon says a chat is using the computer for ten seconds after its
+    last request. An update that went in on the eleventh would take the
+    computer away while the chat's model was still thinking."""
+    facts = _facts(_state(CONNECTED, last_work_at=NOW - 60))
+
+    assert view(facts).icon is Icon.CONNECTED
+    assert not idle(facts)
+    assert HELD_SECONDS >= 60
+
+
+def test_a_clock_set_back_doesnt_hold_an_update_for_good() -> None:
+    assert idle(_facts(_state(CONNECTED, last_work_at=NOW + 3600)))
+
+
+# ── The first start after Setup ──────────────────────────────────────────────
+
+
+def test_the_first_starts_dialog_says_where_the_icon_is_and_offers_the_sign_in() -> None:
+    said = welcome(signed_in=False, starts_at_login=True)
+
+    assert said.title == "AutoGPT"
+    assert said.heading == "AutoGPT is on this computer"
+    assert said.text.split("\n\n") == [
+        "Its icon is in the notification area, by the clock. Windows may keep a new icon out "
+        "of sight: choose the arrow there to see it.",
+        "AutoGPT now starts when you sign in to Windows. To turn that off, choose its icon, "
+        "then Start at login.",
+        "Sign in to connect this computer to your AutoGPT account.",
+    ]
+    # The first is the one Enter presses.
+    assert said.buttons == ("Sign in", "Not now")
+
+
+def test_the_dialog_says_start_at_login_is_on_only_when_it_is() -> None:
+    said = welcome(signed_in=False, starts_at_login=False)
+
+    assert "starts when you sign in" not in said.text
+    assert "Start at login" not in said.text
+    assert len(said.text.split("\n\n")) == 2
+
+
+def test_a_computer_that_is_signed_in_already_is_not_asked_to_sign_in() -> None:
+    """One that was connected from a terminal before Setup was opened."""
+    said = welcome(signed_in=True, starts_at_login=True)
+
+    assert said.text.endswith("This computer is signed in to AutoGPT.")
+    assert "Sign in to connect" not in said.text
+    assert said.buttons == ("OK",)
+
+
+def test_the_menu_entry_the_dialog_names_is_the_menus_own() -> None:
+    labels = [entry.label for entry in view(_facts(_state(CONNECTED))).menu]
+
+    assert "Start at login" in labels
+    assert "then Start at login." in model.WELCOME_AT_LOGIN

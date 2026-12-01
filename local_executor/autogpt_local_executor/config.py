@@ -153,6 +153,27 @@ class ShimConfig(BaseSettings):
         "(with http/https adjusted) for any other platform.",
     )
 
+    update_source: str | None = Field(
+        default=None,
+        description="For testing. Another place for the Windows app that Setup "
+        "installed to look for a newer version of itself, in place of the newest "
+        "platform release: a folder, or an https address, that holds a release's "
+        "files. Read by the tray program alone.",
+    )
+
+    @field_validator("update_source")
+    @classmethod
+    def validate_update_source(cls, value: str | None) -> str | None:
+        """A folder or an https address. A package fetched over plain http
+        would be checked against a feed that came the same way."""
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        scheme = value.partition("://")[0].lower() if "://" in value else ""
+        if scheme and scheme != "https":
+            raise ValueError("an address must start with https://; anything else is a folder")
+        return value
+
     @field_validator("allowed_root", "audit_log_path", "recording_buffer_dir")
     @classmethod
     def expand_home(cls, value: Path | None) -> Path | None:

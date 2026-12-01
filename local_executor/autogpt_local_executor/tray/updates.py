@@ -1,0 +1,353 @@
+"""The app that Setup installed keeps itself up to date.
+
+On Windows the app is installed by Velopack's Setup
+(scripts/pack_windows_setup.py), and Velopack is what replaces it with a
+newer version: its package looks at a place that holds a release's files,
+fetches the newer package and checks it against the SHA-256 the release's
+feed gives, and its updater (Update.exe, beside the app) swaps the app's
+folder and starts the app again. What is decided here is when:
+
+- The app looks when it starts and about every LOOK_SECONDS after, at the
+  newest platform release's files (RELEASES), or at the place the
+  `update_source` setting names, which is for testing. A build that is for
+  no release looks nowhere unless that setting says where.
+- What it finds is fetched in the background, and put in place only when
+  nothing is using this computer (model.idle). Until then the menu says an
+  update is ready, and a person can have it put in place at once.
+- A version fetched and not yet put in place when the app last ended is
+  put in place at the next start, before the daemon starts
+  (Updates.begin).
+- Only ever a newer version, and only ever a whole package: a part-package
+  made against the release before would be laid over whatever this
+  computer has, with nothing to tell that it fits.
+- Nothing that goes wrong is shown to a person. It is written to the tray
+  program's log, and the next look tries again.
+
+Where Setup didn't install the app (the download unpacked by hand, a run
+from source, any other OS) there is none of this: `installed` gives None.
+
+`Velopack` is the only part that calls Velopack, and `Updates` is tested
+without it.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import random
+import re
+import sys
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from .. import packaged
+
+logger = logging.getLogger(__name__)
+
+# Where the newest platform release's files are: the address the install
+# scripts take their downloads from. A release with no Windows files (a
+# week whose build failed) answers 404 here, and the next look tries again.
+RELEASES = "https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/"
+# How long after the app starts it first looks, and how often after that: a
+# few times a day, each look up to LOOK_JITTER_SECONDS early or late, so
+# that the computers of a release don't all ask at the same minute.
+FIRST_LOOK_SECONDS = 5.0
+LOOK_SECONDS = 6 * 60 * 60.0
+LOOK_JITTER_SECONDS = 30 * 60.0
+# How long an update that could not be put in place waits before the app
+# tries by itself again. The menu's entry stays meanwhile.
+TRY_AGAIN_SECONDS = LOOK_SECONDS
+# The longest a look or a fetch may take over the network. Velopack's own
+# default is no limit, and a connection that stalled would hold every later
+# look behind it.
+FETCH_SECONDS = 30 * 60
+
+# major.minor.patch, with what follows a `-` (and nothing of what follows a
+# `+`, which orders nothing).
+_VERSION = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?"
+)
+
+
+def _order(version: str) -> tuple[Any, ...] | None:
+    """`version` as something that sorts the way versions do, or None for
+    text that is not a version."""
+    found = _VERSION.fullmatch(version)
+    if found is None:
+        return None
+    # A version with nothing after it is above the same one with a `-`.
+    early = [
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in (found[4].split(".") if found[4] else [])
+    ]
+    return (int(found[1]), int(found[2]), int(found[3]), 0 if early else 1, early)
+
+
+def newer(version: str, than: str) -> bool:
+    """Whether `version` is a later one than `than`. False when either is
+    not a version: what can't be told to be newer is not put in place."""
+    one, other = _order(version), _order(than)
+    return one is not None and other is not None and one > other
+
+
+@dataclass(frozen=True)
+class Fetched:
+    """A newer version whose package is on this computer, checked, and not
+    put in place yet. `package` is Velopack's own word for it."""
+
+    version: str
+    package: Any = field(default=None, compare=False)
+
+
+class Source(Protocol):
+    """What Velopack does for an install (Velopack, below)."""
+
+    def version(self) -> str:
+        """The version that is installed."""
+
+    def fetched(self) -> Fetched | None:
+        """A newer version that was fetched and is not in place yet."""
+
+    def look(self) -> Fetched | None:
+        """Look for a newer version and fetch it: the one fetched, or None
+        where the installed one is the newest there is."""
+
+    def put_in_place(self, fetched: Fetched, arguments: Sequence[str]) -> None:
+        """Hand `fetched` to the updater, which waits for this program to
+        end, swaps the app's folder and starts the app with `arguments`."""
+
+
+class Updates:
+    """When the app looks, and whether a version it fetched may go in.
+
+    `tick` runs on the thread that draws, once a second, and waits for
+    nothing: a look is a thread of its own. `ready` is what the menu shows."""
+
+    def __init__(
+        self,
+        source: Source,
+        *,
+        looks: bool = True,
+        clock: Callable[[], float] = time.monotonic,
+        jitter: Callable[[float, float], float] = random.uniform,
+        in_a_thread: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        self._source = source
+        self._looks = looks
+        self._clock = clock
+        self._jitter = jitter
+        self._in_a_thread = in_a_thread or _in_a_thread
+        self._next_look = clock() + FIRST_LOOK_SECONDS
+        self._looking = threading.Lock()
+        # Not tried by the app itself before this, after a try that failed.
+        self._not_before = 0.0
+        self.ready: Fetched | None = None
+        try:
+            self.version: str | None = source.version()
+        except Exception as exc:
+            logger.warning("Could not read which version is installed: %s", exc)
+            self.version = None
+
+    def begin(self, arguments: Sequence[str], *, restarted: bool) -> bool:
+        """At the app's start, before the daemon's: put in place a version
+        that was fetched before the app last ended. True when it was handed
+        over, and the program is to end at once.
+
+        Not when the updater started this program: then a version still
+        waiting is one that did not go in a moment ago, and handing it over
+        again would have the app start and end without end. It waits as
+        any update does, and the app tries again after TRY_AGAIN_SECONDS."""
+        waiting = self._accepted(self._safely(self._source.fetched, "look at what was fetched"))
+        if waiting is None:
+            if restarted:
+                logger.info("Updated: this is version %s", self.version)
+            return False
+        self.ready = waiting
+        if restarted:
+            logger.warning(
+                "Version %s is fetched and could not be put in place. Velopack's own log "
+                "says why. The app tries again later.",
+                waiting.version,
+            )
+            self._not_before = self._clock() + TRY_AGAIN_SECONDS
+            return False
+        logger.info("Putting version %s in place, which was fetched earlier", waiting.version)
+        return self.put_in_place(arguments)
+
+    def tick(self) -> None:
+        """Start a look when one is due."""
+        if not self._looks or self._clock() < self._next_look:
+            return
+        early_or_late = self._jitter(-LOOK_JITTER_SECONDS, LOOK_JITTER_SECONDS)
+        self._next_look = self._clock() + LOOK_SECONDS + early_or_late
+        self._in_a_thread(self.look)
+
+    def look(self) -> None:
+        """Look for a newer version and fetch it. One look at a time: a
+        fetch over a slow line can outlast the wait for the next."""
+        if not self._looking.acquire(blocking=False):
+            return
+        try:
+            found = self._accepted(self._safely(self._source.look, "look for an update"))
+            if found is not None and found != self.ready:
+                logger.info(
+                    "Version %s is fetched. It is put in place when nothing is using "
+                    "this computer.",
+                    found.version,
+                )
+                self.ready = found
+        finally:
+            self._looking.release()
+
+    def due(self, idle: bool) -> bool:
+        """Whether the app should put the version that is ready in place
+        now, by itself."""
+        return self.ready is not None and idle and self._clock() >= self._not_before
+
+    def put_in_place(self, arguments: Sequence[str]) -> bool:
+        """Hand the version that is ready to the updater. True when it took
+        it: the program then ends, and the updater starts the app again
+        with `arguments`. False when it didn't, which is written down, and
+        the app goes on as it was."""
+        ready = self.ready
+        if ready is None:
+            return False
+        try:
+            self._source.put_in_place(ready, arguments)
+        except Exception as exc:
+            logger.warning("Version %s could not be put in place: %s", ready.version, exc)
+            self._not_before = self._clock() + TRY_AGAIN_SECONDS
+            return False
+        return True
+
+    def _accepted(self, found: Fetched | None) -> Fetched | None:
+        """`found` if it is a later version than the one installed: never
+        an earlier one, whatever a source offers."""
+        if found is None:
+            return None
+        if self.version is None or not newer(found.version, self.version):
+            logger.warning(
+                "Version %s is not newer than %s, so it is not put in place",
+                found.version,
+                self.version,
+            )
+            return None
+        return found
+
+    @staticmethod
+    def _safely(work: Callable[[], Fetched | None], what: str) -> Fetched | None:
+        """No network, a release with no files for Windows, a package that
+        isn't the one its feed describes, a full disk, an update of
+        Velopack's already under way: each is one line in the log."""
+        try:
+            return work()
+        except Exception as exc:
+            logger.warning("Could not %s: %s", what, exc)
+            return None
+
+
+def _in_a_thread(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="looks-for-an-update", daemon=True).start()
+
+
+class Velopack:
+    """Source, by Velopack's package. Its calls are made one at a time
+    (the package refuses a second one while a fetch is under way)."""
+
+    def __init__(self, package: Any, manager: Any) -> None:
+        self._package = package
+        self._manager = manager
+        self._one_at_a_time = threading.Lock()
+
+    def version(self) -> str:
+        with self._one_at_a_time:
+            return str(self._manager.get_current_version())
+
+    def fetched(self) -> Fetched | None:
+        with self._one_at_a_time:
+            return self._fetched()
+
+    def _fetched(self) -> Fetched | None:
+        waiting = self._manager.get_update_pending_restart()
+        return None if waiting is None else Fetched(str(waiting.Version), waiting)
+
+    def look(self) -> Fetched | None:
+        with self._one_at_a_time:
+            found = self._manager.check_for_updates()
+            if found is None:
+                return None
+            # The whole package, whatever else the feed lists: it is the one
+            # Velopack checks against the feed's SHA-256.
+            whole = self._package.UpdateInfo(found.TargetFullRelease, [], False, None)
+            self._manager.download_updates(whole)
+            return self._fetched()
+
+    def put_in_place(self, fetched: Fetched, arguments: Sequence[str]) -> None:
+        with self._one_at_a_time:
+            # With no window of the updater's own.
+            self._manager.wait_exit_then_apply_updates(fetched.package, True, True, list(arguments))
+
+
+def source_of(setting: str | None) -> str | None:
+    """Where this app looks for a newer version: where the setting says, or
+    for a build made for a release the newest platform release, or nowhere
+    (a pull request's build, which a release must not replace unasked)."""
+    if setting:
+        return setting
+    return RELEASES if packaged.release() else None
+
+
+def installed(setting: str | None = None) -> Updates | None:
+    """The updates of this app, where Setup installed it. None anywhere
+    else: no look is made, and the menu has no entry for an update."""
+    if sys.platform != "win32" or not packaged.is_packaged():
+        return None
+    try:
+        package = importlib.import_module("velopack")
+    except ImportError:
+        return None
+    where = source_of(setting)
+    try:
+        # A place to look is asked for even where the app looks nowhere.
+        source: Any = where or ""
+        if where and where.lower().startswith("https://"):
+            source = package.HttpSource(where, package.HttpOptions([], FETCH_SECONDS * 1000))
+        never_older = package.UpdateOptions(False, -1, None)
+        manager = package.UpdateManager(source, never_older)
+        if manager.get_is_portable():
+            return None
+    except Exception as exc:
+        # Velopack finds no install around this program: the download
+        # unpacked by hand.
+        logger.info("Not installed by Setup, so not kept up to date (%s)", exc)
+        return None
+    try:
+        # What Velopack asks of an app at its start. It names the process
+        # to Windows as the Start menu's entry does. A version that waits
+        # is put in place by begin(), not here, where it would show the
+        # updater's window.
+        package.App().set_auto_apply_on_startup(False).run()
+    except Exception as exc:
+        logger.warning("Velopack's own start did not finish: %s", exc)
+    logger.info("Installed by Setup. Looks for a newer version at: %s", where or "nowhere")
+    return Updates(Velopack(package, manager), looks=where is not None)
+
+
+__all__ = [
+    "FIRST_LOOK_SECONDS",
+    "LOOK_JITTER_SECONDS",
+    "LOOK_SECONDS",
+    "RELEASES",
+    "TRY_AGAIN_SECONDS",
+    "Fetched",
+    "Source",
+    "Updates",
+    "Velopack",
+    "installed",
+    "newer",
+    "source_of",
+]

@@ -1,0 +1,723 @@
+"""The app that Setup installed keeps itself up to date (tray.updates):
+when it looks, what it takes for newer, what it does with a version it
+fetched, and that nothing that goes wrong reaches a person.
+
+Velopack is stood in for: `Updates` is given a source that does what it is
+told, and `Velopack` a package that writes down what it was asked. What
+Velopack itself does is proven where it runs, on a Windows machine
+(scripts/check_windows_setup.py).
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import Callable, Sequence
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from autogpt_local_executor import packaged
+from autogpt_local_executor.config import ShimConfig
+from autogpt_local_executor.tray import updates
+from autogpt_local_executor.tray.updates import (
+    FIRST_LOOK_SECONDS,
+    LOOK_JITTER_SECONDS,
+    LOOK_SECONDS,
+    TRY_AGAIN_SECONDS,
+    Fetched,
+    Updates,
+    Velopack,
+    newer,
+)
+
+ARGUMENTS = ["--platform-url", "https://autogpt.example.test"]
+
+
+class _Source:
+    """An install that does as it is told."""
+
+    def __init__(self, version: str = "0.12.1") -> None:
+        self.installed = version
+        # What was fetched and is not in place, and what a look would find.
+        self.waiting: Fetched | None = None
+        self.offers: Fetched | None = None
+        self.fails: Exception | None = None
+        self.refuses: Exception | None = None
+        self.looked = 0
+        self.handed_over: list[tuple[str, list[str]]] = []
+
+    def version(self) -> str:
+        return self.installed
+
+    def fetched(self) -> Fetched | None:
+        return self.waiting
+
+    def look(self) -> Fetched | None:
+        self.looked += 1
+        if self.fails is not None:
+            raise self.fails
+        if self.offers is not None:
+            self.waiting = self.offers
+        return self.offers
+
+    def put_in_place(self, fetched: Fetched, arguments: Sequence[str]) -> None:
+        if self.refuses is not None:
+            raise self.refuses
+        self.handed_over.append((fetched.version, list(arguments)))
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _updates(source: _Source, clock: _Clock | None = None, **more: Any) -> Updates:
+    """With a look made on the spot, and each look exactly LOOK_SECONDS
+    after the last."""
+    options: dict[str, Any] = {
+        "clock": clock or _Clock(),
+        "jitter": lambda _low, _high: 0.0,
+        "in_a_thread": lambda work: work(),
+    }
+    return Updates(source, **{**options, **more})
+
+
+# ── Which version is newer ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("version", "than"),
+    [
+        ("0.12.2", "0.12.1"),
+        ("0.13.0", "0.12.9"),
+        ("1.0.0", "0.99.99"),
+        ("0.12.10", "0.12.9"),
+        # A release is newer than any build that is for none.
+        ("0.0.1", "0.0.0-dev.99999"),
+        ("0.12.1", "0.0.0-dev.3"),
+        ("0.0.0-dev.4", "0.0.0-dev.3"),
+        ("0.0.0-dev.10", "0.0.0-dev.9"),
+        ("0.12.2", "0.12.2-rc.1"),
+        ("0.12.2-rc.1", "0.12.1"),
+        ("0.0.1-check.1", "0.0.0-dev.7"),
+        ("0.0.1-check.2", "0.0.1-check.1"),
+        ("1.0.0-alpha.beta", "1.0.0-alpha.1"),
+        ("1.0.0-alpha.1", "1.0.0-alpha"),
+    ],
+)
+def test_a_later_version_is_newer_and_an_earlier_one_is_not(version: str, than: str) -> None:
+    assert newer(version, than)
+    assert not newer(than, version)
+
+
+@pytest.mark.parametrize(
+    ("version", "than"),
+    [
+        ("0.12.1", "0.12.1"),
+        ("0.12.1+build.5", "0.12.1"),
+        ("0.0.0-dev.3", "0.0.0-dev.3"),
+        ("newest", "0.12.1"),
+        ("0.12", "0.12.1"),
+        ("0.13", "0.12.1"),
+        ("v0.13.0", "0.12.1"),
+        ("0.13.0", ""),
+        ("", ""),
+        ("0.12.02", "0.12.1"),
+    ],
+)
+def test_the_same_version_and_text_that_is_no_version_are_not_newer(
+    version: str, than: str
+) -> None:
+    assert not newer(version, than)
+
+
+# ── When it looks ────────────────────────────────────────────────────────────
+
+
+def test_it_looks_when_it_starts_and_a_few_times_a_day_after() -> None:
+    source, clock = _Source(), _Clock()
+    looking = _updates(source, clock)
+
+    looking.tick()
+    assert source.looked == 0, "not in the moment the program starts"
+    clock.now += FIRST_LOOK_SECONDS
+    looking.tick()
+    assert source.looked == 1
+    for _second in range(3):
+        clock.now += 1
+        looking.tick()
+    assert source.looked == 1, "once, not at every tick"
+    clock.now += LOOK_SECONDS - 4
+    looking.tick()
+    assert source.looked == 1
+    clock.now += 1
+    looking.tick()
+    assert source.looked == 2
+    assert 4 * 60 * 60 <= LOOK_SECONDS <= 8 * 60 * 60, "a few times a day"
+
+
+def test_each_look_is_a_little_early_or_late() -> None:
+    """So that the computers of a release don't all ask at one minute."""
+    source, clock = _Source(), _Clock()
+    asked: list[tuple[float, float]] = []
+
+    def late(low: float, high: float) -> float:
+        asked.append((low, high))
+        return high
+
+    looking = _updates(source, clock, jitter=late)
+    clock.now += FIRST_LOOK_SECONDS
+    looking.tick()
+
+    clock.now += LOOK_SECONDS + LOOK_JITTER_SECONDS - 1
+    looking.tick()
+    assert source.looked == 1
+    clock.now += 1
+    looking.tick()
+    assert source.looked == 2
+    assert asked[0] == (-LOOK_JITTER_SECONDS, LOOK_JITTER_SECONDS)
+    assert 0 < LOOK_JITTER_SECONDS < LOOK_SECONDS / 2
+
+
+def test_a_look_is_made_off_the_thread_that_draws() -> None:
+    source, clock = _Source(), _Clock()
+    handed: list[Callable[[], None]] = []
+    looking = _updates(source, clock, in_a_thread=handed.append)
+    clock.now += FIRST_LOOK_SECONDS
+
+    looking.tick()
+
+    assert source.looked == 0 and len(handed) == 1
+    handed[0]()
+    assert source.looked == 1
+
+
+def test_one_look_at_a_time() -> None:
+    """A fetch over a slow line can outlast the wait for the next look."""
+    source = _Source()
+    looking = _updates(source)
+    during: list[int] = []
+
+    def slow() -> Fetched | None:
+        source.looked += 1
+        looking.look()
+        during.append(source.looked)
+        return None
+
+    source.look = slow  # type: ignore[method-assign]
+
+    looking.look()
+
+    assert during == [1]
+
+
+def test_an_app_told_to_look_nowhere_never_looks() -> None:
+    """A build that is for no release, with no place named to it."""
+    source, clock = _Source(), _Clock()
+    looking = _updates(source, clock, looks=False)
+
+    clock.now += LOOK_SECONDS * 3
+    looking.tick()
+
+    assert source.looked == 0
+
+
+# ── What it does with what it finds ──────────────────────────────────────────
+
+
+def test_a_newer_version_is_fetched_and_waits(caplog: pytest.LogCaptureFixture) -> None:
+    source = _Source("0.12.1")
+    source.offers = Fetched("0.12.2")
+    looking = _updates(source)
+    caplog.set_level(logging.INFO)
+
+    looking.look()
+
+    assert looking.ready == Fetched("0.12.2")
+    assert source.handed_over == [], "fetched is not put in place"
+    assert "Version 0.12.2 is fetched" in caplog.text
+    # A later look that finds the same version says nothing more.
+    caplog.clear()
+    looking.look()
+    assert "is fetched" not in caplog.text
+
+
+def test_nothing_newer_leaves_nothing_waiting() -> None:
+    source = _Source()
+    looking = _updates(source)
+
+    looking.look()
+
+    assert looking.ready is None and source.looked == 1
+
+
+@pytest.mark.parametrize("offered", ["0.12.0", "0.12.1", "0.0.0-dev.9", "not-a-version", ""])
+def test_it_is_never_a_downgrade(offered: str, caplog: pytest.LogCaptureFixture) -> None:
+    """Whatever a source offers: an earlier version, the same one, a pull
+    request's build to an app a release installed, or text that is no
+    version at all."""
+    source = _Source("0.12.1")
+    source.offers = Fetched(offered)
+    looking = _updates(source)
+
+    looking.look()
+
+    assert looking.ready is None
+    assert "is not newer than 0.12.1" in caplog.text
+    # Nor one that was left on the disk.
+    source.waiting = Fetched(offered)
+    assert _updates(source).begin(ARGUMENTS, restarted=False) is False
+    assert source.handed_over == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("io: Connection refused"),
+        RuntimeError("http status: 404"),
+        RuntimeError("Checksum did not match for file (expected 3CC2, actual 99AB)"),
+        OSError(28, "No space left on device"),
+        RuntimeError("Unable to acquire lock: another update is under way"),
+    ],
+)
+def test_a_look_that_fails_is_one_line_in_the_log_and_nothing_else(
+    failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No network, a release with no Windows files, a package that is not
+    the one its feed describes, a full disk, Velopack refusing."""
+    source, clock = _Source(), _Clock()
+    source.fails = failure
+    looking = _updates(source, clock)
+    clock.now += FIRST_LOOK_SECONDS
+
+    looking.tick()
+
+    assert looking.ready is None
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert f"Could not look for an update: {failure}" in caplog.text
+    # And the next look is made as if nothing had happened.
+    source.fails, source.offers = None, Fetched("0.12.2")
+    clock.now += LOOK_SECONDS
+    looking.tick()
+    assert looking.ready == Fetched("0.12.2")
+
+
+def test_a_version_that_cant_be_read_keeps_everything_out(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = _Source()
+    source.version = lambda: (_ for _ in ()).throw(RuntimeError("no manifest"))  # type: ignore[method-assign]
+    source.offers = Fetched("9.9.9")
+
+    looking = _updates(source)
+    looking.look()
+
+    assert looking.version is None and looking.ready is None
+    assert "Could not read which version is installed" in caplog.text
+
+
+# ── When it goes in ──────────────────────────────────────────────────────────
+
+
+def test_what_waits_goes_in_when_the_computer_is_free_and_not_before() -> None:
+    source = _Source()
+    source.offers = Fetched("0.12.2")
+    looking = _updates(source)
+
+    assert not looking.due(True), "nothing waits"
+    looking.look()
+
+    assert not looking.due(False)
+    assert looking.due(True)
+    assert looking.put_in_place(ARGUMENTS) is True
+    assert source.handed_over == [("0.12.2", ARGUMENTS)]
+
+
+def test_an_update_velopack_refuses_is_logged_and_not_tried_at_every_tick(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source, clock = _Source(), _Clock()
+    source.offers = Fetched("0.12.2")
+    source.refuses = RuntimeError("Package does not exist on disk")
+    looking = _updates(source, clock)
+    looking.look()
+
+    assert looking.put_in_place(ARGUMENTS) is False
+
+    assert "Version 0.12.2 could not be put in place: Package does not exist" in caplog.text
+    # It still waits, for a person to choose and for a later try.
+    assert looking.ready == Fetched("0.12.2")
+    assert not looking.due(True)
+    clock.now += TRY_AGAIN_SECONDS - 1
+    assert not looking.due(True)
+    clock.now += 1
+    assert looking.due(True)
+
+
+def test_with_nothing_waiting_nothing_is_handed_over() -> None:
+    source = _Source()
+
+    assert _updates(source).put_in_place(ARGUMENTS) is False
+    assert source.handed_over == []
+
+
+# ── At the app's start ───────────────────────────────────────────────────────
+
+
+def test_a_version_fetched_before_the_app_ended_goes_in_at_the_next_start(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = _Source("0.12.1")
+    source.waiting = Fetched("0.12.2")
+    caplog.set_level(logging.INFO)
+
+    assert _updates(source).begin(ARGUMENTS, restarted=False) is True
+
+    assert source.handed_over == [("0.12.2", ARGUMENTS)]
+    assert "Putting version 0.12.2 in place, which was fetched earlier" in caplog.text
+
+
+def test_a_start_with_nothing_fetched_goes_on_as_any_start() -> None:
+    source = _Source()
+
+    assert _updates(source).begin(ARGUMENTS, restarted=False) is False
+    assert source.handed_over == []
+
+
+def test_an_update_that_didnt_go_in_is_not_handed_over_again_at_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The updater starts the app again whether or not the new version went
+    in. Where it didn't, the package still waits, and an app that handed it
+    over again at this start would start and end without end."""
+    source, clock = _Source("0.12.1"), _Clock()
+    source.waiting = Fetched("0.12.2")
+    looking = _updates(source, clock)
+
+    assert looking.begin(ARGUMENTS, restarted=True) is False
+
+    assert source.handed_over == []
+    assert "Version 0.12.2 is fetched and could not be put in place" in caplog.text
+    assert looking.ready == Fetched("0.12.2"), "the menu still offers it"
+    assert not looking.due(True)
+    clock.now += TRY_AGAIN_SECONDS
+    assert looking.due(True)
+
+
+def test_after_an_update_the_log_says_which_version_this_is(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+
+    assert _updates(_Source("0.12.2")).begin(ARGUMENTS, restarted=True) is False
+
+    assert "Updated: this is version 0.12.2" in caplog.text
+
+
+def test_a_start_where_velopack_cant_say_what_was_fetched_goes_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = _Source()
+    source.fetched = lambda: (_ for _ in ()).throw(OSError("packages: access denied"))  # type: ignore[method-assign]
+
+    assert _updates(source).begin(ARGUMENTS, restarted=False) is False
+    assert "Could not look at what was fetched: packages: access denied" in caplog.text
+
+
+# ── Velopack's package, as it is called ──────────────────────────────────────
+
+
+class _Manager:
+    """Velopack's UpdateManager, writing down what it is asked."""
+
+    def __init__(self, source: Any = None, options: Any = None) -> None:
+        self.source, self.options = source, options
+        self.calls: list[tuple[Any, ...]] = []
+        self.offers: Any = None
+        self.on_disk: Any = None
+        self.portable = False
+
+    def get_current_version(self) -> str:
+        return "0.12.1"
+
+    def get_is_portable(self) -> bool:
+        return self.portable
+
+    def get_update_pending_restart(self) -> Any:
+        return self.on_disk
+
+    def check_for_updates(self) -> Any:
+        self.calls.append(("check",))
+        return self.offers
+
+    def download_updates(self, info: Any) -> None:
+        self.calls.append(("download", info))
+        self.on_disk = info.TargetFullRelease
+
+    def wait_exit_then_apply_updates(self, *given: Any) -> None:
+        self.calls.append(("apply", *given))
+
+
+def _package(manager: _Manager | None = None, **more: Any) -> Any:
+    made: list[_Manager] = []
+
+    def update_manager(source: Any = None, options: Any = None) -> _Manager:
+        new = manager or _Manager()
+        new.source, new.options = source, options
+        made.append(new)
+        return new
+
+    class App:
+        ran: list[bool] = []
+
+        def set_auto_apply_on_startup(self, apply: bool) -> App:
+            self.apply = apply
+            return self
+
+        def run(self) -> None:
+            App.ran.append(self.apply)
+
+    package = SimpleNamespace(
+        UpdateManager=update_manager,
+        UpdateInfo=lambda target, deltas, downgrade, base: SimpleNamespace(
+            TargetFullRelease=target, DeltasToTarget=deltas, IsDowngrade=downgrade, BaseRelease=base
+        ),
+        UpdateOptions=lambda downgrade, deltas, channel: SimpleNamespace(
+            AllowVersionDowngrade=downgrade, MaximumDeltasBeforeFallback=deltas, channel=channel
+        ),
+        HttpSource=lambda url, options: SimpleNamespace(url=url, options=options),
+        HttpOptions=lambda headers, timeout: SimpleNamespace(headers=headers, timeout=timeout),
+        App=App,
+        made=made,
+    )
+    for name, value in more.items():
+        setattr(package, name, value)
+    return package
+
+
+def test_only_the_whole_package_is_fetched_whatever_the_feed_lists() -> None:
+    """A part-package is made against the release before it. Laid over the
+    package of a computer two releases behind, Velopack would put the two
+    together without a check that they fit, and the result is not checked
+    against the feed either. The whole package is."""
+    manager = _Manager()
+    whole = SimpleNamespace(Version="0.12.3", FileName="AutoGPTLocalPC-0.12.3-win-x64-full.nupkg")
+    part = SimpleNamespace(Version="0.12.3", FileName="AutoGPTLocalPC-0.12.3-win-x64-delta.nupkg")
+    manager.offers = SimpleNamespace(
+        TargetFullRelease=whole,
+        DeltasToTarget=[part],
+        BaseRelease=SimpleNamespace(Version="0.12.1"),
+        IsDowngrade=False,
+    )
+
+    found = Velopack(_package(), manager).look()
+
+    assert found == Fetched("0.12.3")
+    assert found is not None and found.package is whole
+    (asked,) = (call[1] for call in manager.calls if call[0] == "download")
+    assert asked.TargetFullRelease is whole
+    assert asked.DeltasToTarget == [] and asked.BaseRelease is None
+    assert asked.IsDowngrade is False
+
+
+def test_a_look_that_finds_nothing_fetches_nothing() -> None:
+    manager = _Manager()
+
+    assert Velopack(_package(), manager).look() is None
+    assert manager.calls == [("check",)]
+
+
+def test_the_updater_is_handed_the_package_with_no_window_and_the_apps_options() -> None:
+    manager = _Manager()
+    manager.on_disk = SimpleNamespace(Version="0.12.2")
+    velopack = Velopack(_package(), manager)
+
+    waiting = velopack.fetched()
+    assert waiting == Fetched("0.12.2")
+    velopack.put_in_place(waiting, ARGUMENTS)  # type: ignore[arg-type]
+
+    # Silent, and starts the app again, with the options it was started with.
+    assert manager.calls == [("apply", manager.on_disk, True, True, ARGUMENTS)]
+    assert velopack.version() == "0.12.1"
+
+
+def test_velopacks_calls_are_made_one_at_a_time() -> None:
+    """Its package refuses a second call while a fetch is under way."""
+    manager = _Manager()
+    velopack = Velopack(_package(), manager)
+    seen: list[bool] = []
+    manager.check_for_updates = lambda: seen.append(velopack._one_at_a_time.locked())  # type: ignore[method-assign]
+    manager.get_update_pending_restart = lambda: seen.append(velopack._one_at_a_time.locked())  # type: ignore[method-assign]
+
+    velopack.look()
+    velopack.fetched()
+
+    assert seen == [True, True]
+
+
+# ── Where Setup installed it, and nowhere else ───────────────────────────────
+
+
+def _as_installed(monkeypatch: pytest.MonkeyPatch, package: Any, release: str | None) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(packaged, "is_packaged", lambda: True)
+    monkeypatch.setattr(packaged, "release", lambda: release)
+    monkeypatch.setattr(updates.importlib, "import_module", lambda name: package)
+
+
+def test_a_run_from_source_is_not_kept_up_to_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    asked: list[str] = []
+    monkeypatch.setattr(updates.importlib, "import_module", asked.append)
+
+    assert not packaged.is_packaged()
+    assert updates.installed() is None
+    assert asked == [], "Velopack's package is not even looked for"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the other OSes")
+def test_no_os_but_windows_has_any_of_this(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(packaged, "is_packaged", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr(updates.importlib, "import_module", asked.append)
+
+    assert updates.installed("https://updates.example.test/") is None
+    assert asked == []
+
+
+def test_a_build_without_velopacks_package_is_not_kept_up_to_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_package(name: str) -> Any:
+        raise ImportError(name)
+
+    _as_installed(monkeypatch, None, "autogpt-platform-beta-v0.12.1")
+    monkeypatch.setattr(updates.importlib, "import_module", no_package)
+
+    assert updates.installed() is None
+
+
+def test_the_download_unpacked_by_hand_is_not_kept_up_to_date(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Velopack finds no install around the program, and says so. No look
+    is made, and Velopack's own start, which would say the same as an
+    error in the log at every start, is not run."""
+
+    def not_installed(source: Any = None, options: Any = None) -> Any:
+        raise RuntimeError("This application is not properly installed: Could not auto-locate")
+
+    package = _package(UpdateManager=not_installed)
+    _as_installed(monkeypatch, package, "autogpt-platform-beta-v0.12.1")
+    caplog.set_level(logging.INFO)
+
+    assert updates.installed() is None
+    assert package.App.ran == []
+    assert "Not installed by Setup, so not kept up to date" in caplog.text
+    assert [record.levelname for record in caplog.records] == ["INFO"]
+
+
+def test_a_copy_that_runs_without_being_installed_is_not_kept_up_to_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _Manager()
+    manager.portable = True
+    _as_installed(monkeypatch, _package(manager), "autogpt-platform-beta-v0.12.1")
+
+    assert updates.installed() is None
+
+
+def test_an_app_a_release_installed_looks_at_the_newest_platform_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the address the install scripts take their downloads from, as
+    plain files: GitHub's own list of releases is not asked, which answers
+    a computer only so many times an hour."""
+    package = _package()
+    _as_installed(monkeypatch, package, "autogpt-platform-beta-v0.12.1")
+
+    looking = updates.installed()
+
+    assert looking is not None and looking._looks and looking.version == "0.12.1"
+    (manager,) = package.made
+    assert manager.source.url == (
+        "https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/"
+    )
+    assert manager.source.url == updates.RELEASES
+    # A connection that stalls is given up, not waited on for good.
+    assert 0 < manager.source.options.timeout <= 60 * 60 * 1000
+    assert manager.options.AllowVersionDowngrade is False
+    # Velopack's own start is run, and puts nothing in place by itself.
+    assert package.App.ran == [False]
+
+
+def test_a_build_for_no_release_looks_nowhere_unless_told_where(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pull request's build that looked at the newest release would be
+    replaced by it, unasked, under whoever is trying the build."""
+    package = _package()
+    _as_installed(monkeypatch, package, None)
+
+    looking = updates.installed()
+
+    assert looking is not None and not looking._looks
+    assert updates.source_of(None) is None
+    assert updates.source_of("") is None
+
+    told = updates.installed(r"C:\feed\release-2")
+    assert told is not None and told._looks
+    assert package.made[-1].source == r"C:\feed\release-2"
+
+
+def test_the_setting_names_another_place_to_look(monkeypatch: pytest.MonkeyPatch) -> None:
+    package = _package()
+    _as_installed(monkeypatch, package, "autogpt-platform-beta-v0.12.1")
+
+    updates.installed("https://updates.example.test/next/")
+    updates.installed(r"D:\a\feed")
+
+    assert package.made[0].source.url == "https://updates.example.test/next/"
+    # A folder is handed on as it is, for Velopack to read files from.
+    assert package.made[1].source == r"D:\a\feed"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["http://updates.example.test/", "ftp://updates.example.test/", "HTTP://127.0.0.1:8000/"],
+)
+def test_an_address_that_is_not_https_is_refused_as_a_setting(value: str) -> None:
+    """A package fetched over plain http would be checked against a feed
+    that came the same way."""
+    with pytest.raises(ValueError, match="must start with https://"):
+        ShimConfig(update_source=value)
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        ("https://updates.example.test/next/", "https://updates.example.test/next/"),
+        ("  HTTPS://updates.example.test/  ", "HTTPS://updates.example.test/"),
+        (r"C:\Users\me\feed", r"C:\Users\me\feed"),
+        ("/srv/feed", "/srv/feed"),
+        ("", None),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_the_setting_takes_a_folder_or_an_https_address(
+    value: str | None, kept: str | None
+) -> None:
+    assert ShimConfig(update_source=value).update_source == kept
+
+
+def test_the_setting_is_read_as_the_others_are(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOGPT_SHIM_UPDATE_SOURCE", "https://updates.example.test/")
+
+    assert ShimConfig().update_source == "https://updates.example.test/"
+    assert ShimConfig.model_fields["update_source"].default is None

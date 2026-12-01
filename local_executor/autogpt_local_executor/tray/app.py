@@ -13,6 +13,10 @@ program's own doesn't start (local_state's lock).
 
 Signing in and out are the command line's own `auth` and `revoke`, run as
 the daemon is: the tray program holds no token and reads no keychain.
+
+Where Setup installed the program (Windows), it also keeps itself up to
+date (updates.py), says so once after the install (Tray._welcome), and is
+started by Setup and the updater for a few things besides (hooks.py).
 """
 
 from __future__ import annotations
@@ -34,8 +38,9 @@ from pydantic import ValidationError
 
 from .. import install, local_state, packaged, supervise
 from ..config import ConfigFileError, load_config
-from . import model
-from .model import Action, Doing, Facts, View
+from . import hooks, model, updates
+from .model import Action, Asked, Doing, Facts, View
+from .updates import Updates
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +52,10 @@ QUIT_SECONDS = 30.0
 LOG_BYTES = 5 * 1024 * 1024
 # No console window for anything the tray program starts (Windows).
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# How long the first start's dialog waits for the daemon to say whether
+# this computer is signed in, and for something else that is under way to
+# end before it starts the sign-in a person chose there.
+FIRST_WORD_SECONDS = 10.0
 
 # What turning computer use on allows, in docs/COMPUTER_USE.md's words.
 COMPUTER_USE_TITLE = "Turn on computer use?"
@@ -63,7 +72,11 @@ SETTING_NOT_SAVED = (
 )
 SIGN_OUT_FAILED = "Couldn't sign out. Check the connection to AutoGPT, then try again."
 
-_DOING = {Action.SIGN_IN: Doing.SIGNING_IN, Action.SIGN_OUT: Doing.SIGNING_OUT}
+_DOING = {
+    Action.SIGN_IN: Doing.SIGNING_IN,
+    Action.SIGN_OUT: Doing.SIGNING_OUT,
+    Action.UPDATE: Doing.UPDATING,
+}
 
 
 class Shell(Protocol):
@@ -77,6 +90,10 @@ class Shell(Protocol):
         """Ask a yes-or-no question in a plain dialog."""
 
     def tell(self, title: str, text: str) -> None: ...
+
+    def ask(self, asked: Asked) -> str | None:
+        """Ask a question with buttons of its own: the one chosen, or None
+        for a dialog closed without one."""
 
     def open_folder(self, folder: Path) -> None: ...
 
@@ -224,8 +241,19 @@ class Tray:
         popen: Callable[..., Any] = subprocess.Popen,
         remove_service: Callable[[], install.Uninstalled] = install.uninstall_autostart,
         clock: Callable[[], float] = time.time,
+        updates: Updates | None = None,
+        first_start: bool = False,
     ) -> None:
         self.shell = shell
+        # How the program keeps itself up to date, where Setup installed it.
+        self.updates = updates
+        # The first start since Setup: start at login is turned on, and a
+        # dialog says where the icon is.
+        self._first_start = first_start
+        # The question a dialog is showing, for a check without a mouse.
+        self._asking: Asked | None = None
+        # Handed over to the updater: nothing more is started or drawn.
+        self._leaving = False
         # The daemon's state folder, and the tray program's own.
         self.where, self.own, self.logs = where, own, logs
         self._arguments = list(arguments)
@@ -242,7 +270,7 @@ class Tray:
         # Held while a command is started, and while quitting looks for one.
         self._commands = threading.Lock()
         self._command_process: Any = None
-        self._said: tuple[View, bool] | None = None
+        self._said: tuple[View, bool, Asked | None] | None = None
         self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, own=shell.own)
 
     def _daemon_command(self) -> list[str]:
@@ -254,8 +282,44 @@ class Tray:
         self._in_a_thread(self._start)
 
     def _start(self) -> None:
-        self._take_the_services_place()
+        try:
+            self._take_the_services_place(at_login=self._first_start)
+        except OSError as exc:
+            # The daemon is started all the same.
+            logger.warning("Start at login could not be set: %s", exc)
         self.keeper.start()
+        if self._first_start:
+            # In a thread of its own, and not as something under way: the
+            # menu is there to be used while the dialog stands.
+            threading.Thread(target=self._welcome, name="first-start", daemon=True).start()
+
+    def _welcome(self) -> None:
+        """Once, at the first start after Setup: say that the program is
+        here, where its icon is and that it now starts at login, and start
+        the sign-in if that is chosen."""
+        try:
+            self._wait(lambda: self.facts().signed_in is not None)
+            asked = model.welcome(
+                signed_in=bool(self.facts().signed_in),
+                starts_at_login=bool(self.shell.start_at_login()),
+            )
+            self._asking = asked
+            try:
+                chosen = self.shell.ask(asked)
+            finally:
+                self._asking = None
+            if chosen == model.SIGN_IN_NOW and self._wait(lambda: self._doing is None):
+                self.choose(Action.SIGN_IN)
+        except Exception:
+            logger.exception("The first start's dialog could not be shown")
+
+    def _wait(self, holds: Callable[[], bool]) -> bool:
+        """Wait for `holds`, for FIRST_WORD_SECONDS at most, and say
+        whether it came before the program quit."""
+        give_up = time.monotonic() + FIRST_WORD_SECONDS
+        while not holds() and time.monotonic() < give_up and not self._ended:
+            time.sleep(0.1)
+        return holds() and not self._ended
 
     def _take_the_services_place(self, *, at_login: bool = False) -> None:
         """Stop and remove the service `autogpt-shim install` set up, if
@@ -292,6 +356,7 @@ class Tray:
     # ── What the tray shows ──────────────────────────────────────────────
 
     def facts(self) -> Facts:
+        updates = self.updates
         state = local_state.read(self.where, clock=self._clock)
         said = state is not None and (state.live or state.phase == local_state.STOPPED)
         signed_in = state.signed_in if state is not None and said else None
@@ -310,27 +375,46 @@ class Tray:
             computer_use=self._with_computer_use,
             start_at_login=self.shell.start_at_login(),
             doing=self._doing,
+            update=ready.version if updates is not None and (ready := updates.ready) else None,
         )
 
     def tick(self) -> None:
+        if self._leaving:
+            return
         if local_state.stop_asked(self.own, os.getpid()):
             self.shell.quit()
             return
-        view = model.view(self.facts())
-        if self._said is None or self._said[0] != view or not self._said[1]:
+        facts = self.facts()
+        view, asking = model.view(facts), self._asking
+        if self._said is None or self._said[::2] != (view, asking) or not self._said[1]:
             shown = self.shell.show(view)
             # Shown again each second while the OS takes no icon, and
             # written down only when what there is to say changed.
-            if self._said != (view, shown):
-                self._say(view, shown)
+            if self._said != (view, shown, asking):
+                self._say(view, shown, asking)
+        if self.updates is not None:
+            self.updates.tick()
+            if self.updates.due(model.idle(facts)):
+                # Nothing is using this computer: the version that waits
+                # goes in now.
+                self._doing = Doing.UPDATING
+                self._in_a_thread(self._update)
 
-    def _say(self, view: View | None, shown: bool) -> None:
+    def _say(self, view: View | None, shown: bool, asking: Asked | None = None) -> None:
         """Keep what the tray shows in the program's own folder: how
         `--quit` finds the program, and how a check without a mouse reads
-        the icon and the menu."""
+        the icon, the menu and a dialog that is up."""
         said: dict[str, Any] = {"pid": os.getpid(), "shown": shown}
+        if self.updates is not None:
+            said["version"] = self.updates.version
+        if asking is not None:
+            said["dialog"] = {
+                "heading": asking.heading,
+                "text": asking.text,
+                "buttons": list(asking.buttons),
+            }
         if view is not None:
-            self._said = (view, shown)
+            self._said = (view, shown, asking)
             said.update(icon=view.icon.value, tooltip=view.tooltip)
             said["menu"] = [
                 {"label": entry.label, "enabled": entry.enabled, "checked": entry.checked}
@@ -349,14 +433,20 @@ class Tray:
             self.logs.mkdir(parents=True, exist_ok=True)
             self.shell.open_folder(self.logs)
         elif self._doing is None:
-            turning_on = action is Action.COMPUTER_USE and not self._with_computer_use
-            # Asked once, before it is turned on, and not when it is turned off.
-            if turning_on and not self.shell.confirm(COMPUTER_USE_TITLE, COMPUTER_USE_TEXT):
+            question = None
+            if action is Action.COMPUTER_USE and not self._with_computer_use:
+                # Asked once, before it is turned on, and not when it is turned off.
+                question = (COMPUTER_USE_TITLE, COMPUTER_USE_TEXT)
+            elif action is Action.UPDATE and not model.idle(self.facts()):
+                # A chat's work would be cut off: a person says so first.
+                question = (model.UPDATE_TITLE, model.UPDATE_TEXT)
+            if question is not None and not self.shell.confirm(*question):
                 return
             if self._doing is not None:
                 # Something else was chosen while the question stood.
                 return
             work = {
+                Action.UPDATE: self._update,
                 Action.SIGN_IN: self._sign_in,
                 Action.SIGN_OUT: self._sign_out,
                 Action.PAUSE: self._pause,
@@ -442,6 +532,29 @@ class Tray:
             self.keeper.stop()
             self.keeper.start()
 
+    def _update(self) -> None:
+        """Put the version that is ready in place. The daemon is stopped
+        as quitting stops it, the updater is handed the package, and the
+        program ends: the updater waits for that, swaps the program's
+        folder and starts the program again with the options this one was
+        started with. Signed in, paused, starting at login: each is kept
+        outside the program's folder, and is as it was.
+
+        Where the updater doesn't take it, the daemon is started again and
+        the program goes on as the version it is."""
+        ready = self.updates
+        if ready is None or ready.ready is None:
+            return
+        kept = self.keeper.keeping
+        self.keeper.stop()
+        if self._ended:
+            return
+        if ready.put_in_place(self._arguments):
+            self._leaving = True
+            self.shell.quit()
+        elif kept:
+            self.keeper.start()
+
     def _switch_start_at_login(self) -> None:
         if self.shell.start_at_login():
             self.shell.set_start_at_login(False)
@@ -514,7 +627,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--quit", action="store_true", help="Ask the tray program that is running to quit."
     )
-    args = parser.parse_args(argv)
+    given = sys.argv[1:] if argv is None else list(argv)
+    # Setup and the updater start the program for a moment's work of their
+    # own, which is done before anything of the tray's start.
+    answered = hooks.answer(given)
+    if answered is not None:
+        return answered
+    args = parser.parse_args(given)
     own = local_state.own_folder() / "tray"
     # One tray program for an account: held until this process ends.
     lock, free = local_state.take_lock(own / "lock")
@@ -557,7 +676,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("The configuration could not be loaded: %s", exc)
         shell.tell(model.NAME, local_state.WHY["setting"])
         return 78
-    tray = Tray(shell, arguments, local_state.folder(config), own=own, logs=logs)
+    restarted = hooks.take_restarted()
+    keeps_up_to_date = updates.installed(config.update_source)
+    if keeps_up_to_date is not None and keeps_up_to_date.begin(arguments, restarted=restarted):
+        # A version fetched earlier is being put in place: the updater
+        # waits for this program to end, and starts the new one.
+        return 0
+    first_start = hooks.take_first_start(own)
+    hooks.remember(own, arguments)
+    tray = Tray(
+        shell,
+        arguments,
+        local_state.folder(config),
+        own=own,
+        logs=logs,
+        updates=keeps_up_to_date,
+        first_start=first_start,
+    )
     try:
         tray.begin()
         shell.run(tray.tick, tray.choose)
