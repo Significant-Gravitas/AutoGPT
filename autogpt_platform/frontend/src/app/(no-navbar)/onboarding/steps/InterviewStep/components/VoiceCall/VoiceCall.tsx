@@ -84,7 +84,7 @@ export function VoiceCall({ call, progress }: Props) {
       className={cn(
         "w-full",
         panel &&
-          "flex flex-col-reverse gap-6 lg:min-h-[28rem] lg:flex-row lg:items-stretch lg:justify-center",
+          "flex flex-col-reverse gap-6 lg:min-h-[34rem] lg:flex-row lg:items-stretch lg:justify-center",
       )}
     >
       <div
