@@ -9,6 +9,10 @@ holds (`--packaged-helper self-check`) and runs the commands a person runs
 first. It fails when the archive has grown past --max-megabytes, so a new
 dependency that would make the download much larger is seen in review.
 
+It also starts the build's cua-driver, as the daemon starts it and as
+`doctor` runs it, in home folders that hold a cua-driver the person
+installed themselves, and holds that one's folders to what they were.
+
 --release <tag> is for a build that was made with it: the build must then
 name that release after its version. Without it, the build must name none.
 
@@ -25,6 +29,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -77,6 +82,24 @@ VIABLE_KEYRINGS = {
 MACOS_NAMES = ["AXIsProcessTrustedWithOptions", "CGRequestScreenCaptureAccess", "NSPasteboard"]
 # The library path the build is started with on this machine (Linux).
 THEIR_LIBRARY_PATH = "/opt/their-own-libraries"
+
+# Where a cua-driver the person installed themselves keeps its state, in
+# their home folder, and where one from before cua-driver 0.2.16 kept it.
+# With the second there, a driver given no telemetry folder of its own
+# moves what it holds into the first, under a lock file it makes there.
+THEIR_DRIVER = ".cua-driver"
+THEIR_OLDER_DRIVER = ".cua-driver-rs"
+# The updater an older cua-driver left on a Mac, among the person's
+# LaunchAgents. cua-driver's own `doctor` unloads and deletes it, which is
+# why the shim's doctor doesn't run that one on macOS.
+THEIR_OLDER_UPDATER = "Library/LaunchAgents/com.trycua.cua_driver_updater.plist"
+# The shim's own folder in a home folder, and its driver's inside it
+# (driver_state_folder in computer_use/driver.py).
+SHIM_FOLDER = ".autogpt-local-executor"
+SHIM_DRIVER_FOLDER = "cua-driver"
+# When the person's files were last written, as the check lays them out:
+# long before it runs, so that one written again with the same bytes shows.
+LONG_AGO = 1_000_000_000
 
 failures: list[str] = []
 
@@ -218,6 +241,118 @@ def _no_service_manager(scratch: Path) -> Path:
         )
         stand_in.chmod(0o755)
     return folder
+
+
+def a_persons_own_driver(home: Path, *, older: bool) -> list[Path]:
+    """Lay out under `home` what a cua-driver the person installed
+    themselves keeps there, and with `older` what one from before 0.2.16
+    left beside it. Their settings ask for telemetry and the update check,
+    which the shim's driver has off whatever a file says. The folders made,
+    every file and folder of them last written LONG_AGO."""
+    theirs = home / THEIR_DRIVER
+    theirs.mkdir(parents=True)
+    (theirs / "config.json").write_text(
+        '{"max_image_dimension": 1568, "telemetry_enabled": true, "update_check_enabled": true}\n',
+        encoding="utf-8",
+    )
+    (theirs / ".telemetry_id").write_text("3f0c2c6e-5a57-4f0e-9d3b-6f2d1f1b7a10", encoding="utf-8")
+    folders = [theirs]
+    if older:
+        old = home / THEIR_OLDER_DRIVER
+        old.mkdir()
+        (old / ".telemetry_id").write_text("9a1d7b52-0c44-4e8a-b1f6-2e5c3d4a6b7c", encoding="utf-8")
+        (old / ".installation_recorded").write_text("1", encoding="utf-8")
+        folders.append(old)
+    for folder in folders:
+        for path in [*folder.iterdir(), folder]:
+            os.utime(path, (LONG_AGO, LONG_AGO))
+    return folders
+
+
+def an_older_drivers_updater(home: Path) -> Path:
+    """Lay out under `home` the updater an older cua-driver left on a Mac
+    (THEIR_OLDER_UPDATER), last written LONG_AGO like the rest. The folder
+    that holds it."""
+    updater = home / THEIR_OLDER_UPDATER
+    updater.parent.mkdir(parents=True)
+    updater.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0"><dict>\n'
+        "<key>Label</key><string>com.trycua.cua_driver_updater</string>\n"
+        "<key>ProgramArguments</key>"
+        "<array><string>/usr/local/bin/cua-driver-update</string></array>\n"
+        "</dict></plist>\n",
+        encoding="utf-8",
+    )
+    for path in (updater, updater.parent):
+        os.utime(path, (LONG_AGO, LONG_AGO))
+    return updater.parent
+
+
+def kept(folders: list[Path]) -> dict[str, tuple[str, int, int | None]]:
+    """What `folders` hold, by path: for each folder and each thing under
+    it, its bytes (a file's SHA-256), when it was last written and, where
+    the OS has them, its permissions. A folder that is gone says so."""
+    found: dict[str, tuple[str, int, int | None]] = {}
+    for folder in folders:
+        if not folder.is_dir():
+            found[folder.as_posix()] = ("gone", 0, None)
+            continue
+        for path in [folder, *sorted(folder.rglob("*"))]:
+            status = path.lstat()
+            holds = "a folder" if stat.S_ISDIR(status.st_mode) else sha256(path)
+            mode = None if sys.platform == "win32" else stat.S_IMODE(status.st_mode)
+            found[path.as_posix()] = (holds, status.st_mtime_ns, mode)
+    return found
+
+
+def what_changed(
+    before: dict[str, tuple[str, int, int | None]], after: dict[str, tuple[str, int, int | None]]
+) -> list[str]:
+    """The paths that `before` and `after` (kept) differ in, each with how:
+    made, gone, or changed in its bytes, its time or its permissions."""
+    changed = []
+    for path in sorted(before.keys() | after.keys()):
+        was, now = before.get(path), after.get(path)
+        if was == now:
+            continue
+        if was is None:
+            changed.append(f"{path} was made")
+        elif now is None or now[0] == "gone":
+            changed.append(f"{path} is gone")
+        else:
+            how = [
+                word
+                for word, had, has in zip(("bytes", "time", "permissions"), was, now)
+                if had != has
+            ]
+            changed.append(f"{path} changed in its {' and '.join(how)}")
+    return changed
+
+
+def of_cua_outside(home: Path, folders: list[Path]) -> list[str]:
+    """What under `home` is named for cua (`cua-driver`, `CuaDriver`, `Cua
+    Driver`, `.cua`), outside `folders` and the shim's own folder: the
+    places a driver given no folders of its own makes for itself."""
+    spared = [*folders, home / SHIM_FOLDER]
+    return sorted(
+        path.relative_to(home).as_posix()
+        for path in home.rglob("*")
+        if "cua" in path.name.lower()
+        and not any(path == folder or folder in path.parents for folder in spared)
+    )
+
+
+def shim_driver_folders(home: Path) -> dict[str, str]:
+    """The folders the shim gives its driver, for a shim whose home folder
+    is `home` (driver_state_settings in computer_use/driver.py)."""
+    folder = home / SHIM_FOLDER / SHIM_DRIVER_FOLDER
+    return {
+        "CUA_DRIVER_RS_HOME": str(folder),
+        "CUA_DRIVER_TELEMETRY_HOME": str(folder),
+        "CUA_DRIVER_BROWSER_PROFILE_ROOT": str(folder / "browser-profiles"),
+        "CUA_DRIVER_CURSOR_THEME_DIR": str(folder / "cursor-themes"),
+    }
 
 
 def run(command: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -495,7 +630,94 @@ def check_on_this_machine(
         )
         expect("no display" in dialog.stderr, f"{where}: and Tk says there is no display")
 
+    for older in (False, True):
+        check_their_driver_is_left_alone(folder, scratch, at_home, work, older=older)
+
     expect(not marker.exists(), f"{where}: nothing of this machine's Python settings was read")
+
+
+def check_their_driver_is_left_alone(
+    folder: Path, scratch: Path, at_home: dict[str, str], work: Path, *, older: bool
+) -> None:
+    """Start the build's cua-driver as the daemon starts it, and run
+    `doctor` with computer use on, in a home folder that already holds a
+    cua-driver the person installed themselves (a_persons_own_driver), and
+    with `older` one from before 0.2.16 beside it. That one's folders must
+    be as they were after each, in their names, bytes and times. So must,
+    on macOS, the updater an older cua-driver left among their LaunchAgents
+    (an_older_drivers_updater), which the driver's own `doctor` deletes.
+
+    The driver took the person's folder for its own. With the older folder
+    there, `doctor` had it move that install's telemetry identity into the
+    newer one, under a lock file it made there: the real driver, which the
+    tests' stand-in for it doesn't do."""
+    home = scratch / ("their-home-with-an-older-driver" if older else "their-home")
+    where = f"a home with {'two cua-drivers' if older else 'a cua-driver'} of the person's own"
+    theirs = a_persons_own_driver(home, older=older)
+    if sys.platform == "darwin":
+        # What the driver's own doctor deletes there, were it run.
+        theirs.append(an_older_drivers_updater(home))
+    before = kept(theirs)
+    env = dict(
+        at_home,
+        HOME=str(home),
+        USERPROFILE=str(home),
+        APPDATA=str(home / "AppData" / "Roaming"),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
+    )
+    shim = str(program(folder))
+
+    started = run([shim, "--packaged-helper", "driver-start"], env=env, cwd=work)
+    try:
+        report = json.loads(started.stdout) if started.returncode == 0 else {}
+    except ValueError:
+        report = {}
+    said = report.get("started") or {}
+    expect(
+        said.get("version") == driver_version() and bool(said.get("tools")),
+        f"{where}: the build starts its {DRIVER} {driver_version()} as the daemon does "
+        f"({said or started.stdout[-300:]!r} {started.stderr[-600:]!r})",
+    )
+    expect(
+        report.get("folders") == shim_driver_folders(home),
+        f"{where}: the driver is given folders in the shim's own, {SHIM_FOLDER}/"
+        f"{SHIM_DRIVER_FOLDER} ({report.get('folders')})",
+    )
+    changed = what_changed(before, kept(theirs))
+    expect(not changed, f"{where}: the driver's start leaves theirs as it was ({changed})")
+
+    wanting = dict(env, AUTOGPT_SHIM_ENABLE_COMPUTER_USE="true")
+    doctor = run([shim, "--allowed-root", str(work), "doctor"], env=wanting, cwd=work)
+    lines = [line for line in doctor.stdout.splitlines() if DRIVER in line]
+    expect(
+        any(f"{driver_version()} at " in line for line in lines)
+        and "Traceback" not in doctor.stdout + doctor.stderr,
+        f"{where}: doctor runs the build's {DRIVER} "
+        f"({doctor.stdout[-600:]!r} {doctor.stderr[-300:]!r})",
+    )
+    if sys.platform == "darwin":
+        # On macOS the shim's doctor doesn't run the driver's own, which
+        # removes an older cua-driver's updater there: it asks the version
+        # and says that the driver's probes were left out.
+        left_out = [line for line in lines if f"{DRIVER} probes" in line]
+        expect(
+            len(left_out) == 1 and "is not run on macOS" in left_out[0],
+            f"{where}: doctor says the driver's own doctor was not run ({left_out})",
+        )
+    else:
+        # Their settings ask for telemetry; the driver says what it goes by.
+        telemetry = [line for line in lines if f"{DRIVER} telemetry" in line]
+        expect(
+            len(telemetry) == 1 and "disabled via do_not_track" in telemetry[0],
+            f"{where}: the driver's telemetry is off, whatever their settings say ({telemetry})",
+        )
+    changed = what_changed(before, kept(theirs))
+    expect(not changed, f"{where}: doctor leaves theirs as it was ({changed})")
+    strays = of_cua_outside(home, theirs)
+    expect(
+        not strays,
+        f"{where}: the driver made nothing of its own outside the shim's folder ({strays})",
+    )
 
 
 def _autostart_entry(home: Path, system: str) -> str | None:
