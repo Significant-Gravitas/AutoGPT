@@ -951,6 +951,8 @@ def test_the_first_start_turns_start_at_login_on_and_says_so(desk: _Desk) -> Non
     assert asked.buttons == (model.SIGN_IN_NOW, model.NOT_NOW)
     # "Not now" closes it, and nothing more.
     assert desk.programs.ran("auth") == []
+    # (Started by the thread that keeps it, a moment after the dialog.)
+    desk.programs.daemon(1)
     assert len(desk.programs.daemons) == 1, "the daemon is started as at any start"
 
 
@@ -1043,6 +1045,7 @@ def test_a_start_at_login_that_cant_be_set_is_not_claimed_and_stops_nothing(
 
     assert desk.shell.dialogs == [model.welcome(signed_in=False, starts_at_login=False)]
     assert "starts when you sign in" not in desk.shell.dialogs[0].text
+    desk.programs.daemon(1)
     assert len(desk.programs.daemons) == 1
     # One dialog, not two: a person who just opened Setup didn't ask for
     # start at login, and is not told that it couldn't be had.

@@ -1280,8 +1280,9 @@ def check_update_while_idle(app: App, releases: Releases, wanted_at_login: str) 
         until(lambda: "Resume" in app.menu(), 30),
         f"{what}: the computer is still paused ({app.menu()})",
     )
+    now = "Updated: this is version " + releases.version(1)
     expect(
-        app.logged("Updated: this is version " + releases.version(1), 30) is not None,
+        any(now in line for line in lines) or app.logged(now, 30) is not None,
         f"{what}: the app's log says which version it is now",
     )
     expect(app.quit(), f"{what}: the app quits when asked ({app.running()})")
@@ -1460,6 +1461,10 @@ def check_update_at_the_next_start(app: App, releases: Releases) -> None:
             f"{what}: the program is left running, and the update waits "
             f"(exit {holder.poll()}, {installed_version(app.root)}, {app.menu()})",
         )
+        # The program is the check's to end, before the app is asked to
+        # quit and nothing of the install may be left running.
+        holder.kill()
+        holder.wait()
         expect(app.quit(), f"{what}: the app quits with the update waiting ({app.running()})")
     finally:
         if holder.poll() is None:
