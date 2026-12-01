@@ -1,3 +1,4 @@
+import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedProfile";
 import type { FinalizeResponse } from "@/app/api/__generated__/models/finalizeResponse";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 import type { VoiceCallRoom } from "@/app/api/__generated__/models/voiceCallRoom";
@@ -9,7 +10,7 @@ import {
   isVoiceCallCaps,
 } from "@/services/onboarding/voice-call-ticket";
 import { describeWait, type Refusal } from "../../helpers";
-import { profileRowsOf } from "../Endings/helpers";
+import { confirmedRowsOf } from "../Endings/helpers";
 import type { RelayMessage } from "./protocol";
 
 // The browser's language, which a call starts in when it offers it. The
@@ -426,12 +427,22 @@ export type CallEnding =
   | { kind: "missing" };
 
 // A call that took the interview, opened by the step after it was handed
-// off: its ending shows what Otto has, and asks nothing again.
-export function isSettledEnding(
+// off.
+export function isReturnedEnding(
   ending: CallEnding | null,
   isFreshEnding: boolean,
 ) {
   return ending?.kind === "team" && ending.path === "A" && !isFreshEnding;
+}
+
+// A returned call that can be put right no more: its ending shows what
+// Otto has, and asks nothing again.
+export function isSettledEnding(
+  ending: CallEnding | null,
+  isFreshEnding: boolean,
+  correctionsLeft = 0,
+) {
+  return isReturnedEnding(ending, isFreshEnding) && correctionsLeft === 0;
 }
 
 // The phases from the call's start to the answer on its words.
@@ -455,18 +466,22 @@ export function callProgressOf({
   ending,
   isFreshEnding,
   details,
+  confirmedProfile = null,
+  correctionsLeft = 0,
 }: {
   phase: CallPhase;
   ending: CallEnding | null;
   isFreshEnding: boolean;
   details: InterviewDetails | null;
+  confirmedProfile?: ConfirmedProfile | null;
+  correctionsLeft?: number;
 }): CallProgress {
   if (!ending) return UNDER_WAY_PHASES.has(phase) ? "live" : null;
   const isConfirming =
     ending.kind === "team" &&
     (phase === "ended" || phase === "finishing") &&
-    profileRowsOf(details).length > 0 &&
-    !isSettledEnding(ending, isFreshEnding);
+    confirmedRowsOf(details, confirmedProfile).length > 0 &&
+    !isSettledEnding(ending, isFreshEnding, correctionsLeft);
   return isConfirming ? "confirm" : null;
 }
 

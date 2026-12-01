@@ -159,11 +159,10 @@ export function InterviewStep() {
                       <SidePanel
                         state={panel.state}
                         details={panel.details}
+                        confirmed={panel.confirmed}
                         readAt={panel.readAt}
                         isLeaving={interview.isLeaving}
-                        onConfirm={(corrections) =>
-                          void interview.finish(corrections)
-                        }
+                        onConfirm={(edits) => void interview.finish(edits)}
                         footer={
                           <PanelFailure
                             failure={interview.finishFailure}

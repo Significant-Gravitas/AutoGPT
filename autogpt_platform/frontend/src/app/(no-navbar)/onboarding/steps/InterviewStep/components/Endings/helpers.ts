@@ -1,3 +1,4 @@
+import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedProfile";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 
 // The interview's endings, as the server names them, with the plain names
@@ -165,10 +166,12 @@ export function changedSlotKeys(previous: ProfileRow[], current: ProfileRow[]) {
     .map((row) => row.key);
 }
 
-export function profileCorrections(rows: ProfileRow[], edited: ProfileRow[]) {
+// Every difference between what Otto heard and the rows as they now stand,
+// matched by slot.
+export function profileCorrections(heard: ProfileRow[], edited: ProfileRow[]) {
   return correctionsOf(
-    edited.flatMap((row, index) => {
-      const before = rows[index];
+    edited.flatMap((row) => {
+      const before = heard.find((slot) => slot.key === row.key);
       if (!before || before.value === row.value.trim()) return [];
       return [
         // A slot that was empty is only added to, never put right.
@@ -179,6 +182,71 @@ export function profileCorrections(rows: ProfileRow[], edited: ProfileRow[]) {
       ];
     }),
   );
+}
+
+// --- What the person confirmed --------------------------------------------
+
+// What "That's me" sends: the corrections to Otto's read, and the rows the
+// person confirmed, to be shown back to them.
+export interface ProfileEdits {
+  corrections: string;
+  profile: ConfirmedProfile;
+}
+
+// The profile's five slots as the person last confirmed them, or as Otto
+// heard them while they have confirmed none.
+export function confirmedSlotsOf(
+  details: InterviewDetails | null,
+  confirmed?: ConfirmedProfile | null,
+): ProfileRow[] {
+  const slots = profileSlotsOf(details);
+  if (!confirmed) return slots;
+  return slots.map((slot) => ({
+    ...slot,
+    value: confirmed[slot.key] ?? slot.value,
+  }));
+}
+
+export function confirmedRowsOf(
+  details: InterviewDetails | null,
+  confirmed?: ConfirmedProfile | null,
+): ProfileRow[] {
+  if (!details && !confirmed) return [];
+  return confirmedSlotsOf(details, confirmed).filter((row) => row.value);
+}
+
+export function profileOf(rows: ProfileRow[]): ConfirmedProfile {
+  const profile: ConfirmedProfile = {
+    work: "",
+    customers: "",
+    team: "",
+    time: "",
+    tools: "",
+  };
+  for (const row of rows) profile[row.key] = row.value.trim();
+  return profile;
+}
+
+// What "That's me" sends for rows `edited` from the `shown` ones: nothing
+// when no row changed, else every difference from what Otto `heard` and
+// the rows themselves.
+export function profileEditsOf({
+  heard,
+  shown,
+  edited,
+}: {
+  heard: ProfileRow[];
+  shown: ProfileRow[];
+  edited: ProfileRow[];
+}): ProfileEdits | null {
+  const isUnchanged = edited.every(
+    (row) =>
+      row.value.trim() ===
+      (shown.find((slot) => slot.key === row.key)?.value ?? "").trim(),
+  );
+  if (isUnchanged) return null;
+  const corrections = profileCorrections(heard, edited);
+  return corrections ? { corrections, profile: profileOf(edited) } : null;
 }
 
 // --- The coverage meter ----------------------------------------------------
@@ -216,14 +284,16 @@ export interface SettledView {
   rows: { label: string; value: string }[];
 }
 
-// What the profile card's ending shows once the interview is handed off,
-// said as a statement; null when none of it can be read.
+// What the profile card's ending shows once the interview is handed off
+// and can be put right no more, said as a statement: the rows the person
+// confirmed, or Otto's read; null when none of it can be read.
 export function settledViewOf(
   arm: EndingArm,
   details: InterviewDetails | null,
+  confirmed?: ConfirmedProfile | null,
 ): SettledView | null {
   if (arm !== "02-profile-card") return null;
-  const rows = profileRowsOf(details);
+  const rows = confirmedRowsOf(details, confirmed);
   if (rows.length === 0) return null;
   return {
     heading: "Here's what Otto has",
@@ -244,13 +314,16 @@ export function panelStateOf(
   isSettled: boolean,
   details: InterviewDetails | null,
   isReadPending = false,
+  confirmed: ConfirmedProfile | null = null,
 ): PanelState {
   if (!isOver) return "live";
   if (isReadPending) return "pending";
   if (isSettled) {
-    return settledViewOf("02-profile-card", details) ? "settled" : "empty";
+    return settledViewOf("02-profile-card", details, confirmed)
+      ? "settled"
+      : "empty";
   }
-  return profileRowsOf(details).length > 0 ? "confirm" : "empty";
+  return confirmedRowsOf(details, confirmed).length > 0 ? "confirm" : "empty";
 }
 
 // The ending's button is in the panel, or is on its way there: either way,

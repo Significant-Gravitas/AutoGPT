@@ -4,6 +4,7 @@ import {
   getLatestOnboardingVoiceCall,
   startOnboardingVoiceCall,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedProfile";
 import type { VoiceCallCaps } from "@/app/api/__generated__/models/voiceCallCaps";
 import type { VoiceCallStartResponse } from "@/app/api/__generated__/models/voiceCallStartResponse";
 import type { VoiceCallStatusResponse } from "@/app/api/__generated__/models/voiceCallStatusResponse";
@@ -101,7 +102,7 @@ import {
   type RelayMessage,
 } from "./protocol";
 import { useCallRoom } from "./useCallRoom";
-import { callStartBody } from "../Endings/helpers";
+import { callStartBody, type ProfileEdits } from "../Endings/helpers";
 
 type EndingAction =
   | "confirm"
@@ -197,7 +198,12 @@ export function useVoiceCall(args: Args) {
   const [details, setDetails] = useState<InterviewDetails | null>(null);
   const [detailsReadAt, setDetailsReadAt] = useState<number | null>(null);
   // What the person changed on the ending screen, kept for a retry.
-  const correctionsRef = useRef<string | null>(null);
+  const editsRef = useRef<ProfileEdits | null>(null);
+  // For a call whose take was handed off before: the rows the person
+  // confirmed, and how many more times they may put it right.
+  const [confirmedProfile, setConfirmedProfile] =
+    useState<ConfirmedProfile | null>(null);
+  const [correctionsLeft, setCorrectionsLeft] = useState(0);
   // The edits went with the last finish, so a failure of it can go on
   // without them.
   const [hasEdits, setHasEdits] = useState(false);
@@ -983,6 +989,10 @@ export function useVoiceCall(args: Args) {
       setEndReason(call.end_reason);
     }
     if (call?.details) setDetails(call.details);
+    if (call) {
+      setConfirmedProfile(call.confirmed_profile ?? null);
+      setCorrectionsLeft(call.corrections_left ?? 0);
+    }
     setEnding(next);
     setFinishFailure(null);
     setIsFreshEnding(
@@ -1132,20 +1142,20 @@ export function useVoiceCall(args: Args) {
   // The ending's button. A take already handed off leads on at once; the
   // profile card's edits go to the server first, as a correction of it,
   // with the card kept up while they wait.
-  async function meetTeam(corrections: string | null = null) {
+  async function meetTeam(edits: ProfileEdits | null = null) {
     const conn = connRef.current;
     if (conn.isLeaving || !ending) return;
-    correctionsRef.current = corrections;
-    setHasEdits(!!corrections);
+    editsRef.current = edits;
+    setHasEdits(!!edits);
     trackEndingAction("confirm");
-    if (ending.kind === "team" && ending.path && !corrections) {
+    if (ending.kind === "team" && ending.path && !edits) {
       conn.isLeaving = true;
       setIsLeaving(true);
       await argsRef.current.onLeave(ending.path);
       return;
     }
     if (conn.shownCallId) {
-      await finishCall(conn.shownCallId, { keepsEnding: !!corrections });
+      await finishCall(conn.shownCallId, { keepsEnding: !!edits });
     }
   }
 
@@ -1154,7 +1164,7 @@ export function useVoiceCall(args: Args) {
     const conn = connRef.current;
     if (conn.isLeaving || !ending) return;
     trackEndingAction("without_changes");
-    correctionsRef.current = null;
+    editsRef.current = null;
     setHasEdits(false);
     if (ending.kind === "team" && ending.path) {
       conn.isLeaving = true;
@@ -1195,10 +1205,12 @@ export function useVoiceCall(args: Args) {
     let outcome: ReturnType<typeof voiceFinishOutcome> = null;
     for (;;) {
       try {
-        const corrections = correctionsRef.current;
+        const edits = editsRef.current;
         const response = await finishOnboardingVoiceCall(
           callId,
-          corrections ? { corrections } : undefined,
+          edits
+            ? { corrections: edits.corrections, profile: edits.profile }
+            : undefined,
         );
         outcome =
           response.status === 200 ? voiceFinishOutcome(response.data) : null;
@@ -1496,7 +1508,9 @@ export function useVoiceCall(args: Args) {
     setCallStatus(null);
     setDetails(null);
     setDetailsReadAt(null);
-    correctionsRef.current = null;
+    setConfirmedProfile(null);
+    setCorrectionsLeft(0);
+    editsRef.current = null;
     setHasEdits(false);
     setIsFreshEnding(false);
     setFinishFailure(null);
@@ -1570,6 +1584,8 @@ export function useVoiceCall(args: Args) {
     callStatus,
     details,
     detailsReadAt,
+    confirmedProfile,
+    correctionsLeft,
     finishFailure,
     isLeaving,
     isFreshEnding,

@@ -5,6 +5,7 @@ import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import {
   finishOnboardingInterview,
+  getGetOnboardingInterviewDetailsQueryKey,
   getOnboardingInterview,
   startOnboardingInterview,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
@@ -15,6 +16,7 @@ import {
 import { useIsMobile } from "@/app/(platform)/copilot/useIsMobile";
 import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { useQueryClient } from "@tanstack/react-query";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useOnboardingWizardStore } from "../../store";
@@ -40,6 +42,7 @@ import {
   endingArmOf,
   keptEndingOf,
   panelStateOf,
+  type ProfileEdits,
   readEndingPick,
   screenEndingOf,
   typedEndingOf,
@@ -81,6 +84,7 @@ export type InterviewMode = "choose" | "talk" | "type";
 export function useInterviewStep() {
   const nextStep = useOnboardingWizardStore((s) => s.nextStep);
   const setStepBusy = useOnboardingWizardStore((s) => s.setStepBusy);
+  const queryClient = useQueryClient();
   const userID = useOnboardingWizardStore((s) => s.userID);
   const voiceFlag = useFlagStatus(Flag.ONBOARDING_INTERVIEW_VOICE);
   const pickerFlag = useFlagStatus(Flag.ONBOARDING_INTERVIEW_ENDING_PICKER);
@@ -501,12 +505,12 @@ export function useInterviewStep() {
   // profile card's edits when there are any. A correction the server cannot
   // take yet (409: the take is still being built) is waited out and asked
   // again, for a while.
-  async function finish(corrections: string | null = null) {
+  async function finish(edits: ProfileEdits | null = null) {
     if (isLeavingRef.current) return;
     isLeavingRef.current = true;
     setIsLeaving(true);
     setHasAskedToFinish(true);
-    setHasEdits(!!corrections);
+    setHasEdits(!!edits);
     setFinishFailure(null);
     let path: "A" | "B" | null = null;
     let failure: StartFailure | null = null;
@@ -514,7 +518,9 @@ export function useInterviewStep() {
     for (;;) {
       try {
         const response = await finishOnboardingInterview(
-          corrections ? { corrections } : undefined,
+          edits
+            ? { corrections: edits.corrections, profile: edits.profile }
+            : undefined,
         );
         path = response.status === 200 ? finishPathOf(response.data) : null;
         break;
@@ -541,6 +547,12 @@ export function useInterviewStep() {
       setFinishFailure(failure ?? { kind: "failed" });
       return;
     }
+    // Back on this step reads what was confirmed, and what is left to put
+    // right, again.
+    void queryClient.invalidateQueries({
+      queryKey: getGetOnboardingInterviewDetailsQueryKey(),
+      refetchType: "none",
+    });
     await leaveToTeam(path, "text");
   }
 
@@ -717,7 +729,11 @@ export function useInterviewStep() {
       session?.metadata?.onboarding_interview_stage,
     ].includes(HANDED_OFF_STAGE);
 
-  const isTypedEndingSettled = isTypedSettled && !wasOpenHere;
+  // Opened on an interview handed off before: its profile can be put right
+  // while corrections are left, and is read-only after.
+  const isTypedEndingSettled =
+    isTypedSettled && !wasOpenHere && detailsQuery.correctionsLeft === 0;
+  const confirmed = isTypedSettled ? detailsQuery.confirmed : null;
 
   // The call's progress sits beside it on a wide screen and is a meter above
   // its buttons on a narrow one. Once the call asks "Is this you?", where it
@@ -746,7 +762,7 @@ export function useInterviewStep() {
     repickEnding,
     typedEnding: {
       arm: typedArm,
-      data: { details },
+      data: { details, confirmed },
       isTesterPick: testerPick !== null,
       isSettled: isTypedEndingSettled,
       isDetailsPending,
@@ -758,8 +774,10 @@ export function useInterviewStep() {
             isTypedEndingSettled,
             details,
             isDetailsPending,
+            confirmed,
           ),
           details,
+          confirmed,
           readAt: detailsQuery.readAt,
         }
       : null,

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   changedSlotKeys,
+  confirmedSlotsOf,
   coveredCount,
   endsInPanel,
   meterCopy,
   panelStateOf,
   profileCorrections,
+  profileEditsOf,
   profileSlotsOf,
   screenEndingOf,
   typedEndingOf,
@@ -127,5 +129,57 @@ describe("the panel's state", () => {
     expect(endsInPanel("empty")).toBe(false);
     expect(endsInPanel("live")).toBe(false);
     expect(endsInPanel(null)).toBe(false);
+  });
+});
+
+describe("what That's me sends for a profile already confirmed", () => {
+  const heard = profileSlotsOf({ business: "Juniper Print Shop", team: "two" });
+  const confirmed = {
+    work: "Juniper Print Shop",
+    customers: "",
+    team: "three",
+    time: "",
+    tools: "",
+  };
+  const shown = confirmedSlotsOf(
+    { business: "Juniper Print Shop", team: "two" },
+    confirmed,
+  );
+
+  function withValue(key: string, value: string) {
+    return shown.map((slot) => (slot.key === key ? { ...slot, value } : slot));
+  }
+
+  it("shows the confirmed value in place of what Otto heard", () => {
+    expect(shown.find((slot) => slot.key === "team")?.value).toBe("three");
+  });
+
+  it("keeps what Otto heard for a row the confirmation does not name", () => {
+    const slots = confirmedSlotsOf({ business: "Juniper Print Shop" }, {});
+    expect(slots[0].value).toBe("Juniper Print Shop");
+  });
+
+  it("sends nothing when no row changed since the last confirmation", () => {
+    expect(profileEditsOf({ heard, shown, edited: shown })).toBeNull();
+  });
+
+  it("sends every difference from what Otto heard, and the rows, after a further edit", () => {
+    const edited = withValue("tools", "Square");
+
+    expect(profileEditsOf({ heard, shown, edited })).toEqual({
+      corrections:
+        "Not right: Who you work with: two\nAlso: Who you work with: three\nAlso: Your tools: Square",
+      profile: { ...confirmed, tools: "Square" },
+    });
+  });
+
+  it("matches rows by slot, whatever order or subset is edited", () => {
+    const edited = [
+      { key: "team" as const, label: "Who you work with", value: "four" },
+    ];
+
+    expect(profileCorrections(heard, edited)).toBe(
+      "Not right: Who you work with: two\nAlso: Who you work with: four",
+    );
   });
 });

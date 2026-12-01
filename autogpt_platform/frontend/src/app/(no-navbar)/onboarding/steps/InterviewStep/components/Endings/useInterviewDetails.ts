@@ -35,8 +35,13 @@ export function useInterviewDetails({ sessionId, turns, isTurnRunning }: Args) {
     },
   });
   const isFailed = query.isError || (!!query.data && query.data.status !== 200);
+  const read = query.data?.status === 200 ? query.data.data : null;
   return {
-    data: query.data?.status === 200 ? (query.data.data.details ?? null) : null,
+    data: read?.details ?? null,
+    // The rows the person confirmed for the interview's take, and how many
+    // more times they may put it right.
+    confirmed: read?.confirmed_profile ?? null,
+    correctionsLeft: read?.corrections_left ?? 0,
     // A read of the interview as it now stands has answered, with what it
     // heard or with nothing.
     hasRead: query.isSuccess && !query.isPlaceholderData && !query.isFetching,

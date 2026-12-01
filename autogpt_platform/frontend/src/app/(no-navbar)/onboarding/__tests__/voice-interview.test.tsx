@@ -3623,6 +3623,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     expect(JSON.parse(finishBodies[0])).toEqual({
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
+      profile: expect.objectContaining({ team: "just me" }),
     });
   });
 
@@ -3694,10 +3695,11 @@ describe("onboarding interview by voice: the ending screens", () => {
     await expectPlanStep();
     const corrections =
       "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me";
+    const profile = expect.objectContaining({ team: "just me" });
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
-      { corrections },
-      { corrections },
-      { corrections },
+      { corrections, profile },
+      { corrections, profile },
+      { corrections, profile },
     ]);
   });
 
@@ -3817,6 +3819,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     expect(JSON.parse(finishBodies[0])).toEqual({
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
+      profile: expect.objectContaining({ team: "just me" }),
     });
   });
 
@@ -4230,7 +4233,7 @@ describe("onboarding interview by voice: starting over", () => {
   });
 
   it.each([["02-profile-card", "Here's what Otto has", "QuickBooks"]])(
-    "returns to a handed-off %s call read-only, and Continue leads on with no finish",
+    "returns to a handed-off %s call with no corrections left read-only, and Continue leads on with no finish",
     async (ending, heading, shown) => {
       returnsToTakenCall({ ending, details: DETAILS, first_task: FIRST_TASK });
       render(<OnboardingPage />);
@@ -4394,6 +4397,7 @@ describe("onboarding interview by voice: the call's progress", () => {
       expect(JSON.parse(finishBodies[0])).toEqual({
         corrections:
           "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
+        profile: expect.objectContaining({ team: "just me" }),
       });
     });
 
@@ -4603,4 +4607,140 @@ describe("onboarding interview by voice: the call's progress", () => {
       ).toHaveLength(1);
     });
   });
+});
+
+describe("onboarding interview by voice: back to a profile already confirmed", () => {
+  const DETAILS: InterviewDetails = {
+    business: "Fernbrook Gardens",
+    role: "owner",
+    team: "a crew of six",
+    time_sinks: ["quotes"],
+    tools: ["QuickBooks"],
+    topics: ["work", "team"],
+  };
+  const CONFIRMED = {
+    work: "Fernbrook Gardens, owner",
+    customers: "",
+    team: "just me",
+    time: "quotes",
+    tools: "QuickBooks",
+  };
+
+  // The person comes back to a call that took their interview, whose rows
+  // they confirmed with a change.
+  function returnsConfirmed(correctionsLeft: number) {
+    latestCall = callRecord({
+      interview: "taken",
+      ending: "02-profile-card",
+      details: DETAILS,
+      confirmed_profile: CONFIRMED,
+      corrections_left: correctionsLeft,
+    });
+    callStates[CALL_ID] = [latestCall];
+  }
+
+  function profile() {
+    return screen.getByRole("region", { name: "Your profile" });
+  }
+
+  it("shows the confirmed rows as Is this you? beside the call while corrections are left", async () => {
+    setScreenWidth(DESKTOP_WIDTH);
+    returnsConfirmed(2);
+    render(<OnboardingPage />);
+
+    await waitFor(() =>
+      expect(within(profile()).getByText("Is this you?")).toBeDefined(),
+    );
+    expect(within(profile()).getByText("just me")).toBeDefined();
+    expect(within(profile()).queryByText("a crew of six")).toBeNull();
+    expect(
+      within(profile()).getByRole("button", { name: "Edit who you work with" }),
+    ).toBeDefined();
+  });
+
+  it("leads on from That's me with no finish when nothing changed", async () => {
+    setScreenWidth(DESKTOP_WIDTH);
+    returnsConfirmed(2);
+    render(<OnboardingPage />);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishes).toEqual([]);
+  });
+
+  it("shows the confirmed rows on the card on a phone, and sends a further edit from what Otto heard", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    returnsConfirmed(1);
+    const user = userEvent.setup();
+    render(<OnboardingPage />);
+
+    await screen.findByText("Is this you?");
+    expect(screen.getByText("just me")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Edit your tools" }));
+    const tools = screen.getByRole("textbox", { name: "Your tools" });
+    await user.clear(tools);
+    await user.type(tools, "QuickBooks, Square");
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishes).toEqual([CALL_ID]);
+    expect(JSON.parse(finishBodies[0])).toEqual({
+      corrections:
+        "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me\nNot right: Your tools: QuickBooks\nAlso: Your tools: QuickBooks, Square",
+      profile: { ...CONFIRMED, tools: "QuickBooks, Square" },
+    });
+  });
+
+  it("keeps the edits when a second correction fails, and offers the way on without them", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    returnsConfirmed(1);
+    server.use(
+      http.post(`${VOICE}/:callId/finish`, ({ params }) => {
+        finishes.push(String(params.callId));
+        return HttpResponse.json({ detail: "down" }, { status: 500 });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<OnboardingPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit your tools" }),
+    );
+    const tools = screen.getByRole("textbox", { name: "Your tools" });
+    await user.clear(tools);
+    await user.type(tools, "Square{Enter}");
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    expect(await screen.findByRole("alert")).toBeDefined();
+    expect(screen.getByText("Square")).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Continue without my changes" }),
+    );
+
+    await expectPlanStep();
+    expect(finishes).toEqual([CALL_ID]);
+  });
+
+  it.each([
+    ["beside the call", DESKTOP_WIDTH],
+    ["on a phone", PHONE_WIDTH],
+  ])(
+    "shows the confirmed rows read-only %s once no corrections are left",
+    async (_where, width) => {
+      setScreenWidth(width);
+      returnsConfirmed(0);
+      render(<OnboardingPage />);
+
+      const settled = await screen.findByRole("region", {
+        name: "Here's what Otto has",
+      });
+      expect(within(settled).getByText("just me")).toBeDefined();
+      expect(within(settled).queryByText("a crew of six")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
+      expect(screen.queryByRole("button", { name: "That's me" })).toBeNull();
+    },
+  );
 });

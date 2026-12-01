@@ -1295,9 +1295,16 @@ describe("onboarding interview: the ending screens", () => {
     await expectPlanStep();
     const corrections =
       "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me";
+    const profile = {
+      work: "Fernbrook Gardens",
+      customers: "",
+      team: "just me",
+      time: "",
+      tools: "",
+    };
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
-      { corrections },
-      { corrections },
+      { corrections, profile },
+      { corrections, profile },
     ]);
   });
 
@@ -1394,6 +1401,13 @@ describe("onboarding interview: the ending screens", () => {
       {
         corrections:
           "Not right: Your customers: local homeowners\nAlso: Your customers: garden centres",
+        profile: {
+          work: "Fernbrook Gardens",
+          customers: "garden centres",
+          team: "a crew of six",
+          time: "",
+          tools: "",
+        },
       },
     ]);
   });
@@ -1657,7 +1671,7 @@ describe("onboarding interview: starting over", () => {
   it.each([
     ["02-profile-card", "Here's what Otto has", "Fernbrook Gardens, owner"],
   ])(
-    "returns to a handed-off %s interview read-only, and goes on with Continue sending nothing again",
+    "returns to a handed-off %s interview with no corrections left read-only, and goes on with Continue sending nothing again",
     async (arm, heading, shown) => {
       returnsClosed("handed_off");
       serverInterview = { ...serverInterview, ending: arm };
@@ -2204,7 +2218,16 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
 
     await expectPlanStep();
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
-      { corrections: "Also: Your tools: QuickBooks" },
+      {
+        corrections: "Also: Your tools: QuickBooks",
+        profile: {
+          work: "Juniper Print Shop",
+          customers: "",
+          team: "two partners",
+          time: "",
+          tools: "QuickBooks",
+        },
+      },
     ]);
   });
 
@@ -2271,7 +2294,7 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     await expectPlanStep();
   });
 
-  it("shows a handed-off interview's rows read-only beside the chat", async () => {
+  it("shows a handed-off interview with no corrections left read-only beside the chat", async () => {
     returnsClosed("handed_off");
     server.use(
       getGetOnboardingInterviewDetailsMockHandler200({
@@ -2704,5 +2727,171 @@ describe("onboarding interview: replies in the chat", () => {
     const chat = screen.getByRole("region", { name: "Interview with Otto" });
     expect(await within(chat).findByText(/What do you sell\?/)).toBeDefined();
     expect(chat.querySelector("img")).toBeNull();
+  });
+});
+
+describe("onboarding interview: back to a profile already confirmed", () => {
+  const CONFIRMED = {
+    work: "Juniper Print Shop",
+    customers: "",
+    team: "three partners",
+    time: "",
+    tools: "",
+  };
+
+  // The person comes back to an interview handed off before, whose rows
+  // they confirmed with a change.
+  function returnsConfirmed(correctionsLeft: number) {
+    returnsClosed("handed_off");
+    serverInterview = { ...serverInterview, ending: "02-profile-card" };
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: CLOSING_DETAILS,
+        confirmed_profile: CONFIRMED,
+        corrections_left: correctionsLeft,
+      }),
+    );
+  }
+
+  function panel() {
+    return screen.getByRole("region", { name: "Your profile" });
+  }
+
+  it("shows the confirmed rows as Is this you? beside the chat while corrections are left", async () => {
+    returnsConfirmed(2);
+
+    render(<OnboardingPage />);
+
+    await screen.findByText("Is this you?");
+    expect(within(panel()).getByText("three partners")).toBeDefined();
+    expect(within(panel()).queryByText("two partners")).toBeNull();
+    expect(
+      within(panel()).getByRole("button", { name: "Edit who you work with" }),
+    ).toBeDefined();
+    expect(
+      within(panel()).getByRole("button", { name: "Add your tools" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Here's what Otto has")).toBeNull();
+  });
+
+  it("goes on with That's me and sends nothing when nothing changed", async () => {
+    returnsConfirmed(2);
+
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishBodies).toEqual([""]);
+  });
+
+  it("sends a second edit as the whole difference from what Otto heard, with the rows", async () => {
+    returnsConfirmed(2);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      "QuickBooks{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
+      {
+        corrections:
+          "Not right: Who you work with: two partners\nAlso: Who you work with: three partners\nAlso: Your tools: QuickBooks",
+        profile: { ...CONFIRMED, tools: "QuickBooks" },
+      },
+    ]);
+  });
+
+  it("keeps the edits when a second correction fails, and offers the way on without them", async () => {
+    returnsConfirmed(1);
+    finishAnswers = [{ status: 500, body: { detail: "down" } }];
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your tools" }),
+      "QuickBooks{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    expect(await within(panel()).findByRole("alert")).toBeDefined();
+    expect(within(panel()).getByText("QuickBooks")).toBeDefined();
+    await user.click(
+      within(panel()).getByRole("button", {
+        name: "Continue without my changes",
+      }),
+    );
+
+    await expectPlanStep();
+    expect(finishBodies.at(-1)).toBe("");
+  });
+
+  it("shows the confirmed rows read-only beside the chat once no corrections are left", async () => {
+    returnsConfirmed(0);
+
+    render(<OnboardingPage />);
+
+    const settled = await screen.findByRole("region", {
+      name: "Here's what Otto has",
+    });
+    expect(within(settled).getByText("three partners")).toBeDefined();
+    expect(within(settled).queryByText("two partners")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Edit|Add) / })).toBeNull();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Continue" }));
+    await expectPlanStep();
+    expect(finishBodies).toEqual([""]);
+  });
+
+  it("shows the confirmed rows on the card on a phone, and sends a further edit from what Otto heard", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    returnsConfirmed(2);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await screen.findByText("Is this you?");
+    expect(screen.getByText("three partners")).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Edit who you work with" }),
+    );
+    const team = screen.getByRole("textbox", { name: "Who you work with" });
+    await user.clear(team);
+    await user.type(team, "three partners and a cousin");
+    await user.click(screen.getByRole("button", { name: "That's me" }));
+
+    await expectPlanStep();
+    expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
+      {
+        corrections:
+          "Not right: Who you work with: two partners\nAlso: Who you work with: three partners and a cousin",
+        profile: { ...CONFIRMED, team: "three partners and a cousin" },
+      },
+    ]);
+  });
+
+  it("shows the confirmed rows read-only on the card on a phone once no corrections are left", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    returnsConfirmed(0);
+
+    render(<OnboardingPage />);
+
+    const settled = await screen.findByRole("region", {
+      name: "Here's what Otto has",
+    });
+    expect(within(settled).getByText("three partners")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "That's me" })).toBeNull();
   });
 });

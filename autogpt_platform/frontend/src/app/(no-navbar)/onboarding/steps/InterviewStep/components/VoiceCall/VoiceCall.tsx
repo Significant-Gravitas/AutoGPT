@@ -19,6 +19,7 @@ import type { CallProgress } from "./helpers";
 import {
   callStatusCopy,
   finishingOf,
+  isReturnedEnding,
   isSettledEnding,
   turnsLeftCopy,
 } from "./helpers";
@@ -138,9 +139,18 @@ export function VoiceCall({ call, progress }: Props) {
             endReason={call.endReason}
             isLeaving={call.isLeaving}
             finishFailure={call.finishFailure}
-            endingData={{ details: call.details }}
+            endingData={{
+              details: call.details,
+              confirmed: isReturnedEnding(call.ending, call.isFreshEnding)
+                ? call.confirmedProfile
+                : null,
+            }}
             endsBeside={panel === "confirm"}
-            isSettled={isSettledEnding(call.ending, call.isFreshEnding)}
+            isSettled={isSettledEnding(
+              call.ending,
+              call.isFreshEnding,
+              call.correctionsLeft,
+            )}
             startOver={
               <StartOver
                 canCall
@@ -152,7 +162,7 @@ export function VoiceCall({ call, progress }: Props) {
                 onTypeInstead={call.startOverByTyping}
               />
             }
-            onConfirm={(corrections) => void call.meetTeam(corrections)}
+            onConfirm={(edits) => void call.meetTeam(edits)}
             onLeaveWithoutChanges={leaveWithoutChanges}
             onMeetTeam={() => void call.meetTeam()}
             onRetry={() => void call.retryFinish()}
@@ -227,9 +237,14 @@ export function VoiceCall({ call, progress }: Props) {
             <SidePanel
               state={panel}
               details={call.details}
+              confirmed={
+                isReturnedEnding(call.ending, call.isFreshEnding)
+                  ? call.confirmedProfile
+                  : null
+              }
               readAt={call.detailsReadAt}
               isLeaving={call.isLeaving}
-              onConfirm={(corrections) => void call.meetTeam(corrections)}
+              onConfirm={(edits) => void call.meetTeam(edits)}
               footer={
                 <PanelFailure
                   failure={call.finishFailure}

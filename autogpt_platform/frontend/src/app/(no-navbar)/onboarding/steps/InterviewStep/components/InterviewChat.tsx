@@ -12,7 +12,11 @@ import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
 import { CoverageMeter } from "./Endings/components/CoverageMeter";
 import { type EndingData, InterviewEnding } from "./Endings/InterviewEnding";
-import { type EndingArm, ENDING_NAMES } from "./Endings/helpers";
+import {
+  type EndingArm,
+  ENDING_NAMES,
+  type ProfileEdits,
+} from "./Endings/helpers";
 
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
@@ -45,7 +49,7 @@ interface Props {
   endsBeside?: boolean;
   onSend: (message: string) => Promise<void>;
   onStop: () => void;
-  onFinish: (corrections?: string | null) => Promise<void>;
+  onFinish: (edits?: ProfileEdits | null) => Promise<void>;
   // The ending's edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
 }
@@ -150,7 +154,7 @@ export function InterviewChat({
                 isTesterPick={ending.isTesterPick && !endsBeside}
                 isSettled={ending.isSettled}
                 startOver={startOver}
-                onConfirm={(corrections) => void onFinish(corrections)}
+                onConfirm={(edits) => void onFinish(edits)}
                 onLeaveWithoutChanges={
                   endsBeside ? undefined : onLeaveWithoutChanges
                 }

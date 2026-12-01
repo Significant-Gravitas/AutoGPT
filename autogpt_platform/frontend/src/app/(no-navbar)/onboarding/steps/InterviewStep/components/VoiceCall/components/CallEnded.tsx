@@ -8,6 +8,7 @@ import {
   type EndingData,
   InterviewEnding,
 } from "../../Endings/InterviewEnding";
+import type { ProfileEdits } from "../../Endings/helpers";
 import { savedBeforeCopy } from "../earlierTake";
 import { type CallEnding, endedCopy } from "../helpers";
 import { CallInsufficient } from "./CallInsufficient";
@@ -21,11 +22,12 @@ interface Props {
   // The profile to confirm, its button and any failure of it, are in the
   // panel beside the call: only the way to start over stays here.
   endsBeside: boolean;
-  // The step opened on a call already over: the ending asks nothing again.
+  // The step opened on a call already over that can be put right no more:
+  // the ending asks nothing again.
   isSettled: boolean;
   // The way to do the interview over, under a call that took it.
   startOver: ReactNode;
-  onConfirm: (corrections: string | null) => void;
+  onConfirm: (edits: ProfileEdits | null) => void;
   // The ending's edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
   onMeetTeam: () => void;

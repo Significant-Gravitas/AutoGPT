@@ -5,8 +5,9 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
 import {
+  type ProfileEdits,
   type ProfileRow,
-  profileCorrections,
+  profileEditsOf,
   rowActionId,
 } from "../../helpers";
 import { useEditableRows } from "../../useEditableRows";
@@ -15,8 +16,11 @@ import { SlotRow } from "./components/SlotRow";
 
 interface Props {
   slots: ProfileRow[];
+  // What Otto heard, when the slots shown are the ones the person confirmed
+  // since.
+  heard?: ProfileRow[];
   isLeaving: boolean;
-  onConfirm: (corrections: string | null) => void;
+  onConfirm: (edits: ProfileEdits | null) => void;
   // A failed finish, and the way on without the edits, by the button.
   footer?: ReactNode;
 }
@@ -25,6 +29,7 @@ interface Props {
 // added to, and "That's me" goes on with the corrections.
 export function ProfilePanelConfirm({
   slots,
+  heard = slots,
   isLeaving,
   onConfirm,
   footer,
@@ -42,7 +47,9 @@ export function ProfilePanelConfirm({
             className="w-full"
             loading={isLeaving}
             disabled={isLeaving}
-            onClick={() => onConfirm(profileCorrections(slots, edited))}
+            onClick={() =>
+              onConfirm(profileEditsOf({ heard, shown: slots, edited }))
+            }
           >
             That&apos;s me
           </Button>

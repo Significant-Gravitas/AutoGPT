@@ -1,10 +1,13 @@
 "use client";
 
+import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedProfile";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 import type { ReactNode } from "react";
 import {
+  confirmedRowsOf,
+  confirmedSlotsOf,
   type PanelState,
-  profileRowsOf,
+  type ProfileEdits,
   profileSlotsOf,
   settledViewOf,
 } from "../helpers";
@@ -15,9 +18,12 @@ import { SettledEnding } from "./SettledEnding";
 interface Props {
   state: PanelState;
   details: InterviewDetails | null;
+  // The rows the person confirmed for a take already handed off, shown in
+  // place of what Otto heard.
+  confirmed?: ConfirmedProfile | null;
   readAt: number | null;
   isLeaving: boolean;
-  onConfirm: (corrections: string | null) => void;
+  onConfirm: (edits: ProfileEdits | null) => void;
   // By the panel's button: a failed finish and the way on without the
   // edits.
   footer?: ReactNode;
@@ -28,6 +34,7 @@ interface Props {
 export function SidePanel({
   state,
   details,
+  confirmed = null,
   readAt,
   isLeaving,
   onConfirm,
@@ -37,10 +44,11 @@ export function SidePanel({
   if (state === "confirm") {
     return (
       <ProfilePanelConfirm
-        key={profileRowsOf(details)
+        key={confirmedRowsOf(details, confirmed)
           .map((row) => `${row.key}:${row.value}`)
           .join("|")}
-        slots={slots}
+        slots={confirmedSlotsOf(details, confirmed)}
+        heard={slots}
         isLeaving={isLeaving}
         onConfirm={onConfirm}
         footer={footer}
@@ -48,7 +56,9 @@ export function SidePanel({
     );
   }
   const settled =
-    state === "settled" ? settledViewOf("02-profile-card", details) : null;
+    state === "settled"
+      ? settledViewOf("02-profile-card", details, confirmed)
+      : null;
   if (settled) {
     return (
       <div className="flex flex-col gap-2">

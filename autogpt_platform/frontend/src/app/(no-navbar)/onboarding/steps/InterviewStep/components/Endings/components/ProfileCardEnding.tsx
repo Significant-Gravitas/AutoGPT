@@ -6,20 +6,29 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
-import { type ProfileRow, profileCorrections, rowActionId } from "../helpers";
+import {
+  type ProfileEdits,
+  type ProfileRow,
+  profileEditsOf,
+  rowActionId,
+} from "../helpers";
 import { useEditableRows } from "../useEditableRows";
 
 interface Props {
   rows: ProfileRow[];
+  // What Otto heard, when the rows shown are the ones the person confirmed
+  // since.
+  heard?: ProfileRow[];
   // Live, it fills in while the person talks, and has no button yet.
   isLive?: boolean;
   isLeaving?: boolean;
-  onConfirm?: (corrections: string | null) => void;
+  onConfirm?: (edits: ProfileEdits | null) => void;
 }
 
 // The person as the interview heard them; each row can be put right.
 export function ProfileCardEnding({
   rows,
+  heard = rows,
   isLive = false,
   isLeaving = false,
   onConfirm,
@@ -87,7 +96,9 @@ export function ProfileCardEnding({
           size="large"
           loading={isLeaving}
           disabled={isLeaving}
-          onClick={() => onConfirm(profileCorrections(rows, edited))}
+          onClick={() =>
+            onConfirm(profileEditsOf({ heard, shown: rows, edited }))
+          }
         >
           That&apos;s me
         </Button>
