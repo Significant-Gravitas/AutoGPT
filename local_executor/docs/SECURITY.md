@@ -288,10 +288,18 @@ released and unchanged. What that means for trust:
   can point the app at a feed of their own, and so replace the app: as
   they can by replacing the app's files, which the same account owns. An
   address must be https.
-- **Removing the app** signs this computer out: it asks each AutoGPT the
-  app was started for to end the sign-in, within 25 seconds for all of
-  them, and deletes the saved sign-in from the keychain whether or not an
-  answer came.
+- **Removing the app** ends the sign-in for each AutoGPT address the app
+  was started for: it reads what the keychain holds for that address,
+  asks the address to revoke it, within 25 seconds for all of them, and
+  deletes the keychain's entry whether or not an answer came. It goes by
+  a list the tray program adds to each time it starts
+  (`~/.autogpt-local-executor/tray/sign-ins.json`: the entry's name, the
+  address that revokes and the client ID, and no token), so a config file
+  that was moved, deleted or changed since changes nothing. The tokens are
+  sent only to the address the stored sign-in itself names: a list that
+  names another gets the entry deleted and nothing sent. The sign-in is
+  the account's one for that address on this computer, so an install the
+  command made, for the same account, is signed out of it too.
 
 ## Token Security
 

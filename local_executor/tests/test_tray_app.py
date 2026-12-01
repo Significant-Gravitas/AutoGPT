@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from autogpt_local_executor import install, local_state, packaged, supervise
+from autogpt_local_executor.auth import KeychainTokenStore
 from autogpt_local_executor.config import load_config
 from autogpt_local_executor.local_state import CONNECTED, DaemonState
 from autogpt_local_executor.tray import app, hooks, model, updates
@@ -1873,4 +1874,6 @@ def test_the_first_start_is_the_one_after_the_install_and_the_start_is_remembere
     assert app.main(ARGUMENTS) == 0
 
     assert starts == [True, False]
-    assert hooks.remembered(program.own) == [ARGUMENTS]
+    # Where the sign-in for that address is kept, for the app's removal.
+    config = load_config(overrides={"platform_url": ARGUMENTS[1]})
+    assert hooks.remembered(program.own) == [KeychainTokenStore(config).kept()]

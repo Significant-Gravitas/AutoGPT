@@ -9,17 +9,28 @@ import json
 import logging
 import subprocess
 import sys
-from collections.abc import Sequence
+import threading
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
-from autogpt_local_executor import auth, install, local_state, packaged
-from autogpt_local_executor.config import load_config
+from autogpt_local_executor import auth, install, local_state
+from autogpt_local_executor.auth import KeptSignIn, KeychainTokenStore
+from autogpt_local_executor.config import ShimConfig, load_config
 from autogpt_local_executor.tray import app, hooks, windows
 
-PREVIEW = ["--platform-url", "https://preview.autogpt.example.test"]
+PREVIEW = "https://preview.autogpt.example.test"
+
+
+def _config(address: str | None = None, **more: Any) -> ShimConfig:
+    return load_config(overrides={"platform_url": address, **more} if address else more)
+
+
+def _kept(address: str | None = None) -> KeptSignIn:
+    return KeychainTokenStore(_config(address)).kept()
 
 
 @pytest.fixture
@@ -184,157 +195,370 @@ def test_the_updaters_word_is_taken_out_of_the_environment() -> None:
     assert hooks.take_restarted(environ) is False
 
 
-# ── Which platforms the app was used for ─────────────────────────────────────
+# ── Which sign-ins the app was used with ─────────────────────────────────────
 
 
-def test_the_options_of_each_start_are_remembered_once(own: Path) -> None:
-    hooks.remember(own, [])
-    hooks.remember(own, PREVIEW)
-    hooks.remember(own, [])
+def test_each_start_writes_down_where_its_sign_in_is_kept_and_revoked(own: Path) -> None:
+    """In the token store's own words, so that what removal goes by is
+    what a sign-in is stored under."""
+    hooks.remember(own, _config())
+    hooks.remember(own, _config(PREVIEW))
+    hooks.remember(own, _config())
 
-    assert hooks.remembered(own) == [PREVIEW, []]
+    default, preview = hooks.remembered(own)
+    assert [default, preview] == [_kept(), _kept(PREVIEW)]
+    assert preview.service == auth.KEYCHAIN_SERVICE
+    assert preview.entry == KeychainTokenStore(_config(PREVIEW))._record_key != default.entry
+    assert preview.revoke_url == auth.CredentialScope.from_config(_config(PREVIEW)).revoke_url
+    assert preview.revoke_url == f"{PREVIEW}/api/oauth/revoke"
+    assert preview.client_id == _config(PREVIEW).oauth_client_id
 
 
-def test_only_so_many_are_remembered(own: Path) -> None:
-    for number in range(hooks.MOST_REMEMBERED + 3):
-        hooks.remember(own, ["--platform-url", f"https://p{number}.example.test"])
+def test_every_address_is_kept_however_many(own: Path) -> None:
+    """One that was left out would be a sign-in that removal leaves in the
+    keychain. (The list was once cut to its newest eight.)"""
+    addresses = [f"https://p{number}.example.test" for number in range(40)]
+    for address in addresses:
+        hooks.remember(own, _config(address))
 
-    kept = hooks.remembered(own)
-    assert len(kept) == hooks.MOST_REMEMBERED
-    assert kept[-1] == ["--platform-url", f"https://p{hooks.MOST_REMEMBERED + 2}.example.test"]
+    assert hooks.remembered(own) == [_kept(address) for address in addresses]
 
 
-@pytest.mark.parametrize("held", [b"", b"{", b'{"a": 1}', b'[["ok"], "no", [1], null]'])
+def test_a_list_that_cant_be_written_is_said_in_the_log(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def full(_path: Path, _data: bytes) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(local_state, "write_file", full)
+
+    hooks.remember(own, _config(PREVIEW))
+
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert "could not be written down for the app's removal" in caplog.text
+    assert "No space left on device" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        b"",
+        b"{",
+        b'{"a": 1}',
+        b'[["--platform-url", "https://p.example.test"]]',
+        b'[{"service": "s", "entry": "e", "revoke_url": 1, "client_id": "c"}, "no", null]',
+    ],
+)
 def test_a_file_that_is_not_the_list_is_read_as_what_it_holds_of_one(
     own: Path, held: bytes
 ) -> None:
     own.mkdir(parents=True)
-    (own / hooks.STARTED_WITH).write_bytes(held)
+    whole = asdict(_kept(PREVIEW))
+    (own / hooks.SIGN_INS).write_bytes(held)
+    assert hooks.remembered(own) == []
 
-    assert hooks.remembered(own) == ([["ok"]] if b"ok" in held else [])
-
-
-def test_the_options_name_a_config_file_and_a_platform() -> None:
-    assert hooks.settings([]) == (None, {})
-    assert hooks.settings(
-        [*PREVIEW, "--config", "C:\\c.toml", "--platform-oauth-url", "https://a.example.test"]
-    ) == (
-        Path("C:\\c.toml"),
-        {
-            "platform_url": "https://preview.autogpt.example.test",
-            "platform_oauth_url": "https://a.example.test",
-        },
-    )
+    (own / hooks.SIGN_INS).write_bytes(json.dumps([{"entry": "alone"}, whole, 7]).encode())
+    assert hooks.remembered(own) == [_kept(PREVIEW)]
 
 
 # ── Removal ──────────────────────────────────────────────────────────────────
 
 
-class _Ran:
-    def __init__(self, failure: Exception | None = None) -> None:
-        self.commands: list[list[str]] = []
-        self.options: list[dict[str, Any]] = []
-        self.failure = failure
+class _Keychain:
+    """Stands in for the keychain: what it holds, and what was asked of it."""
 
-    def __call__(self, command: list[str], **options: Any) -> Any:
-        self.commands.append(command)
-        self.options.append(options)
-        if self.failure is not None:
-            raise self.failure
-        return subprocess.CompletedProcess(command, 0)
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.held: dict[tuple[str, str], str] = {}
+        self.deleted: list[tuple[str, str]] = []
+        monkeypatch.setattr(auth.keyring, "get_password", self._get)
+        monkeypatch.setattr(auth.keyring, "delete_password", self._delete)
+
+    def sign_in(self, config: ShimConfig, access: str = "access", refresh: str = "refresh") -> None:
+        store = KeychainTokenStore(config)
+        self.held[(auth.KEYCHAIN_SERVICE, store._record_key)] = store._record(access, refresh)
+
+    def _get(self, service: str, name: str) -> str | None:
+        return self.held.get((service, name))
+
+    def _delete(self, service: str, name: str) -> None:
+        self.deleted.append((service, name))
+        self.held.pop((service, name), None)
 
 
-def test_removal_signs_out_each_platform_the_app_was_started_for() -> None:
-    ran, forgotten = _Ran(), []
+class _AutoGPT:
+    """Stands in for the addresses AutoGPT is asked at: what was posted
+    where, and how each answers."""
 
-    hooks.sign_out([[], PREVIEW, []], run=ran, forget=forgotten.append)
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.posted: list[tuple[str, dict[str, str]]] = []
+        self.status = 200
+        self.fails: Exception | None = None
+        self.holds = threading.Event()
+        self.holds.set()
+        autogpt = self
 
-    shim = packaged.shim_command()
-    assert ran.commands == [[*shim, "revoke"], [*shim, *PREVIEW, "revoke"]]
-    assert forgotten == [[], PREVIEW]
-    for options in ran.options:
-        # No window, no terminal, and an end.
-        assert options["creationflags"] == hooks.NO_WINDOW
-        assert options["stdin"] == subprocess.DEVNULL
-        assert 0 < options["timeout"] <= hooks.SIGN_OUT_SECONDS
+        class Client:
+            def __init__(self, **options: Any) -> None:
+                self.options = options
+
+            def __enter__(self) -> Client:
+                return self
+
+            def __exit__(self, *_error: object) -> None:
+                return None
+
+            def post(self, url: str, *, json: dict[str, str]) -> httpx.Response:
+                autogpt.posted.append((url, json))
+                autogpt.holds.wait(30)
+                if autogpt.fails is not None:
+                    raise autogpt.fails
+                return httpx.Response(autogpt.status, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(auth.httpx, "Client", Client)
+
+
+@pytest.fixture
+def no_lock_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stored sign-in's turn is taken in a folder of the test's own."""
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+
+
+def test_ending_a_kept_sign_in_asks_autogpt_and_then_deletes_it(
+    monkeypatch: pytest.MonkeyPatch, no_lock_files: None
+) -> None:
+    """As `autogpt-shim revoke` does it, with no configuration loaded:
+    both tokens, to the address the sign-in was made with."""
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    keychain.sign_in(_config())
+
+    assert auth.end_kept_sign_in(_kept(PREVIEW), seconds=5) == "revoked"
+
+    address = f"{PREVIEW}/api/oauth/revoke"
+    assert autogpt.posted == [
+        (address, auth._revocation("the-access-token", "access_token", "autogpt-local-executor")),
+        (address, auth._revocation("the-refresh-token", "refresh_token", "autogpt-local-executor")),
+    ]
+    assert autogpt.posted[0][1]["client_secret"] == ""
+    # That address's record, and no other's.
+    assert keychain.deleted == [(auth.KEYCHAIN_SERVICE, _kept(PREVIEW).entry)]
+    assert list(keychain.held) == [(auth.KEYCHAIN_SERVICE, _kept().entry)]
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [subprocess.TimeoutExpired(["revoke"], 25), OSError("no such program")],
+    ("how", "logged"),
+    [
+        ("refuses", "AutoGPT was not asked to end a sign-in: HTTPStatusError"),
+        ("is not reached", "AutoGPT was not asked to end a sign-in: ConnectError"),
+        ("gives no answer", "AutoGPT gave no answer in time"),
+        ("has no time left", "No time left to ask AutoGPT to end a sign-in"),
+    ],
 )
-def test_a_sign_in_is_deleted_whether_or_not_autogpt_was_reached(
-    failure: Exception, caplog: pytest.LogCaptureFixture
+def test_a_kept_sign_in_is_deleted_whether_or_not_autogpt_answered(
+    how: str,
+    logged: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_lock_files: None,
 ) -> None:
     """Left in the keychain, it would outlive the app: nothing on the
     computer would show it, and nothing would ever delete it."""
-    forgotten: list[Sequence[str]] = []
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    seconds = 5.0
+    if how == "refuses":
+        autogpt.status = 503
+    elif how == "is not reached":
+        autogpt.fails = httpx.ConnectError("no route to the-access-token")
+    elif how == "gives no answer":
+        autogpt.holds.clear()
+        seconds = 0.05
+    else:
+        seconds = 0.0
 
-    hooks.sign_out([PREVIEW], run=_Ran(failure), forget=forgotten.append)
+    try:
+        assert auth.end_kept_sign_in(_kept(PREVIEW), seconds=seconds) == "deleted"
+    finally:
+        autogpt.holds.set()
 
-    assert forgotten == [PREVIEW]
-    assert "AutoGPT was not asked to end a sign-in" in caplog.text
+    assert keychain.deleted == [(auth.KEYCHAIN_SERVICE, _kept(PREVIEW).entry)]
+    assert keychain.held == {}
+    assert logged in caplog.text
+    assert bool(autogpt.posted) is (how != "has no time left")
+    # Nothing of the sign-in itself is written to the log.
+    assert "the-access-token" not in caplog.text and "the-refresh-token" not in caplog.text
+
+
+def test_with_no_sign_in_kept_nothing_is_sent_and_nothing_deleted(
+    monkeypatch: pytest.MonkeyPatch, no_lock_files: None
+) -> None:
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+
+    assert auth.end_kept_sign_in(_kept(PREVIEW), seconds=5) == "none"
+    assert autogpt.posted == [] and keychain.deleted == []
+
+
+@pytest.mark.parametrize("what", ["another address", "another client", "no sign-in at all"])
+def test_tokens_go_only_to_the_address_the_stored_sign_in_names(
+    what: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_lock_files: None,
+) -> None:
+    """The entry binds a sign-in to the deployment it was made with. A
+    note of where to revoke that says otherwise is not followed: the entry
+    is deleted, and nothing is sent anywhere."""
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    written = asdict(_kept(PREVIEW))
+    if what == "another address":
+        written["revoke_url"] = "https://elsewhere.example.test/api/oauth/revoke"
+    elif what == "another client":
+        written["client_id"] = "another-app"
+    else:
+        keychain.held[(written["service"], written["entry"])] = "not a record"
+
+    assert auth.end_kept_sign_in(KeptSignIn(**written), seconds=5) == "deleted"
+
+    assert autogpt.posted == []
+    assert keychain.deleted == [(auth.KEYCHAIN_SERVICE, _kept(PREVIEW).entry)]
+    assert "the-access-token" not in caplog.text
+
+
+def test_a_keychain_that_cant_be_read_is_still_asked_to_delete(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, no_lock_files: None
+) -> None:
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+
+    def locked(_service: str, _name: str) -> str:
+        raise RuntimeError("the keychain is locked")
+
+    monkeypatch.setattr(auth.keyring, "get_password", locked)
+
+    assert auth.end_kept_sign_in(_kept(PREVIEW), seconds=5) == "deleted"
+    assert autogpt.posted == []
+    assert keychain.deleted == [(auth.KEYCHAIN_SERVICE, _kept(PREVIEW).entry)]
+    assert "A kept sign-in could not be read: RuntimeError" in caplog.text
+
+
+def test_the_sign_out_and_the_removal_send_autogpt_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_lock_files: None
+) -> None:
+    """`autogpt-shim revoke` and the app's removal: one description of
+    what a revocation is, which neither can come to differ from."""
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    keychain.sign_in(_config(PREVIEW), "a", "r")
+    by_the_command: list[tuple[str, dict[str, str]]] = []
+
+    class AsyncClient:
+        async def __aenter__(self) -> AsyncClient:
+            return self
+
+        async def __aexit__(self, *_error: object) -> None:
+            return None
+
+        async def post(self, url: str, *, json: dict[str, str]) -> httpx.Response:
+            by_the_command.append((url, json))
+            return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(auth.httpx, "AsyncClient", AsyncClient)
+    monkeypatch.setattr(auth.keyring, "set_password", lambda *_given: None)
+    import asyncio
+
+    config = _config(PREVIEW)
+    assert asyncio.run(auth.OAuthFlow(config, KeychainTokenStore(config)).revoke_tokens()) is True
+    keychain.sign_in(_config(PREVIEW), "a", "r")
+
+    assert auth.end_kept_sign_in(_kept(PREVIEW), seconds=5) == "revoked"
+
+    assert autogpt.posted == by_the_command and len(by_the_command) == 2
+
+
+def test_removal_ends_the_sign_in_though_its_config_file_is_gone(
+    own: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app was started with a config file that named the address, and
+    the file was deleted before the app was removed: nothing is loaded at
+    removal, so nothing is missed. (The sign-in used to be left in the
+    keychain, and AutoGPT never asked.)"""
+    file = tmp_path / "preview.toml"
+    file.write_text(f'platform_url = "{PREVIEW}"\n', encoding="utf-8")
+    config = load_config(config_path=file)
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    keychain.sign_in(config, "the-access-token", "the-refresh-token")
+    hooks.remember(own, config)
+    file.unlink()
+
+    def never(*_given: Any, **_options: Any) -> Any:
+        raise AssertionError("a configuration was loaded")
+
+    monkeypatch.setattr("autogpt_local_executor.config.load_config", never)
+    monkeypatch.setattr(hooks, "_stop_starting_at_login", lambda: None)
+
+    hooks.remove_from_this_account()
+
+    assert [url for url, _body in autogpt.posted] == [f"{PREVIEW}/api/oauth/revoke"] * 2
+    assert keychain.held == {} and len(keychain.deleted) == 1
+
+
+def test_removal_ends_the_sign_in_of_each_address_the_app_was_started_for() -> None:
+    ended: list[tuple[KeptSignIn, float]] = []
+
+    def end(kept: KeptSignIn, *, seconds: float) -> str:
+        ended.append((kept, seconds))
+        return "revoked"
+
+    hooks.sign_out([_kept(), _kept(PREVIEW), _kept()], end=end)
+
+    assert [kept for kept, _seconds in ended] == [_kept(), _kept(PREVIEW)]
+    assert all(0 < seconds <= hooks.SIGN_OUT_SECONDS for _kept_one, seconds in ended)
 
 
 def test_the_sign_outs_share_the_time_velopack_allows() -> None:
     """Velopack ends a removal's hook after a minute, and what comes after
-    the sign-outs would not be done."""
+    the sign-outs would not be done. One that finds no time left is still
+    deleted from this computer, which is the callee's to do."""
     now = [0.0]
-    ran, forgotten = _Ran(), []
+    given: list[float] = []
 
-    def slow(command: list[str], **options: Any) -> Any:
+    def slow(_kept: KeptSignIn, *, seconds: float) -> str:
+        given.append(seconds)
         now[0] += 20.0
-        return ran(command, **options)
+        return "deleted"
 
     hooks.sign_out(
-        [[], PREVIEW, ["--config", "other.toml"]],
+        [_kept(), _kept(PREVIEW), _kept("https://third.example.test")],
         seconds=25.0,
-        run=slow,
-        forget=forgotten.append,
+        end=slow,
         clock=lambda: now[0],
     )
 
-    assert [options["timeout"] for options in ran.options] == [25.0, 5.0]
-    # The third is not asked of AutoGPT, and is deleted here all the same.
-    assert forgotten == [[], PREVIEW, ["--config", "other.toml"]]
+    assert given == [25.0, 5.0, 0.0]
 
 
 def test_a_sign_in_that_cant_be_deleted_doesnt_keep_the_next_from_it(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    forgotten: list[Sequence[str]] = []
+    ended: list[KeptSignIn] = []
 
-    def forget(options: Sequence[str]) -> None:
-        if not options:
-            raise RuntimeError("the keychain is locked")
-        forgotten.append(options)
+    def end(kept: KeptSignIn, *, seconds: float) -> str:
+        if kept == _kept():
+            raise RuntimeError("the keychain is locked, with the-access-token")
+        ended.append(kept)
+        return "deleted"
 
-    hooks.sign_out([[], PREVIEW], run=_Ran(), forget=forget)
+    hooks.sign_out([_kept(), _kept(PREVIEW)], end=end)
 
-    assert forgotten == [PREVIEW]
-    assert "could not be deleted from this computer: the keychain is locked" in caplog.text
-
-
-def test_deleting_a_sign_in_takes_that_platforms_record_and_no_other(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    deleted: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        auth.keyring, "delete_password", lambda service, name: deleted.append((service, name))
-    )
-
-    hooks.forget_sign_in(PREVIEW)
-
-    config = load_config(overrides={"platform_url": PREVIEW[1]})
-    assert deleted == [(auth.KEYCHAIN_SERVICE, auth.KeychainTokenStore(config)._record_key)]
-    assert deleted[0][1] != auth.KeychainTokenStore(load_config())._record_key
+    assert ended == [_kept(PREVIEW)]
+    assert "could not be deleted from this computer: RuntimeError" in caplog.text
+    assert "the-access-token" not in caplog.text
 
 
 def test_removal_takes_what_the_app_set_up_and_leaves_what_a_person_keeps(
     own: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = tmp_path / "own"
-    hooks.remember(own, PREVIEW)
+    hooks.remember(own, _config(PREVIEW))
     state = folder / "state" / "0123456789abcdef"
     local_state.pause(state)
     local_state.write_file(state / "tray.json", b'{"computer_use": true}')
@@ -344,12 +568,12 @@ def test_removal_takes_what_the_app_set_up_and_leaves_what_a_person_keeps(
         file.write_text("a person's", encoding="utf-8")
     done: list[Any] = []
     monkeypatch.setattr(hooks, "_stop_starting_at_login", lambda: done.append("login"))
-    monkeypatch.setattr(hooks, "sign_out", lambda started_with: done.append(started_with))
+    monkeypatch.setattr(hooks, "sign_out", lambda signed_in: done.append(signed_in))
 
     hooks.remove_from_this_account()
 
-    # The default platform, and each one the app was started for.
-    assert done == ["login", [[], PREVIEW]]
+    # Each address the app was started for, and no other.
+    assert done == ["login", [_kept(PREVIEW)]]
     assert not own.exists() and not (folder / "state").exists()
     assert [file.read_text(encoding="utf-8") for file in kept] == ["a person's"] * 3
 
@@ -357,7 +581,7 @@ def test_removal_takes_what_the_app_set_up_and_leaves_what_a_person_keeps(
 def test_one_part_of_the_removal_failing_doesnt_stop_the_others(
     own: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    hooks.remember(own, PREVIEW)
+    hooks.remember(own, _config(PREVIEW))
     signed_out: list[Any] = []
 
     def no_registry() -> None:
@@ -368,7 +592,7 @@ def test_one_part_of_the_removal_failing_doesnt_stop_the_others(
 
     hooks.remove_from_this_account()
 
-    assert signed_out == [[[], PREVIEW]]
+    assert signed_out == [[_kept(PREVIEW)]]
     assert not own.exists()
     assert "A part of the removal could not be done" in caplog.text
 
@@ -414,11 +638,13 @@ def test_off_windows_there_is_no_entry_to_take_away() -> None:
 
 def test_the_note_and_the_list_are_written_for_their_owner_alone(own: Path) -> None:
     hooks.note_first_start(own)
-    hooks.remember(own, PREVIEW)
+    hooks.remember(own, _config(PREVIEW))
 
-    assert json.loads((own / hooks.STARTED_WITH).read_bytes()) == [PREVIEW]
+    assert json.loads((own / hooks.SIGN_INS).read_bytes()) == [asdict(_kept(PREVIEW))]
+    # Where it is kept and where it is ended, and nothing of the sign-in.
+    assert set(asdict(_kept(PREVIEW))) == {"service", "entry", "revoke_url", "client_id"}
     if sys.platform != "win32":
-        for name in (hooks.FIRST_START, hooks.STARTED_WITH):
+        for name in (hooks.FIRST_START, hooks.SIGN_INS):
             assert (own / name).stat().st_mode & 0o077 == 0
 
 

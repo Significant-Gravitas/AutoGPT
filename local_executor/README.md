@@ -198,13 +198,18 @@ trying.
 
 **To remove it**, use Windows' own list: Settings, Apps, Installed apps,
 **AutoGPT**, Uninstall. That stops the app and takes away its folder, its
-Start menu entry and its start-at-login entry. It signs this computer
-out: for each AutoGPT the app was started for, it asks that AutoGPT to end
-the sign-in, and deletes what this computer keeps of it whether or not an
-answer came. (With no network no answer comes, and AutoGPT goes on
-accepting that sign-in until it runs out: choose **Sign out** in the menu
-first to be sure.) It also clears what the app kept for itself, such as
-whether it was paused and whether computer use was on.
+Start menu entry and its start-at-login entry. It ends this computer's
+sign-in for each AutoGPT address the app was started for: it asks that
+address to end the sign-in, and deletes what this computer keeps of it
+whether or not an answer came. That is your account's one sign-in for
+that address on this computer, so an install the command made, which
+uses the same one, is signed out of that address too. A config file that
+named the address can be gone by then, or changed: the app wrote down
+where each sign-in is kept when it started. (With no network no answer
+comes, and AutoGPT goes on accepting that sign-in until it runs out:
+choose **Sign out** in the menu first to be sure.) It also clears what
+the app kept for itself, such as whether it was paused and whether
+computer use was on.
 
 It leaves these on purpose:
 

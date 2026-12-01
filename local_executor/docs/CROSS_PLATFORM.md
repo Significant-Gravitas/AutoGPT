@@ -331,6 +331,7 @@ when the tray program ends, however it ends (a job object).
 | One for an account | A lock file, `~/.autogpt-local-executor/tray/lock` | A second start exits 0. `--quit` asks the running one to quit, through a `stop` file beside the lock. |
 | Its daemon's logs | `%LOCALAPPDATA%\autogpt-local-executor\logs\shim.out.log` and `shim.err.log`, with its own `tray.log` | Task Scheduler keeps no output of a task's program; the tray program writes the daemon's to the files the other OSes' services use. A log past 5 MB is set aside as `<name>.1` when the tray program starts. |
 | What it shows | `~/.autogpt-local-executor/tray/status.json` | The icon, the tooltip and the menu as last drawn: what the build check reads on a desktop with nobody at it. |
+| The sign-ins it was started for | `~/.autogpt-local-executor/tray/sign-ins.json` | For each address the tray program was started for: the keychain entry its sign-in is kept in, the address that revokes it and the client ID, as the token store names them. No token. Added to at each start, and read when the app Setup installed is removed. |
 
 The tray program's menu and icon for each state are decided in
 `tray/model.py`, with no OS code, and what the program does in
@@ -358,7 +359,7 @@ when (`tray/updates.py`) and answers Velopack's own starts of it
 | While a daemon something else started runs (`autogpt-shim start` in a terminal) | Never by itself, at the start or later. The menu's entry asks first, in words that say the connection will be stopped; on yes that daemon is asked to stop (`stop`) and waited for, for 10 s | The tray program starts its own daemon after the update, as after any. |
 | How it goes in | The tray program hands the package to `Update.exe` and ends, once its daemon has ended and nothing else of the app is running from `%LOCALAPPDATA%\AutoGPTLocalPC` (waited for, for 15 s; with one still there nothing is handed over, and `tray.log` names it) | `Update.exe` ends every program it finds running from that folder (Velopack's `force_stop_package`), swaps `current\`, and starts the tray program with the options it had. |
 | What an update keeps | The sign-in (the keychain), the pause and the computer use switch (`~/.autogpt-local-executor/state/`), start at login (the registry), the logs and the config file | None of them is in the app's folder. |
-| Removal | Windows' list of installed apps, which runs `Update.exe --uninstall` | The app's start for it removes the start-at-login entry, signs out and clears `~/.autogpt-local-executor/tray` and `state`. The logs, the config file, the rest of `~/.autogpt-local-executor` and Velopack's own log (`%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log`) stay. |
+| Removal | Windows' list of installed apps, which runs `Update.exe --uninstall` | The app's start for it removes the start-at-login entry, ends the sign-in of each address the app was started for (by `tray/sign-ins.json`, with no config file read: asked of AutoGPT, then deleted from the keychain either way) and clears `~/.autogpt-local-executor/tray` and `state`. The logs, the config file, the rest of `~/.autogpt-local-executor` and Velopack's own log (`%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log`) stay. |
 
 Linux keeps the command. macOS has no app yet.
 

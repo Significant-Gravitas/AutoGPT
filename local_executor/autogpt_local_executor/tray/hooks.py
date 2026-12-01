@@ -22,23 +22,29 @@ ends one that takes too long (HOOK_SECONDS).
 - Around an update there is nothing to do: the tray program stopped the
   daemon before it handed over (app.Tray._update).
 
-The tray program also writes down here which platforms it was started for
-(`remember`), so that removing the app can sign each of them out.
+The tray program also writes down here, each time it starts, where the
+sign-in for the address it was started for is kept and where AutoGPT is
+asked to end it (`remember`), so that removing the app can end each of
+them with no configuration to load: the config file a start named may be
+gone by then, or name another address.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
 import shutil
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import asdict, fields
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..auth import KeptSignIn
+    from ..config import ShimConfig
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +67,10 @@ FIRST_RUN_VARIABLE = "VELOPACK_FIRSTRUN"
 # And the updater, in the environment of the app it starts after an update.
 RESTARTED_VARIABLE = "VELOPACK_RESTART"
 # In the tray program's own folder: the note that the next start is the
-# first after an install, and the options the program was started with.
+# first after an install, and where the sign-in of each address the program
+# was started for is kept and revoked.
 FIRST_START = "first-start"
-STARTED_WITH = "started-with.json"
-# How many different sets of options are kept: a person has one platform,
-# and somebody trying previews a few.
-MOST_REMEMBERED = 8
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SIGN_INS = "sign-ins.json"
 
 
 def answer(arguments: Sequence[str], *, remove: Callable[[], None] | None = None) -> int | None:
@@ -148,34 +151,54 @@ def take_restarted(environ: Any = None) -> bool:
     return environ.pop(RESTARTED_VARIABLE, None) is not None
 
 
-# ── Which platforms the app was used for ─────────────────────────────────────
+# ── Which sign-ins the app was used with ─────────────────────────────────────
 
 
-def remembered(own: Path) -> list[list[str]]:
-    """The sets of options the tray program was started with, newest
-    last."""
+def remembered(own: Path) -> list[KeptSignIn]:
+    """Where the sign-in of each address the tray program was started for
+    is kept and revoked, in the order they were first written down."""
+    from ..auth import KeptSignIn
+
     try:
-        kept = json.loads((own / STARTED_WITH).read_bytes())
+        held = json.loads((own / SIGN_INS).read_bytes())
     except (OSError, ValueError):
         return []
-    if not isinstance(kept, list):
+    if not isinstance(held, list):
         return []
+    names = [field.name for field in fields(KeptSignIn)]
     return [
-        options
-        for options in kept
-        if isinstance(options, list) and all(isinstance(option, str) for option in options)
+        KeptSignIn(**{name: one[name] for name in names})
+        for one in held
+        if isinstance(one, dict) and all(isinstance(one.get(name), str) for name in names)
     ]
 
 
-def remember(own: Path, arguments: Sequence[str]) -> None:
-    """Write down the options this start was made with (which platform,
-    which config file): each names a sign-in that removing the app ends."""
-    from .. import local_state
+def remember(own: Path, config: ShimConfig) -> None:
+    """Write down where the sign-in for the address this start was made
+    for is kept, and where AutoGPT is asked to end it: what removing the
+    app needs to end that sign-in, with no configuration to load. Both are
+    the token store's own word (auth.KeychainTokenStore.kept), so that what
+    is written is what a sign-in is stored under.
 
-    kept = [options for options in remembered(own) if options != list(arguments)]
-    kept = [*kept, list(arguments)][-MOST_REMEMBERED:]
-    with contextlib.suppress(OSError):
-        local_state.write_file(own / STARTED_WITH, json.dumps(kept).encode("utf-8"))
+    Every address, however many: one left out is a sign-in that removal
+    leaves in the keychain. A list that can't be written is said in the
+    log, since nothing else would show it."""
+    from .. import local_state
+    from ..auth import KeychainTokenStore
+
+    kept = KeychainTokenStore(config).kept()
+    held = remembered(own)
+    if kept in held:
+        return
+    wanted = [asdict(one) for one in (*held, kept)]
+    try:
+        local_state.write_file(own / SIGN_INS, json.dumps(wanted).encode("utf-8"))
+    except OSError as exc:
+        logger.warning(
+            "This computer's sign-in could not be written down for the app's removal, "
+            "which then leaves it in the keychain: %s",
+            exc,
+        )
 
 
 # ── Removal ──────────────────────────────────────────────────────────────────
@@ -185,13 +208,12 @@ def remove_from_this_account() -> None:
     """Before Velopack deletes the app's folder: take away what the app
     set up outside it. Velopack has ended every program of the app by now,
     and ends this one if it is still running after a minute."""
-    from .. import local_state, packaged
+    from .. import local_state
 
-    packaged.restore_environment_for_children()
     own = _own()
     for step in (
         _stop_starting_at_login,
-        lambda: sign_out([[], *remembered(own)]),
+        lambda: sign_out(remembered(own)),
         lambda: _forget_state(local_state.own_folder()),
     ):
         try:
@@ -214,68 +236,42 @@ def _stop_starting_at_login() -> None:
 
 
 def sign_out(
-    started_with: Sequence[Sequence[str]],
+    kept: Sequence[KeptSignIn],
     *,
     seconds: float = SIGN_OUT_SECONDS,
-    run: Callable[..., Any] = subprocess.run,
-    forget: Callable[[Sequence[str]], None] | None = None,
+    end: Callable[..., str] | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
-    """End this computer's sign-in for each platform the app was started
-    for: ask AutoGPT to revoke it, as the menu's Sign out does (the command
-    line's own `revoke`), within `seconds` for all of them, and delete
-    what this computer keeps of it whether or not that was answered. A
-    sign-in left in the keychain would outlive the app."""
-    from .. import packaged
+    """End this computer's sign-in for each address the app was started
+    for: read what the keychain holds for it, ask AutoGPT to revoke that,
+    within `seconds` for all of them, and delete the entry whether or not
+    that was answered (auth.end_kept_sign_in). A sign-in left in the
+    keychain would outlive the app.
 
-    seen: list[list[str]] = []
+    By what was written down when the app started, and by nothing else:
+    no configuration is loaded, so a config file that was moved, deleted
+    or changed since changes nothing. One that can't be ended doesn't keep
+    the next from it."""
+    from ..auth import end_kept_sign_in
+
     give_up = clock() + seconds
-    for options in started_with:
-        if list(options) in seen:
-            continue
-        seen.append(list(options))
-        left = give_up - clock()
-        if left >= 1:
-            try:
-                run(
-                    [*packaged.shim_command(), *options, "revoke"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=left,
-                    creationflags=NO_WINDOW,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:
-                logger.warning("AutoGPT was not asked to end a sign-in: %s", type(exc).__name__)
-        else:
-            logger.warning("No time left to ask AutoGPT to end a sign-in")
+    for one in dict.fromkeys(kept):
         try:
-            (forget or forget_sign_in)(options)
+            said = (end or end_kept_sign_in)(one, seconds=max(give_up - clock(), 0.0))
         except Exception as exc:
-            logger.warning("A sign-in could not be deleted from this computer: %s", exc)
-
-
-def settings(options: Sequence[str]) -> tuple[Path | None, dict[str, str]]:
-    """The config file and the settings that a set of the tray program's
-    options names (app.main)."""
-    config_file: Path | None = None
-    overrides: dict[str, str] = {}
-    for option, value in zip(options[::2], options[1::2]):
-        if option == "--config":
-            config_file = Path(value)
-        elif option in ("--platform-url", "--platform-oauth-url"):
-            overrides[option.removeprefix("--").replace("-", "_")] = value
-    return config_file, overrides
-
-
-def forget_sign_in(options: Sequence[str]) -> None:
-    """Delete the sign-in this computer keeps for the platform `options`
-    name, without a word to that platform."""
-    from ..auth import KeychainTokenStore
-    from ..config import load_config
-
-    config_file, overrides = settings(options)
-    KeychainTokenStore(load_config(config_path=config_file, overrides=overrides))._delete_record()
+            # Its kind and not its text, which can hold what the keychain held.
+            logger.warning(
+                "A sign-in could not be deleted from this computer: %s", type(exc).__name__
+            )
+            continue
+        if said == "revoked":
+            logger.info("Ended this computer's sign-in at %s", one.revoke_url)
+        elif said == "deleted":
+            logger.warning(
+                "Deleted this computer's sign-in for %s, which AutoGPT was not asked to end "
+                "or gave no answer about",
+                one.revoke_url,
+            )
 
 
 def _forget_state(own_folder: Path) -> None:
@@ -296,14 +292,13 @@ __all__ = [
     "FIRST_START",
     "HOOK_SECONDS",
     "RESTARTED_VARIABLE",
+    "SIGN_INS",
     "SIGN_OUT_SECONDS",
     "answer",
-    "forget_sign_in",
     "note_first_start",
     "remember",
     "remembered",
     "remove_from_this_account",
-    "settings",
     "sign_out",
     "take_first_start",
     "take_restarted",

@@ -902,7 +902,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # waits for this program to end, and starts the new one.
         return 0
     first_start = hooks.take_first_start(own)
-    hooks.remember(own, arguments)
+    hooks.remember(own, config)
     tray = Tray(
         shell,
         arguments,
