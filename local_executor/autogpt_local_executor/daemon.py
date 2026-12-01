@@ -796,7 +796,11 @@ class ShimDaemon:
         (_start_child_session), so an activation that was under way when
         it came leaves none behind either."""
         await _close_quietly(self._ws)
-        await self._shutdown_children()
+        if self._paused:
+            # Still paused: resumed while the connection closed, the chats
+            # there are by now may be new ones, and the new connection's
+            # start has stopped the earlier ones itself.
+            await self._shutdown_children()
 
     async def _wait_to_reconnect(self, delay: float) -> bool:
         """Wait `delay` before the next connect. A pause or a resume ends
