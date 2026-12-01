@@ -353,6 +353,20 @@ jobs:
             ${{ runner.temp }}/velopack-trial/v1
             ${{ runner.temp }}/velopack-trial/feed
             ${{ runner.temp }}/velopack-trial/logs
+            ${{ runner.temp }}/velopack-trial/screens
+            ${{ runner.temp }}/velopack-trial/report-*.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      # The same record without the packages, to read without fetching them.
+      - name: Keep what was seen on its own
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: velopack-trial-${{ matrix.target }}-report
+          path: |
+            ${{ runner.temp }}/velopack-trial/logs
+            ${{ runner.temp }}/velopack-trial/screens
             ${{ runner.temp }}/velopack-trial/report-*.md
           if-no-files-found: warn
           retention-days: 14

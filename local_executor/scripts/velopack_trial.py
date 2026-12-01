@@ -302,6 +302,24 @@ def build(args: argparse.Namespace) -> None:
 # ── pack ─────────────────────────────────────────────────────────────────────
 
 
+def dotnet_environment(report: Report | None = None) -> dict[str, str]:
+    """The environment vpk runs in. vpk is started by a small launcher that
+    looks for .NET in its default place alone, unless DOTNET_ROOT names
+    another: on a machine whose SDK is elsewhere (GitHub's macOS runner
+    keeps it in the home folder) it says ".NET location: Not found"."""
+    env = dict(os.environ)
+    if "DOTNET_ROOT" not in env:
+        found = shutil.which("dotnet")
+        if found:
+            env["DOTNET_ROOT"] = str(Path(found).resolve().parent)
+            if report is not None:
+                report.say(
+                    f"DOTNET_ROOT was not set; vpk is run with DOTNET_ROOT={env['DOTNET_ROOT']} "
+                    "(without it vpk's launcher finds .NET only in its default place)."
+                )
+    return env
+
+
 def install_vpk(report: Report, into: Path) -> Path:
     report.head("What vpk needs on the build machine")
     sdks = run(["dotnet", "--list-sdks"])
@@ -391,13 +409,14 @@ def pack(args: argparse.Namespace) -> None:
     )
 
     vpk = args.vpk or install_vpk(report, out.parent / "vpk-tool")
+    dotnet = dotnet_environment(report)
     feed = out / "feed"
     if feed.exists():
         shutil.rmtree(feed)
     report.head("vpk pack")
     for index, (version, folder) in enumerate(zip(VERSIONS, builds, strict=True)):
         command = pack_command(vpk, target, version, folder, feed)
-        packed = run(command, timeout=1800)
+        packed = run(command, env=dotnet, timeout=1800)
         report.say(f"`vpk pack` of {version} took {packed.seconds:.1f} s (exit {packed.code}).")
         report.block(f"vpk pack {version}", " ".join(command) + "\n\n" + packed.text(), 9000)
         if packed.code != 0:
@@ -479,6 +498,33 @@ def stop_processes_under(folder: Path) -> None:
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     time.sleep(1)
+
+
+SCREENSHOTS = r"""
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+for ($i = 0; $i -lt $env:SHOTS; $i++) {
+    $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+    $drawing = [System.Drawing.Graphics]::FromImage($picture)
+    $drawing.CopyFromScreen($area.Left, $area.Top, 0, 0, $picture.Size)
+    $picture.Save(("{0}-{1:d2}.png" -f $env:SHOT_PREFIX, $i), [System.Drawing.Imaging.ImageFormat]::Png)
+    $drawing.Dispose(); $picture.Dispose()
+    Start-Sleep -Milliseconds 350
+}
+"""
+
+
+def screenshots(prefix: Path, count: int) -> subprocess.Popen[bytes]:
+    """Take `count` pictures of the screen, one every third of a second,
+    while the caller goes on: what a person at the desktop would see."""
+    return subprocess.Popen(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", SCREENSHOTS],
+        env={**os.environ, "SHOTS": str(count), "SHOT_PREFIX": str(prefix)},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
+    )
 
 
 def listing(folder: Path) -> str:
@@ -687,6 +733,86 @@ def prove_windows(out: Path, report: Report) -> None:
         report.block("the trial's log", read_from(trial_log, before), 12000)
         stop_processes_under(root)
 
+    def as_a_person_sees_it() -> None:
+        screens = out / "screens"
+        screens.mkdir(exist_ok=True)
+        before = size_of(trial_log)
+        camera = screenshots(screens / "install", 24)
+        time.sleep(1.5)
+        shown = run([setup, "--log", logs / "setup-shown.log"], env=env, timeout=600)
+        camera.wait(timeout=120)
+        report.say(
+            f"`{setup.name}` with no option exited {shown.code} after {shown.seconds:.1f} s; "
+            f"now: {version()}. Pictures of the screen meanwhile: screens/install-*.png"
+        )
+        time.sleep(3)
+        report.block(
+            "the trial's log (the install hook, then the first start)", read_from(trial_log, before)
+        )
+        report.block("processes running from the install", processes_under(root))
+        stop_processes_under(root)
+        before = size_of(trial_log)
+        camera = screenshots(screens / "update", 40)
+        time.sleep(1.5)
+        applied = run(
+            [shim, "trial-update", "apply", "--source", feed, "--show"]
+            + ["--then", "trial-update", "hold"],
+            env=env,
+            timeout=300,
+        )
+        took = wait_for(lambda: second_holder_started(read_from(trial_log, before)), 240)
+        camera.wait(timeout=120)
+        report.block("trial-update apply --show --then trial-update hold", applied.text())
+        report.say(
+            f"The second version's holder, started by Velopack, was running {took} s after "
+            "the command returned. Pictures of the screen meanwhile: screens/update-*.png"
+        )
+        report.block("the trial's log", read_from(trial_log, before), 9000)
+        stop_processes_under(root)
+
+    def while_the_folder_is_held() -> None:
+        install("held")
+        before = size_of(trial_log)
+        hold()
+        wait_for(lambda: "hold leaf alive" in read_from(trial_log, before), 90)
+        # Another program, not from the install, that stands in its folder:
+        # a terminal a person left there, say.
+        other = subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 45"],
+            cwd=current,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+        )
+        try:
+            applied = run(
+                [shim, "trial-update", "apply", "--source", feed]
+                + ["--then", "trial-update", "hold"],
+                env=env,
+                timeout=300,
+            )
+            report.block("trial-update apply --then trial-update hold", applied.text())
+            took = wait_for(lambda: version() == v2, 40)
+            report.say(
+                f"With another program's working folder inside `current`: the second version "
+                f"was in place after {took} s (None: not within 40 s). Now: {version()}"
+            )
+            report.block("processes running from the install", processes_under(root))
+        finally:
+            other.kill()
+            other.wait()
+        time.sleep(3)
+        report.block("the trial's log", read_from(trial_log, before), 12000)
+        (updater_log,) = (local / "velopack").glob(f"velopack_{PACK_ID}.log")
+        report.block(
+            "the end of Velopack's own log",
+            "\n".join(updater_log.read_text(encoding="utf-8", errors="replace").splitlines()[-25:]),
+        )
+        report.say(f"After the other program ended: {version()}")
+        report.block("processes running from the install, then", processes_under(root))
+        stop_processes_under(root)
+
     def task_xml(logon: str) -> Path:
         template = ROOT / "autogpt_local_executor" / "templates" / "taskscheduler.xml.template"
         sid = run(["whoami", "/user", "/fo", "csv", "/nh"], quiet=True).out.strip()
@@ -816,7 +942,12 @@ def prove_windows(out: Path, report: Report) -> None:
     attempt(
         report, "Windows: Velopack's own default, apply at the next start", velopacks_own_default
     )
+    attempt(
+        report, "Windows: update while another program holds the folder", while_the_folder_is_held
+    )
     attempt(report, "Windows: remove it again", remove)
+    attempt(report, "Windows: install and update with nothing hidden", as_a_person_sees_it)
+    attempt(report, "Windows: remove it a third time", remove)
     attempt(report, "Windows: an account with no administrator rights", as_a_standard_user)
 
     for path in [trial_log, *sorted((local / "velopack").glob("*.log"))]:
@@ -1026,6 +1157,17 @@ def prove_macos(out: Path, report: Report) -> None:
         shim = app / inside / NAME
         report.block("--version from the bundle", run([shim, "--version"], env=env).text())
         report.block("trial-update status", run([shim, "trial-update", "status"], env=env).text())
+        link = place / "bin" / NAME
+        link.parent.mkdir(exist_ok=True)
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(shim)
+        report.block(
+            f"through a link to it, as ~/.local/bin/{NAME} would be: --version, then status",
+            run([link, "--version"], env=env, quiet=True).text()
+            + "\n"
+            + run([link, "trial-update", "status"], env=env, quiet=True).text(),
+        )
         checked = run([shim, "--packaged-helper", "self-check"], env=env, quiet=True)
         try:
             said = json.loads(checked.out)
