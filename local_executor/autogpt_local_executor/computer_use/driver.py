@@ -744,6 +744,9 @@ class CuaDriverBridge:
                 raise DriverUnavailable(
                     f"cua-driver did not start: {exc}" + (f" ({tail})" if tail else ""),
                     code=ErrorCode.DEPENDENCY_MISSING if missing else ErrorCode.INTERNAL_ERROR,
+                    # Named, as where the driver is not found: the platform
+                    # tells the person what to do by which dependency it is.
+                    details={"dependency": DRIVER_NAME} if missing else None,
                 ) from exc
             tools = tuple(
                 tool

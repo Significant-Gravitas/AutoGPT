@@ -16,10 +16,32 @@ working.
 
 ## Turning it on
 
-Computer use is off by default. It needs the packages of the computer-use
-extra: the pinned cua-driver binary, and on macOS the three pyobjc packages
-the permission checks use. A shim installed from the platform's setup card
-doesn't have them. Add them to the install you have. On Linux and Windows:
+Computer use is off by default. It needs cua-driver, at the version the
+shim was reviewed with, and on macOS the three pyobjc packages the
+permission checks use. Whether the shim has them depends on how it was
+installed.
+
+### An install made with the install script
+
+It has them. The command on the platform's setup card installs the
+standalone download (one folder with the shim and its own Python), which
+comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
+packages. There is nothing to add, and no environment that packages could
+be added to: go on to [Then, for either](#then-for-either).
+
+Should the driver go missing from the install, `doctor` and the shim's
+errors say to install the download again. Run the setup card's command: it
+puts the install back in place.
+
+On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
+`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
+system older than the driver's, its file and command work runs, and
+`doctor` reports that the driver doesn't.
+
+### An install made with pipx
+
+Add the packages to the install you have. On Linux and Windows:
 
 ```bash
 pipx inject --force autogpt-local-executor "cua-driver==0.38.0"
@@ -62,24 +84,14 @@ Two ways that look simpler change what is installed, now or later:
   deployment. (`pipx install` without `--force` does nothing for a package
   pipx already has.)
 
-In an install pipx doesn't manage, install the same packages with the pip
-of the Python the shim runs under (`python -m pip install` and the quoted
-names above). The commands work as they are in Windows `cmd.exe` and
-PowerShell too: both take the double quotes.
+In an install neither the script nor pipx manages, install the same
+packages with the pip of the Python the shim runs under (`python -m pip
+install` and the quoted names above). The commands work as they are in
+Windows `cmd.exe` and PowerShell too: both take the double quotes.
 
-The standalone download (one folder with the shim and its own Python)
-comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
-packages, so it has nothing to add: go on to the next paragraph. It has no
-environment that packages could be added to. Should the driver go missing
-from it, `doctor` and the shim's errors say to install the download again.
+### Then, for either
 
-On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
-Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
-`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
-system older than the driver's, its file and command work runs, and
-`doctor` reports that the driver doesn't.
-
-Then turn computer use on in the config, `enable_computer_use = true` (or
+Turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
 `autogpt-shim doctor`. Doctor reads only those: `--enable-computer-use` is a
 flag of `start`, so with the flag alone doctor skips the driver, display

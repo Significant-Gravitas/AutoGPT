@@ -9,7 +9,7 @@ name: Local Executor - Standalone build
 #
 # This file only builds. The CI workflow calls it for every change to the
 # companion, so a change that breaks the download fails there; the release
-# workflow calls it for a tag and publishes what it made.
+# workflow calls it for each platform release and attaches what it made.
 #
 # Everything that goes into a build is pinned by hash
 # (local_executor/packaging/standalone/), and the build takes nothing else
@@ -18,14 +18,14 @@ name: Local Executor - Standalone build
 on:
   workflow_call:
     inputs:
-      keep-days:
-        description: "How many days the archives are kept as the run's artifacts"
-        type: number
-        default: 7
+      release:
+        description: "The tag of the release the builds are for, which each then names after its version. Empty for builds that are for none."
+        type: string
+        default: ""
     outputs:
       # Each archive's line of `sha256sum`, from the job that built it. The
-      # release checks the files it fetched against these: an artifact is
-      # fetched by its name, which says nothing of what is in it.
+      # release workflow checks the files it fetched against these: an
+      # artifact is fetched by its name, which says nothing of what is in it.
       linux-x86_64:
         description: "sha256sum's line for the linux-x86_64 archive"
         value: ${{ jobs.build.outputs.linux-x86_64 }}
@@ -99,18 +99,31 @@ jobs:
       - name: Install uv, pinned by hash
         run: python -m pip install --require-hashes -r packaging/standalone/tools.txt
 
+      # For a release, the build records the release's tag, and the check
+      # below holds it to that. Any other build records none.
       - name: Build
-        run: python scripts/build_standalone.py --out dist
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          if [ -n "$RELEASE" ]; then
+            python scripts/build_standalone.py --out dist --release "$RELEASE"
+          else
+            python scripts/build_standalone.py --out dist
+          fi
 
+      # The archive's name has no version in it: a release's download has
+      # the same address every week.
       - name: Find the archive
         id: archive
         run: |
-          count=$(find dist -maxdepth 1 -type f -name "autogpt-shim-*-$TARGET.*" ! -name "*.sha256" | wc -l)
-          if [ "$count" -ne 1 ]; then
-            echo "::error::Expected one archive for $TARGET in dist/, found $count."
+          case "$TARGET" in
+            windows-*) path="dist/autogpt-shim-$TARGET.zip" ;;
+            *) path="dist/autogpt-shim-$TARGET.tar.gz" ;;
+          esac
+          if [ ! -f "$path" ]; then
+            echo "::error::The build left no $path."
             exit 1
           fi
-          path=$(find dist -maxdepth 1 -type f -name "autogpt-shim-*-$TARGET.*" ! -name "*.sha256")
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
       # cua-driver, which the build brings for computer use, links to three
@@ -126,13 +139,25 @@ jobs:
         if: runner.os == 'Linux'
         env:
           ARCHIVE: ${{ steps.archive.outputs.path }}
-        run: python scripts/check_standalone.py "$ARCHIVE" --container "$OLDEST_LINUX" --container "$CURRENT_LINUX"
+          RELEASE: ${{ inputs.release }}
+        run: |
+          made_for=()
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}" --container "$OLDEST_LINUX" --container "$CURRENT_LINUX"
 
       - name: Run the build
         if: runner.os != 'Linux'
         env:
           ARCHIVE: ${{ steps.archive.outputs.path }}
-        run: python scripts/check_standalone.py "$ARCHIVE"
+          RELEASE: ${{ inputs.release }}
+        run: |
+          made_for=()
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}"
 
       - name: Give the archive's hash to the workflow that called
         id: sum
@@ -146,4 +171,4 @@ jobs:
           name: local-executor-standalone-${{ matrix.target }}
           path: local_executor/dist/autogpt-shim-*
           if-no-files-found: error
-          retention-days: ${{ inputs.keep-days }}
+          retention-days: 7

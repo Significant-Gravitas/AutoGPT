@@ -355,11 +355,28 @@ describe("ExecutionTargetPicker", () => {
     await chooseLocalPC(user);
 
     expect(await screen.findByText("Connect a Computer")).toBeDefined();
+    const origin = window.location.origin;
+    expect(screen.getByText("macOS or Linux")).toBeDefined();
     expect(
       screen.getByText(
-        /^pipx install git\+https:\/\/github\.com\/Significant-Gravitas\/autogpt-local-executor\.git@[a-f0-9]{40}$/,
+        `curl -fsSL --max-redirs 0 '${origin}/local-pc/install.sh' | sh`,
       ),
     ).toBeDefined();
+    expect(screen.getByText("Windows (PowerShell)")).toBeDefined();
+    expect(
+      screen.getByText(
+        `irm -MaximumRedirection 0 '${origin}/local-pc/install.ps1' | iex`,
+      ),
+    ).toBeDefined();
+    // Nothing has to be installed first, so the card names nothing to install.
+    expect(screen.queryByText(/Python|Git required|pipx install/)).toBeNull();
+    expect(
+      screen
+        .getByRole("link", { name: "Install with pipx instead" })
+        .getAttribute("href"),
+    ).toBe(
+      "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx",
+    );
     expect(
       screen.getByText(
         /autogpt-shim --platform-url .* --platform-oauth-url .* auth/,
@@ -370,6 +387,59 @@ describe("ExecutionTargetPicker", () => {
       screen.getByText(/even when this chat is open on another device/i),
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Check Again" })).toBeDefined();
+  });
+
+  it("gives the one-line install on a deployment reached over HTTPS", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    vi.spyOn(window.location, "origin", "get").mockReturnValue(
+      "https://autogpt.example.com",
+    );
+
+    render(<ExecutionTargetPicker />);
+    await chooseLocalPC(user);
+
+    expect(
+      await screen.findByText(
+        "curl --proto '=https' --tlsv1.2 -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "irm -MaximumRedirection 0 'https://autogpt.example.com/local-pc/install.ps1' | iex",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();
+  });
+
+  it("pipes no script to a shell on a deployment reached over plain HTTP", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    vi.spyOn(window.location, "origin", "get").mockReturnValue(
+      "http://autogpt.lan:3000",
+    );
+
+    render(<ExecutionTargetPicker />);
+    await chooseLocalPC(user);
+
+    expect(
+      await screen.findByText(
+        "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/local-pc\/install/)).toBeNull();
+    expect(screen.queryByText("macOS or Linux")).toBeNull();
+    expect(screen.queryByText("Windows (PowerShell)")).toBeNull();
+    // An install made with pipx refuses plain HTTP to another computer too.
+    expect(
+      screen.queryByRole("link", { name: "Install with pipx instead" }),
+    ).toBeNull();
+    // The rest of the card is the same as on any deployment.
+    expect(
+      screen.getByText(
+        /autogpt-shim --platform-url .* --platform-oauth-url 'http:\/\/autogpt\.lan:3000\/auth' auth/,
+      ),
+    ).toBeDefined();
   });
 
   it("shows the setup card as waiting, with nothing on it that looks like success", async () => {

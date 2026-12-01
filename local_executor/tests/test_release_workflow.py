@@ -1,9 +1,14 @@
-"""The release workflow, the build it runs and the runbook stay in step.
+"""The release workflow, the build it runs and the script that attaches
+the builds stay in step.
 
 A release puts programs on people's computers, so what the workflows may
 do, and in which order, is held here: a change to one of them that drops a
 check, widens a permission or lets something unpinned into a build fails a
 test and is seen in review.
+
+The release workflow can't be run before it is on the default branch, so
+its parts are run here: the first job's check of the tag, and the script
+that attaches the builds, each with a stand-in for `gh`.
 
 The builds themselves are proven where they are made: every change to the
 companion builds each download and runs it
@@ -12,10 +17,13 @@ companion builds each download and runs it
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -30,9 +38,7 @@ WORKFLOWS = ROOT.parent / ".github" / "workflows"
 RELEASE = "local-executor-release.yml"
 STANDALONE = "local-executor-standalone.yml"
 CI = "local-executor-ci.yml"
-RUNBOOK = ROOT / "docs" / "RELEASE_RUNBOOK.md"
 PINS = ROOT / "packaging" / "standalone"
-ENVIRONMENT = "local-executor-release"
 
 
 def _workflow(name: str) -> str:
@@ -65,86 +71,242 @@ def _build_script() -> ModuleType:
     return module
 
 
-# ── Who may release, and when ────────────────────────────────────────────────
+# ── What starts the workflow, and what it may do ─────────────────────────────
 
 
-def test_only_the_release_job_can_write_to_the_repository() -> None:
-    """Making a release takes `contents: write`. The jobs that build run
-    PyInstaller and the programs it made, so none of them may hold it,
-    however the permission is spelled, and no job proves itself to another
-    service."""
+def _jobs(workflow: str) -> list[str]:
+    return re.findall(r"^  ([\w-]+):\n", workflow[workflow.index("\njobs:\n") :], re.MULTILINE)
+
+
+def _needs(job: str) -> list[str]:
+    needs = re.search(r"^    needs: (.+)$", job, re.MULTILINE)
+    return re.findall(r"[\w-]+", needs.group(1)) if needs else []
+
+
+def _step_script(job: str, step: str) -> str:
+    """The script of the step named `step`, as bash is given it."""
+    found = re.search(
+        rf"^      - name: {re.escape(step)}\n(?:        .*\n|\n)*?        run: \|\n((?:          .*\n|\n)+)",
+        job,
+        re.MULTILINE,
+    )
+    assert found, f"no step named {step!r} with a script"
+    return "".join(line[10:] if line.strip() else "\n" for line in found.group(1).splitlines(True))
+
+
+def test_only_the_job_that_attaches_can_write_to_the_repository() -> None:
+    """Attaching a file to a release takes `contents: write`. The jobs that
+    build run PyInstaller and the programs it made, and the jobs that
+    install run a download, so none of them may hold it, however the
+    permission is spelled, and no job proves itself to another service."""
     release = _workflow(RELEASE)
     standalone = _workflow(STANDALONE)
 
-    assert re.search(r"^      contents: write\b", _job(release, "release"), re.MULTILINE)
+    attach = _job(release, "attach")
+    assert re.search(r"^      contents: write\b", attach, re.MULTILINE)
     assert len(re.findall(r"^\s*contents\s*:\s*write", release, re.MULTILINE)) == 1
+    # The one scope any job may write with, whatever the scope is called.
+    assert re.findall(r"^\s*([\w-]+)\s*:\s*write\b", release, re.MULTILINE) == ["contents"]
     for workflow in (release, standalone):
         top_level = re.search(r"^permissions:\n((?:  .*\n)+)", workflow, re.MULTILINE)
         assert top_level and top_level.group(1).split() == ["contents:", "read"]
         assert not re.search(r"^\s*id-token\s*:", workflow, re.MULTILINE)
+        # Scope by scope, on the lines under it: `permissions: write-all`
+        # (or read-all) grants every scope and names none.
+        assert not re.search(r"^\s*permissions\s*:[ \t]*[^\s#]", workflow, re.MULTILINE)
     assert ": write" not in standalone
-    assert "secrets" not in standalone
+    assert "secrets" not in release + standalone
+    # The job that may write neither unpacks an archive nor runs one.
+    for runs in ("check_standalone", "prove_install_script", "tar ", "unzip", "autogpt-shim --"):
+        assert runs not in attach, runs
 
 
-def test_only_a_pushed_tag_publishes() -> None:
-    """A run started by hand is a rehearsal. Publishing from one would skip
-    the check of the tag: whatever version pyproject.toml has on a branch
-    (a `.dev0`, say) would go out with no tag naming it."""
+def test_it_starts_for_every_published_release_and_works_for_a_platform_release_alone() -> None:
+    """This repository publishes other releases too. For one whose tag is
+    not a platform release's the first job is skipped, and every other job
+    with it: each needs it, and has no condition of its own that could
+    run it all the same. A skipped run is not a failed one."""
     release = _workflow(RELEASE)
 
-    assert re.search(r'^  push:\n    tags:\n      - "local-executor-v\*"$', release, re.MULTILINE)
-    assert re.search(r"^    if: github\.event_name == 'push'$", _job(release, "release"), re.M)
-    assert "inputs." not in release
-    assert re.search(r"^  workflow_dispatch:\n\n", release, re.MULTILINE)
+    assert re.search(r"^on:\n  release:\n    types: \[published\]\n", release, re.MULTILINE)
+    # Exactly this: an added `|| true` would run it for every release.
+    assert re.search(
+        r"^    if: github\.event_name == 'workflow_dispatch' \|\| "
+        r"startsWith\(github\.event\.release\.tag_name, 'autogpt-platform-'\)$",
+        _job(release, "check"),
+        re.MULTILINE,
+    )
+    assert _jobs(release) == ["check", "build", "attach", "install"]
+    for name in ("build", "attach", "install"):
+        job = _job(release, name)
+        assert "check" in _needs(job), name
+        assert not re.search(r"^    if:", job, re.MULTILINE), name
+    # In this order: built, attached, and only then installed from.
+    assert "build" in _needs(_job(release, "attach"))
+    assert "attach" in _needs(_job(release, "install"))
 
 
-def test_the_release_waits_for_the_environments_reviewers() -> None:
-    """The environment is what decides whether a release goes out, and the
-    runbook sets it up before the first tag: GitHub makes an environment a
-    job names when there is none, with no reviewers."""
+def test_a_run_by_hand_takes_the_tag_of_a_release() -> None:
+    """For a release whose build failed and needed a fix: it builds from
+    the ref it is run on and attaches to the release that is named. The
+    tag reaches the scripts through the environment, never as text put
+    into one."""
     release = _workflow(RELEASE)
-    runbook = RUNBOOK.read_text(encoding="utf-8")
 
-    job = _job(release, "release")
-    assert re.search(rf"^    environment:\n      name: {ENVIRONMENT}$", job, re.MULTILINE)
-    assert f"`{ENVIRONMENT}`" in runbook
-    reviewers = runbook.index("**Required reviewers:**")
-    tag_rule = runbook.index("add a tag ruleset")
-    assert max(reviewers, tag_rule) < runbook.index("git push origin local-executor-v")
-    assert not re.search(r"git (tag|push origin) v\d", runbook)
+    assert re.search(
+        r"^  workflow_dispatch:\n    inputs:\n      tag:\n(?:        .*\n)*?        required: true\n",
+        release,
+        re.MULTILINE,
+    )
+    tag = "${{ github.event.release.tag_name || inputs.tag }}"
+    assert release.count("inputs.") == 2
+    assert f"  group: local-executor-release-{tag}\n" in release
+    assert f"          TAG: {tag}\n" in _job(release, "check")
+    for job in ("build", "attach", "install"):
+        text = _job(release, job)
+        assert "needs.check.outputs.tag" in text, job
+        assert "github.event.release" not in text and "inputs." not in text, job
+    for script in re.findall(
+        r"^        run: (?:\|\n(?:          .*\n|\n)+|.+\n)", release, re.MULTILINE
+    ):
+        assert "${{" not in script, script
 
 
-def test_the_tag_the_commit_and_the_environment_are_checked_before_anything_is_built() -> None:
-    """A tag that names another version, a commit on neither branch, or an
-    environment with nobody to approve stops the run before a build starts,
-    and so before the release job could make the environment itself."""
+posix = pytest.mark.skipif(sys.platform == "win32", reason="the step is a bash script")
+
+
+@posix
+@pytest.mark.parametrize(
+    ("tag", "released", "why"),
+    [
+        ("autogpt-platform-beta-v0.12.2", True, None),
+        # Another release of this repository, and another product's tag.
+        ("preview-seed-fixture", True, "is not a platform release's tag"),
+        ("local-executor-v1.0.0", True, "is not a platform release's tag"),
+        ("v0.12.2", True, "is not a platform release's tag"),
+        ("", True, "is not a plain tag name"),
+        # It is recorded in each build, and goes into an address.
+        ("autogpt-platform-beta-v1 && id", True, "is not a plain tag name"),
+        ("autogpt-platform-../../x", True, "is not a plain tag name"),
+        ("autogpt-platform-$(id)", True, "is not a plain tag name"),
+        # A second line would be a second line of the job's output.
+        ("autogpt-platform-beta-v0.12.2\nother=1", True, "is not a plain tag name"),
+        ("autogpt-platform-beta-v0.0.0", False, "has no published release"),
+    ],
+)
+def test_the_tag_is_held_to_a_platform_release_that_exists(
+    tmp_path: Path, tag: str, released: bool, why: str | None
+) -> None:
+    """The first job's step, run as bash runs it, with a stand-in for gh."""
+    if shutil.which("bash") is None:
+        pytest.skip("this computer has no bash")
+    script = _step_script(
+        _job(_workflow(RELEASE), "check"),
+        "Check the tag is a platform release's, and that the release exists",
+    )
+    stand_ins = tmp_path / "stand-ins"
+    stand_ins.mkdir()
+    asked = tmp_path / "asked"
+    gh = stand_ins / "gh"
+    gh.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {asked}\n"
+        + ('echo "$3"\n' if released else "echo 'release not found' >&2\nexit 1\n"),
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    output.write_text("", encoding="utf-8")
+
+    ran = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env={
+            "PATH": f"{stand_ins}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "TAG": tag,
+            "GITHUB_REPOSITORY": "an-owner/a-repository",
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    if why is None:
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+        assert output.read_text(encoding="utf-8") == f"value={tag}\n"
+        assert asked.read_text(encoding="utf-8") == (
+            f"release view {tag} --repo an-owner/a-repository --json tagName --jq .tagName\n"
+        )
+    else:
+        assert ran.returncode == 1, ran.stdout + ran.stderr
+        assert "::error::" in ran.stdout and why in ran.stdout
+        assert output.read_text(encoding="utf-8") == ""
+        # Nothing is asked of GitHub about a tag that is no platform release's.
+        assert asked.exists() == (why == "has no published release")
+
+
+def test_the_downloads_have_no_gate_and_no_tag_of_their_own() -> None:
+    """They go out with the platform's release, which whoever publishes it
+    already deploys production with. So there is no environment to approve
+    them in, no tag that publishes them, and nothing that makes or changes
+    a release: the workflow reads one, and attaches files to it."""
     release = _workflow(RELEASE)
-    check = _job(release, "check")
+    attach = (ROOT / "scripts" / "attach_release_downloads.py").read_text(encoding="utf-8")
 
-    tag_check = check.index('"$GITHUB_REF_NAME" != "local-executor-v$VERSION"')
-    branch_check = check.index("compare/$branch...$GITHUB_SHA")
-    environment_check = check.index(f"environments/{ENVIRONMENT}")
-    assert tag_check < branch_check < environment_check
-    assert "required_reviewers" in check[environment_check:]
-    # On the branch already, or behind its head: nothing ahead of it or apart.
-    assert re.findall(r'"\$status" = "(\w+)"', check) == ["identical", "behind"]
-    assert "for branch in dev master; do" in check
-    assert re.search(r"^    needs: check$", _job(release, "build"), re.MULTILINE)
-    assert re.search(r"^    needs: \[check, build\]$", _job(release, "release"), re.MULTILINE)
+    for gone in (
+        "environment:",
+        "local-executor-v",
+        "  push:",
+        "tags:",
+        "compare/",
+        "required_reviewers",
+        "--prerelease",
+        "--latest",
+        "--verify-tag",
+    ):
+        assert gone not in release, gone
+    assert re.findall(r"\bgh (\w+ \w+)", release) == ["release view"]
+    assert "gh api" not in release
+    # The script's two commands, in the order it defines them.
+    assert re.findall(r'"release",\s*"(\w+)"', attach) == ["view", "upload"]
+    for changes in ("--notes", "--title", "--latest", "--draft", "--prerelease", "--target"):
+        assert changes not in attach, changes
+    assert re.search(r"^cache-mode: none$", release, re.MULTILINE)
 
 
-def test_the_release_is_a_prerelease_for_the_pushed_tag_and_never_the_latest() -> None:
-    """The repository's "latest" release is the platform's, which its own
-    workflows and the version bump read. The companion's is a pre-release
-    under its own prefix, made for a tag that exists, and one that is there
-    already is never replaced."""
-    publish = _job(_workflow(RELEASE), "release")
+@pytest.mark.parametrize("name", [RELEASE, STANDALONE, CI])
+def test_every_action_is_pinned_to_a_commit(name: str) -> None:
+    """By its full ID, which a tag moved afterwards can't change. A
+    workflow of this repository is called at the commit that is running."""
+    used = re.findall(r"^\s*(?:- )?uses: (\S+)", _workflow(name), re.MULTILINE)
 
-    command = publish[publish.index('gh release create "$GITHUB_REF_NAME"') :]
-    for option in ("--verify-tag", "--prerelease", "--latest=false"):
-        assert option in command
-    for replaces in ("--clobber", "gh release upload", "gh release edit", "gh release delete"):
-        assert replaces not in publish
+    assert used
+    for action in used:
+        assert action.startswith("$/.github/workflows/") or re.fullmatch(
+            r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", action
+        ), action
+
+
+def test_the_install_is_proved_from_the_release_on_each_os() -> None:
+    """A pull request can't prove the download from GitHub, which needs a
+    release. Once the downloads are attached, the setup card's command
+    installs them by the release's tag, on each OS a build is proved on."""
+    release = _workflow(RELEASE)
+    install = _job(release, "install")
+    ci = _job(_workflow(CI), "install-script")
+
+    assert "        runner: [ubuntu-24.04, macos-15, windows-2025]\n" in install
+    assert sorted(re.findall(r"^          - runner: (\S+)$", ci, re.MULTILINE)) == sorted(
+        ["ubuntu-24.04", "macos-15", "windows-2025"]
+    )
+    assert (
+        '        run: python scripts/prove_install_script.py --release "$TAG" '
+        '--sandbox "$RUNNER_TEMP/prove"\n'
+    ) in install
+    assert "          TAG: ${{ needs.check.outputs.tag }}\n" in install
+    assert "contents: write" not in install
+    # CI's own jobs depend on no release: none of them names one.
+    assert "--release" not in _workflow(CI)
+    assert "pinned" not in _workflow(CI)
 
 
 # ── What goes into a build ───────────────────────────────────────────────────
@@ -152,8 +314,8 @@ def test_the_release_is_a_prerelease_for_the_pushed_tag_and_never_the_latest() -
 
 def test_ci_and_the_release_run_the_same_build() -> None:
     """One workflow builds, and both call it: what a pull request proved is
-    what a tag builds. `$/` is this repository at the commit that is
-    running, so a tag's release runs the build of the tagged commit."""
+    what a release builds. `$/` is this repository at the commit that is
+    running, so a release runs the build of its own commit."""
     uses = f"    uses: $/.github/workflows/{STANDALONE}\n"
     ci = _workflow(CI)
 
@@ -524,26 +686,451 @@ def test_a_linux_build_is_run_where_there_is_no_python() -> None:
     assert '--container "$OLDEST_LINUX" --container "$CURRENT_LINUX"' in build
 
 
-# ── What is released is what was built ───────────────────────────────────────
+# ── A build says which release it is for ─────────────────────────────────────
+
+_A_TAG = "autogpt-platform-beta-v0.12.2"
 
 
-def test_what_is_released_is_what_the_build_jobs_hashed() -> None:
-    """The release job fetches the archives by an artifact's name. It holds
-    them to the hashes the build jobs gave, each for its own archive, and
-    stops for a file none of them hashed."""
+def test_the_release_names_itself_to_the_builds_and_ci_names_none() -> None:
+    """The package's version doesn't change from one weekly release to the
+    next, so a release's builds record its tag. A build CI makes is for no
+    release, and says its version alone."""
     release = _workflow(RELEASE)
     standalone = _workflow(STANDALONE)
     build = _job(standalone, "build")
-    publish = _job(release, "release")
 
+    assert "      release: ${{ needs.check.outputs.tag }}\n" in _job(release, "build")
+    assert re.search(
+        r"^      release:\n        description: .+\n        type: string\n        default: \"\"\n",
+        standalone,
+        re.MULTILINE,
+    )
+    assert "with:" not in _job(_workflow(CI), "standalone")
+    # Through the environment, to the build and to the check of it.
+    assert build.count("          RELEASE: ${{ inputs.release }}\n") == 3
+    assert "${{ inputs.release }}" not in build.replace("RELEASE: ${{ inputs.release }}", "")
+    assert 'python scripts/build_standalone.py --out dist --release "$RELEASE"\n' in build
+    assert "python scripts/build_standalone.py --out dist\n" in build
+    assert build.count('made_for=(--release "$RELEASE")') == 2
+    assert build.count('check_standalone.py "$ARCHIVE" "${made_for[@]}"') == 2
+
+
+def test_a_build_records_its_release_where_the_shim_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autogpt_local_executor import packaged
+
+    build = _build_script()
+    folder = tmp_path / "autogpt-shim"
+    (folder / "_internal").mkdir(parents=True)
+
+    build.add_release(folder, _A_TAG)
+
+    assert build.RELEASE_FILE == Path("_internal", packaged.RELEASE_FILE)
+    assert (folder / build.RELEASE_FILE).read_bytes() == f"{_A_TAG}\n".encode("ascii")
+    # As the packaged shim finds it: beside the packages.
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(folder / "_internal"), raising=False)
+    assert packaged.release() == _A_TAG
+    assert packaged.version_line("1.2.3") == f"1.2.3 ({_A_TAG})"
+
+
+@pytest.mark.parametrize(
+    "tag", ["", "two words", "../elsewhere", "-v1", ".v1", "v1/2", "v1\n", "v1;id", "vé"]
+)
+def test_a_build_records_only_a_plain_tag(tmp_path: Path, tag: str) -> None:
+    """It is printed by `--version`, and the install scripts quote that."""
+    build = _build_script()
+    folder = tmp_path / "autogpt-shim"
+    (folder / "_internal").mkdir(parents=True)
+
+    with pytest.raises(SystemExit, match="is not a release's tag"):
+        build.add_release(folder, tag)
+
+    assert not (folder / build.RELEASE_FILE).exists()
+
+
+def test_an_archive_is_named_for_its_target_alone() -> None:
+    """No version in the name, so that the newest release's download is at
+    one address: `releases/latest/download/<name>`. The workflows name the
+    archives the same way."""
+    build = _build_script()
+
+    assert build.archive_name("linux-x86_64") == "autogpt-shim-linux-x86_64.tar.gz"
+    assert build.archive_name("windows-x86_64") == "autogpt-shim-windows-x86_64.zip"
+    for workflow, folder in ((STANDALONE, "dist"), (CI, "dist-standalone")):
+        text = _workflow(workflow)
+        assert f'="{folder}/autogpt-shim-$TARGET.zip"' in text, workflow
+        assert f'="{folder}/autogpt-shim-$TARGET.tar.gz"' in text, workflow
+        assert "autogpt-shim-*-" not in text, workflow
+
+
+# ── What is attached is what was built ───────────────────────────────────────
+
+
+def _attach_script() -> ModuleType:
+    folder = str(ROOT / "scripts")
+    spec = importlib.util.spec_from_file_location(
+        "attach_release_downloads", ROOT / "scripts" / "attach_release_downloads.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # It imports the build script by name, as it does when it is run.
+    sys.path.insert(0, folder)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(folder)
+    return module
+
+
+def test_what_is_attached_is_what_the_build_jobs_hashed() -> None:
+    """The job that attaches fetches the archives by an artifact's name. It
+    holds them to the hashes the build jobs gave, each for its own archive,
+    and stops for a file none of them hashed. Those lines are the list of
+    checksums the install scripts hold a download to."""
+    release = _workflow(RELEASE)
+    standalone = _workflow(STANDALONE)
+    build = _job(standalone, "build")
+    attach = _job(release, "attach")
+    sums = _attach_script().SUMS
+
+    assert sums == "autogpt-shim-SHA256SUMS"
     for target in _build_script().TARGETS:
         assert f"        value: ${{{{ jobs.build.outputs.{target} }}}}" in standalone
         assert f"      {target}: ${{{{ steps.sum.outputs.{target} }}}}" in build
-        assert f"${{{{ needs.build.outputs.{target} }}}}" in publish
+        assert f"${{{{ needs.build.outputs.{target} }}}}" in attach
     # Each build is run before its hash is given out or its file kept.
     ran = build.index("scripts/check_standalone.py")
     assert ran < build.index('>> "$GITHUB_OUTPUT"', ran) < build.index("actions/upload-artifact@")
-    checked = publish.index("sha256sum --check --strict")
-    assert publish.index("actions/download-artifact@") < checked
-    assert checked < publish.index("gh release create")
-    assert "holds a file no build job hashed" in publish
+    checked = attach.index(f"sha256sum --check --strict ../{sums}")
+    assert attach.index("actions/download-artifact@") < checked
+    assert "holds a file no build job hashed" in attach
+    # Only then does anything go onto the release, through the one script.
+    attaches = (
+        '        run: python3 local_executor/scripts/attach_release_downloads.py "$TAG" '
+        '--from dist --repository "$GITHUB_REPOSITORY"\n'
+    )
+    assert checked < attach.index(f"mv ../{sums} {sums}") < attach.index(attaches)
+    assert attach.count("GH_TOKEN") == 1
+
+
+# gh, for the script that attaches: a release is a folder ($STAND_IN_GH/release)
+# and its files are what is attached to it. It writes down each call, with
+# \037 after each argument. `upload` puts files there one by one, refuses
+# one that is there unless --clobber is given, and stops at a file named in
+# $STAND_IN_GH/fails-at, as an upload that fails part of the way does.
+_STAND_IN_GH = r"""#!/bin/sh
+state=$STAND_IN_GH
+{ printf '%s\037' "$@"; printf '\n'; } >> "$state/calls"
+if [ "$1" != release ]; then
+    echo "gh: this stand-in knows only 'release'" >&2
+    exit 2
+fi
+case "$2" in
+    view)
+        if [ ! -d "$state/release" ]; then
+            echo "release not found" >&2
+            exit 1
+        fi
+        draft=false
+        if [ -e "$state/draft" ]; then
+            draft=true
+        fi
+        printf '{"isDraft":%s,"assets":[' "$draft"
+        between=''
+        for file in "$state/release"/*; do
+            if [ -e "$file" ]; then
+                printf '%s{"name":"%s"}' "$between" "${file##*/}"
+                between=,
+            fi
+        done
+        printf ']}\n'
+        ;;
+    upload)
+        shift 3
+        clobber=no
+        for argument in "$@"; do
+            if [ "$argument" = --clobber ]; then
+                clobber=yes
+            fi
+        done
+        skip=no
+        for argument in "$@"; do
+            if [ "$skip" = yes ]; then
+                skip=no
+                continue
+            fi
+            case "$argument" in
+                --repo) skip=yes; continue ;;
+                --clobber) continue ;;
+            esac
+            name=${argument##*/}
+            if [ -e "$state/fails-at" ] && [ "$(cat "$state/fails-at")" = "$name" ]; then
+                echo "HTTP 502: Bad Gateway" >&2
+                exit 1
+            fi
+            if [ -e "$state/release/$name" ] && [ "$clobber" != yes ]; then
+                echo "asset under the same name already exists: [$name]" >&2
+                exit 1
+            fi
+            cp "$argument" "$state/release/$name" || exit 1
+        done
+        ;;
+    *)
+        echo "gh: this stand-in knows only 'release view' and 'release upload'" >&2
+        exit 2
+        ;;
+esac
+"""
+
+
+class Release:
+    """A release on a GitHub of stand-ins, and the builds to attach to it."""
+
+    def __init__(self, folder: Path) -> None:
+        self.state = folder / "github"
+        self.files = self.state / "release"
+        self.files.mkdir(parents=True)
+        self.stand_ins = folder / "stand-ins"
+        self.stand_ins.mkdir()
+        gh = self.stand_ins / "gh"
+        gh.write_text(_STAND_IN_GH, encoding="utf-8")
+        gh.chmod(0o755)
+        self.dist = folder / "dist"
+        self.names = [_build_script().archive_name(target) for target in _build_script().TARGETS]
+        self.sums = _attach_script().SUMS
+        self.build("this run")
+
+    def build(self, what: str) -> None:
+        """The five archives of a run, and the list of their checksums."""
+        shutil.rmtree(self.dist, ignore_errors=True)
+        self.dist.mkdir()
+        lines = []
+        for name in self.names:
+            content = f"{name}, built by {what}\n".encode()
+            (self.dist / name).write_bytes(content)
+            lines.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
+        (self.dist / self.sums).write_text("".join(lines), encoding="ascii", newline="\n")
+
+    def has(self, name: str, what: str) -> None:
+        """Put a file on the release, as `what` left it."""
+        (self.files / name).write_bytes(f"{name}, built by {what}\n".encode())
+
+    def attach(self, tag: str = _A_TAG) -> subprocess.CompletedProcess[str]:
+        env = {
+            name: value
+            for name, value in os.environ.items()
+            if name not in ("GITHUB_STEP_SUMMARY", "GITHUB_REPOSITORY")
+        }
+        env.update(PATH=f"{self.stand_ins}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        env.update(STAND_IN_GH=str(self.state))
+        script = ROOT / "scripts" / "attach_release_downloads.py"
+        return subprocess.run(
+            [sys.executable, str(script), tag, "--from", str(self.dist)]
+            + ["--repository", "an-owner/a-repository"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def calls(self) -> list[list[str]]:
+        log = self.state / "calls"
+        if not log.exists():
+            return []
+        return [line.split("\x1f")[:-1] for line in log.read_text(encoding="utf-8").splitlines()]
+
+    def attached(self) -> dict[str, str]:
+        """Each file on the release, and which run's it is. A list of
+        checksums is the run's whose archives, as the release holds them,
+        it lists."""
+        whose = {}
+        for path in sorted(self.files.iterdir()):
+            text = path.read_text(encoding="utf-8")
+            if "built by " in text:
+                whose[path.name] = text.strip().rsplit("built by ", 1)[-1]
+        if (self.files / self.sums).is_file() and self.sums not in whose:
+            listed = set()
+            for line in (self.files / self.sums).read_text(encoding="ascii").splitlines():
+                digest, name = line.split("  ")
+                there = self.files / name
+                holds = there.is_file() and hashlib.sha256(there.read_bytes()).hexdigest() == digest
+                listed.add(whose[name] if holds else "no archive that is there")
+            whose[self.sums] = " and ".join(sorted(listed))
+        return dict(sorted(whose.items()))
+
+
+@pytest.fixture
+def a_release(tmp_path: Path) -> Release:
+    return Release(tmp_path)
+
+
+@posix
+def test_the_archives_are_attached_and_the_list_of_checksums_last(a_release: Release) -> None:
+    """The install scripts read the list first. While it is not there they
+    install nothing from the release, so it goes up once every archive it
+    lists is there."""
+    ran = a_release.attach()
+
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    on = ["--repo", "an-owner/a-repository"]
+    archives = [str(a_release.dist / name) for name in a_release.names]
+    assert a_release.calls() == [
+        ["release", "view", _A_TAG, *on, "--json", "assets,isDraft"],
+        ["release", "upload", _A_TAG, *archives, *on, "--clobber"],
+        ["release", "upload", _A_TAG, str(a_release.dist / a_release.sums), *on, "--clobber"],
+    ]
+    assert list(a_release.attached()) == sorted([*a_release.names, a_release.sums])
+    # The list as the build jobs' lines gave it, byte for byte.
+    assert (a_release.files / a_release.sums).read_bytes() == (
+        a_release.dist / a_release.sums
+    ).read_bytes()
+
+
+@posix
+def test_a_release_that_has_the_list_is_left_as_it_is(a_release: Release) -> None:
+    """A second run for the same release. Its downloads are there, and
+    someone may be installing them: none is replaced."""
+    for name in (*a_release.names, a_release.sums):
+        a_release.has(name, "the first run")
+
+    ran = a_release.attach()
+
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "Nothing was attached" in ran.stdout
+    assert [call[:2] for call in a_release.calls()] == [["release", "view"]]
+    assert set(a_release.attached().values()) == {"the first run"}
+
+
+@posix
+def test_what_a_run_that_did_not_finish_left_is_replaced(a_release: Release) -> None:
+    """Archives and no list: nothing has been installed from them, and
+    they may be of a build that was since fixed."""
+    for name in a_release.names[:3]:
+        a_release.has(name, "a run that failed")
+    a_release.has("some-other-file.zip", "the platform")
+
+    ran = a_release.attach()
+
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "Replacing what a run that did not finish left" in ran.stdout
+    there = a_release.attached()
+    assert {there[name] for name in (*a_release.names, a_release.sums)} == {"this run"}
+    # What else the release holds is not this workflow's.
+    assert there["some-other-file.zip"] == "the platform"
+
+
+@posix
+def test_a_run_that_fails_while_attaching_leaves_no_list(a_release: Release) -> None:
+    (a_release.state / "fails-at").write_text(a_release.names[2], encoding="utf-8")
+
+    failed = a_release.attach()
+
+    assert failed.returncode != 0
+    assert "Could not attach" in failed.stderr
+    there = a_release.attached()
+    assert sorted(there) == sorted(a_release.names[:2])
+    assert a_release.sums not in there
+
+    # The next run, for the same release, with builds of its own.
+    (a_release.state / "fails-at").unlink()
+    a_release.build("the next run")
+    again = a_release.attach()
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    there = a_release.attached()
+    assert sorted(there) == sorted([*a_release.names, a_release.sums])
+    assert set(there.values()) == {"the next run"}
+
+
+@posix
+def test_a_list_that_fails_to_attach_leaves_the_release_without_one(a_release: Release) -> None:
+    (a_release.state / "fails-at").write_text(a_release.sums, encoding="utf-8")
+
+    failed = a_release.attach()
+
+    assert failed.returncode != 0
+    assert sorted(a_release.attached()) == sorted(a_release.names)
+
+
+@posix
+@pytest.mark.parametrize("state", ["not there", "a draft"])
+def test_nothing_is_attached_to_a_release_that_cannot_be_downloaded_from(
+    a_release: Release, state: str
+) -> None:
+    if state == "not there":
+        a_release.files.rmdir()
+    else:
+        (a_release.state / "draft").write_text("", encoding="utf-8")
+
+    ran = a_release.attach()
+
+    assert ran.returncode != 0
+    assert ("has no release" if state == "not there" else "is still a draft") in ran.stderr
+    assert [call[:2] for call in a_release.calls()] == [["release", "view"]]
+
+
+def _another_file(release: Release) -> None:
+    (release.dist / "notes.txt").write_text("not a build\n", encoding="utf-8")
+
+
+def _an_archive_missing(release: Release) -> None:
+    (release.dist / release.names[-1]).unlink()
+
+
+def _an_archive_changed(release: Release) -> None:
+    (release.dist / release.names[1]).write_bytes(b"not what was hashed\n")
+
+
+def _a_list_with_a_line_too_many(release: Release) -> None:
+    with (release.dist / release.sums).open("a", encoding="ascii") as file:
+        file.write(f"{'0' * 64}  something-else.tar.gz\n")
+
+
+def _a_list_with_a_name_twice(release: Release) -> None:
+    lines = (release.dist / release.sums).read_text(encoding="ascii").splitlines(True)
+    (release.dist / release.sums).write_text("".join([*lines, lines[0]]), encoding="ascii")
+
+
+def _no_list(release: Release) -> None:
+    (release.dist / release.sums).unlink()
+
+
+@posix
+@pytest.mark.parametrize(
+    "change",
+    [
+        _another_file,
+        _an_archive_missing,
+        _an_archive_changed,
+        _a_list_with_a_line_too_many,
+        _a_list_with_a_name_twice,
+        _no_list,
+    ],
+    ids=lambda change: change.__name__.strip("_"),
+)
+def test_builds_that_are_not_the_five_the_list_names_are_not_attached(
+    a_release: Release, change
+) -> None:
+    """Before GitHub is asked anything: the folder holds the five archives
+    and the list of their checksums, each archive is the file the list
+    says it is, and there is nothing else."""
+    change(a_release)
+
+    ran = a_release.attach()
+
+    assert ran.returncode != 0
+    assert a_release.calls() == []
+    assert a_release.attached() == {}
+
+
+@posix
+@pytest.mark.parametrize("tag", ["../elsewhere", "two words", ".v1", "v1;id"])
+def test_a_tag_that_is_no_plain_name_is_not_attached_to(a_release: Release, tag: str) -> None:
+    ran = a_release.attach(tag)
+
+    assert ran.returncode != 0
+    assert "is not a release's tag" in ran.stderr
+    assert a_release.calls() == []

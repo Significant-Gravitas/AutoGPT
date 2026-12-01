@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Prove a standalone `autogpt-shim` that scripts/build_standalone.py made.
 
-    python scripts/check_standalone.py dist/autogpt-shim-<version>-<target>.tar.gz
+    python scripts/check_standalone.py dist/autogpt-shim-<target>.tar.gz
 
 It unpacks the archive and runs the program inside it, on this machine,
 with nothing of this machine's Python reachable: the build reports what it
 holds (`--packaged-helper self-check`) and runs the commands a person runs
 first. It fails when the archive has grown past --max-megabytes, so a new
 dependency that would make the download much larger is seen in review.
+
+--release <tag> is for a build that was made with it: the build must then
+name that release after its version. Without it, the build must name none.
 
 On Linux, --container runs the same program in a container image as well:
 one with no Python at all and the oldest C library the build supports. The
@@ -20,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,9 +33,19 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-from build_standalone import DRIVER, DRIVER_FOLDER, NAME, PYTHON, ROOT, TARGETS
+from build_standalone import (
+    DRIVER,
+    DRIVER_FOLDER,
+    NAME,
+    PYTHON,
+    RELEASE_FILE,
+    RELEASE_TAG,
+    ROOT,
+    TARGETS,
+    archive_name,
+)
 
-# The download's size, which the setup card's command is to fetch. The
+# The download's size, which the setup card's command fetches. The
 # builds are 33 to 43 MB: the shim and its Python are 18 to 23 MB of that,
 # and computer use's driver the rest.
 MAX_MEGABYTES = 48.0
@@ -78,15 +92,20 @@ def pyproject_version() -> str:
         return tomllib.load(file)["project"]["version"]
 
 
-def target_of(archive: Path, version: str) -> str:
+def target_of(archive: Path) -> str:
     """The target in the archive's name, which must be one the build makes."""
     for target in TARGETS:
-        suffix = ".zip" if target.startswith("windows-") else ".tar.gz"
-        if archive.name == f"{NAME}-{version}-{target}{suffix}":
+        if archive.name == archive_name(target):
             return target
     raise SystemExit(
-        f"{archive.name} is not named {NAME}-{version}-<target>, for a target of {sorted(TARGETS)}"
+        f"{archive.name} is not named {NAME}-<target>, for a target of {sorted(TARGETS)}"
     )
+
+
+def says(version: str, release: str | None) -> str:
+    """What `--version` prints: the version, and the release the build was
+    made for after it."""
+    return f"{NAME} {version} ({release})" if release else f"{NAME} {version}"
 
 
 def sha256(path: Path) -> str:
@@ -131,7 +150,14 @@ def hostile_environment(scratch: Path) -> tuple[dict[str, str], dict[str, str], 
         (traps / name).write_text(trap, encoding="utf-8")
     for name in ("json.py", "keyring.py", "tkinter.py", "encodings.py"):
         (work / name).write_text(trap, encoding="utf-8")
-    env = dict(os.environ)
+    # None of the shim's own settings from the shell this is run in: one
+    # that names a driver, say, would have the build report that driver and
+    # not the one it holds.
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.upper().startswith("AUTOGPT_SHIM_")
+    }
     env.update(
         PYTHONHOME=str(scratch / "no-such-python"),
         PYTHONPATH=str(traps),
@@ -185,7 +211,7 @@ def _no_service_manager(scratch: Path) -> Path:
         stand_in = folder / name
         stand_in.write_text(
             "#!/bin/sh\n"
-            f"printf '%s\\n' \"{name} $*\" >> '{asked}'\n"
+            f"printf '%s\\n' \"{name} $*\" >> {shlex.quote(str(asked))}\n"
             "echo 'Could not find service' >&2\n"
             "exit 113\n",
             encoding="utf-8",
@@ -226,6 +252,7 @@ def driver_programs(system: str) -> list[str]:
 def check_report(
     report: dict,
     version: str,
+    release: str | None,
     system: str,
     where: str,
     inherited: dict[str, str],
@@ -239,6 +266,11 @@ def check_report(
     libraries of a desktop, which an image with nothing in it lacks."""
     expect(report.get("packaged") is True, f"{where}: it runs as the packaged build")
     expect(report.get("version") == version, f"{where}: its version is {version}")
+    expect(
+        report.get("release") == release,
+        f"{where}: the release it was made for is {release or 'none'} "
+        f"(it says {report.get('release')!r})",
+    )
     expect(report.get("python") == PYTHON, f"{where}: it runs on its own Python {PYTHON}")
     expect(report.get("templates") == TEMPLATES, f"{where}: it holds the autostart templates")
     expect(bool(report.get("tcl")), f"{where}: Tcl starts, for the consent dialog")
@@ -251,7 +283,7 @@ def check_report(
         f"({inherited}) and none of the build's own (found {report.get('environment')})",
     )
     expect(
-        report.get("started_again") == f"{NAME} {version}",
+        report.get("started_again") == says(version, release),
         f"{where}: it starts itself again (got {report.get('started_again')!r})",
     )
     look = report.get("keychain_look")
@@ -348,15 +380,18 @@ def check_driver_files(folder: Path, target: str, system: str) -> None:
             )
 
 
-def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path) -> None:
+def check_on_this_machine(
+    folder: Path, version: str, release: str | None, system: str, scratch: Path
+) -> None:
     env, at_home, work, marker = hostile_environment(scratch)
     shim = str(program(folder))
     where = "this machine"
 
     shown = run([shim, "--version"], env=env, cwd=work)
     expect(
-        shown.returncode == 0 and shown.stdout.strip() == f"{NAME} {version}",
-        f"{where}: --version says {NAME} {version} (got {shown.stdout.strip()!r} {shown.stderr[-300:]!r})",
+        shown.returncode == 0 and shown.stdout.strip() == says(version, release),
+        f"{where}: --version says {says(version, release)} "
+        f"(got {shown.stdout.strip()!r} {shown.stderr[-300:]!r})",
     )
 
     checked = run([shim, "--packaged-helper", "self-check"], env=env, cwd=work)
@@ -365,13 +400,27 @@ def check_on_this_machine(folder: Path, version: str, system: str, scratch: Path
         print(checked.stdout, flush=True)
         inherited = {"LD_LIBRARY_PATH": THEIR_LIBRARY_PATH} if system == "linux" else {}
         check_report(
-            json.loads(checked.stdout), version, system, where, inherited, driver_starts=True
+            json.loads(checked.stdout),
+            version,
+            release,
+            system,
+            where,
+            inherited,
+            driver_starts=True,
         )
 
     doctor = run([shim, "--allowed-root", str(work), "doctor"], env=at_home, cwd=work)
     expect(
         "folder_browser" in doctor.stdout and "Traceback" not in doctor.stdout + doctor.stderr,
         f"{where}: doctor runs ({doctor.stdout[-300:]!r} {doctor.stderr[-300:]!r})",
+    )
+    named = says(version, release).removeprefix(f"{NAME} ")
+    expect(
+        any(
+            line.startswith("[INFO] autogpt-shim") and line.rstrip().endswith(f"  {named}")
+            for line in doctor.stdout.splitlines()
+        ),
+        f"{where}: doctor says which shim it is: {named} ({doctor.stdout[:200]!r})",
     )
 
     # With computer use asked for, doctor has the driver report on itself:
@@ -465,27 +514,32 @@ def _autostart_entry(home: Path, system: str) -> str | None:
     return found[0].read_text(encoding=encoding)
 
 
-def check_in_container(folder: Path, version: str, image: str) -> None:
+def check_in_container(folder: Path, version: str, release: str | None, image: str) -> None:
     """Run the program in `image`, which holds no Python and gets no
     network: the oldest C library the build supports, or a current one."""
     where = image.split("@")[0]
     docker = ["docker", "run", "--rm", "--network", "none", "-v", f"{folder}:/opt/{NAME}:ro"]
     env = dict(os.environ)
     python = run(
-        [*docker, image, "sh", "-c", "command -v python3 python || echo none"], env=env, cwd=folder
+        [*docker, image, "sh", "-c", "command -v python3 || command -v python || echo none"],
+        env=env,
+        cwd=folder,
     )
     expect(python.stdout.strip() == "none", f"{where}: the image holds no Python")
     shim = f"/opt/{NAME}/{NAME}"
     shown = run([*docker, image, shim, "--version"], env=env, cwd=folder)
     expect(
-        shown.returncode == 0 and shown.stdout.strip() == f"{NAME} {version}",
-        f"{where}: --version says {NAME} {version} (got {shown.stdout.strip()!r} {shown.stderr[-600:]!r})",
+        shown.returncode == 0 and shown.stdout.strip() == says(version, release),
+        f"{where}: --version says {says(version, release)} "
+        f"(got {shown.stdout.strip()!r} {shown.stderr[-600:]!r})",
     )
     checked = run([*docker, image, shim, "--packaged-helper", "self-check"], env=env, cwd=folder)
     expect(checked.returncode == 0, f"{where}: the self-check runs ({checked.stderr[-800:]!r})")
     if checked.returncode == 0:
         # No X11 libraries in the image, so the driver is there and can't start.
-        check_report(json.loads(checked.stdout), version, "linux", where, {}, driver_starts=False)
+        check_report(
+            json.loads(checked.stdout), version, release, "linux", where, {}, driver_starts=False
+        )
 
 
 def main() -> None:
@@ -499,7 +553,16 @@ def main() -> None:
         metavar="IMAGE",
         help="also run the build in this image with docker (Linux; may be given more than once)",
     )
+    parser.add_argument(
+        "--release",
+        metavar="TAG",
+        help="the release the build was made for (build_standalone.py --release), which it "
+        "must name; without this, the build must name none",
+    )
     args = parser.parse_args()
+    release: str | None = args.release
+    if release is not None and not RELEASE_TAG.fullmatch(release):
+        parser.error(f"{release!r} is not a release's tag as a build records one")
     # A check's line quotes what the program printed. On Windows that can
     # hold a character this console's code page has none for, and the line
     # must still be printed.
@@ -508,7 +571,7 @@ def main() -> None:
             stream.reconfigure(errors="backslashreplace")
     archive: Path = args.archive.resolve()
     version = pyproject_version()
-    target = target_of(archive, version)
+    target = target_of(archive)
     system = target.split("-")[0]
 
     megabytes = archive.stat().st_size / 1_000_000
@@ -518,10 +581,14 @@ def main() -> None:
     )
     digest = sha256(archive)
     recorded = Path(f"{archive}.sha256")
-    expect(
-        recorded.is_file() and recorded.read_bytes() == f"{digest}  {archive.name}\n".encode(),
-        f"{recorded.name} gives the archive's SHA-256",
-    )
+    matches = recorded.is_file() and recorded.read_bytes() == f"{digest}  {archive.name}\n".encode()
+    expect(matches, f"{recorded.name} gives the archive's SHA-256")
+    if not matches:
+        # Before anything of it is unpacked or run on this machine.
+        raise SystemExit(
+            f"\n{recorded.name} does not give the SHA-256 of {archive.name} ({digest}), "
+            "so the archive was not unpacked or run."
+        )
 
     # Resolved: the program reports its own path with links followed (macOS
     # keeps its temporary folders behind one) and Windows' short names spelled out.
@@ -550,10 +617,17 @@ def main() -> None:
             f"no path in the archive is over {MAX_PATH_CHARACTERS} characters "
             f"(the longest is {len(longest)}: {longest})",
         )
+        recorded = folder / RELEASE_FILE
+        expect(
+            recorded.is_file() == (release is not None)
+            and (release is None or recorded.read_bytes() == f"{release}\n".encode("ascii")),
+            f"{NAME}/{RELEASE_FILE.as_posix()} "
+            + (f"records the release {release}" if release else "is not there: no release"),
+        )
         check_driver_files(folder, target, system)
-        check_on_this_machine(folder, version, system, scratch)
+        check_on_this_machine(folder, version, release, system, scratch)
         for image in args.container:
-            check_in_container(folder, version, image)
+            check_in_container(folder, version, release, image)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

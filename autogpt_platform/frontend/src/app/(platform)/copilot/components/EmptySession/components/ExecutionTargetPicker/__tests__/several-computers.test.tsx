@@ -162,7 +162,11 @@ describe("the folder dialog with more than one computer", () => {
     await user.click(connectAnother);
 
     expect(await screen.findByText("Connect a Computer")).toBeDefined();
-    expect(screen.getByText(/^pipx install git\+https:/)).toBeDefined();
+    expect(
+      screen.getByText(
+        /^curl -fsSL --max-redirs 0 '.+\/local-pc\/install\.sh' \| sh$/,
+      ),
+    ).toBeDefined();
     expect(connectAnother.getAttribute("aria-expanded")).toBe("true");
     // The chosen computer's folders stay in reach beside the steps.
     expect(screen.getByText("This folder has no subfolders.")).toBeDefined();
@@ -214,7 +218,7 @@ describe("the folder dialog with more than one computer", () => {
     await openTheFolderDialog(user);
     await openTheSetupSteps(user);
     // Focus goes into the steps and out again before the computer connects.
-    screen.getByRole("link", { name: /^Install pipx/ }).focus();
+    screen.getByRole("link", { name: "Install with pipx instead" }).focus();
     const cancel = screen.getByRole("button", { name: "Cancel" });
     cancel.focus();
     connected = [WORKSTATION, LAPTOP];

@@ -432,6 +432,118 @@ def test_without_the_helper_option_the_entry_point_is_the_command_line() -> None
     assert shown.stdout.strip() == f"autogpt-shim {__version__}"
 
 
+# ── The release a build was made for ─────────────────────────────────────────
+
+_A_RELEASE = "autogpt-platform-beta-v0.12.2"
+
+
+def _a_build_made_for(
+    recorded: bytes | None, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This process as a packaged build whose folder of packages is
+    `folder`, with `recorded` in the file a build keeps its release in."""
+    monkeypatch.setattr(sys, "_MEIPASS", str(folder), raising=False)
+    if recorded is not None:
+        (folder / packaged.RELEASE_FILE).write_bytes(recorded)
+
+
+def test_a_build_made_for_a_release_names_it_after_the_version(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """The package's version is the same from one weekly release to the
+    next, so the tag is what tells a person which download they have."""
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(f"{_A_RELEASE}\n".encode("ascii"), tmp_path, monkeypatch)
+
+    assert packaged.release() == _A_RELEASE
+    assert packaged.version_line(__version__) == f"{__version__} ({_A_RELEASE})"
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "--version"])
+    with pytest.raises(SystemExit) as ended:
+        cli.main()
+    assert ended.value.code == 0
+    # On one line.
+    assert capsys.readouterr().out == f"autogpt-shim {__version__} ({_A_RELEASE})\n"
+
+
+def test_a_build_with_no_release_recorded_prints_the_version_alone(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """CI's builds, and a developer's own."""
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(None, tmp_path, monkeypatch)
+
+    assert packaged.release() is None
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "--version"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert capsys.readouterr().out == f"autogpt-shim {__version__}\n"
+
+
+def test_an_install_on_a_python_has_no_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a packaged build reads the file, from its own folder."""
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(f"{_A_RELEASE}\n".encode("ascii"), tmp_path, monkeypatch)
+
+    assert not packaged.is_packaged()
+    assert packaged.release() is None
+    assert packaged.version_line(__version__) == __version__
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        b"",
+        b"\n",
+        b"two words\n",
+        b"a/b\n",
+        b"../elsewhere\n",
+        b"$(id)\n",
+        b"-v1\n",
+        b".hidden\n",
+        b"v1.0'; echo\n",
+        "v1.0-é\n".encode(),
+        b"\xff\xfe\n",
+        b"v" * 300 + b"\n",
+        b"\n" + _A_RELEASE.encode("ascii") + b"\n",
+    ],
+)
+def test_a_file_that_holds_no_tag_is_not_printed(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bytes
+) -> None:
+    """What `--version` prints is quoted by the install scripts and read by
+    people. Only a plain tag is taken from the file, from its first line."""
+    _a_build_made_for(recorded, tmp_path, monkeypatch)
+
+    assert packaged.release() is None
+    assert packaged.version_line("1.2.3") == "1.2.3"
+
+
+def test_doctor_says_which_shim_is_reporting(
+    as_packaged: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from autogpt_local_executor._version import __version__
+
+    _a_build_made_for(f"{_A_RELEASE}\n".encode("ascii"), tmp_path, monkeypatch)
+    config = ShimConfig(
+        allowed_root=tmp_path,
+        audit_log_path=tmp_path / "_audit.log",
+        platform_url="http://localhost:9999",
+        machine_id="test-machine",
+    )
+
+    doctor.run_doctor(config)
+
+    first = capsys.readouterr().out.splitlines()[0]
+    assert re.fullmatch(
+        rf"\[INFO\] autogpt-shim\s+{re.escape(__version__)} \({re.escape(_A_RELEASE)}\)", first
+    ), first
+
+
 # ── What the programs the shim starts inherit ────────────────────────────────
 
 

@@ -59,7 +59,7 @@ class CheckResult:
 
 def run_doctor(config: ShimConfig) -> int:
     """Run all checks, print results, return shell exit code."""
-    checks: list[CheckResult] = []
+    checks: list[CheckResult] = [_which_shim()]
     if config.session_id and config.session_id.strip():
         checks.append(_check_allowed_root(config))
     else:
@@ -74,6 +74,16 @@ def run_doctor(config: ShimConfig) -> int:
     if any(c.blocking for c in checks):
         return EX_CONFIG
     return 0
+
+
+def _which_shim() -> CheckResult:
+    """The shim that is reporting, as `--version` names it: its version
+    and, in a build made for a release, that release's tag. The version is
+    the same from one weekly release to the next, so the tag is what says
+    which download an install came from."""
+    from ._version import __version__
+
+    return CheckResult("INFO", "autogpt-shim", packaged.version_line(__version__))
 
 
 def _print_checks(checks: list[CheckResult]) -> None:
@@ -490,11 +500,11 @@ def _check_windows_elevation() -> CheckResult:
     except Exception:
         elevated = False
     if elevated:
-        return CheckResult("OK", "UAC", "running elevated — can drive UAC-elevated windows")
+        return CheckResult("OK", "UAC", "running elevated: can drive UAC-elevated windows")
     return CheckResult(
         "INFO",
         "UAC",
-        "not elevated — computer use cannot drive windows of apps running as Administrator",
+        "not elevated: computer use cannot drive windows of apps running as Administrator",
     )
 
 
