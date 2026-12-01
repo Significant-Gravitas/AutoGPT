@@ -218,6 +218,13 @@ def _in_a_thread_of_its_own(work: Callable[[], Asked]) -> concurrent.futures.Fut
     answer: concurrent.futures.Future[Asked] = concurrent.futures.Future()
 
     def run() -> None:
+        # Marked as running before the work: a caller that is cancelled
+        # meanwhile (the daemon's stop) passes its cancel on to this answer,
+        # which then can't be given, and giving it anyway raised in this
+        # thread at every such stop. A running answer isn't cancelled; one
+        # cancelled before the thread got here has no work to do.
+        if not answer.set_running_or_notify_cancel():
+            return
         try:
             said = work()
         except BaseException as exc:

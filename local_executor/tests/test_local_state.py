@@ -1540,6 +1540,44 @@ async def test_a_pause_that_cant_be_looked_for_is_still_on(
         state.close("stopped")
 
 
+@pytest.mark.asyncio
+async def test_a_stop_while_the_state_is_written_leaves_its_thread_nothing_to_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon's stop cancels the look that is under way, and the cancel
+    reaches the answer its thread is to give. Giving it then raised in the
+    thread, at every stop that met a write."""
+    state = DaemonState(tmp_path)
+    writing, let_write = threading.Event(), threading.Event()
+    raised: list[BaseException | None] = []
+    threads: list[threading.Thread | None] = []
+
+    def a_write_that_takes_a_while(_payload: bytes | None) -> Asked:
+        writing.set()
+        let_write.wait(30)
+        return Asked(paused=False, stop=False)
+
+    def hook(args: threading.ExceptHookArgs) -> None:
+        raised.append(args.exc_value)
+
+    monkeypatch.setattr(state, "_look", a_write_that_takes_a_while)
+    monkeypatch.setattr(threading, "excepthook", hook)
+    look = asyncio.ensure_future(state.tick())
+    await asyncio.to_thread(writing.wait, 30)
+    threads.extend(
+        thread for thread in threading.enumerate() if thread.name == "autogpt-shim-state"
+    )
+
+    look.cancel()
+    await asyncio.gather(look, return_exceptions=True)
+    let_write.set()
+    for thread in threads:
+        assert thread is not None
+        await asyncio.to_thread(thread.join, 30)
+
+    assert threads and raised == []
+
+
 def test_a_write_that_stalls_doesnt_hold_the_programs_end(tmp_path: Path) -> None:
     """The state is written in a thread. In one of the event loop's own, a
     write to a home folder that stalled kept `asyncio.run` from returning,
