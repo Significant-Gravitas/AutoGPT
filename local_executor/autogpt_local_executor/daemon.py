@@ -676,6 +676,7 @@ class ShimDaemon:
         # Paused through the local state: no connection, and no chats.
         self._paused = False
         self._resumed = asyncio.Event()
+        self._stop_asked = False
         self._run_task: asyncio.Task[Any] | None = None
         # Why the connection ended for good, as local_state.WHY words it.
         self.ended_why: str | None = None
@@ -823,8 +824,13 @@ class ShimDaemon:
             while self._running:
                 self._session_up_at = None
                 if self._paused:
+                    # Until the pause is taken away, or the daemon is told
+                    # to stop, which wakes this as well: whichever it was,
+                    # the loop is not gone round again without a wait.
                     await self._resumed.wait()
                     attempt = 0
+                    if self._stop_asked:
+                        break
                     continue
                 try:
                     await self._session()
@@ -910,7 +916,10 @@ class ShimDaemon:
 
     async def stop(self) -> None:
         self._running = False
-        # A paused run waits for this; it then finds it is to stop.
+        # A paused run waits for this, and then finds that it is to stop:
+        # also one told so before it had begun to wait, which makes itself
+        # running again as it starts.
+        self._stop_asked = True
         self._resumed.set()
         if self._control_mode:
             await self._shutdown_children()

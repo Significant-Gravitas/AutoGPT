@@ -372,17 +372,33 @@ async def test_a_folder_the_state_cant_be_kept_in_doesnt_stop_the_daemon(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("told", ["while it waits", "before it has begun to wait"])
 async def test_a_paused_daemon_that_is_told_to_stop_does(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, told: str
 ) -> None:
+    """Without going round its loop with nothing to wait for: told before
+    its run had begun to wait, it did, and nothing else ran again."""
     machine = _Machine(tmp_path, monkeypatch)
     local_state.pause(machine.where)
+    begun = asyncio.Event()
+    preflight = machine.daemon._preflight_or_raise
+
+    async def held_preflight() -> None:
+        await begun.wait()
+        await preflight()
+
+    monkeypatch.setattr(machine.daemon, "_preflight_or_raise", held_preflight)
     machine.start()
     assert machine.task is not None
     try:
         await machine.says(PAUSED)
+        if told == "while it waits":
+            begun.set()
+            await _until(lambda: machine.daemon._running, "the run began")
+            await asyncio.sleep(0.05)
 
         await machine.daemon.stop()
+        begun.set()
 
         await asyncio.wait_for(machine.task, timeout=30)
     finally:
