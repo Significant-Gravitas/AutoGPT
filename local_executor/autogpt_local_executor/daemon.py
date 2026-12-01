@@ -24,6 +24,7 @@ import math
 import random
 import secrets
 import threading
+import time
 import urllib.parse
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
@@ -76,6 +77,7 @@ from .local_state import (
     TICK_SECONDS,
     Asked,
     DaemonState,
+    IdleStop,
 )
 from .protocol import (
     MAX_WEBSOCKET_MESSAGE_BYTES,
@@ -706,6 +708,14 @@ class ShimDaemon:
         # for, or don't (_stop_the_last_connections_chats, _start_child_session).
         self._pausing: asyncio.Future[None] | None = None
         self._paused_chats_ending: asyncio.Future[None] | None = None
+        # When the last request ended, the machine's own or a chat's, by a
+        # clock that only goes forward; None while there has been none. On
+        # the machine's daemon, which its chats tell (_dispatch).
+        self._last_request_ended: float | None = None
+        # Set on the machine's daemon once it has decided to stop because
+        # nothing is using this computer: from then on it and its chats
+        # refuse requests (_stop_if_idle).
+        self._stopping_idle = False
         self._run_task: asyncio.Task[Any] | None = None
         # Why the connection ended for good, as local_state.WHY words it.
         self.ended_why: str | None = None
@@ -768,7 +778,7 @@ class ShimDaemon:
         asked = await state.tick()
         # A stop is taken by the look that sees it, and seen once: one that
         # an earlier look took must not be lost to a later look's answer.
-        stop = asked.stop
+        stop, if_idle = asked.stop, asked.if_idle
         for _look in range(FIRST_LOOKS):
             if state.pause_known or stop:
                 break
@@ -777,8 +787,8 @@ class ShimDaemon:
             # connect because of that: look again, for a few seconds.
             await asyncio.sleep(TICK_SECONDS)
             asked = await state.tick()
-            stop = stop or asked.stop
-        await self._do_as_asked(state, Asked(paused=asked.paused, stop=stop))
+            stop, if_idle = stop or asked.stop, asked.if_idle or if_idle
+        await self._do_as_asked(state, Asked(paused=asked.paused, stop=stop, if_idle=if_idle))
         keeping = asyncio.create_task(self._keep_local_state(state))
         try:
             await self._run()
@@ -799,23 +809,24 @@ class ShimDaemon:
                 logger.warning("Keeping the local state failed; trying again", exc_info=True)
 
     async def _do_as_asked(self, state: DaemonState, asked: Asked) -> None:
-        """A stop ends `start` as its service manager's signal does. A
-        pause closes the connection and the chats, and none is made until
-        the pause is taken away: the daemon keeps running meanwhile, so
-        that whatever started it needn't start it again."""
-        if (
-            asked.stop
-            and self._run_task is not None
-            and not self._ending
-            and not self._run_task.cancelling()
-        ):
-            # Once: a stop asked for again, or one that comes while the run
-            # is ending for another reason, would cancel its clean-up (the
-            # chats' stop, the audit log's last record) part way. A run a
-            # signal has cancelled is ending too, before it says so: its
-            # session is still letting its requests end.
-            self._ending = True
-            self._run_task.cancel()
+        """A stop ends `start` as its service manager's signal does, and
+        one asked for only if nothing is using this computer is the
+        daemon's to decide (_stop_if_idle). A pause closes the connection
+        and the chats, and none is made until the pause is taken away: the
+        daemon keeps running meanwhile, so that whatever started it
+        needn't start it again."""
+        # Once: a stop asked for again, or one that comes while the run is
+        # ending for another reason, would cancel its clean-up (the chats'
+        # stop, the audit log's last record) part way. A run a signal has
+        # cancelled is ending too, before it says so: its session is still
+        # letting its requests end.
+        run = self._run_task
+        if run is not None and not self._ending and not run.cancelling():
+            if asked.stop:
+                self._ending = True
+                run.cancel()
+            elif asked.if_idle is not None:
+                self._stop_if_idle(state, asked.if_idle, run)
         if asked.paused == self._paused:
             return
         self._paused = asked.paused
@@ -854,6 +865,57 @@ class ShimDaemon:
         self._paused_chats_ending = ending
         self._pausing = asyncio.ensure_future(self._close_for_a_pause(ending))
         self._pausing.add_done_callback(_retrieve_outcome)
+
+    def _stop_if_idle(self, state: DaemonState, ask: IdleStop, run: asyncio.Task[Any]) -> None:
+        """Stop as for a stop if nothing is using this computer, and say no
+        if something is.
+
+        The daemon's own to decide, here on its loop: what it says of
+        itself in its file is written a moment after the fact, and a
+        program that read "idle" there and then stopped the daemon cut off
+        a request that had begun in between. With nothing awaited between
+        the look at what is under way and the refusal of whatever comes
+        next: a request that arrives from here on is refused unserved
+        (_on_frame), and not started only for the stop to cut it off."""
+        if not state.stands(ask):
+            # Its asker waits no longer, and would take a stop for none of
+            # its asking.
+            logger.info("A stop asked for if nothing is using this computer came too late")
+            return
+        if not self._quiet_for(ask.quiet):
+            logger.info(
+                "Not stopping, as was asked if nothing is using this computer: it is in use"
+            )
+            state.decline(ask)
+            return
+        logger.info("Stopping, as was asked if nothing is using this computer")
+        self._stopping_idle = True
+        self._ending = True
+        run.cancel()
+
+    def _quiet_for(self, seconds: float) -> bool:
+        """Whether nothing is using this computer: no request is under
+        way, the machine's own or a chat's, none ended within `seconds`,
+        and no chat that a pause cancelled is still ending."""
+        if self._has_work() or any(
+            not active.task.done() and active.daemon._has_work()
+            for active in self._child_sessions.values()
+        ):
+            return False
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
+            return False
+        ended = self._last_request_ended
+        return ended is None or time.monotonic() - ended >= seconds
+
+    def _has_work(self) -> bool:
+        """Whether a request of this session is queued or running, or it
+        is recording."""
+        return (
+            self._pending_requests > 0
+            or bool(self._dispatch_tasks)
+            or self._recording_handler._active_recording_id is not None
+        )
 
     async def _close_paused_chats(
         self,
@@ -1851,6 +1913,26 @@ class ShimDaemon:
                 logger.debug("The refusal of a paused computer was not sent", exc_info=True)
             return
 
+        if (self._machine_daemon or self)._stopping_idle:
+            # The machine's daemon has decided to stop because nothing was
+            # using this computer (_stop_if_idle), and its connections are
+            # on their way out: a request started now would be cut off by
+            # the stop a moment later. Nothing ran, and the answer says so.
+            logger.info("Refused %s: this computer's connection is stopping", type(msg).__name__)
+            response = make_error(
+                msg.id,
+                ErrorCode.SHIM_OVERLOADED,
+                "This computer's connection is restarting; retry in a moment.",
+                details={"reason": "stopping"},
+            )
+            response.pending_capacity = 0
+            try:
+                await self._send_frame(ws, response)
+            except Exception:
+                # The connection is on its way out, which is the answer too.
+                logger.debug("The refusal of a stopping computer was not sent", exc_info=True)
+            return
+
         if self._detaching or self._reconnecting or self._machine_reconnecting:
             # Being detached for idleness, or reconnecting to say HELLO again:
             # a request started now would be cut off by the stop. Nothing ran,
@@ -2242,6 +2324,10 @@ class ShimDaemon:
                 self._pending_requests = max(self._pending_requests - 1, 0)
             if chat_work is not None:
                 chat_work.work_ended()
+            # For a stop that is asked for only once this computer has been
+            # left alone a while (_quiet_for): the machine's own requests
+            # count there as a chat's do.
+            (self._machine_daemon or self)._last_request_ended = time.monotonic()
 
         if response is None:
             return

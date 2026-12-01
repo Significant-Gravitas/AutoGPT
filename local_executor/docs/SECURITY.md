@@ -238,10 +238,10 @@ knows the computer or the account by. The file and its folder are made
 readable by their owner only (on Windows they take the profile folder's
 permissions). Nothing listens for it: there is no socket or port.
 
-A program that runs as the same account can write the `paused` and `stop`
-files beside it, and so disconnect the daemon or end it. Such a program
-can already end the daemon's process. Neither file can turn a capability
-on.
+A program that runs as the same account can write the `paused`, `stop` and
+`stop-if-idle` files beside it, and so disconnect the daemon or end it.
+Such a program can already end the daemon's process. None of the files can
+turn a capability on.
 
 The tray program keeps its own setting for computer use beside them
 (`tray.json`), and starts the daemon with `--enable-computer-use` when it

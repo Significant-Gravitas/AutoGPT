@@ -373,6 +373,8 @@ from the address the daemon connects to, so each deployment has its own.
 | `status.json` | Signed in or not; `starting`, `connecting`, `connected` (and since when), `paused` or `stopped`; why it isn't connected; whether computer use is on; whether a chat's request is being handled, and when the last one ended. Replaced in one step when any of that changes, and every 3 s besides. |
 | `paused` | There while the daemon is paused (`autogpt-shim pause`, `resume`). |
 | `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have. |
+| `stop-if-idle` | The process a stop is asked of only if nothing is using this computer, how long it must have been left alone (seconds), and until when the asker waits (10 s). The daemon it names decides, from what it knows that moment: no request under way, the machine's own or a chat's, and none that ended within that time. It stops as for `stop`, and from that same step refuses requests; or it goes on, and says so in `not-idle`. |
+| `not-idle` | The daemon's no to the `stop-if-idle` it names. |
 | `lock` | Held by the daemon for as long as it runs. |
 
 A reader believes a phase other than `stopped` only while the file is
