@@ -77,7 +77,10 @@ class _Commands(list):
 
     def __init__(self) -> None:
         super().__init__()
-        self.state: dict[str, Any] = {"report": _driver_report()}
+        self.state: dict[str, Any] = {
+            "report": _driver_report(),
+            "version": "cua-driver 0.38.0\n",
+        }
 
 
 @pytest.fixture
@@ -88,7 +91,11 @@ def driver_commands(monkeypatch: pytest.MonkeyPatch) -> _Commands:
         ran.append(list(argv[1:]))
         if argv[1:] == ["doctor", "--json"]:
             ran.state["env"] = kwargs.get("env")
-        stdout = ran.state["report"] if argv[1:] == ["doctor", "--json"] else ""
+        stdout = ""
+        if argv[1:] == ["doctor", "--json"]:
+            stdout = ran.state["report"]
+        elif argv[1:] == ["--version"]:
+            stdout = ran.state["version"]
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
     monkeypatch.setattr(doctor.subprocess, "run", run)
@@ -353,6 +360,57 @@ def test_doctor_keeps_the_probes_it_can_read(tmp_path, driver_commands) -> None:
 
     assert checks["cua-driver AT-SPI"] == "OK"
     assert checks["cua-driver probes"] == "FAIL"
+
+
+def test_the_drivers_own_doctor_is_not_run_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver
+) -> None:
+    """On macOS cua-driver's `doctor` unloads and deletes the updater of an
+    older cua-driver install, which may be one the person installed
+    themselves. The shim's doctor ran it on every OS."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert ["doctor", "--json"] not in driver_commands
+    # It is asked its version, which changes nothing.
+    assert driver_commands[0] == ["--version"]
+    assert lines["cua-driver"][0] == "OK"
+    assert lines["cua-driver"][1].startswith("0.38.0 at ")
+    assert lines["cua-driver probes"][0] == "INFO"
+    assert "is not run on macOS" in lines["cua-driver probes"][1]
+    # And it is still started and asked what it can see.
+    assert lines["cua-driver start"] == ("OK", "0.38.0, 38 tools offered")
+
+
+def test_a_driver_of_another_version_fails_doctor_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver
+) -> None:
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version"] = "cua-driver 0.39.1\n"
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert lines["cua-driver"][0] == "FAIL"
+    assert "0.39.1" in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
+@pytest.mark.parametrize("plat", ["linux", "windows"])
+def test_the_drivers_own_doctor_is_run_everywhere_else(
+    tmp_path, monkeypatch, driver_commands, a_fake_driver, plat: str
+) -> None:
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: plat)
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    assert driver_commands[0] == ["doctor", "--json"]
 
 
 def test_doctor_reports_a_driver_error_instead_of_crashing(

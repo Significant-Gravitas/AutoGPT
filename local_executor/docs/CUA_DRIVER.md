@@ -170,7 +170,7 @@ in.
 
 **What it still reaches of a person's install.** cua-driver 0.38 builds
 these paths from the home folder (`HOME`, on Windows `USERPROFILE`), with no
-setting to move them. The first two it only reads. The last two it changes:
+setting to move them. The first two it only reads. The last it changes:
 
 - `~/.cua-driver/config.json`, read at every start of the driver and never
   written. So a setting the person made there for their own driver applies
@@ -182,17 +182,9 @@ setting to move them. The first two it only reads. The last two it changes:
   environment decides both first. Nothing the shim offers writes the file
   (`set_config` and the cursor tools are not offered).
 - `~/.cua-driver` and `~/.cua-driver/packages/releases`: cua-driver's
-  `doctor`, which `autogpt-shim doctor` runs, looks whether the first is
-  there and counts the folders in the second. The shim's doctor doesn't
-  print that probe.
-- On macOS, cua-driver's `doctor` also cleans up after an updater that
-  cua-driver installs once set up: where
-  `~/Library/LaunchAgents/com.trycua.cua_driver_updater.plist` is there it
-  unloads and deletes it, and it deletes `/usr/local/bin/cua-driver-update`
-  where it may. `autogpt-shim doctor` sets that off; the daemon's driver
-  never does. The same `doctor` lists other copies of CuaDriver.app that
-  macOS knows of, and the permission rows macOS holds under the driver's
-  name, and reports them as warnings; it changes neither.
+  `doctor`, which `autogpt-shim doctor` runs on Windows and Linux, looks
+  whether the first is there and counts the folders in the second. The
+  shim's doctor doesn't print that probe.
 - On Linux with `CUA_DRIVER_RS_ENABLE_WAYLAND=1`: the token the desktop's
   portal gave for input, `~/.config/cua-driver/libei-persistent.token` (or
   under `$XDG_CONFIG_HOME`). The driver reads it when input first starts,
@@ -205,6 +197,19 @@ The driver and the apps it launches inherit its environment, and they go by
 the home folder for what is the person's to use: the installed apps, a `~`
 in an approved path, the folder a save dialog opens in.
 
+**What the shim leaves out so as not to reach it.** On macOS,
+cua-driver's `doctor` also cleans up after an updater that cua-driver
+installs once set up: where
+`~/Library/LaunchAgents/com.trycua.cua_driver_updater.plist` is there it
+unloads and deletes it, and it deletes `/usr/local/bin/cua-driver-update`
+where it may. That may be the updater of a cua-driver the person installed
+themselves, and no setting turns the clean-up off. So on macOS
+`autogpt-shim doctor` does not run cua-driver's `doctor`: it asks the
+driver its version (`--version`, which changes nothing), and its own
+checks give the screen and the permissions. What is not reported there as
+a result: the other copies of CuaDriver.app that macOS knows of, and the
+permission rows macOS holds under the driver's name.
+
 **What would end it.** In cua-driver, one setting for the driver's home
 that every reader goes by. `CUA_DRIVER_RS_HOME` moves the history store,
 the extensions, the release channel and the skills. `config.json` is found
@@ -213,8 +218,8 @@ by five functions of its own (`cursor-overlay`'s `default_config_path`,
 `read_config_flag` and macOS's `config_file_path`), and `doctor`'s home
 probe, the update check's cache and the Wayland token each by another. And
 `doctor`'s removal of the old updater behind its `--fix`, as its other
-repair is. With a release that has both, set the one setting and take this
-list out.
+repair is: with that, the shim's doctor can run it on macOS again. With a
+release that has both, set the one setting and take this list out.
 
 **How it is held.** `scripts/check_standalone.py` runs the real driver in
 every build, on all five targets. In a home folder that holds a
@@ -589,9 +594,12 @@ and as briefly for a driver that is starting again (after another chat's
 call overran, say), and then lists the tools the driver offered when it
 last ran, which its next start offers again.
 `autogpt-shim doctor` runs cua-driver's own
-`doctor`, starts the driver as the daemon does, reads the screen size, and on
-macOS reports both grants and, when one is missing, asks macOS to show its
-prompt for the shim's app (the driver leaves prompting to its host).
+`doctor` (on Windows and Linux; on macOS it asks the driver its version
+instead, see "A cua-driver the person installed themselves"), starts the
+driver as the daemon
+does, reads the screen size, and on macOS reports both grants and, when one
+is missing, asks macOS to show its prompt for the shim's app (the driver
+leaves prompting to its host).
 
 ## Updating the driver
 
