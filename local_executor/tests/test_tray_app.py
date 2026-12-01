@@ -437,9 +437,14 @@ def test_an_icon_the_os_didnt_take_is_shown_again(desk: _Desk) -> None:
     desk.begin()
     desk.shell.shows = False
     desk.tray.tick()
+    written = (desk.own / "status.json").stat().st_mtime_ns
+    said = (desk.own / "status.json").read_bytes()
     desk.tray.tick()
     assert len(desk.shell.shown) == 2
-    assert json.loads((desk.own / "status.json").read_bytes())["shown"] is False
+    assert json.loads(said)["shown"] is False
+    # Asked again each second, and written down once.
+    assert (desk.own / "status.json").read_bytes() == said
+    assert (desk.own / "status.json").stat().st_mtime_ns == written
 
     desk.shell.shows = True
     desk.tray.tick()
@@ -497,6 +502,27 @@ def test_sign_out_stops_the_daemon_and_then_revokes(desk: _Desk) -> None:
     shown = desk.view()
     assert shown.menu[0].label == "Not signed in."
     assert [e.label for e in shown.menu if e.action is Action.SIGN_IN and e.enabled] == ["Sign in…"]
+
+
+def test_a_sign_in_made_elsewhere_is_seen_after_a_sign_out_from_the_menu(desk: _Desk) -> None:
+    """Signed out from the menu, then signed in at a terminal, where a
+    daemon was started too: the menu went on saying "Not signed in.", with
+    no Pause, for a computer that was connected."""
+    desk.begin()
+    desk.choose(Action.SIGN_OUT)
+    assert desk.said() == "Not signed in."
+
+    elsewhere = DaemonState(desk.where)
+    elsewhere.set(CONNECTED, signed_in=True)
+    elsewhere._put(elsewhere._payload())
+    shown = desk.view()
+
+    assert shown.icon is Icon.CONNECTED
+    assert [e.label for e in shown.menu if e.action in (Action.SIGN_OUT, Action.PAUSE)] == [
+        "Sign out",
+        "Pause",
+    ]
+    elsewhere.close("stopped")
 
 
 def test_a_sign_out_that_failed_says_so_and_connects_again(desk: _Desk) -> None:
@@ -600,6 +626,46 @@ def test_computer_use_is_a_setting_the_daemon_is_started_again_with(desk: _Desk)
     assert desk.again()._daemon_command() == first.command
 
 
+def test_computer_use_goes_off_even_when_the_setting_cant_be_saved(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setting's file couldn't be written, and the daemon was left
+    running with computer use: turned off, it has to be off now, and the
+    person told that the setting may not have been kept."""
+    desk.begin()
+    desk.choose(Action.COMPUTER_USE)
+    assert "--enable-computer-use" in desk.programs.daemon(2).command
+
+    write = local_state.write_file
+
+    def the_setting_cant_be_written(path: Path, data: bytes) -> None:
+        if path.name == "tray.json":
+            raise PermissionError(13, "read-only", str(path))
+        write(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", the_setting_cant_be_written)
+    desk.choose(Action.COMPUTER_USE)
+
+    assert "--enable-computer-use" not in desk.programs.daemon(3).command
+    assert desk.shell.told == [("AutoGPT", app.SETTING_NOT_SAVED)]
+
+
+def test_a_choice_made_while_the_question_stood_is_the_one_that_counts(desk: _Desk) -> None:
+    """The question has no window of the tray's to block: the menu still
+    opens under it. What was chosen there is under way when it is answered."""
+    desk.begin()
+
+    def answered_late(_title: str, _text: str) -> bool:
+        desk.tray._doing = app.Doing.SIGNING_OUT
+        return True
+
+    desk.shell.confirm = answered_late  # type: ignore[method-assign]
+    desk.tray.choose(Action.COMPUTER_USE)
+
+    assert not desk.tray._with_computer_use and len(desk.programs.daemons) == 1
+    desk.tray._doing = None
+
+
 def test_open_logs_opens_the_folder_whatever_is_under_way(desk: _Desk) -> None:
     desk.begin()
     desk.tray._doing = app.Doing.SIGNING_IN
@@ -647,6 +713,39 @@ def test_a_log_that_grew_large_is_set_aside_once(tmp_path: Path) -> None:
     app._set_large_logs_aside(tmp_path)
 
     assert not log.exists() and log.with_name(log.name + ".1").stat().st_size == app.LOG_BYTES + 1
+
+
+def test_a_log_is_set_aside_before_each_run_of_the_daemon(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tray program stays up for weeks, and its daemon is started again
+    many times in them: the size is looked at then, not only at the start."""
+    monkeypatch.setattr(app, "LOG_BYTES", 10)
+    first = desk.begin()
+    log = desk.logs / install.default_stdout_log().name
+    log.write_bytes(b"x" * 11)
+
+    first.exit(75)
+    desk.programs.daemon(2)
+
+    assert log.with_name(log.name + ".1").read_bytes() == b"x" * 11
+
+
+@pytest.mark.parametrize(("platform", "named"), [("win32", True), ("linux", False)])
+def test_a_second_daemon_is_told_of_the_tray_program_where_there_is_one(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    platform: str,
+    named: bool,
+) -> None:
+    from autogpt_local_executor import cli
+
+    monkeypatch.setattr(sys, "platform", platform)
+
+    assert cli._already_running(4321) == 78
+
+    said = capsys.readouterr().err
+    assert "(process 4321)" in said and ("tray program" in said) is named
 
 
 # ── The program itself ───────────────────────────────────────────────────────
@@ -747,7 +846,7 @@ def test_quit_asks_the_tray_program_that_runs_and_waits_for_it(program: _Desk) -
     running, free = local_state.take_lock(program.own / "lock")
     assert free and running is not None
     pid = 54_321
-    local_state._write(program.own / "status.json", json.dumps({"pid": pid}).encode())
+    local_state.write_file(program.own / "status.json", json.dumps({"pid": pid}).encode())
 
     def the_one_that_runs() -> None:
         _until(lambda: local_state.stop_asked(program.own, pid), "it was asked to quit")
@@ -777,7 +876,7 @@ def test_a_tray_program_that_doesnt_quit_is_reported(
     try:
         # Nothing says which process it is.
         assert app.main(["--quit"]) == 1
-        local_state._write(program.own / "status.json", json.dumps({"pid": 54_321}).encode())
+        local_state.write_file(program.own / "status.json", json.dumps({"pid": 54_321}).encode())
         assert app.main(["--quit"]) == 1
     finally:
         running.close()

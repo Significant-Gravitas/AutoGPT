@@ -33,7 +33,6 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from .. import install, local_state, packaged, supervise
-from ..audit import _fallback_path
 from ..config import ConfigFileError, load_config
 from . import model
 from .model import Action, Doing, Facts, View
@@ -58,6 +57,10 @@ COMPUTER_USE_TEXT = (
     "Turn it on for this computer?"
 )
 SIGN_IN_FAILED = "The sign-in didn't finish. Choose Sign in to try again."
+SETTING_NOT_SAVED = (
+    "The computer use setting couldn't be saved. It is as you set it now, and may be as it "
+    "was before the next time AutoGPT starts."
+)
 SIGN_OUT_FAILED = "Couldn't sign out. Check the connection to AutoGPT, then try again."
 
 _DOING = {Action.SIGN_IN: Doing.SIGNING_IN, Action.SIGN_OUT: Doing.SIGNING_OUT}
@@ -158,6 +161,9 @@ class Keeper:
         the logs a service manager's daemon writes."""
         if stop.is_set():
             return 0
+        # Before each run, while no daemon has the logs open: a tray
+        # program stays up for weeks.
+        _set_large_logs_aside(self._logs)
         with open_logs(self._logs) as (out, err):
             process = self._process = self._popen(
                 self._command(),
@@ -167,8 +173,10 @@ class Keeper:
                 creationflags=NO_WINDOW,
             )
             try:
-                with contextlib.suppress(OSError):
+                try:
                     self._own(process.pid)
+                except OSError as exc:
+                    logger.warning("The daemon may outlive the tray program: %s", exc)
                 if stop.is_set():
                     # Asked while the process was being made.
                     self._end(process)
@@ -249,22 +257,24 @@ class Tray:
         self._take_the_services_place()
         self.keeper.start()
 
-    def _take_the_services_place(self) -> None:
+    def _take_the_services_place(self, *, at_login: bool = False) -> None:
         """Stop and remove the service `autogpt-shim install` set up, if
-        there is one, and start at login in its place: two daemons for one
-        computer would each end the other's connection. The lock keeps a
-        second one from starting in any case; this keeps the service from
-        being the one that wins at the next login."""
+        there is one, and start at login in its place (and with none, when
+        `at_login` asks for it): two daemons for one computer would each
+        end the other's connection. The lock keeps a second one from
+        starting in any case; this keeps the service from being the one
+        that wins at the next login."""
         try:
             done = self._remove_service()
         except (OSError, ValueError) as exc:
             logger.warning("Could not look for an autostart service: %s", exc)
-            return
-        if done.service.found:
+            done = None
+        if done is not None and done.service.found:
             logger.info("Took the place of the autostart service: %s", done.service.said)
-            self.shell.set_start_at_login(True)
-        if done.may_still_run:
+        if done is not None and done.may_still_run:
             logger.warning("The autostart service may still run: %s", done.service.problem)
+        if at_login or (done is not None and done.service.found):
+            self.shell.set_start_at_login(True)
 
     def end(self) -> None:
         """Quit: nothing the program started outlives it, and what was
@@ -285,6 +295,10 @@ class Tray:
         state = local_state.read(self.where, clock=self._clock)
         said = state is not None and (state.live or state.phase == local_state.STOPPED)
         signed_in = state.signed_in if state is not None and said else None
+        if state is not None and state.live and state.signed_in:
+            # A daemon that runs with a sign-in: one made since the menu's
+            # sign-out, at a terminal say, which the menu didn't see.
+            self._signed_out = False
         if self._signed_out or (state is not None and said and state.why == "signed_out"):
             signed_in = False
         return Facts(
@@ -304,7 +318,11 @@ class Tray:
             return
         view = model.view(self.facts())
         if self._said is None or self._said[0] != view or not self._said[1]:
-            self._say(view, self.shell.show(view))
+            shown = self.shell.show(view)
+            # Shown again each second while the OS takes no icon, and
+            # written down only when what there is to say changed.
+            if self._said != (view, shown):
+                self._say(view, shown)
 
     def _say(self, view: View | None, shown: bool) -> None:
         """Keep what the tray shows in the program's own folder: how
@@ -320,7 +338,7 @@ class Tray:
                 if entry.label
             ]
         with contextlib.suppress(OSError):
-            local_state._write(self.own / "status.json", json.dumps(said).encode("utf-8"))
+            local_state.write_file(self.own / "status.json", json.dumps(said).encode("utf-8"))
 
     # ── What a person chooses ────────────────────────────────────────────
 
@@ -334,6 +352,9 @@ class Tray:
             turning_on = action is Action.COMPUTER_USE and not self._with_computer_use
             # Asked once, before it is turned on, and not when it is turned off.
             if turning_on and not self.shell.confirm(COMPUTER_USE_TITLE, COMPUTER_USE_TEXT):
+                return
+            if self._doing is not None:
+                # Something else was chosen while the question stood.
                 return
             work = {
                 Action.SIGN_IN: self._sign_in,
@@ -410,18 +431,24 @@ class Tray:
         again with it."""
         self._with_computer_use = not self._with_computer_use
         settings = json.dumps({"computer_use": self._with_computer_use}).encode("utf-8")
-        local_state._write(self.where / "tray.json", settings)
+        try:
+            local_state.write_file(self.where / "tray.json", settings)
+        except OSError as exc:
+            # Said, and the daemon started again as chosen all the same:
+            # turned off, computer use must be off now, whatever was kept.
+            logger.warning("The computer use setting could not be saved: %s", exc)
+            self.shell.tell(model.NAME, SETTING_NOT_SAVED)
         if self.keeper.keeping:
             self.keeper.stop()
             self.keeper.start()
 
     def _switch_start_at_login(self) -> None:
-        on = not self.shell.start_at_login()
-        if on:
+        if self.shell.start_at_login():
+            self.shell.set_start_at_login(False)
+        else:
             # What starts at login is the tray program, which runs the
             # daemon, and no longer the daemon alone.
-            self._take_the_services_place()
-        self.shell.set_start_at_login(on)
+            self._take_the_services_place(at_login=True)
 
 
 def _saved(where: Path) -> dict[str, Any]:
@@ -488,7 +515,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--quit", action="store_true", help="Ask the tray program that is running to quit."
     )
     args = parser.parse_args(argv)
-    own = _fallback_path().parent / "tray"
+    own = local_state.own_folder() / "tray"
     # One tray program for an account: held until this process ends.
     lock, free = local_state.take_lock(own / "lock")
     if args.quit:

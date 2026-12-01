@@ -243,6 +243,13 @@ files beside it, and so disconnect the daemon or end it. Such a program
 can already end the daemon's process. Neither file can turn a capability
 on.
 
+The tray program keeps its own setting for computer use beside them
+(`tray.json`), and starts the daemon with `--enable-computer-use` when it
+is on. That file is trusted as the config file is: a program that can
+write it can turn computer use on for the tray program's next start,
+without the question the menu asks, as it could by writing
+`enable_computer_use` into `config.toml`.
+
 ---
 
 ## Token Security

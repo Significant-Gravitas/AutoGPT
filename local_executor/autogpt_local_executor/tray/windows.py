@@ -53,7 +53,7 @@ _NIF_MESSAGE, _NIF_ICON, _NIF_TIP = 0x1, 0x2, 0x4
 _IMAGE_ICON, _LR_LOADFROMFILE, _SM_CXSMICON, _SM_CYSMICON = 1, 0x10, 49, 50
 _TPM_RIGHTBUTTON, _TPM_NONOTIFY, _TPM_RETURNCMD = 0x2, 0x80, 0x100
 _MB_OK, _MB_YESNO, _MB_QUESTION, _MB_INFORMATION = 0x0, 0x4, 0x20, 0x40
-_MB_SETFOREGROUND, _MB_TOPMOST, _IDYES = 0x10000, 0x40000, 6
+_MB_DEFBUTTON2, _MB_SETFOREGROUND, _MB_TOPMOST, _IDYES = 0x100, 0x10000, 0x40000, 6
 _TICK_MILLISECONDS = 1000
 
 
@@ -339,7 +339,9 @@ class WindowsShell:
 
     def confirm(self, title: str, text: str) -> bool:
         user32, _shell32 = _libraries()
-        how = _MB_YESNO | _MB_QUESTION | _MB_SETFOREGROUND | _MB_TOPMOST
+        # No is the button a stray Enter or Space presses: the question
+        # comes to the front of whatever the person was typing in.
+        how = _MB_YESNO | _MB_DEFBUTTON2 | _MB_QUESTION | _MB_SETFOREGROUND | _MB_TOPMOST
         return bool(user32.MessageBoxW(None, text, title, how) == _IDYES)
 
     def tell(self, title: str, text: str) -> None:

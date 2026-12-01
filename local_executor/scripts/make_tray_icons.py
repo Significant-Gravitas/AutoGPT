@@ -6,7 +6,7 @@
 writes autogpt_local_executor/tray/icons/<name>.ico, each with the picture
 at 16, 20, 24, 32 and 48 pixels: the sizes Windows asks for in the
 notification area from 100% to 300% scaling. The files are committed, and
-tests/test_tray_icons.py holds them to what this script draws.
+tests/test_tray_windows.py holds them to what this script draws.
 
 They are placeholders, drawn here from circles and bars so that nobody
 else's artwork is in the package: no AutoGPT logo. Each is a disc with a

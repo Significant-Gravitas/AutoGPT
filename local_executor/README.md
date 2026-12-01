@@ -208,7 +208,10 @@ way, so that `autogpt-shim` names one install.
 `autogpt-shim revoke` signs this computer out of AutoGPT: run it first if
 you won't use the shim here again. `autogpt-shim uninstall` stops the
 autostart service and removes its entry, if you set one up. Stop a shim you
-started yourself as well. Then remove the install. One the script made, on
+started yourself as well. On Windows, if you used the tray program, turn
+**Start at login** off in its menu and choose **Quit**: the entry is the
+tray program's own, which `uninstall` leaves, and Windows won't remove a
+folder a program runs from. Then remove the install. One the script made, on
 macOS and Linux:
 
 ```bash
@@ -333,9 +336,8 @@ program or the autostart service, never both:
 
 To go back to the service, turn Start at login off in the menu, quit, and
 run `autogpt-shim install`. Before [updating](#updating), quit the tray
-program: Windows won't replace a folder a program runs from. Before
-[removing the shim](#removing-it), turn Start at login off and quit, or
-your sign-in keeps an entry for a program that is gone.
+program: Windows won't replace a folder a program runs from.
+[Removing it](#removing-it) says what to do first.
 
 macOS and Linux have no tray program yet: run `autogpt-shim start` there,
 or set up the autostart service.

@@ -466,10 +466,12 @@ def _already_running(pid: int | None) -> int:
     (supervise.STOP_CODES, the systemd unit), and 0 under the LaunchAgent,
     which restarts any other."""
     process = f" (process {pid})" if pid else ""
+    # Only Windows has a tray program so far.
+    tray = ", which the tray program may have started" if sys.platform == "win32" else ""
     print(
         f"This computer's connection to AutoGPT is already kept by another "
-        f"`autogpt-shim start`{process}, which the tray program may have started. Not "
-        "starting a second one: the platform keeps one connection for each computer.",
+        f"`autogpt-shim start`{process}{tray}. Not starting a second one: the platform "
+        "keeps one connection for each computer.",
         file=sys.stderr,
         flush=True,
     )
