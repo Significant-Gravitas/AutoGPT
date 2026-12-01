@@ -17,6 +17,8 @@ from backend.blocks._base import (
 from backend.data.model import SchemaField
 from backend.util.request import Requests
 
+MAX_FEED_SIZE = 10 * 1024 * 1024
+
 
 class RSSEntry(pydantic.BaseModel):
     title: str
@@ -111,31 +113,18 @@ class ReadRSSFeedBlock(Block):
 
     @staticmethod
     async def parse_feed(url: str) -> dict[str, Any]:
-        # Security fix: Add protection against memory exhaustion attacks
-        MAX_FEED_SIZE = 10 * 1024 * 1024  # 10MB limit for RSS feeds
-
-        # Download feed content with size limit
         try:
-            response = await Requests(raise_for_status=True).get(url)
-
-            # Check content length if available
-            content_length = response.headers.get("Content-Length")
-            if content_length and int(content_length) > MAX_FEED_SIZE:
-                raise ValueError(
-                    f"Feed too large: {content_length} bytes exceeds {MAX_FEED_SIZE} limit"
-                )
-
-            # Get content with size limit
-            content = response.content
-            if len(content) > MAX_FEED_SIZE:
-                raise ValueError(f"Feed too large: exceeds {MAX_FEED_SIZE} byte limit")
-
-            # Parse with feedparser using the validated content
+            # The client holds the download to the feed limit while it reads,
+            # error responses included, so nothing over it is kept or logged.
+            response = await Requests(
+                raise_for_status=True, max_response_bytes=MAX_FEED_SIZE
+            ).get(url)
             # feedparser has built-in protection against XML attacks
-            return feedparser.parse(content)  # type: ignore
+            return feedparser.parse(response.content)  # type: ignore
         except Exception as e:
-            # Log error and return empty feed
-            logging.warning(f"Failed to parse RSS feed from {url}: {e}")
+            # Both are the feed server's to fill, so they go in as reprs:
+            # plain-text logs take a line break in either as a new line.
+            logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
             return {"entries": []}
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:

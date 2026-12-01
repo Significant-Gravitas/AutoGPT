@@ -63,6 +63,10 @@ DEFAULT_USER_AGENT = "AutoGPT-Platform/1.0 (https://github.com/Significant-Gravi
 DEFAULT_MAX_RESPONSE_BYTES = Config().max_file_size_mb * 1024 * 1024
 RESPONSE_READ_CHUNK_SIZE = 64 * 1024
 
+# How much of an error response's body its exception message quotes: callers
+# log that message and hand it to users, while ``.body`` still carries it all.
+MAX_ERROR_MESSAGE_BODY_BYTES = 10 * 1024
+
 # Retry status codes for which we will automatically retry the request
 THROTTLE_RETRY_STATUS_CODES: set[int] = {429, 500, 502, 503, 504, 408}
 
@@ -697,7 +701,10 @@ def _response_charset(content_type: str) -> str | None:
 
 def http_status_error(status: int, reason: str | None, body: bytes) -> Exception:
     """Build the exception ``Requests`` raises for an HTTP error status."""
-    message = f"HTTP {status} Error: {reason}, Body: {body.decode(errors='replace')}"
+    quoted = body[:MAX_ERROR_MESSAGE_BODY_BYTES].decode(errors="replace")
+    if len(body) > MAX_ERROR_MESSAGE_BODY_BYTES:
+        quoted += f"… (first {MAX_ERROR_MESSAGE_BODY_BYTES} of {len(body)} bytes)"
+    message = f"HTTP {status} Error: {reason}, Body: {quoted}"
     if 400 <= status <= 499:
         return HTTPClientError(message, status, body)
     if 500 <= status <= 599:
