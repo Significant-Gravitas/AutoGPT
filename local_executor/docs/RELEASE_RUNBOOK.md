@@ -300,14 +300,38 @@ macOS has no app yet.
   left, the feed among them, are replaced.
 
 `scripts/check_windows_setup.py` opens Setup on the Windows build machine,
-in that machine's own account, after every build: it installs, reads and
-answers the first start's dialog, has five looks for an update fail
-quietly, updates the app four ways from folders laid out as releases are
-(the next version, two releases on, held back while a chat uses the
-computer, and at the next start), and removes it through Windows' own
-command, with no console window allowed to appear. It leaves the account
-as it found it. Whether Setup's own window, the dialog and the icon look
-right is for a person at a Windows desktop to see.
+in that machine's own account, after every build. It installs, reads and
+answers the first start's dialog, and has five looks for an update fail
+quietly. It then updates the app from folders laid out as releases are:
+
+- to the next version, once the app's own daemon, asked, says that
+  nothing is using the computer;
+- two releases on;
+- held back while the daemon says no (a request under way, then one that
+  ended inside the five minutes the app asks for), and put in place once
+  it says yes;
+- held back while another program of the app is open from the install,
+  which is left running;
+- left waiting at a start while a daemon runs that the app did not start;
+- and put in place at the next start.
+
+It gives the removal's start by its name alone, which removes nothing,
+and then removes the app through Windows' own command, with the config
+file that named its address deleted first: the sign-in is still revoked
+and deleted from the keychain. No console window may appear at any point.
+
+The check stands in for three things, and its top says how: the app's
+own daemon, where it has to say no and then yes (a real daemon's answer
+is held by its own tests, which run on Windows too, and the real one is
+asked once here); the keychain, which is a file of the check's, so that
+the account's Credential Manager is neither read nor written; and the
+address AutoGPT is asked at to end a sign-in.
+
+It leaves the account as it found it: a log of Velopack's that was there
+before is put back, and what a Setup that stopped part way left in the
+list of installed apps and in the Start menu is taken away. Whether
+Setup's own window, the dialog and the icon look right is for a person at
+a Windows desktop to see.
 
 To try an update by hand, from a pull request's run: its artifacts hold
 `local-executor-standalone-windows-x86_64-setup` (Setup) and

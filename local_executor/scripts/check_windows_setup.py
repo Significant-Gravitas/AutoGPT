@@ -20,15 +20,22 @@ runs as, and then does what a person's computer does over the weeks after:
   files, a package that is not the one its feed describes, a package that
   can't be written, an update of Velopack's already under way.
 - The app updates itself from a folder laid out as a release on GitHub is:
-  from one version to the next while nothing is using the computer, with
-  its pause and its start-at-login entry as they were; when it is two
-  releases behind; held back while a chat is using the computer, and put
-  in place once it isn't, with `autogpt-shim.exe` open from the install
-  meanwhile; and at its next start, for a version that was fetched before
-  the app ended.
+  from one version to the next while nothing is using the computer, which
+  its own daemon says when the app asks it, with its pause and its
+  start-at-login entry as they were; when it is two releases behind; held
+  back while its daemon says the computer is in use, or was within the
+  five minutes the app asks for, and put in place once the daemon says it
+  wasn't; held back while another program of the app is open from the
+  install, which is left running; never by itself while a daemon runs
+  that the app did not start, at its start or later; and at its next
+  start, for a version that was fetched before the app ended.
+- The name of Velopack's start for a removal, given with no version,
+  removes nothing.
 - Windows' own way of removing the app leaves no folder, no entry in the
   list of installed apps or in the Start menu, no start-at-login entry and
-  no process.
+  no process. It ends the sign-in of an address the app was started for,
+  though the config file that named the address is gone: AutoGPT is asked
+  to revoke it, and it is deleted from the keychain.
 
 All the while no console window may appear, and no window of the app's or
 of Velopack's but the first start's dialog.
@@ -37,10 +44,18 @@ The later versions are made here, from the same build with one file added
 that says which it is, under versions that are above the one being checked
 and are no release's (`<next patch>-check.<n>`). They go nowhere.
 
-A chat using the computer is stood in for by what a daemon says of itself
-(autogpt_local_executor/local_state.py): this script holds the daemon's
-lock and writes the state a busy daemon writes, as one started from a
-terminal would.
+A daemon is stood in for by what a daemon says of itself and by what it
+answers (autogpt_local_executor/local_state.py). One that the app did not
+start: this script holds the daemon's lock and writes the state a daemon
+writes, as one started from a terminal would. And the app's own, for the
+one update whose daemon has to say no and then yes: a stand-in program is
+put where the app's `autogpt-shim.exe` is, so that the app starts it as
+its daemon, and it answers the app by the state this script gives it
+(StandIn). What the real daemon answers is held by its own tests, which
+run on Windows too; here the real one is asked once, paused, and stops.
+
+The keychain is stood in for as well, by a file in the check's folder
+(KEYRING): this account's Credential Manager is neither read nor written.
 
 The install is a real one, in the account's own profile and registry,
 where a person's is. So the check is run only on an account that doesn't
@@ -56,6 +71,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
+import http.server
 import json
 import os
 import re
@@ -111,6 +127,18 @@ NO_SUCH_RELEASE = (
 NO_NETWORK = "https://127.0.0.1:9/"
 # How long anything is waited for before the check says it never came.
 PATIENCE = 120.0
+# How long the app asks its daemon to have been left alone, and how long
+# after a no it asks again (model.HELD_SECONDS and updates.ASK_AGAIN_SECONDS
+# in autogpt_local_executor/tray; tests/test_windows_setup.py holds them to
+# each other).
+QUIET_SECONDS = 300.0
+ASK_AGAIN_SECONDS = 60.0
+# The files a daemon is asked through, and answers in (local_state.py).
+STOP, STOP_IF_IDLE, NOT_IDLE = "stop", "stop-if-idle", "not-idle"
+# Where the app writes down the sign-ins that its removal ends (tray/hooks.py).
+SIGN_INS = "sign-ins.json"
+# The option that runs this script as the stand-in for the app's own daemon.
+STAND_IN_OPTION = "--stand-in-daemon"
 
 
 def local_app_data() -> Path:
@@ -212,6 +240,29 @@ def differences(build: dict[str, str], installed: dict[str, str]) -> list[str]:
     ]
     found += [f"{path} was added" for path in sorted(installed.keys() - build.keys() - {MANIFEST})]
     return found
+
+
+def remove_installed_entry() -> bool:
+    """Take the app out of Windows' list of installed apps. Whether it
+    was there."""
+    import winreg
+
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
+    except OSError:
+        return False
+    return True
+
+
+def left_by_setup(*, listed_now: bool, shortcut_now: bool, shortcut_before: bool) -> list[str]:
+    """What of Setup's is still on the account once the uninstaller has
+    run, or could not be run, and is the check's to take away: the entry
+    in the list of installed apps, which the check runs only without, and
+    a Start menu entry that was not there before it."""
+    left = ["the entry in the list of installed apps"] if listed_now else []
+    if shortcut_now and not shortcut_before:
+        left.append("the Start menu's entry")
+    return left
 
 
 # ── The windows on this desktop ──────────────────────────────────────────────
@@ -467,20 +518,69 @@ class App:
         )
 
 
+def state_of(
+    pid: int, *, busy: bool = False, phase: str = "connected", why: str | None = None
+) -> dict[str, Any]:
+    """What a daemon that is process `pid` writes of itself: signed in,
+    and connected unless `phase` says otherwise."""
+    now = time.time()
+    return {
+        "v": 1,
+        "pid": pid,
+        "written_at": now,
+        "busy": busy,
+        "phase": phase,
+        "since": now - 600,
+        "why": why,
+        "signed_in": True,
+        "computer_use": False,
+        "last_work_at": None,
+    }
+
+
+def write_state(folder: Path, held: dict[str, Any]) -> None:
+    """Put a daemon's state in its folder, in one step."""
+    temp = folder / f"status.json.check-{os.getpid()}"
+    temp.write_bytes(json.dumps(held).encode("utf-8"))
+    for _try in range(10):
+        try:
+            os.replace(temp, folder / "status.json")
+            return
+        except PermissionError:
+            # The tray program is reading it this instant.
+            time.sleep(0.02)
+
+
+def take_the_daemons_lock(folder: Path) -> Any:
+    """Hold the lock a daemon holds for as long as it runs (Windows)."""
+    import msvcrt
+
+    lock = open(folder / "lock", "r+b")  # noqa: SIM115  (held until let go)
+    lock.seek(0)
+    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    return lock
+
+
+def let_go_of_the_lock(lock: Any) -> None:
+    import msvcrt
+
+    with contextlib.suppress(OSError):
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+    lock.close()
+
+
 class InUse:
-    """Stands in for a chat using this computer: holds the lock a daemon
-    holds, and writes the state a daemon writes, twice a second, as one
-    that is connected and has a request under way. `free()` says the
+    """Stands in for a daemon the app did not start, as one from a
+    terminal is: holds the lock a daemon holds, and writes the state a
+    daemon writes, twice a second, as one that is connected. With a
+    request under way unless `busy` says not, and `free()` says the
     request ended and none has come for a long while."""
 
-    def __init__(self, folder: Path) -> None:
-        import msvcrt
-
+    def __init__(self, folder: Path, *, busy: bool = True) -> None:
         self.folder = folder
-        self._busy = True
-        self._lock = open(folder / "lock", "r+b")  # noqa: SIM115  (held until stop)
-        self._lock.seek(0)
-        msvcrt.locking(self._lock.fileno(), msvcrt.LK_NBLCK, 1)
+        self._busy = busy
+        self._lock = take_the_daemons_lock(folder)
         self._stop = threading.Event()
         self._write()
         self._thread = threading.Thread(target=self._run, name="says-in-use", daemon=True)
@@ -491,44 +591,372 @@ class InUse:
             self._write()
 
     def _write(self) -> None:
-        now = time.time()
-        held = {
-            "v": 1,
-            "pid": os.getpid(),
-            "written_at": now,
-            "busy": self._busy,
-            "phase": "connected",
-            "since": now - 600,
-            "why": None,
-            "signed_in": True,
-            "computer_use": False,
-            "last_work_at": None,
-        }
-        temp = self.folder / f"status.json.check-{os.getpid()}"
-        temp.write_bytes(json.dumps(held).encode("utf-8"))
-        for _try in range(10):
-            try:
-                os.replace(temp, self.folder / "status.json")
-                return
-            except PermissionError:
-                # The tray program is reading it this instant.
-                time.sleep(0.02)
+        write_state(self.folder, state_of(os.getpid(), busy=self._busy))
 
     def free(self) -> None:
         self._busy = False
         self._write()
 
-    def stop(self) -> None:
-        import msvcrt
+    def asked_of_it(self) -> list[str]:
+        """What a program asked of this daemon, by the files it is asked
+        through."""
+        return [name for name in (STOP, STOP_IF_IDLE) if (self.folder / name).exists()]
 
+    def stop(self) -> None:
         self._stop.set()
         self._thread.join(5)
-        with contextlib.suppress(OSError):
-            (self.folder / "status.json").unlink()
-        with contextlib.suppress(OSError):
-            self._lock.seek(0)
-            msvcrt.locking(self._lock.fileno(), msvcrt.LK_UNLCK, 1)
-        self._lock.close()
+        for name in ("status.json", STOP, STOP_IF_IDLE, NOT_IDLE):
+            with contextlib.suppress(OSError):
+                (self.folder / name).unlink()
+        let_go_of_the_lock(self._lock)
+
+
+# ── The app's own daemon, stood in for ───────────────────────────────────────
+
+
+def answer_as_a_daemon(
+    folder: Path, pid: int, given: dict[str, Any], *, clock: Callable[[], float] = time.time
+) -> tuple[str, float | None] | None:
+    """Do, once, what the daemon that is process `pid` does about what is
+    asked of it in `folder` (local_state.py), by the state the check gives
+    it: `busy`, and `ended_ago`, how long ago its last request ended (None
+    for none yet).
+
+    Asked to stop: ("stop", None). Asked to stop if nothing has been using
+    the computer for so many seconds: ("stops", seconds) where that is so,
+    by the rule the daemon has, and ("no", seconds) where it isn't, which
+    it says in the file the app reads its no from. None with nothing
+    asked, or with an ask whose asker has stopped waiting."""
+    try:
+        if int((folder / STOP).read_bytes()) == pid:
+            (folder / STOP).unlink()
+            return "stop", None
+    except (OSError, ValueError):
+        pass
+    try:
+        asked = json.loads((folder / STOP_IF_IDLE).read_bytes())
+        if int(asked["pid"]) != pid:
+            return None
+        (folder / STOP_IF_IDLE).unlink()
+        quiet, by = float(asked["quiet"]), float(asked["by"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if clock() > by:
+        return None
+    ended = given.get("ended_ago")
+    if not given.get("busy") and (ended is None or float(ended) >= quiet):
+        return "stops", quiet
+    temp = folder / f"{NOT_IDLE}.check-{os.getpid()}"
+    temp.write_bytes(repr(by).encode("ascii"))
+    os.replace(temp, folder / NOT_IDLE)
+    return "no", quiet
+
+
+def stand_in_daemon(control: Path, pid: int) -> int:
+    """The app's own daemon, stood in for: what the stand-in program that
+    the app started (process `pid`, StandIn) runs, until it is asked to
+    stop. It holds the daemon's lock, writes the state a connected daemon
+    writes, and answers what the app asks of it by the state the check
+    keeps in `control`. Each ask it took is written down there."""
+    lock = None
+    try:
+        folder = Path((control / "folder.txt").read_text(encoding="utf-8").strip())
+        if sys.platform == "win32":
+            lock = take_the_daemons_lock(folder)
+        (control / "up.txt").write_text(str(pid), encoding="ascii")
+        while True:
+            given = read_json(control / "given.json")
+            if given.get("exit"):
+                break
+            write_state(folder, state_of(pid))
+            answered = answer_as_a_daemon(folder, pid, given)
+            if answered is not None:
+                with (control / "asked.jsonl").open("a", encoding="utf-8") as log:
+                    log.write(json.dumps({"answer": answered[0], "quiet": answered[1]}) + "\n")
+                if answered[0] != "no":
+                    break
+            time.sleep(0.2)
+        # A daemon's last word.
+        write_state(folder, state_of(pid, phase="stopped", why="stopped"))
+    except Exception as exc:
+        (control / "error.txt").write_text(repr(exc), encoding="utf-8", errors="backslashreplace")
+        return 1
+    finally:
+        if lock is not None:
+            let_go_of_the_lock(lock)
+    return 0
+
+
+# The stand-in program: started as the app starts its daemon, it runs this
+# script as the daemon (stand_in_daemon), with no window, tells it which
+# process the app started, and ends when it does, with what it ended with.
+STAND_IN_PROGRAM = """\
+using System;
+using System.Diagnostics;
+
+public static class StandIn
+{
+    public static int Main(string[] arguments)
+    {
+        var start = new ProcessStartInfo();
+        start.FileName = @"{python}";
+        start.Arguments = @"-E -s ""{script}"" {option} ""{control}"" "
+            + Process.GetCurrentProcess().Id;
+        start.WorkingDirectory = @"{control}";
+        start.UseShellExecute = false;
+        start.CreateNoWindow = true;
+        using (var daemon = Process.Start(start))
+        {
+            daemon.WaitForExit();
+            return daemon.ExitCode;
+        }
+    }
+}
+"""
+
+
+def stand_in_source(python: str, script: str, control: str) -> str:
+    """The stand-in program's source, for this Python, this script and
+    the folder the check keeps the stand-in's state in."""
+    said = STAND_IN_PROGRAM
+    for name, value in (
+        ("python", python),
+        ("script", script),
+        ("control", control),
+        ("option", STAND_IN_OPTION),
+    ):
+        # Inside a C# string written with @, a quote is written twice.
+        said = said.replace("{" + name + "}", value.replace('"', '""'))
+    return said
+
+
+class StandIn:
+    """The check's hold on the stand-in for the app's own daemon: the
+    program, which is put where the app's `autogpt-shim.exe` is and taken
+    out again, and the state the daemon answers by."""
+
+    def __init__(self, app: App, folder: Path, scratch: Path) -> None:
+        self._app = app
+        self.control = scratch / "stand-in"
+        self.control.mkdir()
+        (self.control / "folder.txt").write_text(str(folder), encoding="utf-8")
+        self.program = self.control / "stand-in.exe"
+        self._the_apps_own = self.control / "the-apps-own.exe"
+        self.give(busy=True)
+
+    def give(
+        self, *, busy: bool = False, ended_ago: float | None = None, exit: bool = False
+    ) -> None:
+        """What the daemon knows of itself from here on: a request under
+        way, or how long ago the last one ended. `exit` ends it."""
+        held = {"busy": busy, "ended_ago": ended_ago, "exit": exit}
+        temp = self.control / "given.json.new"
+        temp.write_text(json.dumps(held), encoding="utf-8")
+        os.replace(temp, self.control / "given.json")
+
+    def build(self) -> str | None:
+        """Make the program, with the compiler Windows PowerShell has. Why
+        it couldn't be made, or None."""
+        source = self.control / "stand-in.cs"
+        source.write_text(
+            stand_in_source(sys.executable, str(Path(__file__).resolve()), str(self.control)),
+            encoding="utf-8",
+        )
+        made = run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                f"Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '{source}') "
+                f"-OutputAssembly '{self.program}' -OutputType WindowsApplication",
+            ],
+            env=dict(os.environ),
+            cwd=self.control,
+            no_window=True,
+        )
+        if made.returncode != 0 or not self.program.is_file():
+            return f"exit {made.returncode}: {(made.stderr or made.stdout)[-600:]!r}"
+        return None
+
+    def put_in(self) -> None:
+        shutil.move(str(self._app.shim), str(self._the_apps_own))
+        shutil.copy2(self.program, self._app.shim)
+
+    def in_place(self) -> bool:
+        return self._app.shim.is_file() and sha256(self._app.shim) == sha256(self.program)
+
+    def take_out(self) -> None:
+        """Put the app's own program back where the stand-in still is. An
+        update that went in has brought its own."""
+        if not self._the_apps_own.is_file():
+            return
+        if self.in_place() or not self._app.shim.exists():
+            os.replace(self._the_apps_own, self._app.shim)
+        else:
+            self._the_apps_own.unlink()
+
+    def up(self) -> bool:
+        return (self.control / "up.txt").is_file()
+
+    def asked(self) -> list[dict[str, Any]]:
+        """Each ask the daemon took, with what it answered."""
+        try:
+            lines = (self.control / "asked.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        return [json.loads(line) for line in lines if line.strip()]
+
+    def error(self) -> str:
+        try:
+            return (self.control / "error.txt").read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+
+# ── The keychain, stood in for ───────────────────────────────────────────────
+
+# What the app loads in place of a keychain: keyring takes the backend its
+# config file names, from the folder that file names. It keeps what it is
+# given in one file beside itself, and writes down what it was asked to
+# delete.
+KEYRING_MODULE = "check_keyring"
+KEYRING = """\
+\"\"\"The keychain of scripts/check_windows_setup.py: a file in the check's
+folder, so that the account's own keychain is neither read nor written.\"\"\"
+
+import json
+import os
+from pathlib import Path
+
+from keyring.backend import KeyringBackend
+from keyring.errors import PasswordDeleteError
+
+HERE = Path(__file__).resolve().parent
+
+
+class FileKeyring(KeyringBackend):
+    priority = 1
+
+    def _held(self):
+        try:
+            return json.loads((HERE / "kept.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _keep(self, held):
+        temp = HERE / ("kept.json.%d" % os.getpid())
+        temp.write_text(json.dumps(held), encoding="utf-8")
+        os.replace(temp, HERE / "kept.json")
+
+    def get_password(self, service, username):
+        return self._held().get(service, {}).get(username)
+
+    def set_password(self, service, username, password):
+        held = self._held()
+        held.setdefault(service, {})[username] = password
+        self._keep(held)
+
+    def delete_password(self, service, username):
+        with (HERE / "deleted.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps([service, username]) + "\\n")
+        held = self._held()
+        if username not in held.get(service, {}):
+            raise PasswordDeleteError("none is kept under that name")
+        del held[service][username]
+        self._keep(held)
+"""
+
+
+class Keychain:
+    """The check's hold on the stand-in keychain: where it is, the
+    environment in which the app uses it, what it keeps and what it was
+    asked to delete."""
+
+    def __init__(self, scratch: Path, env: dict[str, str]) -> None:
+        self.folder = scratch / "keychain"
+        self.folder.mkdir()
+        (self.folder / f"{KEYRING_MODULE}.py").write_text(KEYRING, encoding="utf-8")
+        # Where keyring reads its config from on Windows.
+        config = Path(env["LOCALAPPDATA"]) / "Python Keyring" / "keyringrc.cfg"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(
+            f"[backend]\ndefault-keyring={KEYRING_MODULE}.FileKeyring\n"
+            f"keyring-path={self.folder}\n",
+            encoding="utf-8",
+        )
+        # Without the setting that names keyring's backend that keeps
+        # nothing, which would be taken before the config file is read.
+        self.env = {name: value for name, value in env.items() if name != "PYTHON_KEYRING_BACKEND"}
+
+    def kept(self) -> dict[str, dict[str, str]]:
+        held = read_json(self.folder / "kept.json")
+        return {str(service): dict(names) for service, names in held.items()}
+
+    def keep(self, service: str, name: str, value: str) -> None:
+        held = self.kept()
+        held.setdefault(service, {})[name] = value
+        (self.folder / "kept.json").write_text(json.dumps(held), encoding="utf-8")
+
+    def deleted(self) -> list[list[str]]:
+        try:
+            lines = (self.folder / "deleted.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        return [json.loads(line) for line in lines if line.strip()]
+
+
+def a_sign_in(revoke_url: str, client_id: str, access: str, refresh: str) -> str:
+    """What the keychain holds for a sign-in, as far as its removal reads
+    it (auth.py): the address and the client it was made with, and the two
+    tokens."""
+    return json.dumps(
+        {
+            "version": 1,
+            "scope": {"revoke_url": revoke_url, "client_id": client_id},
+            "access_token": access,
+            "refresh_token": refresh,
+        }
+    )
+
+
+class AutoGPT:
+    """Stands in for the address AutoGPT is asked at to end a sign-in: a
+    listener on this computer that answers every request with 200 and
+    keeps what it was sent."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str, dict[str, Any]]] = []
+        asked = self.asked
+
+        class Answers(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802  (http.server's name for it)
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                try:
+                    body = json.loads(sent)
+                except ValueError:
+                    body = {}
+                asked.append((self.path, body if isinstance(body, dict) else {}))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *_given: Any) -> None:
+                return None
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+        self.address = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, name="stands-in-for-autogpt", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(5)
 
 
 @contextlib.contextmanager
@@ -817,16 +1245,32 @@ def check_in_place(app: App, releases: Releases, number: int, what: str) -> None
 
 def check_update_while_idle(app: App, releases: Releases, wanted_at_login: str) -> None:
     """From one version to the next, with the computer paused and nothing
-    using it."""
+    using it. The app's own daemon runs, paused: the app asks it to stop
+    if nothing is using the computer, and it is the daemon that says so."""
     what = "an update while nothing uses the computer"
     paused = app.shim_command("pause")
     expect(paused.returncode == 0, f"{what}: the computer is paused first ({paused.stderr!r})")
+    app.new_log_lines()
     running = app.start(str(releases.feeds[1]))
     expect(
         goes_in(app, running, releases.version(1)),
         f"{what}: the app fetches the next version, ends with 0 for the updater, and is "
         f"started again as that version (exit {running.poll()}, {app.said()})",
     )
+    lines = app.new_log_lines()
+    answered = [line for line in lines if "The daemon stopped for version" in line]
+    expect(
+        len(answered) == 1 and "nothing is using this computer" in answered[0],
+        f"{what}: the app asked its daemon, which stopped because nothing was using the "
+        f"computer ({answered or [line for line in lines if 'daemon' in line.lower()][-3:]})",
+    )
+    stopped = [
+        log.name
+        for log in sorted(app.logs.glob("shim.*.log"))
+        if "Stopping, as was asked if nothing is using this computer"
+        in log.read_text(encoding="utf-8", errors="replace")
+    ]
+    expect(bool(stopped), f"{what}: and the daemon's own log says it stopped for that ({stopped})")
     check_in_place(app, releases, 1, what)
     expect(
         starts_at_login() == wanted_at_login and app.tray.is_file(),
@@ -874,15 +1318,114 @@ def check_two_releases_behind(app: App, releases: Releases) -> None:
     expect(app.quit(), f"{what}: the app quits when asked ({app.running()})")
 
 
-def check_update_held_while_in_use(app: App, releases: Releases) -> None:
-    """Held back while a chat is using the computer, with `autogpt-shim.exe`
-    open from the install, and put in place once the chat is done."""
-    what = "an update while a chat uses the computer"
+def check_update_the_daemon_decides(app: App, releases: Releases, scratch: Path) -> None:
+    """Whether an update goes in is for the app's own daemon to say, each
+    time the app asks: no while a request is under way, no while one ended
+    less than the five minutes ago that the app asks for, and yes once it
+    is longer ago.
+
+    The daemon is stood in for (StandIn): what its file says is that
+    nothing is using the computer, all the while, as a real daemon's does
+    for the moment between a request's start and its next write, and for
+    a request of the machine's own. So the app asks each time, and what
+    holds the update is the daemon's answer and nothing the app read."""
+    what = "an update the app's own daemon decides on"
     folder = app.state_folder()
     expect(folder is not None, f"{what}: the daemon's state folder is there")
     if folder is None:
         return
-    in_use = InUse(folder)
+    daemon = StandIn(app, folder, scratch)
+    failed = daemon.build()
+    expect(failed is None, f"{what}: the stand-in for the app's daemon is made ({failed})")
+    if failed is not None:
+        return
+    daemon.put_in()
+    app.new_log_lines()
+    running = app.start(str(releases.feeds[4]))
+    try:
+        expect(
+            until(daemon.up, PATIENCE),
+            f"{what}: the app starts the stand-in as its daemon ({daemon.error()!r})",
+        )
+        expect(
+            until(lambda: UPDATE_ENTRY in app.menu(), PATIENCE),
+            f"{what}: the menu says an update is ready ({app.menu()})",
+        )
+        # A request is under way, by the daemon's own word.
+        expect(
+            until(lambda: len(daemon.asked()) >= 1, PATIENCE),
+            f"{what}: the app asks its daemon whether anything is using the computer "
+            f"({daemon.asked()})",
+        )
+        expect(
+            daemon.asked()[:1] == [{"answer": "no", "quiet": QUIET_SECONDS}],
+            f"{what}: for the five minutes it promises, and a daemon with a request under "
+            f"way says no ({daemon.asked()})",
+        )
+        expect(
+            app.logged("the daemon did not stop when asked to", 30) is not None,
+            f"{what}: the app's log says that the version waits",
+        )
+        time.sleep(8)
+        expect(
+            running.poll() is None
+            and installed_version(app.root) == releases.version(3)
+            and UPDATE_ENTRY in app.menu()
+            and daemon.in_place(),
+            f"{what}: the update waits, and the daemon is left running "
+            f"({installed_version(app.root)}, {app.menu()}, exit {running.poll()})",
+        )
+        expect(
+            len(daemon.asked()) == 1,
+            f"{what}: the app does not ask again at once ({daemon.asked()})",
+        )
+        # The request ended a minute short of the five ago.
+        daemon.give(ended_ago=QUIET_SECONDS - 60)
+        expect(
+            until(lambda: len(daemon.asked()) >= 2, ASK_AGAIN_SECONDS + 45),
+            f"{what}: about a minute later the app asks again ({daemon.asked()})",
+        )
+        expect(
+            daemon.asked()[1:2] == [{"answer": "no", "quiet": QUIET_SECONDS}]
+            and installed_version(app.root) == releases.version(3)
+            and running.poll() is None,
+            f"{what}: a request that ended four minutes ago still holds it "
+            f"({daemon.asked()}, {installed_version(app.root)})",
+        )
+        # And now the whole five.
+        daemon.give(ended_ago=QUIET_SECONDS + 1)
+        expect(
+            goes_in(app, running, releases.version(4)),
+            f"{what}: once the five minutes are past, the daemon stops and the update goes "
+            f"in ({daemon.asked()}, {app.said()})",
+        )
+        expect(
+            [asked.get("answer") for asked in daemon.asked()] == ["no", "no", "stops"],
+            f"{what}: the daemon was asked three times, and stopped the third "
+            f"({daemon.asked()})",
+        )
+        check_in_place(app, releases, 4, what)
+        expect(
+            not daemon.in_place(),
+            f"{what}: the new version brought its own {NAME}.exe",
+        )
+    finally:
+        daemon.give(exit=True)
+        expect(app.quit(), f"{what}: the app quits when asked ({app.running()})")
+        if running.poll() is None:
+            running.kill()
+        daemon.take_out()
+
+
+def check_update_at_the_next_start(app: App, releases: Releases) -> None:
+    """A version that was fetched and could not go in: held while another
+    program of the app is open from the install, and then, at a start,
+    while a daemon runs that the app did not start. It goes in at the
+    next start with neither."""
+    what = "an update held by another program of the app"
+    folder = app.state_folder()
+    if folder is None:
+        return
     # A program of the install that stays open: its consent dialog, which
     # waits for an answer nobody gives.
     holder = subprocess.Popen(
@@ -897,74 +1440,73 @@ def check_update_held_while_in_use(app: App, releases: Releases) -> None:
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     app.watch.allowed.add(holder.pid)
-    running = app.start(str(releases.feeds[4]))
-    try:
-        fetched = until(lambda: UPDATE_ENTRY in app.menu(), PATIENCE)
-        expect(fetched, f"{what}: the menu says an update is ready ({app.menu()})")
-        expect(
-            app.said().get("icon") == "in-use"
-            and "A chat is using this computer." in str(app.said().get("tooltip")),
-            f"{what}: the tray shows that a chat is using the computer ({app.said()})",
-        )
-        time.sleep(12)
-        expect(
-            running.poll() is None
-            and installed_version(app.root) == releases.version(3)
-            and UPDATE_ENTRY in app.menu(),
-            f"{what}: twelve seconds on, the update still waits "
-            f"({installed_version(app.root)}, {app.menu()})",
-        )
-        expect(
-            holder.poll() is None,
-            f"{what}: {NAME}.exe is open from the install meanwhile (exit {holder.poll()})",
-        )
-        in_use.free()
-        expect(
-            goes_in(app, running, releases.version(4)),
-            f"{what}: once the chat is done, the update goes in and the app starts again "
-            f"({app.said()})",
-        )
-        check_in_place(app, releases, 4, what)
-        try:
-            ended: int | None = holder.wait(30)
-        except subprocess.TimeoutExpired:
-            ended = None
-        expect(
-            ended is not None,
-            f"{what}: the {NAME}.exe that was open was ended for the update (exit {ended})",
-        )
-    finally:
-        in_use.stop()
-        if holder.poll() is None:
-            holder.kill()
-        expect(app.quit(), f"{what}: the app quits when asked ({app.running()})")
-        if running.poll() is None:
-            running.kill()
-
-
-def check_update_at_the_next_start(app: App, releases: Releases) -> None:
-    """A version fetched while a chat held the computer, with the app
-    ended before it went in: it goes in at the next start."""
-    what = "an update fetched before the app ended"
-    folder = app.state_folder()
-    if folder is None:
-        return
-    in_use = InUse(folder)
+    app.new_log_lines()
     running = app.start(str(releases.feeds[5]))
     try:
         expect(
             until(lambda: UPDATE_ENTRY in app.menu(), PATIENCE),
             f"{what}: the update is fetched and waits ({app.menu()})",
         )
+        line = app.logged("still running from the app's folder", 90)
+        expect(
+            line is not None and f"{NAME}.exe (process {holder.pid})" in line,
+            f"{what}: the app hands nothing over, and its log names the program ({line!r})",
+        )
+        expect(
+            holder.poll() is None
+            and running.poll() is None
+            and installed_version(app.root) == releases.version(4)
+            and UPDATE_ENTRY in app.menu(),
+            f"{what}: the program is left running, and the update waits "
+            f"(exit {holder.poll()}, {installed_version(app.root)}, {app.menu()})",
+        )
         expect(app.quit(), f"{what}: the app quits with the update waiting ({app.running()})")
     finally:
-        in_use.stop()
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
         if running.poll() is None:
             running.kill()
     expect(
         installed_version(app.root) == releases.version(4),
         f"{what}: quitting put nothing in place ({installed_version(app.root)})",
     )
+
+    what = "an update that waits at a start, with a daemon the app did not start"
+    in_use = InUse(folder, busy=False)
+    app.new_log_lines()
+    again = app.start(None)
+    try:
+        expect(
+            until(
+                lambda: app.said().get("pid") == again.pid and UPDATE_ENTRY in app.menu(),
+                PATIENCE,
+            ),
+            f"{what}: the app comes up, and its menu says an update is ready ({app.said()})",
+        )
+        expect(
+            app.logged("so it is not put in place now", 30) is not None,
+            f"{what}: its log says why the version was not put in place at the start",
+        )
+        time.sleep(12)
+        expect(
+            again.poll() is None
+            and installed_version(app.root) == releases.version(4)
+            and UPDATE_ENTRY in app.menu(),
+            f"{what}: twelve seconds on it still waits, though that daemon says nothing is "
+            f"using the computer ({installed_version(app.root)}, exit {again.poll()})",
+        )
+        expect(
+            not in_use.asked_of_it(),
+            f"{what}: and the app asked nothing of that daemon ({in_use.asked_of_it()})",
+        )
+        expect(app.quit(), f"{what}: the app quits with the update waiting ({app.running()})")
+    finally:
+        in_use.stop()
+        if again.poll() is None:
+            again.kill()
+
+    what = "an update fetched before the app ended"
     app.new_log_lines()
     again = app.start(None)
     try:
@@ -973,7 +1515,8 @@ def check_update_at_the_next_start(app: App, releases: Releases) -> None:
         first = None
     expect(
         first == 0,
-        f"{what}: the next start hands the update over and ends at once (exit {first})",
+        f"{what}: with nothing else running, the next start hands the update over and ends "
+        f"at once (exit {first})",
     )
     app.new_audit_log()
     expect(
@@ -995,42 +1538,145 @@ def check_update_at_the_next_start(app: App, releases: Releases) -> None:
     check_in_place(app, releases, 5, what)
 
 
-def check_removal(app: App) -> None:
+def check_a_removals_name_alone(app: App) -> None:
+    """`autogpt-tray.exe --veloapp-uninstall`, as somebody might type it:
+    not a start of Velopack's, which always gives a version after the
+    name. Nothing is removed."""
+    what = "the name of the removal's start, with no version"
+    at_login = starts_at_login()
+    kept = app.own / "tray" / SIGN_INS
+    expect(
+        at_login is not None and kept.is_file() and app.state_folder() is not None,
+        f"{what}: before it, the app starts at login and has its own state ({at_login!r})",
+    )
+    app.new_log_lines()
+    for given in (["--veloapp-uninstall"], ["--veloapp-uninstall", "now"]):
+        ended = ends([str(app.tray), *given], env=app.env, cwd=app.work, seconds=60)
+        expect(
+            ended == 2,
+            f"{what}: {' '.join(given)} is refused as an option the app does not know "
+            f"(exit {ended})",
+        )
+    expect(
+        starts_at_login() == at_login and kept.is_file() and app.state_folder() is not None,
+        f"{what}: start at login, the list of sign-ins and the app's state are as they were "
+        f"({starts_at_login()!r})",
+    )
+    expect(
+        app.logged("Started for --veloapp-uninstall", 3) is None and app.tray.is_file(),
+        f"{what}: and the app did not take it for a removal",
+    )
+
+
+def check_removal(app: App, keychain: Keychain, scratch: Path) -> None:
     """Windows' own way: the command its list of installed apps keeps,
-    while the app is running."""
+    while the app is running. The app was last started with a config file
+    that named another address, signed in there, and the file is gone by
+    the time the app is removed."""
     what = "removing the app"
-    command = listed().get("QuietUninstallString", "")
-    expect(
-        str(app.root / "Update.exe") in command and "--uninstall" in command,
-        f"{what}: Windows is given the install's own command for it ({command!r})",
+    expect(app.quit(), f"{what}: the app the last update started quits ({app.running()})")
+    autogpt = AutoGPT()
+    config = scratch / "another-address.toml"
+    config.write_text(f'platform_url = "{autogpt.address}"\n', encoding="utf-8")
+    revoke_url = f"{autogpt.address}/api/oauth/revoke"
+    app.new_audit_log()
+    running = subprocess.Popen(
+        [str(app.tray), "--config", str(config)],
+        env=dict(keychain.env, AUTOGPT_SHIM_UPDATE_SOURCE=str(app.nowhere)),
+        cwd=app.work,
+        stdin=subprocess.DEVNULL,
     )
-    expect(bool(app.running()), f"{what}: the app is running when it is removed ({app.running()})")
-    expect(starts_at_login() is not None, f"{what}: and starts at login")
-    if not command:
-        return
-    removed = subprocess.run(command, env=app.env, cwd=app.work, timeout=300, check=False)
-    expect(removed.returncode == 0, f"{what}: the command ends with 0 ({removed.returncode})")
-    expect(
-        until(lambda: not app.root.exists(), 60),
-        f"{what}: the install's folder is gone "
-        f"({sorted(path.name for path in app.root.iterdir()) if app.root.exists() else []})",
-    )
-    expect(not listed(), f"{what}: it is out of Windows' list of installed apps ({listed()})")
-    expect(not start_menu_entry().exists(), f"{what}: the Start menu's entry is gone")
-    expect(
-        starts_at_login() is None,
-        f"{what}: nothing of it starts at login ({starts_at_login()!r})",
-    )
-    expect(app.nothing_runs(30), f"{what}: no program of it is left running ({app.running()})")
-    expect(
-        not (app.own / "tray").exists() and not (app.own / "state").exists(),
-        f"{what}: the app's own state went with it",
-    )
-    expect(
-        (app.logs / "tray.log").is_file()
-        and app.logged("Started for --veloapp-uninstall", 5) is not None,
-        f"{what}: the logs are left, and say that the app was started for its removal",
-    )
+    try:
+        expect(
+            app.settled(running.pid),
+            f"{what}: the app is started for another address, by a config file "
+            f"({app.said().get('tooltip')!r})",
+        )
+        written = [
+            one
+            for one in _a_list(app.own / "tray" / SIGN_INS)
+            if isinstance(one, dict) and one.get("revoke_url") == revoke_url
+        ]
+        expect(
+            len(written) == 1
+            and set(written[0]) == {"service", "entry", "revoke_url", "client_id"},
+            f"{what}: the app wrote down where that address's sign-in is kept and where it "
+            f"is ended, and no more ({written})",
+        )
+        if written:
+            keychain.keep(
+                written[0]["service"],
+                written[0]["entry"],
+                a_sign_in(revoke_url, written[0]["client_id"], "the-check's-access", "its-refresh"),
+            )
+        config.unlink()
+        command = listed().get("QuietUninstallString", "")
+        expect(
+            str(app.root / "Update.exe") in command and "--uninstall" in command,
+            f"{what}: Windows is given the install's own command for it ({command!r})",
+        )
+        expect(
+            bool(app.running()), f"{what}: the app is running when it is removed ({app.running()})"
+        )
+        expect(starts_at_login() is not None, f"{what}: and starts at login")
+        if not command:
+            return
+        removed = subprocess.run(command, env=keychain.env, cwd=app.work, timeout=300, check=False)
+        expect(removed.returncode == 0, f"{what}: the command ends with 0 ({removed.returncode})")
+        expect(
+            until(lambda: not app.root.exists(), 60),
+            f"{what}: the install's folder is gone "
+            f"({sorted(path.name for path in app.root.iterdir()) if app.root.exists() else []})",
+        )
+        expect(not listed(), f"{what}: it is out of Windows' list of installed apps ({listed()})")
+        expect(not start_menu_entry().exists(), f"{what}: the Start menu's entry is gone")
+        expect(
+            starts_at_login() is None,
+            f"{what}: nothing of it starts at login ({starts_at_login()!r})",
+        )
+        expect(app.nothing_runs(30), f"{what}: no program of it is left running ({app.running()})")
+        expect(
+            not (app.own / "tray").exists() and not (app.own / "state").exists(),
+            f"{what}: the app's own state went with it",
+        )
+        expect(
+            (app.logs / "tray.log").is_file()
+            and app.logged("Started for --veloapp-uninstall", 5) is not None,
+            f"{what}: the logs are left, and say that the app was started for its removal",
+        )
+        what = "removing the app, with the config file that named its address gone"
+        expect(not config.exists(), f"{what}: the file is gone")
+        sent = [
+            (path, body.get("token"), body.get("token_type_hint")) for path, body in autogpt.asked
+        ]
+        expect(
+            sent
+            == [
+                ("/api/oauth/revoke", "the-check's-access", "access_token"),
+                ("/api/oauth/revoke", "its-refresh", "refresh_token"),
+            ],
+            f"{what}: AutoGPT is asked at that address to end the sign-in ({sent})",
+        )
+        if written:
+            name = [written[0]["service"], written[0]["entry"]]
+            expect(
+                name in keychain.deleted()
+                and written[0]["entry"] not in keychain.kept().get(written[0]["service"], {}),
+                f"{what}: and the sign-in is deleted from the keychain "
+                f"({keychain.deleted()}, {sorted(keychain.kept())})",
+            )
+    finally:
+        autogpt.stop()
+        if running.poll() is None:
+            running.kill()
+
+
+def _a_list(file: Path) -> list[Any]:
+    try:
+        held = json.loads(file.read_bytes())
+    except (OSError, ValueError):
+        return []
+    return held if isinstance(held, list) else []
 
 
 def main() -> None:
@@ -1052,6 +1698,9 @@ def main() -> None:
         help="keep the first later version's package and feed here, for trying an update "
         "by hand: point an installed app's update_source setting at the folder",
     )
+    if sys.argv[1:2] == [STAND_IN_OPTION] and len(sys.argv) == 4:
+        # Started by the stand-in program, as the app's own daemon.
+        raise SystemExit(stand_in_daemon(Path(sys.argv[2]), int(sys.argv[3])))
     args = parser.parse_args()
     if sys.platform != "win32":
         raise SystemExit("Setup is for Windows, and is checked on Windows.")
@@ -1105,6 +1754,11 @@ def main() -> None:
         raise SystemExit(f"\n{len(failures)} check(s) failed:\n- " + "\n- ".join(failures))
 
     at_login = starts_at_login()
+    # What is there before the check and is not the check's to take away:
+    # Velopack's log of an earlier install on this account, and a Start
+    # menu entry of the same name as the app's.
+    log_before = velopack_log().read_bytes() if velopack_log().is_file() else None
+    shortcut_before = start_menu_entry().exists()
     scratch = Path(tempfile.mkdtemp(prefix="autogpt-setup-check-")).resolve()
     watch: Watch | None = None
     # The app's own folders are the check's: the folders its logs and its
@@ -1124,6 +1778,8 @@ def main() -> None:
     )
     env.pop("HOME", None)
     try:
+        # A keychain of the check's own, for the one start that signs in.
+        keychain = Keychain(scratch, env)
         build = unpack(archive, scratch / "unpacked")
         vpk = args.work.resolve() / "vpk-tool" / "vpk.exe"
         if not vpk.is_file():
@@ -1201,9 +1857,10 @@ def main() -> None:
                 )
             check_update_while_idle(app, releases, wanted_at_login)
             check_two_releases_behind(app, releases)
-            check_update_held_while_in_use(app, releases)
+            check_update_the_daemon_decides(app, releases, scratch)
             check_update_at_the_next_start(app, releases)
-            check_removal(app)
+            check_a_removals_name_alone(app)
+            check_removal(app, keychain, scratch)
         watch.stop()
         expect(
             watch.failed is None,
@@ -1236,9 +1893,28 @@ def main() -> None:
             )
             until(lambda: not root.exists(), 60)
         shutil.rmtree(root, ignore_errors=True)
+        # Where Setup left its entries with no updater that could take
+        # them away again (a Setup that stopped part way), or the updater
+        # didn't: the check takes them away itself.
+        for left in left_by_setup(
+            listed_now=bool(listed()),
+            shortcut_now=start_menu_entry().exists(),
+            shortcut_before=shortcut_before,
+        ):
+            print(f"note  taking away what the uninstaller left: {left}", flush=True)
+        if listed():
+            remove_installed_entry()
+        if start_menu_entry().exists() and not shortcut_before:
+            with contextlib.suppress(OSError):
+                start_menu_entry().unlink()
         set_starts_at_login(at_login)
+        # Velopack's log: as it was before the check, or gone if there
+        # was none.
         with contextlib.suppress(OSError):
-            velopack_log().unlink()
+            if log_before is None:
+                velopack_log().unlink()
+            else:
+                velopack_log().write_bytes(log_before)
         shutil.rmtree(scratch, ignore_errors=True)
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

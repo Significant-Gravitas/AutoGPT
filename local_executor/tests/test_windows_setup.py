@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import importlib
 import io
+import json
 import re
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -500,3 +502,232 @@ def test_the_check_presses_the_buttons_the_dialog_has(check: ModuleType) -> None
         "Not now": check.NOT_NOW_BUTTON,
     }
     assert check.UPDATE_ENTRY == model.UPDATE_READY
+
+
+# ── The check's stand-ins are held to what they stand in for ─────────────────
+
+
+def test_the_check_goes_by_the_apps_own_times_and_file_names(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    from autogpt_local_executor import local_state
+    from autogpt_local_executor.tray import hooks, model, updates
+
+    assert check.QUIET_SECONDS == model.HELD_SECONDS
+    assert check.ASK_AGAIN_SECONDS == updates.ASK_AGAIN_SECONDS
+    assert check.SIGN_INS == hooks.SIGN_INS
+    # The files a daemon is asked through are the ones the app writes.
+    local_state.ask_to_stop(tmp_path, 7)
+    local_state.ask_to_stop_if_idle(tmp_path, 7, 300)
+    assert (tmp_path / check.STOP).is_file() and (tmp_path / check.STOP_IF_IDLE).is_file()
+
+
+@pytest.mark.parametrize(
+    ("given", "answer"),
+    [
+        ({"busy": True, "ended_ago": None}, "no"),
+        ({"busy": True, "ended_ago": 9000}, "no"),
+        ({"busy": False, "ended_ago": 0}, "no"),
+        ({"busy": False, "ended_ago": 240}, "no"),
+        ({"busy": False, "ended_ago": 299.9}, "no"),
+        ({"busy": False, "ended_ago": 300}, "stops"),
+        ({"busy": False, "ended_ago": 301}, "stops"),
+        ({"busy": False, "ended_ago": None}, "stops"),
+        ({}, "stops"),
+    ],
+)
+def test_the_stand_in_daemon_answers_the_app_as_a_daemon_does(
+    check: ModuleType, tmp_path: Path, given: dict[str, object], answer: str
+) -> None:
+    """Asked by the app's own code, and read by it: a request under way,
+    or one that ended within the time asked for, is a no, in the file the
+    app reads a no from."""
+    from autogpt_local_executor import local_state
+
+    ask = local_state.ask_to_stop_if_idle(tmp_path, 4321, 300)
+
+    assert check.answer_as_a_daemon(tmp_path, 4321, given) == (answer, 300.0)
+
+    assert local_state.declined(tmp_path, ask) is (answer == "no")
+    assert not (tmp_path / "stop-if-idle").exists(), "taken, as a daemon takes it"
+    assert check.answer_as_a_daemon(tmp_path, 4321, given) is None
+
+
+def test_the_stand_in_daemon_takes_only_what_is_asked_of_it_and_in_time(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    from autogpt_local_executor import local_state
+
+    assert check.answer_as_a_daemon(tmp_path, 4321, {}) is None, "nothing asked"
+    local_state.ask_to_stop_if_idle(tmp_path, 4322, 300)
+    local_state.ask_to_stop(tmp_path, 4322)
+    assert check.answer_as_a_daemon(tmp_path, 4321, {}) is None, "asked of another process"
+    assert (tmp_path / "stop-if-idle").exists() and (tmp_path / "stop").exists()
+
+    assert check.answer_as_a_daemon(tmp_path, 4322, {"busy": True}) == ("stop", None)
+    assert not (tmp_path / "stop").exists()
+
+    late = local_state.ask_to_stop_if_idle(tmp_path, 4321, 300)
+    assert check.answer_as_a_daemon(tmp_path, 4321, {}, clock=lambda: late.by + 1) is None
+    assert not local_state.declined(tmp_path, late)
+
+
+def test_the_stand_in_daemon_says_of_itself_what_the_app_reads_of_a_daemon(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    """Run as the stand-in program runs it, and asked as the app asks."""
+    import os
+    import threading
+    import time
+
+    from autogpt_local_executor import local_state
+
+    control, folder = tmp_path / "control", tmp_path / "state"
+    control.mkdir()
+    folder.mkdir()
+    (control / "folder.txt").write_text(str(folder), encoding="utf-8")
+    (control / "given.json").write_text('{"busy": true}', encoding="utf-8")
+    # The lock a daemon holds, which on Windows the stand-in takes too.
+    (folder / "lock").write_bytes(b"")
+    ended: list[int] = []
+    daemon = threading.Thread(
+        target=lambda: ended.append(check.stand_in_daemon(control, os.getpid())), daemon=True
+    )
+    daemon.start()
+
+    def until(holds: object, what: str) -> None:
+        give_up = time.monotonic() + 30
+        while not holds():  # type: ignore[operator]
+            assert time.monotonic() < give_up, f"never happened: {what} ({ended})"
+            time.sleep(0.02)
+
+    until(lambda: (control / "up.txt").is_file(), "the stand-in came up")
+    until(lambda: local_state.read(folder) is not None, "it wrote its state")
+    said = local_state.read(folder)
+    assert said is not None and said.live and said.connected and said.signed_in is True
+    assert said.pid == os.getpid() and not said.busy and said.last_work_at is None
+
+    first = local_state.ask_to_stop_if_idle(folder, os.getpid(), 300)
+    until(lambda: local_state.declined(folder, first), "it said no")
+    assert daemon.is_alive()
+
+    (control / "given.json").write_text('{"busy": false, "ended_ago": 301}', encoding="utf-8")
+    local_state.ask_to_stop_if_idle(folder, os.getpid(), 300)
+    daemon.join(30)
+
+    assert ended == [0]
+    last = local_state.read(folder)
+    assert last is not None and (last.phase, last.why, last.live) == ("stopped", "stopped", False)
+    asked = [
+        json.loads(line)
+        for line in (control / "asked.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert asked == [{"answer": "no", "quiet": 300.0}, {"answer": "stops", "quiet": 300.0}]
+
+
+def test_the_stand_in_program_is_told_where_everything_is(check: ModuleType) -> None:
+    source = check.stand_in_source(
+        r"C:\Python\python.exe", r'C:\a "quoted" folder\check.py', r"C:\Temp\stand-in"
+    )
+
+    assert r'start.FileName = @"C:\Python\python.exe";' in source
+    # A quote inside a C# string written with @ is written twice.
+    assert r'""C:\a ""quoted"" folder\check.py"" --stand-in-daemon ""C:\Temp\stand-in""' in source
+    assert "-E -s" in source, "this machine's Python settings are not the daemon's"
+    assert "{" + "python}" not in source and "{" + "control}" not in source
+    assert "CreateNoWindow = true" in source and "WaitForExit" in source
+
+
+def test_the_checks_keychain_is_one_keyring_loads_and_the_removal_empties(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file that stands in for the keychain, the record the check puts
+    in it and the address that stands in for AutoGPT, with the app's own
+    removal: the two tokens are sent to that address, and the entry is
+    deleted."""
+    import configparser
+
+    import keyring.errors
+
+    from autogpt_local_executor import auth
+
+    env = {"LOCALAPPDATA": str(tmp_path / "Local"), "PYTHON_KEYRING_BACKEND": "x", "PATH": "p"}
+    keychain = check.Keychain(tmp_path, env)
+    assert keychain.env == {"LOCALAPPDATA": env["LOCALAPPDATA"], "PATH": "p"}
+    config = configparser.RawConfigParser()
+    config.read(tmp_path / "Local" / "Python Keyring" / "keyringrc.cfg", encoding="utf-8")
+    assert config.get("backend", "default-keyring") == "check_keyring.FileKeyring"
+    assert Path(config.get("backend", "keyring-path")) == keychain.folder
+
+    # Loaded as keyring loads it: by its name, from the folder the config names.
+    monkeypatch.syspath_prepend(str(keychain.folder))
+    monkeypatch.delitem(sys.modules, "check_keyring", raising=False)
+    backend = importlib.import_module("check_keyring").FileKeyring()
+    backend.set_password("a-service", "kept", "one")
+    assert backend.get_password("a-service", "kept") == "one"
+    assert backend.get_password("a-service", "never") is None
+    with pytest.raises(keyring.errors.PasswordDeleteError):
+        backend.delete_password("a-service", "never")
+
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    monkeypatch.setattr(auth.keyring, "get_password", backend.get_password)
+    monkeypatch.setattr(auth.keyring, "delete_password", backend.delete_password)
+    autogpt = check.AutoGPT()
+    try:
+        kept = auth.KeptSignIn(
+            service="autogpt-local-executor",
+            entry="oauth_v1_of-the-check",
+            revoke_url=f"{autogpt.address}/api/oauth/revoke",
+            client_id="autogpt-local-executor",
+        )
+        keychain.keep(
+            kept.service,
+            kept.entry,
+            check.a_sign_in(kept.revoke_url, kept.client_id, "an-access", "a-refresh"),
+        )
+
+        assert auth.end_kept_sign_in(kept, seconds=20) == "revoked"
+    finally:
+        autogpt.stop()
+
+    assert [(path, body["token"], body["token_type_hint"]) for path, body in autogpt.asked] == [
+        ("/api/oauth/revoke", "an-access", "access_token"),
+        ("/api/oauth/revoke", "a-refresh", "refresh_token"),
+    ]
+    assert [kept.service, kept.entry] in keychain.deleted()
+    assert keychain.kept() == {"a-service": {"kept": "one"}, kept.service: {}}
+
+
+@pytest.mark.parametrize(
+    ("listed_now", "shortcut_now", "shortcut_before", "left"),
+    [
+        (False, False, False, []),
+        (True, False, False, ["the entry in the list of installed apps"]),
+        (False, True, False, ["the Start menu's entry"]),
+        (True, True, False, ["the entry in the list of installed apps", "the Start menu's entry"]),
+        # An entry of that name that was there before the check is not the check's.
+        (False, True, True, []),
+        (True, True, True, ["the entry in the list of installed apps"]),
+    ],
+)
+def test_the_check_takes_away_what_setup_left_and_nothing_that_was_there_before(
+    check: ModuleType, listed_now: bool, shortcut_now: bool, shortcut_before: bool, left: list[str]
+) -> None:
+    assert (
+        check.left_by_setup(
+            listed_now=listed_now, shortcut_now=shortcut_now, shortcut_before=shortcut_before
+        )
+        == left
+    )
+
+
+def test_the_check_leaves_velopacks_log_as_it_found_it() -> None:
+    """One that was there before the check is put back, and one the check
+    made is deleted: by the script's own lines, which run on Windows."""
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+
+    before = script.index("log_before = velopack_log().read_bytes() if velopack_log().is_file()")
+    install = script.index("if check_install(setup, app, build, version, target, at_login):")
+    after = script.index("velopack_log().write_bytes(log_before)")
+    assert before < install < after
+    assert "if log_before is None:\n                velopack_log().unlink()" in script
