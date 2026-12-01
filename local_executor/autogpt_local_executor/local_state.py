@@ -402,6 +402,24 @@ def declined(where: Path, ask: IdleStop) -> bool:
         return False
 
 
+def _forget_an_earlier_daemons_ask(where: Path) -> None:
+    """Take away a stop-if-idle that was asked of a daemon before this
+    process, and that daemon's no. One that names this process stays: it
+    was asked of the daemon this process is about to be, a moment before
+    it got here, and stands only for ANSWER_SECONDS in any case."""
+    with contextlib.suppress(OSError):
+        (where / "not-idle").unlink(missing_ok=True)
+    try:
+        asked_of = int(json.loads((where / "stop-if-idle").read_bytes())["pid"])
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, TypeError, KeyError):
+        asked_of = None
+    if asked_of != os.getpid():
+        with contextlib.suppress(OSError):
+            (where / "stop-if-idle").unlink(missing_ok=True)
+
+
 def _make_private(folder: Path) -> None:
     """Make `folder`, and each folder above it that isn't there yet, for
     its owner alone. `mkdir(parents=True)` gives its mode to the last one
@@ -548,10 +566,10 @@ class DaemonState:
         if not free:
             running = read(where)
             raise AlreadyRunning(running.pid if running is not None and running.live else None)
-        for asked in ("stop", "stop-if-idle", "not-idle"):
-            with contextlib.suppress(OSError):
-                # What was asked of a daemon before this one, and its answer.
-                (where / asked).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            # A stop that was asked of a daemon before this one.
+            (where / "stop").unlink(missing_ok=True)
+        _forget_an_earlier_daemons_ask(where)
         state = cls(where, computer_use=config.enable_computer_use, lock=lock)
         state._put(state._payload())
         return state

@@ -1168,11 +1168,33 @@ def test_a_paused_computer_is_updated_and_is_still_paused(desk: _Desk) -> None:
     installed = _with_updates(desk)
     desk.begin()
     desk.choose(Action.PAUSE)
+    says = DaemonState(desk.where)
+    says.set(local_state.PAUSED)
+    says._put(says._payload())
 
     desk.tray.tick()
     _until(lambda: installed.handed_over, "the update went in")
 
     assert local_state.is_paused(desk.where), "the pause is kept outside the program"
+    # The paused daemon was asked like any other, and said nothing was using it.
+    assert len(desk.programs.asked_if_idle) == 1
+
+
+def test_a_daemon_that_has_said_nothing_yet_is_not_asked(desk: _Desk) -> None:
+    """Still starting: it would not find the ask, and the app would wait
+    out its time for an answer that can't come."""
+    installed = _with_updates(desk)
+    desk.begin()
+
+    for _second in range(3):
+        desk.tray.tick()
+        desk.settled()
+
+    assert desk.programs.asked_if_idle == [] and installed.handed_over == []
+    says = _daemon_says(desk)
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+    says.close("stopped")
 
 
 def test_a_signed_out_computer_is_updated(desk: _Desk) -> None:

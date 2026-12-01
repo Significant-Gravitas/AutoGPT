@@ -614,6 +614,20 @@ def test_a_clock_set_back_doesnt_hold_an_update_for_good() -> None:
         ),
         (_facts(_state(CONNECTED, live=False), keeping=False), False, True, "one that died"),
         (_facts(None, keeping=False), False, True, "no daemon has said anything"),
+        (_facts(None), False, False, "its own daemon is starting, and has said nothing yet"),
+        (
+            _facts(_state(STOPPED, why="waiting")),
+            False,
+            False,
+            "its own daemon is between two runs",
+        ),
+        (_facts(_state(PAUSED), paused=True), False, True, "its own daemon, paused"),
+        (
+            _facts(_state(STOPPED, why="signed_out"), keeping=False, signed_in=False),
+            False,
+            True,
+            "its own daemon ended for want of a sign-in",
+        ),
         (
             _facts(_state(CONNECTED), doing=Doing.SIGNING_OUT),
             False,

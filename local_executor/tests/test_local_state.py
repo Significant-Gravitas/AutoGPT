@@ -2216,12 +2216,35 @@ def test_a_no_is_the_answer_to_the_ask_it_was_given_for(tmp_path: Path) -> None:
 def test_what_was_asked_of_an_earlier_daemon_is_not_the_next_ones_either(tmp_path: Path) -> None:
     config = _config(tmp_path)
     where = local_state.folder(config)
-    local_state.ask_to_stop_if_idle(where, os.getpid(), QUIET)
+    local_state.ask_to_stop_if_idle(where, os.getpid() + 1, QUIET)
     local_state.write_file(where / "not-idle", b"1.0")
 
     state = DaemonState.open(config)
     try:
         assert not (where / "stop-if-idle").exists() and not (where / "not-idle").exists()
+    finally:
+        state.close("stopped")
+
+    (where / "stop-if-idle").write_bytes(b"not an ask")
+    DaemonState.open(config).close("stopped")
+    assert not (where / "stop-if-idle").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_ask_that_reached_the_folder_just_before_the_daemon_did_is_taken(
+    tmp_path: Path,
+) -> None:
+    """The program that starts the daemon knows its process before the
+    daemon has opened its folder. An ask written in between named this
+    process, and was thrown away as an earlier daemon's: its asker then
+    waited out its time for nothing."""
+    config = _config(tmp_path)
+    where = local_state.folder(config)
+    ask = local_state.ask_to_stop_if_idle(where, os.getpid(), QUIET)
+
+    state = DaemonState.open(config)
+    try:
+        assert (await state.tick()).if_idle == ask
     finally:
         state.close("stopped")
 

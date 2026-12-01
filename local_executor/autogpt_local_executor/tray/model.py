@@ -150,7 +150,14 @@ def by_itself(facts: Facts) -> bool:
     the daemon wrote says that nothing is using this computer (idle). That
     is a moment old, so it only says when to ask: the daemon is then asked
     to stop if nothing is using the computer, and says for itself whether
-    that is so (app.Tray._update_if_idle)."""
+    that is so (app.Tray._update_if_idle).
+
+    Not while the program's own daemon is kept and has no word that
+    stands: one that is still starting, or between two runs, is not there
+    to be asked yet."""
+    state = facts.state
+    if facts.keeping and not (state is not None and state.live):
+        return False
     return not other_connection(facts) and idle(facts)
 
 

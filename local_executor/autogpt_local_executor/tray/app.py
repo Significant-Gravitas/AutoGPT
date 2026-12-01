@@ -702,9 +702,19 @@ class Tray:
         if ready is None or ready.ready is None:
             return
         kept = self.keeper.keeping
-        if kept and not self.keeper.stop_if_idle(model.HELD_SECONDS):
-            ready.put_off(updates.ASK_AGAIN_SECONDS)
-            return
+        if kept:
+            if not self.keeper.stop_if_idle(model.HELD_SECONDS):
+                logger.info(
+                    "Version %s waits: the daemon did not stop when asked to if nothing is "
+                    "using this computer",
+                    ready.ready.version,
+                )
+                ready.put_off(updates.ASK_AGAIN_SECONDS)
+                return
+            logger.info(
+                "The daemon stopped for version %s: nothing is using this computer",
+                ready.ready.version,
+            )
         if not kept and model.other_connection(self.facts()):
             # One that something else started came up meanwhile.
             return
