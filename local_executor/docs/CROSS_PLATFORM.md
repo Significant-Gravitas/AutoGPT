@@ -111,14 +111,20 @@ it, is among the roots. How each system is asked:
 | | Can be opened | Can be chosen |
 |---|---|---|
 | macOS, Linux, WSL2 | `access(2)` for read and search. It takes ACLs into account, and it doesn't open the folder: on macOS, opening one the privacy settings guard (Desktop, Documents, Downloads) would put a prompt on the screen for a folder the person only browsed past. | `access(2)` for write and search as well. |
-| Windows | The folder is opened for listing. `os.access` looks at the read-only attribute alone and would call every folder usable, another account's profile under `C:\Users` among them. | The system is asked for a handle on the folder with the right to add a file to it (`FILE_ADD_FILE`), which its access list grants or refuses. No file is made to find out. |
+| Windows | The folder is opened for listing. `os.access` looks at the read-only attribute alone and would call every folder usable, another account's profile under `C:\Users` among them. | The system is asked for a handle on the folder with the right to add a file to it (`FILE_ADD_FILE`), which its access list grants or refuses. No file is made to find out. It is asked the way a file is made, without the backup and restore privileges (below). |
 
 On Windows the answer is the system's for the shim's own process. An
 administrator's process whose backup and restore privileges are switched on
 (one started from Git Bash; PowerShell and cmd.exe leave them off) is let
-into a folder whatever its access list says, so both checks say yes for it.
-Listing such a folder then works; writing a file in it the ordinary way
-doesn't use those privileges and can still be refused. The shim isn't meant
+into a folder for listing whatever its access list says, so "can be opened"
+says yes for it, and listing such a folder then works. Making a file the
+ordinary way doesn't use those privileges and is still refused, so "can be
+chosen" asks without them: for that one question the thread that asks runs
+under a copy of the process's token with the two switched off, and the
+process itself is left as it is. Asked with them, it said yes for a folder
+no file could be made in, which was then offered for a chat whose every
+file operation failed. With the privileges off, as they are in any process
+that isn't an administrator's, nothing is different. The shim isn't meant
 to run as an administrator ([SECURITY.md](SECURITY.md)).
 
 These looks are part of a listing, so they share its time limit
@@ -314,10 +320,11 @@ not open yet on macOS (Files and Folders), a missing permission that exits
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
-| Primary installer | `pipx` | `pipx` | `pipx` | All paths go through pipx in v0. Until the first PyPI release, install from git, at the revision the deployment's setup card names: `pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`. After it, `pipx install autogpt-local-executor==<version>` works too. |
-| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. |
-| Signing | Apple Developer ID + notarization for `.pkg` | none (pipx wheels are unsigned) | Authenticode signing for `.exe` wrapper (SmartScreen) | Required if we ship native installers. |
-| Python runtime | 3.11+ via pyenv/pipx-bundled | 3.11+ via distro or pyenv | 3.11+ via python.org or Microsoft Store | Pin to 3.11 minimum in `pyproject.toml`. |
+| Primary installer | `pipx` | `pipx` | `pipx` | Install from git, at the revision the deployment's setup card names: `pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`. The package is not on PyPI. |
+| Standalone download | `.tar.gz`, Apple silicon and Intel | `.tar.gz`, x86_64 and aarch64, glibc 2.28 or later | `.zip`, x86_64 | One folder with the shim and its own Python, for a computer that has none, built for each release ([RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md)). It comes with cua-driver for computer use, which on Linux needs glibc 2.31 and a desktop's X11 libraries ([COMPUTER_USE.md](COMPUTER_USE.md#turning-it-on)). No build is made for Linux with musl (Alpine) or for Windows on ARM, which runs the x86_64 build through Windows' own emulation (not tried). |
+| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. The Homebrew and Scoop stubs install from PyPI and are on hold. |
+| Signing | Ad hoc only. Apple Developer ID + notarization, not set up | none | none. Authenticode, not set up (SmartScreen) | Needed before a download is offered in a browser: a file fetched by `curl` or PowerShell runs as it is. |
+| Python runtime | 3.11+ via pyenv/pipx-bundled | 3.11+ via distro or pyenv | 3.11+ via python.org or Microsoft Store | Pin to 3.11 minimum in `pyproject.toml`. The standalone download brings its own 3.12. |
 
 ### Keychain / credential storage
 
@@ -354,6 +361,28 @@ Windows, a file or a registry value that isn't there, or that the account
 may not read, stays that way from one start to the next, so it counts as no
 identifier, and the ID is the same each time. A read that fails any other
 way there (an I/O error) stops the start like the Mac's.
+
+One case on Linux doesn't stay that way: a file the account could read at
+one start and may not read at the next (its mode was changed, or the shim
+now runs in a sandbox). Counted as no identifier, it would give the
+computer the ID it has without one, a new computer to the platform. So a
+start that reads the identifier from a file keeps, in
+`machine-id-kept` beside the stored value, the ID it derived and what
+`stat` says of that file: its inode, when it was last written, and its
+size. Changing a file's permissions leaves those as they were; writing it
+again or replacing it doesn't. A later start that finds the very same file
+shut to it goes on under the kept ID, and says so in its log. That holds
+where the two files Linux keeps the identifier in hold different ones, too:
+with the first shut, the second's identifier doesn't take its place. Nothing
+stops, and the identifier itself is still never stored. A file the account
+could never read has nothing kept for it, so it counts as no identifier, as
+before; that also keeps two computers that share a home folder apart, since
+each finds its own file. An entry is bound to the stored value it was made
+under, so deleting `machine-id-seed` for a new ID leaves nothing to take
+the old ID from. Two cases are not covered, and still count as no
+identifier: a file whose status the system won't give either (a sandbox
+that hides it altogether), since there is then nothing to tell the file
+by, and a registry value on Windows that the account may no longer read.
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
@@ -407,8 +436,10 @@ rename, between which another start's value could take the name and be
 replaced. A file under the name is therefore a whole value, or on those
 last filesystems one another start is writing that moment, which a start
 waits two seconds for. Once a whole value is under the name it stays, even
-if syncing it to disk then fails, since another start may have read it by
-then. A file there that then isn't a whole value stops
+if writing its line ending or syncing it to disk then fails, since another
+start may have read it by then: whole is what a start takes for the value,
+its 64 digits with or without the line ending. A file there that then
+isn't a whole value stops
 `start` (exit 78) rather than be replaced. So does a folder the value
 can't be kept in (exit 78, or 75 when
 a restart can fix it, such as a full disk): the shim doesn't run under an
@@ -423,7 +454,8 @@ like any other.
 at every start, and after the shim is upgraded or reinstalled, for as long
 as the stored value is kept and the operating system's identifier stays
 the same. Deleting `machine-id-seed`, or the folder it is in, gives the
-computer a new ID at the next start:
+computer a new ID at the next start (`machine-id-kept` beside it holds no
+ID for a new stored value, and can go with it or stay):
 
 - The platform shows a new computer. It lists the shims that are
   connected, so the old one is simply no longer there.

@@ -10,6 +10,7 @@ import {
   isHandledTransientFailure,
   isInjectedIframeProbe,
   isNextRSCNavigationFallback,
+  isPostHogResetConsentWarning,
   SENTRY_DATA_COLLECTION,
   stripLogUserPII,
   stripSpanDataPII,
@@ -26,7 +27,7 @@ import * as Sentry from "@sentry/nextjs";
 const dsn = environment.getSentryDSN();
 const mirrorSentryEvent = createPostHogSentryProcessor(dsn);
 
-Sentry.init({
+initSentryOnce({
   dsn,
 
   environment: environment.getSentryEnvironment(),
@@ -57,15 +58,17 @@ Sentry.init({
   // A failed API request the request logger reports, titled by its route,
   // would otherwise arrive again from the HttpClient integration (BUILDER-95D).
   // Some browsers inject a script that logs every cross-origin iframe it may
-  // not read (BUILDER-943). A fetch our code caught after the network dropped
-  // is not a bug; minified frames and per-browser messages would open a new
-  // issue for each. URLs are masked last: the request logger's match needs the
-  // URL as it was requested.
+  // not read (BUILDER-943). posthog-js warns on every consented sign-out that
+  // reset() dropped the opt-in, which we give straight back (BUILDER-9A7). A
+  // fetch our code caught after the network dropped is not a bug; minified
+  // frames and per-browser messages would open a new issue for each. URLs are
+  // masked last: the request logger's match needs the URL as it was requested.
   beforeSend(event, hint) {
     stripSpanPII(stripUserPII(event));
     if (isFromBot(navigator.userAgent)) return null;
     if (isLoggedRequestFailure(event)) return null;
     if (isInjectedIframeProbe(event)) return null;
+    if (isPostHogResetConsentWarning(event)) return null;
     if (isNextRSCNavigationFallback(event)) return null;
     if (isHandledTransientFailure(event, hint)) return null;
     // Mirror last: after our filters (an integration would run before
@@ -133,4 +136,17 @@ export function onRouterTransitionStart(
   ...args: Parameters<typeof Sentry.captureRouterTransitionStart>
 ) {
   Sentry.captureRouterTransitionStart(...args);
+}
+
+// A crawler can write a page it loaded back into the same window, where every
+// bundle, this one included, runs again. Our client is still running there, and
+// a second init would start a second client beside it: both send a pageload,
+// and the first reports the SDK's warning about the second (BUILDER-9B0).
+// Only a client with our DSN counts, so one another script started never keeps
+// our init, and its beforeSend scrubbing, from running. In `next dev`, a Fast
+// Refresh that re-runs this file keeps the first init's options until a reload.
+function initSentryOnce(options: Parameters<typeof Sentry.init>[0]) {
+  const running = Sentry.getClient();
+  if (running && running.getOptions().dsn === options.dsn) return;
+  Sentry.init(options);
 }

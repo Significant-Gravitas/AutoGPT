@@ -180,7 +180,7 @@ documentation, not a currently enabled product promise.
 | [CUA_DRIVER.md](docs/CUA_DRIVER.md) | How the shim runs cua-driver: tool catalog, policy, enforcement, residual risk |
 | [MULTI_MACHINE.md](docs/MULTI_MACHINE.md) | Multi-machine orchestration spec (one session, N shims) |
 | [PRIVACY_MODE.md](docs/PRIVACY_MODE.md) | Privacy mode design proposal — not a current guarantee that files or local-model content stay on the machine |
-| [RELEASE_RUNBOOK.md](docs/RELEASE_RUNBOOK.md) | Operator runbook for PyPI / Homebrew / Scoop publish |
+| [RELEASE_RUNBOOK.md](docs/RELEASE_RUNBOOK.md) | Operator runbook: releasing the standalone downloads (no Python needed), and the Homebrew / Scoop stubs |
 | [WORKFLOW_RECORDING.md](docs/WORKFLOW_RECORDING.md) | Record a workflow → agent generalizes it into a skill (design draft) |
 
 ## Contributing

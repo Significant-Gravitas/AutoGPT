@@ -22,13 +22,13 @@ the permission checks use. A shim installed from the platform's setup card
 doesn't have them. Add them to the install you have. On Linux and Windows:
 
 ```bash
-pipx inject autogpt-local-executor "cua-driver==0.38.0"
+pipx inject --force autogpt-local-executor "cua-driver==0.38.0"
 ```
 
 On macOS:
 
 ```bash
-pipx inject autogpt-local-executor "cua-driver==0.38.0" "pyobjc-framework-ApplicationServices>=10.0" "pyobjc-framework-Cocoa>=10.0" "pyobjc-framework-Quartz>=10.0"
+pipx inject --force autogpt-local-executor "cua-driver==0.38.0" "pyobjc-framework-ApplicationServices>=10.0" "pyobjc-framework-Cocoa>=10.0" "pyobjc-framework-Quartz>=10.0"
 ```
 
 `autogpt-shim doctor` and the shim's own errors print the one for the
@@ -38,6 +38,16 @@ leaves an installed package as it is, whatever it was installed from, so
 the shim stays at the revision your deployment pins. What pipx recorded
 the shim was installed from stays too: a later `pipx reinstall` installs
 the shim from that record and adds the same packages back.
+
+The `--force` is `pipx inject`'s, and is about the packages the command
+names, not the shim. Without it pipx leaves a package the environment
+already has as it is, at whatever version, and still reports success: a
+cua-driver of another version, which the shim refuses, would still be
+there afterwards. With it, that driver is replaced by the pinned one. A
+package that was already as named is installed once more, which takes a
+moment. The driver is named by its exact version, so it comes back the
+same. The macOS packages are named by their least version (`>=10.0`), so
+running the command again can bring a newer release of them.
 
 Two ways that look simpler change what is installed, now or later:
 
@@ -56,6 +66,18 @@ In an install pipx doesn't manage, install the same packages with the pip
 of the Python the shim runs under (`python -m pip install` and the quoted
 names above). The commands work as they are in Windows `cmd.exe` and
 PowerShell too: both take the double quotes.
+
+The standalone download (one folder with the shim and its own Python)
+comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
+packages, so it has nothing to add: go on to the next paragraph. It has no
+environment that packages could be added to. Should the driver go missing
+from it, `doctor` and the shim's errors say to install the download again.
+
+On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
+`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
+system older than the driver's, its file and command work runs, and
+`doctor` reports that the driver doesn't.
 
 Then turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
@@ -81,7 +103,8 @@ see; without it a capture shows only the wallpaper and menu bar).
 
 The shim runs its own cua-driver, so both permissions belong to the app that
 runs the shim: the terminal you start it from, or, for the autostart service,
-the Python that runs it. It doesn't use a CuaDriver.app you may have
+the Python that runs it (`autogpt-shim` itself, for the standalone download,
+which has no Python). It doesn't use a CuaDriver.app you may have
 installed for other tools (see [CUA_DRIVER.md](CUA_DRIVER.md#how-the-driver-runs)).
 
 `autogpt-shim doctor` reports both permissions and asks macOS to show the
