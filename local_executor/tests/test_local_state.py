@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,6 +33,7 @@ from autogpt_local_executor.daemon import (
 from autogpt_local_executor.local_state import (
     CONNECTED,
     CONNECTING,
+    FIRST_LOOKS,
     PAUSED,
     STARTING,
     STOPPED,
@@ -1493,6 +1495,205 @@ async def test_a_fatal_close_ends_start_with_its_reason_as_the_last_word(
         (await platform.connected(1)).drop(code)
         await asyncio.wait_for(machine.task, timeout=30)
         assert machine.daemon.ended_why == why
+    finally:
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "why"), [(4426, "outdated"), (4427, "replaced"), (4428, "revoked")]
+)
+async def test_a_fatal_close_before_the_platforms_answer_ends_start_with_its_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, why: str
+) -> None:
+    """Closed for good while the daemon waited for the answer to its HELLO:
+    it didn't connect again, and said no more than that it had ended."""
+    _Platform(monkeypatch)
+
+    async def closed_before_it_answers(_socket: _Socket) -> str:
+        raise websockets.exceptions.ConnectionClosed(rcvd=Close(code=code, reason=""), sent=None)
+
+    monkeypatch.setattr(_Socket, "recv", closed_before_it_answers)
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.start()
+    assert machine.task is not None
+    try:
+        await asyncio.wait_for(machine.task, timeout=30)
+        assert machine.daemon.ended_why == why
+    finally:
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [None, 1011], ids=["closed cleanly", "dropped"])
+async def test_the_state_stops_saying_connected_as_soon_as_the_connection_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int | None
+) -> None:
+    """A connection that ended is not the state until what it was doing has
+    been waited for, which takes seconds with requests under way. `status`
+    and the tray went on saying the computer was connected meanwhile."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    monkeypatch.setattr(daemon_module, "TICK_SECONDS", 0.01)
+    waiting, let_end = asyncio.Event(), asyncio.Event()
+    drain = machine.daemon._drain_dispatch_tasks
+
+    async def requests_that_take_a_while_to_end(tasks: tuple[asyncio.Task[None], ...]) -> None:
+        waiting.set()
+        await let_end.wait()
+        await drain(tasks)
+
+    monkeypatch.setattr(machine.daemon, "_drain_dispatch_tasks", requests_that_take_a_while_to_end)
+    machine.start()
+    try:
+        socket = await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        socket.drop(code)
+        await asyncio.wait_for(waiting.wait(), timeout=30)
+
+        # Its requests are still being waited for, and it is not connected.
+        assert (await machine.says(CONNECTING)).live
+        let_end.set()
+        await platform.connected(2)
+        await machine.says(CONNECTED)
+    finally:
+        let_end.set()
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_ended_for_good_says_why_before_its_work_has_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    monkeypatch.setattr(daemon_module, "TICK_SECONDS", 0.01)
+    writing, let_end = asyncio.Event(), asyncio.Event()
+
+    async def a_record_that_takes_a_while(**_what: Any) -> None:
+        writing.set()
+        await let_end.wait()
+
+    monkeypatch.setattr(machine.daemon, "_audit_session_revoked", a_record_that_takes_a_while)
+    machine.start()
+    assert machine.task is not None
+    try:
+        socket = await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        socket.drop(4428)
+        await asyncio.wait_for(writing.wait(), timeout=30)
+
+        await machine.says(STOPPED, "revoked")
+        assert not machine.task.done()
+        let_end.set()
+        await asyncio.wait_for(machine.task, timeout=30)
+    finally:
+        let_end.set()
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("paused_at", "connects", "lookups"),
+    [("the first look-up", 0, 1), ("the refused attempt", 1, 1), ("the refresh", 1, 2)],
+)
+async def test_a_pause_that_comes_before_a_connection_attempt_makes_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused_at: str, connects: int, lookups: int
+) -> None:
+    """The pause was looked at once the connection was up. One that came
+    while the sign-in was looked up, or while a refused attempt was being
+    answered, still had a connection made for it, signed in and closed
+    unused, and a refused one a refresh of the sign-in besides."""
+    machine = _Machine(tmp_path, monkeypatch)
+    made = looked_up = 0
+
+    def pause_at(here: str) -> None:
+        if here == paused_at:
+            machine.daemon._paused = True
+
+    class RefusedOnce:
+        def __init__(self, _url: str, **_options: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _Socket:
+            nonlocal made
+            made += 1
+            if made == 1:
+                pause_at("the refused attempt")
+                raise websockets.exceptions.InvalidStatus(
+                    SimpleNamespace(status_code=401)  # type: ignore[arg-type]
+                )
+            return _Socket()
+
+        async def __aexit__(self, *_error: object) -> None:
+            return None
+
+    async def look_up(**_how: Any) -> str:
+        nonlocal looked_up
+        looked_up += 1
+        pause_at("the first look-up" if looked_up == 1 else "the refresh")
+        return SIGNED_IN_WITH
+
+    monkeypatch.setattr(daemon_module, "CredentialBoundConnect", RefusedOnce)
+    monkeypatch.setattr(machine.daemon, "_get_access_token", look_up)
+    try:
+        # It returns: a pause is no failed sign-in, and nothing is read.
+        await asyncio.wait_for(machine.daemon._session(), timeout=30)
+    finally:
+        machine.state.close("stopped")
+
+    assert (made, looked_up) == (connects, lookups)
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_can_never_tell_whether_it_is_paused_connects_all_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The looks before the first connect are a few, not without end. A
+    folder that can't be read holds no pause anything could have set or
+    could take away, and a computer kept unconnected for it would be of no
+    use until someone found out why. It connects, and takes a pause at the
+    first look that can tell."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    monkeypatch.setattr(daemon_module, "TICK_SECONDS", 0.01)
+    look = Path.stat
+    unreadable = True
+
+    def a_folder_that_cant_be_read(self: Path, **how: Any) -> os.stat_result:
+        if unreadable and self.name == "paused":
+            raise OSError(5, "Input/output error")
+        return look(self, **how)
+
+    looks = 0
+    tick = machine.state.tick
+
+    async def counted() -> Asked:
+        nonlocal looks
+        looks += 1
+        return await tick()
+
+    looked_before_it_went_on: list[int] = []
+    do_as_asked = machine.daemon._do_as_asked
+
+    async def what_it_went_by(state: DaemonState, asked: Asked) -> None:
+        looked_before_it_went_on.append(looks)
+        await do_as_asked(state, asked)
+
+    monkeypatch.setattr(Path, "stat", a_folder_that_cant_be_read)
+    monkeypatch.setattr(machine.state, "tick", counted)
+    monkeypatch.setattr(machine.daemon, "_do_as_asked", what_it_went_by)
+    machine.start()
+    try:
+        await platform.connected(1)
+        await machine.says(CONNECTED)
+        assert looked_before_it_went_on[0] == 1 + FIRST_LOOKS
+
+        local_state.pause(machine.where)
+        unreadable = False
+        await machine.says(PAUSED)
     finally:
         await machine.stop()
 
