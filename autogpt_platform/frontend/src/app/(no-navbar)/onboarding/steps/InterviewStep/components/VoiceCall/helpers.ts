@@ -9,6 +9,7 @@ import {
   isVoiceCallCaps,
 } from "@/services/onboarding/voice-call-ticket";
 import { describeWait, type Refusal } from "../../helpers";
+import { profileRowsOf } from "../Endings/helpers";
 import type { RelayMessage } from "./protocol";
 
 // The browser's language, which a call starts in when it offers it. The
@@ -423,6 +424,51 @@ export type CallEnding =
   | { kind: "saved_before"; latest: "no_words" | "unsaved" }
   // Nothing is left to read of the call.
   | { kind: "missing" };
+
+// A call that took the interview, opened by the step after it was handed
+// off: its ending shows what Otto has, and asks nothing again.
+export function isSettledEnding(
+  ending: CallEnding | null,
+  isFreshEnding: boolean,
+) {
+  return ending?.kind === "team" && ending.path === "A" && !isFreshEnding;
+}
+
+// The phases from the call's start to the answer on its words.
+const UNDER_WAY_PHASES = new Set<CallPhase>([
+  "starting",
+  "live",
+  "reconnecting",
+  "wrapping_up",
+  "saving",
+  "finishing",
+]);
+
+// What the call's progress shows: the profile filling in while the call is
+// under way, then the profile to confirm once a call that took the
+// interview has words to confirm, kept while its finish waits; null on any
+// other screen.
+export type CallProgress = "live" | "confirm" | null;
+
+export function callProgressOf({
+  phase,
+  ending,
+  isFreshEnding,
+  details,
+}: {
+  phase: CallPhase;
+  ending: CallEnding | null;
+  isFreshEnding: boolean;
+  details: InterviewDetails | null;
+}): CallProgress {
+  if (!ending) return UNDER_WAY_PHASES.has(phase) ? "live" : null;
+  const isConfirming =
+    ending.kind === "team" &&
+    (phase === "ended" || phase === "finishing") &&
+    profileRowsOf(details).length > 0 &&
+    !isSettledEnding(ending, isFreshEnding);
+  return isConfirming ? "confirm" : null;
+}
 
 export function ranToClose(reason: string | null | undefined) {
   return !!reason && RAN_TO_CLOSE.has(reason);

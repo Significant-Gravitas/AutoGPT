@@ -32,6 +32,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import {
   DISCONNECT_REASON,
@@ -718,6 +719,23 @@ function expectHiddenFromReplay(region: string) {
   ).toBe(true);
 }
 
+// The window's width, as the step reads it to place the call's progress.
+const PHONE_WIDTH = 390;
+const DESKTOP_WIDTH = 1280;
+// jsdom's own width, put back after each test.
+const DEFAULT_WIDTH = 1024;
+
+function setScreenWidth(width: number) {
+  act(() => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: width,
+    });
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
 function tracked(event: string) {
   return vi
     .mocked(capturePostHogEvent)
@@ -776,6 +794,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setScreenWidth(DEFAULT_WIDTH);
   vi.useRealTimers();
   server.events.removeListener("request:start", onRequest);
   fakes.uninstall();
@@ -1583,7 +1602,7 @@ describe("onboarding interview by voice: the call", () => {
     callStates[CALL_ID] = [callRecord({ interview: "taken" })];
     endCall(socket, "finished");
 
-    await expectPlanStep();
+    await screen.findByRole("button", { name: "Meet your team" });
     // The ticket kept 12 of 16 turns left: four were heard.
     expect(tracked("interview_ended")).toEqual([
       {
@@ -1617,7 +1636,7 @@ describe("onboarding interview by voice: the call", () => {
     callStates[CALL_ID] = [callRecord({ interview: "taken" })];
     endCall(socket, "finished");
 
-    await expectPlanStep();
+    await screen.findByRole("button", { name: "Meet your team" });
     expect(tracked("interview_ended")).toEqual([
       expect.objectContaining({ reason: "finished", ...OTTO_HEARD }),
     ]);
@@ -1864,7 +1883,7 @@ describe("onboarding interview by voice: the call", () => {
 });
 
 describe("onboarding interview by voice: how a call ends", () => {
-  it("goes on to the team by itself once a Default call that ran to its close is handed off, as path A", async () => {
+  it("stops on Meet your team once a call with nothing to confirm is handed off, and goes on as path A when clicked", async () => {
     callStates[CALL_ID] = [
       callRecord({ status: "transcribing", hand_off: null }),
       callRecord({ status: "handed_off", interview: "taken" }),
@@ -1878,10 +1897,8 @@ describe("onboarding interview by voice: how a call ends", () => {
     expect(screen.getByText("That's everything Otto needed.")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
 
-    await expectPlanStep();
-    // No stop screen: no button was shown, so none was clicked.
-    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
-    expect(tracked("ending_action")).toEqual([]);
+    const meet = await screen.findByRole("button", { name: "Meet your team" });
+    expect(screen.queryByTestId("step-plan")).toBeNull();
     expect(tracked("interview_ended")).toEqual([
       {
         mode: "voice",
@@ -1891,6 +1908,11 @@ describe("onboarding interview by voice: how a call ends", () => {
         ...NOT_LISTENED,
       },
     ]);
+
+    await userEvent.setup().click(meet);
+
+    await expectPlanStep();
+    // Handed off as it closed: nothing more to send.
     expect(finishes).toEqual([]);
     expect(sessionStorage.getItem(INTRO_PATH_KEY)).toBe("A");
     expect(tracked("team_screen_reached")).toEqual([
@@ -2325,7 +2347,7 @@ describe("onboarding interview by voice: how a call ends", () => {
     const socket = await liveCall();
 
     endCall(socket, "finished");
-    await expectPlanStep();
+    await screen.findByRole("button", { name: "Meet your team" });
 
     expect(
       vi
@@ -3235,7 +3257,7 @@ describe("onboarding interview by voice: the call's room", () => {
     expect(room.isLeft).toBe(false);
     act(() => room.ottoLeaves());
     expect(room.isLeft).toBe(true);
-    await expectPlanStep();
+    await screen.findByRole("button", { name: "Meet your team" });
   });
 
   it("leaves the room once its wait for Otto's last words runs out", async () => {
@@ -3298,7 +3320,7 @@ describe("onboarding interview by voice: the call's room", () => {
 
       act(() => room.lose(reason));
 
-      await expectPlanStep();
+      await screen.findByRole("button", { name: "Meet your team" });
       expect(room.isLeft).toBe(true);
       expect(screen.queryByText("We lost the call.")).toBeNull();
     },
@@ -3325,7 +3347,7 @@ describe("onboarding interview by voice: the call's room", () => {
 
       endCall(socket, "finished");
 
-      await expectPlanStep();
+      await screen.findByRole("button", { name: "Meet your team" });
       expect(tracked("voice_interview_reconnected")).toEqual([]);
     },
   );
@@ -3509,105 +3531,6 @@ describe("onboarding interview by voice: the call's room", () => {
 
 describe("onboarding interview by voice: the ending screens", () => {
   const FIRST_TASK = "Sort the order emails each morning";
-  const PICK_KEY = "autogpt:onboarding-ending-pick:voice";
-
-  it.each([
-    ["no arm", null],
-    ["an arm this code dropped", "09-first-task"],
-  ])(
-    "goes on to the team by itself after a call on %s, as Default does",
-    async (_case, ending) => {
-      callStates[CALL_ID] = [callRecord({ ending, first_task: FIRST_TASK })];
-      render(<OnboardingPage />);
-      const socket = await liveCall();
-
-      endCall(socket, "finished");
-
-      await expectPlanStep();
-      expect(screen.queryByText(FIRST_TASK)).toBeNull();
-      expect(finishes).toEqual([]);
-      expect(tracked("ending_action")).toEqual([]);
-      expect(tracked("team_screen_reached")).toEqual([
-        { mode: "voice", path: "A" },
-      ]);
-    },
-  );
-
-  it("finishes a Default call by itself, waiting out the server, before it goes on", async () => {
-    callStates[CALL_ID] = [
-      callRecord({ status: "transcribed", hand_off: null, interview: null }),
-    ];
-    let refusals = 1;
-    server.use(
-      http.post(`${VOICE}/:callId/finish`, ({ params }) => {
-        finishes.push(String(params.callId));
-        if (refusals-- > 0) {
-          return HttpResponse.json(
-            { detail: { code: "call_not_ready" } },
-            { status: 409 },
-          );
-        }
-        return HttpResponse.json(ACCEPTED);
-      }),
-    );
-    render(<OnboardingPage />);
-    const socket = await liveCall();
-
-    endCall(socket, "finished");
-
-    await expectPlanStep();
-    expect(finishes).toEqual([CALL_ID, CALL_ID]);
-    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
-    expect(tracked("ending_action")).toEqual([]);
-  });
-
-  it("shows Meet your team and why when a Default call's own finish fails, and the click goes on", async () => {
-    callStates[CALL_ID] = [
-      callRecord({ status: "transcribed", hand_off: null, interview: null }),
-    ];
-    let failures = 1;
-    server.use(
-      http.post(`${VOICE}/:callId/finish`, ({ params }) => {
-        finishes.push(String(params.callId));
-        if (failures-- > 0) {
-          return HttpResponse.json(
-            { detail: "Internal error" },
-            { status: 500 },
-          );
-        }
-        return HttpResponse.json(ACCEPTED);
-      }),
-    );
-    render(<OnboardingPage />);
-    const socket = await liveCall();
-
-    endCall(socket, "finished");
-
-    const meet = await screen.findByRole("button", { name: "Meet your team" });
-    expect(
-      screen.getByText("That didn't go through. Try again."),
-    ).toBeDefined();
-    // Tried once by itself; never again without the person.
-    expect(finishes).toEqual([CALL_ID]);
-
-    await userEvent.setup().click(meet);
-
-    await expectPlanStep();
-    expect(finishes).toEqual([CALL_ID, CALL_ID]);
-  });
-
-  it("shows a finished Default call's ending, not going on, when the step opens on it", async () => {
-    latestCall = callRecord({ interview: "taken" });
-    render(<OnboardingPage />);
-
-    const meet = await screen.findByRole("button", { name: "Meet your team" });
-    expect(screen.getByRole("button", { name: "Start over" })).toBeDefined();
-    expect(screen.queryByTestId("step-plan")).toBeNull();
-
-    await userEvent.setup().click(meet);
-
-    await expectPlanStep();
-  });
 
   const DETAILS: InterviewDetails = {
     business: "Fernbrook Gardens",
@@ -3628,7 +3551,47 @@ describe("onboarding interview by voice: the ending screens", () => {
     });
   }
 
-  it("fills in the profile card while the person talks, then confirms it with their change", async () => {
+  it.each([
+    ["names no ending", null],
+    ["names an ending this code dropped", "09-first-task"],
+  ])(
+    "asks Is this you? after a call whose record %s, as after any call",
+    async (_case, ending) => {
+      callStates[CALL_ID] = [
+        callRecord({
+          status: "transcribed",
+          hand_off: null,
+          ending,
+          details: DETAILS,
+          first_task: FIRST_TASK,
+        }),
+      ];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+
+      endCall(socket, "finished");
+
+      expect(await screen.findByText("Is this you?")).toBeDefined();
+      expect(screen.queryByText(FIRST_TASK)).toBeNull();
+      expect(screen.queryByTestId("step-plan")).toBeNull();
+      expect(finishes).toEqual([]);
+    },
+  );
+
+  it("shows a finished call's ending with nothing to confirm, not going on, when the step opens on it", async () => {
+    latestCall = callRecord({ interview: "taken" });
+    render(<OnboardingPage />);
+
+    const meet = await screen.findByRole("button", { name: "Meet your team" });
+    expect(screen.getByRole("button", { name: "Start over" })).toBeDefined();
+    expect(screen.queryByTestId("step-plan")).toBeNull();
+
+    await userEvent.setup().click(meet);
+
+    await expectPlanStep();
+  });
+
+  it("fills in what Otto has heard while the person talks, then confirms it with their change", async () => {
     callStates[CALL_ID] = [reviewCall("02-profile-card")];
     render(<OnboardingPage />);
     const socket = await liveCall();
@@ -3893,7 +3856,8 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     act(() => socket.relay({ type: "agent_text", text: "Tell me more." }));
     expect(await screen.findByText("Tell me more.")).toBeDefined();
-    expect(screen.queryByText("What Otto has heard so far")).toBeNull();
+    expect(screen.queryByText("QuickBooks")).toBeNull();
+    expect(screen.queryByText("Fernbrook Gardens")).toBeNull();
   });
 
   it.each(["02-profile-card"])(
@@ -3911,44 +3875,26 @@ describe("onboarding interview by voice: the ending screens", () => {
     },
   );
 
-  it("offers testers the ending picker, sends their pick with the call's start, and names it on the ending", async () => {
+  it("offers testers no ending picker for the call and sends no pick, while the typed picker stays", async () => {
     flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    localStorage.setItem(PICK_KEY, "02-profile-card");
-    callStates[CALL_ID] = [reviewCall("02-profile-card")];
+    localStorage.setItem(
+      "autogpt:onboarding-ending-pick:voice",
+      "02-profile-card",
+    );
     render(<OnboardingPage />);
 
-    expect(await screen.findByText("Ending (testers)")).toBeDefined();
-    const socket = await liveCall();
-    expect(JSON.parse(String(mintBodies[0]))).toEqual({
-      ending_pick: "02-profile-card",
-      language: "en-US",
-    });
-
-    endCall(socket, "finished");
-
-    expect(
-      await screen.findByText("Ending: Profile card (tester pick)"),
-    ).toBeDefined();
-  });
-
-  it("shows no picker and sends no pick while the picker is off", async () => {
-    localStorage.setItem(PICK_KEY, "02-profile-card");
-    render(<OnboardingPage />);
-
-    await liveCall();
-
+    await screen.findByRole("button", { name: "Talk to Otto" });
     expect(screen.queryByText("Ending (testers)")).toBeNull();
+    const socket = await liveCall();
     expect(JSON.parse(String(mintBodies[0]))).toEqual({ language: "en-US" });
-  });
 
-  it("sends no pick for Default", async () => {
-    flags[FrontendFlag.ONBOARDING_INTERVIEW_ENDING_PICKER] = true;
-    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Type instead" }));
 
-    expect(await screen.findByText("Ending (testers)")).toBeDefined();
-    await liveCall();
-
-    expect(JSON.parse(String(mintBodies[0]))).toEqual({ language: "en-US" });
+    expect(await screen.findByText(GREETING)).toBeDefined();
+    expect(screen.getByText("Ending (testers)")).toBeDefined();
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
   });
 });
 
@@ -4316,5 +4262,345 @@ describe("onboarding interview by voice: starting over", () => {
 
     await expectPlanStep();
     expect(finishes).toEqual([]);
+  });
+});
+
+describe("onboarding interview by voice: the call's progress", () => {
+  const HEARD: InterviewDetails = {
+    business: "Fernbrook Gardens",
+    role: "owner",
+    team: "a crew of six",
+    time_sinks: ["quotes"],
+    tools: ["QuickBooks"],
+    topics: ["work", "team"],
+  };
+
+  function confirmableCall() {
+    return callRecord({
+      status: "transcribed",
+      hand_off: null,
+      ending: "02-profile-card",
+      details: HEARD,
+    });
+  }
+
+  function profile() {
+    return screen.getByRole("region", { name: "Your profile" });
+  }
+
+  // Found again on each try: the panel's section changes as it moves from
+  // what Otto has heard to Is this you?.
+  function inProfile(find: (panel: HTMLElement) => HTMLElement) {
+    return waitFor(() => find(profile()));
+  }
+
+  function meter() {
+    return screen.queryByRole("group", { name: /topics covered$/ });
+  }
+
+  describe("on a wide screen", () => {
+    beforeEach(() => setScreenWidth(DESKTOP_WIDTH));
+
+    it("shows no profile on the call's choice screen", async () => {
+      render(<OnboardingPage />);
+
+      await screen.findByRole("button", { name: "Talk to Otto" });
+
+      expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+      expect(meter()).toBeNull();
+    });
+
+    it("puts the panel beside the call and fills its rows as the details arrive", async () => {
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+
+      expect(
+        within(profile()).getByText("What Otto has heard so far"),
+      ).toBeDefined();
+      expect(within(profile()).queryByText("Fernbrook Gardens")).toBeNull();
+      expect(meter()).toBeNull();
+      expectHiddenFromReplay("Your profile");
+
+      act(() =>
+        socket.relay({
+          type: "details",
+          details: { business: "Fernbrook Gardens", topics: ["work"] },
+        }),
+      );
+      expect(
+        await inProfile((panel) =>
+          within(panel).getByText("Fernbrook Gardens"),
+        ),
+      ).toBeDefined();
+
+      act(() => socket.relay({ type: "details", details: HEARD }));
+      expect(
+        await inProfile((panel) => within(panel).getByText("a crew of six")),
+      ).toBeDefined();
+      // One profile: the panel, and no card under the call.
+      expect(
+        screen.getAllByRole("region", { name: "Your profile" }),
+      ).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Hang up" })).toBeDefined();
+    });
+
+    it("asks Is this you? in the panel once the call ends, with one That's me and no second card", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+
+      endCall(socket, "finished");
+
+      expect(
+        await inProfile((panel) => within(panel).getByText("Is this you?")),
+      ).toBeDefined();
+      expect(
+        screen.getAllByRole("region", { name: "Your profile" }),
+      ).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "That's me" })).toHaveLength(
+        1,
+      );
+      expect(
+        screen.queryByRole("button", { name: "Meet your team" }),
+      ).toBeNull();
+      // An empty slot can be added to, as on the typed panel.
+      expect(
+        within(profile()).getByRole("button", { name: "Add your customers" }),
+      ).toBeDefined();
+      expect(screen.getByRole("button", { name: "Start over" })).toBeDefined();
+    });
+
+    it("sends an edited row as the correction when the person confirms", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      const user = userEvent.setup();
+
+      endCall(socket, "finished");
+      await user.click(
+        await inProfile((panel) =>
+          within(panel).getByRole("button", {
+            name: "Edit who you work with",
+          }),
+        ),
+      );
+      const team = screen.getByRole("textbox", { name: "Who you work with" });
+      await user.clear(team);
+      await user.type(team, "just me");
+      await user.click(screen.getByRole("button", { name: "That's me" }));
+
+      await expectPlanStep();
+      expect(finishes).toEqual([CALL_ID]);
+      expect(JSON.parse(finishBodies[0])).toEqual({
+        corrections:
+          "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
+      });
+    });
+
+    it("shows a failed finish in the panel, with the way on without the edits", async () => {
+      // Handed off as it closed: going on without the edits sends nothing.
+      callStates[CALL_ID] = [
+        callRecord({
+          ending: "02-profile-card",
+          details: HEARD,
+          interview: "taken",
+        }),
+      ];
+      server.use(
+        http.post(`${VOICE}/:callId/finish`, async ({ params, request }) => {
+          finishes.push(String(params.callId));
+          finishBodies.push(await request.text());
+          return HttpResponse.json(
+            { detail: "Too many", retry_after_seconds: 600 },
+            { status: 429, headers: { "Retry-After": "600" } },
+          );
+        }),
+      );
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      const user = userEvent.setup();
+
+      endCall(socket, "finished");
+      await user.click(
+        await inProfile((panel) =>
+          within(panel).getByRole("button", {
+            name: "Edit your tools",
+          }),
+        ),
+      );
+      await user.type(screen.getByRole("textbox", { name: "Your tools" }), "!");
+      await user.click(screen.getByRole("button", { name: "That's me" }));
+
+      expect(
+        await inProfile((panel) => within(panel).getByRole("alert")),
+      ).toBeDefined();
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      await user.click(
+        within(profile()).getByRole("button", {
+          name: "Continue without my changes",
+        }),
+      );
+
+      await expectPlanStep();
+      expect(finishes).toEqual([CALL_ID]);
+    });
+
+    it("shows no panel on the ending of a call that heard nothing", async () => {
+      callStates[CALL_ID] = [
+        callRecord({
+          status: "failed",
+          end_reason: "user_hangup",
+          hand_off: {
+            status: "failed",
+            input_mode: "typed",
+            error_code: "no_usable_speech",
+          },
+        }),
+      ];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      expect(profile()).toBeDefined();
+
+      endCall(socket, "user_hangup");
+
+      expect(await screen.findByText(DIDNT_HEAR_YOU)).toBeDefined();
+      expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+    });
+  });
+
+  describe("on a narrow screen", () => {
+    beforeEach(() => setScreenWidth(PHONE_WIDTH));
+
+    it("shows the meter above Hang up during the call, counting the topics covered, and no panel", async () => {
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+
+      const line = meter();
+      expect(line).not.toBeNull();
+      expect(line!.getAttribute("aria-label")).toBe("0 of 5 topics covered");
+      expect(
+        precedes(line!, screen.getByRole("button", { name: "Hang up" })),
+      ).toBe(true);
+      expect(within(line!).queryByRole("button")).toBeNull();
+      expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+
+      act(() => socket.relay({ type: "details", details: HEARD }));
+
+      await waitFor(() =>
+        expect(meter()!.getAttribute("aria-label")).toBe(
+          "2 of 5 topics covered",
+        ),
+      );
+      expect(screen.queryByText("Fernbrook Gardens")).toBeNull();
+    });
+
+    it("asks Is this you? on the card once the call ends, without the meter", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+
+      endCall(socket, "finished");
+
+      expect(
+        await inProfile((panel) => within(panel).getByText("Is this you?")),
+      ).toBeDefined();
+      // The card: only the rows heard, each to put right.
+      expect(
+        within(profile()).queryByRole("button", { name: "Add your customers" }),
+      ).toBeNull();
+      expect(screen.getAllByRole("button", { name: "That's me" })).toHaveLength(
+        1,
+      );
+      expect(meter()).toBeNull();
+    });
+  });
+
+  describe("crossing 1024 px", () => {
+    it("keeps the same call when the screen narrows and widens mid-call", async () => {
+      setScreenWidth(DESKTOP_WIDTH);
+      render(<OnboardingPage />);
+      const { socket, room } = await liveRoomCall();
+      const hangUp = screen.getByRole("button", { name: "Hang up" });
+      act(() => socket.relay({ type: "details", details: HEARD }));
+      await inProfile((panel) => within(panel).getByText("a crew of six"));
+
+      setScreenWidth(PHONE_WIDTH);
+
+      expect(meter()).not.toBeNull();
+      expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+      // The very same call on screen: not mounted again.
+      expect(screen.getByRole("button", { name: "Hang up" })).toBe(hangUp);
+      expect(screen.getByText("You're on the call with Otto")).toBeDefined();
+
+      setScreenWidth(DESKTOP_WIDTH);
+
+      expect(within(profile()).getByText("a crew of six")).toBeDefined();
+      expect(screen.getByRole("button", { name: "Hang up" })).toBe(hangUp);
+      expect(mints).toBe(1);
+      expect(fakes.socket()).toBe(socket);
+      expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+      expect(fakes.joinedRooms()).toHaveLength(1);
+      expect(room.isLeft).toBe(false);
+
+      await userEvent.setup().click(hangUp);
+
+      expect(socket.messages().filter((m) => m.type === "hangup")).toEqual([
+        { type: "hangup" },
+      ]);
+    });
+
+    it("keeps Is this you? and its edit in the panel when the screen narrows after the call", async () => {
+      setScreenWidth(DESKTOP_WIDTH);
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      const user = userEvent.setup();
+
+      endCall(socket, "finished");
+      await user.click(
+        await inProfile((panel) =>
+          within(panel).getByRole("button", {
+            name: "Add your customers",
+          }),
+        ),
+      );
+      await user.type(
+        screen.getByRole("textbox", { name: "Your customers" }),
+        "Garden",
+      );
+
+      setScreenWidth(PHONE_WIDTH);
+
+      expect(within(profile()).getByText("Is this you?")).toBeDefined();
+      expect(
+        (
+          screen.getByRole("textbox", {
+            name: "Your customers",
+          }) as HTMLInputElement
+        ).value,
+      ).toBe("Garden");
+      expect(meter()).toBeNull();
+    });
+
+    it("keeps the card when the screen widens after the call", async () => {
+      setScreenWidth(PHONE_WIDTH);
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      endCall(socket, "finished");
+      expect(
+        await inProfile((panel) => within(panel).getByText("Is this you?")),
+      ).toBeDefined();
+
+      setScreenWidth(DESKTOP_WIDTH);
+
+      expect(within(profile()).getByText("Is this you?")).toBeDefined();
+      expect(
+        within(profile()).queryByRole("button", { name: "Add your customers" }),
+      ).toBeNull();
+      expect(
+        screen.getAllByRole("region", { name: "Your profile" }),
+      ).toHaveLength(1);
+    });
   });
 });

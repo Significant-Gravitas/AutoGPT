@@ -20,7 +20,11 @@ export function InterviewStep() {
   const interview = useInterviewStep();
   const isMeter = interview.typedEnding.arm === "06-coverage-ring";
   const panel = interview.panel;
-  const isPanelShowing = !!panel && interview.isChatShowing;
+  const isCallTalking =
+    interview.mode === "choose" || interview.mode === "talk";
+  const isPanelShowing =
+    (!!panel && interview.isChatShowing) ||
+    (isCallTalking && !!interview.callProgress.panel);
   const leaveWithoutChanges = interview.canLeaveWithoutChanges
     ? () => void interview.leaveWithoutChanges()
     : undefined;
@@ -92,12 +96,12 @@ export function InterviewStep() {
           </Text>
         </div>
 
-        {interview.mode === "choose" || interview.mode === "talk" ? (
-          <VoiceCall call={interview.voice} />
+        {isCallTalking ? (
+          <VoiceCall call={interview.voice} progress={interview.callProgress} />
         ) : (
           <>
             {interview.isEndingPickerOn && !interview.isOver && (
-              <EndingPicker mode="text" onPick={interview.repickEnding} />
+              <EndingPicker onPick={interview.repickEnding} />
             )}
             {!interview.isOver && interview.sessionId && !panel && (
               <LiveEnding

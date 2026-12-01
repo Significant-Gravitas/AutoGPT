@@ -28,15 +28,15 @@ interface Props {
   onConfirm: (corrections: string | null) => void;
   // The edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
-  // Today's ending, for anyone not enrolled, an arm with no screen here, and
-  // an arm whose data did not come.
+  // The plain way on, for an arm with no screen here and an arm whose data
+  // did not come.
   fallback: ReactNode;
   // The way to do the interview over, under the ending.
   startOver?: ReactNode;
 }
 
-// How the interview ends on screen in a profile card: a call's, by its arm of
-// the ending experiment, and the typed interview's.
+// How the interview ends on screen in a profile card: a call's, and the
+// typed interview's.
 export function InterviewEnding({
   arm,
   data,

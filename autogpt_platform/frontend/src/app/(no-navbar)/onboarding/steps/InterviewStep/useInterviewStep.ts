@@ -23,6 +23,7 @@ import { recordSkippedTake } from "../BrainDumpStep/useBrainDumpStep";
 import { useMicrophonePermission } from "../BrainDumpStep/useMicrophonePermission";
 import { forgetShownPlan } from "../SubscriptionStep/components/PlanPanel/helpers";
 import {
+  callProgressOf,
   type MicrophoneRefusal,
   microphoneRefusalOf,
   OPENING_READ_TIMEOUT_MS,
@@ -89,7 +90,7 @@ export function useInterviewStep() {
   // the profile card on a wide one, unless a tester picked one.
   const isNarrow = useIsMobile();
   const screenEnding = screenEndingOf(isNarrow);
-  const [savedPick, setSavedPick] = useState(() => readEndingPick("text"));
+  const [savedPick, setSavedPick] = useState(() => readEndingPick());
   const testerPick = isEndingPickerOn ? savedPick : null;
   // The ending kept once the interview is over, and whether it sits beside
   // the chat; until then the screen decides.
@@ -160,7 +161,6 @@ export function useInterviewStep() {
     onMicrophoneRefused: refuseMicrophone,
     onNoCall: openWithoutCall,
     onStartOverRefused: refuseStartOverByCall,
-    isEndingPickerOn,
   });
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
@@ -719,9 +719,29 @@ export function useInterviewStep() {
 
   const isTypedEndingSettled = isTypedSettled && !wasOpenHere;
 
+  // The call's progress sits beside it on a wide screen and is a meter above
+  // its buttons on a narrow one. Once the call asks "Is this you?", where it
+  // shows is kept, so an edit in progress survives the screen crossing.
+  const callProgress = callProgressOf(voice);
+  const [isCallPanelKept, setIsCallPanelKept] = useState<boolean | null>(null);
+  if (callProgress === "confirm" && isCallPanelKept === null) {
+    setIsCallPanelKept(!isNarrow);
+  }
+  if (callProgress !== "confirm" && isCallPanelKept !== null) {
+    setIsCallPanelKept(null);
+  }
+  const isCallPanel = isCallPanelKept ?? !isNarrow;
+
   return {
     mode,
     voice,
+    callProgress: {
+      panel: isCallPanel ? callProgress : null,
+      meter:
+        callProgress === "live" && !isCallPanel
+          ? (voice.details?.topics ?? [])
+          : null,
+    },
     isEndingPickerOn,
     repickEnding,
     typedEnding: {

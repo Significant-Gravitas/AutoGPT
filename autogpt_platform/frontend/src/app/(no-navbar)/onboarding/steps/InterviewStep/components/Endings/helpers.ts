@@ -1,20 +1,17 @@
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 
-// The interview's endings, as the server and the voice call's flag variants
-// name them, with the plain names testers pick them by.
+// The interview's endings, as the server names them, with the plain names
+// testers pick them by.
 export const ENDING_NAMES = {
   "02-profile-card": "Profile card",
   "06-coverage-ring": "Coverage ring",
 } as const;
 
 export type EndingArm = keyof typeof ENDING_NAMES;
-export type EndingMode = "text" | "voice";
 
-// The arms each mode offers, as the server's MODE_ENDINGS does.
-export const MODE_ARMS: Record<EndingMode, EndingArm[]> = {
-  text: ["02-profile-card", "06-coverage-ring"],
-  voice: ["02-profile-card"],
-};
+// The endings a tester may pick for the typed interview, as the server's
+// TEXT_ENDINGS.
+export const TEXT_ARMS: EndingArm[] = ["02-profile-card", "06-coverage-ring"];
 
 export function endingArmOf(value: unknown): EndingArm | null {
   return typeof value === "string" && value in ENDING_NAMES
@@ -22,48 +19,35 @@ export function endingArmOf(value: unknown): EndingArm | null {
     : null;
 }
 
-// --- A tester's pick ------------------------------------------------------
+// --- A tester's pick of the typed ending ----------------------------------
 
-const PICK_KEY_PREFIX = "autogpt:onboarding-ending-pick:";
+const PICK_KEY = "autogpt:onboarding-ending-pick:text";
 
-export function readEndingPick(mode: EndingMode): EndingArm | null {
+export function readEndingPick(): EndingArm | null {
   if (typeof window === "undefined") return null;
   try {
-    const arm = endingArmOf(localStorage.getItem(`${PICK_KEY_PREFIX}${mode}`));
-    return arm && MODE_ARMS[mode].includes(arm) ? arm : null;
+    const arm = endingArmOf(localStorage.getItem(PICK_KEY));
+    return arm && TEXT_ARMS.includes(arm) ? arm : null;
   } catch {
     return null;
   }
 }
 
-export function saveEndingPick(mode: EndingMode, arm: EndingArm | null) {
+export function saveEndingPick(arm: EndingArm | null) {
   try {
-    const key = `${PICK_KEY_PREFIX}${mode}`;
-    if (arm) localStorage.setItem(key, arm);
-    else localStorage.removeItem(key);
+    if (arm) localStorage.setItem(PICK_KEY, arm);
+    else localStorage.removeItem(PICK_KEY);
   } catch {
     // The pick lasts for this page only.
   }
 }
 
-// The pick a start carries: none unless the picker is on and something
-// other than "Default" is picked.
-export function endingPickBody(isPickerOn: boolean, mode: EndingMode) {
-  const arm = isPickerOn ? readEndingPick(mode) : null;
-  return arm ? { ending_pick: arm } : undefined;
-}
-
-// What a start carries: a tester's pick, and the closed interview the
-// person asked to start over from, as the ending they saw named it.
-export function startBody(
-  isPickerOn: boolean,
-  mode: EndingMode,
-  startOverFrom: string | null,
-) {
-  const pick = endingPickBody(isPickerOn, mode);
+// What a call's start carries: the closed interview the person asked to
+// start over from, as the ending they saw named it.
+export function callStartBody(startOverFrom: string | null) {
   return startOverFrom
-    ? { ...pick, start_over: true, start_over_from: startOverFrom }
-    : pick;
+    ? { start_over: true, start_over_from: startOverFrom }
+    : undefined;
 }
 
 // --- The typed interview's ending, by screen size --------------------------

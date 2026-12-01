@@ -8,7 +8,6 @@ import {
   type EndingData,
   InterviewEnding,
 } from "../../Endings/InterviewEnding";
-import type { EndingArm } from "../../Endings/helpers";
 import { savedBeforeCopy } from "../earlierTake";
 import { type CallEnding, endedCopy } from "../helpers";
 import { CallInsufficient } from "./CallInsufficient";
@@ -18,11 +17,10 @@ interface Props {
   endReason: string | null;
   isLeaving: boolean;
   finishFailure: StartFailure | null;
-  // The call's arm of the ending experiment, which decides the screen a call
-  // that took the interview ends on.
-  arm: EndingArm | null;
   endingData: EndingData;
-  isTesterPick: boolean;
+  // The profile to confirm, its button and any failure of it, are in the
+  // panel beside the call: only the way to start over stays here.
+  endsBeside: boolean;
   // The step opened on a call already over: the ending asks nothing again.
   isSettled: boolean;
   // The way to do the interview over, under a call that took it.
@@ -44,9 +42,8 @@ export function CallEnded({
   endReason,
   isLeaving,
   finishFailure,
-  arm,
   endingData,
-  isTesterPick,
+  endsBeside,
   isSettled,
   startOver,
   onConfirm,
@@ -162,14 +159,16 @@ export function CallEnded({
         {meetsTeam && ending.kind !== "team" && meetButton}
         {ending.kind === "team" && (
           <InterviewEnding
-            arm={arm}
+            arm={endsBeside ? null : "02-profile-card"}
             data={endingData}
             isLeaving={isLeaving}
-            isTesterPick={isTesterPick}
+            isTesterPick={false}
             isSettled={isSettled}
             onConfirm={onConfirm}
-            onLeaveWithoutChanges={onLeaveWithoutChanges}
-            fallback={meetButton}
+            onLeaveWithoutChanges={
+              endsBeside ? undefined : onLeaveWithoutChanges
+            }
+            fallback={endsBeside ? null : meetButton}
             startOver={startOver}
           />
         )}
@@ -193,7 +192,7 @@ export function CallEnded({
           otherWays}
       </div>
 
-      {finishFailure && (
+      {finishFailure && !endsBeside && (
         <Text variant="small" tone="error" role="alert" align="center">
           {finishFailureCopy(finishFailure)}
         </Text>

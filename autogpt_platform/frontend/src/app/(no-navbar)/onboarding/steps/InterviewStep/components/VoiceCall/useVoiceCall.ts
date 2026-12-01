@@ -101,7 +101,7 @@ import {
   type RelayMessage,
 } from "./protocol";
 import { useCallRoom } from "./useCallRoom";
-import { endingArmOf, startBody } from "../Endings/helpers";
+import { callStartBody } from "../Endings/helpers";
 
 type EndingAction =
   | "confirm"
@@ -130,8 +130,6 @@ interface Args {
   onMicrophoneRefused: (refusal: MicrophoneRefusal) => void;
   // The person has no call to pick up: the step decides what opens.
   onNoCall: () => Promise<void>;
-  // Testers may pick the call's ending; the start carries their pick.
-  isEndingPickerOn: boolean;
 }
 
 const SETTLED_PHASES = new Set<CallPhase>(["idle", "ended"]);
@@ -193,12 +191,11 @@ export function useVoiceCall(args: Args) {
   // finished: the stage the finishing screen shows.
   const [callStatus, setCallStatus] =
     useState<VoiceCallStatusResponseStatus | null>(null);
-  // The shown call's arm of the ending experiment.
-  const [arm, setArm] = useState<string | null>(null);
   // What the person has said: live from the relay while the call runs, for
-  // an ending whose card fills in as they talk, then read from the call's
-  // transcript of record.
+  // the profile that fills in as they talk, then read from the call's
+  // transcript of record; and when the relay last sent it.
   const [details, setDetails] = useState<InterviewDetails | null>(null);
+  const [detailsReadAt, setDetailsReadAt] = useState<number | null>(null);
   // What the person changed on the ending screen, kept for a retry.
   const correctionsRef = useRef<string | null>(null);
   // The edits went with the last finish, so a failure of it can go on
@@ -442,14 +439,7 @@ export function useVoiceCall(args: Args) {
     startOverRef.current = null;
     try {
       const response = await startOnboardingVoiceCall(
-        withLanguage(
-          startBody(
-            argsRef.current.isEndingPickerOn,
-            "voice",
-            startOver?.id ?? null,
-          ),
-          browserLanguage(),
-        ),
+        withLanguage(callStartBody(startOver?.id ?? null), browserLanguage()),
       );
       const named = response.status === 200 ? response.data : null;
       const room = named ? roomPassOf(named.room) : null;
@@ -638,6 +628,7 @@ export function useVoiceCall(args: Args) {
         return;
       case "details":
         setDetails(message.details);
+        setDetailsReadAt(Date.now());
         return;
       case "duplex":
         trackInterview("voice_interview_echo", { by: message.by });
@@ -991,31 +982,13 @@ export function useVoiceCall(args: Args) {
       reportLostCall(call.end_reason);
       setEndReason(call.end_reason);
     }
-    if (call) {
-      setArm(call.ending ?? null);
-      if (call.details) setDetails(call.details);
-    }
+    if (call?.details) setDetails(call.details);
     setEnding(next);
     setFinishFailure(null);
     setIsFreshEnding(
       conn.shownCallId !== null && conn.endedHere === conn.shownCallId,
     );
-    // A Default call (no arm this code knows) that ended well in this page
-    // session has no screen to stop on, once; a call the step opened on
-    // shows its ending, so Back never bounces forward.
-    if (
-      next.kind === "team" &&
-      call &&
-      endingArmOf(call.ending) === null &&
-      conn.shownCallId !== null &&
-      conn.endedHere === conn.shownCallId &&
-      conn.wentOnFrom !== conn.shownCallId
-    ) {
-      conn.wentOnFrom = conn.shownCallId;
-      void goOn(next.path);
-    } else {
-      setPhase("ended");
-    }
+    setPhase("ended");
     trackInterview(
       "ending_shown",
       { mode: "voice", ending: next.kind },
@@ -1187,21 +1160,6 @@ export function useVoiceCall(args: Args) {
       conn.isLeaving = true;
       setIsLeaving(true);
       await argsRef.current.onLeave(ending.path);
-      return;
-    }
-    if (conn.shownCallId) await finishCall(conn.shownCallId);
-  }
-
-  // A Default call that ended well in this page session goes on as its
-  // "Meet your team" would, with the finishing state up until the step
-  // changes. Nobody clicked, so no ending action is reported. A finish that
-  // fails shows the ending, its button and why.
-  async function goOn(path: "A" | null) {
-    const conn = connRef.current;
-    if (path) {
-      conn.isLeaving = true;
-      setIsLeaving(true);
-      await argsRef.current.onLeave(path);
       return;
     }
     if (conn.shownCallId) await finishCall(conn.shownCallId);
@@ -1536,8 +1494,8 @@ export function useVoiceCall(args: Args) {
     setEnding(null);
     setEndReason(null);
     setCallStatus(null);
-    setArm(null);
     setDetails(null);
+    setDetailsReadAt(null);
     correctionsRef.current = null;
     setHasEdits(false);
     setIsFreshEnding(false);
@@ -1610,14 +1568,13 @@ export function useVoiceCall(args: Args) {
     ending,
     endReason,
     callStatus,
-    arm,
     details,
+    detailsReadAt,
     finishFailure,
     isLeaving,
     isFreshEnding,
     canLeaveWithoutChanges: hasEdits && finishFailure !== null,
     leaveWithoutChanges,
-    isEndingPickerOn: args.isEndingPickerOn,
     held,
     levels,
     // A call is under way or its words have no answer yet: the step keeps
