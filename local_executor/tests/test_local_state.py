@@ -512,14 +512,18 @@ class _Machine:
         self.task = asyncio.create_task(self.daemon.run())
 
     async def says(self, phase: str, why: str | None = None) -> State:
+        found: list[State] = []
+
         def said() -> bool:
+            # Read once: on Windows a read can meet the file being replaced.
             read = local_state.read(self.where)
-            return read is not None and (read.phase, read.why) == (phase, why)
+            if read is None or (read.phase, read.why) != (phase, why):
+                return False
+            found.append(read)
+            return True
 
         await _until(said, f"the state {phase} ({why})")
-        read = local_state.read(self.where)
-        assert read is not None
-        return read
+        return found[-1]
 
     async def stop(self) -> None:
         assert self.task is not None
