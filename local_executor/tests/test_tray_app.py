@@ -66,8 +66,11 @@ class _Process:
             if self._programs.daemons_obey and local_state.stop_asked(
                 self._programs.where, self.pid
             ):
-                self._programs.order.append("the daemon stopped")
-                self.exit(0)
+                # Once, whichever of the threads that wait for it saw the stop.
+                with self._programs.stopping:
+                    if self.returncode is None:
+                        self._programs.order.append("the daemon stopped")
+                        self.exit(0)
             elif give_up is not None and time.monotonic() >= give_up:
                 raise subprocess.TimeoutExpired(self.command, timeout)
         assert self.returncode is not None
@@ -84,6 +87,7 @@ class _Programs:
         self.status = {"auth": 0, "revoke": 0}
         self.daemons_obey = True
         self.order: list[str] = []
+        self.stopping = threading.Lock()
 
     def __call__(self, command: list[str], **options: Any) -> _Process:
         process = _Process(self, list(command), options)
