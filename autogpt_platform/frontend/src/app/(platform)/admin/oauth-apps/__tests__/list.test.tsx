@@ -1,7 +1,10 @@
 import { describe, expect, test, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 
-import { getGetV2ListOauthAppsMockHandler200 } from "@/app/api/__generated__/endpoints/admin/admin.msw";
+import {
+  getDeleteV2DeleteOauthAppMockHandler204,
+  getGetV2ListOauthAppsMockHandler200,
+} from "@/app/api/__generated__/endpoints/admin/admin.msw";
 import { server } from "@/mocks/mock-server";
 import {
   render,
@@ -142,5 +145,43 @@ describe("OAuth apps list", () => {
       await screen.findByRole("listitem", { name: "On page two" }),
     ).toBeDefined();
     expect(screen.getByText("Page 2 of 2")).toBeDefined();
+  });
+
+  test("goes back to the last page when the page it is on empties", async () => {
+    let deleted = false;
+    serve();
+    server.use(
+      getGetV2ListOauthAppsMockHandler200(({ request }) => {
+        const onPageTwo = new URL(request.url).searchParams.get("page") === "2";
+        const pageOne = [makeApp({ name: "On page one" })];
+        if (deleted) return listOf(onPageTwo ? [] : pageOne, 1);
+        return onPageTwo
+          ? listOf([makeApp({ id: "app-2", name: "Last one" })], 2)
+          : listOf(pageOne, 2);
+      }),
+      getDeleteV2DeleteOauthAppMockHandler204(() => {
+        deleted = true;
+        return undefined;
+      }),
+    );
+
+    render(await OAuthAppsPage());
+    await screen.findByRole("listitem", { name: "On page one" });
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Delete Last one" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Delete app" }),
+    );
+
+    expect(
+      await screen.findByRole("listitem", { name: "On page one" }),
+    ).toBeDefined();
+    expect(screen.queryByText("No OAuth apps are registered yet.")).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+    });
   });
 });

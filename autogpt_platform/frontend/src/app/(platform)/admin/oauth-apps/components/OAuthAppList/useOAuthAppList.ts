@@ -26,6 +26,16 @@ export function useOAuthAppList() {
   }
 
   const apps = query.data?.apps ?? [];
+  const totalPages = Math.max(query.data?.pagination.total_pages ?? 1, 1);
+
+  // The list can shrink under the page being shown (its last app deleted),
+  // which leaves an empty page past the end: move to the last page there is.
+  const isPastLastPage =
+    query.data !== undefined && !query.isPlaceholderData && page > totalPages;
+  if (isPastLastPage) setPaging({ search, page: totalPages });
+
+  const isAwaitingPage =
+    isPastLastPage || (query.isPlaceholderData && apps.length === 0);
 
   return {
     searchText,
@@ -33,12 +43,13 @@ export function useOAuthAppList() {
     search,
     apps,
     page,
-    totalPages: query.data?.pagination.total_pages ?? 1,
+    totalPages,
     goToPage,
-    isLoading: query.isLoading,
+    isLoading: query.isLoading || isAwaitingPage,
     isSearching: query.isFetching && searchText.trim() !== search,
     error: query.error,
     retry: query.refetch,
-    isEmpty: !query.isLoading && !query.error && apps.length === 0,
+    isEmpty:
+      !query.isLoading && !isAwaitingPage && !query.error && apps.length === 0,
   };
 }
