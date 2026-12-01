@@ -289,6 +289,44 @@ async def test_grants_are_ended_before_the_app_is_changed(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_sending_the_update_again_finishes_a_clean_up_that_was_cut_short(
+    api: httpx.AsyncClient, admin_id: str, mocker: pytest_mock.MockerFixture
+):
+    """A sign-in that completes between the first clean-up and the app's change
+    is left to the second clean-up. If that one fails, the update fails with
+    the app narrowed and that grant still live: nothing retries by itself. The
+    clean-up goes by what the app allows, so the same update sent again ends
+    it."""
+    app = (await api.post("/admin/apps", json=_NEW_APP)).json()
+    narrow = UpdateOAuthAppRequest(scopes=[APIKeyPermission.READ_GRAPH])
+    end_grants = oauth_admin_db._end_grants_beyond
+    signed_in_between: dict[str, str] = {}
+
+    async def end_grants_once_then_fail(app_id: str, allowed: list) -> None:
+        if signed_in_between:
+            raise RuntimeError("the database went away")
+        await end_grants(app_id, allowed)
+        signed_in_between.update(
+            await _grant(app["id"], admin_id, ["EXECUTE_GRAPH", "READ_GRAPH"])
+        )
+
+    cut_short = mocker.patch.object(
+        oauth_admin_db, "_end_grants_beyond", side_effect=end_grants_once_then_fail
+    )
+    with pytest.raises(RuntimeError):
+        await oauth_admin_db.update_oauth_app(app["id"], narrow)
+
+    row = await OAuthApplication.prisma().find_unique_or_raise(where={"id": app["id"]})
+    assert row.scopes == ["READ_GRAPH"]
+    assert await _is_live(signed_in_between) == _ALL_LIVE
+
+    mocker.stop(cut_short)
+    await oauth_admin_db.update_oauth_app(app["id"], narrow)
+
+    assert await _is_live(signed_in_between) == _ALL_ENDED
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_adding_a_scope_ends_no_grant(api: httpx.AsyncClient, admin_id: str):
     app = (await api.post("/admin/apps", json=_NEW_APP)).json()
     grant = await _grant(app["id"], admin_id, ["EXECUTE_GRAPH", "READ_GRAPH"])
