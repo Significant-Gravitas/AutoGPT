@@ -257,7 +257,9 @@ def visible_windows() -> dict[int, tuple[int, str, str]]:
         return True
 
     each = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    _user32.EnumWindows(each(look), None)
+    if not _user32.EnumWindows(each(look), None):
+        # No answer, which must not read as "none".
+        raise ctypes.WinError(ctypes.get_last_error())
     return found
 
 
@@ -289,13 +291,20 @@ class Watch:
         self.consoles: dict[int, str] = {}
         self.windows: dict[int, tuple[int, str, str, str]] = {}
         self.allowed: set[int] = set()
+        # What kept it from looking, if anything did: it then proves nothing.
+        self.failed: Exception | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="watches-the-desktop", daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
-        while not self._stop.wait(0.2):
+        try:
+            while not self._stop.wait(0.2):
+                self.look()
+            # Once more, for what came between the last look and the end.
             self.look()
+        except Exception as exc:
+            self.failed = exc
 
     def look(self) -> None:
         for window, kind in console_windows().items():
@@ -319,8 +328,7 @@ class Watch:
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(5)
-        self.look()
+        self._thread.join(15)
 
 
 # ── The app, started and asked without a mouse ───────────────────────────────
@@ -1194,6 +1202,10 @@ def main() -> None:
             check_update_at_the_next_start(app, releases)
             check_removal(app)
         watch.stop()
+        expect(
+            watch.failed is None,
+            f"the desktop's windows could be listed all the while ({watch.failed!r})",
+        )
         expect(
             not watch.consoles,
             f"no console window appeared from Setup to the removal "
