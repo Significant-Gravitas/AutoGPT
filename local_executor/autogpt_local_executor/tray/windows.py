@@ -1,0 +1,371 @@
+"""The Windows tray: an icon in the notification area, its tooltip, and
+the menu, drawn from model.View with a handful of Win32 calls.
+
+No package is needed for it. `Shell_NotifyIconW` puts the icon there and
+sends the window a message when it is clicked, `TrackPopupMenu` shows the
+menu and returns the entry chosen, and a timer on the window's message
+loop is the program's tick. The dialogs are `MessageBoxW`.
+
+The window is never shown. It is a top-level one all the same, and not a
+message-only one: Explorer announces a new taskbar (`TaskbarCreated`, at a
+sign-in and when Explorer restarts) to top-level windows alone, and the
+icon has to be added again then.
+
+What decides anything is outside the calls and tested without them:
+`menu_rows` (what each entry looks like), `login_command` (what starts at
+login) and `tip`.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from ctypes import wintypes
+from pathlib import Path
+from typing import Any
+
+from .. import packaged, windows_jobs
+from .model import NAME, Action, Icon, View
+
+logger = logging.getLogger(__name__)
+
+ICONS = Path(__file__).parent / "icons"
+# Where Windows keeps what an account starts at its sign-in, which Task
+# Manager and Settings list under Startup apps.
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = NAME
+# The longest tooltip the notification area takes, without its ending NUL.
+TIP_CHARACTERS = 127
+
+MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR = 0x0, 0x1, 0x8, 0x800
+_WM_DESTROY, _WM_CLOSE, _WM_TIMER, _WM_NULL = 0x0002, 0x0010, 0x0113, 0x0000
+_WM_CONTEXTMENU, _WM_LBUTTONUP, _WM_RBUTTONUP = 0x007B, 0x0202, 0x0205
+# The message the icon's clicks arrive as: WM_APP + 1.
+_WM_ICON = 0x8001
+_NIM_ADD, _NIM_MODIFY, _NIM_DELETE = 0, 1, 2
+_NIF_MESSAGE, _NIF_ICON, _NIF_TIP = 0x1, 0x2, 0x4
+_IMAGE_ICON, _LR_LOADFROMFILE, _SM_CXSMICON, _SM_CYSMICON = 1, 0x10, 49, 50
+_TPM_RIGHTBUTTON, _TPM_NONOTIFY, _TPM_RETURNCMD = 0x2, 0x80, 0x100
+_MB_OK, _MB_YESNO, _MB_QUESTION, _MB_INFORMATION = 0x0, 0x4, 0x20, 0x40
+_MB_SETFOREGROUND, _MB_TOPMOST, _IDYES = 0x10000, 0x40000, 6
+_TICK_MILLISECONDS = 1000
+
+
+def menu_rows(view: View) -> list[tuple[int, int, str]]:
+    """The menu as `AppendMenuW` takes it: each row's flags, its ID and its
+    text. An ID is the entry's place in `view.menu`, from 1; a row that
+    can't be chosen has none (0), so nothing happens when it is clicked."""
+    rows = []
+    for place, entry in enumerate(view.menu, start=1):
+        if not entry.label:
+            rows.append((MF_SEPARATOR, 0, ""))
+            continue
+        flags = MF_STRING | (0 if entry.enabled else MF_GRAYED)
+        flags |= MF_CHECKED if entry.checked else 0
+        chosen = place if entry.enabled and entry.action is not None else 0
+        rows.append((flags, chosen, entry.label))
+    return rows
+
+
+def tip(view: View) -> str:
+    return view.tooltip[:TIP_CHARACTERS]
+
+
+def login_command(arguments: Sequence[str]) -> str:
+    """What the account's sign-in runs: the tray program, with the options
+    that say which platform it is for."""
+    return subprocess.list2cmdline([*packaged.tray_command(), *arguments])
+
+
+class _NotifyIconData(ctypes.Structure):
+    # NOTIFYICONDATAW (shellapi.h), whole: Windows goes by its size.
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", wintypes.HWND),
+        ("uID", wintypes.UINT),
+        ("uFlags", wintypes.UINT),
+        ("uCallbackMessage", wintypes.UINT),
+        ("hIcon", wintypes.HANDLE),
+        ("szTip", wintypes.WCHAR * 128),
+        ("dwState", wintypes.DWORD),
+        ("dwStateMask", wintypes.DWORD),
+        ("szInfo", wintypes.WCHAR * 256),
+        ("uVersion", wintypes.UINT),
+        ("szInfoTitle", wintypes.WCHAR * 64),
+        ("dwInfoFlags", wintypes.DWORD),
+        ("guidItem", ctypes.c_byte * 16),
+        ("hBalloonIcon", wintypes.HANDLE),
+    ]
+
+
+_user32_lib: Any = None
+_shell32_lib: Any = None
+
+
+def _libraries() -> tuple[Any, Any]:
+    """user32 and shell32, with the signatures of the calls used here: a
+    handle or an LPARAM is wider than the int ctypes assumes."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    global _user32_lib, _shell32_lib
+    if _user32_lib is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        handle, uint, integer, text = wintypes.HANDLE, wintypes.UINT, ctypes.c_int, wintypes.LPCWSTR
+        wparam, lparam, result = wintypes.WPARAM, wintypes.LPARAM, ctypes.c_ssize_t
+        signatures: dict[str, tuple[list[Any], Any]] = {
+            "DefWindowProcW": ([handle, uint, wparam, lparam], result),
+            "RegisterClassW": ([ctypes.c_void_p], wintypes.ATOM),
+            "CreateWindowExW": (
+                [wintypes.DWORD, text, text, wintypes.DWORD, *([integer] * 4), *([handle] * 4)],
+                handle,
+            ),
+            "DestroyWindow": ([handle], wintypes.BOOL),
+            "UnregisterClassW": ([text, handle], wintypes.BOOL),
+            "RegisterWindowMessageW": ([text], uint),
+            "SetTimer": ([handle, ctypes.c_size_t, uint, ctypes.c_void_p], ctypes.c_size_t),
+            "GetMessageW": ([ctypes.c_void_p, handle, uint, uint], wintypes.BOOL),
+            "TranslateMessage": ([ctypes.c_void_p], wintypes.BOOL),
+            "DispatchMessageW": ([ctypes.c_void_p], result),
+            "PostMessageW": ([handle, uint, wparam, lparam], wintypes.BOOL),
+            "PostQuitMessage": ([integer], None),
+            "LoadImageW": ([handle, text, uint, integer, integer, uint], handle),
+            "GetSystemMetrics": ([integer], integer),
+            "CreatePopupMenu": ([], handle),
+            "AppendMenuW": ([handle, uint, ctypes.c_size_t, text], wintypes.BOOL),
+            "DestroyMenu": ([handle], wintypes.BOOL),
+            "GetCursorPos": ([ctypes.c_void_p], wintypes.BOOL),
+            "SetForegroundWindow": ([handle], wintypes.BOOL),
+            "TrackPopupMenu": (
+                [handle, uint, integer, integer, integer, handle, ctypes.c_void_p],
+                wintypes.BOOL,
+            ),
+            "MessageBoxW": ([handle, text, text, uint], integer),
+        }
+        for name, (argtypes, restype) in signatures.items():
+            function = getattr(user32, name)
+            function.argtypes, function.restype = argtypes, restype
+        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+        _user32_lib, _shell32_lib = user32, shell32
+    return _user32_lib, _shell32_lib
+
+
+class WindowsShell:
+    """app.Shell for Windows. Everything but `quit`, the dialogs and the
+    start-at-login setting runs on the thread that called `run`."""
+
+    def __init__(self, arguments: Sequence[str] = ()) -> None:
+        self._arguments = list(arguments)
+        self._window: Any = None
+        self._window_procedure: Any = None
+        self._taskbar_created = 0
+        self._added = False
+        self._icons: dict[Icon, Any] = {}
+        self._view: View | None = None
+        self._tick: Callable[[], None] = lambda: None
+        self._chosen: Callable[[Action], None] = lambda _action: None
+
+    # ── The icon and the menu ────────────────────────────────────────────
+
+    def show(self, view: View) -> bool:
+        self._view = view
+        if self._window is None:
+            return False
+        _user32, shell32 = _libraries()
+        data = self._icon_data(view)
+        if self._added and shell32.Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(data)):
+            return True
+        # Not there yet, or gone with a taskbar that was replaced.
+        self._added = bool(shell32.Shell_NotifyIconW(_NIM_ADD, ctypes.byref(data)))
+        return self._added
+
+    def _icon_data(self, view: View | None) -> _NotifyIconData:
+        data = _NotifyIconData()
+        data.cbSize = ctypes.sizeof(data)
+        data.hWnd, data.uID = self._window, 1
+        if view is not None:
+            data.uFlags = _NIF_MESSAGE | _NIF_ICON | _NIF_TIP
+            data.uCallbackMessage = _WM_ICON
+            data.hIcon = self._icon(view.icon)
+            data.szTip = tip(view)
+        return data
+
+    def _icon(self, icon: Icon) -> Any:
+        """The icon's picture at the notification area's size, from the
+        `.ico` that holds it at 16 to 48 pixels."""
+        if icon not in self._icons:
+            user32, _shell32 = _libraries()
+            width, height = (user32.GetSystemMetrics(m) for m in (_SM_CXSMICON, _SM_CYSMICON))
+            file = str(ICONS / f"{icon.value}.ico")
+            self._icons[icon] = user32.LoadImageW(
+                None, file, _IMAGE_ICON, width, height, _LR_LOADFROMFILE
+            )
+            if not self._icons[icon]:
+                logger.warning("The icon %s could not be loaded", file)
+        return self._icons[icon]
+
+    def _open_menu(self) -> None:
+        view = self._view
+        if view is None:
+            return
+        user32, _shell32 = _libraries()
+        menu = user32.CreatePopupMenu()
+        for flags, chosen, label in menu_rows(view):
+            user32.AppendMenuW(menu, flags, chosen, label)
+        point = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        # Windows closes a menu when its window loses the foreground, so the
+        # window has to have it first; the empty message afterwards is what
+        # its documentation asks for, for the menu to close at a click away.
+        user32.SetForegroundWindow(self._window)
+        how = _TPM_RIGHTBUTTON | _TPM_NONOTIFY | _TPM_RETURNCMD
+        chosen = user32.TrackPopupMenu(menu, how, point.x, point.y, 0, self._window, None)
+        user32.PostMessageW(self._window, _WM_NULL, 0, 0)
+        user32.DestroyMenu(menu)
+        action = view.menu[chosen - 1].action if chosen else None
+        if action is not None:
+            self._chosen(action)
+
+    # ── The window and its loop ──────────────────────────────────────────
+
+    def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        if sys.platform != "win32":
+            raise OSError("Windows only")
+        user32, _shell32 = _libraries()
+        self._tick, self._chosen = tick, chosen
+
+        class WindowClass(ctypes.Structure):
+            # WNDCLASSW (winuser.h).
+            _fields_ = [
+                ("style", wintypes.UINT),
+                ("lpfnWndProc", ctypes.c_void_p),
+                ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HANDLE),
+                ("hIcon", wintypes.HANDLE),
+                ("hCursor", wintypes.HANDLE),
+                ("hbrBackground", wintypes.HANDLE),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR),
+            ]
+
+        procedure = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t, wintypes.HANDLE, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+        )(self._on_message)
+        # Kept: Windows calls it for as long as the window lives.
+        self._window_procedure = procedure
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetModuleHandleW.restype = wintypes.HANDLE
+        window_class = WindowClass()
+        window_class.lpfnWndProc = ctypes.cast(procedure, ctypes.c_void_p)
+        window_class.hInstance = kernel32.GetModuleHandleW(None)
+        window_class.lpszClassName = "AutoGPTTray"
+        user32.RegisterClassW(ctypes.byref(window_class))
+        self._taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
+        self._window = user32.CreateWindowExW(
+            0, "AutoGPTTray", NAME, 0, 0, 0, 0, 0, None, None, window_class.hInstance, None
+        )
+        if not self._window:
+            raise ctypes.WinError(ctypes.get_last_error())
+        user32.SetTimer(self._window, 1, _TICK_MILLISECONDS, None)
+        self._safely(tick)
+        message = wintypes.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(message))
+                user32.DispatchMessageW(ctypes.byref(message))
+        finally:
+            # The class names this object's procedure: it goes with it.
+            self._window = None
+            user32.UnregisterClassW("AutoGPTTray", window_class.hInstance)
+
+    def _on_message(self, window: Any, message: int, wparam: int, lparam: int) -> int:
+        user32, shell32 = _libraries()
+        if message == _WM_TIMER:
+            self._safely(self._tick)
+        elif message == _WM_ICON and lparam in (_WM_LBUTTONUP, _WM_RBUTTONUP, _WM_CONTEXTMENU):
+            self._safely(self._open_menu)
+        elif message == self._taskbar_created:
+            self._added = False
+            if self._view is not None:
+                self.show(self._view)
+        elif message == _WM_CLOSE:
+            user32.DestroyWindow(window)
+        elif message == _WM_DESTROY:
+            shell32.Shell_NotifyIconW(_NIM_DELETE, ctypes.byref(self._icon_data(None)))
+            self._added = False
+            user32.PostQuitMessage(0)
+        else:
+            return int(user32.DefWindowProcW(window, message, wparam, lparam))
+        return 0
+
+    @staticmethod
+    def _safely(work: Callable[[], None]) -> None:
+        """An error must not leave the window procedure: Windows would get
+        no answer to its message."""
+        try:
+            work()
+        except Exception:
+            logger.exception("The tray could not do what a message asked")
+
+    def quit(self) -> None:
+        """From any thread: the window closes on its own thread's loop,
+        which takes the icon away and ends `run`."""
+        if self._window is not None:
+            user32, _shell32 = _libraries()
+            user32.PostMessageW(self._window, _WM_CLOSE, 0, 0)
+
+    # ── Dialogs, folders, start at login ─────────────────────────────────
+
+    def confirm(self, title: str, text: str) -> bool:
+        user32, _shell32 = _libraries()
+        how = _MB_YESNO | _MB_QUESTION | _MB_SETFOREGROUND | _MB_TOPMOST
+        return bool(user32.MessageBoxW(None, text, title, how) == _IDYES)
+
+    def tell(self, title: str, text: str) -> None:
+        user32, _shell32 = _libraries()
+        user32.MessageBoxW(None, text, title, _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND)
+
+    def open_folder(self, folder: Path) -> None:
+        if sys.platform == "win32":
+            os.startfile(folder)
+
+    def own(self, pid: int) -> None:
+        windows_jobs.end_with_this_process(pid)
+
+    def start_at_login(self) -> bool | None:
+        """Whether the account's sign-in starts this tray program, with
+        these options: an entry for another copy of it, or another
+        platform, is not this one's."""
+        if sys.platform != "win32":
+            return None
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+                value, _kind = winreg.QueryValueEx(key, RUN_NAME)
+        except OSError:
+            return False
+        return bool(value == login_command(self._arguments))
+
+    def set_start_at_login(self, on: bool) -> None:
+        if sys.platform != "win32":
+            return
+        import winreg
+
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            if on:
+                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, login_command(self._arguments))
+                return
+            try:
+                winreg.DeleteValue(key, RUN_NAME)
+            except FileNotFoundError:
+                pass
+
+
+__all__ = ["ICONS", "RUN_KEY", "RUN_NAME", "WindowsShell", "login_command", "menu_rows", "tip"]

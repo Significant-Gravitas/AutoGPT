@@ -1,0 +1,242 @@
+"""The Windows tray (tray.windows) and its icons.
+
+What decides anything there is plain data, and is tested on every OS: how
+a menu's rows look, what starts at login, the icons' files. The calls
+into Windows are tested on Windows, where the test jobs run them for
+real: a window that takes messages and quits, the account's own Run key,
+and the job that ends the daemon with the tray program."""
+
+from __future__ import annotations
+
+import importlib.util
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from autogpt_local_executor import local_state, packaged, windows_jobs
+from autogpt_local_executor.tray import windows
+from autogpt_local_executor.tray.model import Action, Entry, Icon, View
+from autogpt_local_executor.tray.windows import (
+    MF_CHECKED,
+    MF_GRAYED,
+    MF_SEPARATOR,
+    MF_STRING,
+    WindowsShell,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+on_windows = pytest.mark.skipif(sys.platform != "win32", reason="calls into Windows")
+
+VIEW = View(
+    Icon.CONNECTED,
+    "AutoGPT\nConnected since 10:00.",
+    (
+        Entry("Connected since 10:00.", enabled=False),
+        Entry(),
+        Entry("Sign out", Action.SIGN_OUT),
+        Entry("Pause", Action.PAUSE, enabled=False),
+        Entry("Computer use", Action.COMPUTER_USE, checked=True),
+        Entry("Start at login", Action.START_AT_LOGIN, enabled=False, checked=True),
+        Entry("Quit", Action.QUIT),
+    ),
+)
+
+
+# ── What decides, on every OS ────────────────────────────────────────────────
+
+
+def test_a_menus_rows_are_greyed_and_ticked_as_the_view_says() -> None:
+    assert windows.menu_rows(VIEW) == [
+        # A line of text can't be chosen: it has no ID.
+        (MF_STRING | MF_GRAYED, 0, "Connected since 10:00."),
+        (MF_SEPARATOR, 0, ""),
+        (MF_STRING, 3, "Sign out"),
+        (MF_STRING | MF_GRAYED, 0, "Pause"),
+        (MF_STRING | MF_CHECKED, 5, "Computer use"),
+        (MF_STRING | MF_GRAYED | MF_CHECKED, 0, "Start at login"),
+        (MF_STRING, 7, "Quit"),
+    ]
+
+
+def test_a_rows_id_is_its_entrys_place_in_the_menu() -> None:
+    for _flags, chosen, label in windows.menu_rows(VIEW):
+        if chosen:
+            assert VIEW.menu[chosen - 1].label == label
+            assert VIEW.menu[chosen - 1].action is not None
+
+
+def test_a_tooltip_is_cut_to_what_the_notification_area_takes() -> None:
+    long = View(Icon.PAUSED, "AutoGPT\n" + "x" * 300, ())
+
+    assert windows.tip(VIEW) == VIEW.tooltip
+    assert len(windows.tip(long)) == 127
+
+
+def test_what_starts_at_login_is_the_tray_program_with_its_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tray = r"C:\Users\A Person\autogpt-shim\autogpt-tray.exe"
+    monkeypatch.setattr(packaged, "tray_command", lambda: [tray])
+
+    command = windows.login_command(["--platform-url", "https://autogpt.example.test"])
+
+    assert command == (
+        r'"C:\Users\A Person\autogpt-shim\autogpt-tray.exe" '
+        "--platform-url https://autogpt.example.test"
+    )
+    assert "start" not in command.split(), "the tray program, not the daemon alone"
+
+
+def _icon_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "make_tray_icons", ROOT / "scripts" / "make_tray_icons.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("icon", list(Icon))
+def test_each_icon_is_the_file_its_script_draws(icon: Icon) -> None:
+    """The files are committed, with the script that made them: a picture
+    changed in one and not the other fails here."""
+    file = windows.ICONS / f"{icon.value}.ico"
+
+    assert file.read_bytes() == _icon_script().ico(icon.value)
+
+
+@pytest.mark.parametrize("icon", list(Icon))
+def test_each_icon_holds_the_five_sizes_windows_asks_for(icon: Icon) -> None:
+    data = (windows.ICONS / f"{icon.value}.ico").read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", data)
+    sizes = []
+    for index in range(count):
+        width, height, _colours, _reserved, _planes, bits, length, offset = struct.unpack_from(
+            "<BBBBHHII", data, 6 + 16 * index
+        )
+        assert width == height and bits == 32
+        # Each picture is where the directory says, with its mask.
+        header_size, bitmap_width, bitmap_height = struct.unpack_from("<Iii", data, offset)
+        assert (header_size, bitmap_width, bitmap_height) == (40, width, 2 * height)
+        assert length == 40 + width * height * 4 + height * ((width + 31) // 32 * 4)
+        sizes.append(width)
+
+    assert (reserved, kind) == (0, 1)
+    assert sizes == [16, 20, 24, 32, 48]
+
+
+def test_the_four_icons_differ_and_the_one_to_notice_is_the_largest() -> None:
+    script = _icon_script()
+    drawn = {icon: script.pixels(icon.value, 16) for icon in Icon}
+
+    assert len({tuple(pixels) for pixels in drawn.values()}) == len(Icon)
+    filled = {icon: sum(pixel[3] for pixel in pixels) for icon, pixels in drawn.items()}
+    assert max(filled, key=lambda icon: filled[icon]) is Icon.IN_USE
+    # Each differs by shape too, with no colour to go by: by which of its
+    # pixels are clear, white or dark.
+    shapes = {
+        tuple((pixel[3] == 0, min(pixel[:3]) > 200, max(pixel[:3]) < 60) for pixel in pixels)
+        for pixels in drawn.values()
+    }
+    assert len(shapes) == len(Icon)
+
+
+def test_the_package_ships_the_icons() -> None:
+    """The wheel and the standalone build take every file under the package."""
+    assert sorted(file.name for file in windows.ICONS.iterdir()) == sorted(
+        f"{icon.value}.ico" for icon in Icon
+    )
+
+
+# ── The calls, on Windows ────────────────────────────────────────────────────
+
+
+@on_windows
+def test_the_window_takes_its_messages_and_quits() -> None:
+    shell = WindowsShell()
+    ticks: list[bool] = []
+
+    def tick() -> None:
+        # Whether the notification area took the icon depends on the
+        # machine having a taskbar; that it answered at all is the test.
+        ticks.append(shell.show(VIEW))
+        if len(ticks) == 2:
+            shell.quit()
+
+    # Should the timer never come, the test fails and doesn't hang.
+    gives_up = threading.Timer(60, shell.quit)
+    gives_up.start()
+    try:
+        shell.run(tick, lambda _action: None)
+    finally:
+        gives_up.cancel()
+
+    assert len(ticks) == 2
+    assert all(isinstance(shown, bool) for shown in ticks)
+    assert shell._icons[Icon.CONNECTED], "the icon's file was loaded"
+    assert not shell._added, "the icon was taken away as the window closed"
+
+
+@on_windows
+def test_start_at_login_is_the_accounts_own_run_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real key, under a name of this test's own, taken away again."""
+    import os
+    import winreg
+
+    monkeypatch.setattr(windows, "RUN_NAME", f"AutoGPT-test-{os.getpid()}")
+    shell = WindowsShell(["--platform-url", "https://autogpt.example.test"])
+    try:
+        assert shell.start_at_login() is False
+
+        shell.set_start_at_login(True)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, windows.RUN_KEY) as key:
+            value, kind = winreg.QueryValueEx(key, windows.RUN_NAME)
+        assert kind == winreg.REG_SZ
+        assert value == windows.login_command(["--platform-url", "https://autogpt.example.test"])
+        assert shell.start_at_login() is True
+        # An entry for another platform's tray program is not this one's.
+        assert WindowsShell([]).start_at_login() is False
+    finally:
+        shell.set_start_at_login(False)
+
+    assert shell.start_at_login() is False
+    # Turning off what is off is no error.
+    shell.set_start_at_login(False)
+
+
+@on_windows
+def test_what_the_tray_program_owns_ends_with_it() -> None:
+    """A process stands in for the tray program: it starts another, has
+    Windows tie that one to itself, and exits without stopping it."""
+    owner = (
+        "import subprocess, sys\n"
+        "from autogpt_local_executor import windows_jobs\n"
+        "nothing = subprocess.DEVNULL\n"
+        "child = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(600)'],\n"
+        "    stdin=nothing, stdout=nothing, stderr=nothing,\n"
+        ")\n"
+        "windows_jobs.end_with_this_process(child.pid)\n"
+        "print(child.pid, flush=True)\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", owner], capture_output=True, text=True, timeout=120, check=True
+    )
+    owned = int(ran.stdout)
+
+    give_up = time.monotonic() + 60
+    try:
+        while local_state.process_runs(owned):
+            assert time.monotonic() < give_up, "the owned process outlived its owner"
+            time.sleep(0.05)
+    finally:
+        if local_state.process_runs(owned):
+            subprocess.run(["taskkill", "/PID", str(owned), "/F"], capture_output=True, check=False)
+    assert callable(windows_jobs.end_with_this_process)
