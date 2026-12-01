@@ -106,7 +106,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="autogpt-shim",
         description="EXPERIMENTAL: AutoGPT Local PC Executor shim",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {_installed_version()}")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {_version_line()}")
     parser.add_argument(
         "--allowed-root",
         type=Path,
@@ -249,6 +249,15 @@ def _installed_version() -> str:
     from ._version import __version__
 
     return __version__
+
+
+def _version_line() -> str:
+    """What `--version` prints after the program's name: the version, and
+    in a build made for a release the release's tag after it, since the
+    version is the same from one weekly release to the next."""
+    from . import packaged
+
+    return packaged.version_line(_installed_version())
 
 
 def _config_error_exit_code() -> int:
@@ -524,19 +533,27 @@ def _cmd_install(args) -> None:
     except _install.AutostartError as exc:
         print(f"Could not write the autostart entry: {exc}.", file=sys.stderr)
         sys.exit(1)
-    print(f"Wrote autostart entry: {status.target_path}")
-    print(f"Platform: {status.platform}")
+    from .doctor import _printable
+
+    def say(text: str) -> None:
+        # The entry is written by now. A path stdout's encoding can't carry
+        # (a profile folder in another alphabet, with the output piped on
+        # Windows) must not end the command in an error after that.
+        print(_printable(text))
+
+    say(f"Wrote autostart entry: {status.target_path}")
+    say(f"Platform: {status.platform}")
     if status.enable_command:
-        print("\nTo activate, run:")
-        print(f"  {status.enable_command}")
+        say("\nTo activate, run:")
+        say(f"  {status.enable_command}")
     if status.disable_command:
-        print("\nTo stop the service and remove this entry later, run:")
-        print(f"  {status.disable_command}")
+        say("\nTo stop the service and remove this entry later, run:")
+        say(f"  {status.disable_command}")
     for note in status.notes:
-        print(f"\nNote: {note}")
+        say(f"\nNote: {note}")
     carried = {field for _flag, field in _SERVICE_OPTIONS}
     for field in sorted(set(environment) - carried):
-        print(
+        say(
             f"\nNote: {environment_variable(field)} is set in this shell, but the service "
             f"doesn't get this shell's environment. Set it in {config_file} to keep it."
         )
@@ -975,7 +992,7 @@ def _audit_export(current: Path, output: Path | None) -> int:
     with holding_log_lock(current):
         files = _audit_files(current)
         if not files:
-            print("Nothing to export — no audit logs present.")
+            print("Nothing to export: no audit logs present.")
             return 1
         # The finished archive replaces `output`, so it must not be a log being exported.
         if any(_same_file(output, path) for path in (current, *files)):
