@@ -1296,7 +1296,12 @@ def test_a_stop_asked_of_an_earlier_daemon_is_not_the_next_ones(tmp_path: Path) 
     local_state.ask_to_stop(local_state.folder(config), os.getpid())
 
     state = DaemonState.open(config)
-    state.close("stopped")
+    try:
+        # Gone when the next daemon opens its state, before its first look:
+        # with the same process ID as the earlier one, that look would end it.
+        assert not (state.where / "stop").exists()
+    finally:
+        state.close("stopped")
 
     assert not (state.where / "stop").exists()
 
@@ -1557,6 +1562,56 @@ async def test_a_pause_that_cant_be_looked_for_is_still_on(
         assert not (await state.tick()).paused
     finally:
         state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_paused_daemon_whose_first_look_cant_tell_does_not_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon that starts takes its pause from its first look. One that
+    couldn't tell (a network home that isn't up yet) was taken for "not
+    paused", and a computer paused before the restart connected."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    local_state.pause(machine.where)
+    monkeypatch.setattr(local_state, "TICK_SECONDS", 0.01)
+    monkeypatch.setattr(daemon_module, "TICK_SECONDS", 0.01)
+    look = Path.stat
+    failed = 0
+
+    def a_folder_that_isnt_up_yet(self: Path, **how: Any) -> os.stat_result:
+        nonlocal failed
+        if self.name == "paused" and failed < 2:
+            failed += 1
+            raise OSError(5, "Input/output error")
+        return look(self, **how)
+
+    monkeypatch.setattr(Path, "stat", a_folder_that_isnt_up_yet)
+    machine.start()
+    try:
+        await machine.says(PAUSED)
+
+        assert failed == 2
+        assert platform.sockets == []
+    finally:
+        await machine.stop()
+
+
+def test_status_says_when_a_daemon_runs_for_another_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`status` without the address a daemon was started with said "Not
+    running." of a computer that was connected."""
+    other = DaemonState.open(_config(tmp_path, platform_url="https://another.example"))
+    try:
+        other.set(CONNECTED)
+        other._put(other._payload())
+        out = _run(monkeypatch, capsys, _config(tmp_path), "status")
+    finally:
+        other.close("stopped")
+
+    assert "This computer: Not running." in out
+    assert "1 other `autogpt-shim start` is running" in out
 
 
 def test_a_state_with_a_number_no_process_can_have_is_no_state(tmp_path: Path) -> None:

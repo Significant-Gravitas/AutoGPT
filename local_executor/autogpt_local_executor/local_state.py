@@ -64,6 +64,9 @@ logger = logging.getLogger(__name__)
 STATE_VERSION = 1
 # How often the daemon looks for a pause or a stop, and writes a change.
 TICK_SECONDS = 1.0
+# How many more times a daemon that is starting looks for its pause when a
+# look couldn't tell, before it goes by "not paused" and connects.
+FIRST_LOOKS = 5
 # How often it writes with nothing changed, and how old a reader lets the
 # file be: three writes missed.
 HEARTBEAT_SECONDS = 3.0
@@ -386,6 +389,9 @@ class DaemonState:
         # paused daemon that took "can't tell" for "not paused" connected
         # again on one bad read of its folder.
         self._paused = False
+        # Whether any look has told yet. Until one has, "not paused" is a
+        # guess: the daemon looks a few more times before its first connect.
+        self.pause_known = False
         # One write at a time, and none after the last word: a heartbeat's
         # write runs in a thread, which the daemon's stop doesn't wait for.
         self._writing = threading.Lock()
@@ -460,6 +466,7 @@ class DaemonState:
         seen = pause_set(self.where)
         if seen is not None:
             self._paused = seen
+            self.pause_known = True
         return Asked(paused=self._paused, stop=stop_asked(self.where, self._pid))
 
     def close(self, why: str) -> None:

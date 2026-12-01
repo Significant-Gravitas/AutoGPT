@@ -497,6 +497,14 @@ def _cmd_status(config, args) -> None:
         print("This computer: a legacy session's connection is not reported here.")
     else:
         print(f"This computer: {local_state.describe(state)}")
+        others = 0 if state is not None and state.live else _running_for_another_address(where)
+        if others:
+            # "Not running." is said of this address alone.
+            print(
+                f"  {others} other `autogpt-shim start` {'is' if others == 1 else 'are'} "
+                "running on this computer for another AutoGPT address: `status` with "
+                "the --platform-url or --config it was started with shows it."
+            )
     if state is not None and (state.live or state.phase == local_state.STOPPED):
         if state.signed_in is not None:
             print(f"  Signed in: {'yes' if state.signed_in else 'no'}")

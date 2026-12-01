@@ -67,7 +67,15 @@ from .handlers import (
     LocalLLMHandler,
     RecordingHandler,
 )
-from .local_state import CONNECTED, CONNECTING, PAUSED, TICK_SECONDS, Asked, DaemonState
+from .local_state import (
+    CONNECTED,
+    CONNECTING,
+    FIRST_LOOKS,
+    PAUSED,
+    TICK_SECONDS,
+    Asked,
+    DaemonState,
+)
 from .protocol import (
     MAX_WEBSOCKET_MESSAGE_BYTES,
     ActivateSessionMessage,
@@ -752,7 +760,16 @@ class ShimDaemon:
         self._run_task = asyncio.current_task()
         # Before anything connects: a daemon started while paused makes no
         # connection at all.
-        await self._do_as_asked(state, await state.tick())
+        asked = await state.tick()
+        for _look in range(FIRST_LOOKS):
+            if state.pause_known:
+                break
+            # The folder couldn't be looked in (a network home that isn't
+            # up yet). A computer that was paused before a restart mustn't
+            # connect because of that: look again, for a few seconds.
+            await asyncio.sleep(TICK_SECONDS)
+            asked = await state.tick()
+        await self._do_as_asked(state, asked)
         keeping = asyncio.create_task(self._keep_local_state(state))
         try:
             await self._run()
