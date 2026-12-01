@@ -602,6 +602,23 @@ def _build_catalog() -> CatalogPayload:
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
+                slug="amazon/nova-2-lite-v1",
+                display_name="Nova 2 Lite",
+                provider="open_router",
+                creator="amazon",
+                context_window=1000000,
+                max_output_tokens=65535,
+                price_tier=1,
+                supports_tools=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-01: $0.30/$2.50 per 1M.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=375.0,
+                ),
+            ),
+            CatalogModel(
                 slug="cohere/command-a-03-2025",
                 display_name="Command A 03.2025",
                 provider="open_router",
