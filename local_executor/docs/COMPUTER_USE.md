@@ -108,6 +108,38 @@ started.
 | `max_screenshots_per_minute` | 10 | Screenshots sent to the platform per minute, across all sessions. |
 | `cua_driver_path` | unset | A cua-driver to run instead of the bundled one. It must be the same minor release (0.38). |
 
+## If you use cua-driver yourself
+
+The shim runs its own copy of cua-driver and leaves yours alone. It doesn't
+start, stop, update or talk to your install, its background service or
+CuaDriver.app. Its own copy never updates itself and sends no telemetry.
+
+What the shim's copy keeps, it keeps in
+`~/.autogpt-local-executor/cua-driver/`
+(`%USERPROFILE%\.autogpt-local-executor\cua-driver\` on Windows): today
+that is the profiles of the browsers it opens for the agent, and the folder
+isn't there until it opens one. None of it goes in your own cua-driver's
+folders, but for the one file named below, on Linux with Wayland. A folder
+setting of cua-driver's that you made for your own install
+(`CUA_DRIVER_RS_HOME`, say) doesn't move the shim's copy.
+
+cua-driver 0.38 has no setting to keep two things apart, so these of
+yours still reach the shim's copy:
+
+- It reads `~/.cua-driver/config.json`, and never writes it. What you set
+  there for your own cua-driver, the agent's gets as well:
+  `max_image_dimension`, `capture_mode`, the cursor's motion and badges,
+  and `disable_run_script`.
+- On Linux with `CUA_DRIVER_RS_ENABLE_WAYLAND=1`, the shim's copy uses the
+  input permission you gave your own cua-driver
+  (`~/.config/cua-driver/libei-persistent.token`), and you are not asked
+  again for it. It writes that file too: the token the desktop answers
+  with takes the place of the one that was there, for your own cua-driver
+  as well.
+
+[CUA_DRIVER.md](CUA_DRIVER.md#a-cua-driver-the-person-installed-themselves)
+has the whole list, and what in cua-driver would end it.
+
 ## macOS
 
 Computer use needs **Accessibility** (to act) and **Screen Recording** (to
