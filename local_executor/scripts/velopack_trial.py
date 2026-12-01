@@ -375,6 +375,76 @@ def pack_command(vpk: Path, target: str, version: str, folder: Path, feed: Path)
     return command
 
 
+INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>{title}</string>
+    <key>CFBundleIdentifier</key><string>co.agpt.shim.trial</string>
+    <key>CFBundleExecutable</key><string>{name}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>{version}</string>
+    <key>CFBundleVersion</key><string>{version}</string>
+    <key>LSUIElement</key><true/>
+</dict>
+</plist>
+"""
+# Where a build's files go in a bundle: PyInstaller's program, once it is
+# at Contents/MacOS of a bundle, looks for everything else in
+# Contents/Frameworks, and no longer in `_internal` beside itself.
+IN_A_BUNDLE = (("_internal/", "Contents/Frameworks/"), ("", "Contents/Resources/"))
+
+
+def bundle_name(name: str) -> str:
+    """A build's file, by its path in the bundle."""
+    if name == NAME:
+        return f"Contents/MacOS/{NAME}"
+    for prefix, place in IN_A_BUNDLE:
+        if name.startswith(prefix):
+            return place + name.removeprefix(prefix)
+    raise AssertionError(name)
+
+
+def build_name(name: str) -> str | None:
+    """A bundle's file, by its path in the build, or None for a file the
+    build has none of."""
+    if name == f"Contents/MacOS/{NAME}":
+        return NAME
+    if name.startswith("Contents/Frameworks/"):
+        return "_internal/" + name.removeprefix("Contents/Frameworks/")
+    if name.startswith("Contents/Resources/"):
+        return name.removeprefix("Contents/Resources/")
+    return None
+
+
+def as_the_build(kept: dict[str, str]) -> dict[str, str]:
+    """A bundle's files under the names the build has them by, the ones
+    vpk added under their own."""
+    return {(build_name(name) or name): value for name, value in kept.items()}
+
+
+def make_bundle(folder: Path, into: Path, version: str) -> Path:
+    """An `.app` of the build's files, for vpk to package as it is. The
+    bundle vpk makes from the build's folder itself (everything under
+    Contents/MacOS) does not start: see IN_A_BUNDLE."""
+    app = into / f"{TITLE}.app"
+    if into.exists():
+        shutil.rmtree(into)
+    for path in sorted(folder.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        target = app / bundle_name(path.relative_to(folder).as_posix())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            target.symlink_to(os.readlink(path))
+        else:
+            shutil.copy2(path, target)
+    (app / "Contents" / "Info.plist").write_text(
+        INFO_PLIST.format(title=TITLE, name=NAME, version=version), encoding="utf-8", newline="\n"
+    )
+    return app
+
+
 def packaged_files(package: Path) -> dict[str, str]:
     """The application's files inside a full package, by their path."""
     found: dict[str, str] = {}
@@ -410,11 +480,40 @@ def pack(args: argparse.Namespace) -> None:
 
     vpk = args.vpk or install_vpk(report, out.parent / "vpk-tool")
     dotnet = dotnet_environment(report)
+    packed_from = builds
+    if system == "osx":
+        report.head("macOS: the folder vpk is given")
+        first_try = run(
+            pack_command(vpk, target, VERSIONS[0], builds[0], out / "work" / "as-a-folder"),
+            env=dotnet,
+            timeout=1800,
+            quiet=True,
+        )
+        made = sorted((out / "work" / "as-a-folder").glob("*-Portable.zip"))
+        if first_try.code == 0 and made:
+            run(["ditto", "-x", "-k", made[0], out / "work" / "as-a-folder" / "app"], quiet=True)
+            program = (
+                out / "work" / "as-a-folder" / "app" / f"{TITLE}.app" / "Contents/MacOS" / NAME
+            )
+            report.block(
+                "given the build's folder, vpk makes a bundle itself (all of it under "
+                "Contents/MacOS); `--version` from that bundle",
+                run([program, "--version"], quiet=True).text(),
+                1500,
+            )
+        report.say(
+            "So the trial hands vpk a bundle of its own making: the program in Contents/MacOS, "
+            "`_internal` as Contents/Frameworks, the licences in Contents/Resources."
+        )
+        packed_from = [
+            make_bundle(folder, out / "work" / f"bundle-{index + 1}", version)
+            for index, (folder, version) in enumerate(zip(builds, VERSIONS, strict=True))
+        ]
     feed = out / "feed"
     if feed.exists():
         shutil.rmtree(feed)
     report.head("vpk pack")
-    for index, (version, folder) in enumerate(zip(VERSIONS, builds, strict=True)):
+    for index, (version, folder) in enumerate(zip(VERSIONS, packed_from, strict=True)):
         command = pack_command(vpk, target, version, folder, feed)
         packed = run(command, env=dotnet, timeout=1800)
         report.say(f"`vpk pack` of {version} took {packed.seconds:.1f} s (exit {packed.code}).")
@@ -447,6 +546,8 @@ def pack(args: argparse.Namespace) -> None:
         inside = packaged_files(package)
         if system == "linux":
             report.say(f"{package.name} holds {sorted(inside)}: the AppImage as one file.")
+        elif system == "osx":
+            report.say(f"{package.name}: {compare(as_the_build(inside), built)}")
         else:
             report.say(f"{package.name}: {compare(inside, built)}")
     report.summary()
@@ -1114,6 +1215,10 @@ def prove_macos(out: Path, report: Report) -> None:
     (package,) = (out / "v1").glob("*.pkg")
     app = place / f"{TITLE}.app"
     inside = "Contents/MacOS"
+    driver_in = "Contents/Frameworks/cua_driver/bin/cua-driver"
+
+    def against(build: str, bundle: Path) -> str:
+        return compare(as_the_build(tree(bundle)), tree(out / "work" / build / NAME))
 
     def signed(path: Path) -> str:
         shown = run(["codesign", "--display", "--verbose=2", path], quiet=True)
@@ -1133,20 +1238,12 @@ def prove_macos(out: Path, report: Report) -> None:
         report.block(
             "Info.plist", (app / "Contents" / "Info.plist").read_text(encoding="utf-8"), 3000
         )
-        files = [path for path in (app / inside).rglob("*") if path.is_file()]
-        report.say(f"Contents/MacOS holds {len(files)} files: the whole build's folder.")
-        build = tree(out / "work" / "v1" / NAME)
-        report.say(f"Contents/MacOS against the first build: {compare(tree(app / inside), build)}")
+        report.say(f"The bundle against the first build: {against('v1', app)}")
         report.block(
             "signatures",
             "\n".join(
                 signed(path)
-                for path in (
-                    app,
-                    app / inside / NAME,
-                    app / inside / "UpdateMac",
-                    app / inside / "_internal" / "cua_driver" / "bin" / "cua-driver",
-                )
+                for path in (app, app / inside / NAME, app / inside / "UpdateMac", app / driver_in)
             ),
         )
         deep = run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app], quiet=True)
@@ -1188,10 +1285,8 @@ def prove_macos(out: Path, report: Report) -> None:
             lambda: RELEASES[1] in run([shim, "--version"], env=env, quiet=True).out, 180
         )
         report.say(f"`--version` said the second version {took} s after the command returned.")
-        build = tree(out / "work" / "v2" / NAME)
-        report.say(f"Contents/MacOS against the second build: {compare(tree(app / inside), build)}")
-        driver = app / inside / "_internal" / "cua_driver" / "bin" / "cua-driver"
-        report.block("signatures after the update", signed(driver) + "\n" + signed(shim))
+        report.say(f"The bundle against the second build: {against('v2', app)}")
+        report.block("signatures after the update", signed(app / driver_in) + "\n" + signed(shim))
         kept = run(
             "ls -la ~/Library/Caches/velopack/*/packages ~/Library/Logs/velopack*", quiet=True
         )
