@@ -1,0 +1,888 @@
+"""What the daemon says of itself on this computer, and the pause and the
+stop another program here asks of it (local_state)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+import websockets
+from websockets.frames import Close
+
+import autogpt_local_executor.daemon as daemon_module
+from autogpt_local_executor import cli, local_state
+from autogpt_local_executor.audit import AuditWriter
+from autogpt_local_executor.config import ShimConfig
+from autogpt_local_executor.daemon import (
+    DaemonAuthenticationError,
+    DaemonPreflightError,
+    ShimDaemon,
+)
+from autogpt_local_executor.local_state import (
+    CONNECTED,
+    CONNECTING,
+    PAUSED,
+    STARTING,
+    STOPPED,
+    AlreadyRunning,
+    DaemonState,
+    State,
+)
+from autogpt_local_executor.protocol import (
+    FileStatMessage,
+    FileStatPayload,
+    HelloAckMessage,
+    HelloAckPayload,
+    SessionRevokedMessage,
+    SessionRevokedPayload,
+    dump_message,
+    make_ack,
+    now_ts,
+)
+from autogpt_local_executor.session_grants import RootBinding
+
+# What a person must never be shown for the program's parts (the tray
+# program shows these sentences as they are).
+PARTS = ("shim", "daemon", "executor", "cua-driver", "websocket")
+TOKEN = "an-access-token-nobody-else-may-read"
+
+
+@pytest.fixture(autouse=True)
+def _short_ticks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the daemon look at its local state often: a test waits for what
+    it does about a pause or a stop, however long that takes."""
+    monkeypatch.setattr(daemon_module, "TICK_SECONDS", 0.01)
+
+
+def _config(tmp_path: Path, **more: Any) -> ShimConfig:
+    settings: dict[str, Any] = {
+        "session_id": None,
+        "machine_id": "machine-1",
+        "allowed_root": tmp_path / "a-folder-of-the-persons",
+        "audit_log_path": tmp_path / "audit.log",
+    }
+    return ShimConfig(**{**settings, **more})
+
+
+class _Clock:
+    def __init__(self, now: float = 1_700_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _written(where: Path) -> dict[str, Any]:
+    return json.loads((where / "status.json").read_bytes())
+
+
+def _state(phase: str, *, why: str | None = None, live: bool = True, **more: Any) -> State:
+    fields: dict[str, Any] = {
+        "phase": phase,
+        "since": 1_700_000_000.0,
+        "why": why,
+        "signed_in": True,
+        "computer_use": False,
+        "busy": False,
+        "last_work_at": None,
+        "pid": 1,
+        "written_at": 1_700_000_000.0,
+        "live": live,
+    }
+    return State(**{**fields, **more})
+
+
+async def _until(holds: Callable[[], bool], what: str) -> None:
+    deadline = asyncio.get_running_loop().time() + 30
+    while not holds():
+        assert asyncio.get_running_loop().time() < deadline, f"never happened: {what}"
+        await asyncio.sleep(0.01)
+
+
+# ── What a reader makes of the file ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("state", "sentence"),
+    [
+        (None, "Not running."),
+        (_state(STARTING), "Starting."),
+        (_state(CONNECTING), "Connecting."),
+        (_state(CONNECTING, why="retrying"), "Can't reach AutoGPT right now. Trying again."),
+        (_state(PAUSED), "Paused."),
+        (_state(STOPPED, why="signed_out", live=False), "Not signed in."),
+        (
+            _state(STOPPED, why="replaced", live=False),
+            "Another copy of AutoGPT connected as this computer.",
+        ),
+        (_state(STOPPED, why="a word a later version added", live=False), local_state.WHY["ended"]),
+        (_state(CONNECTED, busy=True), "A chat is using this computer."),
+        # Whatever the file says, once its daemon has died or hangs.
+        (_state(CONNECTED, live=False), "Not running."),
+        (_state(PAUSED, live=False), "Not running."),
+    ],
+)
+def test_the_state_reads_as_a_sentence(state: State | None, sentence: str) -> None:
+    assert local_state.describe(state, now=1_700_000_100.0) == sentence
+
+
+def test_a_connection_says_since_when() -> None:
+    since = 1_700_000_000.0
+    at = time.strftime("%H:%M", time.localtime(since))
+
+    assert local_state.describe(_state(CONNECTED, since=since), now=since + 3600) == (
+        f"Connected since {at}."
+    )
+
+
+def test_no_sentence_names_a_part_of_the_program() -> None:
+    sentences = [*local_state.WHY.values(), local_state.NOT_RUNNING]
+    sentences += [local_state.describe(_state(phase)) for phase in (STARTING, CONNECTING, PAUSED)]
+
+    named = [text for text in sentences for part in PARTS if part in text.lower()]
+
+    assert not named
+
+
+@pytest.mark.parametrize(
+    ("age", "runs", "live"),
+    [
+        (0.0, True, True),
+        (local_state.STALE_SECONDS, True, True),
+        # It hangs: its process is there, and has stopped writing.
+        (local_state.STALE_SECONDS + 1, True, False),
+        # It died without a last word.
+        (0.0, False, False),
+        # The clock was set back since: an old file must not read as new.
+        (-(local_state.STALE_SECONDS + 1), True, False),
+    ],
+)
+def test_a_state_stands_only_while_it_is_fresh_and_its_process_runs(
+    tmp_path: Path, age: float, runs: bool, live: bool
+) -> None:
+    clock = _Clock()
+    state = DaemonState(tmp_path, clock=clock)
+    state.set(CONNECTED)
+    state._put(state._payload())
+    clock.now += age
+
+    read = local_state.read(tmp_path, clock=clock, runs=lambda _pid: runs)
+
+    assert read is not None and read.phase == CONNECTED
+    assert read.live is live
+    assert read.connected is live
+    assert (local_state.describe(read, now=clock.now) == "Not running.") is not live
+
+
+def test_a_last_word_is_not_live_and_still_says_why(tmp_path: Path) -> None:
+    state = DaemonState(tmp_path)
+    state.set(CONNECTED, signed_in=True)
+    state.close("signed_out")
+
+    read = local_state.read(tmp_path)
+
+    assert read is not None and (read.phase, read.why, read.live) == (STOPPED, "signed_out", False)
+    assert local_state.describe(read) == "Not signed in."
+
+
+@pytest.mark.parametrize(
+    "content",
+    [None, b"", b"not json", b"[]", b'{"v": 2, "phase": "connected"}', b'{"v": 1}'],
+    ids=["none", "empty", "text", "a list", "a later format", "no fields"],
+)
+def test_a_file_that_is_no_state_reads_as_none(tmp_path: Path, content: bytes | None) -> None:
+    if content is not None:
+        (tmp_path / "status.json").write_bytes(content)
+
+    assert local_state.read(tmp_path) is None
+
+
+def test_the_file_holds_only_what_is_listed(tmp_path: Path) -> None:
+    state = DaemonState(tmp_path, computer_use=True)
+    state.set(CONNECTING, why="retrying", signed_in=True)
+    state.work_started()
+    state.work_ended()
+    state._put(state._payload())
+
+    assert set(_written(tmp_path)) == {
+        "v",
+        "pid",
+        "written_at",
+        "phase",
+        "since",
+        "why",
+        "signed_in",
+        "computer_use",
+        "busy",
+        "last_work_at",
+    }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a file there keeps its folder's ACL")
+def test_the_state_is_its_owners_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    os.umask(previous := os.umask(0))
+    assert previous & 0o077 != 0o077, "the test means a umask that would leave it readable"
+    config = _config(tmp_path)
+
+    state = DaemonState.open(config)
+    local_state.pause(state.where)
+    state.close("stopped")
+
+    assert stat.S_IMODE(state.where.stat().st_mode) == 0o700
+    for name in ("status.json", "paused", "lock"):
+        assert stat.S_IMODE((state.where / name).stat().st_mode) == 0o600, name
+
+
+def test_the_computer_is_in_use_for_a_while_after_a_chats_last_request(tmp_path: Path) -> None:
+    clock = _Clock()
+    state = DaemonState(tmp_path, clock=clock)
+    state.set(CONNECTED)
+
+    def in_use() -> bool:
+        state._put(state._payload())
+        read = local_state.read(tmp_path, clock=clock, runs=lambda _pid: True)
+        assert read is not None
+        return read.in_use(clock.now)
+
+    assert not in_use()
+    state.work_started()
+    state.work_started()
+    assert in_use()
+    state.work_ended()
+    assert in_use()
+    state.work_ended()
+    clock.now += local_state.IN_USE_SECONDS - 1
+    assert in_use()
+    clock.now += 2
+    assert not in_use()
+
+
+@pytest.mark.asyncio
+async def test_the_file_is_written_when_something_changed_or_the_heartbeat_is_due(
+    tmp_path: Path,
+) -> None:
+    clock = _Clock()
+    state = DaemonState(tmp_path, clock=clock)
+
+    await state.tick()
+    first = _written(tmp_path)["written_at"]
+    clock.now += local_state.HEARTBEAT_SECONDS / 2
+    await state.tick()
+    assert _written(tmp_path)["written_at"] == first
+
+    state.set(CONNECTING)
+    await state.tick()
+    changed = _written(tmp_path)
+    assert (changed["phase"], changed["written_at"]) == (CONNECTING, clock.now)
+
+    clock.now += local_state.HEARTBEAT_SECONDS
+    await state.tick()
+    assert _written(tmp_path)["written_at"] == clock.now
+
+
+def test_a_process_that_ended_is_told_from_one_that_runs() -> None:
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait()
+
+    assert local_state.process_runs(os.getpid())
+    assert not local_state.process_runs(ended.pid)
+    assert not local_state.process_runs(0)
+
+
+# ── One daemon for a deployment ──────────────────────────────────────────────
+
+
+def test_a_second_daemon_for_the_deployment_does_not_start(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    first = DaemonState.open(config)
+    try:
+        first.set(CONNECTED)
+        first._put(first._payload())
+
+        with pytest.raises(AlreadyRunning) as refused:
+            DaemonState.open(_config(tmp_path, audit_log_path=tmp_path / "another.log"))
+
+        assert refused.value.pid == os.getpid()
+        # The one that runs keeps its state.
+        assert _written(first.where)["phase"] == CONNECTED
+    finally:
+        first.close("stopped")
+
+    again = DaemonState.open(config)
+    again.close("stopped")
+
+
+def test_another_deployment_has_a_daemon_and_a_state_of_its_own(tmp_path: Path) -> None:
+    hosted = DaemonState.open(_config(tmp_path))
+    try:
+        other = DaemonState.open(_config(tmp_path, platform_url="https://autogpt.example.test"))
+        other.close("stopped")
+    finally:
+        hosted.close("stopped")
+
+    assert other.where != hosted.where
+    # However the same deployment is spelled.
+    assert local_state.folder(_config(tmp_path)) == local_state.folder(
+        _config(tmp_path, platform_url="HTTPS://Backend.AGPT.co:443/")
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("supervisor", "status"), [(None, 78), ("launchd", 0)])
+async def test_start_leaves_the_deployments_connection_to_the_daemon_that_has_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    supervisor: str | None,
+    status: int,
+) -> None:
+    """Two daemons for one computer each ended the other's connection in
+    turn. The second now stops with a status no supervisor restarts."""
+    started: list[bool] = []
+    monkeypatch.setattr(daemon_module, "ShimDaemon", lambda **_kwargs: started.append(True))
+    if supervisor:
+        monkeypatch.setenv("AUTOGPT_SHIM_SUPERVISOR", supervisor)
+    config = _config(tmp_path)
+    first = DaemonState.open(config)
+    try:
+        first.set(CONNECTED)
+        first._put(first._payload())
+
+        assert await cli._cmd_start(config) == status
+
+        assert not started
+        assert _written(first.where)["phase"] == CONNECTED
+        assert f"(process {os.getpid()})" in capsys.readouterr().err
+    finally:
+        first.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_session_is_no_second_daemon_for_the_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[object] = []
+
+    class Runs:
+        def __init__(self, **kwargs: object) -> None:
+            given.append(kwargs["local_state"])
+
+        async def run(self) -> None:
+            return None
+
+    monkeypatch.setattr(daemon_module, "ShimDaemon", Runs)
+    monkeypatch.setattr("autogpt_local_executor.auth.KeychainTokenStore", lambda _config: object())
+    machine = DaemonState.open(_config(tmp_path))
+    try:
+        assert await cli._cmd_start(_config(tmp_path, session_id="session-1")) == 0
+    finally:
+        machine.close("stopped")
+
+    assert given == [None]
+
+
+# ── The daemon's own account of its connection ───────────────────────────────
+
+
+class _Socket:
+    """The platform's end of a connection: it answers HELLO, then carries
+    nothing until either side closes it."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+        self.closed = asyncio.Event()
+        self.close_code: int | None = None
+
+    async def send(self, raw: str) -> None:
+        self.sent.append(raw)
+
+    async def recv(self) -> str:
+        return dump_message(
+            HelloAckMessage(
+                id=json.loads(self.sent[0])["id"],
+                ts=now_ts(),
+                payload=HelloAckPayload(
+                    session_id=None,
+                    connection_id="connection-1",
+                    granted_capabilities=["files", "directory_browse"],
+                ),
+            )
+        )
+
+    def __aiter__(self) -> _Socket:
+        return self
+
+    async def __anext__(self) -> str:
+        await self.closed.wait()
+        if self.close_code is not None:
+            raise websockets.exceptions.ConnectionClosed(
+                rcvd=Close(code=self.close_code, reason=""), sent=None
+            )
+        raise StopAsyncIteration
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed.set()
+
+    def drop(self, code: int | None = None) -> None:
+        """The platform's side closes it, with a close code or without."""
+        self.close_code = code
+        self.closed.set()
+
+
+class _Platform:
+    """Stands in for the connection to the platform: every connect is a
+    socket of its own, kept here."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.sockets: list[_Socket] = []
+        platform = self
+
+        class Connect:
+            def __init__(self, _url: str, **_options: Any) -> None:
+                pass
+
+            async def __aenter__(self) -> _Socket:
+                platform.sockets.append(_Socket())
+                return platform.sockets[-1]
+
+            async def __aexit__(self, *_error: object) -> None:
+                return None
+
+        monkeypatch.setattr(daemon_module, "CredentialBoundConnect", Connect)
+
+    async def connected(self, times: int) -> _Socket:
+        await _until(lambda: len(self.sockets) >= times, f"connection {times}")
+        return self.sockets[times - 1]
+
+
+class _SignedIn:
+    async def get_access_token(self) -> str:
+        return TOKEN
+
+
+class _Machine:
+    """A machine's daemon with a local state, run as `start` runs it."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.config = _config(tmp_path)
+        self.state = DaemonState.open(self.config)
+        self.where = self.state.where
+        audit = AuditWriter(self.config.audit_log_path, b"a" * 32, machine_id="machine-1")
+        self.daemon = ShimDaemon(
+            self.config, token_store=_SignedIn(), audit=audit, local_state=self.state
+        )
+        monkeypatch.setattr(self.daemon, "_backoff_delay", lambda _attempt: 0.01)
+        self.task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self.daemon.run())
+
+    async def says(self, phase: str, why: str | None = None) -> State:
+        def said() -> bool:
+            read = local_state.read(self.where)
+            return read is not None and (read.phase, read.why) == (phase, why)
+
+        await _until(said, f"the state {phase} ({why})")
+        read = local_state.read(self.where)
+        assert read is not None
+        return read
+
+    async def stop(self) -> None:
+        assert self.task is not None
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+        await self.daemon.stop()
+        self.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_the_daemon_says_where_its_connection_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    assert _written(machine.where)["phase"] == STARTING
+    machine.start()
+    try:
+        first = await platform.connected(1)
+        connected = await machine.says(CONNECTED)
+        assert connected.live and connected.signed_in is True
+        assert connected.pid == os.getpid()
+
+        # The platform drops it: not connected, and why, until it is again.
+        monkeypatch.setattr(
+            machine.daemon, "_backoff_delay", lambda _attempt: 3600 if len(platform.sockets) else 0
+        )
+        first.drop(1011)
+        retrying = await machine.says(CONNECTING, "retrying")
+        assert local_state.describe(retrying) == "Can't reach AutoGPT right now. Trying again."
+    finally:
+        await machine.stop()
+
+    last = local_state.read(machine.where)
+    assert last is not None and (last.phase, last.why, last.live) == (STOPPED, "stopped", False)
+    # Nothing of the sign-in, of a folder or of a chat is in it.
+    held = (machine.where / "status.json").read_text(encoding="utf-8")
+    for secret in (TOKEN, "a-folder-of-the-persons", "machine-1", "connection-1"):
+        assert secret not in held
+
+
+@pytest.mark.asyncio
+async def test_a_pause_closes_the_connection_and_a_resume_makes_one_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    chats_stopped: list[bool] = []
+    stop_chats = machine.daemon._shutdown_children
+
+    async def shutdown_children() -> None:
+        chats_stopped.append(machine.daemon._paused)
+        await stop_chats()
+
+    monkeypatch.setattr(machine.daemon, "_shutdown_children", shutdown_children)
+
+    def no_delay(_attempt: int) -> float:
+        raise AssertionError("a pause is no failed connect to wait after")
+
+    monkeypatch.setattr(machine.daemon, "_backoff_delay", no_delay)
+    machine.start()
+    try:
+        first = await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        local_state.pause(machine.where)
+        paused = await machine.says(PAUSED)
+        await asyncio.wait_for(first.closed.wait(), timeout=30)
+        assert paused.live and not paused.connected
+        assert True in chats_stopped
+        assert local_state.describe(paused) == "Paused."
+        # It stays so: no connection is made while the pause stands.
+        for _tick in range(20):
+            await asyncio.sleep(0.01)
+        assert len(platform.sockets) == 1
+
+        local_state.resume(machine.where)
+        second = await platform.connected(2)
+        await machine.says(CONNECTED)
+        assert not second.closed.is_set()
+    finally:
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_pause_outlasts_the_daemon_and_whatever_asked_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paused, then stopped and started again, twice: no connection is made
+    until the pause is taken away, by a program that never saw it set."""
+    platform = _Platform(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "pause"])
+    monkeypatch.setattr(cli, "_build_config", lambda _args: _config(tmp_path))
+    cli.main()
+
+    for _restart in range(2):
+        machine = _Machine(tmp_path, monkeypatch)
+        machine.start()
+        try:
+            started_paused = await machine.says(PAUSED)
+            assert started_paused.live
+            for _tick in range(20):
+                await asyncio.sleep(0.01)
+            assert platform.sockets == []
+        finally:
+            await machine.stop()
+        assert local_state.is_paused(machine.where)
+
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.start()
+    try:
+        await machine.says(PAUSED)
+        monkeypatch.setattr(sys, "argv", ["autogpt-shim", "resume"])
+        cli.main()
+        await platform.connected(1)
+        await machine.says(CONNECTED)
+    finally:
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_being_made_when_the_pause_comes_is_closed_unused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.daemon._paused = True
+    socket = _Socket()
+
+    await machine.daemon._run_session(socket)
+
+    assert socket.sent == [] and machine.daemon._ws is None
+    machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_stop_asked_of_the_daemon_ends_it_as_its_signal_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows has no signal a daemon can end cleanly on, so the tray
+    program asks through the daemon's own folder. `start` handles the
+    cancel as it does SIGTERM's."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.start()
+    try:
+        await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        # Asked of another process: not this daemon's to take.
+        local_state.ask_to_stop(machine.where, os.getpid() + 1)
+        for _tick in range(20):
+            await asyncio.sleep(0.01)
+        assert machine.task is not None and not machine.task.done()
+        assert (machine.where / "stop").exists()
+
+        local_state.ask_to_stop(machine.where, os.getpid())
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(machine.task, timeout=30)
+        assert not (machine.where / "stop").exists()
+    finally:
+        await machine.stop()
+
+
+def test_a_stop_asked_of_an_earlier_daemon_is_not_the_next_ones(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    local_state.ask_to_stop(local_state.folder(config), os.getpid())
+
+    state = DaemonState.open(config)
+    state.close("stopped")
+
+    assert not (state.where / "stop").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "why"), [("another_shim_connected", "replaced"), ("user_revoked", "revoked")]
+)
+async def test_a_revoked_connection_ends_with_its_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, why: str
+) -> None:
+    machine = _Machine(tmp_path, monkeypatch)
+    try:
+        await machine.daemon._handle_session_revoked(
+            _Socket(),
+            SessionRevokedMessage(
+                id="revoked", ts=now_ts(), payload=SessionRevokedPayload(reason=reason)
+            ),
+        )
+
+        assert machine.daemon.ended_why == why
+    finally:
+        machine.state.close(why)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "why"), [(4426, "outdated"), (4427, "replaced"), (4428, "revoked")]
+)
+async def test_a_fatal_close_ends_start_with_its_reason_as_the_last_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, why: str
+) -> None:
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.start()
+    assert machine.task is not None
+    try:
+        (await platform.connected(1)).drop(code)
+        await asyncio.wait_for(machine.task, timeout=30)
+        assert machine.daemon.ended_why == why
+    finally:
+        await machine.stop()
+
+
+class _Ends:
+    """A daemon for `start` to run, which ends as told."""
+
+    ended_why: str | None = None
+    error: BaseException | None = None
+
+    def __init__(self, **_kwargs: object) -> None:
+        pass
+
+    async def run(self) -> None:
+        if self.error is not None:
+            raise self.error
+
+    async def stop(self) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "ended_why", "status", "why"),
+    [
+        (DaemonAuthenticationError("no credentials"), None, 77, "signed_out"),
+        (DaemonPreflightError("the keychain is locked", transient=True), None, 75, "waiting"),
+        (DaemonPreflightError("a preview is on", permanent=True), None, 78, "setting"),
+        (asyncio.CancelledError(), None, 0, "stopped"),
+        (None, "replaced", 0, "replaced"),
+        (None, None, 0, "ended"),
+    ],
+)
+async def test_starts_last_word_says_why_it_stopped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException | None,
+    ended_why: str | None,
+    status: int,
+    why: str,
+) -> None:
+    monkeypatch.setattr(_Ends, "error", error)
+    monkeypatch.setattr(_Ends, "ended_why", ended_why)
+    monkeypatch.setattr(daemon_module, "ShimDaemon", _Ends)
+    monkeypatch.setattr("autogpt_local_executor.auth.KeychainTokenStore", lambda _config: object())
+    config = _config(tmp_path)
+
+    assert await cli._cmd_start(config) == status
+
+    last = local_state.read(local_state.folder(config))
+    assert last is not None and (last.phase, last.why, last.live) == (STOPPED, why, False)
+    # And the lock is let go: the next start is no second daemon.
+    DaemonState.open(config).close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_crashes_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_Ends, "error", RuntimeError("a bug"))
+    monkeypatch.setattr(daemon_module, "ShimDaemon", _Ends)
+    monkeypatch.setattr("autogpt_local_executor.auth.KeychainTokenStore", lambda _config: object())
+    config = _config(tmp_path)
+
+    with pytest.raises(RuntimeError):
+        await cli._cmd_start(config)
+
+    last = local_state.read(local_state.folder(config))
+    assert last is not None and last.why == "crashed"
+    assert local_state.describe(last) == "Stopped unexpectedly. The logs say why."
+
+
+# ── A chat using the computer ────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_chats_request_is_the_computer_in_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.state.set(CONNECTED)
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    binding = RootBinding(
+        session_id="session-1",
+        allowed_root=tmp_path,
+        fingerprint="0" * 64,
+        revision=1,
+        root_grant="grant",
+    )
+    seen: list[bool] = []
+
+    async def in_use() -> bool:
+        await machine.state.tick()
+        read = local_state.read(machine.where)
+        assert read is not None
+        return read.in_use(time.time())
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        seen.append(await in_use())
+        return make_ack(msg.id)
+
+    try:
+        await machine.daemon._start_child_session(binding)
+        chat = machine.daemon._child_sessions["session-1"].daemon
+        chat._semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(chat, "_handle", handle)
+        assert not await in_use()
+
+        await chat._dispatch(
+            _Socket(),
+            FileStatMessage(id="stat", ts=now_ts(), payload=FileStatPayload(path="a")),
+        )
+
+        assert seen == [True]
+        assert machine.state._working == 0
+        # The machine's own requests (a folder being chosen) are no chat's.
+        assert machine.daemon._chat_work is None
+    finally:
+        await machine.daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+# ── The command line ─────────────────────────────────────────────────────────
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config: ShimConfig,
+    *arguments: str,
+) -> str:
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", *arguments])
+    monkeypatch.setattr(cli, "_build_config", lambda _args: config)
+    capsys.readouterr()
+    cli.main()
+    return capsys.readouterr().out
+
+
+def test_status_says_whether_the_computer_is_connected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path, enable_computer_use=True)
+    where = local_state.folder(config)
+
+    assert "This computer: Not running." in _run(monkeypatch, capsys, config, "status")
+    # Asking makes nothing.
+    assert not where.exists()
+
+    state = DaemonState.open(config)
+    try:
+        state.set(CONNECTED, signed_in=True)
+        state.work_started()
+        state._put(state._payload())
+        said = _run(monkeypatch, capsys, config, "status")
+        assert "This computer: A chat is using this computer." in said
+        assert "Signed in: yes" in said and "Computer use: on" in said
+    finally:
+        state.close("signed_out")
+
+    said = _run(monkeypatch, capsys, config, "status")
+    assert "This computer: Not signed in." in said
+
+
+def test_pause_and_resume_are_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    where = local_state.folder(config)
+
+    assert "Paused." in _run(monkeypatch, capsys, config, "pause")
+    assert local_state.is_paused(where)
+    assert "no connection is made until" in _run(monkeypatch, capsys, config, "status")
+
+    assert "Resumed." in _run(monkeypatch, capsys, config, "resume")
+    assert not local_state.is_paused(where)
+    # Resuming what isn't paused is no error.
+    _run(monkeypatch, capsys, config, "resume")

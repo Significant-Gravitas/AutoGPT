@@ -4,7 +4,9 @@ CLI entry point — `autogpt-shim <command>`
 Commands:
     auth       Run the OAuth flow to authenticate with the AutoGPT platform
     start      Start the shim daemon (foreground)
-    status     Show connection status
+    status     Show whether this computer is connected, and the configuration
+    pause      Close the connection, and make none until `resume`
+    resume     Connect again after `pause`
     revoke     Revoke OAuth tokens and disconnect
     install    Register the shim as a per-user autostart entry
     uninstall  Stop the autostart service and remove its entry
@@ -71,6 +73,8 @@ def main() -> None:
             sys.exit(exit_code)
     elif args.command == "status":
         _cmd_status(config, args)
+    elif args.command in ("pause", "resume"):
+        _cmd_pause(config, paused=args.command == "pause")
     elif args.command == "revoke":
         exit_code = asyncio.run(_cmd_revoke(config))
         if exit_code:
@@ -194,7 +198,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "`install` writes uses this, since Task Scheduler doesn't restart a program "
         "that exited; launchd and systemd do it themselves.",
     )
-    sub.add_parser("status", help="Show the configuration and autostart status")
+    sub.add_parser(
+        "status",
+        help="Show whether this computer is connected, the configuration and autostart",
+    )
+    sub.add_parser(
+        "pause",
+        help="Close this computer's connection and its chats, and make none, now or after "
+        "a restart, until `resume`. The daemon keeps running.",
+    )
+    sub.add_parser("resume", help="Connect again after `pause`")
     sub.add_parser("revoke", help="Revoke tokens and disconnect")
     sub.add_parser(
         "doctor",
@@ -346,6 +359,7 @@ def _cmd_auth(config) -> int:
 
 
 async def _cmd_start(config) -> int:
+    from . import local_state
     from .auth import KeychainTokenStore
     from .daemon import (
         DaemonAuthenticationError,
@@ -355,6 +369,10 @@ async def _cmd_start(config) -> int:
     )
 
     daemon = None
+    # What this computer's other programs read of the machine's connection
+    # (local_state), and the reason its last word gives for the stop.
+    state = None
+    why = "crashed"
     # systemd and launchd stop the service with SIGTERM, whose default action
     # ends the process at once: no stop, no SHIM_STOP record, and a running
     # command's process group left behind. Cancel this task instead, as
@@ -369,6 +387,14 @@ async def _cmd_start(config) -> int:
         except (NotImplementedError, RuntimeError, ValueError):
             pass
     try:
+        if not (config.session_id and config.session_id.strip()):
+            # The machine's own connection, of which the platform lets one
+            # stand: a second daemon for it would end the first one's, and
+            # be ended by its next start in turn.
+            try:
+                state = local_state.DaemonState.open(config)
+            except local_state.AlreadyRunning as exc:
+                return _already_running(exc.pid)
         # The shim's own ID for this computer, unless the person set one: the
         # first start makes the value it is derived from (machine_identity).
         # Of all the commands, only this one does.
@@ -383,10 +409,14 @@ async def _cmd_start(config) -> int:
         if config.enable_hardware:
             print("Note: enable_hardware has no effect yet; no hardware access is offered.")
         print("Press Ctrl+C to stop.\n")
-        daemon = ShimDaemon(config=config, token_store=KeychainTokenStore(config))
+        daemon = ShimDaemon(
+            config=config, token_store=KeychainTokenStore(config), local_state=state
+        )
         await daemon.run()
+        why = getattr(daemon, "ended_why", None) or "ended"
     except DaemonPreflightError as exc:
         print(f"Preflight failed: {exc}", file=sys.stderr, flush=True)
+        why = "waiting" if exc.transient else "setting"
         if exc.transient:
             # It can clear on its own (audit storage that is full or not
             # mounted yet, a keychain still locked): 75 (EX_TEMPFAIL), which
@@ -405,6 +435,7 @@ async def _cmd_start(config) -> int:
         return 78
     except DaemonAuthenticationError as exc:
         print(f"Authentication failed: {exc}", file=sys.stderr, flush=True)
+        why = "signed_out"
         if os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
             # The LaunchAgent's KeepAlive restarts any non-zero exit, so 77
             # would retry the rejected credentials every few seconds. Signing
@@ -415,17 +446,49 @@ async def _cmd_start(config) -> int:
     except (KeyboardInterrupt, asyncio.CancelledError):
         # On Ctrl+C, asyncio.run cancels this task; KeyboardInterrupt only
         # reaches code that runs outside the event loop.
+        why = "stopped"
         if daemon is not None:
             await daemon.stop()
         print("\nShim stopped.")
     finally:
         if sigterm_handled:
             loop.remove_signal_handler(signal.SIGTERM)
+        if state is not None:
+            state.close(why)
     return 0
 
 
+def _already_running(pid: int | None) -> int:
+    """Say that this deployment's daemon runs already, and give the exit
+    status no supervisor starts the shim again after: 78, as for a setting
+    (supervise.STOP_CODES, the systemd unit), and 0 under the LaunchAgent,
+    which restarts any other."""
+    process = f" (process {pid})" if pid else ""
+    print(
+        f"This computer's connection to AutoGPT is already kept by another "
+        f"`autogpt-shim start`{process}, or by the tray program. Not starting a second "
+        "one: the platform keeps one connection for each computer.",
+        file=sys.stderr,
+        flush=True,
+    )
+    if os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
+        _print_launchagent_stopped("Stop the other one")
+        return 0
+    return 78
+
+
 def _cmd_status(config, args) -> None:
-    print("This shows the configuration; your service manager reports whether the daemon runs.")
+    from . import local_state
+
+    where = local_state.folder(config)
+    state = local_state.read(where)
+    print(f"This computer: {local_state.describe(state)}")
+    if state is not None and (state.live or state.phase == local_state.STOPPED):
+        if state.signed_in is not None:
+            print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
+        print(f"  Computer use: {'on' if state.computer_use else 'off'}")
+    if local_state.is_paused(where):
+        print("  Paused: no connection is made until `autogpt-shim resume`.")
     print(f"Configured platform: {config.platform_url}")
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
@@ -434,6 +497,23 @@ def _cmd_status(config, args) -> None:
         print("Mode: persistent machine control; allowed roots are selected per chat")
     print()
     _print_autostart_status()
+
+
+def _cmd_pause(config, *, paused: bool) -> None:
+    """`pause` and `resume`: a file the daemon looks for (local_state), so
+    either works on a daemon whatever started it, and with none running."""
+    from . import local_state
+
+    where = local_state.folder(config)
+    if paused:
+        local_state.pause(where)
+        print(
+            "Paused. This computer keeps no connection to AutoGPT, now or after a "
+            "restart, until `autogpt-shim resume`."
+        )
+    else:
+        local_state.resume(where)
+        print("Resumed. A running `autogpt-shim start` connects again within a few seconds.")
 
 
 async def _cmd_revoke(config) -> int:

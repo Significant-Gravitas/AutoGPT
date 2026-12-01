@@ -1,0 +1,441 @@
+"""What the daemon says of itself on this computer, and what another
+program here may ask of it: to pause, and to stop.
+
+The platform learns the daemon's state over the connection (STATUS). A
+program on the same computer had no way to: `autogpt-shim status` printed
+the configuration, and nothing could show whether the computer was
+connected, or that a chat was using it. `status` and the tray program read
+it here.
+
+It is a small file, `status.json`, which the daemon replaces in one step
+when something changes and every HEARTBEAT_SECONDS besides. A file and not
+a socket: nothing listens, so there is nothing to connect to or to keep
+other accounts out of beyond the file's own mode; a reader needs no
+protocol; and the daemon's last word outlasts it, which is how a reader
+learns why it stopped. `_payload` is all the file holds: no token, no
+folder, nothing of a chat.
+
+A reader tells a live state from a stale one (read). A daemon's last word
+is `stopped`. A state of any other phase counts only while it is younger
+than STALE_SECONDS and the process that wrote it still runs: a daemon that
+died without a last word, or hangs, stops writing, and the reader says
+that it isn't running, whatever phase the file names.
+
+The files are in a folder of the deployment's own inside the shim's own
+folder (folder). The platform keeps one connection for each computer, and
+the daemon holds a lock there for as long as it runs (DaemonState.open):
+a second daemon for the same deployment is told the first one's process
+and doesn't start. Without the lock both connected in turn, and the
+platform ended the earlier one each time.
+
+Pause is a file as well (`paused`), so it outlasts the daemon and the
+program that asked. A paused daemon keeps running with no connection and
+no chats, and looks at the file every TICK_SECONDS: taking the file away
+connects it again, whatever started it (a terminal, a service manager, the
+tray program), and none of them has to know how to start a daemon that
+had exited. `stop` names the process that is asked to end, for Windows,
+which has no signal a daemon could end cleanly on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Any
+
+from .audit import _fallback_path
+from .auth import _lock_without_waiting, _unlock
+from .config import ShimConfig, _canonical_endpoint
+from .fsops import temporary_sibling
+
+logger = logging.getLogger(__name__)
+
+STATE_VERSION = 1
+# How often the daemon looks for a pause or a stop, and writes a change.
+TICK_SECONDS = 1.0
+# How often it writes with nothing changed, and how old a reader lets the
+# file be: three writes missed.
+HEARTBEAT_SECONDS = 3.0
+STALE_SECONDS = 10.0
+# How long after a chat's last request the computer still counts as in
+# use. A chat's work is many short requests, and a sign that went out
+# between two of them would flicker.
+IN_USE_SECONDS = 10.0
+
+STARTING = "starting"
+CONNECTING = "connecting"
+CONNECTED = "connected"
+PAUSED = "paused"
+STOPPED = "stopped"
+
+# Why the daemon isn't connected, by the word the file carries, in a
+# sentence a person reads: `status` prints it and the tray program shows
+# it, so none of them names a part of the program.
+WHY: dict[str, str] = {
+    "retrying": "Can't reach AutoGPT right now. Trying again.",
+    "waiting": "Waiting for this computer to be ready. Trying again.",
+    "signed_out": "Not signed in.",
+    "setting": "A setting or a missing part keeps AutoGPT from starting. The logs say which.",
+    "replaced": "Another copy of AutoGPT connected as this computer.",
+    "revoked": "AutoGPT ended this computer's connection. Sign in again to reconnect.",
+    "outdated": "This version doesn't match AutoGPT's. Install the newest one.",
+    "ended": "AutoGPT closed the connection. The logs say why.",
+    "stopped": "Stopped.",
+    "crashed": "Stopped unexpectedly. The logs say why.",
+}
+NOT_RUNNING = "Not running."
+
+
+def folder(config: ShimConfig) -> Path:
+    """Where the state of the daemon for `config`'s deployment is kept:
+    `state/<a name made from the address it connects to>` in the shim's own
+    folder (AUTOGPT_SHIM_FALLBACK_DIR, by default ~/.autogpt-local-executor),
+    whatever config file and audit log the daemon was started with."""
+    address = _canonical_endpoint(config.derived_ws_url.rstrip("/"))
+    name = hashlib.sha256(address.encode()).hexdigest()[:16]
+    return _fallback_path().parent / "state" / name
+
+
+@dataclass(frozen=True)
+class State:
+    """What the daemon last wrote, and whether it still stands (`live`)."""
+
+    phase: str
+    since: float
+    why: str | None
+    signed_in: bool | None
+    computer_use: bool
+    busy: bool
+    last_work_at: float | None
+    pid: int
+    written_at: float
+    live: bool
+
+    @property
+    def connected(self) -> bool:
+        return self.live and self.phase == CONNECTED
+
+    def in_use(self, now: float) -> bool:
+        """Whether a chat is using this computer: a request of one is being
+        handled, or one was within IN_USE_SECONDS."""
+        if not self.connected:
+            return False
+        recent = self.last_work_at is not None and 0 <= now - self.last_work_at < IN_USE_SECONDS
+        return self.busy or recent
+
+
+def describe(state: State | None, now: float | None = None) -> str:
+    """The daemon's state in a sentence a person reads."""
+    now = time.time() if now is None else now
+    if state is None or (not state.live and state.phase != STOPPED):
+        return NOT_RUNNING
+    if state.phase == STOPPED:
+        return WHY.get(state.why or "", WHY["ended"])
+    if state.phase == PAUSED:
+        return "Paused."
+    if state.phase == CONNECTED:
+        if state.in_use(now):
+            return "A chat is using this computer."
+        return f"Connected since {time.strftime('%H:%M', time.localtime(state.since))}."
+    if state.phase == CONNECTING and state.why:
+        return WHY.get(state.why, WHY["retrying"])
+    return "Connecting." if state.phase == CONNECTING else "Starting."
+
+
+def read(
+    where: Path,
+    *,
+    clock: Callable[[], float] = time.time,
+    runs: Callable[[int], bool] | None = None,
+) -> State | None:
+    """The state in `where`, or None when there is none that can be read.
+
+    `live` says whether to believe it: written within STALE_SECONDS (by this
+    computer's clock either way, so a clock set back doesn't make an old
+    file young) by a process that still runs. A daemon's last word
+    (`stopped`) is never live, and is still what happened."""
+    try:
+        held = json.loads((where / "status.json").read_bytes())
+        if held.get("v") != STATE_VERSION:
+            return None
+        pid, written_at = int(held["pid"]), float(held["written_at"])
+        last = held.get("last_work_at")
+        fresh = abs(clock() - written_at) <= STALE_SECONDS
+        return State(
+            phase=str(held["phase"]),
+            since=float(held["since"]),
+            why=None if held.get("why") is None else str(held["why"]),
+            signed_in=held.get("signed_in") if isinstance(held.get("signed_in"), bool) else None,
+            computer_use=held.get("computer_use") is True,
+            busy=held.get("busy") is True,
+            last_work_at=None if last is None else float(last),
+            pid=pid,
+            written_at=written_at,
+            live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
+        )
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        # None yet, one being replaced this moment (Windows), or not a state.
+        return None
+
+
+def process_runs(pid: int) -> bool:
+    """Whether process `pid` exists. True when that can't be told: the
+    file's age is then what a reader goes by."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        # Not os.kill: on Windows that ends the process it is given.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, wintypes.LPDWORD]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        query_limited, still_active, access_denied = 0x1000, 259, 5
+        handle = kernel32.OpenProcess(query_limited, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == access_denied
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def is_paused(where: Path) -> bool:
+    return (where / "paused").exists()
+
+
+def pause(where: Path) -> None:
+    """Pause the daemon for this folder's deployment, now and at every
+    start, until `resume`."""
+    _write(where / "paused", b"")
+
+
+def resume(where: Path) -> None:
+    (where / "paused").unlink(missing_ok=True)
+
+
+def ask_to_stop(where: Path, pid: int) -> None:
+    """Ask the daemon that is process `pid` to stop as it does for its
+    service manager's signal. Another process doesn't take it for itself."""
+    _write(where / "stop", str(pid).encode("ascii"))
+
+
+def _write(path: Path, data: bytes) -> None:
+    """Put `data` at `path` in one step, in a file only its owner reads, in
+    a folder only its owner opens."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = temporary_sibling(path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        with os.fdopen(os.open(temp, flags, 0o600), "wb") as file:
+            file.write(data)
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+class AlreadyRunning(Exception):
+    """A daemon for this deployment runs already. `pid` is its process,
+    when its state says."""
+
+    def __init__(self, pid: int | None) -> None:
+        super().__init__(pid)
+        self.pid = pid
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What the daemon found asked of it at a tick."""
+
+    paused: bool
+    stop: bool
+
+
+class DaemonState:
+    """The running daemon's side: it holds the deployment's lock, keeps the
+    state, and writes it when it changed or a heartbeat is due (tick).
+
+    Everything but the file work runs on the daemon's event loop. A hung
+    loop therefore stops the writes, which is what a reader notices."""
+
+    def __init__(
+        self,
+        where: Path,
+        *,
+        computer_use: bool = False,
+        clock: Callable[[], float] = time.time,
+        lock: IO[bytes] | None = None,
+    ) -> None:
+        self.where = where
+        self._clock = clock
+        self._lock = lock
+        self._pid = os.getpid()
+        self._fields: dict[str, Any] = {
+            "phase": STARTING,
+            "since": clock(),
+            "why": None,
+            "signed_in": None,
+            "computer_use": computer_use,
+            "last_work_at": None,
+        }
+        self._working = 0
+        self._changed = True
+        self._written_at = 0.0
+
+    @classmethod
+    def open(cls, config: ShimConfig) -> DaemonState:
+        """Take the lock of `config`'s deployment and say `starting`.
+        AlreadyRunning when another daemon holds the lock."""
+        where = folder(config)
+        where.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+        opened = os.fdopen(os.open(where / "lock", flags, 0o600), "r+b")
+        lock: IO[bytes] | None = opened
+        try:
+            free = _lock_without_waiting(opened)
+        except OSError as exc:
+            # A folder that takes no locks (some network homes): the daemon
+            # runs as it did before there was one.
+            logger.warning("Could not lock %s (%s); not checking for a second daemon", where, exc)
+            free, lock = True, None
+        if lock is None or not free:
+            opened.close()
+        if not free:
+            running = read(where)
+            raise AlreadyRunning(running.pid if running is not None and running.live else None)
+        # A stop that was asked of a daemon before this one.
+        (where / "stop").unlink(missing_ok=True)
+        state = cls(where, computer_use=config.enable_computer_use, lock=lock)
+        state._put(state._payload())
+        return state
+
+    def set(
+        self,
+        phase: str | None = None,
+        *,
+        why: str | None = None,
+        signed_in: bool | None = None,
+    ) -> None:
+        """Move to `phase`, for the reason `why` or for none, and note
+        whether the computer is signed in when that is known."""
+        fields = self._fields
+        if signed_in is not None and fields["signed_in"] != signed_in:
+            fields["signed_in"] = signed_in
+            self._changed = True
+        if phase is None or (fields["phase"], fields["why"]) == (phase, why):
+            return
+        if fields["phase"] != phase:
+            fields["since"] = self._clock()
+        fields["phase"], fields["why"] = phase, why
+        self._changed = True
+
+    def work_started(self) -> None:
+        """A chat's request is being handled."""
+        self._working += 1
+        self._changed = self._changed or self._working == 1
+
+    def work_ended(self) -> None:
+        self._working = max(self._working - 1, 0)
+        self._fields["last_work_at"] = self._clock()
+        self._changed = self._changed or self._working == 0
+
+    async def tick(self) -> Asked:
+        """Write the state if it changed or a heartbeat is due, and say
+        what is asked of the daemon. The file work is done in a thread: a
+        home folder that stalls holds the heartbeat, not the daemon."""
+        due = self._changed or self._clock() - self._written_at >= HEARTBEAT_SECONDS
+        payload = self._payload() if due else None
+        self._changed = False
+        return await asyncio.to_thread(self._look, payload)
+
+    def _look(self, payload: bytes | None) -> Asked:
+        if payload is not None:
+            self._put(payload)
+        stop = False
+        with contextlib.suppress(OSError, ValueError):
+            stop = int((self.where / "stop").read_bytes()) == self._pid
+            if stop:
+                (self.where / "stop").unlink(missing_ok=True)
+        return Asked(paused=is_paused(self.where), stop=stop)
+
+    def close(self, why: str) -> None:
+        """The daemon's last word, and the lock let go."""
+        self.set(STOPPED, why=why)
+        self._working = 0
+        self._put(self._payload())
+        lock, self._lock = self._lock, None
+        if lock is not None:
+            with contextlib.suppress(OSError):
+                _unlock(lock)
+            lock.close()
+
+    def _payload(self) -> bytes:
+        now = self._clock()
+        held = {
+            "v": STATE_VERSION,
+            "pid": self._pid,
+            "written_at": now,
+            "busy": self._working > 0,
+            **self._fields,
+        }
+        self._written_at = now
+        return json.dumps(held, sort_keys=True).encode("utf-8")
+
+    def _put(self, payload: bytes) -> None:
+        try:
+            _write(self.where / "status.json", payload)
+        except OSError as exc:
+            # A reader had it open (Windows), or the disk is full: the next
+            # tick writes again, and a reader goes by the file's age.
+            logger.debug("Could not write the local state: %s", exc)
+            self._changed = True
+
+
+__all__ = [
+    "CONNECTED",
+    "CONNECTING",
+    "HEARTBEAT_SECONDS",
+    "IN_USE_SECONDS",
+    "NOT_RUNNING",
+    "PAUSED",
+    "STALE_SECONDS",
+    "STARTING",
+    "STOPPED",
+    "TICK_SECONDS",
+    "WHY",
+    "AlreadyRunning",
+    "Asked",
+    "DaemonState",
+    "State",
+    "ask_to_stop",
+    "describe",
+    "folder",
+    "is_paused",
+    "pause",
+    "process_runs",
+    "read",
+    "resume",
+]
