@@ -15,10 +15,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from backend.copilot.optimize_blocks import _RATE_LIMIT_DELAY, _optimize_descriptions
 
 
-def _make_client_response(text: str) -> MagicMock:
+def _make_client_response(text: str, finish_reason: str = "stop") -> MagicMock:
     """Build a minimal mock that looks like an OpenAI ChatCompletion response."""
     choice = MagicMock()
     choice.message.content = text
+    choice.finish_reason = finish_reason
     response = MagicMock()
     response.choices = [choice]
     return response
@@ -58,6 +59,31 @@ class TestOptimizeDescriptions:
         # gpt-6-luna is a reasoning model: OpenAI answers 400 to ``max_tokens``.
         assert "max_tokens" not in call_kwargs
         assert call_kwargs["max_completion_tokens"] == 150
+        # Its reasoning counts against those 150 tokens: ask for the least.
+        assert call_kwargs["reasoning_effort"] == "none"
+
+    async def test_does_not_save_a_truncated_description(self):
+        client = MagicMock()
+        client.chat.completions.create = AsyncMock(
+            side_effect=[
+                _make_client_response("Fetches the weather for a", "length"),
+                _make_client_response("Adds two numbers."),
+            ]
+        )
+        blocks = [
+            {"id": "b1", "name": "WeatherBlock", "description": "Gets weather."},
+            {"id": "b2", "name": "AddBlock", "description": "Adds numbers."},
+        ]
+
+        with (
+            patch(
+                "backend.copilot.optimize_blocks.get_openai_client", return_value=client
+            ),
+            patch("backend.copilot.optimize_blocks.sleep", new_callable=AsyncMock),
+        ):
+            result = await _optimize_descriptions(blocks)
+
+        assert result == {"b2": "Adds two numbers."}
 
     async def test_skips_block_on_exception(self):
         client = MagicMock()

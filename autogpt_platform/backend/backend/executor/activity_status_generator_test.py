@@ -502,6 +502,9 @@ class TestGenerateActivityStatusForExecution:
             assert call_kwargs["model"] == "openai/gpt-6-luna"
             assert call_kwargs["response_format"] == {"type": "json_object"}
             assert call_kwargs["extra_body"] == {"usage": {"include": True}}
+            # gpt-6-luna reasons inside max_tokens: ask for its least effort.
+            assert call_kwargs["reasoning_effort"] == "none"
+            assert call_kwargs["max_tokens"] == 150
 
     @pytest.mark.asyncio
     async def test_generate_status_persists_platform_cost(

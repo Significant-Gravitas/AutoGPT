@@ -23,6 +23,7 @@ from backend.data.platform_cost import PlatformCostEntry, usd_to_microdollars
 from backend.executor.cost_tracking import schedule_platform_cost_log
 from backend.util.clients import get_openai_client, openrouter_helper_cost_provider
 from backend.util.exceptions import ExecutionFailureReason
+from backend.util.llm.providers import small_call_openai_reasoning
 from backend.util.truncate import truncate
 
 if TYPE_CHECKING:
@@ -434,6 +435,15 @@ async def generate_activity_status_for_execution(
             # defensive ``dict(...)`` ``baseline/service.py`` already uses.
             extra_body = dict(_OPENROUTER_INCLUDE_USAGE_COST)
 
+        # gpt-6-luna reasons inside ``max_tokens``: ask for its least effort so
+        # the JSON is not cut short. Other models are sent as before.
+        reasoning, max_tokens = small_call_openai_reasoning(
+            or_model.removeprefix("openai/"), _MAX_OUTPUT_TOKENS
+        )
+        reasoning_kwargs: dict[str, Any] = {}
+        if reasoning and (effort := reasoning.get("effort")):
+            reasoning_kwargs["reasoning_effort"] = effort
+
         # Track the most recent attempt's usage so we can persist cost even
         # when every retry fails — the API calls were billed regardless of
         # whether parsing succeeded.
@@ -445,9 +455,10 @@ async def generate_activity_status_for_execution(
                 response = await client.chat.completions.create(
                     model=or_model,
                     messages=messages,
-                    max_tokens=_MAX_OUTPUT_TOKENS,
+                    max_tokens=max_tokens,
                     response_format={"type": "json_object"},
                     extra_body=extra_body,
+                    **reasoning_kwargs,
                 )
                 last_usage = response.usage
                 if not response.choices:

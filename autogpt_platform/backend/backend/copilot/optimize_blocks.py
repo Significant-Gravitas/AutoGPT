@@ -8,9 +8,11 @@ generation.
 import asyncio
 import logging
 from asyncio import sleep
+from typing import Any
 
 from backend.blocks import get_blocks
 from backend.util.clients import get_database_manager_client, get_openai_client
+from backend.util.llm.providers import small_call_openai_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,13 @@ async def _optimize_descriptions(blocks: list[dict[str, str]]) -> dict[str, str]
         )
         return {}
 
+    # gpt-6-luna reasons inside its completion allowance: ask for its least
+    # effort so the 150 tokens go to the description.
+    reasoning, max_tokens = small_call_openai_reasoning(_MODEL, _MAX_DESCRIPTION_TOKENS)
+    reasoning_kwargs: dict[str, Any] = {}
+    if reasoning and (effort := reasoning.get("effort")):
+        reasoning_kwargs["reasoning_effort"] = effort
+
     results: dict[str, str] = {}
     for block in blocks:
         block_id = block["id"]
@@ -55,10 +64,18 @@ async def _optimize_descriptions(blocks: list[dict[str, str]]) -> dict[str, str]
                         "content": f"Block name: {block_name}\nDescription: {description}",
                     },
                 ],
-                max_completion_tokens=_MAX_DESCRIPTION_TOKENS,
+                max_completion_tokens=max_tokens,
+                **reasoning_kwargs,
             )
-            optimized = (response.choices[0].message.content or "").strip()
-            if optimized:
+            choice = response.choices[0]
+            optimized = (choice.message.content or "").strip()
+            if choice.finish_reason != "stop":
+                logger.warning(
+                    "Discarding description for %s: finish_reason=%s",
+                    block_name,
+                    choice.finish_reason,
+                )
+            elif optimized:
                 results[block_id] = optimized
                 logger.debug("Optimized description for %s", block_name)
             else:
