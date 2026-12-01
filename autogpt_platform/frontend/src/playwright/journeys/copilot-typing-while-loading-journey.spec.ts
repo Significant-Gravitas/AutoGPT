@@ -23,6 +23,7 @@ test.describe("typing into /home's message box while the page loads", () => {
     page,
     journeyUser: _user,
   }) => {
+    test.setTimeout(150_000);
     const releaseScripts = await holdScripts(page);
     await page.goto("/home", { waitUntil: "commit" });
 

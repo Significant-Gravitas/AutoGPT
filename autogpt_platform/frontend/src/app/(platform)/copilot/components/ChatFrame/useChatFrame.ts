@@ -17,6 +17,9 @@ import {
   FRAME_HYDRATED_ATTRIBUTE,
 } from "./frameScript";
 
+// How long a press outlives a pointerup that brings no click.
+const PRESS_RELEASE_GRACE_MS = 500;
+
 export function useChatFrame(
   hasSession: boolean,
   onUnmount?: (snapshot: FrameSnapshot | null) => void,
@@ -109,7 +112,7 @@ function watchFrameBusy(
         isPressed = false;
         onChange(isComposing);
       },
-      event.type === "pointerup" ? 500 : 0,
+      event.type === "pointerup" ? PRESS_RELEASE_GRACE_MS : 0,
     );
   }
 

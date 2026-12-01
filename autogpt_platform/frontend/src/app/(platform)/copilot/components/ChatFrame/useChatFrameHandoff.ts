@@ -53,8 +53,7 @@ export function useChatFrameHandoff(
   const streamRuntime = useFlagStatus(Flag.COPILOT_STREAM_RUNTIME);
   // Only a report made after the flag answered comes from the chat body that
   // stays; reporters report again when it does.
-  const isChatLoaded =
-    chatLoad.isLoaded && chatLoad.flagReady === streamRuntime.ready;
+  const isChatLoaded = chatLoad.isLoaded && chatLoad.flagReady;
   const isReady =
     isChatMounted &&
     (isChatLoaded || isPastWaitingLimit || (hasTimedOut && !isChatWaiting)) &&
