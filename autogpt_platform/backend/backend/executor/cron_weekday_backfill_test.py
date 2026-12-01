@@ -333,9 +333,7 @@ def test_a_legacy_job_the_scheduler_saves_after_the_repair_is_not_reported_repai
         (loaded,) = store.get_due_jobs(due)
 
         def _scheduler_saves_what_it_loaded():
-            loaded._modify(
-                next_run_time=loaded.trigger.get_next_fire_time(due, due)
-            )
+            loaded._modify(next_run_time=loaded.trigger.get_next_fire_time(due, due))
             store.update_job(loaded)
 
         with _after_the_write(_scheduler_saves_what_it_loaded):
