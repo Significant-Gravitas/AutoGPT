@@ -67,6 +67,7 @@ from .handlers import (
     LocalLLMHandler,
     RecordingHandler,
 )
+from .local_state import CONNECTED, CONNECTING, PAUSED, TICK_SECONDS, Asked, DaemonState
 from .protocol import (
     MAX_WEBSOCKET_MESSAGE_BYTES,
     ActivateSessionMessage,
@@ -156,6 +157,13 @@ _CLOSE_CODE_LABELS: dict[int, str] = {
     WS_CLOSE_SESSION_TAKEN_OVER: "SESSION_TAKEN_OVER",
     WS_CLOSE_SESSION_REVOKED: "SESSION_REVOKED",
     WS_CLOSE_PLATFORM_SHUTDOWN: "PLATFORM_SHUTDOWN",
+}
+# Why a fatal close ended the connection, as local_state.WHY words it for
+# the person at this computer.
+_ENDED_WHY: dict[int, str] = {
+    WS_CLOSE_PROTOCOL_VERSION_MISMATCH: "outdated",
+    WS_CLOSE_SESSION_TAKEN_OVER: "replaced",
+    WS_CLOSE_SESSION_REVOKED: "revoked",
 }
 
 
@@ -341,6 +349,12 @@ class KeychainUnavailableError(RuntimeError):
 
 class DaemonAuthenticationError(RuntimeError):
     """Terminal WebSocket authentication or session-authorization failure."""
+
+
+class NoSignInError(DaemonAuthenticationError):
+    """No sign-in is kept for this deployment: there was nothing for the
+    platform to refuse, which is another thing to tell a person than that
+    the sign-in they made was not accepted."""
 
 
 class KeychainNotUpError(DaemonPreflightError):
@@ -555,6 +569,7 @@ class ShimDaemon:
         machine_work_semaphore: MachineSlots | asyncio.Semaphore | None = None,
         computer_use_lock: asyncio.Lock | None = None,
         folder_checks: FolderChecks | None = None,
+        local_state: DaemonState | None = None,
     ) -> None:
         self.config = config
         # Before anything that carries it: the audit writer, the grants, the
@@ -658,6 +673,29 @@ class ShimDaemon:
         if not isinstance(audit_key, bytes):
             audit_key = secrets.token_bytes(32)
         self._root_grants = RootGrantSigner(audit_key, self.machine_id)
+        # What this computer's other programs are told of the machine's
+        # connection, and ask of it (local_state): the daemon `start` runs
+        # is given one, and its chats' sessions none. They tell the
+        # machine's of their work instead (_start_child_session).
+        self._local_state = local_state
+        self._chat_work: DaemonState | None = None
+        # Paused through the local state: no connection, and no chats.
+        self._paused = False
+        # For a chat's session, the machine's daemon that started it. A
+        # chat has no pause of its own: it goes by the machine's, from the
+        # moment that is on until the machine's daemon has stopped it.
+        self._machine_daemon: ShimDaemon | None = None
+        self._resumed = asyncio.Event()
+        self._stop_asked = False
+        # Set when a pause comes or goes, which cuts a wait to reconnect short.
+        self._pause_changed = asyncio.Event()
+        # Whether the run is ending: a stop was taken, or its clean-up began.
+        self._ending = False
+        # The closing of the connection and the chats that a pause started.
+        self._pausing: asyncio.Future[None] | None = None
+        self._run_task: asyncio.Task[Any] | None = None
+        # Why the connection ended for good, as local_state.WHY words it.
+        self.ended_why: str | None = None
 
     @staticmethod
     def _build_audit_writer(config: ShimConfig) -> AuditWriter:
@@ -707,6 +745,105 @@ class ShimDaemon:
 
     async def run(self) -> None:
         """Connect → handshake → pump messages, retrying only transient failures."""
+        state = self._local_state
+        if state is None:
+            await self._run()
+            return
+        self._run_task = asyncio.current_task()
+        # Before anything connects: a daemon started while paused makes no
+        # connection at all.
+        await self._do_as_asked(state, await state.tick())
+        keeping = asyncio.create_task(self._keep_local_state(state))
+        try:
+            await self._run()
+        finally:
+            ending = [keeping] if self._pausing is None else [keeping, self._pausing]
+            for task in ending:
+                task.cancel()
+            await asyncio.gather(*ending, return_exceptions=True)
+
+    async def _keep_local_state(self, state: DaemonState) -> None:
+        """Write the machine's state when it changes and on its heartbeat,
+        and do what this computer's other programs ask through it."""
+        while True:
+            await asyncio.sleep(TICK_SECONDS)
+            try:
+                await self._do_as_asked(state, await state.tick())
+            except Exception:
+                logger.warning("Keeping the local state failed; trying again", exc_info=True)
+
+    async def _do_as_asked(self, state: DaemonState, asked: Asked) -> None:
+        """A stop ends `start` as its service manager's signal does. A
+        pause closes the connection and the chats, and none is made until
+        the pause is taken away: the daemon keeps running meanwhile, so
+        that whatever started it needn't start it again."""
+        if (
+            asked.stop
+            and self._run_task is not None
+            and not self._ending
+            and not self._run_task.cancelling()
+        ):
+            # Once: a stop asked for again, or one that comes while the run
+            # is ending for another reason, would cancel its clean-up (the
+            # chats' stop, the audit log's last record) part way. A run a
+            # signal has cancelled is ending too, before it says so: its
+            # session is still letting its requests end.
+            self._ending = True
+            self._run_task.cancel()
+        if asked.paused == self._paused:
+            return
+        self._paused = asked.paused
+        self._pause_changed.set()
+        if not asked.paused:
+            logger.info("Resumed: connecting again")
+            state.set(CONNECTING)
+            self._resumed.set()
+            return
+        logger.info("Paused: no connection is kept until it is resumed")
+        self._resumed.clear()
+        state.set(PAUSED)
+        # In a task of its own: stopping a chat waits for its requests to
+        # end, for seconds, and the state's heartbeat is this task's.
+        self._pausing = asyncio.ensure_future(self._close_for_a_pause())
+        self._pausing.add_done_callback(_retrieve_outcome)
+
+    async def _close_for_a_pause(self) -> None:
+        """Close the machine's connection, which ends its requests, and
+        then the chats. No chat starts once the pause is on
+        (_start_child_session), so an activation that was under way when
+        it came leaves none behind either."""
+        await _close_quietly(self._ws)
+        if self._paused:
+            # Still paused: resumed while the connection closed, the chats
+            # there are by now may be new ones, and the new connection's
+            # start has stopped the earlier ones itself.
+            await self._shutdown_children()
+
+    async def _wait_to_reconnect(self, delay: float) -> bool:
+        """Wait `delay` before the next connect. A pause or a resume ends
+        the wait, and is said by the answer: a computer that was resumed
+        connects now, not when a delay from before the pause runs out. One
+        that came while the session before this wait was still closing
+        counts as well: it is forgotten when the next session starts
+        (_run), not here."""
+        if self._local_state is None:
+            await asyncio.sleep(delay)
+            return False
+        try:
+            async with asyncio.timeout(delay):
+                await self._pause_changed.wait()
+        except TimeoutError:
+            return False
+        return True
+
+    def _report(self, phase: str | None = None, **said: Any) -> None:
+        """Tell this computer's other programs where the machine's
+        connection stands. Not while paused: what a connection does as it
+        closes isn't the state then."""
+        if self._local_state is not None and not (self._paused and phase is not None):
+            self._local_state.set(phase, **said)
+
+    async def _run(self) -> None:
         try:
             # Fail closed on incomplete preview capabilities and missing OS
             # permissions before opening the WebSocket.
@@ -743,9 +880,22 @@ class ShimDaemon:
             raise
         self._running = True
         attempt = 0
+        self._report(CONNECTING)
         try:
             while self._running:
                 self._session_up_at = None
+                if self._paused:
+                    # Until the pause is taken away, or the daemon is told
+                    # to stop, which wakes this as well: whichever it was,
+                    # the loop is not gone round again without a wait.
+                    await self._resumed.wait()
+                    attempt = 0
+                    if self._stop_asked:
+                        break
+                    continue
+                # From here on a pause or a resume is news for the wait
+                # that follows this session (_wait_to_reconnect).
+                self._pause_changed.clear()
                 try:
                     await self._session()
                 except asyncio.CancelledError:
@@ -774,6 +924,7 @@ class ShimDaemon:
                         exc.hint,
                     )
                     self._disable_reconnect = True
+                    self.ended_why = "outdated"
                     break
                 except Exception as exc:
                     if self._disable_reconnect:
@@ -784,10 +935,18 @@ class ShimDaemon:
                         break
                     if not self._running:
                         break
+                    if self._paused:
+                        # Closed to pause, which is no failed connect.
+                        continue
                     if self._session_was_stable():
                         # The drop ended a working session, not a run of failed
                         # connects, so reconnect promptly.
                         attempt = 0
+                    if not self._pause_changed.is_set():
+                        # Not after a resume that came while this session was
+                        # closing: the next connect is made at once, and "can't
+                        # reach AutoGPT" is not what is happening.
+                        self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     logger.warning(
                         "Disconnected (%s). Reconnecting in %.1fs (attempt %d)",
@@ -795,24 +954,30 @@ class ShimDaemon:
                         delay,
                         attempt + 1,
                     )
-                    await asyncio.sleep(delay)
-                    attempt += 1
+                    attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
                 else:
                     if not self._running or self._disable_reconnect:
                         break
+                    if self._paused:
+                        continue
                     # A clean close (1000, 1001) counts as any other: one right
                     # after HELLO_ACK is a failed connect, and the delay grows.
                     if self._session_was_stable():
                         attempt = 0
+                    if not self._pause_changed.is_set():
+                        # Not after a resume that came while this session was
+                        # closing: the next connect is made at once, and "can't
+                        # reach AutoGPT" is not what is happening.
+                        self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     logger.warning(
                         "Connection closed cleanly. Reconnecting in %.1fs (attempt %d)",
                         delay,
                         attempt + 1,
                     )
-                    await asyncio.sleep(delay)
-                    attempt += 1
+                    attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
         finally:
+            self._ending = True
             if self._control_mode:
                 await self._shutdown_children()
             await self._command_handler.close()
@@ -822,6 +987,11 @@ class ShimDaemon:
 
     async def stop(self) -> None:
         self._running = False
+        # A paused run waits for this, and then finds that it is to stop:
+        # also one told so before it had begun to wait, which makes itself
+        # running again as it starts.
+        self._stop_asked = True
+        self._resumed.set()
         if self._control_mode:
             await self._shutdown_children()
         if self._ws is not None:
@@ -884,10 +1054,11 @@ class ShimDaemon:
         token = await self._get_access_token(refresh_on_fail=False)
         self._ensure_credential_scope()
         if not token:
-            raise DaemonAuthenticationError(
+            raise NoSignInError(
                 "No credentials for this deployment. Run `autogpt-shim auth` "
                 "with the same deployment configuration before starting."
             )
+        self._report(signed_in=True)
         headers = self._auth_headers(token)
         try:
             async with CredentialBoundConnect(
@@ -942,6 +1113,9 @@ class ShimDaemon:
                 raise
 
     async def _run_session(self, ws) -> None:
+        if self._paused:
+            # Paused while this connection was being made: it is closed unused.
+            return
         self._ws = ws
         self._session_started_at = now_ts()
         if self._control_mode and self._directory_browser is not None:
@@ -969,6 +1143,7 @@ class ShimDaemon:
                 disconnect_reason = f"handshake_failed: {exc.__class__.__name__}"
                 raise
             self._session_up_at = asyncio.get_running_loop().time()
+            self._report(CONNECTED)
             # Start the periodic STATUS ticker AFTER handshake — we want
             # max_concurrent from HELLO_ACK before announcing capacity.
             self._status_task = asyncio.create_task(self._status_ticker(ws))
@@ -996,6 +1171,7 @@ class ShimDaemon:
                         label,
                     )
                     self._disable_reconnect = True
+                    self.ended_why = self.ended_why or _ENDED_WHY.get(code or -1)
                     # As for a SESSION_REVOKED frame: the session's requests
                     # and the machine's chats stop now, not once the record
                     # below is written.
@@ -1573,6 +1749,30 @@ class ShimDaemon:
             # We somehow got a request before HELLO_ACK; be defensive.
             self._semaphore = asyncio.Semaphore(self.config.max_concurrent)
 
+        if self._paused or (self._machine_daemon is not None and self._machine_daemon._paused):
+            # Paused, and this connection not closed yet (_close_for_a_pause
+            # is closing the machine's, and stops the chats after it): this
+            # computer's own state already says paused, and a request served
+            # now, a folder listing for the folder chooser or a chat's write
+            # to a file, would be work done by a computer that says it does
+            # none. Nothing ran, and the answer says so, as for a request
+            # that meets a reconnect. A chat's session has no pause of its
+            # own and goes by the machine's.
+            logger.info("Refused %s: this computer is paused", type(msg).__name__)
+            response = make_error(
+                msg.id,
+                ErrorCode.SHIM_OVERLOADED,
+                "This computer is paused; nothing runs on it until it is resumed.",
+                details={"reason": "paused"},
+            )
+            response.pending_capacity = 0
+            try:
+                await self._send_frame(ws, response)
+            except Exception:
+                # The connection is on its way out, which is the answer too.
+                logger.debug("The refusal of a paused computer was not sent", exc_info=True)
+            return
+
         if self._detaching or self._reconnecting or self._machine_reconnecting:
             # Being detached for idleness, or reconnecting to say HELLO again:
             # a request started now would be cut off by the stop. Nothing ran,
@@ -1622,6 +1822,8 @@ class ShimDaemon:
         # must not go out.
         self._revoked_ws = ws
         self._disable_reconnect = True
+        taken_over = msg.payload.reason == "another_shim_connected"
+        self.ended_why = "replaced" if taken_over else "revoked"
         # Nor may the revoked session's work go on: stop what is running and
         # what is queued behind it, and the machine's chats with it. A side
         # effect already running in a thread can't be stopped and may never
@@ -1873,6 +2075,10 @@ class ShimDaemon:
             asyncio.get_running_loop().time() if received_at is None else received_at
         )
         generation = self._dispatch_generation
+        # A chat's request, for this computer's own sign that one is using it.
+        chat_work = self._chat_work
+        if chat_work is not None:
+            chat_work.work_started()
 
         def counted() -> bool:
             """Whether this request still counts in the session's
@@ -1953,6 +2159,8 @@ class ShimDaemon:
                 if in_flight_owed:
                     self._in_flight -= 1
                 self._pending_requests = max(self._pending_requests - 1, 0)
+            if chat_work is not None:
+                chat_work.work_ended()
 
         if response is None:
             return
@@ -2559,6 +2767,10 @@ class ShimDaemon:
 
     async def _start_child_session(self, binding: RootBinding) -> None:
         async with self._children_lock:
+            if self._paused:
+                # An activation that was under way when the pause came: the
+                # chats were stopped, or are being, and this one would run on.
+                raise RuntimeError("This computer is paused; no chat is started on it")
             live_count = sum(not child.task.done() for child in self._child_sessions.values())
             if live_count >= MAX_ACTIVE_CHILD_SESSIONS:
                 raise RuntimeError("Active local-executor session limit reached")
@@ -2583,6 +2795,8 @@ class ShimDaemon:
             )
             self._command_handler.share_with(child._command_handler)
             self._computer_handler.share_with(child._computer_handler)
+            child._chat_work = self._local_state
+            child._machine_daemon = self
             child._local_llm_handler._inflight_lock = self._local_llm_handler._inflight_lock
             task = asyncio.create_task(child.run(), name=f"local-executor-{binding.session_id}")
             active = _ActiveChild(daemon=child, task=task)

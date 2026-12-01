@@ -300,6 +300,14 @@ autogpt-shim auth
 # the platform's new-chat flow lets you browse and select a folder per chat.
 autogpt-shim start
 
+# Whether this computer is connected right now, and if not, why.
+autogpt-shim status
+
+# Close the connection and its chats, and make none until `resume`, across
+# restarts. The daemon keeps running, so `resume` needs nothing started.
+autogpt-shim pause
+autogpt-shim resume
+
 # High-risk capabilities are explicit start-command opt-ins:
 autogpt-shim start --enable-shell
 
