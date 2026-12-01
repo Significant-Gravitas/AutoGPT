@@ -761,15 +761,19 @@ class ShimDaemon:
         # Before anything connects: a daemon started while paused makes no
         # connection at all.
         asked = await state.tick()
+        # A stop is taken by the look that sees it, and seen once: one that
+        # an earlier look took must not be lost to a later look's answer.
+        stop = asked.stop
         for _look in range(FIRST_LOOKS):
-            if state.pause_known:
+            if state.pause_known or stop:
                 break
             # The folder couldn't be looked in (a network home that isn't
             # up yet). A computer that was paused before a restart mustn't
             # connect because of that: look again, for a few seconds.
             await asyncio.sleep(TICK_SECONDS)
             asked = await state.tick()
-        await self._do_as_asked(state, asked)
+            stop = stop or asked.stop
+        await self._do_as_asked(state, Asked(paused=asked.paused, stop=stop))
         keeping = asyncio.create_task(self._keep_local_state(state))
         try:
             await self._run()

@@ -1656,6 +1656,59 @@ async def test_a_paused_daemon_whose_first_look_cant_tell_does_not_connect(
         await machine.stop()
 
 
+@pytest.mark.asyncio
+async def test_a_stop_taken_by_a_first_look_that_couldnt_tell_is_not_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon that can't tell whether it is paused looks again before it
+    connects. A stop is seen by one look only, and the one the first look
+    took was dropped for the answer of a later one: the daemon went on."""
+    _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    monkeypatch.setattr(daemon_module, "TICK_SECONDS", 0.01)
+    look = Path.stat
+    stalls = True
+
+    def a_folder_that_isnt_up_yet(self: Path, **how: Any) -> os.stat_result:
+        if stalls and self.name == "paused":
+            raise OSError(5, "Input/output error")
+        return look(self, **how)
+
+    looks = 0
+    tick = machine.state.tick
+
+    async def a_stop_at_the_first_look() -> Asked:
+        nonlocal looks, stalls
+        looks += 1
+        if looks == 1:
+            local_state.ask_to_stop(machine.where, os.getpid())
+        if looks == 3:
+            stalls = False
+        return await tick()
+
+    went_by: list[Asked] = []
+    do_as_asked = machine.daemon._do_as_asked
+
+    async def what_it_went_by(state: DaemonState, asked: Asked) -> None:
+        went_by.append(asked)
+        await do_as_asked(state, asked)
+
+    monkeypatch.setattr(Path, "stat", a_folder_that_isnt_up_yet)
+    monkeypatch.setattr(machine.state, "tick", a_stop_at_the_first_look)
+    monkeypatch.setattr(machine.daemon, "_do_as_asked", what_it_went_by)
+    machine.start()
+    assert machine.task is not None
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(machine.task, timeout=30)
+
+        # Taken at the first look, and gone by at once: no more looks.
+        assert went_by[0].stop is True
+        assert looks == 1
+    finally:
+        await machine.stop()
+
+
 def test_status_says_when_a_daemon_runs_for_another_address(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
