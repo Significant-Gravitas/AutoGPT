@@ -358,9 +358,20 @@ macOS has no app yet.
   ([A second run for a release](#a-second-run-for-a-release)).
 
 `scripts/check_windows_setup.py` opens Setup on the Windows build machine,
-in that machine's own account, after every build. It installs, reads and
-answers the first start's dialog, and has five looks for an update fail
-quietly. It then updates the app from folders laid out as releases are:
+in that machine's own account, after every build. It installs, and holds
+what is then on the computer to the build in two steps:
+
+- every file Setup installed is the package's byte for byte: the app's
+  folder, and the updater and the starter beside it;
+- every file of the package is the build's, byte for byte as the `.zip`
+  holds it. Where the pack step was told how to sign
+  ([Signing](#signing-not-set-up-yet)), that leaves out the programs and
+  libraries the packer signs, which are no longer the `.zip`'s bytes: each
+  of those must carry a signature Windows calls valid, and so must Setup.
+
+It reads and answers the first start's dialog, and has five looks for an
+update fail quietly. It then updates the app from folders laid out as
+releases are:
 
 - to the next version, once the app's own daemon, asked, says that
   nothing is using the computer;
@@ -449,6 +460,27 @@ has all of it).
   workflow's own condition out for each kind of run. A signing service
   that needs a sign-in step in the job needs that step added to the
   workflow as well.
+
+  With a setting made, the check of Setup changes with it, by itself. The
+  pack step writes down which of the packer's signing options it was
+  given (their names, in `build/windows-setup/signing-options.json`, and
+  never what a setting holds), and the check reads that. It then holds
+  every `.exe`, `.dll` and `.node` of the package, the updater and the
+  starter among them, and Setup itself, to a signature Windows calls
+  valid, where without a setting it holds them to the build's bytes. Every
+  other file is still the build's byte for byte, and what Setup installs
+  is the package's byte for byte either way. So a signature the build
+  machine does not accept (a certificate made for a trial, a root it does
+  not have) stops the release there. The later versions the check makes
+  to update to are never signed.
+
+  That part of the check has never been run: there is no certificate.
+  Tests hold it with stand-ins for the files and for Windows' answers. At
+  every build Windows is asked about two programs of the build, cua-driver's,
+  which carries its maker's signature, and the tray program, which
+  carries none, so the question and the reading of its answer are run for
+  real. The first release with a setting made is the first time the rest
+  is.
 
   That condition is a line of the workflow, and a pull request made from
   a branch of this repository runs its own copy of the workflow, which it

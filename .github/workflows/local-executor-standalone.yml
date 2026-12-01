@@ -215,6 +215,11 @@ jobs:
       # account: it installs the app, the app says it is here, updates
       # itself from folders laid out as releases are, and is removed
       # through Windows' own list of apps. The account is left as it was.
+      #
+      # It is given none of the signing settings. Whether the step above
+      # was told to sign it reads from the folder that step worked in, and
+      # then holds the files the packer signs to a valid signature, where
+      # otherwise it holds them to the build's bytes.
       - name: Install, update and remove the app with Setup (Windows)
         if: runner.os == 'Windows'
         env:
