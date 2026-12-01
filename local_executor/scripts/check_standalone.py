@@ -666,12 +666,22 @@ def check_their_driver_is_left_alone(
         f"{where}: doctor runs the build's {DRIVER} "
         f"({doctor.stdout[-600:]!r} {doctor.stderr[-300:]!r})",
     )
-    # Their settings ask for telemetry; the driver says what it goes by.
-    telemetry = [line for line in lines if f"{DRIVER} telemetry" in line]
-    expect(
-        len(telemetry) == 1 and "disabled via do_not_track" in telemetry[0],
-        f"{where}: the driver's telemetry is off, whatever their settings say ({telemetry})",
-    )
+    if sys.platform == "darwin":
+        # On macOS the shim's doctor doesn't run the driver's own, which
+        # removes an older cua-driver's updater there: it asks the version
+        # and says that the driver's probes were left out.
+        left_out = [line for line in lines if f"{DRIVER} probes" in line]
+        expect(
+            len(left_out) == 1 and "is not run on macOS" in left_out[0],
+            f"{where}: doctor says the driver's own doctor was not run ({left_out})",
+        )
+    else:
+        # Their settings ask for telemetry; the driver says what it goes by.
+        telemetry = [line for line in lines if f"{DRIVER} telemetry" in line]
+        expect(
+            len(telemetry) == 1 and "disabled via do_not_track" in telemetry[0],
+            f"{where}: the driver's telemetry is off, whatever their settings say ({telemetry})",
+        )
     changed = what_changed(before, kept(theirs))
     expect(not changed, f"{where}: doctor leaves theirs as it was ({changed})")
     strays = of_cua_outside(home, theirs)
