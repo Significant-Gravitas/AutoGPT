@@ -795,6 +795,29 @@ def test_the_program_runs_until_its_tray_quits_and_stops_its_daemon(program: _De
     lock.close()
 
 
+def test_computer_use_from_the_computers_settings_is_not_the_menus_to_turn_off(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon reads the config file and the environment for itself, so
+    one started without the option still runs with computer use. The entry
+    is ticked and can't be chosen, whatever the program's own setting."""
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_COMPUTER_USE", "true")
+    seen: list[View] = []
+
+    def run(tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        program.programs.daemon(1)
+        program.settled()
+        seen.append(program.view())
+
+    program.shell.run = run  # type: ignore[method-assign]
+
+    assert app.main(ARGUMENTS) == 0
+
+    [entry] = [entry for entry in seen[0].menu if entry.action is Action.COMPUTER_USE]
+    assert (entry.checked, entry.enabled) == (True, False)
+    assert not program.tray._with_computer_use
+
+
 def test_a_config_file_named_from_here_is_named_in_full_for_a_login(
     program: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -197,7 +197,8 @@ STATES: dict[str, tuple[Facts, Icon, str, dict[str, bool]]] = {
             "Sign out": True,
             # Its pause is the tray's to set as well; there is nothing to connect.
             "Pause": True,
-            "Computer use": True,
+            # What it runs with is its own: the menu can't change it.
+            "Computer use": False,
             "Open logs": True,
             "Start at login": True,
             "Quit": True,
@@ -363,6 +364,41 @@ def test_computer_use_is_ticked_when_it_is_on(
     entry = _entry(facts, Action.COMPUTER_USE)
 
     assert (entry.checked, entry.enabled) == (checked, enabled)
+
+
+@pytest.mark.parametrize("daemon_has_it", [True, False])
+@pytest.mark.parametrize("setting", [True, False])
+def test_computer_use_shows_what_a_daemon_something_else_started_runs_with(
+    setting: bool, daemon_has_it: bool
+) -> None:
+    """A daemon started at a terminal has the connection. The program's own
+    setting starts no daemon then, so choosing the entry would tick it and
+    change nothing: it shows that daemon's, and can't be chosen."""
+    facts = _facts(
+        _state(CONNECTED, computer_use=daemon_has_it), computer_use=setting, keeping=False
+    )
+    entry = _entry(facts, Action.COMPUTER_USE)
+
+    assert (entry.checked, entry.enabled) == (daemon_has_it, False)
+
+
+@pytest.mark.parametrize("setting", [True, False])
+@pytest.mark.parametrize(
+    "state",
+    [None, _state(CONNECTED, computer_use=True), _state(STOPPED, why="stopped")],
+    ids=["no daemon yet", "connected", "stopped"],
+)
+def test_computer_use_that_the_computers_settings_turn_on_cant_be_turned_off(
+    setting: bool, state: State | None
+) -> None:
+    """On in the config file as well as in the program's own setting, the
+    entry could be chosen, and the daemon started again without the option
+    ran with computer use all the same."""
+    entry = _entry(
+        _facts(state, computer_use=setting, computer_use_required=True), Action.COMPUTER_USE
+    )
+
+    assert (entry.checked, entry.enabled) == (True, False)
 
 
 @pytest.mark.parametrize(

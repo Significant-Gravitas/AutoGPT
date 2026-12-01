@@ -224,6 +224,7 @@ class Tray:
         popen: Callable[..., Any] = subprocess.Popen,
         remove_service: Callable[[], install.Uninstalled] = install.uninstall_autostart,
         clock: Callable[[], float] = time.time,
+        computer_use_required: bool = False,
     ) -> None:
         self.shell = shell
         # The daemon's state folder, and the tray program's own.
@@ -235,6 +236,10 @@ class Tray:
         # The program's own setting, kept beside the daemon's state: the
         # daemon is started with computer use when it is on.
         self._with_computer_use = _saved(where).get("computer_use") is True
+        # On in the settings the daemon reads for itself (a config file, the
+        # environment): leaving the option out when starting it turns
+        # nothing off, so the menu doesn't offer to.
+        self._computer_use_required = computer_use_required
         # Signed out from the menu: the daemon's last word predates that.
         self._signed_out = False
         self._doing: Doing | None = Doing.STARTING
@@ -310,6 +315,7 @@ class Tray:
             computer_use=self._with_computer_use,
             start_at_login=self.shell.start_at_login(),
             doing=self._doing,
+            computer_use_required=self._computer_use_required,
         )
 
     def tick(self) -> None:
@@ -557,7 +563,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("The configuration could not be loaded: %s", exc)
         shell.tell(model.NAME, local_state.WHY["setting"])
         return 78
-    tray = Tray(shell, arguments, local_state.folder(config), own=own, logs=logs)
+    tray = Tray(
+        shell,
+        arguments,
+        local_state.folder(config),
+        own=own,
+        logs=logs,
+        computer_use_required=config.enable_computer_use,
+    )
     try:
         tray.begin()
         shell.run(tray.tick, tray.choose)
