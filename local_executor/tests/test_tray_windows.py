@@ -553,15 +553,15 @@ def test_the_task_dialog_is_called_with_the_arguments_it_takes(
     thread.start()
     user32 = ctypes.WinDLL("user32")
     user32.FindWindowW.restype = ctypes.c_void_p
-    give_up = time.monotonic() + 30
-    window = None
-    while window is None and time.monotonic() < give_up and thread.is_alive():
+    give_up = time.monotonic() + 60
+    # Pressed until the dialog has closed: a press that arrives while the
+    # dialog is still being put together is not taken.
+    while thread.is_alive() and time.monotonic() < give_up:
         window = user32.FindWindowW("#32770", asked.title)
-        time.sleep(0.05)
-    if window is not None:
-        # TDM_CLICK_BUTTON, with the second button's number.
-        user32.PostMessageW(ctypes.c_void_p(window), 0x0400 + 102, 101, 0)
-    thread.join(30)
+        if window is not None:
+            # TDM_CLICK_BUTTON, with the second button's number.
+            user32.PostMessageW(ctypes.c_void_p(window), 0x0400 + 102, 101, 0)
+        thread.join(0.2)
 
     assert not thread.is_alive()
     assert answer == ["Not now"]

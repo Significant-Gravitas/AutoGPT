@@ -693,12 +693,15 @@ def check_first_start(app: App, version: str) -> None:
         )
         expect(said.get("version") == version, f"the app says it is version {version}")
         expect(len(dialogs_of(running.pid)) == 1, "one dialog, and no second window")
-        for window in dialogs_of(running.pid):
-            press(window, NOT_NOW_BUTTON)
-        expect(
-            until(lambda: not dialogs_of(running.pid) and "dialog" not in app.said(), 30),
-            "Not now closes the dialog",
-        )
+
+        def closed() -> bool:
+            # Pressed until it has closed: a press that arrives while the
+            # dialog is still being put together is not taken.
+            for window in dialogs_of(running.pid):
+                press(window, NOT_NOW_BUTTON)
+            return not dialogs_of(running.pid) and "dialog" not in app.said()
+
+        expect(until(closed, 30), "Not now closes the dialog")
         expect(
             app.settled(running.pid) and running.poll() is None,
             f"and the app runs on, in the tray ({app.said().get('tooltip')!r})",
