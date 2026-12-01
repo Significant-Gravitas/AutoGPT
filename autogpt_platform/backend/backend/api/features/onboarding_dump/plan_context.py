@@ -16,7 +16,9 @@ capped, and the conversation cut from its start, keeping its end, where the
 proposal and the agreement are.
 """
 
+import asyncio
 import logging
+import re
 from collections.abc import Iterable, Iterator, Sequence
 
 from pydantic import BaseModel, ConfigDict
@@ -43,6 +45,8 @@ PERSON = "Person"
 MAX_LINE_CHARS = 1_500
 MAX_CONVERSATION_CHARS = 12_000
 CUT_NOTE = "(the start of the conversation is left out)"
+# How long the plan's jobs wait for the interview before planning without it.
+READ_TIMEOUT_S = 2.0
 
 CONVERSATION_TAG = "interview_conversation"
 FIRST_TASK_TAG = "agreed_first_task"
@@ -106,30 +110,56 @@ def conversation_text(turns: Iterable[tuple[str, str]]) -> str:
     cleaned, each cut to :data:`MAX_LINE_CHARS`, and the whole cut to
     :data:`MAX_CONVERSATION_CHARS` by dropping lines from the start."""
     lines = [
-        f"{speaker}: {line}" for speaker, text in turns if (line := clean_line(text))
+        f"{speaker}: {line}"
+        for speaker, text in turns
+        if (line := clean_line(text, addresses=speaker != OTTO))
     ]
     return _keep_end(lines)
 
 
-def clean_line(text: str) -> str:
-    """One turn's text on one line, with no server-only tag and no angle
-    bracket left in it, at most :data:`MAX_LINE_CHARS` characters.
+def clean_line(text: str, *, addresses: bool = True) -> str:
+    """One turn's text on one line, with no server-only tag, no angle
+    bracket and neither block's name left in it, at most
+    :data:`MAX_LINE_CHARS` characters.
 
     One line, so no turn can forge a labelled line of another speaker; no
-    angle bracket, so none can close or open a block of the prompt.
+    angle bracket and no block name, so none can close or open a block of the
+    prompt, however the bracket is written. With *addresses* off, as for
+    Otto's lines, web addresses are left out too: he writes none of his own,
+    so one in his words came from a page he read.
     """
     one_line = " ".join(strip_server_injected_tags(text).split())
-    return _no_brackets(one_line)[:MAX_LINE_CHARS].strip()
+    if not addresses:
+        one_line = _no_addresses(one_line)
+    return _no_block_names(_no_brackets(one_line))[:MAX_LINE_CHARS].strip()
 
 
 def clean_task(text: object) -> str:
     """The agreed first task as the plan's prompts carry it: as stored
-    (``clean_first_task``), with no angle bracket left in it."""
-    return _no_brackets(clean_first_task(text))
+    (``clean_first_task``), with no angle bracket, block name or web address
+    left in it."""
+    task = _no_addresses(clean_first_task(text))
+    return _no_block_names(_no_brackets(task)).strip()
 
 
 def _no_brackets(text: str) -> str:
     return text.replace("<", "‹").replace(">", "›")
+
+
+_BLOCK_NAMES_RE = re.compile(f"{CONVERSATION_TAG}|{FIRST_TASK_TAG}", re.IGNORECASE)
+# A scheme or ``www.`` address, or a bare host with a letters-only ending.
+_ADDRESS_RE = re.compile(
+    r"(?:https?://|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:/\S*)?",
+    re.IGNORECASE,
+)
+
+
+def _no_block_names(text: str) -> str:
+    return _BLOCK_NAMES_RE.sub("", text)
+
+
+def _no_addresses(text: str) -> str:
+    return " ".join(_ADDRESS_RE.sub("", text).split())
 
 
 def _keep_end(lines: list[str]) -> str:
@@ -193,9 +223,11 @@ async def read_plan_context(user_id: str, recording_id: str) -> PlanContext | No
         return None
     interview_id = recording_id[len(INTERVIEW_RECORDING_PREFIX) :]
     try:
-        if db.is_call_take(recording_id):
-            return await _call_context(user_id, interview_id)
-        return await _typed_context(user_id, interview_id)
+        # The plan's jobs wait on this read, so it gets a moment and no more.
+        async with asyncio.timeout(READ_TIMEOUT_S):
+            if db.is_call_take(recording_id):
+                return await _call_context(user_id, interview_id)
+            return await _typed_context(user_id, interview_id)
     except Exception as e:  # the jobs run without it
         logger.warning(
             f"Brain dump plan: interview unreadable for user {user_id} "
@@ -216,7 +248,7 @@ async def _typed_context(user_id: str, session_id: str) -> PlanContext | None:
 
 async def _call_context(user_id: str, call_id: str) -> PlanContext | None:
     record = await locks.read_call(await get_redis_async(), call_id)
-    if record is None or record.uid != user_id:
+    if record is None or not record.uid or record.uid != user_id:
         return None
     return plan_context(
         conversation_text(call_turns(record.transcript)),
