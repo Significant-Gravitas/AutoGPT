@@ -9,6 +9,14 @@ from backend.api.features.onboarding_dump import transcription
 from backend.api.features.onboarding_dump.models import MAX_DURATION_SECS
 
 
+@pytest.fixture(autouse=True)
+def no_configured_fallback_model(mocker: MockerFixture):
+    # conftest loads .env, so a developer's BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL
+    # would otherwise add fallback attempts to the default-path tests. A test
+    # that wants a fallback patches it again on top of this.
+    mocker.patch.object(transcription, "FALLBACK_MODEL", "")
+
+
 @pytest.mark.parametrize(
     "segments, expected",
     [

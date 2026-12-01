@@ -131,6 +131,35 @@ describe("transcribe route", () => {
     expect((fetchInit.body as FormData).get("model")).toBe("gpt-transcribe");
   });
 
+  it.each([
+    ["TRANSCRIPTION_API_BASE_URL", "http://localai.local:8080/v1"],
+    ["OPENAI_API_BASE_URL", "http://localai.local:8080/v1"],
+  ])(
+    "keeps whisper-1 for a custom endpoint set with %s and no model",
+    async (variable, url) => {
+      process.env[variable] = url;
+      const fetchMock = stubOkFetch();
+
+      await POST(makeAudioRequest());
+
+      const fetchInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      expect((fetchInit.body as FormData).get("model")).toBe("whisper-1");
+    },
+  );
+
+  it("sends the configured model to OpenAI's own endpoint", async () => {
+    process.env.OPENAI_API_KEY = "openai-token";
+    process.env.TRANSCRIPTION_MODEL = "some-newer-transcribe";
+    const fetchMock = stubOkFetch();
+
+    await POST(makeAudioRequest());
+
+    const fetchInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect((fetchInit.body as FormData).get("model")).toBe(
+      "some-newer-transcribe",
+    );
+  });
+
   it("does not send the OpenAI API key to a custom transcription endpoint", async () => {
     process.env.TRANSCRIPTION_API_BASE_URL = "http://funasr.local:8000/v1";
     process.env.OPENAI_API_KEY = "openai-token-for-other-features";

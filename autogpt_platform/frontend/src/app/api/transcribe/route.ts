@@ -5,7 +5,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { UNREADABLE_RECORDING_CODE } from "./codes";
 
 const DEFAULT_TRANSCRIPTION_API_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_TRANSCRIPTION_MODEL = "gpt-transcribe";
+// OpenAI retires whisper-1 on 2027-02-26, so its own endpoint gets the new
+// model. A custom OpenAI-compatible server (LocalAI, a self-hosted install)
+// commonly serves only whisper-1, so it keeps that unless TRANSCRIPTION_MODEL
+// says otherwise.
+const DEFAULT_OPENAI_TRANSCRIPTION_MODEL = "gpt-transcribe";
+const DEFAULT_CUSTOM_ENDPOINT_TRANSCRIPTION_MODEL = "whisper-1";
 const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB - the transcription API's limit
 // The composer sends its current draft as `context`; it rides upstream as
 // the transcription `prompt` so names already on screen are spelled the
@@ -31,7 +36,13 @@ function getTranscriptionApiUrl(): string {
 }
 
 function getTranscriptionModel(): string {
-  return process.env.TRANSCRIPTION_MODEL || DEFAULT_TRANSCRIPTION_MODEL;
+  if (process.env.TRANSCRIPTION_MODEL) {
+    return process.env.TRANSCRIPTION_MODEL;
+  }
+
+  return usesDefaultOpenAIEndpoint()
+    ? DEFAULT_OPENAI_TRANSCRIPTION_MODEL
+    : DEFAULT_CUSTOM_ENDPOINT_TRANSCRIPTION_MODEL;
 }
 
 function getTranscriptionApiKey(): string | undefined {
