@@ -52,6 +52,10 @@ SCRIPTS: dict[str, tuple[str, str, int]] = {
 # need for are in it, computer use's driver among them, and what the
 # programs it starts would inherit.
 SELF_CHECK = "self-check"
+# What a build is asked next, in a home folder that holds a cua-driver of
+# the person's own (scripts/check_standalone.py): to start the driver as
+# the daemon starts it, and say what it gave it to keep its own state in.
+DRIVER_START = "driver-start"
 
 # The file a build made for a release keeps that release's tag in, beside
 # the packages (RELEASE_FILE in scripts/build_standalone.py writes it). One
@@ -155,6 +159,8 @@ def run_helper(name: str, arguments: Sequence[str]) -> int:
     error it raises ends the process as it would there."""
     if name == SELF_CHECK:
         return _self_check()
+    if name == DRIVER_START:
+        return _driver_start()
     if name not in SCRIPTS:
         print(f"autogpt-shim: no helper is named {name!r}", file=sys.stderr)
         return 2
@@ -371,6 +377,42 @@ def _driver() -> dict[str, Any]:
     return found
 
 
+def _driver_start() -> int:
+    """Start cua-driver as the daemon starts it (the bridge: `mcp --direct`
+    with the shim's policy, in the environment the shim gives it), list its
+    tools and stop it. Print what came of that, as JSON: the folders the
+    driver was given for what it keeps, and its version and how many tools
+    it offers, or why it didn't start.
+
+    scripts/check_standalone.py runs this in a home folder that holds a
+    cua-driver of the person's own, and holds that one's folder to what it
+    was. The environment is restored first, as it is before the daemon's
+    own start (main)."""
+    restore_environment_for_children()
+    import asyncio
+
+    from .computer_use import CuaDriverBridge, DriverUnavailable, offered_tools
+    from .computer_use.driver import driver_state_settings
+
+    async def start() -> dict[str, Any]:
+        bridge = CuaDriverBridge(tools=offered_tools(enable_clipboard=False))
+        try:
+            snapshot = await bridge.snapshot()
+        except DriverUnavailable as exc:
+            return {"failed": exc.message}
+        finally:
+            await bridge.close()
+        return {
+            "version": snapshot.info.version,
+            "runtime": snapshot.info.runtime,
+            "tools": len(snapshot.tools),
+        }
+
+    report = {"folders": driver_state_settings(), "started": asyncio.run(start())}
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0
+
+
 def _keychain_look() -> str:
     """What the look for a keychain from a new process answers (audit.py),
     run as the shim runs it: `up`, `none`, or what went wrong."""
@@ -417,6 +459,7 @@ def _macos_frameworks() -> list[str]:
 
 
 __all__ = [
+    "DRIVER_START",
     "HELPER_OPTION",
     "RELEASE_FILE",
     "SCRIPTS",

@@ -244,7 +244,10 @@ Two things stay after any of these, and a later install uses them again:
 
 - `~/.autogpt-local-executor/` (`%USERPROFILE%\.autogpt-local-executor\` on
   Windows), which holds the value this computer's ID is made from. With it
-  kept, the platform knows a reinstalled shim as the same computer.
+  kept, the platform knows a reinstalled shim as the same computer. Its
+  `cua-driver/` folder holds what computer use's driver keeps: the
+  profiles of the browsers it opened for an agent
+  ([COMPUTER_USE.md](docs/COMPUTER_USE.md#if-you-use-cua-driver-yourself)).
 - The audit log's key, in your system's keychain under the name
   `autogpt-local-executor`.
 
