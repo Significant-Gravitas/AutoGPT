@@ -67,6 +67,18 @@ of the Python the shim runs under (`python -m pip install` and the quoted
 names above). The commands work as they are in Windows `cmd.exe` and
 PowerShell too: both take the double quotes.
 
+The standalone download (one folder with the shim and its own Python)
+comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
+packages, so it has nothing to add: go on to the next paragraph. It has no
+environment that packages could be added to. Should the driver go missing
+from it, `doctor` and the shim's errors say to install the download again.
+
+On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
+`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
+system older than the driver's, its file and command work runs, and
+`doctor` reports that the driver doesn't.
+
 Then turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
 `autogpt-shim doctor`. Doctor reads only those: `--enable-computer-use` is a
@@ -91,7 +103,8 @@ see; without it a capture shows only the wallpaper and menu bar).
 
 The shim runs its own cua-driver, so both permissions belong to the app that
 runs the shim: the terminal you start it from, or, for the autostart service,
-the Python that runs it. It doesn't use a CuaDriver.app you may have
+the Python that runs it (`autogpt-shim` itself, for the standalone download,
+which has no Python). It doesn't use a CuaDriver.app you may have
 installed for other tools (see [CUA_DRIVER.md](CUA_DRIVER.md#how-the-driver-runs)).
 
 `autogpt-shim doctor` reports both permissions and asks macOS to show the
