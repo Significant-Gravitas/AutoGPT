@@ -80,6 +80,9 @@ class _Commands(list):
         self.state: dict[str, Any] = {
             "report": _driver_report(),
             "version": "cua-driver 0.38.0\n",
+            # What `--version` exits with, and what running it raises.
+            "version_exit": 0,
+            "version_fails": None,
         }
 
 
@@ -89,14 +92,16 @@ def driver_commands(monkeypatch: pytest.MonkeyPatch) -> _Commands:
 
     def run(argv, **kwargs):
         ran.append(list(argv[1:]))
-        if argv[1:] == ["doctor", "--json"]:
+        if argv[1:] in (["doctor", "--json"], ["--version"]):
             ran.state["env"] = kwargs.get("env")
-        stdout = ""
+        stdout, exit_code = "", 0
         if argv[1:] == ["doctor", "--json"]:
             stdout = ran.state["report"]
         elif argv[1:] == ["--version"]:
-            stdout = ran.state["version"]
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
+            if ran.state["version_fails"] is not None:
+                raise ran.state["version_fails"]
+            stdout, exit_code = ran.state["version"], ran.state["version_exit"]
+        return subprocess.CompletedProcess(argv, exit_code, stdout, "")
 
     monkeypatch.setattr(doctor.subprocess, "run", run)
     return ran
@@ -400,6 +405,72 @@ def test_a_driver_of_another_version_fails_doctor_on_macos(
     assert lines["cua-driver"][0] == "FAIL"
     assert "0.39.1" in lines["cua-driver"][1]
     assert "cua-driver start" not in lines
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("Bad CPU type in executable"),
+        subprocess.TimeoutExpired(["cua-driver", "--version"], 60),
+    ],
+    ids=["cannot-run", "no-answer"],
+)
+def test_a_driver_that_cannot_say_its_version_fails_doctor_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, failure
+) -> None:
+    """On macOS its version is all doctor asks the driver before starting
+    it. One that can't be run, or doesn't answer, is not started."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version_fails"] = failure
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert driver_commands == [["--version"]]
+    assert lines["cua-driver"][0] == "FAIL"
+    assert "--version` failed" in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
+def test_a_driver_whose_version_command_fails_is_not_started_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver
+) -> None:
+    """What a command that failed printed is not taken for a version."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version_exit"] = 1
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert lines["cua-driver"][0] == "FAIL"
+    assert "an unknown version" in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
+def test_the_drivers_version_is_asked_with_the_shims_folder(
+    tmp_path, monkeypatch, driver_commands, a_fake_driver
+) -> None:
+    """Asked its version, the driver is given the shim's folders as it is
+    for every other run, and none the person set for their own."""
+    from autogpt_local_executor.computer_use import driver
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
+    monkeypatch.setenv("CUA_DRIVER_RS_HOME", "/Users/me/.cua-driver")
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    assert driver_commands[0] == ["--version"]
+    env = driver_commands.state["env"]
+    assert {name: env[name] for name in driver.DRIVER_STATE_SETTINGS} == (
+        driver.driver_state_settings()
+    )
+    assert env["CUA_DRIVER_RS_HOME"] == str(driver.driver_state_folder())
 
 
 @pytest.mark.parametrize("plat", ["linux", "windows"])
