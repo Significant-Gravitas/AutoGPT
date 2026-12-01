@@ -31,11 +31,16 @@ export function computerMenu(machines: ExecutorMachine[]) {
       sharing.length === 1
         ? ""
         : ` · ID ${machine.machine_id.slice(0, tellingIDLength(sharing.map((item) => item.machine_id)))}`;
-    const name = `${displayName(machine)}${idSuffix}`;
+    const ownName = displayName(machine);
+    const name = `${ownName}${idSuffix}`;
     return {
       value: machine.machine_id,
       machine,
       name,
+      // The two parts of `name`: where it is cut short for room, the part
+      // that tells two computers apart is the one to keep whole.
+      ownName,
+      idNote: idSuffix.trim(),
       platform: platform.label,
       icon: platform.icon,
       label: `${shown}${idSuffix}`,

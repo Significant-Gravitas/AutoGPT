@@ -24,7 +24,7 @@ import {
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
 import { focusManager, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -375,6 +375,9 @@ describe("the Run on row on the new chat page", () => {
 
     connected = [WORKSTATION];
     await openTheMenu(user, "Laptop");
+    // The list in hand is still fresh when the menu opens, so the next
+    // check is what finds the computer gone.
+    await nextCheck();
 
     const offline = await screen.findByRole("menuitemradio", {
       name: "Laptop, offline",
@@ -471,6 +474,16 @@ describe("the Run on row on the new chat page", () => {
       "Workstation · ID 1c49dced, Windows",
       "Workstation · ID 36d78179, Windows",
     ]);
+    // What tells the two apart is an element of its own, which the row
+    // keeps whole when it cuts a long name short.
+    const first = screen.getByRole("menuitemradio", {
+      name: "Workstation · ID 1c49dced, Windows",
+    });
+    const idNote = within(first).getByText("· ID 1c49dced");
+    expect(idNote.className).toContain("shrink-0");
+    expect(within(first).getByText("Workstation").className).toContain(
+      "truncate",
+    );
     expect(
       screen.getByText(/^Some of your computers have the same name\./),
     ).toBeDefined();

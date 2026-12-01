@@ -81,12 +81,23 @@ export function RunOnMenu({
           rightIcon={<Icon icon={ArrowDown01Icon} size={14} aria-hidden />}
           className="min-w-0 shrink-0"
         >
-          <span className="max-w-40 min-w-0 truncate">{triggerLabel}</span>
+          <span className="flex max-w-40 min-w-0 items-center gap-1">
+            <span className="min-w-0 truncate">
+              {chosenOption?.ownName ?? triggerLabel}
+            </span>
+            {chosenOption?.idNote ? (
+              <span className="shrink-0">{chosenOption.idNote}</span>
+            ) : null}
+          </span>
         </Button>
       </DropdownMenuTrigger>
+      {/* A height of its own, and not the room Radix reports: held to that
+          room, a menu that grows when the computers arrive stays where it
+          opened and is cut off there, where it should move to the side
+          that has room for it. Half the window always has. */}
       <DropdownMenuContent
         align="start"
-        className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto"
+        className="max-h-[min(20rem,calc(50dvh-2rem))] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto"
       >
         <DropdownMenuLabel>
           <Text variant="small" weight="medium" tone="muted" as="span">
@@ -109,7 +120,8 @@ export function RunOnMenu({
             >
               <ItemRow
                 icon={option.icon}
-                name={option.name}
+                name={option.ownName}
+                idNote={option.idNote}
                 detail={option.platform}
               />
             </DropdownMenuRadioItem>
@@ -176,14 +188,18 @@ function MenuNote({ isLoading, isError, hasSharedNames }: MenuNoteProps) {
 interface ItemRowProps {
   icon: IconSvgElement;
   name: string;
+  idNote?: string;
   detail?: string;
 }
 
-function ItemRow({ icon, name, detail }: ItemRowProps) {
+function ItemRow({ icon, name, idNote, detail }: ItemRowProps) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2.5">
       <Icon icon={icon} size={16} aria-hidden />
-      <span className="min-w-0 flex-1 truncate">{name}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-1">
+        <span className="min-w-0 truncate">{name}</span>
+        {idNote ? <span className="shrink-0">{idNote}</span> : null}
+      </span>
       {detail ? (
         <Text variant="small" tone="muted" as="span">
           {detail}
