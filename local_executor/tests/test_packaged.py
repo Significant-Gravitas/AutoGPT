@@ -791,6 +791,9 @@ def test_the_check_reads_the_report_of_a_driver_that_did_not_start(monkeypatch, 
     report = check.driver_start_report(capsys.readouterr().out)
     assert "not installed" in report["started"]["failed"]
     assert report["folders"] == driver.driver_state_settings()
+    # And it holds the helper's exit code to what the report says.
+    assert check.driver_start_exit_code(report) == 1
+    assert check.driver_start_exit_code({"started": {"version": "0.38.0", "tools": 38}}) == 0
     assert check.driver_start_report("Traceback (most recent call last):") == {}
     assert check.driver_start_report("[1, 2]") == {}
 

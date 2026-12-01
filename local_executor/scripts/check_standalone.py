@@ -648,6 +648,13 @@ def driver_start_report(printed: str) -> dict[str, Any]:
     return report if isinstance(report, dict) else {}
 
 
+def driver_start_exit_code(report: dict[str, Any]) -> int:
+    """What the helper exits with for a report it printed: 1 for a driver
+    that didn't start, 0 for one that did."""
+    said = report.get("started")
+    return 1 if isinstance(said, dict) and "failed" in said else 0
+
+
 def check_their_driver_is_left_alone(
     folder: Path, scratch: Path, at_home: dict[str, str], work: Path, *, older: bool
 ) -> None:
@@ -689,7 +696,7 @@ def check_their_driver_is_left_alone(
     )
     if said:
         expect(
-            started.returncode == (1 if "failed" in said else 0),
+            started.returncode == driver_start_exit_code(report),
             f"{where}: the helper's exit code says whether the driver started "
             f"({started.returncode} for {said})",
         )
