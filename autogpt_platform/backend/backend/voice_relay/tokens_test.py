@@ -111,9 +111,9 @@ def test_a_start_token_carries_the_persons_ending_arm():
 
 
 @pytest.mark.parametrize("ending", [7, "", "02 profile card", "x" * 65])
-def test_a_token_naming_an_arm_that_is_not_one_starts_an_unenrolled_call(ending):
-    """The arm is the only claim a call can do without: the call goes ahead,
-    ending as an unenrolled one does."""
+def test_a_token_naming_an_ending_that_is_not_one_starts_a_call_with_none(ending):
+    """The ending is the only claim a call can do without: the call goes
+    ahead, and its record names none."""
     call_id = _call_id()
     token = tokens._sign(
         {

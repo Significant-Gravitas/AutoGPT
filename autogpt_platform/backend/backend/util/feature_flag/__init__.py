@@ -118,10 +118,9 @@ class Flag(str, Enum):
     # under way can still be read, ended and finished. Fail-closed.
     ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
 
-    # Testers pick the onboarding interview's ending themselves: the step
-    # shows a picker, and a start honours the ending picked in place of the
-    # screen's (typed) or the ending experiment's (voice), without enrolling
-    # anyone. Fail-closed.
+    # Testers pick the typed onboarding interview's ending themselves: the
+    # step shows a picker, and a typed start honours the ending picked in
+    # place of the screen's. Fail-closed.
     ONBOARDING_INTERVIEW_ENDING_PICKER = "onboarding-interview-ending-picker"
 
     # Offers Otto the render_ui tool. The chat draws stored cards either way,

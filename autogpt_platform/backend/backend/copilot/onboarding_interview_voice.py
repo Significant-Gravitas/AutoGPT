@@ -24,8 +24,7 @@ The contract with a voice runtime:
 - When the call ends, the runtime hands the user's side of that transcript,
   one turn per line, and the first task the end tool carried, to
   ``backend.api.features.onboarding_dump.interview.close_voice_interview``.
-  The person's ending arm decides whether it reaches the onboarding pipeline
-  then or on their confirm.
+  The words reach the onboarding pipeline then, whatever the call's ending.
 
 A leaf module: a voice runtime imports it without the chat stack.
 """

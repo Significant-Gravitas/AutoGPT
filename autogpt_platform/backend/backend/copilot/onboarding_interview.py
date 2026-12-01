@@ -23,7 +23,7 @@ The tool allowlist lives with the other session-derived permissions
 (``session_permissions.ONBOARDING_INTERVIEW_ALLOWED_TOOLS``), and the model
 an interview runs on with the other routes
 (``model_router.resolve_onboarding_interview_model``). What needs the web
-layer (the allowance, the ending experiment, and handing the answers to the
+layer (the allowance, the ending, and handing the answers to the
 onboarding pipeline) lives in ``backend.api.features.onboarding_dump.interview``.
 """
 

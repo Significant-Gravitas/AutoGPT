@@ -238,9 +238,9 @@ class ChatSessionMetadata(BaseModel):
     # stage added later never fails to load here.
     onboarding_interview_stage: str | None = None
 
-    # The onboarding interview's arm of the ending experiment, read on the
-    # server when it closes and stamped once
-    # (``update_session_interview_ending``); None for anyone not enrolled,
+    # The ending the onboarding interview closed on, named by the server
+    # when it closes and stamped once
+    # (``update_session_interview_ending``); None when the close names none,
     # and on every other kind of session.
     onboarding_interview_ending: str | None = None
 
