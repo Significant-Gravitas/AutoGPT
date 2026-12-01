@@ -923,6 +923,83 @@ async def test_a_request_that_arrives_once_the_pause_is_on_is_not_served(
 
 
 @pytest.mark.asyncio
+async def test_a_chat_that_is_open_when_the_pause_comes_serves_no_request_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chats are stopped once the machine's connection has closed,
+    which takes a while. A chat that was open when the pause came has a
+    connection of its own, and a request on it in between, a write to a
+    file say, was served by a computer that said it was doing nothing.
+    Resumed before it was stopped, the chat serves again."""
+    machine = _Machine(tmp_path, monkeypatch)
+    served: list[str] = []
+    closing, closed = asyncio.Event(), asyncio.Event()
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    class _Connection:
+        def __init__(self) -> None:
+            self.sent: list[Any] = []
+
+        async def send(self, raw: str) -> None:
+            self.sent.append(parse_message(raw))
+
+        async def close(self, **_how: Any) -> None:
+            closing.set()
+            await closed.wait()
+
+    def a_request(request: str) -> str:
+        return dump_message(
+            DirectoryListRequestMessage(
+                id=request, ts=now_ts(), payload=DirectoryListRequestPayload()
+            )
+        )
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    machine.daemon._ws = _Connection()
+    try:
+        await machine.daemon._start_child_session(
+            RootBinding(
+                session_id="open-when-the-pause-came",
+                allowed_root=tmp_path,
+                fingerprint="0" * 64,
+                revision=1,
+                root_grant="grant",
+            )
+        )
+        chat = machine.daemon._child_sessions["open-when-the-pause-came"].daemon
+        chat._semaphore = asyncio.Semaphore(4)
+        monkeypatch.setattr(chat, "_handle", handle)
+        its_connection = _Connection()
+
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=True, stop=False))
+        await asyncio.wait_for(closing.wait(), timeout=30)
+        await chat._on_frame(its_connection, a_request("while-paused"))
+        await chat._cancel_dispatch_tasks()
+
+        assert served == []
+        [refused] = its_connection.sent
+        assert isinstance(refused, ErrorMessage) and refused.id == "while-paused"
+        assert refused.payload.code == ErrorCode.SHIM_OVERLOADED
+        assert refused.payload.details == {"reason": "paused"}
+
+        await machine.daemon._do_as_asked(machine.state, Asked(paused=False, stop=False))
+        await chat._on_frame(its_connection, a_request("after-the-resume"))
+        await _until(lambda: served == ["after-the-resume"], "the chat's request was served")
+    finally:
+        closed.set()
+        assert machine.daemon._pausing is not None
+        await asyncio.wait_for(machine.daemon._pausing, timeout=30)
+        await machine.daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
 async def test_a_resume_while_the_connection_closes_leaves_the_new_chats_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

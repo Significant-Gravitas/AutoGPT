@@ -675,6 +675,10 @@ class ShimDaemon:
         self._chat_work: DaemonState | None = None
         # Paused through the local state: no connection, and no chats.
         self._paused = False
+        # For a chat's session, the machine's daemon that started it. A
+        # chat has no pause of its own: it goes by the machine's, from the
+        # moment that is on until the machine's daemon has stopped it.
+        self._machine_daemon: ShimDaemon | None = None
         self._resumed = asyncio.Event()
         self._stop_asked = False
         # Set when a pause comes or goes, which cuts a wait to reconnect short.
@@ -1731,15 +1735,15 @@ class ShimDaemon:
             # We somehow got a request before HELLO_ACK; be defensive.
             self._semaphore = asyncio.Semaphore(self.config.max_concurrent)
 
-        if self._paused:
+        if self._paused or (self._machine_daemon is not None and self._machine_daemon._paused):
             # Paused, and this connection not closed yet (_close_for_a_pause
-            # is closing it): this computer's own state already says paused,
-            # and a request served now, a folder listing for the folder
-            # chooser say, would be work done by a computer that says it does
+            # is closing the machine's, and stops the chats after it): this
+            # computer's own state already says paused, and a request served
+            # now, a folder listing for the folder chooser or a chat's write
+            # to a file, would be work done by a computer that says it does
             # none. Nothing ran, and the answer says so, as for a request
-            # that meets a reconnect. Only the machine's own daemon is ever
-            # paused: a chat's session has no pause of its own, and is
-            # closed by the machine's.
+            # that meets a reconnect. A chat's session has no pause of its
+            # own and goes by the machine's.
             logger.info("Refused %s: this computer is paused", type(msg).__name__)
             response = make_error(
                 msg.id,
@@ -2778,6 +2782,7 @@ class ShimDaemon:
             self._command_handler.share_with(child._command_handler)
             self._computer_handler.share_with(child._computer_handler)
             child._chat_work = self._local_state
+            child._machine_daemon = self
             child._local_llm_handler._inflight_lock = self._local_llm_handler._inflight_lock
             task = asyncio.create_task(child.run(), name=f"local-executor-{binding.session_id}")
             active = _ActiveChild(daemon=child, task=task)
