@@ -332,8 +332,10 @@ class WindowsShell:
         user32.MessageBoxW(None, text, title, _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND)
 
     def open_folder(self, folder: Path) -> None:
-        if sys.platform == "win32":
-            os.startfile(folder)
+        """Open `folder` in Explorer, by Windows' own copy of it and not
+        whichever `explorer` a PATH names first."""
+        explorer = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+        subprocess.Popen([explorer, str(folder)], stdin=subprocess.DEVNULL)
 
     def own(self, pid: int) -> None:
         windows_jobs.end_with_this_process(pid)

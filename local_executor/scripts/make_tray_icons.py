@@ -104,8 +104,9 @@ def image(name: str, size: int) -> bytes:
             if pixel[3] == 0:
                 bits[column // 8] |= 0x80 >> (column % 8)
         mask += bytes(bits)
-    # BITMAPINFOHEADER: the height counts the pixels and the mask.
-    header = struct.pack("<IiiHHIIiiII", 40, size, 2 * size, 1, 32, 0, len(colours), 0, 0, 0, 0)
+    # BITMAPINFOHEADER: the height counts the pixels and the mask, and the
+    # image's size is left at 0, as it may be for pixels kept as they are.
+    header = struct.pack("<IiiHHIIiiII", 40, size, 2 * size, 1, 32, 0, 0, 0, 0, 0, 0)
     return header + colours + mask
 
 
