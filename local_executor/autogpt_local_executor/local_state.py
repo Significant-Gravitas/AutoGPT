@@ -47,6 +47,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -69,6 +70,8 @@ HEARTBEAT_SECONDS = 3.0
 STALE_SECONDS = 10.0
 # How often a file is put in place before the write is given up (_write).
 REPLACE_TRIES = 5
+# How long the daemon's last word waits for a write that is under way.
+CLOSE_WAIT_SECONDS = 2.0
 # How long after a chat's last request the computer still counts as in
 # use. A chat's work is many short requests, and a sign that went out
 # between two of them would flicker.
@@ -354,6 +357,10 @@ class DaemonState:
         self._working = 0
         self._changed = True
         self._written_at = 0.0
+        # One write at a time, and none after the last word: a heartbeat's
+        # write runs in a thread, which the daemon's stop doesn't wait for.
+        self._writing = threading.Lock()
+        self._closed = False
 
     @classmethod
     def open(cls, config: ShimConfig) -> DaemonState:
@@ -418,14 +425,25 @@ class DaemonState:
 
     def _look(self, payload: bytes | None) -> Asked:
         if payload is not None:
-            self._put(payload)
+            with self._writing:
+                if not self._closed:
+                    self._put(payload)
         return Asked(paused=is_paused(self.where), stop=stop_asked(self.where, self._pid))
 
     def close(self, why: str) -> None:
         """The daemon's last word, and the lock let go."""
         self.set(STOPPED, why=why)
         self._working = 0
-        self._put(self._payload())
+        # After a write that is under way, so that it can't land on top of
+        # this one, or on the next daemon's first. Not waited for without
+        # end: a home folder that stalls must not keep the daemon from going.
+        waited = self._writing.acquire(timeout=CLOSE_WAIT_SECONDS)
+        try:
+            self._closed = True
+            self._put(self._payload())
+        finally:
+            if waited:
+                self._writing.release()
         lock, self._lock = self._lock, None
         if lock is not None:
             with contextlib.suppress(OSError):

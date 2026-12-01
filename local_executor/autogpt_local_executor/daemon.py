@@ -677,6 +677,10 @@ class ShimDaemon:
         self._paused = False
         self._resumed = asyncio.Event()
         self._stop_asked = False
+        # Set when a pause comes or goes, which cuts a wait to reconnect short.
+        self._pause_changed = asyncio.Event()
+        # The closing of the connection and the chats that a pause started.
+        self._pausing: asyncio.Future[None] | None = None
         self._run_task: asyncio.Task[Any] | None = None
         # Why the connection ended for good, as local_state.WHY words it.
         self.ended_why: str | None = None
@@ -741,8 +745,10 @@ class ShimDaemon:
         try:
             await self._run()
         finally:
-            keeping.cancel()
-            await asyncio.gather(keeping, return_exceptions=True)
+            ending = [keeping] if self._pausing is None else [keeping, self._pausing]
+            for task in ending:
+                task.cancel()
+            await asyncio.gather(*ending, return_exceptions=True)
 
     async def _keep_local_state(self, state: DaemonState) -> None:
         """Write the machine's state when it changes and on its heartbeat,
@@ -764,6 +770,7 @@ class ShimDaemon:
         if asked.paused == self._paused:
             return
         self._paused = asked.paused
+        self._pause_changed.set()
         if not asked.paused:
             logger.info("Resumed: connecting again")
             state.set(CONNECTING)
@@ -772,8 +779,33 @@ class ShimDaemon:
         logger.info("Paused: no connection is kept until it is resumed")
         self._resumed.clear()
         state.set(PAUSED)
-        await self._shutdown_children()
+        # In a task of its own: stopping a chat waits for its requests to
+        # end, for seconds, and the state's heartbeat is this task's.
+        self._pausing = asyncio.ensure_future(self._close_for_a_pause())
+        self._pausing.add_done_callback(_retrieve_outcome)
+
+    async def _close_for_a_pause(self) -> None:
+        """Close the machine's connection, which ends its requests, and
+        then the chats. No chat starts once the pause is on
+        (_start_child_session), so an activation that was under way when
+        it came leaves none behind either."""
         await _close_quietly(self._ws)
+        await self._shutdown_children()
+
+    async def _wait_to_reconnect(self, delay: float) -> bool:
+        """Wait `delay` before the next connect. A pause or a resume ends
+        the wait, and is said by the answer: a computer that was resumed
+        connects now, not when a delay from before the pause runs out."""
+        if self._local_state is None:
+            await asyncio.sleep(delay)
+            return False
+        self._pause_changed.clear()
+        try:
+            async with asyncio.timeout(delay):
+                await self._pause_changed.wait()
+        except TimeoutError:
+            return False
+        return True
 
     def _report(self, phase: str | None = None, **said: Any) -> None:
         """Tell this computer's other programs where the machine's
@@ -886,8 +918,7 @@ class ShimDaemon:
                         delay,
                         attempt + 1,
                     )
-                    await asyncio.sleep(delay)
-                    attempt += 1
+                    attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
                 else:
                     if not self._running or self._disable_reconnect:
                         break
@@ -904,8 +935,7 @@ class ShimDaemon:
                         delay,
                         attempt + 1,
                     )
-                    await asyncio.sleep(delay)
-                    attempt += 1
+                    attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
         finally:
             if self._control_mode:
                 await self._shutdown_children()
@@ -2672,6 +2702,10 @@ class ShimDaemon:
 
     async def _start_child_session(self, binding: RootBinding) -> None:
         async with self._children_lock:
+            if self._paused:
+                # An activation that was under way when the pause came: the
+                # chats were stopped, or are being, and this one would run on.
+                raise RuntimeError("This computer is paused; no chat is started on it")
             live_count = sum(not child.task.done() for child in self._child_sessions.values())
             if live_count >= MAX_ACTIVE_CHILD_SESSIONS:
                 raise RuntimeError("Active local-executor session limit reached")
