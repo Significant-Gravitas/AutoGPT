@@ -243,7 +243,8 @@ One made with pipx: `pipx uninstall autogpt-local-executor`.
 Two things stay after any of these, and a later install uses them again:
 
 - `~/.autogpt-local-executor/` (`%USERPROFILE%\.autogpt-local-executor\` on
-  Windows), which holds the value this computer's ID is made from. With it
+  Windows), or the folder `AUTOGPT_SHIM_FALLBACK_DIR` names if you set that,
+  which holds the value this computer's ID is made from. With it
   kept, the platform knows a reinstalled shim as the same computer. Its
   `cua-driver/` folder holds what computer use's driver keeps: the
   profiles of the browsers it opened for an agent, and with them any site
