@@ -22,7 +22,6 @@ from backend.api.features.onboarding_dump.interview_test import (
     jobs,
     opening,
     stored,
-    tester_pick,
 )
 from backend.api.features.onboarding_dump.service_test import (
     DumpStore,
@@ -69,7 +68,6 @@ __all__ = [
     "rig",
     "storage_mocks",
     "stored",
-    "tester_pick",
     "transcribe",
     "typed_arm",
     "voice_starts",
