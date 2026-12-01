@@ -92,8 +92,6 @@ from backend.copilot.usage_activation import (
     usage_keys,
 )
 from backend.copilot.usage_clock import (
-    ClockSource,
-    clock_from_state,
     recent_state,
     remember_state,
     resolve_clock,
@@ -115,7 +113,11 @@ from backend.copilot.usage_state import (
     WindowReading,
     usage_verdict,
 )
-from backend.copilot.usage_windows import RESET_CUTOFF_SECONDS
+from backend.util.usage_windows import (
+    RESET_CUTOFF_SECONDS,
+    ClockSource,
+    clock_from_state,
+)
 from backend.data.db_accessors import credit_db, user_db
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
 from backend.data.pro_activation import UsageActivationState
@@ -443,9 +445,9 @@ class CoPilotUsageStatus(BaseModel):
     reset_price: int = 0
     # Why the plan's reset can't be bought right now; None when it can.
     reset_refusal: ResetRefusal | None = None
-    # How many paid resets the weekly window has had, and when it began
-    # (Unix seconds): what the next purchase is numbered and filed under.
+    # The last reset sequence on this tier and the next purchase sequence.
     reset_count: int = 0
+    next_reset_sequence: int = 1
     week_start: int | None = None
     # The limit that stops a turn starting now, as the gate decides it.
     blocked_by: Literal["daily", "weekly"] | None = None
@@ -686,6 +688,7 @@ async def get_usage_status(
     *,
     tier: SubscriptionTier = DEFAULT_TIER,
     fail_closed: bool = False,
+    refresh_clock: bool = False,
 ) -> CoPilotUsageStatus:
     """Get current usage status for a user.
 
@@ -698,8 +701,9 @@ async def get_usage_status(
         tier: The user's rate-limit tier (included in the response).
         fail_closed: Raise ``RateLimitUnavailable`` when the counters can't be
             read, instead of reporting no usage. For callers that act on the
-            figures rather than show them. Also recheck Stripe when the
-            stored billing period has ended.
+            figures rather than show them.
+        refresh_clock: Recheck Stripe when the stored period has ended or
+            is missing.
 
     Returns:
         CoPilotUsageStatus with current usage and limits in microdollars.
@@ -727,7 +731,7 @@ async def get_usage_status(
         daily_cost_limit,
         weekly_cost_limit,
         zeros_if_unreadable=state.generation is None and not fail_closed,
-        refresh_clock=fail_closed,
+        refresh_clock=refresh_clock,
     )
     if snapshot is not None:
         daily_used, weekly_used = snapshot.day_used, snapshot.week_used
@@ -820,6 +824,7 @@ async def _on_billing_clock(
             "reserve": reserve,
             "reset_active": snapshot.reset_active,
             "reset_count": snapshot.resets,
+            "next_reset_sequence": snapshot.next_reset_sequence,
             "week_start": snapshot.windows.week_start,
             "reset_price": plan.reset_credits if plan and sells else 0,
             "reset_refusal": _reset_refusal(snapshot, blocked, now_seconds()),

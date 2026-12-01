@@ -61,7 +61,11 @@ def _paid_session() -> dict:
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     table = MagicMock()
-    table.find_first = AsyncMock(return_value=_row())
+    table.find_first = AsyncMock(
+        side_effect=lambda *, where: (
+            None if where.get("status") == "reversed" else _row()
+        )
+    )
     table.find_unique_or_raise = AsyncMock(return_value=_row("granted"))
     table.count = AsyncMock(return_value=0)
     table.update_many = AsyncMock(return_value=1)

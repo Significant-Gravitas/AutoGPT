@@ -23,8 +23,9 @@ nothing here swallows one.
 
 from pydantic import BaseModel
 
-from backend.copilot.usage_windows import UsageWindows
+from backend.util.usage_windows import UsageWindows
 from backend.data.redis_client import get_redis_async
+from backend.data.usage_reset_marker import reset_mark_key
 
 KEY_PREFIX = "usage:v2"
 # How long a day counter outlives its day, for late costs and inspection.
@@ -59,11 +60,6 @@ end
 redis.call("EXPIREAT", KEYS[2], ARGV[5])
 return {day, week}
 """
-
-
-# How long a grant is announced for: longer than a process remembers a
-# user's state (``usage_clock.RECENT_STATE_SECONDS``).
-RESET_MARK_SECONDS = 180
 
 
 class Recorded(BaseModel):
@@ -115,7 +111,7 @@ async def record_spend(
         3,
         day_key,
         week_key,
-        _reset_mark_key(user_id),
+        reset_mark_key(user_id),
         cost,
         max(0, reserve),
         "1" if counts_daily else "0",
@@ -127,18 +123,6 @@ async def record_spend(
         return None
     day_used, week_used = result
     return Recorded(day_used=int(day_used), week_used=int(week_used))
-
-
-async def mark_reset(user_id: str) -> None:
-    """Announce that the user was just granted a paid reset, so every process
-    recording a cost re-reads their state instead of trusting a remembered
-    one."""
-    redis = await get_redis_async()
-    await redis.set(_reset_mark_key(user_id), "1", ex=RESET_MARK_SECONDS)
-
-
-def _reset_mark_key(user_id: str) -> str:
-    return f"{KEY_PREFIX}:{{{user_id}}}:reset-granted"
 
 
 async def clear_counters(

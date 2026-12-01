@@ -44,6 +44,20 @@ class HostedJourneysEnvTests(unittest.TestCase):
         # helper instead of Stripe.
         self.assertIn("ENABLE_PLATFORM_PAYMENT=true", hosted_env_lines({}))
 
+    def test_paid_reset_review_provides_json_flags_only_when_requested(self):
+        defaults = dict(line.split("=", 1) for line in hosted_env_lines({}))
+        review = dict(
+            line.split("=", 1) for line in hosted_env_lines({}, billing_clock=True)
+        )
+        clock = "FORCE_FLAG_USAGE_BILLING_CLOCK"
+        limits = "FORCE_FLAG_USAGE_PLAN_LIMITS"
+
+        self.assertNotIn(clock, defaults)
+        self.assertNotIn(limits, defaults)
+        self.assertEqual(json.loads(review[clock]), {"live_from": 1})
+        self.assertEqual(json.loads(review[limits])["PRO"]["daily"], 10_000)
+        self.assertEqual(review[PRICES_ENV], defaults[PRICES_ENV])
+
     def test_checked_in_flags_are_boolean(self):
         # The frontend reads these; the price map is the backend's alone.
         flags = json.loads(DEFAULT_FLAGS_FILE.read_text(encoding="utf-8"))

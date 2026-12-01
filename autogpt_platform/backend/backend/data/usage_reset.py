@@ -37,8 +37,8 @@ from prisma.models import UsageReset
 from pydantic import BaseModel
 from redis.exceptions import RedisClusterException, RedisError
 
-from backend.copilot.usage_clock import clock_from_state
-from backend.copilot.usage_counters import mark_reset
+from backend.util.usage_windows import clock_from_state
+from backend.data.usage_reset_marker import mark_reset
 from backend.data.credit import UsageTransactionMetadata, UserCredit
 from backend.data.db import transaction
 from backend.data.pro_activation import get_usage_activation_state
@@ -48,14 +48,9 @@ from backend.util.json import SafeJson
 logger = logging.getLogger(__name__)
 
 PaidWith = Literal["credits", "card"]
-# "pending": a card payment Stripe hasn't confirmed. "granted": in force for
-# its window. "refund_due": paid, but it can never be granted (the buyer
-# changed plan before paying); support refunds it. Nothing leaves that state.
-ResetStatus = Literal["pending", "granted", "refund_due"]
-_STATUSES: dict[str, ResetStatus] = {
-    "granted": "granted",
-    "refund_due": "refund_due",
-}
+# A reversed card payment is terminal. A reversal after a grant keeps
+# its sequence so the counters still reflect the allocation already given.
+ResetStatus = Literal["pending", "granted", "refund_due", "reversed"]
 
 
 class ResetPurchase(BaseModel):
@@ -79,19 +74,21 @@ class ResetPurchase(BaseModel):
 
     @classmethod
     def from_db(cls, row: UsageReset) -> "ResetPurchase":
-        return cls(
-            id=row.id,
-            user_id=row.userId,
-            tier=SubscriptionTier(row.tier).value,
-            price_credits=row.priceCredits,
-            paid_with="card" if row.paidWith == "card" else "credits",
-            status=_STATUSES.get(row.status, "pending"),
-            week_start=row.weekStart,
-            week_end=row.weekEnd,
-            sequence=row.sequence,
-            granted_at=row.grantedAt,
-            checkout_session_id=row.stripeCheckoutSessionId,
-            payment_intent_id=row.stripePaymentIntentId,
+        return cls.model_validate(
+            dict(
+                id=row.id,
+                user_id=row.userId,
+                tier=SubscriptionTier(row.tier).value,
+                price_credits=row.priceCredits,
+                paid_with=row.paidWith,
+                status=row.status,
+                week_start=row.weekStart,
+                week_end=row.weekEnd,
+                sequence=row.sequence,
+                granted_at=row.grantedAt,
+                checkout_session_id=row.stripeCheckoutSessionId,
+                payment_intent_id=row.stripePaymentIntentId,
+            )
         )
 
 

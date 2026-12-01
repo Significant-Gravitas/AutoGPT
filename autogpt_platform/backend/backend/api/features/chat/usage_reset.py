@@ -14,6 +14,7 @@ otherwise by card for the whole price: never part of each. A card payment
 grants nothing until Stripe confirms it.
 """
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Annotated, Literal, NoReturn
@@ -23,6 +24,7 @@ from autogpt_libs import auth
 from fastapi import APIRouter, Depends, HTTPException, Security
 from prisma.enums import SubscriptionTier as PrismaTier
 from prisma.errors import UniqueViolationError
+from redis.exceptions import RedisClusterException, RedisError
 
 from backend.api.features.chat.usage_reset_models import (
     UsageResetConfirmRequest,
@@ -43,6 +45,7 @@ from backend.copilot.rate_limit import (
 from backend.copilot.trial_reads import forget_usage_state
 from backend.copilot.usage_mode import billing_clock_live, now_seconds
 from backend.data.credit import get_user_credit_model
+from backend.data.redis_client import get_redis_async
 from backend.data.usage_reset import (
     CreditReset,
     ResetPurchase,
@@ -51,6 +54,8 @@ from backend.data.usage_reset import (
     find_reset_purchase,
 )
 from backend.data.usage_reset_card import (
+    CardResetsBlocked,
+    CheckoutPaymentReversed,
     CheckoutRefundDue,
     CheckoutUnsettled,
     start_card_reset,
@@ -76,6 +81,8 @@ RefusalReason = Literal[
     "payment_changed",
     "window_changed",
     "refund_due",
+    "payment_reversed",
+    "card_resets_blocked",
 ]
 _REFUSALS: dict[RefusalReason, str] = {
     "not_live": "A usage reset isn't available for this account.",
@@ -89,6 +96,9 @@ _REFUSALS: dict[RefusalReason, str] = {
     "and try again.",
     "refund_due": "Your card was charged for this reset, but your limits weren’t reset. "
     "Contact support about your refund.",
+    "payment_reversed": "Your card payment for this reset was reversed.",
+    "card_resets_blocked": "Card payments for usage resets are unavailable on this "
+    "account. Contact support for help.",
 }
 
 
@@ -97,6 +107,7 @@ _RESPONSES: dict[int | str, dict[str, str]] = {
         "description": "The offer changed, a reset cannot be bought now, or an "
         "earlier payment for this purchase needs a refund."
     },
+    429: {"description": "A card checkout was checked recently. Try again shortly."},
     503: {
         "description": "Usage limits can't be read, or the card checkout "
         "can't be opened, right now; nothing was charged"
@@ -120,19 +131,18 @@ async def buy_usage_reset(
     if not settings.config.enable_credit or not await billing_clock_live(now):
         _refuse(user_id, "not_live")
     earlier = await find_reset_purchase(user_id, request.purchase_key)
-    if earlier is not None and earlier.status == "refund_due":
-        _refuse(user_id, "refund_due", earlier.tier)
     try:
         daily, weekly, tier = await get_global_rate_limits(
             user_id,
             config.daily_cost_limit_microdollars,
             config.weekly_cost_limit_microdollars,
         )
-        if earlier is not None and earlier.status == "granted":
-            usage = await _usage_now(user_id, daily, weekly, tier)
-            return _granted(earlier, 0, usage)
+        limits = (daily, weekly, tier)
+        existing = await _answer_existing(user_id, earlier, limits)
+        if existing is not None:
+            return existing
         status = await get_usage_status(
-            user_id, daily, weekly, tier=tier, fail_closed=True
+            user_id, daily, weekly, tier=tier, fail_closed=True, refresh_clock=True
         )
     except RateLimitUnavailable as error:
         raise _unavailable() from error
@@ -140,11 +150,9 @@ async def buy_usage_reset(
         # This key may have bought its reset in another request a moment
         # ago, which is why nothing is limited now: answer with it.
         bought_meanwhile = await find_reset_purchase(user_id, request.purchase_key)
-        if bought_meanwhile is not None and bought_meanwhile.status == "refund_due":
-            _refuse(user_id, "refund_due", bought_meanwhile.tier)
-        if bought_meanwhile is not None and bought_meanwhile.status == "granted":
-            usage = await _usage_now(user_id, daily, weekly, tier)
-            return _granted(bought_meanwhile, 0, usage)
+        existing = await _answer_existing(user_id, bought_meanwhile, limits)
+        if existing is not None:
+            return existing
     _refuse_unless_sold(user_id, request, status)
     covered = earlier is None and await _balance_covers(user_id, status.reset_price)
     if earlier is None and request.pay_with not in (None, _payer(covered)):
@@ -169,6 +177,22 @@ async def buy_usage_reset(
     return await _pay_by_card(user_id, request, status, now, (daily, weekly))
 
 
+async def _answer_existing(
+    user_id: str,
+    purchase: ResetPurchase | None,
+    limits: tuple[int, int, SubscriptionTier],
+) -> UsageResetResponse | None:
+    if purchase is None:
+        return None
+    if purchase.status == "refund_due":
+        _refuse(user_id, "refund_due", purchase.tier)
+    if purchase.status == "reversed":
+        _refuse(user_id, "payment_reversed", purchase.tier)
+    if purchase.status == "granted":
+        return _granted(purchase, 0, await _usage_now(user_id, *limits))
+    return None
+
+
 def _payer(covered: bool) -> Literal["credits", "card"]:
     return "credits" if covered else "card"
 
@@ -179,7 +203,7 @@ async def _status_again(
     forget_usage_state(user_id)
     try:
         return await get_usage_status(
-            user_id, daily, weekly, tier=tier, fail_closed=True
+            user_id, daily, weekly, tier=tier, fail_closed=True, refresh_clock=True
         )
     except RateLimitUnavailable as error:
         raise _unavailable() from error
@@ -188,7 +212,7 @@ async def _status_again(
 @router.post(
     "/usage/paid-reset/confirm",
     dependencies=[Depends(enforce_payment_paywall)],
-    responses={503: _RESPONSES[503]},
+    responses={429: _RESPONSES[429], 503: _RESPONSES[503]},
 )
 async def confirm_usage_reset(
     request: UsageResetConfirmRequest,
@@ -196,10 +220,13 @@ async def confirm_usage_reset(
 ) -> UsageResetConfirmResponse:
     """Called when the customer returns from paying by card: grants the reset
     if Stripe says the payment went through and its webhook hasn't yet."""
+    await _check_card_rate(user_id, "confirm")
     settled = await settle_card_reset(request.session_id, user_id=user_id)
     purchase = settled.purchase
-    if settled.ungranted == "plan_changed":
+    if settled.ungranted == "refund_due":
         return UsageResetConfirmResponse(status="refund_due")
+    if settled.ungranted == "payment_reversed":
+        return UsageResetConfirmResponse(status="payment_reversed")
     if purchase is None:
         return UsageResetConfirmResponse(status="pending")
     try:
@@ -256,7 +283,7 @@ async def _pay_with_credits(
             price_credits=status.reset_price,
             week_start=status.week_start,
             week_end=int(status.weekly.resets_at.timestamp()),
-            sequence=status.reset_count + 1,
+            sequence=status.next_reset_sequence,
             now=now,
         )
     except InsufficientBalanceError:
@@ -280,6 +307,7 @@ async def _pay_by_card(
     now: int,
     limits: tuple[int, int],
 ) -> UsageResetResponse:
+    await _check_card_rate(user_id, "checkout")
     try:
         checkout = await start_card_reset(
             user_id,
@@ -290,6 +318,10 @@ async def _pay_by_card(
         )
     except CheckoutRefundDue:
         _refuse(user_id, "refund_due", status.tier.value)
+    except CheckoutPaymentReversed:
+        _refuse(user_id, "payment_reversed", status.tier.value)
+    except CardResetsBlocked:
+        _refuse(user_id, "card_resets_blocked", status.tier.value)
     except (stripe.StripeError, CheckoutUnsettled) as error:
         # Nothing was charged by this request. The same key can be sent
         # again: it resumes this purchase rather than starting another.
@@ -315,6 +347,26 @@ async def _pay_by_card(
     return UsageResetResponse(
         status="payment_required", paid_with="card", checkout_url=checkout.url
     )
+
+
+async def _check_card_rate(
+    user_id: str, action: Literal["checkout", "confirm"]
+) -> None:
+    cooldown = 2
+    try:
+        async with asyncio.timeout(2):
+            redis = await get_redis_async()
+            allowed = await redis.set(
+                f"usage:reset_card:{action}:{user_id}", "1", nx=True, ex=cooldown
+            )
+    except (RedisError, RedisClusterException, OSError, TimeoutError) as error:
+        raise _unavailable() from error
+    if not allowed:
+        raise HTTPException(
+            429,
+            "Please wait before checking the card payment again.",
+            headers={"Retry-After": str(cooldown)},
+        )
 
 
 def _granted(

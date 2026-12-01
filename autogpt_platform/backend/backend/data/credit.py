@@ -1056,7 +1056,7 @@ class UserCredit(UserCreditBase):
             )
             return
 
-        transaction = await self._find_top_up(request)
+        transaction = await self._find_top_up(request, reverse_reset=True)
         if not transaction or await _top_up_of_an_erased_account(transaction, request):
             return
         # Stripe counts cents of the charge, which can differ from the credits granted.
@@ -1242,7 +1242,7 @@ class UserCredit(UserCreditBase):
             pass
 
     async def _find_top_up(
-        self, request: stripe.Refund | stripe.Dispute
+        self, request: stripe.Refund | stripe.Dispute, *, reverse_reset: bool = False
     ) -> CreditTransaction | None:
         transaction = await CreditTransaction.prisma().find_first(
             where={
@@ -1256,7 +1256,12 @@ class UserCredit(UserCreditBase):
         # A paid usage reset is a card payment that buys no credits: refunding
         # it (or losing a dispute over it) takes none back.
         if request.payment_intent and await _paid_for_usage_reset(
-            str(request.payment_intent)
+            str(request.payment_intent),
+            reverse=(
+                reverse_reset
+                and request.status in ("succeeded", "lost")
+                and request.amount > 0
+            ),
         ):
             # A dispute is a chargeback someone must answer in Stripe; only
             # ERROR reaches Sentry.
@@ -1264,8 +1269,8 @@ class UserCredit(UserCreditBase):
                 logger.error if isinstance(request, stripe.Dispute) else logger.warning
             )
             say(
-                f"Ignoring {request.id} (${request.amount / 100:.2f}): its "
-                "payment bought a usage reset, which grants no credits"
+                f"No credit adjustment for {request.id}: "
+                "its payment bought a usage reset"
             )
             return None
         # A Checkout top-up stays keyed by its session until fulfilled, so a miss
@@ -1792,13 +1797,23 @@ class DisabledUserCredit(UserCreditBase):
         pass
 
 
-async def _paid_for_usage_reset(payment_intent_id: str) -> bool:
-    """Whether the payment bought a usage reset, granted or not: a purchase
-    records its payment intent as soon as Stripe reports its session paid."""
-    found = await UsageReset.prisma().find_first(
-        where={"stripePaymentIntentId": payment_intent_id}
+async def _paid_for_usage_reset(payment_intent_id: str, *, reverse: bool) -> bool:
+    """Route settled reset reversals without touching the credit balance."""
+    table = UsageReset.prisma()
+    if reverse:
+        changed = await table.update_many(
+            where={
+                "stripePaymentIntentId": payment_intent_id,
+                "status": {"in": ["pending", "granted", "refund_due"]},
+            },
+            data={"status": "reversed"},
+        )
+        if changed:
+            return True
+    return (
+        await table.find_first(where={"stripePaymentIntentId": payment_intent_id})
+        is not None
     )
-    return found is not None
 
 
 async def get_user_credit_model(user_id: str) -> UserCreditBase:

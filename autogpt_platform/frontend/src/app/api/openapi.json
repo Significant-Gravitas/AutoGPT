@@ -6170,6 +6170,9 @@
               }
             }
           },
+          "429": {
+            "description": "A card checkout was checked recently. Try again shortly."
+          },
           "503": {
             "description": "Usage limits can't be read, or the card checkout can't be opened, right now; nothing was charged"
           }
@@ -6215,6 +6218,9 @@
               }
             }
           },
+          "429": {
+            "description": "A card checkout was checked recently. Try again shortly."
+          },
           "503": {
             "description": "Usage limits can't be read, or the card checkout can't be opened, right now; nothing was charged"
           }
@@ -6226,7 +6232,7 @@
       "post": {
         "tags": ["v2", "chat", "chat"],
         "summary": "Reset Copilot Usage",
-        "description": "Switched off: paying credits to reset the daily limit is gone.\n\nIt let an account buy past its plan's limits (SECRT-3441). The route\nstays so a client that still calls it gets the answer it always got with\nthe feature configured off, and nothing is charged or reset.",
+        "description": "Deprecated endpoint. Always returns HTTP 400.\n\nIt let an account buy past its plan's limits (SECRT-3441). The route\nstays so a client that still calls it gets the answer it always got with\nthe feature configured off, and nothing is charged or reset.",
         "operationId": "postV2ResetCopilotUsage",
         "responses": {
           "200": {
@@ -36353,7 +36359,7 @@
           },
           "status": {
             "type": "string",
-            "enum": ["pending", "granted", "refund_due"],
+            "enum": ["pending", "granted", "refund_due", "reversed"],
             "title": "Status"
           },
           "week_start": {
@@ -41967,9 +41973,9 @@
         "properties": {
           "status": {
             "type": "string",
-            "enum": ["granted", "pending", "refund_due"],
+            "enum": ["granted", "pending", "refund_due", "payment_reversed"],
             "title": "Status",
-            "description": "'pending': the reset has not settled yet. 'refund_due': Stripe charged the card, but the reset could not be granted."
+            "description": "'pending': the reset has not settled yet. 'refund_due': Stripe charged the card, but the reset could not be granted. 'payment_reversed': Stripe refunded the payment or closed a lost dispute."
           },
           "resets_at": {
             "anyOf": [

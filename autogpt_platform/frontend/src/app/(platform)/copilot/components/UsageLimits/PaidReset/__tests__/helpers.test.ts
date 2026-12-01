@@ -34,22 +34,22 @@ describe("a purchase key", () => {
 describe("what a reset promises", () => {
   it("names the weekly reset it lasts until", () => {
     expect(resetPromise("Tue, Nov 12, 8:31 AM")).toBe(
-      "Reset your limits now: a full week of usage, no daily limit, until your normal reset on Tue, Nov 12, 8:31 AM.",
+      "Get your full weekly allowance with no daily limit until your normal reset on Tue, Nov 12, 8:31 AM.",
     );
   });
 
   it("still reads right without a date", () => {
     expect(resetPromise(null)).toBe(
-      "Reset your limits now: a full week of usage, no daily limit, until your normal reset.",
+      "Get your full weekly allowance with no daily limit until your normal reset.",
     );
     expect(grantedMessage(null)).toBe(
-      "A full week of usage with no daily limit until your weekly reset.",
+      "You have your full weekly allowance with no daily limit until your weekly reset.",
     );
   });
 
   it("says how long a granted reset lasts", () => {
     expect(grantedMessage("Tue, Nov 12, 8:31 AM")).toBe(
-      "A full week of usage with no daily limit until Tue, Nov 12, 8:31 AM.",
+      "You have your full weekly allowance with no daily limit until Tue, Nov 12, 8:31 AM.",
     );
   });
 });

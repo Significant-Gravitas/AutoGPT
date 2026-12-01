@@ -8,7 +8,7 @@ import stripe
 from prisma.enums import SubscriptionTier
 
 from backend.copilot.usage_mode import billing_clock_live
-from backend.copilot.usage_windows import month_after
+from backend.util.usage_windows import month_after
 from backend.data.credit import _get_active_subscription, get_subscription_price_id
 from backend.data.redis_client import get_redis_async
 from backend.data.stripe_client import stripe_call

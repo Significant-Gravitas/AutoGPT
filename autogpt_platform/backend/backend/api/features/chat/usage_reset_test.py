@@ -96,6 +96,7 @@ class Shop:
         )
         self.settle = AsyncMock(return_value=CardSettlement(ungranted="not_paid"))
         self.events = MagicMock()
+        self.card_rate = AsyncMock()
         monkeypatch.setattr(routes, "billing_clock_live", self.live)
         monkeypatch.setattr(routes, "now_seconds", lambda: NOW)
         monkeypatch.setattr(routes, "get_global_rate_limits", self.limits)
@@ -107,6 +108,7 @@ class Shop:
         monkeypatch.setattr(routes, "buy_reset_with_credits", self.buy)
         monkeypatch.setattr(routes, "start_card_reset", self.checkout)
         monkeypatch.setattr(routes, "settle_card_reset", self.settle)
+        monkeypatch.setattr(routes, "_check_card_rate", self.card_rate)
         monkeypatch.setattr(routes.posthog_client, "capture", self.events)
         monkeypatch.setattr(routes.settings.config, "enable_credit", True)
 
@@ -198,7 +200,9 @@ async def test_a_balance_one_credit_short_pays_none_of_it_the_card_pays_all(
 
 @pytest.mark.asyncio
 async def test_a_second_reset_in_the_window_is_numbered_as_the_second(shop: Shop):
-    shop.status.return_value = _status(reset_count=1, reset_active=True)
+    shop.status.return_value = _status(
+        reset_count=1, next_reset_sequence=2, reset_active=True
+    )
 
     await buy_usage_reset(REQUEST, "user-1")
 
@@ -521,6 +525,7 @@ async def test_limits_that_cannot_be_read_sell_nothing(shop: Shop):
 
     assert refused.status_code == 503
     assert shop.status.await_args.kwargs["fail_closed"] is True
+    assert shop.status.await_args.kwargs["refresh_clock"] is True
 
 
 @pytest.mark.asyncio
@@ -566,7 +571,8 @@ async def test_returning_from_a_paid_checkout_grants_the_reset(shop: Shop):
         ("not_paid", "pending"),
         ("unknown_session", "pending"),
         ("clock_unavailable", "pending"),
-        ("plan_changed", "refund_due"),
+        ("refund_due", "refund_due"),
+        ("payment_reversed", "payment_reversed"),
     ],
 )
 async def test_returning_without_a_grant_resets_nothing(
@@ -605,3 +611,17 @@ def test_both_routes_are_behind_the_paywall():
     for path in ("/usage/paid-reset", "/usage/paid-reset/confirm"):
         dependencies = [d.call for d in paths[path].dependant.dependencies]
         assert routes.enforce_payment_paywall in dependencies
+
+
+@pytest.mark.asyncio
+async def test_card_rate_gate_returns_a_retry_time(monkeypatch: pytest.MonkeyPatch):
+    redis = MagicMock(set=AsyncMock(side_effect=[True, None]))
+    monkeypatch.setattr(routes, "get_redis_async", AsyncMock(return_value=redis))
+
+    await routes._check_card_rate("user-1", "confirm")
+    with pytest.raises(HTTPException) as throttled:
+        await routes._check_card_rate("user-1", "confirm")
+
+    assert throttled.value.status_code == 429
+    assert throttled.value.headers == {"Retry-After": "2"}
+    redis.set.assert_awaited_with("usage:reset_card:confirm:user-1", "1", nx=True, ex=2)

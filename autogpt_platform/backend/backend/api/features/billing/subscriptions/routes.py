@@ -1061,7 +1061,7 @@ async def stripe_webhook(request: Request):
                     # session isn't what the purchase asked for. Retrying
                     # can't change that: it needs a person. ERROR reaches
                     # Sentry; the payment is found in Stripe by this event.
-                    # plan_changed is logged in card_reset_outcome.
+                    # Refunds due and missing clocks are logged during settlement.
                     logger.error(
                         "stripe_webhook: %s for a paid usage reset was not "
                         "granted: no pending purchase matches its session",

@@ -997,7 +997,7 @@ async def list_sessions(
     pinned: bool | None = Query(
         default=None,
         description=(
-            "Only pinned (true) or only unpinned (false) chats; both when " "left out."
+            "Only pinned (true) or only unpinned (false) chats; both when left out."
         ),
     ),
 ) -> ListSessionsResponse:
@@ -2079,7 +2079,7 @@ class RateLimitResetResponse(BaseModel):
 async def reset_copilot_usage(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> RateLimitResetResponse:
-    """Switched off: paying credits to reset the daily limit is gone.
+    """Deprecated endpoint. Always returns HTTP 400.
 
     It let an account buy past its plan's limits (SECRT-3441). The route
     stays so a client that still calls it gets the answer it always got with

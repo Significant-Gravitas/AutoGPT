@@ -24,11 +24,11 @@ class UsageActivationState(BaseModel):
     # The trial's own dates, only while the account is on the trial.
     trial_started_at: int | None = None
     trial_ends_at: int | None = None
-    # The latest weekly window a paid usage reset was granted in, and how
-    # many were granted in it. A reset applies only while that is the
-    # account's current window.
+    # Reset counters use the last grant on this tier. Allocating the next
+    # sequence also accounts for grants on other tiers in the same window.
     reset_week_start: int | None = None
     reset_count: int = 0
+    last_reset_sequence: int = 0
 
 
 async def get_usage_activation_state(user_id: str) -> UsageActivationState:
@@ -48,15 +48,18 @@ async def get_usage_activation_state(user_id: str) -> UsageActivationState:
         CASE WHEN u."subscriptionTier" = 'TRIAL'
           THEN FLOOR(EXTRACT(EPOCH FROM t."endsAt"))::bigint END AS trial_ends_at,
         r."weekStart" AS reset_week_start,
-        COALESCE(r."resets", 0)::int AS reset_count
+        COALESCE(r."tierSequence", 0)::int AS reset_count,
+        COALESCE(r."lastSequence", 0)::int AS last_reset_sequence
         FROM {schema_prefix}"User" u
         LEFT JOIN {schema_prefix}"PaidUsageActivation" a ON a."userId" = u."id"
         LEFT JOIN {schema_prefix}"SubscriptionTrial" t ON t."userId" = u."id"
         LEFT JOIN {schema_prefix}"UsageBillingClock" c ON c."userId" = u."id"
         LEFT JOIN LATERAL (
-          SELECT g."weekStart", COUNT(*) AS "resets"
+          SELECT g."weekStart", MAX(g."sequence") AS "lastSequence",
+            MAX(g."sequence") FILTER (WHERE g."tier" = u."subscriptionTier") AS "tierSequence"
           FROM {schema_prefix}"UsageReset" g
-          WHERE g."userId" = u."id" AND g."status" = 'granted'
+          WHERE g."userId" = u."id" AND g."sequence" IS NOT NULL
+            AND g."status" IN ('granted', 'reversed')
           GROUP BY g."weekStart"
           ORDER BY g."weekStart" DESC
           LIMIT 1

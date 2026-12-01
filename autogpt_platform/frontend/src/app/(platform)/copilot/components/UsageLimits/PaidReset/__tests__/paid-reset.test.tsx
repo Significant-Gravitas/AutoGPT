@@ -89,7 +89,7 @@ describe("buying a usage reset", () => {
 
     expect(
       await screen.findByText(
-        "Reset your limits now: a full week of usage, no daily limit, until your normal reset on Tue, Nov 12, 8:31 AM.",
+        "Get your full weekly allowance with no daily limit until your normal reset on Tue, Nov 12, 8:31 AM.",
       ),
     ).toBeDefined();
     expect(screen.getByText(/Your weekly reset doesn’t move\./)).toBeDefined();
@@ -99,7 +99,7 @@ describe("buying a usage reset", () => {
     // Said plainly: a reset replaces the rest of the week, it doesn't add.
     expect(
       screen.getByText(
-        "This replaces what’s left of this week’s usage with a full fresh week.",
+        "This replaces your remaining weekly allowance with the full amount.",
       ),
     ).toBeDefined();
     expect(keys).toEqual([]);

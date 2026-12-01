@@ -14,10 +14,16 @@ zone, so daylight saving and local time cannot move a reset.
   from its start, the last one shorter and its weekly limit scaled to match.
 """
 
+from __future__ import annotations
+
 import calendar
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
+
+if TYPE_CHECKING:
+    from backend.data.pro_activation import UsageActivationState
 
 DAY = 86_400
 WEEK = 7 * DAY
@@ -224,3 +230,45 @@ def _whole_months(bounds: list[int]) -> bool:
 
 def _utc(moment: int) -> datetime:
     return datetime.fromtimestamp(moment, UTC)
+
+
+ClockSource = Literal["stripe", "held", "trial", "account"]
+
+STRIPE_BILLED_TIERS = frozenset({"BASIC", "PRO", "MAX", "BUSINESS"})
+
+
+class ResolvedClock(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    windows: UsageWindows
+    source: ClockSource
+
+
+def clock_from_state(state: UsageActivationState, now: int) -> ResolvedClock | None:
+    """The account's windows from what the usage state holds; None when the
+    state carries no clock at all (a database manager on the previous release)."""
+    if state.tier.value == "TRIAL" and has_period(
+        state.trial_started_at, state.trial_ends_at
+    ):
+        trial = windows_for_period(
+            state.trial_started_at or 0, state.trial_ends_at or 0, None, now
+        )
+        return ResolvedClock(windows=trial, source="trial")
+    if is_stripe_billed(state) and has_period(state.period_start, state.period_end):
+        stripe = windows_for_period(
+            state.period_start or 0, state.period_end or 0, state.billing_anchor, now
+        )
+        return ResolvedClock(windows=stripe, source="held" if stripe.held else "stripe")
+    if state.created_at is None:
+        return None
+    return ResolvedClock(
+        windows=windows_from_anchor(state.created_at, now), source="account"
+    )
+
+
+def is_stripe_billed(state: UsageActivationState) -> bool:
+    return state.has_stripe_customer and state.tier.value in STRIPE_BILLED_TIERS
+
+
+def has_period(start: int | None, end: int | None) -> bool:
+    return start is not None and end is not None and end > start

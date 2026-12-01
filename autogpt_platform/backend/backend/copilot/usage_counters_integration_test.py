@@ -10,17 +10,20 @@ from redis.cluster import key_slot
 
 from backend.copilot.usage_counters import (
     EXPIRY_GRACE_SECONDS,
-    RESET_MARK_SECONDS,
     WEEK_EXPIRY_GRACE_SECONDS,
     clear_counters,
     counter_keys,
-    mark_reset,
     read_counters,
     record_spend,
 )
-from backend.copilot.usage_windows import UsageWindows, windows_for_period
+from backend.util.usage_windows import UsageWindows, windows_for_period
 from backend.data import usage_clock_integration_fixtures as fixtures
 from backend.data.redis_client import get_redis_async
+from backend.data.usage_reset_marker import (
+    RESET_MARK_SECONDS,
+    mark_reset,
+    reset_mark_key,
+)
 
 pytestmark = fixtures.pytestmark
 
@@ -159,7 +162,7 @@ async def test_a_granted_reset_stops_increments_using_cached_state(
     await _spend(user, windows, 2_500_000, now, resets=1, reserve=0)
     assert await read_counters(user, None, windows, resets=1) == (2_500_000, 2_500_000)
     redis = await get_redis_async()
-    ttl = await redis.ttl(f"usage:v2:{{{user}}}:reset-granted")
+    ttl = await redis.ttl(reset_mark_key(user))
     assert 0 < ttl <= RESET_MARK_SECONDS
 
 

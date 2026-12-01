@@ -45,11 +45,10 @@ afterEach(() => {
   takeReturnPath();
 });
 
-function Returning() {
+function Returning({ waitMs = 1 }: { waitMs?: number }) {
   // The usage read-out is on the page, so refreshing it reads it again.
   useGetV2GetCopilotUsage();
-  // No waiting between attempts in tests.
-  usePaidResetReturn(1);
+  usePaidResetReturn(waitMs);
   return null;
 }
 
@@ -152,6 +151,27 @@ describe("returning from paying for a usage reset by card", () => {
     );
     expect(titles()).toEqual(["Your payment needs a refund"]);
     expect(seen.sessions).toEqual(["cs_test_refund_due"]);
+  });
+
+  it("stops retrying confirmation when the page unmounts", async () => {
+    const seen = onConfirm(["pending"]);
+    mockSearchParams.current = new URLSearchParams({
+      usage_reset: "success",
+      session_id: "cs_test_left",
+    });
+    vi.useFakeTimers();
+    try {
+      const view = render(<Returning waitMs={1000} />);
+      await vi.waitFor(() => expect(seen.sessions).toEqual(["cs_test_left"]));
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(seen.sessions).toEqual(["cs_test_left"]);
+      expect(titles()).toEqual([]);
+      expect(mockRouterReplace).not.toHaveBeenCalledWith("/settings/billing");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("confirms nothing after a cancelled payment", async () => {

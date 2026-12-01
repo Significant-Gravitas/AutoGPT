@@ -8,7 +8,7 @@ import pytest
 from prisma.enums import SubscriptionTier
 
 from backend.copilot import usage_live
-from backend.copilot.usage_clock import ResolvedClock
+from backend.util.usage_windows import ResolvedClock
 from backend.copilot.usage_counters import Recorded
 from backend.copilot.usage_live import (
     UsageSnapshot,
@@ -17,7 +17,7 @@ from backend.copilot.usage_live import (
     resets_in_window,
     usable_reserve,
 )
-from backend.copilot.usage_windows import windows_for_period
+from backend.util.usage_windows import windows_for_period
 from backend.data.pro_activation import UsageActivationState
 
 START = 1_793_824_256  # Wed 4 Nov 2026 20:30:56 UTC

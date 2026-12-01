@@ -23,14 +23,13 @@ from collections import OrderedDict
 from time import monotonic
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
-
 from backend.copilot.trial_reads import forget_usage_state
 from backend.copilot.usage_activation import get_ready_usage_state
-from backend.copilot.usage_windows import (
-    UsageWindows,
-    windows_for_period,
-    windows_from_anchor,
+from backend.util.usage_windows import (
+    ResolvedClock,
+    clock_from_state,
+    has_period,
+    is_stripe_billed,
 )
 from backend.data.db_accessors import usage_clock_db
 from backend.data.pro_activation import UsageActivationState
@@ -40,16 +39,12 @@ from backend.util.posthog_events import PostHogEvent
 
 logger = logging.getLogger(__name__)
 
-ClockSource = Literal["stripe", "held", "trial", "account"]
-
-STRIPE_BILLED_TIERS = frozenset({"BASIC", "PRO", "MAX", "BUSINESS"})
-
 REFRESH_GATE_PREFIX = "usage:clock_refresh"
 # One Stripe read per user per minute while a period is unconfirmed.
 REFRESH_RETRY_SECONDS = 60
 # How long a turn's limit check waits for that read: with Stripe slow or down
 # it gives up and holds the last window rather than stall the turn.
-REFRESH_TIMEOUT_SECONDS = 8.0
+REFRESH_TIMEOUT_SECONDS = 3.0
 # Stripe said there is no live subscription: nothing to re-read until the
 # periodic tier sweep has had its turn.
 NO_SUBSCRIPTION_RETRY_SECONDS = 6 * 3600
@@ -58,35 +53,6 @@ NO_SUBSCRIPTION_RETRY_SECONDS = 6 * 3600
 # read: used for a minute at most and never past its billing period's end.
 RECENT_STATE_SECONDS = 60
 RECENT_STATE_MAX_USERS = 10_000
-
-
-class ResolvedClock(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    windows: UsageWindows
-    source: ClockSource
-
-
-def clock_from_state(state: UsageActivationState, now: int) -> ResolvedClock | None:
-    """The account's windows from what the usage state holds; None when the
-    state carries no clock at all (a database manager on the previous release)."""
-    if state.tier.value == "TRIAL" and _has_period(
-        state.trial_started_at, state.trial_ends_at
-    ):
-        trial = windows_for_period(
-            state.trial_started_at or 0, state.trial_ends_at or 0, None, now
-        )
-        return ResolvedClock(windows=trial, source="trial")
-    if is_stripe_billed(state) and _has_period(state.period_start, state.period_end):
-        stripe = windows_for_period(
-            state.period_start or 0, state.period_end or 0, state.billing_anchor, now
-        )
-        return ResolvedClock(windows=stripe, source="held" if stripe.held else "stripe")
-    if state.created_at is None:
-        return None
-    return ResolvedClock(
-        windows=windows_from_anchor(state.created_at, now), source="account"
-    )
 
 
 async def resolve_clock(
@@ -104,14 +70,10 @@ async def resolve_clock(
     return state, clock_from_state(state, now)
 
 
-def is_stripe_billed(state: UsageActivationState) -> bool:
-    return state.has_stripe_customer and state.tier.value in STRIPE_BILLED_TIERS
-
-
 def needs_refresh(state: UsageActivationState, now: int) -> bool:
     if not is_stripe_billed(state):
         return False
-    if not _has_period(state.period_start, state.period_end):
+    if not has_period(state.period_start, state.period_end):
         return True
     return now >= (state.period_end or 0)
 
@@ -208,7 +170,7 @@ def _text(value: object) -> str:
 def _track_unconfirmed(state: UsageActivationState, now: int, outcome: str) -> None:
     """One event per re-read that didn't confirm a period (so at most one a
     minute per user, and one per six hours once Stripe says there is none)."""
-    missing = not _has_period(state.period_start, state.period_end)
+    missing = not has_period(state.period_start, state.period_end)
     posthog_client.capture(
         state.user_id,
         PostHogEvent.USAGE_CLOCK_MISSING if missing else PostHogEvent.USAGE_CLOCK_HELD,
@@ -220,7 +182,3 @@ def _track_unconfirmed(state: UsageActivationState, now: int, outcome: str) -> N
             ),
         },
     )
-
-
-def _has_period(start: int | None, end: int | None) -> bool:
-    return start is not None and end is not None and end > start

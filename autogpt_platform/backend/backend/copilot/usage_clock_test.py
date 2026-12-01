@@ -12,7 +12,6 @@ from backend.copilot.usage_clock import (
     NO_SUBSCRIPTION_RETRY_SECONDS,
     RECENT_STATE_MAX_USERS,
     REFRESH_RETRY_SECONDS,
-    clock_from_state,
     forget_recent_states,
     needs_refresh,
     recent_state,
@@ -21,6 +20,7 @@ from backend.copilot.usage_clock import (
 )
 from backend.data.pro_activation import UsageActivationState
 from backend.util.posthog_events import PostHogEvent
+from backend.util.usage_windows import clock_from_state
 
 DAY = 86_400
 CREATED = 1_750_000_000

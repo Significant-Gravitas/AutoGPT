@@ -190,6 +190,20 @@ and list: the backend reads Stripe back often. Objects take the shapes of the
 API version the platform's SDK pins (`2025-02-24.acacia`): a subscription's
 period is on the subscription, an invoice's subscription on the invoice.
 
+For a hosted paid-reset walkthrough, run
+`python .github/scripts/hosted_journeys_env.py --billing-clock` from the
+repository root and apply its output to the disposable backend environment.
+Recreate the backend containers with the journeys Compose overlay so the
+updated environment takes effect. Subscribe a fresh user to Pro through the
+fake Checkout so its webhook saves the Stripe customer ID and billing period.
+The preset lowers the Pro daily limit to one cent of model cost. Hit that
+limit and check the reset offer. Use separate Pro test users with balances
+above and below 1,250 credits to exercise credit payment and card Checkout.
+
+Use a Stripe test-mode Pro subscription and test price IDs to verify the
+in-place Pro-to-Max upgrade. The simulator supports signup and one-time
+Checkout but does not model subscription price changes or preview invoices.
+
 **Plans.** The fake starts with the products and prices in
 `scripted_model/fake_stripe/catalog.json` for sale, under fixed ids (Pro and
 Max, monthly and yearly). A price's `lookup_key` is the key the platform's

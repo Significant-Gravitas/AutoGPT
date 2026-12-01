@@ -203,7 +203,12 @@ async def _blocking_reset(user_id: str) -> datetime:
         raise NoResetAhead("no_reset")
     # No usage, read off a Redis failure, would say the budget is already back.
     status = await get_usage_status(
-        user_id, daily_limit, weekly_limit, tier=tier, fail_closed=True
+        user_id,
+        daily_limit,
+        weekly_limit,
+        tier=tier,
+        fail_closed=True,
+        refresh_clock=True,
     )
     if status.on_billing_clock:
         # The gate's own verdict: a full week doesn't stop a turn that today's

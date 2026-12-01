@@ -28,9 +28,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.copilot.usage_clock import ClockSource, ResolvedClock
 from backend.copilot.usage_counters import Recorded, read_counters, record_spend
-from backend.copilot.usage_windows import (
+from backend.util.usage_windows import (
+    ClockSource,
+    ResolvedClock,
     UsageWindows,
     main_pool,
     reserve_today,
@@ -59,9 +60,9 @@ class UsageSnapshot(BaseModel):
     reserve: int
     day_used: int
     week_used: int
-    # Paid resets granted in this weekly window; the counters are the ones
-    # since the last of them.
+    # The counters follow the last reset on the current tier.
     resets: int = 0
+    next_reset_sequence: int = 1
 
     @property
     def reset_active(self) -> bool:
@@ -113,8 +114,7 @@ class UsageSnapshot(BaseModel):
 
 
 def resets_in_window(state: UsageActivationState, windows: UsageWindows) -> int:
-    """How many paid resets apply now: those granted in this weekly window.
-    Never for a trial or an account without a plan."""
+    """The last applicable reset sequence for this window and tier."""
     if state.tier.value in ("TRIAL", "NO_TIER"):
         return 0
     if state.reset_week_start != windows.week_start:
@@ -174,6 +174,11 @@ def build_snapshot(
         day_used=day_used,
         week_used=week_used,
         resets=resets,
+        next_reset_sequence=(
+            max(state.last_reset_sequence, resets) + 1
+            if state.reset_week_start == windows.week_start
+            else 1
+        ),
     )
 
 

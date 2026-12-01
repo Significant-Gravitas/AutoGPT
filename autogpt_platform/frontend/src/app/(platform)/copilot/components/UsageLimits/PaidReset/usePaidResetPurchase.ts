@@ -63,7 +63,8 @@ async function attemptPurchase(
       description: describePurchaseFailure(error),
       variant: "destructive",
     });
-    if (purchaseRefusal(error)?.code === "refund_due")
+    const refusal = purchaseRefusal(error);
+    if (refusal?.code === "refund_due" || refusal?.code === "payment_reversed")
       return "refund_due" satisfies Outcome;
     return (
       // Refused: the dialog's offer is stale. Anything else (the network,

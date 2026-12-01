@@ -64,9 +64,10 @@ class UsageResetConfirmRequest(BaseModel):
 
 
 class UsageResetConfirmResponse(BaseModel):
-    status: Literal["granted", "pending", "refund_due"] = Field(
+    status: Literal["granted", "pending", "refund_due", "payment_reversed"] = Field(
         description="'pending': the reset has not settled yet. 'refund_due': "
-        "Stripe charged the card, but the reset could not be granted."
+        "Stripe charged the card, but the reset could not be granted. "
+        "'payment_reversed': Stripe refunded the payment or closed a lost dispute."
     )
     resets_at: datetime | None = None
     usage: CoPilotUsagePublic | None = None

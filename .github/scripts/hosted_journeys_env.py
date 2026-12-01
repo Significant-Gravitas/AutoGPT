@@ -44,14 +44,32 @@ def flag_env_name(flag_key: str) -> str:
 
 
 def hosted_env_lines(
-    flags: dict[str, object], catalog: dict | None = None
+    flags: dict[str, object],
+    catalog: dict | None = None,
+    *,
+    billing_clock: bool = False,
 ) -> list[str]:
     lines = [f"{name}={value}" for name, value in HOSTED_SETTINGS.items()]
     for key, value in flags.items():
         if not isinstance(value, bool):
             raise ValueError(f"hosted flag {key!r} must be true or false")
         lines.append(f"{flag_env_name(key)}={'true' if value else 'false'}")
-    for key, value in backend_json_flags(catalog or load_catalog()).items():
+    json_flags = backend_json_flags(catalog or load_catalog())
+    if billing_clock:
+        json_flags.update(
+            {
+                "usage-billing-clock": {"live_from": 1},
+                "usage-plan-limits": {
+                    "PRO": {
+                        "daily": 10_000,
+                        "weekly": 8_000_000,
+                        "reserve": 0,
+                        "reset_credits": 1_250,
+                    }
+                },
+            }
+        )
+    for key, value in json_flags.items():
         lines.append(f"{flag_env_name(key)}={env_json(value)}")
     return lines
 
@@ -86,9 +104,14 @@ def load_catalog(path: Path = FAKE_STRIPE_CATALOG) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--flags-file", type=Path, default=DEFAULT_FLAGS_FILE)
+    parser.add_argument(
+        "--billing-clock",
+        action="store_true",
+        help="Enable paid usage resets with a low Pro daily limit on a disposable stack.",
+    )
     args = parser.parse_args()
     flags = json.loads(args.flags_file.read_text(encoding="utf-8"))
-    print("\n".join(hosted_env_lines(flags)))
+    print("\n".join(hosted_env_lines(flags, billing_clock=args.billing_clock)))
 
 
 if __name__ == "__main__":

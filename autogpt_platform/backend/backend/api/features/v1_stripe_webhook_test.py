@@ -222,7 +222,7 @@ def test_a_subscription_or_top_up_checkout_never_reaches_the_usage_reset(
         ("unpaid", "unknown_session", False),
         # Found and logged where it happens, in its own words: saying here
         # that no purchase matches the session would be false.
-        ("paid", "plan_changed", False),
+        ("paid", "refund_due", False),
     ],
 )
 def test_a_paid_usage_reset_with_no_purchase_to_grant_is_an_error_someone_sees(

@@ -68,7 +68,7 @@ export function newPurchaseKey() {
 /** What a reset gives, with the weekly reset it lasts until when known. */
 export function resetPromise(resetsAt: string | null) {
   const until = resetsAt ? ` on ${resetsAt}` : "";
-  return `Reset your limits now: a full week of usage, no daily limit, until your normal reset${until}.`;
+  return `Get your full weekly allowance with no daily limit until your normal reset${until}.`;
 }
 
 /** How this purchase is paid: all from credits, or all by card. */
@@ -86,12 +86,12 @@ export function payLabel(payWith: "credits" | "card", price: string) {
 
 export function grantedMessage(resetsAt: string | null) {
   const until = resetsAt ? ` until ${resetsAt}` : " until your weekly reset";
-  return `A full week of usage with no daily limit${until}.`;
+  return `You have your full weekly allowance with no daily limit${until}.`;
 }
 
 /** What a reset does to the week in progress, said before anything is paid. */
 export const RESET_REPLACES =
-  "This replaces what’s left of this week’s usage with a full fresh week.";
+  "This replaces your remaining weekly allowance with the full amount.";
 
 /** Why the server refused the purchase (a 409), as its code and the words
  *  it sends for a person; null for any other failure. */
@@ -114,6 +114,10 @@ export function isOfferStale(error: unknown) {
 export function describePurchaseFailure(error: unknown) {
   const refusal = purchaseRefusal(error);
   if (refusal) {
+    if (refusal.code === "payment_reversed")
+      return (
+        refusal.message || "Your card payment for this reset was reversed."
+      );
     if (refusal.code === "refund_due")
       return (
         refusal.message ||

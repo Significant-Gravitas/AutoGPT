@@ -14,7 +14,7 @@ from prisma.enums import SubscriptionTier
 from prisma.errors import UniqueViolationError
 from prisma.models import CreditTransaction, UsageReset, User
 
-from backend.copilot.usage_clock import clock_from_state
+from backend.util.usage_windows import clock_from_state
 from backend.data import account_deletion
 from backend.data import usage_clock_integration_fixtures as fixtures
 from backend.data import usage_reset, usage_reset_card
@@ -29,6 +29,7 @@ from backend.data.usage_reset import (
     list_reset_purchases,
 )
 from backend.data.usage_reset_card import (
+    CardResetsBlocked,
     CheckoutRefundDue,
     CheckoutUnsettled,
     card_reset_outcome,
@@ -141,6 +142,33 @@ async def test_concurrent_purchases_with_the_same_key_charge_once(
     assert await _balance(billing_user) == 3_750
     assert len(await _charges(billing_user)) == 1
     assert await _resets_now(billing_user) == (START, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_reset_applies_only_on_its_purchased_plan(billing_user):
+    await UserCredit().grant_credits(billing_user, 5_000, "test balance")
+    await _buy(billing_user)
+
+    await User.prisma().update(
+        where={"id": billing_user}, data={"subscriptionTier": "MAX"}
+    )
+    state = await get_usage_activation_state(billing_user)
+    assert state.reset_count == 0
+    assert state.last_reset_sequence == 1
+
+    bought = await buy_reset_with_credits(
+        billing_user,
+        "next-plan",
+        tier=SubscriptionTier.MAX,
+        price_credits=PRICE,
+        week_start=START,
+        week_end=WEEK_END,
+        sequence=state.last_reset_sequence + 1,
+        now=NOW,
+    )
+    assert bought.purchase.sequence == 2
+    state = await get_usage_activation_state(billing_user)
+    assert state.reset_count == 2 and state.last_reset_sequence == 2
 
 
 @pytest.mark.asyncio
@@ -729,7 +757,7 @@ async def test_a_checkout_paid_after_changing_plan_is_not_granted(
     )
     stripe_side.pays(session_id)
 
-    assert await card_reset_outcome(session_id, NOW + 120) == (None, "plan_changed")
+    assert await card_reset_outcome(session_id, NOW + 120) == (None, "refund_due")
 
     assert await _resets_now(billing_user) == (None, 0)
     closed = (await list_reset_purchases(billing_user))[0]
@@ -752,10 +780,10 @@ async def test_a_checkout_paid_after_changing_plan_is_not_granted(
     await User.prisma().update(
         where={"id": billing_user}, data={"subscriptionTier": "PRO"}
     )
-    assert await card_reset_outcome(session_id, NOW + 600) == (None, "plan_changed")
+    assert await card_reset_outcome(session_id, NOW + 600) == (None, "refund_due")
     assert await card_reset_outcome(session_id, NOW + 600, user_id=billing_user) == (
         None,
-        "plan_changed",
+        "refund_due",
     )
     with pytest.raises(CheckoutRefundDue):
         await _open(billing_user, now=NOW + 600)
@@ -887,26 +915,52 @@ async def test_a_refund_of_a_paid_reset_that_could_not_be_granted_yet_takes_no_c
 
 
 @pytest.mark.asyncio
-async def test_a_refund_of_a_reset_payment_takes_no_credits(
-    billing_user, stripe_side: Stripe
+@pytest.mark.parametrize("reversal", ["refund", "lost_dispute"])
+async def test_a_settled_reversal_blocks_new_card_resets_without_taking_credits(
+    billing_user, stripe_side: Stripe, reversal: str
 ):
     await save_billing_clock(billing_user, PERIOD)
-    await UserCredit().grant_credits(billing_user, 2_000, "test balance")
+    credit = UserCredit()
+    await credit.grant_credits(billing_user, 2_000, "test balance")
     checkout = await _open(billing_user)
     session_id = checkout.purchase.checkout_session_id
     assert session_id
     stripe_side.pays(session_id)
     grant = await fulfill_card_reset(session_id, NOW)
     assert grant is not None and grant.purchase.payment_intent_id
+    already_open = await _open(billing_user, "already-open-key")
 
-    refund = stripe.Refund.construct_from(
-        {
-            "id": "re_test_reset",
-            "amount": PRICE,
-            "payment_intent": grant.purchase.payment_intent_id,
-        },
-        "sk_test_none",
-    )
+    fields = {
+        "amount": PRICE,
+        "payment_intent": grant.purchase.payment_intent_id,
+    }
+    if reversal == "refund":
+        event = stripe.Refund.construct_from(
+            {**fields, "id": "re_test_reset", "status": "succeeded"}, "sk_test_none"
+        )
+    else:
+        event = stripe.Dispute.construct_from(
+            {**fields, "id": "dp_test_reset", "status": "lost"}, "sk_test_none"
+        )
+    await credit.deduct_credits(event)
+    await credit.deduct_credits(event)
 
-    assert await UserCredit()._find_top_up(refund) is None
+    assert await card_reset_outcome(session_id, NOW) == (None, "payment_reversed")
     assert await _balance(billing_user) == 2_000
+    assert await _resets_now(billing_user) == (START, 1)
+    reversed_purchase = await find_reset_purchase(billing_user, "key-card-1")
+    assert reversed_purchase is not None and reversed_purchase.status == "reversed"
+    with pytest.raises(CardResetsBlocked):
+        await start_card_reset(
+            billing_user,
+            "new-card-key",
+            tier=SubscriptionTier.PRO,
+            price_credits=PRICE,
+            now=NOW,
+        )
+
+    open_session = already_open.purchase.checkout_session_id
+    assert open_session is not None
+    stripe_side.pays(open_session)
+    assert await card_reset_outcome(open_session, NOW) == (None, "refund_due")
+    assert await _resets_now(billing_user) == (START, 1)

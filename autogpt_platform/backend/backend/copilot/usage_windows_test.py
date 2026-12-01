@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from backend.copilot.usage_windows import (
+from backend.util.usage_windows import (
     DAY,
     WEEK,
     UsageWindows,
@@ -316,7 +316,7 @@ def test_no_weekly_cap_stays_uncapped_and_a_huge_reserve_cannot_go_negative():
 def test_local_time_and_daylight_saving_cannot_move_a_reset():
     # The same maths under three time zones, across both 2026 clock changes.
     script = (
-        "from backend.copilot.usage_windows import windows_for_period as w;"
+        "from backend.util.usage_windows import windows_for_period as w;"
         "print([w(1772366400 + m * 2629746, 1772366400 + m * 2629746 + 2592000,"
         " None, 1772366400 + m * 2629746 + 700000).model_dump() for m in range(12)])"
     )

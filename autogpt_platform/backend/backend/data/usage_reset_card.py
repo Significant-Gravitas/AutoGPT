@@ -16,8 +16,8 @@ from prisma.errors import UniqueViolationError
 from prisma.models import UsageReset
 from pydantic import BaseModel
 
-from backend.copilot.usage_clock import clock_from_state
-from backend.copilot.usage_windows import CHECKOUT_LIFETIME_SECONDS
+from backend.util.usage_windows import clock_from_state
+from backend.util.usage_windows import CHECKOUT_LIFETIME_SECONDS
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.credit import get_stripe_customer_id
 from backend.data.pro_activation import get_usage_activation_state
@@ -42,7 +42,9 @@ _OTHER_CHECKOUTS_CHECKED = 3
 
 # Why a session did not grant a reset. A known payment can be closed for
 # a refund after a plan change or remain pending until its clock is readable.
-Ungranted = Literal["unknown_session", "not_paid", "plan_changed", "clock_unavailable"]
+Ungranted = Literal[
+    "unknown_session", "not_paid", "refund_due", "clock_unavailable", "payment_reversed"
+]
 
 
 class CardGrant(BaseModel):
@@ -58,6 +60,14 @@ class CheckoutUnsettled(Exception):
 
 class CheckoutRefundDue(Exception):
     """Stripe was paid and the purchase is closed for a refund."""
+
+
+class CheckoutPaymentReversed(Exception):
+    """Stripe reversed the payment for this purchase."""
+
+
+class CardResetsBlocked(Exception):
+    """A successful card-paid reset had its payment reversed."""
 
 
 class CardCheckout(BaseModel):
@@ -94,11 +104,14 @@ async def start_card_reset(
         if resumed is not None:
             return resumed
     else:
+        await _require_card_resets_allowed(user_id)
         # Another tab's checkout for the same reset is this one's too: two
         # open checkouts would be two payments for one reset.
         shared = await _open_checkout_elsewhere(user_id, tier, price_credits)
         if shared is not None:
             return shared
+    if pending is not None:
+        await _require_card_resets_allowed(user_id)
     session = await _create_checkout(user_id, purchase_key, tier, price_credits, now)
     if not session.url:
         raise ValueError("Stripe did not return a checkout session URL")
@@ -154,10 +167,12 @@ async def card_reset_outcome(
     )
     if row is None or (user_id is not None and row.userId != user_id):
         return None, "unknown_session"
+    if row.status == "reversed":
+        return None, "payment_reversed"
     if row.status == "granted":
         return CardGrant(purchase=ResetPurchase.from_db(row), granted_now=False), None
     if row.status == "refund_due":
-        return None, "plan_changed"
+        return None, "refund_due"
     session = await stripe_call(stripe.checkout.Session.retrieve_async, session_id)
     if not _pays_for(session, row):
         return None, "not_paid"
@@ -170,7 +185,9 @@ async def card_reset_outcome(
         },
     )
     state = await get_usage_activation_state(row.userId)
-    if state.tier.value != SubscriptionTier(row.tier).value:
+    if state.tier.value != SubscriptionTier(
+        row.tier
+    ).value or await _card_resets_blocked(row.userId):
         await _mark_refund_due(row, session)
         granted_now = False
     else:
@@ -200,7 +217,9 @@ async def card_reset_outcome(
         )
     current = await UsageReset.prisma().find_unique_or_raise(where={"id": row.id})
     if current.status == "refund_due":
-        return None, "plan_changed"
+        return None, "refund_due"
+    if current.status == "reversed":
+        return None, "payment_reversed"
     if current.status != "granted":
         return None, "not_paid"
     purchase = ResetPurchase.from_db(current)
@@ -222,8 +241,8 @@ async def _mark_refund_due(row: UsageReset, session: stripe.checkout.Session) ->
     if closed:
         # ERROR reaches Sentry: someone has to refund this payment.
         logger.error(
-            "A paid usage reset was not granted and needs a refund: the plan "
-            "changed between opening its checkout and paying it"
+            "A paid usage reset was not granted and needs a refund: "
+            "its plan changed or card resets are blocked"
         )
 
 
@@ -243,7 +262,12 @@ async def _grant_paid(
     """
     for _ in range(_GRANT_ATTEMPTS):
         taken = await UsageReset.prisma().count(
-            where={"userId": row.userId, "status": "granted", "weekStart": week_start}
+            where={
+                "userId": row.userId,
+                "status": {"in": ["granted", "reversed"]},
+                "weekStart": week_start,
+                "sequence": {"not": None},
+            }
         )
         try:
             return await UsageReset.prisma().update_many(
@@ -293,6 +317,8 @@ async def _store_pending(
             return CardCheckout(purchase=first, url=None)
         if first.status == "refund_due":
             raise CheckoutRefundDue
+        if first.status == "reversed":
+            raise CheckoutPaymentReversed
         opened = await stripe_call(
             stripe.checkout.Session.retrieve_async, first.checkout_session_id or ""
         )
@@ -333,9 +359,12 @@ async def _resume_checkout(
         return CardCheckout(purchase=pending, url=None)
     if pending.status == "refund_due":
         raise CheckoutRefundDue
+    if pending.status == "reversed":
+        raise CheckoutPaymentReversed
     session_id = pending.checkout_session_id or ""
     session = await stripe_call(stripe.checkout.Session.retrieve_async, session_id)
     if session.get("status") == "open" and session.get("url"):
+        await _require_card_resets_allowed(pending.user_id)
         if pending.price_credits == price_credits:
             # Still payable: if it is paid a moment from now, it is still
             # the purchase's session and its webhook grants it.
@@ -352,11 +381,30 @@ async def _resume_checkout(
         return None
     # Completed: paid, unless Stripe says otherwise.
     granted, ungranted = await card_reset_outcome(session_id, now)
-    if ungranted == "plan_changed":
+    if ungranted == "refund_due":
         raise CheckoutRefundDue
+    if ungranted == "payment_reversed":
+        raise CheckoutPaymentReversed
     if granted is not None:
         return CardCheckout(purchase=granted.purchase, url=None)
     raise CheckoutUnsettled("The purchase's session is neither open nor paid")
+
+
+async def _require_card_resets_allowed(user_id: str) -> None:
+    if await _card_resets_blocked(user_id):
+        raise CardResetsBlocked
+
+
+async def _card_resets_blocked(user_id: str) -> bool:
+    reversed_grant = await UsageReset.prisma().find_first(
+        where={
+            "userId": user_id,
+            "paidWith": "card",
+            "status": "reversed",
+            "sequence": {"not": None},
+        }
+    )
+    return reversed_grant is not None
 
 
 async def _create_checkout(
