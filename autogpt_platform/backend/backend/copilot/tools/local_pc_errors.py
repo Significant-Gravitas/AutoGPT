@@ -322,10 +322,14 @@ def _dependency_missing(
     )
     if not dep:
         # Fallback: passthrough message — the shim's wording is usually
-        # already specific (e.g. "Pillow is required for screenshots").
+        # already specific (e.g. "Pillow is required for screenshots"). It
+        # names no package, so nothing is said of extras or of pipx here:
+        # a shim that can't run a program it holds reports this too, and
+        # an extra doesn't help that.
         return (
             f"The shim host is missing a runtime dependency for this op: "
-            f"{message or '<no detail>'}. {with_pipx}"
+            f"{message or '<no detail>'}. Ask the user to run "
+            "`autogpt-shim doctor` on that computer, which says what is missing."
         )
     op_clause = f" for {op}" if op else ""
     extra_clause = f"the `{extra}` extra" if extra else "one of the extras"

@@ -54,8 +54,8 @@ _EXPECTED_SUBSTRINGS: dict[str, list[str]] = {
     "WRITE_UNCONFIRMED": ["FILE_WRITE", "FILE_STAT"],
     "FILE_TOO_LARGE": ["exceeded", "Chunk", "offset+length"],
     "DEPENDENCY_MISSING": [
-        "need the local executor installed with pipx",
-        "local_executor/README.md#with-pipx",
+        "missing a runtime dependency",
+        "autogpt-shim doctor",
     ],
     "RECORDING_NOT_FOUND": ["No recording", "list_recordings"],
     "RECORDING_CHANNEL_UNAVAILABLE": [
@@ -363,9 +363,13 @@ class TestPlaceholderSubstitution:
             {},
             _make_shim(),
         )
-        # No dep → passthrough message, but still says where to look.
+        # No dep → the shim's message, and where to look on that computer.
+        # Nothing of extras or pipx: no package was named, and a shim that
+        # can't run a program it holds reports this too.
         assert "missing some package" in out
-        assert "local_executor/README.md#with-pipx" in out
+        assert "autogpt-shim doctor" in out
+        assert "with-pipx" not in out
+        assert "extras" not in out
 
     def test_dependency_missing_without_extra_uses_placeholder(self):
         out = translate_shim_error(
