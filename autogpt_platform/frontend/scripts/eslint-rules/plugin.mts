@@ -263,10 +263,69 @@ const noNetworkIdle: Rule.RuleModule = {
   },
 };
 
+// Each check, and the state its wait would name.
+const INSTANT_CHECKS = new Map([
+  ["isVisible", "visible"],
+  ["isHidden", "hidden"],
+]);
+
+function memberName(callee: Node) {
+  if (callee.type !== "MemberExpression") return null;
+  if (!callee.computed && callee.property.type === "Identifier")
+    return callee.property.name;
+  if (callee.property.type === "Literal") return String(callee.property.value);
+  return null;
+}
+
+function propertyName(property: Node) {
+  if (property.type !== "Property" || property.computed) return null;
+  if (property.key.type === "Identifier") return property.key.name;
+  if (property.key.type === "Literal") return String(property.key.value);
+  return null;
+}
+
+/**
+ * Playwright's isVisible() and isHidden() answer at once and ignore a
+ * `timeout` (it's deprecated in their types), so a check written as a wait
+ * misses whatever shows a moment later. A run dialog that opened after the
+ * check left a journey waiting on a run that never started.
+ */
+const noIsVisibleTimeout: Rule.RuleModule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Disallow a timeout on Playwright's isVisible() and isHidden(), which ignore it",
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        const method = memberName(node.callee as Node);
+        const state = method ? INSTANT_CHECKS.get(method) : undefined;
+        if (!method || !state) return;
+        const expectation = state === "visible" ? "toBeVisible" : "toBeHidden";
+        for (const argument of node.arguments) {
+          if (argument.type !== "ObjectExpression") continue;
+          for (const property of argument.properties) {
+            if (propertyName(property as Node) !== "timeout") continue;
+            context.report({
+              node: property as Node,
+              message: `\`${method}()\` answers at once: Playwright ignores its \`timeout\`. To wait, use \`locator.waitFor({ state: "${state}", timeout })\` or \`expect(locator).${expectation}()\`; to check right now, drop the \`timeout\`.`,
+            });
+          }
+        }
+      },
+    };
+  },
+};
+
 const plugin = {
   meta: { name: "autogpt" },
   rules: {
     "no-hookless-use-function": noHooklessUseFunction,
+    "no-is-visible-timeout": noIsVisibleTimeout,
     "no-manual-memo": noManualMemo,
     "no-networkidle": noNetworkIdle,
   },

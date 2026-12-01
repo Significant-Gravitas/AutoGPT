@@ -25,8 +25,8 @@ from backend.util.settings import AppEnvironment, BehaveAs
 # The journeys stack's fake Postmark lives in autogpt_platform/scripted_model.
 SCRIPTED_MODEL_DIR = Path(__file__).resolve().parents[3] / "scripted_model"
 FAKE_STARTUP_DEADLINE_S = 30
-# scripted_model/__main__.py's first line names the port it bound.
-SERVING_ON = re.compile(rb"serving on :(\d+) ")
+# scripted_model/__main__.py's first line names the address and port it bound.
+SERVING_ON = re.compile(rb"serving on [^ ]*:(\d+) ")
 
 
 def test_both_clients_reach_the_journeys_fake_postmark(
@@ -167,6 +167,7 @@ def fake_postmark(tmp_path: Path) -> Iterator[str]:
                 "PYTHONUNBUFFERED": "1",
                 # It binds a free port itself and logs it, so no other
                 # process can take the port between a check and the bind.
+                "SCRIPTED_MODEL_HOST": "127.0.0.1",
                 "SCRIPTED_MODEL_PORT": "0",
                 "SCRIPTED_MODEL_SCRIPTS_DIR": str(tmp_path),
             },

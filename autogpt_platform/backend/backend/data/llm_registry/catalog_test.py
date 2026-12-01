@@ -65,7 +65,7 @@ def test_fallback_references_resolve():
             ].is_enabled, f"{m.slug}: fallback {m.fallback_model_slug} is disabled"
 
 
-# Models their provider has shut down, or shuts down by 2026-12-11, and the
+# Models their provider has shut down, or has dated a shutdown for, and the
 # model a block given one runs instead: read 2026-11-19 from OpenAI's
 # https://developers.openai.com/api/docs/deprecations and Anthropic's
 # https://platform.claude.com/docs/en/about-claude/model-deprecations. A model
@@ -89,6 +89,25 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "o3-pro": "gpt-6.1-sol",
     "gpt-5-mini-2025-08-07": "gpt-6.1-terra",
     "gpt-5-nano-2025-08-07": "gpt-6-luna",
+    # Read 2026-11-30: OpenRouter's https://openrouter.ai/api/v1/models
+    # expiration_date for Gemini 2.5. Every other model below has no endpoint
+    # on https://openrouter.ai/api/v1/models/<slug>/endpoints.
+    "google/gemini-2.5-flash": "google/gemini-3.5-flash-lite",
+    "google/gemini-2.5-pro": "google/gemini-3.8-flash",
+    "x-ai/grok-3": "x-ai/grok-4.7",
+    "x-ai/grok-4": "x-ai/grok-4.7",
+    "x-ai/grok-4-fast": "x-ai/grok-4.7",
+    "x-ai/grok-4.1-fast": "x-ai/grok-4.7",
+    "x-ai/grok-code-fast-1": "x-ai/grok-4.7",
+    "google/gemini-2.0-flash-001": "google/gemini-3.5-flash-lite",
+    "google/gemini-2.0-flash-lite-001": "google/gemini-3.1-flash-lite",
+    "cohere/command-a-reasoning-08-2025": "cohere/command-a-03-2025",
+    "cohere/command-a-translate-08-2025": "cohere/command-a-03-2025",
+    "cohere/command-a-vision-07-2025": "cohere/command-a-03-2025",
+    "moonshotai/kimi-k2-thinking": "moonshotai/kimi-k2.6",
+    "qwen/qwen3-235b-a22b-thinking-2507": "qwen/qwen3.8-flash",
+    "nousresearch/hermes-3-llama-3.1-405b": "meta-llama/llama-4-maverick",
+    "nousresearch/hermes-3-llama-3.1-70b": "meta-llama/llama-4-maverick",
 }
 # Still served when switched off: these run as themselves until shutdown_at.
 STILL_SERVED = frozenset(
@@ -100,6 +119,8 @@ STILL_SERVED = frozenset(
         "o3-pro",
         "gpt-5-mini-2025-08-07",
         "gpt-5-nano-2025-08-07",
+        "google/gemini-2.5-flash",
+        "google/gemini-2.5-pro",
     }
 )
 
