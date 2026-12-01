@@ -213,7 +213,9 @@ with, which go before the command (`autogpt-shim --platform-url <address>
 revoke`, with the same `--platform-oauth-url` if one was given, or
 `autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
 time: where no sign-in is kept for those settings, it says that nothing was
-revoked.
+revoked. Go on only when each has answered so. A revoke that failed keeps
+its sign-in to be tried again, and the steps after this one take away the
+command that tries it.
 
 `autogpt-shim uninstall` stops the autostart service and removes its entry,
 if you set one up. Stop a shim you started yourself as well. Then remove the
@@ -279,6 +281,12 @@ without the copy there is nothing left here to revoke it with. That is why
 the revokes come first, before the shim is removed: delete an entry only
 when the revoke for its sign-in has answered `Tokens revoked.` One that
 fails keeps the sign-in where it can, so that it can be tried again.
+
+Entries named `access_token` and `refresh_token` are from a release that
+kept one sign-in for every AutoGPT. `revoke` doesn't reach them, and the
+shim never uses or removes them: end that authorization at the AutoGPT it
+was made with before deleting them
+([OAUTH_FLOW.md](docs/OAUTH_FLOW.md#deployment-bound-credentials)).
 
 ### Running it
 
