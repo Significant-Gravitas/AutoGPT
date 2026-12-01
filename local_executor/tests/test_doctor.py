@@ -451,6 +451,50 @@ def test_a_driver_whose_version_command_fails_is_not_started_on_macos(
     assert "cua-driver start" not in lines
 
 
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "cua-driver 0.38.0 (3f2a91c 2026-11-20)\n",
+        "cua-driver 0.38.0\nupdate check: off\n",
+        "0.38.0\n",
+    ],
+    ids=["a-build-after-it", "a-line-after-it", "the-version-alone"],
+)
+def test_the_drivers_version_is_found_with_more_printed_after_it(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, printed: str
+) -> None:
+    """The version is the word that is one, wherever in what the driver
+    printed. Taken as the last word, a build's own note after it made a
+    driver of the right release one doctor refused."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
+    driver_commands.state["version"] = printed
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert lines["cua-driver"][0] == "OK"
+    assert lines["cua-driver"][1].startswith("0.38.0 at ")
+    assert lines["cua-driver start"] == ("OK", "0.38.0, 38 tools offered")
+
+
+def test_a_driver_of_another_version_is_named_with_more_printed_after_it(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver
+) -> None:
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version"] = "cua-driver 0.41.2 (9c1d07e)\n"
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert lines["cua-driver"][0] == "FAIL"
+    assert " is 0.41.2; " in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
 def test_the_drivers_version_is_asked_with_the_shims_folder(
     tmp_path, monkeypatch, driver_commands, a_fake_driver
 ) -> None:

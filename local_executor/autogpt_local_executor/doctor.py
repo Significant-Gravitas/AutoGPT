@@ -295,12 +295,18 @@ def _driver_by_its_version(binary: Path) -> list[CheckResult]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return [CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", True)]
-    # It prints its name and then its version.
-    words = completed.stdout.split()
-    version = words[-1] if completed.returncode == 0 and words else ""
-    if not same_minor(version):
-        return [_another_version(binary, version)]
+        return [
+            CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", blocking=True)
+        ]
+    # It prints its name and then its version, and a build may print more
+    # after that. The version is the word that is one: of the release the
+    # shim works with, or failing that the first that starts with a digit,
+    # to name in the refusal.
+    words = completed.stdout.split() if completed.returncode == 0 else []
+    version = next((word for word in words if same_minor(word)), "")
+    if not version:
+        said = next((word for word in words if word[:1].isdigit()), "")
+        return [_another_version(binary, said)]
     return [
         CheckResult("OK", "cua-driver", f"{version} at {binary}"),
         CheckResult(
@@ -330,10 +336,17 @@ def _driver_doctor(binary: Path) -> list[CheckResult]:
         )
         report = json.loads(completed.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        return [CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", True)]
+        return [
+            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", blocking=True)
+        ]
     if not isinstance(report, dict):
         return [
-            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` printed no report object", True)
+            CheckResult(
+                "FAIL",
+                "cua-driver",
+                f"`{binary} doctor` printed no report object",
+                blocking=True,
+            )
         ]
     build = report.get("build")
     version = str(build.get("version") or "") if isinstance(build, dict) else ""
