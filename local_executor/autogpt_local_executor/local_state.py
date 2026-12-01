@@ -241,6 +241,37 @@ def ask_to_stop(where: Path, pid: int) -> None:
     _write(where / "stop", str(pid).encode("ascii"))
 
 
+def stop_asked(where: Path, pid: int) -> bool:
+    """Whether a stop is asked of process `pid`, which takes it by this."""
+    try:
+        asked = int((where / "stop").read_bytes()) == pid
+        if asked:
+            (where / "stop").unlink(missing_ok=True)
+        return asked
+    except (OSError, ValueError):
+        return False
+
+
+def take_lock(path: Path) -> tuple[IO[bytes] | None, bool]:
+    """Take the lock file at `path` without waiting, and say whether it was
+    free. The handle holds the lock until it is closed; there is none when
+    another process holds it, or when the folder takes no locks (some
+    network homes), which counts as free: the program then runs as it did
+    before there was a lock."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    handle = os.fdopen(os.open(path, flags, 0o600), "r+b")
+    try:
+        if _lock_without_waiting(handle):
+            return handle, True
+    except OSError as exc:
+        logger.warning("Could not lock %s (%s); not checking for a second copy", path, exc)
+        handle.close()
+        return None, True
+    handle.close()
+    return None, False
+
+
 def _write(path: Path, data: bytes) -> None:
     """Put `data` at `path` in one step, in a file only its owner reads, in
     a folder only its owner opens."""
@@ -310,19 +341,7 @@ class DaemonState:
         """Take the lock of `config`'s deployment and say `starting`.
         AlreadyRunning when another daemon holds the lock."""
         where = folder(config)
-        where.mkdir(mode=0o700, parents=True, exist_ok=True)
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
-        opened = os.fdopen(os.open(where / "lock", flags, 0o600), "r+b")
-        lock: IO[bytes] | None = opened
-        try:
-            free = _lock_without_waiting(opened)
-        except OSError as exc:
-            # A folder that takes no locks (some network homes): the daemon
-            # runs as it did before there was one.
-            logger.warning("Could not lock %s (%s); not checking for a second daemon", where, exc)
-            free, lock = True, None
-        if lock is None or not free:
-            opened.close()
+        lock, free = take_lock(where / "lock")
         if not free:
             running = read(where)
             raise AlreadyRunning(running.pid if running is not None and running.live else None)
@@ -374,12 +393,7 @@ class DaemonState:
     def _look(self, payload: bytes | None) -> Asked:
         if payload is not None:
             self._put(payload)
-        stop = False
-        with contextlib.suppress(OSError, ValueError):
-            stop = int((self.where / "stop").read_bytes()) == self._pid
-            if stop:
-                (self.where / "stop").unlink(missing_ok=True)
-        return Asked(paused=is_paused(self.where), stop=stop)
+        return Asked(paused=is_paused(self.where), stop=stop_asked(self.where, self._pid))
 
     def close(self, why: str) -> None:
         """The daemon's last word, and the lock let go."""
@@ -438,4 +452,6 @@ __all__ = [
     "process_runs",
     "read",
     "resume",
+    "stop_asked",
+    "take_lock",
 ]
