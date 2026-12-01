@@ -138,7 +138,8 @@ def compare_registration(
         )
     # The client has no secret, so any program on a computer can present its
     # id: what it may be granted should stay at what the executor needs.
-    # Prisma stores enum values, so a row's scopes are plain strings.
+    # A row read from the database carries its scopes as plain strings, which
+    # have no `.value`; str() gives the scope's name for those and for members.
     extra_scopes = [str(s) for s in app.scopes if s not in SCOPES]
     if extra_scopes:
         check.notes.append(

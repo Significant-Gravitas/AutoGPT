@@ -104,7 +104,8 @@ async def update_oauth_app(
     app_id: str, request: UpdateOAuthAppRequest
 ) -> AdminOAuthApp:
     """Change only the fields the request sent. Taking a scope away also ends
-    every grant that carries it."""
+    every grant that carries it, and taking a redirect URI away drops the
+    codes waiting to be exchanged there."""
     sent = request.model_fields_set
     data: OAuthApplicationUpdateInput = {}
     if "name" in sent and request.name is not None:
@@ -125,9 +126,19 @@ async def update_oauth_app(
     )
     if row is None:
         raise NotFoundError(f"OAuth app {app_id} not found")
-    if "scopes" in sent and request.scopes is not None:
-        # Again, for a sign-in that finished while the app still allowed more.
-        await _end_grants_beyond(app_id, request.scopes)
+    # Again, for a sign-in that finished while the app still allowed more; and
+    # after every change, not only one to the scopes, so that any later save
+    # finishes a clean-up that was cut short.
+    await _end_grants_beyond(app_id, row.scopes)
+    if "redirect_uris" in sent:
+        # A code waiting to be exchanged at an address just removed.
+        await OAuthAuthorizationCode.prisma().delete_many(
+            where={
+                "applicationId": app_id,
+                "usedAt": None,
+                "redirectUri": {"not_in": row.redirectUris},
+            }
+        )
     return to_admin_oauth_app(row)
 
 

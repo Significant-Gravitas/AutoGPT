@@ -289,14 +289,14 @@ async def test_grants_are_ended_before_the_app_is_changed(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_sending_the_update_again_finishes_a_clean_up_that_was_cut_short(
+async def test_the_next_save_finishes_a_clean_up_that_was_cut_short(
     api: httpx.AsyncClient, admin_id: str, mocker: pytest_mock.MockerFixture
 ):
     """A sign-in that completes between the first clean-up and the app's change
     is left to the second clean-up. If that one fails, the update fails with
     the app narrowed and that grant still live: nothing retries by itself. The
-    clean-up goes by what the app allows, so the same update sent again ends
-    it."""
+    clean-up goes by what the app allows and runs on every update, so the
+    next save of anything ends it."""
     app = (await api.post("/admin/apps", json=_NEW_APP)).json()
     narrow = UpdateOAuthAppRequest(scopes=[APIKeyPermission.READ_GRAPH])
     end_grants = oauth_admin_db._end_grants_beyond
@@ -321,9 +321,57 @@ async def test_sending_the_update_again_finishes_a_clean_up_that_was_cut_short(
     assert await _is_live(signed_in_between) == _ALL_LIVE
 
     mocker.stop(cut_short)
-    await oauth_admin_db.update_oauth_app(app["id"], narrow)
+    # Any later save, since the page sends only the fields that changed and
+    # the scopes no longer differ from the app's.
+    await oauth_admin_db.update_oauth_app(
+        app["id"], UpdateOAuthAppRequest(name="Zapier 2")
+    )
 
     assert await _is_live(signed_in_between) == _ALL_ENDED
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_taking_a_redirect_uri_away_drops_the_codes_waiting_there(
+    api: httpx.AsyncClient, admin_id: str
+):
+    """The token endpoint holds a code to the address it was issued for, not
+    to the app's list, so one issued just before would still be exchanged."""
+    removed, kept = "https://zapier.com/callback", "https://zapier.com/v2/callback"
+    app = (
+        await api.post(
+            "/admin/apps", json={**_NEW_APP, "redirect_uris": [removed, kept]}
+        )
+    ).json()
+
+    async def waiting_code(redirect_uri: str) -> str:
+        code = await OAuthAuthorizationCode.prisma().create(
+            data={
+                "applicationId": app["id"],
+                "userId": admin_id,
+                "scopes": ["READ_GRAPH"],
+                "code": uuid.uuid4().hex,
+                "expiresAt": datetime.now(UTC) + timedelta(minutes=10),
+                "redirectUri": redirect_uri,
+            }
+        )
+        return code.id
+
+    at_removed, at_kept = await waiting_code(removed), await waiting_code(kept)
+
+    renamed = await api.patch(f"/admin/apps/{app['id']}", json={"name": "Zapier 2"})
+    assert renamed.status_code == 200
+    assert await OAuthAuthorizationCode.prisma().find_unique(where={"id": at_removed})
+
+    narrowed = await api.patch(
+        f"/admin/apps/{app['id']}", json={"redirect_uris": [kept]}
+    )
+
+    assert narrowed.status_code == 200
+    assert (
+        await OAuthAuthorizationCode.prisma().find_unique(where={"id": at_removed})
+        is None
+    )
+    assert await OAuthAuthorizationCode.prisma().find_unique(where={"id": at_kept})
 
 
 @pytest.mark.asyncio(loop_scope="session")
