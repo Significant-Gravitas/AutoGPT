@@ -316,6 +316,42 @@ disk or a file in its place doesn't. The exception is a folder the app may
 not open yet on macOS (Files and Folders), a missing permission that exits
 78, so launchd relaunches the shim until it is granted.
 
+### The daemon's state on this computer
+
+`autogpt-shim start` says where its connection stands in a file other
+programs on the computer read: `autogpt-shim status` prints it. The file
+is `status.json` in `~/.autogpt-local-executor/state/<name>/`
+(`AUTOGPT_SHIM_FALLBACK_DIR` moves the folder), where `<name>` is made
+from the address the daemon connects to, so each deployment has its own.
+
+| File | What it is |
+|---|---|
+| `status.json` | Signed in or not; `starting`, `connecting`, `connected` (and since when), `paused` or `stopped`; why it isn't connected; whether computer use is on; whether a chat's request is being handled, and when the last one ended. Replaced in one step when any of that changes, and every 3 s besides. |
+| `paused` | There while the daemon is paused (`autogpt-shim pause`, `resume`). |
+| `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have. |
+| `lock` | Held by the daemon for as long as it runs. |
+
+A reader believes the file only while it is younger than 10 s and the
+process that wrote it still runs. A daemon that died, or hangs, stops
+writing, and `status` then says `Not running.` whatever the file's last
+phase was. A daemon that stops on purpose writes `stopped` and why first.
+
+Paused, the daemon closes its connection and its chats' and makes no
+connection, and it keeps running. The pause is the file, so it holds
+across restarts of the daemon and of whatever asked for it, and taking the
+file away connects the daemon again, whatever started it: a terminal,
+launchd, systemd or the Windows task. A daemon that exited to pause would
+need its starter to start it again, and each of those does that another
+way, or (after exit 0) not at all.
+
+One daemon runs for a deployment at a time. A second `autogpt-shim start`
+finds the lock held, says which process holds it and exits 78 (0 under
+launchd), which no supervisor restarts. Without the lock both connected:
+the platform keeps one connection for each computer, so it ended the
+earlier one, whose daemon then exited 0 and stayed down, until the next
+login started both again. A legacy session (`--session-id`) is a
+connection of its own and takes no lock.
+
 ### Packaging & install
 
 | Dimension | macOS | Linux | Windows | Notes |

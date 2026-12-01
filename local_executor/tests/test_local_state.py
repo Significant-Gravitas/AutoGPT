@@ -624,10 +624,13 @@ async def test_a_connection_being_made_when_the_pause_comes_is_closed_unused(
     machine.daemon._paused = True
     socket = _Socket()
 
-    await machine.daemon._run_session(socket)
+    try:
+        # Within a time limit: used, the connection would be read until it closed.
+        await asyncio.wait_for(machine.daemon._run_session(socket), timeout=30)
+    finally:
+        machine.state.close("stopped")
 
     assert socket.sent == [] and machine.daemon._ws is None
-    machine.state.close("stopped")
 
 
 @pytest.mark.asyncio

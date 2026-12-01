@@ -225,6 +225,24 @@ version and the capabilities it offers. See
 [CROSS_PLATFORM.md](CROSS_PLATFORM.md#machine-id) for how the ID is made
 and what gives a computer a new one.
 
+### What the daemon says of itself on this computer
+
+For `autogpt-shim status` and the tray program, the daemon keeps a file in
+its own folder
+([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-daemons-state-on-this-computer)).
+It holds the daemon's process ID, whether the computer is signed in,
+connected or paused, since when and why not, whether computer use is on,
+and whether a chat's request is being handled. It holds no token, no
+folder or file name, nothing a chat said or did, and no ID the platform
+knows the computer or the account by. The file and its folder are made
+readable by their owner only (on Windows they take the profile folder's
+permissions). Nothing listens for it: there is no socket or port.
+
+A program that runs as the same account can write the `paused` and `stop`
+files beside it, and so disconnect the daemon or end it. Such a program
+can already end the daemon's process. Neither file can turn a capability
+on.
+
 ---
 
 ## Token Security
