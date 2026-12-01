@@ -10,31 +10,35 @@
 #     curl -fsSL --max-redirs 0 '<your AutoGPT address>/local-pc/install.sh' | sh
 #
 # Nothing has to be installed first, not even a Python. The script downloads
-# one release of the executor for this computer: a folder that holds the
-# program, a Python of its own and cua-driver for computer use. It checks
-# the download against the SHA-256 below and runs it once before it changes
-# anything. Each build gets a folder of its own under
-# ~/.local/share/autogpt-local-executor/standalone/, and
+# the executor for this computer from the newest AutoGPT release: a folder
+# that holds the program, a Python of its own and cua-driver for computer
+# use. It checks the download against the SHA-256 that release lists for it
+# and runs it once before it changes anything. Each build gets a folder of
+# its own under ~/.local/share/autogpt-local-executor/standalone/, and
 # ~/.local/bin/autogpt-shim is a link to the one in use. Run the command
 # again to update.
 #
-# AUTOGPT_SHIM_INSTALL_ARCHIVE installs a build that is not released, in
-# place of the pinned download: the path of an archive that
-# local_executor/scripts/build_standalone.py made for this computer.
+# AUTOGPT_SHIM_INSTALL_RELEASE installs the download of another release than
+# the newest: that release's tag, as in autogpt-platform-beta-v0.12.2.
 #
-# install.ps1 beside this file does the same on Windows. The two pin the
-# same release, which local_executor/tests/test_install_scripts.py checks.
+# AUTOGPT_SHIM_INSTALL_ARCHIVE installs a build that is not released, in
+# place of a download: the path of an archive that
+# local_executor/scripts/build_standalone.py made for this computer. Where
+# both are set, this one is what is installed.
+#
+# install.ps1 beside this file does the same on Windows.
 
 set -eu
 
-# The release this deployment installs: its version, where its downloads
-# are, and its SHA256SUMS. local_executor/scripts/pin_install_release.py
-# writes these lines, the same in install.ps1. While no version is named
-# here there is nothing to install.
-SHIM_VERSION=''
-SHIM_RELEASES='https://github.com/Significant-Gravitas/AutoGPT/releases/download'
-SHIM_SHA256SUMS='
-'
+# Where the downloads are: the releases of this repository on GitHub. Every
+# AutoGPT release has the executor attached to it
+# (.github/workflows/local-executor-release.yml). A fork that makes releases
+# of its own changes this one line, the same in install.ps1.
+SHIM_RELEASES='https://github.com/Significant-Gravitas/AutoGPT/releases'
+# The file of a release that lists the SHA-256 of each of its downloads, as
+# `sha256sum` writes them. It is attached last, so a release that has it
+# has every download.
+SUMS='autogpt-shim-SHA256SUMS'
 
 COMPANION='autogpt-local-executor'
 MANUAL_INSTALL='https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx'
@@ -123,17 +127,75 @@ find_target() {
 }
 
 download() {
+    # Fetches the address $1 into the file $2. Where it fails because the
+    # server has no such file (HTTP 404), $not_there is "yes" afterwards.
+    #
+    # A connection that is not made within 30 seconds, or over which nothing
+    # arrives for 60, is given up. One that never answers then ends in this
+    # script's message, and not in a terminal that says nothing for good.
+    not_there=no
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$2" "$1"
+        # Held to HTTPS, redirects included. A failure that may pass (the
+        # server is busy, the connection dropped) is tried again while the
+        # first minute lasts.
+        code=$(curl -fsSL --proto '=https' --tlsv1.2 \
+            --connect-timeout 30 --speed-limit 1 --speed-time 60 \
+            --retry 3 --retry-max-time 60 \
+            -o "$2" -w '%{http_code}' "$1") || {
+            case "$code" in
+                *404) not_there=yes ;;
+            esac
+            return 1
+        }
     elif command -v wget >/dev/null 2>&1; then
         # wget can't be held to HTTPS past a redirect as curl is: GNU wget's
         # --https-only is for recursive downloads and lets a redirect to
-        # plain HTTP through, and BusyBox wget stops at the option. The
-        # pinned SHA-256 is what holds the download.
-        wget -q -O "$2" "$1"
+        # plain HTTP through, and BusyBox wget stops at the option. What
+        # holds the download is the address itself, which is an HTTPS one,
+        # and GitHub's redirect from it: that arrives over the same TLS
+        # connection and names another HTTPS address.
+        address=$1
+        to=$2
+        # The time limits each wget has options for. BusyBox wget has one
+        # for a stalled download, where it was built with it.
+        if wget --version 2>/dev/null | grep 'GNU Wget' >/dev/null; then
+            set -- -nv --connect-timeout=30 --read-timeout=60 --tries=3
+        elif wget --help 2>&1 | grep -e '-T SEC' >/dev/null; then
+            set -- -q -T 60
+        else
+            set -- -q
+        fi
+        if ! wget "$@" -O "$to" "$address" 2>"$work/wget-said"; then
+            cat "$work/wget-said" >&2 || true
+            # As GNU wget, wget2 and BusyBox wget each put it.
+            if grep -e 'ERROR 404' -e 'response 404' -e 'HTTP/[0-9.]* 404' "$work/wget-said" >/dev/null 2>&1; then
+                not_there=yes
+            fi
+            return 1
+        fi
     else
         fail "this computer has neither curl nor wget to download with. Install one of them and run the command again."
     fi
+}
+
+fetch() {
+    # Downloads the file named $1 of the release into the working folder.
+    url=$from/$1
+    if download "$url" "$work/$1"; then
+        return
+    fi
+    if [ "$not_there" != yes ]; then
+        fail "could not download $url. Check that this computer can reach github.com, then run the command again."
+    fi
+    # The server answered, and has no such file.
+    what="no Local PC executor download"
+    if [ "$1" != "$SUMS" ]; then
+        what="no Local PC executor download for this computer ($1)"
+    fi
+    if [ -n "$release" ]; then
+        fail "the release $release has $what, so nothing was installed. Check the tag in AUTOGPT_SHIM_INSTALL_RELEASE, or unset it to install from the newest release, and run the command again."
+    fi
+    fail "the newest AutoGPT release has $what yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly."
 }
 
 sha256_of() {
@@ -148,50 +210,91 @@ sha256_of() {
     fi
 }
 
-pinned_sha256() {
-    printf '%s\n' "$SHIM_SHA256SUMS" | while read -r sum name; do
-        if [ "$name" = "$1" ]; then
-            printf '%s\n' "$sum"
-        fi
-    done
-}
-
 choose_build() {
-    # What to install: its archive's name, its version and its SHA-256.
+    # What to install: a file on this computer, or a release's download.
+    archive=autogpt-shim-$target.tar.gz
+    release=${AUTOGPT_SHIM_INSTALL_RELEASE:-}
+    case "$release" in
+        *[!A-Za-z0-9._-]* | [!A-Za-z0-9]*)
+            fail "AUTOGPT_SHIM_INSTALL_RELEASE is \"$release\", which is not a release's tag: a tag here is letters, digits, \".\", \"-\" and \"_\", as in autogpt-platform-beta-v0.12.2. Set it to the tag of the release to install from, or unset it to install from the newest, and run the command again."
+            ;;
+    esac
     local_archive=${AUTOGPT_SHIM_INSTALL_ARCHIVE:-}
+    sha=''
     if [ -n "$local_archive" ]; then
         if [ ! -f "$local_archive" ]; then
             fail "AUTOGPT_SHIM_INSTALL_ARCHIVE is \"$local_archive\", which is not a file on this computer. Set it to the path of an archive that build_standalone.py made, or unset it, and run the command again."
         fi
-        archive=${local_archive##*/}
-        version=${archive#autogpt-shim-}
-        version=${version%"-$target.tar.gz"}
-        case "$version" in
-            *[!A-Za-z0-9.+]*) version='' ;;
-        esac
-        if [ -z "$version" ] || [ "$archive" != "autogpt-shim-$version-$target.tar.gz" ]; then
-            fail "AUTOGPT_SHIM_INSTALL_ARCHIVE names \"$archive\", but a build for this computer is named autogpt-shim-<version>-$target.tar.gz. Give it that build, or unset it, and run the command again."
+        if [ "${local_archive##*/}" != "$archive" ]; then
+            fail "AUTOGPT_SHIM_INSTALL_ARCHIVE names \"${local_archive##*/}\", but a build for this computer is named $archive. Give it that build, or unset it, and run the command again."
         fi
         sha=$(sha256_of "$local_archive") || exit 1
         if [ -z "$sha" ]; then
             fail "could not read $local_archive to take its SHA-256. Check the file and run the command again."
         fi
     else
-        if [ -z "$SHIM_VERSION" ]; then
-            fail "this AutoGPT has no release of the Local PC executor to install yet. Tell whoever runs your AutoGPT."
-        fi
-        version=$SHIM_VERSION
-        archive=autogpt-shim-$version-$target.tar.gz
-        sha=$(pinned_sha256 "$archive")
-        if [ -z "$sha" ]; then
-            fail "this AutoGPT's install script pins no checksum for $archive, so nothing was installed. Tell whoever runs your AutoGPT."
-        fi
         # Before the download, which needs one of them.
         sha256_of /dev/null >/dev/null
+        if [ -n "$release" ]; then
+            from=$SHIM_RELEASES/download/$release
+            where="the release $release"
+        else
+            from=$SHIM_RELEASES/latest/download
+            where="the newest AutoGPT release"
+        fi
     fi
-    # One folder for each build, by its version and the start of its SHA-256.
-    build=$builds/$version-$(printf '%s' "$sha" | cut -c 1-12)
+}
+
+listed_sha256() {
+    # Downloads the release's list of checksums and leaves in $sha the
+    # SHA-256 it gives for this computer's archive.
+    fetch "$SUMS"
+    sha=''
+    lines=0
+    # A last line with no end is read as well.
+    while read -r sum name || [ -n "$sum" ]; do
+        # `sha256sum` marks a file it read as binary with a star.
+        if [ "${name#\*}" = "$archive" ]; then
+            sha=$sum
+            lines=$((lines + 1))
+        fi
+    done <"$work/$SUMS"
+    case "$sha" in
+        *[!0-9a-f]*) sha='' ;;
+    esac
+    if [ "$lines" -ne 1 ] || [ "${#sha}" -ne 64 ]; then
+        fail "$where lists no SHA-256 for $archive in its $SUMS, so there is nothing to check a download against and nothing was installed. Tell whoever runs your AutoGPT."
+    fi
+}
+
+name_build() {
+    # One folder for each build, named by the start of its SHA-256: an
+    # archive's name is the same in every release.
+    build=$builds/$(printf '%s' "$sha" | cut -c 1-12)
     program=$build/autogpt-shim/autogpt-shim
+}
+
+note_builds() {
+    # The builds that are here as this run starts, one name a line. Only
+    # these may be removed at its end: one that appears later is another
+    # run's, which may have unpacked it and not yet moved the command to it.
+    there_at_start=''
+    for other in "$builds"/*; do
+        if [ -e "$other" ] || [ -L "$other" ]; then
+            there_at_start="$there_at_start${other##*/}
+"
+        fi
+    done
+}
+
+was_there_at_start() {
+    case "
+$there_at_start" in
+        *"
+$1
+"*) return 0 ;;
+    esac
+    return 1
 }
 
 check_command() {
@@ -252,8 +355,12 @@ clear_working_folders() {
 }
 
 is_whole() {
-    # Whether the build in place starts and still has its driver.
-    [ -f "$build/autogpt-shim/$DRIVER" ] && "$program" --version >/dev/null 2>&1
+    # Whether the build in place still has its driver and starts. What it
+    # then says of itself is kept in $in_place, so that it is not run a
+    # second time to be asked.
+    in_place=''
+    [ -f "$build/autogpt-shim/$DRIVER" ] || return 1
+    in_place=$("$program" --version 2>&1)
 }
 
 fetch_build() {
@@ -264,13 +371,18 @@ fetch_build() {
         say "Installing the build in $local_archive..."
     else
         packed=$work/$archive
-        url=$SHIM_RELEASES/local-executor-v$version/$archive
-        say "Downloading the Local PC executor $version ($target)..."
-        download "$url" "$packed" ||
-            fail "could not download $url. Check that this computer can reach github.com, then run the command again."
+        say "Downloading the Local PC executor for this computer ($target)..."
+        fetch "$archive"
         actual=$(sha256_of "$packed") || exit 1
         if [ "$actual" != "$sha" ]; then
-            fail "the download does not match its pinned checksum (expected $sha, got ${actual:-none}), so it was removed and nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
+            # The two downloads can fall either side of a new release: the
+            # checksums of one, and the archive of the next. So the list is
+            # read once more, and the archive held to what it says now.
+            listed_sha256
+            if [ "$actual" != "$sha" ]; then
+                fail "the download does not match the SHA-256 that $where lists for it (expected $sha, got ${actual:-none}; the list was read twice), so it was removed and nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
+            fi
+            name_build
         fi
     fi
     if ! mkdir "$work/new" || ! tar -xzf "$packed" -C "$work/new"; then
@@ -288,10 +400,19 @@ fetch_build() {
     fi
 }
 
+use_in_place() {
+    # The build in place, if it is whole, is the one this run reports.
+    if is_whole; then
+        said=$in_place
+        return 0
+    fi
+    return 1
+}
+
 place_build() {
     mkdir -p "$builds" ||
         fail "could not create $builds. Check its permissions and run the command again."
-    if is_whole; then
+    if use_in_place; then
         # Another run put the same build in place while this one was
         # downloading: that one is used, and this one goes with the working
         # folder.
@@ -307,7 +428,7 @@ place_build() {
         if [ -e "$build/autogpt-shim" ] || [ -L "$build/autogpt-shim" ]; then
             held=yes
         fi
-        if is_whole; then
+        if use_in_place; then
             return
         fi
         if [ "$held" = yes ]; then
@@ -320,6 +441,10 @@ place_build() {
     if mv "$work/new/autogpt-shim" "$build/autogpt-shim" 2>/dev/null; then
         placed=yes
     fi
+    # Whichever copy is in place now is run from there, once. What it says
+    # is what the report gives.
+    use_in_place ||
+        fail "the Local PC executor could not be put into $build, or does not start from there (\"autogpt-shim --version\" said \"$in_place\"). Check the folder's permissions and that the disk is not full, then run the command again."
 }
 
 named_build() {
@@ -354,11 +479,14 @@ point_command() {
     # The build the command named until now stays, since a shim may still
     # be running from it. The ones before it go, but never the one the
     # command names: it is read again at each, since another run may have
-    # moved the command to a build of its own after this one did.
+    # moved the command to a build of its own after this one did. And never
+    # one that was not here when this run started: another run has unpacked
+    # it since, and may be about to move the command to it.
     for other in "$builds"/*; do
         case "${other##*/}" in
             "${build##*/}" | "$previous") continue ;;
         esac
+        was_there_at_start "${other##*/}" || continue
         if [ "${other##*/}" != "$(named_build)" ]; then
             rm -rf "$other" 2>/dev/null || true
         fi
@@ -441,6 +569,9 @@ report() {
     say "  $link"
     if [ -n "$local_archive" ]; then
         say "It is the build in $local_archive (SHA-256 $sha)."
+        if [ -n "$release" ]; then
+            say "AUTOGPT_SHIM_INSTALL_RELEASE is set as well ($release) and was not used: AUTOGPT_SHIM_INSTALL_ARCHIVE names the build to install."
+        fi
     fi
     if [ "$had_install" = yes ] && { [ "$placed" = yes ] || [ "$moved" = yes ]; }; then
         say "If the executor is running, restart it to use this install."
@@ -500,15 +631,22 @@ main() {
         fail "could not create a working folder in $base. Check its permissions and that the disk is not full, then run the command again."
     printf '%s\n' "$$" >"$work/pid" ||
         fail "could not write to $work. Check its permissions and that the disk is not full, then run the command again."
+    note_builds
 
+    if [ -z "$local_archive" ]; then
+        say "Looking for the Local PC executor in $where..."
+        listed_sha256
+    fi
+    name_build
     placed=no
     moved=no
-    if ! is_whole; then
+    # $said is what the build says of itself, from the one time it is run in
+    # its place.
+    said=''
+    if ! use_in_place; then
         fetch_build
         place_build
     fi
-    said=$("$program" --version 2>&1) ||
-        fail "the Local PC executor could not be put into $build, or does not start from there (\"autogpt-shim --version\" said \"$said\"). Check the folder's permissions and that the disk is not full, then run the command again."
     point_command
     report
 }

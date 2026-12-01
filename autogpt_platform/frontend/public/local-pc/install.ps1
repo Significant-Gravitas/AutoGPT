@@ -3,22 +3,24 @@
 #     irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
 #
 # Nothing has to be installed first, not even a Python. The script downloads
-# one release of the executor for this computer: a folder that holds the
-# program, a Python of its own and cua-driver for computer use. It checks
-# the download against the SHA-256 below and runs it once before it changes
-# anything. The executor goes into one folder,
-# %LOCALAPPDATA%\autogpt-local-executor\autogpt-shim\, which is put on your
-# PATH. Run the command again to update: the new build is unpacked beside
-# that folder and takes its place in one step. Windows refuses that step
-# while the executor is running, so stop it first.
+# the executor for this computer from the newest AutoGPT release: a folder
+# that holds the program, a Python of its own and cua-driver for computer
+# use. It checks the download against the SHA-256 that release lists for it
+# and runs it once before it changes anything. The executor goes into one
+# folder, %LOCALAPPDATA%\autogpt-local-executor\autogpt-shim\, which is put
+# on your PATH. Run the command again to update: the new build is unpacked
+# beside that folder and takes its place in one step. Windows refuses that
+# step while the executor is running, so stop it first.
+#
+# $env:AUTOGPT_SHIM_INSTALL_RELEASE installs the download of another release
+# than the newest: that release's tag, as in autogpt-platform-beta-v0.12.2.
 #
 # $env:AUTOGPT_SHIM_INSTALL_ARCHIVE installs a build that is not released,
-# in place of the pinned download: the path of an archive that
-# local_executor/scripts/build_standalone.py made for this computer.
+# in place of a download: the path of an archive that
+# local_executor/scripts/build_standalone.py made for this computer. Where
+# both are set, this one is what is installed.
 #
-# install.sh beside this file does the same on macOS and Linux. The two pin
-# the same release, which local_executor/tests/test_install_scripts.py
-# checks.
+# install.sh beside this file does the same on macOS and Linux.
 #
 # This runs inside the PowerShell window it was pasted into, which shapes it:
 # - It never calls `exit`, which would close that window. A failure is thrown.
@@ -36,14 +38,15 @@
     $ErrorActionPreference = 'Continue'
     $ProgressPreference = 'SilentlyContinue'
 
-    # The release this deployment installs: its version, where its downloads
-    # are, and its SHA256SUMS. local_executor/scripts/pin_install_release.py
-    # writes these lines, the same in install.sh. While no version is named
-    # here there is nothing to install.
-    $ShimVersion = ''
-    $ShimReleases = 'https://github.com/Significant-Gravitas/AutoGPT/releases/download'
-    $ShimSha256Sums = @(
-    )
+    # Where the downloads are: the releases of this repository on GitHub.
+    # Every AutoGPT release has the executor attached to it
+    # (.github/workflows/local-executor-release.yml). A fork that makes
+    # releases of its own changes this one line, the same in install.sh.
+    $ShimReleases = 'https://github.com/Significant-Gravitas/AutoGPT/releases'
+    # The file of a release that lists the SHA-256 of each of its downloads,
+    # as `sha256sum` writes them. It is attached last, so a release that has
+    # it has every download.
+    $Sums = 'autogpt-shim-SHA256SUMS'
 
     $Companion = 'autogpt-local-executor'
     $ManualInstall = 'https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx'
@@ -52,8 +55,9 @@
     # local_executor/scripts/build_standalone.py). An install without it is
     # damaged, and is put in place again.
     $Driver = '_internal\cua_driver\bin\cua-driver.exe'
-    # A file this script adds to the install's folder: the line of SHA256SUMS
-    # for the archive the folder was unpacked from.
+    # A file this script adds to the install's folder: the archive the folder
+    # was unpacked from, as a line of `sha256sum`. An archive's name is the
+    # same in every release, so its SHA-256 is what tells two builds apart.
     $InstalledFrom = 'installed-from.txt'
 
     function Invoke-Quietly {
@@ -80,15 +84,69 @@
         return @{ Said = $said; Started = $started }
     }
 
-    function Get-PinnedSha256 {
-        param([string]$Archive)
-        foreach ($line in $ShimSha256Sums) {
-            $sum, $name = $line -split '\s+', 2
-            if ($name -eq $Archive) {
-                return $sum
+    function Save-Download {
+        # Fetches the address $Address into the file $To. Returns nothing
+        # when it has, 'not there' when the server has no such file (HTTP
+        # 404), and otherwise what went wrong.
+        #
+        # A request that gets no answer within 30 seconds is given up, so one
+        # that is never answered ends in this script's message and not in a
+        # window that says nothing for good. PowerShell 7.4 and later can
+        # also give up a download over which nothing arrives for 60 seconds;
+        # Windows PowerShell has no option for that.
+        #
+        # A try that fails without the server refusing the file is made
+        # again, up to three in all while the first minute lasts. Windows
+        # PowerShell now and then loses the connection on GitHub's redirect
+        # from a release's address ("The connection was closed
+        # unexpectedly"), and the next try goes through.
+        param([string]$Address, [string]$To)
+        $limits = @{ TimeoutSec = 30 }
+        $problem = 'the download failed'
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        foreach ($attempt in 1..3) {
+            try {
+                if ($PSVersionTable.PSVersion.Major -lt 6) {
+                    # Windows PowerShell can default to a TLS that GitHub refuses.
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                }
+                $cmdlet = Get-Command Invoke-WebRequest -CommandType Cmdlet -ErrorAction Stop
+                if ($cmdlet.Parameters.ContainsKey('OperationTimeoutSeconds')) {
+                    $limits['OperationTimeoutSeconds'] = 60
+                }
+                Invoke-WebRequest -Uri $Address -OutFile $To -UseBasicParsing -ErrorAction Stop @limits | Out-Null
+                return ''
             }
+            catch {
+                $failure = $_.Exception
+                $status = 0
+                try {
+                    # The answer's status, where the server gave one: Windows
+                    # PowerShell and PowerShell 7 raise different errors, and
+                    # both carry the response.
+                    $status = [int]$failure.Response.StatusCode
+                }
+                catch {
+                    $status = 0
+                }
+                if ($status -eq 404) {
+                    return 'not there'
+                }
+                if ($failure.Message) {
+                    $problem = $failure.Message
+                }
+                # Any other refusal is the server's last word. One that asks
+                # for a later try (408, 429) is not.
+                if ($status -ge 400 -and $status -lt 500 -and $status -ne 408 -and $status -ne 429) {
+                    break
+                }
+            }
+            if ($attempt -eq 3 -or $watch.Elapsed.TotalSeconds -ge 60) {
+                break
+            }
+            Start-Sleep -Seconds $attempt
         }
-        return ''
+        return $problem
     }
 
     function Test-InUse {
@@ -177,6 +235,54 @@
         }
     }
 
+    function Get-Release {
+        # Downloads the file named $Name of the release into the working
+        # folder, and returns where it is. (What it reads is set further
+        # down, before it is first called: where the release is, and the
+        # working folder.)
+        param([string]$Name)
+        $url = "$downloads/$Name"
+        $to = Join-Path $work $Name
+        $problem = Save-Download $url $to
+        if (-not $problem) {
+            return $to
+        }
+        if ($problem -cne 'not there') {
+            throw "$Failed could not download $url ($problem). Check that this computer can reach github.com, then run the command again."
+        }
+        # The server answered, and has no such file.
+        $what = 'no Local PC executor download'
+        if ($Name -cne $Sums) {
+            $what = "no Local PC executor download for this computer ($Name)"
+        }
+        if ($release) {
+            throw "$Failed the release $release has $what, so nothing was installed. Check the tag in AUTOGPT_SHIM_INSTALL_RELEASE, or remove it to install from the newest release, and run the command again."
+        }
+        throw "$Failed the newest AutoGPT release has $what yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly."
+    }
+
+    function Get-ListedSha256 {
+        # Downloads the release's list of checksums and returns the SHA-256
+        # it gives for this computer's archive.
+        $file = Get-Release $Sums
+        $listed = @()
+        try {
+            foreach ($line in [IO.File]::ReadAllLines($file)) {
+                # `sha256sum` marks a file it read as binary with a star.
+                if ($line -cmatch '\A(?<sum>[0-9a-f]{64}) [ *](?<name>.+)\z' -and $Matches['name'] -ceq $archive) {
+                    $listed += $Matches['sum']
+                }
+            }
+        }
+        catch {
+            throw "$Failed could not read the list of checksums that was downloaded ($($_.Exception.Message)). Run the command again."
+        }
+        if ($listed.Count -ne 1) {
+            throw "$Failed $where lists no SHA-256 for $archive in its $Sums, so there is nothing to check a download against and nothing was installed. Tell whoever runs your AutoGPT."
+        }
+        return $listed[0]
+    }
+
     if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) {
         throw "$Failed this is the installer for Windows. On macOS or Linux, run the curl command from AutoGPT's Local PC setup instead."
     }
@@ -189,8 +295,20 @@
         throw "$Failed this installer has no build for Windows on $cpu. Install the Local PC executor with pipx instead: $ManualInstall"
     }
     $target = 'windows-x86_64'
+    $archive = "autogpt-shim-$target.zip"
 
-    # What to install: its archive's name, its version and its SHA-256.
+    # What to install: a file on this computer, or a release's download.
+    $release = "$env:AUTOGPT_SHIM_INSTALL_RELEASE"
+    if ($release -and $release -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') {
+        throw "$Failed AUTOGPT_SHIM_INSTALL_RELEASE is `"$release`", which is not a release's tag: a tag here is letters, digits, `".`", `"-`" and `"_`", as in autogpt-platform-beta-v0.12.2. Set it to the tag of the release to install from, or remove it to install from the newest, and run the command again."
+    }
+    $downloads = "$ShimReleases/latest/download"
+    $where = 'the newest AutoGPT release'
+    if ($release) {
+        $downloads = "$ShimReleases/download/$release"
+        $where = "the release $release"
+    }
+    $sha = ''
     $localArchive = ''
     if ($env:AUTOGPT_SHIM_INSTALL_ARCHIVE) {
         try {
@@ -204,11 +322,10 @@
         if (-not $localArchive -or -not [IO.File]::Exists($localArchive)) {
             throw "$Failed AUTOGPT_SHIM_INSTALL_ARCHIVE is `"$env:AUTOGPT_SHIM_INSTALL_ARCHIVE`", which is not a file on this computer. Set it to the path of an archive that build_standalone.py made, or remove it, and run the command again."
         }
-        $archive = [IO.Path]::GetFileName($localArchive)
-        if (-not ($archive -cmatch ('^autogpt-shim-(?<version>[A-Za-z0-9.+]+)-' + [regex]::Escape($target) + '\.zip$'))) {
-            throw "$Failed AUTOGPT_SHIM_INSTALL_ARCHIVE names `"$archive`", but a build for this computer is named autogpt-shim-<version>-$target.zip. Give it that build, or remove it, and run the command again."
+        $named = [IO.Path]::GetFileName($localArchive)
+        if ($named -cne $archive) {
+            throw "$Failed AUTOGPT_SHIM_INSTALL_ARCHIVE names `"$named`", but a build for this computer is named $archive. Give it that build, or remove it, and run the command again."
         }
-        $version = $Matches['version']
         try {
             $sha = (Get-FileHash -LiteralPath $localArchive -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
         }
@@ -216,18 +333,6 @@
             throw "$Failed could not read $localArchive ($($_.Exception.Message)). Check the file and run the command again."
         }
     }
-    else {
-        if (-not $ShimVersion) {
-            throw "$Failed this AutoGPT has no release of the Local PC executor to install yet. Tell whoever runs your AutoGPT."
-        }
-        $version = $ShimVersion
-        $archive = "autogpt-shim-$version-$target.zip"
-        $sha = Get-PinnedSha256 $archive
-        if (-not $sha) {
-            throw "$Failed this AutoGPT's install script pins no checksum for $archive, so nothing was installed. Tell whoever runs your AutoGPT."
-        }
-    }
-    $from = "$sha  $archive"
 
     $localAppData = $env:LOCALAPPDATA
     if (-not $localAppData) {
@@ -261,15 +366,21 @@
     }
 
     try {
+        if (-not $localArchive) {
+            Write-Host "Looking for the Local PC executor in $where..."
+            $sha = Get-ListedSha256
+        }
+        $unpackedFrom = "$sha  $archive"
         $hadInstall = Test-Path -LiteralPath $installed
         # In place already: unpacked from this same archive, with its driver
         # still there, and it starts. $now is what the install says of
-        # itself, from its place.
+        # itself, from its place: the report gives it, so the install is not
+        # run again to be asked.
         $inPlace = $false
         $now = $null
         if ($hadInstall -and (Test-Path -LiteralPath (Join-Path $installed $Driver) -PathType Leaf)) {
             $recorded = "$(Get-Content -LiteralPath (Join-Path $installed $InstalledFrom) -TotalCount 1 -ErrorAction SilentlyContinue)"
-            if ($recorded -ceq $from) {
+            if ($recorded -ceq $unpackedFrom) {
                 $now = Get-Answer $shim
                 $inPlace = $now.Started
             }
@@ -281,19 +392,8 @@
                 Write-Host "Installing the build in $localArchive..."
             }
             else {
-                $packed = Join-Path $work $archive
-                $url = "$ShimReleases/local-executor-v$version/$archive"
-                Write-Host "Downloading the Local PC executor $version ($target)..."
-                try {
-                    if ($PSVersionTable.PSVersion.Major -lt 6) {
-                        # Windows PowerShell can default to a TLS that GitHub refuses.
-                        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-                    }
-                    Invoke-WebRequest -Uri $url -OutFile $packed -UseBasicParsing -ErrorAction Stop
-                }
-                catch {
-                    throw "$Failed could not download $url ($($_.Exception.Message)). Check that this computer can reach github.com, then run the command again."
-                }
+                Write-Host "Downloading the Local PC executor for this computer ($target)..."
+                $packed = Get-Release $archive
                 $actual = ''
                 try {
                     $actual = (Get-FileHash -LiteralPath $packed -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
@@ -302,7 +402,15 @@
                     throw "$Failed could not read the download to check it ($($_.Exception.Message)). Run the command again."
                 }
                 if ($actual -ne $sha) {
-                    throw "$Failed the download does not match its pinned checksum (expected $sha, got $actual), so it was removed and nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
+                    # The two downloads can fall either side of a new release:
+                    # the checksums of one, and the archive of the next. So
+                    # the list is read once more, and the archive held to
+                    # what it says now.
+                    $sha = Get-ListedSha256
+                    if ($actual -ne $sha) {
+                        throw "$Failed the download does not match the SHA-256 that $where lists for it (expected $sha, got $actual; the list was read twice), so it was removed and nothing was installed. Run the command again, and if it fails the same way, tell whoever runs your AutoGPT."
+                    }
+                    $unpackedFrom = "$sha  $archive"
                 }
             }
 
@@ -327,7 +435,7 @@
                 throw "$Failed the Local PC executor in $archive does not start on this computer (`"autogpt-shim --version`" said `"$($tried.Said)`"), so nothing was installed and nothing that was here has changed. Install it with pipx instead: $ManualInstall"
             }
             try {
-                Set-Content -LiteralPath (Join-Path $fresh $InstalledFrom) -Value $from -Encoding Ascii -ErrorAction Stop
+                Set-Content -LiteralPath (Join-Path $fresh $InstalledFrom) -Value $unpackedFrom -Encoding Ascii -ErrorAction Stop
             }
             catch {
                 throw "$Failed could not write to $work ($($_.Exception.Message)). Check that the disk is not full, then run the command again."
@@ -395,6 +503,9 @@
         Write-Host "  $shim"
         if ($localArchive) {
             Write-Host "It is the build in $localArchive (SHA-256 $sha)."
+            if ($release) {
+                Write-Host "AUTOGPT_SHIM_INSTALL_RELEASE is set as well ($release) and was not used: AUTOGPT_SHIM_INSTALL_ARCHIVE names the build to install."
+            }
         }
         if ($hadInstall -and -not $inPlace) {
             Write-Host 'If the executor is running, restart it to use this install.'

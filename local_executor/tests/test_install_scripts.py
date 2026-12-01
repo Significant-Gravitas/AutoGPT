@@ -2,18 +2,20 @@
 
 The platform's setup card shows one command per operating system, and each
 runs a script the deployment serves from the frontend's public/local-pc/
-folder. The script downloads one release of the companion for the computer
-(a folder with the program, its own Python and cua-driver), checks it
-against a SHA-256 the script carries, runs it once, and puts it in place.
+folder. The script downloads the companion for the computer from the
+newest AutoGPT release (a folder with the program, its own Python and
+cua-driver), checks it against the SHA-256 that release lists for it, runs
+it once, and puts it in place.
 
 Three things are checked here, none of which touches the network:
 
-- The two scripts pin the same release, and scripts/pin_install_release.py
-  writes the lines they read.
-- What install.sh does, on a computer of stand-ins: the release is a tiny
-  real archive whose program is a shell script, curl is a stand-in that
-  hands it out, and the programs the script asks about the computer
-  (uname, ldd) are stand-ins too. The shell, tar and the checksum are real.
+- The two scripts download from one place, and name a release's files as
+  the build names them.
+- What install.sh does, on a computer of stand-ins: a release is a folder
+  that holds a tiny real archive whose program is a shell script, curl is
+  a stand-in that hands the folder's files out as GitHub would, and the
+  programs the script asks about the computer (uname, ldd) are stand-ins
+  too. The shell, tar and the checksum are real.
 - The docs give the commands the scripts take.
 
 scripts/prove_install_script.py runs both scripts for real, with a real
@@ -49,7 +51,10 @@ if not SCRIPTS.is_dir() and not os.environ.get("GITHUB_ACTIONS"):
 
 COMPANION = "autogpt-local-executor"
 FAILED = "AutoGPT Local PC install failed:"
-RELEASES = "https://github.com/Significant-Gravitas/AutoGPT/releases/download"
+RELEASES = "https://github.com/Significant-Gravitas/AutoGPT/releases"
+# The newest release's files, and a named one's, as the scripts ask for them.
+NEWEST = f"{RELEASES}/latest/download"
+SUMS = "autogpt-shim-SHA256SUMS"
 MANUAL_INSTALL = "blob/dev/local_executor/README.md#with-pipx"
 PROFILE_MARK = "# Added by the AutoGPT Local PC installer"
 PROFILE_LINE = f'export PATH="$HOME/.local/bin:$PATH" {PROFILE_MARK}'
@@ -57,8 +62,10 @@ PROFILE_LINE = f'export PATH="$HOME/.local/bin:$PATH" {PROFILE_MARK}'
 # terminal it was run in, where a new terminal would have it and that one
 # does not.
 IN_THIS_TERMINAL = "Or go on in this terminal, after running this line in it:\n"
-# What the tests' own release is called.
+# The version the tests' builds say they are, and the release they were
+# made for.
 VERSION = "9.9.9"
+TAG = "autogpt-platform-beta-v9.9.9"
 
 
 def _script(name: str) -> ModuleType:
@@ -76,8 +83,8 @@ def _script(name: str) -> ModuleType:
     return module
 
 
-pins = _script("pin_install_release")
 build_script = _script("build_standalone")
+proof = _script("prove_install_script")
 
 
 def _text(script: Path) -> str:
@@ -85,53 +92,75 @@ def _text(script: Path) -> str:
     return script.read_bytes().decode("ascii").replace("\r\n", "\n")
 
 
-def _pinned(script: Path) -> tuple[str, str, list[str]]:
-    return pins.pinned(_text(script), powershell=script.suffix == ".ps1")
-
-
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _a_release(version: str = VERSION) -> list[str]:
-    """SHA256SUMS lines as a release of `version` would have them."""
-    return [
-        f"{hashlib.sha256(name.encode()).hexdigest()}  {name}"
-        for name in pins.archive_names(version)
-    ]
 
 
 # ── The two scripts agree ────────────────────────────────────────────────────
 
 
-def test_the_two_scripts_pin_the_same_release() -> None:
-    assert _pinned(INSTALL_SH) == _pinned(INSTALL_PS1)
-    _version, releases, _sums = _pinned(INSTALL_SH)
-    assert releases == RELEASES == pins.RELEASES
+def test_the_two_scripts_download_from_one_place() -> None:
+    """Each script says where the releases are in one line, which is the
+    line a fork changes. The newest release's files and a named one's are
+    both under it."""
+    shell, powershell = _text(INSTALL_SH), _text(INSTALL_PS1)
+
+    assert re.findall(r"^SHIM_RELEASES='([^'\n]*)'$", shell, re.MULTILINE) == [RELEASES]
+    assert re.findall(r"^    \$ShimReleases = '([^'\n]*)'$", powershell, re.MULTILINE) == [RELEASES]
+    for script in (shell, powershell):
+        assert script.count("github.com/Significant-Gravitas/AutoGPT/releases") == 1
+    assert "            from=$SHIM_RELEASES/latest/download\n" in shell
+    assert "            from=$SHIM_RELEASES/download/$release\n" in shell
+    assert '    $downloads = "$ShimReleases/latest/download"\n' in powershell
+    assert '        $downloads = "$ShimReleases/download/$release"\n' in powershell
+    # The list of checksums, which the release workflow attaches last.
+    assert f"SUMS='{SUMS}'\n" in shell
+    assert f"    $Sums = '{SUMS}'\n" in powershell
+    assert proof.SUMS == SUMS
+    # The proof points install.ps1 at a server of its own through that line.
+    changed = proof.downloading_from("http://127.0.0.1:9/releases")(powershell)
+    assert changed != powershell
+    assert changed.replace("'http://127.0.0.1:9/releases'", f"'{RELEASES}'") == powershell
 
 
-def test_the_scripts_pin_one_whole_release_or_none() -> None:
-    """A version with the five lines of its release's SHA256SUMS, or no
-    version and no line: then the scripts say there is nothing to install."""
-    version, _releases, sums = _pinned(INSTALL_SH)
+@pytest.mark.parametrize("script", [INSTALL_SH, INSTALL_PS1], ids=lambda script: script.name)
+def test_the_scripts_carry_no_release_of_their_own(script: Path) -> None:
+    """They installed one release, which they named, held to checksums
+    written into them. Now a download is held to its own release's list,
+    and neither script has a version or a checksum in it."""
+    text = _text(script)
 
-    if not version:
-        assert sums == []
-    else:
-        assert sums == pins.read_sums("\n".join(sums), version)
+    assert not re.search(r"\b[0-9a-fA-F]{64}\b", text)
+    for gone in (
+        "SHIM_VERSION",
+        "ShimVersion",
+        "SHIM_SHA256SUMS",
+        "ShimSha256Sums",
+        "local-executor-v",
+        "pin_install_release",
+        "pinned",
+        "to install yet",
+    ):
+        assert gone not in text, gone
 
 
 def test_the_builds_the_scripts_know_are_the_ones_a_release_holds() -> None:
-    assert pins.TARGETS == tuple(build_script.TARGETS)
-    assert pins.NAME == build_script.NAME
-    assert pins.archive_names("1.2.3") == [
-        "autogpt-shim-1.2.3-linux-x86_64.tar.gz",
-        "autogpt-shim-1.2.3-linux-aarch64.tar.gz",
-        "autogpt-shim-1.2.3-macos-arm64.tar.gz",
-        "autogpt-shim-1.2.3-macos-x86_64.tar.gz",
-        "autogpt-shim-1.2.3-windows-x86_64.zip",
+    """A release's file has the same name every week, with no version in
+    it, so that `releases/latest/download/<name>` is one address."""
+    assert [build_script.archive_name(target) for target in build_script.TARGETS] == [
+        "autogpt-shim-linux-x86_64.tar.gz",
+        "autogpt-shim-linux-aarch64.tar.gz",
+        "autogpt-shim-macos-arm64.tar.gz",
+        "autogpt-shim-macos-x86_64.tar.gz",
+        "autogpt-shim-windows-x86_64.zip",
     ]
-    assert "$target = 'windows-x86_64'" in _text(INSTALL_PS1)
+    assert "    archive=autogpt-shim-$target.tar.gz\n" in _text(INSTALL_SH)
+    assert (
+        "    $target = 'windows-x86_64'\n    $archive = \"autogpt-shim-$target.zip\"\n"
+    ) in _text(INSTALL_PS1)
+    targets = set(re.findall(r"^ +target=([a-z0-9$_-]+)$", _text(INSTALL_SH), re.MULTILINE))
+    assert targets == {"macos-arm64", "macos-x86_64", "linux-$cpu"}
+    assert {"linux-x86_64", "linux-aarch64"} <= set(build_script.TARGETS)
 
 
 def test_the_scripts_look_for_the_driver_where_a_build_keeps_it() -> None:
@@ -203,147 +232,14 @@ def test_the_scripts_install_a_download_and_build_nothing(script: Path) -> None:
     assert "AUTOGPT_SHIM_INSTALL_ARCHIVE" in text
 
 
-# ── The tool that writes the pins ────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("script", [INSTALL_SH, INSTALL_PS1], ids=lambda script: script.name)
-def test_the_tool_writes_the_lines_the_scripts_read(script: Path) -> None:
-    powershell = script.suffix == ".ps1"
-    sums = _a_release()
-
-    written = pins.with_pins(_text(script), powershell=powershell, version=VERSION, sums=sums)
-
-    assert pins.pinned(written, powershell=powershell) == (VERSION, RELEASES, sums)
-    # Nothing else in the script changes: taking the pin out again gives
-    # the script as it is with its own pin taken out.
-    unpinned = pins.with_pins(written, powershell=powershell, version="", sums=[])
-    assert unpinned == pins.with_pins(_text(script), powershell=powershell, version="", sums=[])
-    assert pins.pinned(unpinned, powershell=powershell) == ("", RELEASES, [])
-
-
-def test_the_tool_orders_the_sums_as_the_scripts_list_them() -> None:
-    shuffled = "\n".join(reversed(_a_release())) + "\n\n"
-
-    assert pins.read_sums(shuffled, VERSION) == _a_release()
-
-
-@pytest.mark.parametrize(
-    ("change", "why"),
-    [
-        (lambda lines: lines[:-1], "Missing: autogpt-shim-9.9.9-windows-x86_64.zip"),
-        (lambda lines: [*lines, f"{'0' * 64}  notes.txt"], "Not of that release: notes.txt"),
-        (lambda lines: [*lines, lines[0]], "twice"),
-        (lambda lines: [line.replace("9.9.9", "9.9.8") for line in lines], "Missing"),
-        (lambda lines: [lines[0].replace("  ", " "), *lines[1:]], "is not a SHA-256"),
-        (lambda lines: [lines[0][:60] + "  x", *lines[1:]], "is not a SHA-256"),
-        (lambda lines: [lines[0].upper(), *lines[1:]], "is not a SHA-256"),
-        (lambda lines: [], "Missing"),
-    ],
-)
-def test_the_tool_refuses_sums_that_are_not_that_releases_five_archives(change, why: str) -> None:
-    with pytest.raises(SystemExit) as refused:
-        pins.read_sums("\n".join(change(_a_release())), VERSION)
-
-    assert why in str(refused.value)
-
-
-@pytest.mark.parametrize("version", ["", "v1.0", "1.0'; rm -rf ~; '", "1.0 beta", "../1.0", "1-0"])
-def test_the_tool_refuses_a_version_no_release_is_named_by(version: str) -> None:
-    """The version goes into both scripts inside single quotes."""
-    with pytest.raises(SystemExit):
-        pins.read_sums("\n".join(_a_release()), version)
-
-
-@pytest.fixture
-def copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    """Copies of the two scripts for the tool to write to."""
-    shell, powershell = tmp_path / "install.sh", tmp_path / "install.ps1"
-    shutil.copyfile(INSTALL_SH, shell)
-    shutil.copyfile(INSTALL_PS1, powershell)
-    monkeypatch.setattr(pins, "INSTALL_SH", shell)
-    monkeypatch.setattr(pins, "INSTALL_PS1", powershell)
-    return shell, powershell
-
-
-def test_the_tool_pins_both_scripts_and_its_check_passes(
-    copies: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    sums = _a_release()
-    monkeypatch.setattr(pins, "fetch_sums", lambda version: "\n".join(sums) + "\n")
-
-    pins.pin(VERSION, sums)
-
-    for copy in copies:
-        assert _pinned(copy) == (VERSION, RELEASES, sums)
-        assert copy.read_bytes().isascii()
-    pins.check(None)
-    pins.check(VERSION)
-    assert f"pin {VERSION}" in capsys.readouterr().out
-
-
-def test_the_tool_keeps_the_line_ends_a_windows_checkout_gave_install_ps1(
-    copies: tuple[Path, Path],
-) -> None:
-    _shell, powershell = copies
-    powershell.write_bytes(_text(INSTALL_PS1).replace("\n", "\r\n").encode("ascii"))
-
-    pins.pin(VERSION, _a_release())
-
-    written = powershell.read_bytes()
-    assert b"\r\n" in written and b"\n" not in written.replace(b"\r\n", b"")
-    assert _pinned(powershell) == (VERSION, RELEASES, _a_release())
-
-
-def test_the_tools_check_fails_while_nothing_is_pinned(copies: tuple[Path, Path]) -> None:
-    """The CI job that runs the setup card's command as it is fails with
-    it, which is what keeps the scripts from merging before a release."""
-    for copy in copies:
-        powershell = copy.suffix == ".ps1"
-        text = pins.with_pins(_text(copy), powershell=powershell, version="", sums=[])
-        copy.write_bytes(text.encode("ascii"))
-
-    with pytest.raises(SystemExit) as refused:
-        pins.check(None)
-
-    assert "pin no release yet" in str(refused.value)
-
-
-def test_the_tools_check_catches_a_pin_that_is_not_the_releases(
-    copies: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sums = _a_release()
-    pins.pin(VERSION, sums)
-    monkeypatch.setattr(pins, "fetch_sums", lambda version: "\n".join(_a_release()) + "\n")
-    pins.check(VERSION)
-
-    # A checksum edited by hand in one script.
-    shell, _powershell = copies
-    shell.write_bytes(shell.read_bytes().replace(sums[2][:8].encode(), b"deadbeef"))
-    with pytest.raises(SystemExit) as refused:
-        pins.check(VERSION)
-    assert "do not pin the same release" in str(refused.value)
-
-    # The same wrong checksum in both.
-    wrong = [*sums[:2], "deadbeef" + sums[2][8:], *sums[3:]]
-    pins.pin(VERSION, wrong)
-    with pytest.raises(SystemExit) as refused:
-        pins.check(VERSION)
-    assert "are not the SHA256SUMS" in str(refused.value)
-
-    with pytest.raises(SystemExit) as refused:
-        pins.check("9.9.8")
-    assert "pin 9.9.9, not 9.9.8" in str(refused.value)
-
-
 # ── The docs give the commands the scripts take ──────────────────────────────
 
 _MAIN_REPOSITORY = "github.com/Significant-Gravitas/AutoGPT"
-# The release a deployment pins, by its tag, or one commit by its full ID.
-# The tag is written with a placeholder or with a version as the pin tool
-# takes one.
+# The platform release a deployment runs, by its tag, or one commit by its
+# full ID. The tag is written with a placeholder or with a version.
 _PIPX_SOURCE = re.compile(
     rf"git\+https://{re.escape(_MAIN_REPOSITORY)}\.git"
-    rf"@({re.escape(pins.TAG_PREFIX)}(?:<version>|{pins._VERSION.pattern})|<commit>|[0-9a-f]{{40}})"
+    r"@(autogpt-platform-beta-v(?:<version>|[0-9]+\.[0-9]+\.[0-9]+)|<commit>|[0-9a-f]{40})"
     r"#subdirectory=local_executor"
 )
 _DOCUMENTS = [
@@ -375,17 +271,17 @@ def test_a_pipx_install_from_the_main_repository_names_a_release_or_a_commit(
 @pytest.mark.parametrize(
     ("revision", "named"),
     [
-        ("@local-executor-v<version>", True),
-        ("@local-executor-v1.2.3", True),
-        ("@local-executor-v0.0.1", True),
-        ("@local-executor-v1.2.3rc1", True),
+        ("@autogpt-platform-beta-v<version>", True),
+        ("@autogpt-platform-beta-v0.12.2", True),
+        ("@autogpt-platform-beta-v1.0.0", True),
         ("@<commit>", True),
         (f"@{'0123456789abcdef' * 2}01234567", True),
         # A branch, a tag of another kind, a short commit, or nothing.
         ("@dev", False),
         ("@master", False),
-        ("@local-executor-v", False),
-        ("@local-executor-vnext", False),
+        ("@autogpt-platform-beta-v", False),
+        ("@autogpt-platform-beta-vnext", False),
+        ("@local-executor-v1.2.3", False),
         ("@v1.2.3", False),
         ("@0123abc", False),
         ("", False),
@@ -395,7 +291,7 @@ def test_a_release_is_named_by_its_tag_with_a_version_or_the_placeholder(
     revision: str, named: bool
 ) -> None:
     """The docs may give the tag of a release that is out, as well as the
-    placeholder for whichever one a deployment pins."""
+    placeholder for whichever one a deployment runs."""
     source = f"git+https://{_MAIN_REPOSITORY}.git{revision}#subdirectory=local_executor"
 
     assert bool(_PIPX_SOURCE.search(f'pipx install "{source}"')) is named
@@ -491,43 +387,82 @@ def _anchors(markdown: str) -> set[str]:
     return anchors
 
 
-def test_every_link_to_the_readmes_pipx_section_names_a_heading_it_has() -> None:
-    """The scripts, the setup card and the backend's hint send a person to
-    one section of the README, by its address. A heading renamed there
-    would leave each of them pointing at the top of the page."""
-    readme = ROOT / "README.md"
-    anchors = _anchors(readme.read_text(encoding="utf-8"))
-    section = MANUAL_INSTALL.rsplit("#", 1)[1]
-    assert section in anchors, sorted(anchors)
+_BACKEND_HINTS = (
+    FRONTEND.parent / "backend" / "backend" / "copilot" / "tools" / "local_pc_errors.py"
+)
+# The two sections a person is sent to by their address, from outside the
+# package's documents: the document, the section, and each file that
+# carries the address. The backend's hints and the shim hold theirs in two
+# pieces.
+_SECTIONS_SENT_TO = [
+    (
+        "README.md",
+        "with-pipx",
+        [
+            INSTALL_SH,
+            INSTALL_PS1,
+            ROOT / "scripts" / "prove_install_script.py",
+            Path(__file__),
+            next(FRONTEND.glob("src/app/**/LocalExecutorSetup/LocalExecutorSetup.tsx"), None),
+            _BACKEND_HINTS,
+        ],
+    ),
+    (
+        "docs/COMPUTER_USE.md",
+        "turning-it-on",
+        [
+            ROOT / "autogpt_local_executor" / "computer_use" / "driver.py",
+            _BACKEND_HINTS,
+        ],
+    ),
+]
 
-    # Each file that carries the address. The backend's hint holds it in
-    # two pieces.
-    carriers = [
-        INSTALL_SH,
-        INSTALL_PS1,
-        ROOT / "scripts" / "prove_install_script.py",
-        Path(__file__),
-        next(FRONTEND.glob("src/app/**/LocalExecutorSetup/LocalExecutorSetup.tsx")),
-        FRONTEND.parent / "backend" / "backend" / "copilot" / "tools" / "local_pc_errors.py",
-    ]
+
+@pytest.mark.parametrize(
+    ("document", "section", "carriers"),
+    _SECTIONS_SENT_TO,
+    ids=[f"{document}#{section}" for document, section, _carriers in _SECTIONS_SENT_TO],
+)
+def test_every_link_to_a_section_people_are_sent_to_names_a_heading_it_has(
+    document: str, section: str, carriers: list[Path]
+) -> None:
+    """The scripts, the setup card, the shim and the backend's hints send
+    a person to a section of the README or of COMPUTER_USE.md, by its
+    address. A heading renamed there would leave each of them pointing at
+    the top of the page."""
+    sent_to = ROOT / document
+    anchors = _anchors(sent_to.read_text(encoding="utf-8"))
+    assert section in anchors, sorted(anchors)
+    if document == "README.md":
+        assert section == MANUAL_INSTALL.rsplit("#", 1)[1]
+
+    address = f"https://{_MAIN_REPOSITORY}/blob/dev/local_executor/{document}#{section}"
+    name = re.escape(Path(document).name)
     for carrier in carriers:
+        assert carrier is not None and carrier.is_file(), "a file that carries the address is gone"
         # As one string, where the source splits the address over two.
         joined = re.sub(r'"\s*\n\s*"', "", carrier.read_text(encoding="utf-8"))
-        named = re.findall(r"local_executor/README\.md#([\w-]+)", joined)
-        assert named, f"{carrier.name} no longer links to the README"
+        named = re.findall(rf"local_executor/(?:docs/)?{name}#([\w-]+)", joined)
+        assert named, f"{carrier.name} no longer links to {document}"
         assert set(named) == {section}, (carrier.name, named)
-        whole = re.findall(r"https://[^\s\"'`<>)]*README\.md#[\w-]+", joined)
-        assert set(whole) <= {f"https://{_MAIN_REPOSITORY}/{MANUAL_INSTALL}"}, (carrier.name, whole)
+        whole = re.findall(rf"https://[^\s\"'`<>)]*{name}#[\w-]+", joined)
+        assert set(whole) <= {address}, (carrier.name, whole)
 
-    # The package's own documents link to the README's sections by a path
-    # from where they are.
-    for document in _DOCUMENTS:
-        here = ROOT / document
+    # The package's own documents link to that document's sections by a
+    # path from where they are.
+    linked_from = []
+    for other in _DOCUMENTS:
+        here = ROOT / other
         links = re.findall(r"\]\(([^)#\s]*)#([\w-]+)\)", here.read_text(encoding="utf-8"))
         for target, anchor in links:
             linked = (here.parent / target).resolve() if target else here
-            if linked == readme:
-                assert anchor in anchors, (document, anchor)
+            if linked == sent_to.resolve():
+                assert anchor in anchors, (other, anchor)
+                linked_from.append((other, anchor))
+    assert (
+        "README.md" if document != "README.md" else "docs/CROSS_PLATFORM.md",
+        section,
+    ) in linked_from, linked_from
 
 
 @pytest.mark.parametrize("document", _DOCUMENTS)
@@ -548,13 +483,43 @@ def test_the_docs_name_no_option_the_scripts_no_longer_take(document: str) -> No
         assert gone not in text, gone
 
 
-def test_the_readme_names_the_setting_the_scripts_read() -> None:
+def test_the_readme_names_the_settings_the_scripts_read() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    settings = set(re.findall(r"AUTOGPT_SHIM_INSTALL_[A-Z_]+", _text(INSTALL_SH)))
 
-    assert "AUTOGPT_SHIM_INSTALL_ARCHIVE" in readme
-    assert "scripts/pin_install_release.py" in (ROOT / "docs" / "RELEASE_RUNBOOK.md").read_text(
-        encoding="utf-8"
-    )
+    assert settings == {"AUTOGPT_SHIM_INSTALL_ARCHIVE", "AUTOGPT_SHIM_INSTALL_RELEASE"}
+    assert settings == set(re.findall(r"AUTOGPT_SHIM_INSTALL_[A-Z_]+", _text(INSTALL_PS1))) - {
+        # No setting: a variable install.ps1 writes to tell Windows the Path changed.
+        "AUTOGPT_SHIM_INSTALL_PATH_CHANGED"
+    }
+    for setting in sorted(settings):
+        assert f"`{setting}" in readme, setting
+    assert proof.ARCHIVE_SETTING in settings and proof.RELEASE_SETTING in settings
+
+
+@pytest.mark.parametrize("document", _DOCUMENTS)
+def test_the_docs_describe_no_release_the_scripts_name(document: str) -> None:
+    """The scripts named one release, with its checksums written into them
+    by a tool, and the executor had releases and a tag of its own. It is
+    attached to each platform release now, and the scripts take the
+    newest."""
+    text = (ROOT / document).read_text(encoding="utf-8")
+
+    for gone in (
+        "pin_install_release",
+        "SHIM_VERSION",
+        "install script (pinned release)",
+        "to install yet",
+        "autogpt-shim-<version>-",
+        "local-executor-release` environment",
+    ):
+        assert gone not in text, gone
+    # The executor's own tag. (`autogpt-local-executor-v0.0.1` is the
+    # package's name and a version, in a branch's name for the Homebrew tap.)
+    assert not re.search(r"(?<!autogpt-)local-executor-v", text)
+    # The list of checksums by its whole name, which says whose it is on a
+    # release's page.
+    assert not re.search(r"(?<!autogpt-shim-)SHA256SUMS", text), "SHA256SUMS without its prefix"
 
 
 def test_the_installers_settings_are_none_of_the_shims() -> None:
@@ -569,22 +534,18 @@ def test_the_installers_settings_are_none_of_the_shims() -> None:
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="install.sh is for macOS and Linux")
 
-# The program inside the tests' builds. Run from a working folder, it
-# writes down what that folder says of the run that made it.
+# The program inside the tests' builds. It writes down each time it is run,
+# and from where; run from a working folder, also what that folder says of
+# the run that made it.
 _STAND_IN_SHIM = """#!/bin/sh
 here=$(dirname "$0")
-if [ -n "${STAND_IN_LOG:-}" ] && [ -f "$here/../../pid" ]; then
-    cat "$here/../../pid" > "$STAND_IN_LOG.owner"
+if [ -n "${STAND_IN_LOG:-}" ]; then
+    echo "$here" >> "$STAND_IN_LOG.runs"
+    if [ -f "$here/../../pid" ]; then
+        cat "$here/../../pid" > "$STAND_IN_LOG.owner"
+    fi
 fi
 echo "autogpt-shim VERSION (LABEL)"
-"""
-
-# Records how it was called, one line a call with \\x1f after each argument,
-# and hands out the file of that name from the release's folder.
-_STAND_IN_CURL = r"""{ printf '%s\037' "$@"; printf '\n'; } >> "$STAND_IN_LOG.curl"
-while [ $# -gt 1 ]; do if [ "$1" = -o ]; then to=$2; fi; shift; done
-[ -f "$STAND_IN_RELEASE/$(basename "$1")" ] || exit 22
-cp "$STAND_IN_RELEASE/$(basename "$1")" "$to"
 """
 
 
@@ -598,8 +559,9 @@ def _archive(
     program: str | None = _STAND_IN_SHIM,
     driver: bool = True,
 ) -> Path:
-    """A build as build_standalone.py packs one: `autogpt-shim/` with the
-    program and the driver. `label` is what tells two builds apart."""
+    """A build as build_standalone.py packs one, in a folder of its own:
+    `autogpt-shim/` with the program and the driver. `label` is what tells
+    two builds apart, and stands where a real build names its release."""
     source = folder / f"source-{label}" / "autogpt-shim"
     (source / "_internal" / "cua_driver" / "bin").mkdir(parents=True)
     (source / "LICENSE").write_text(f"The licence, in build {label}.\n", encoding="utf-8")
@@ -611,7 +573,7 @@ def _archive(
         held = source / "_internal" / "cua_driver" / "bin" / "cua-driver"
         held.write_text("#!/bin/sh\necho cua-driver\n", encoding="utf-8")
         held.chmod(0o755)
-    archive = folder / (name or f"autogpt-shim-{version}-{target}.tar.gz")
+    archive = folder / (name or build_script.archive_name(target))
     archive.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive, "w:gz") as packed:
         packed.add(source, arcname="autogpt-shim")
@@ -619,22 +581,24 @@ def _archive(
 
 
 class Computer:
-    """A home folder to run install.sh in."""
+    """A home folder to run install.sh in, and the releases it can reach."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
         self.home = folder / "home"
         self.data = folder / "data"
         self.stand_ins = folder / "stand-ins"
-        self.release = folder / "release"
+        # A repository's releases, laid out as GitHub lays them out, which
+        # the stand-in for curl hands out.
+        self.releases = folder / "releases"
         self.log = folder / "log"
-        for made in (self.home, self.stand_ins, self.release):
+        for made in (self.home, self.stand_ins, self.releases):
             made.mkdir()
         # None of the PATH of whoever runs the tests: an autogpt-shim on it
         # (CI installs the package) is one the script would find.
         self.path = os.pathsep.join([str(self.stand_ins), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
         self.runs_on("Linux", "x86_64")
-        self.stand_in("curl", _STAND_IN_CURL)
+        proof.stand_in_curl(self.stand_ins)
         self.process = 0
         # How long a run of the script may take, in seconds.
         self.patience = 120.0
@@ -675,40 +639,30 @@ class Computer:
         self.stand_in("getconf", f"echo {bits}")
         self.stand_in("sysctl", "echo 0")
 
-    def build(self, archive: Path, *, version: str = VERSION, data: Path | None = None) -> Path:
-        """Where the build in `archive` is installed."""
-        name = f"{version}-{_sha256(archive)[:12]}"
-        return (data or self.data) / COMPANION / "standalone" / name
+    def build(self, archive: Path, *, data: Path | None = None) -> Path:
+        """Where the build in `archive` is installed: a folder named by the
+        start of the archive's SHA-256."""
+        return (data or self.data) / COMPANION / "standalone" / _sha256(archive)[:12]
 
-    def pinning(self, *archives: Path, version: str = VERSION, text: str | None = None) -> Path:
-        """install.sh pinning these archives as its release, which the
-        stand-in curl hands out."""
-        sums = [f"{_sha256(archive)}  {archive.name}" for archive in archives]
-        script = pins.with_pins(
-            text or _text(INSTALL_SH), powershell=False, version=version, sums=sums
-        )
-        for archive in archives:
-            if archive.parent != self.release:
-                shutil.copyfile(archive, self.release / archive.name)
-        changed = self.folder / f"install-{len(list(self.folder.glob('install-*')))}.sh"
-        changed.write_bytes(script.encode("ascii"))
-        return changed
+    def released(self, *archives: Path, tag: str = TAG, **how: object) -> None:
+        """Attach these builds to the release `tag`, the newest unless said
+        otherwise, with the list of their checksums."""
+        proof.attach(self.releases, tag, *archives, **how)
 
-    def install(
-        self, *options: str, script: Path = INSTALL_SH, **settings: str | None
-    ) -> subprocess.CompletedProcess[str]:
+    def install(self, *options: str, **settings: str | None) -> subprocess.CompletedProcess[str]:
         env: dict[str, str | None] = {
             "PATH": self.path,
             "HOME": str(self.home),
             "XDG_DATA_HOME": str(self.data),
             "SHELL": "/bin/bash",
             "STAND_IN_LOG": str(self.log),
-            "STAND_IN_RELEASE": str(self.release),
+            "STAND_IN_RELEASES": str(self.releases),
             **settings,
         }
         shell = (env.pop("RUN_WITH", None) or "/bin/sh").split()
+        script = env.pop("SCRIPT", None) or str(INSTALL_SH)
         process = subprocess.Popen(
-            [*shell, str(script), *options],
+            [*shell, script, *options],
             env={name: value for name, value in env.items() if value is not None},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -737,15 +691,29 @@ class Computer:
         assert run.returncode == 0, run.stdout + run.stderr
         return run
 
+    def downloaded(self, **settings: str | None) -> subprocess.CompletedProcess[str]:
+        """Install what the releases in reach give."""
+        run = self.install(**settings)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return run
+
     def curl_calls(self) -> list[list[str]]:
-        log = Path(f"{self.log}.curl")
-        if not log.exists():
-            return []
-        return [line.split("\x1f")[:-1] for line in log.read_text(encoding="utf-8").splitlines()]
+        return proof.curl_calls(self.log)
 
     def asked_for(self) -> list[str]:
         """The addresses curl was asked for."""
         return [call[-1] for call in self.curl_calls()]
+
+    def runs_of_a_build(self) -> list[str]:
+        """Each time the script ran a build, to ask what it is: `unpacked`
+        for a copy in a working folder, `in place` for one in its place."""
+        log = Path(f"{self.log}.runs")
+        if not log.exists():
+            return []
+        return [
+            "unpacked" if "/.install." in line else "in place"
+            for line in log.read_text(encoding="utf-8").splitlines()
+        ]
 
     def builds(self, data: Path | None = None) -> list[str]:
         folder = (data or self.data) / COMPANION / "standalone"
@@ -786,7 +754,7 @@ def test_a_run_that_outlasts_the_tests_patience_is_ended_with_what_it_started(
     began = time.monotonic()
 
     with pytest.raises(subprocess.TimeoutExpired):
-        computer.install(script=computer.pinning(_archive(computer.release)))
+        computer.install()
 
     # The run's pipes were read to their end, which comes only once the
     # download that held them has gone as well. Left alone it had ten
@@ -815,25 +783,39 @@ def _real(program: str) -> str:
     return found
 
 
+# ── A release's download ─────────────────────────────────────────────────────
+
+
 @posix
 @pytest.mark.parametrize("shell", _SHELLS)
-def test_it_installs_the_release_it_pins(computer: Computer, shell: str) -> None:
-    archive = _archive(computer.release)
+def test_it_installs_the_newest_releases_build(computer: Computer, shell: str) -> None:
+    archive = _archive(computer.folder / "dist")
+    computer.released(archive)
     build = computer.build(archive)
 
-    run = computer.install(script=computer.pinning(archive), RUN_WITH=shell)
+    run = computer.install(RUN_WITH=shell)
 
     assert run.returncode == 0, run.stdout + run.stderr
-    # One download, held to HTTPS, of this computer's build of that release.
-    (call,) = computer.curl_calls()
-    assert call[:7] == ["-fsSL", "--proto", "=https", "--tlsv1.2", "--retry", "3", "-o"]
-    assert call[-1] == f"{RELEASES}/local-executor-v{VERSION}/{archive.name}"
-    # In a folder of that build's own, with the command a link to it.
+    # Two downloads from the newest release: its list of checksums, then
+    # this computer's build. Each is held to HTTPS and given up where
+    # nothing comes, and each asks for the answer's status.
+    listed, download = computer.curl_calls()
+    for call in (listed, download):
+        assert call[:4] == ["-fsSL", "--proto", "=https", "--tlsv1.2"]
+        assert call[4:-5] == list(proof.CURL_LIMITS)
+        assert (call[-5], call[-3], call[-2]) == ("-o", "-w", "%{http_code}")
+    assert listed[-1] == f"{NEWEST}/{SUMS}"
+    assert download[-1] == f"{NEWEST}/{archive.name}"
+    # In a folder of that build's own, named by the start of its SHA-256,
+    # with the command a link to it.
+    assert build.name == _sha256(archive)[:12]
     assert os.readlink(computer.link) == str(build / "autogpt-shim" / "autogpt-shim")
     assert computer.builds() == [build.name]
     assert computer.says() == f"autogpt-shim {VERSION} (one)"
     assert (build / "autogpt-shim" / "_internal" / "cua_driver" / "bin" / "cua-driver").is_file()
-    assert f"Downloading the Local PC executor {VERSION} (linux-x86_64)..." in run.stdout
+    assert "Looking for the Local PC executor in the newest AutoGPT release...\n" in run.stdout
+    assert "Downloading the Local PC executor for this computer (linux-x86_64)...\n" in run.stdout
+    # What the build said of itself, the release it was made for included.
     assert f"Installed autogpt-shim {VERSION} (one):\n  {computer.link}\n" in run.stdout
     assert "go back to AutoGPT" in run.stdout
     # A first install: there is no executor to restart, and nothing was
@@ -841,6 +823,17 @@ def test_it_installs_the_release_it_pins(computer: Computer, shell: str) -> None
     assert "restart" not in run.stdout
     assert "SHA-256" not in run.stdout
     assert computer.working_folders() == []
+    # Run once where it was unpacked, before anything was touched, and once
+    # in its place. The report is of that last run, and asks no third time.
+    assert computer.runs_of_a_build() == ["unpacked", "in place"]
+
+
+def _a_list_for_every_build() -> list[str]:
+    """A release's list of checksums, with a line for each build."""
+    return [
+        f"{hashlib.sha256(target.encode()).hexdigest()}  {build_script.archive_name(target)}"
+        for target in build_script.TARGETS
+    ]
 
 
 @posix
@@ -863,17 +856,14 @@ def test_it_downloads_the_build_for_the_computer(
     computer.runs_on(system, processor)
     if apple_silicon:
         computer.stand_in("sysctl", "echo 1")
-    wanted = f"autogpt-shim-{VERSION}-{target}.tar.gz"
-    script = pins.with_pins(_text(INSTALL_SH), powershell=False, version=VERSION, sums=_a_release())
-    pinned = computer.folder / "install-pinned.sh"
-    pinned.write_bytes(script.encode("ascii"))
+    wanted = f"autogpt-shim-{target}.tar.gz"
+    # A release that lists every build and holds none of them.
+    computer.released(lines=_a_list_for_every_build())
 
-    # The release's folder is empty, so the stand-in curl downloads nothing.
-    run = computer.install(script=pinned)
+    run = computer.install()
 
-    _refused(run, "could not download")
-    assert computer.asked_for() == [f"{RELEASES}/local-executor-v{VERSION}/{wanted}"]
-    assert "Check that this computer can reach github.com" in run.stderr
+    _refused(run, f"has no Local PC executor download for this computer ({wanted})")
+    assert computer.asked_for() == [f"{NEWEST}/{SUMS}", f"{NEWEST}/{wanted}"]
     assert computer.working_folders() == []
     assert not computer.link.exists()
 
@@ -909,8 +899,9 @@ def test_a_computer_with_no_build_is_told_the_manual_way(
     computer: Computer, system: str, processor: str, settings: dict, why: str
 ) -> None:
     computer.runs_on(system, processor, **settings)
+    computer.released(_archive(computer.folder / "dist"))
 
-    run = computer.install(script=computer.pinning(_archive(computer.release)))
+    run = computer.install()
 
     _refused(run, why)
     if "no build" in why:
@@ -921,38 +912,114 @@ def test_a_computer_with_no_build_is_told_the_manual_way(
     assert not computer.link.exists()
 
 
-def _unpinned(computer: Computer) -> Path:
-    """install.sh as it is before any release is pinned."""
-    script = pins.with_pins(_text(INSTALL_SH), powershell=False, version="", sums=[])
-    unpinned = computer.folder / "install-unpinned.sh"
-    unpinned.write_bytes(script.encode("ascii"))
-    return unpinned
-
-
 @posix
-def test_with_no_release_pinned_it_says_there_is_nothing_to_install_yet(
+def test_a_newest_release_with_no_downloads_yet_says_they_arrive_shortly(
     computer: Computer,
 ) -> None:
-    run = computer.install(script=_unpinned(computer))
+    """The downloads are built once a release is published, and attached
+    some minutes later. Until then GitHub answers that the newest release
+    has no such file, which is not a network this computer can't reach."""
+    run = computer.install()
 
-    _refused(run, "this AutoGPT has no release of the Local PC executor to install yet")
-    assert "Tell whoever runs your AutoGPT" in run.stderr
-    assert computer.curl_calls() == []
-    assert not computer.base.exists()
+    _refused(run, "the newest AutoGPT release has no Local PC executor download yet")
+    assert "so nothing was installed" in run.stderr
+    assert (
+        "A release's downloads arrive a few minutes after it is published: "
+        "run the command again shortly."
+    ) in run.stderr
+    assert "github.com" not in run.stderr.split(FAILED)[1]
+    assert computer.asked_for() == [f"{NEWEST}/{SUMS}"]
+    assert computer.working_folders() == []
     assert not computer.link.exists()
 
 
 @posix
-def test_a_release_with_no_checksum_for_the_computer_is_refused(computer: Computer) -> None:
+def test_a_github_that_cannot_be_reached_is_said_to_be_out_of_reach(computer: Computer) -> None:
+    run = computer.install(STAND_IN_RELEASES=None)
+
+    _refused(run, f"could not download {NEWEST}/{SUMS}")
+    assert "Check that this computer can reach github.com" in run.stderr
+    assert "a few minutes" not in run.stderr
+    assert computer.working_folders() == []
+    assert not computer.link.exists()
+
+
+@posix
+def test_a_connection_over_which_nothing_arrives_is_given_up(computer: Computer) -> None:
+    """curl waits for good on a connection that never answers, unless it is
+    told how long to wait. The stand-in does as curl does: told, it gives
+    up; not told, it would outlast this test's patience."""
+    (computer.releases / "stalled").write_text("Nothing arrives.\n", encoding="utf-8")
+    computer.patience = 30.0
+
+    run = computer.install()
+
+    _refused(run, f"could not download {NEWEST}/{SUMS}")
+    assert "Check that this computer can reach github.com" in run.stderr
+    (call,) = computer.curl_calls()
+    assert "--connect-timeout" in call and "--speed-time" in call
+    assert computer.working_folders() == []
+    assert not computer.link.exists()
+
+
+@posix
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Another computer's build alone.
+        [f"{'1' * 64}  autogpt-shim-macos-arm64.tar.gz"],
+        [],
+        # Not a SHA-256.
+        [f"{'1' * 63}  autogpt-shim-linux-x86_64.tar.gz"],
+        [f"{'1' * 65}  autogpt-shim-linux-x86_64.tar.gz"],
+        [f"{'A' * 64}  autogpt-shim-linux-x86_64.tar.gz"],
+        [f"{'g' * 64}  autogpt-shim-linux-x86_64.tar.gz"],
+        # Two answers.
+        [
+            f"{'1' * 64}  autogpt-shim-linux-x86_64.tar.gz",
+            f"{'2' * 64}  autogpt-shim-linux-x86_64.tar.gz",
+        ],
+        # A longer name that ends in the build's.
+        [f"{'1' * 64}  old-autogpt-shim-linux-x86_64.tar.gz"],
+        # Not a list of checksums at all.
+        ["<html><body>Not Found</body></html>"],
+    ],
+)
+def test_a_list_that_gives_no_one_checksum_for_the_build_is_refused(
+    computer: Computer, lines: list[str]
+) -> None:
     """Nothing is downloaded that the script has no checksum to hold it to."""
-    other = _archive(computer.folder / "other", target="macos-arm64")
+    computer.released(_archive(computer.folder / "dist"), lines=lines)
 
-    run = computer.install(script=computer.pinning(other))
+    run = computer.install()
 
-    _refused(run, f"pins no checksum for autogpt-shim-{VERSION}-linux-x86_64.tar.gz")
+    _refused(
+        run,
+        "the newest AutoGPT release lists no SHA-256 for autogpt-shim-linux-x86_64.tar.gz "
+        f"in its {SUMS}",
+    )
     assert "nothing was installed" in run.stderr
-    assert computer.curl_calls() == []
-    assert not computer.base.exists()
+    assert computer.asked_for() == [f"{NEWEST}/{SUMS}"]
+    assert computer.working_folders() == []
+    assert computer.builds() == []
+
+
+@posix
+@pytest.mark.parametrize("written", ["{sum}  {name}\n", "{sum} *{name}\n", "{sum}  {name}"])
+def test_the_list_of_checksums_is_read_as_sha256sum_writes_it(
+    computer: Computer, written: str
+) -> None:
+    """With a star before the name of a file read as binary, and whether
+    or not the last line has an end."""
+    archive = _archive(computer.folder / "dist")
+    computer.released(archive)
+    others = f"{'1' * 64}  autogpt-shim-macos-arm64.tar.gz\n"
+    line = written.format(sum=_sha256(archive), name=archive.name)
+    (computer.releases / "latest" / "download" / SUMS).write_text(others + line, encoding="ascii")
+
+    computer.downloaded()
+
+    assert computer.says() == f"autogpt-shim {VERSION} (one)"
 
 
 @posix
@@ -960,9 +1027,9 @@ def test_a_release_with_no_checksum_for_the_computer_is_refused(computer: Comput
 def test_it_takes_no_option(computer: Computer, option: str) -> None:
     """--computer-use went with the packages it added: every download has
     the driver. A word the script doesn't know is never passed over."""
-    archive = _archive(computer.release)
+    computer.released(_archive(computer.folder / "dist"))
 
-    run = computer.install(option, script=computer.pinning(archive))
+    run = computer.install(option)
 
     _refused(run, f'"{option}" is not an option of this installer, which has none')
     assert computer.curl_calls() == []
@@ -971,7 +1038,9 @@ def test_it_takes_no_option(computer: Computer, option: str) -> None:
 
 @posix
 def test_without_a_home_folder_it_installs_nothing(computer: Computer) -> None:
-    run = computer.install(script=computer.pinning(_archive(computer.release)), HOME=None)
+    computer.released(_archive(computer.folder / "dist"))
+
+    run = computer.install(HOME=None)
 
     _refused(run, "HOME is not set")
     assert computer.curl_calls() == []
@@ -981,7 +1050,7 @@ def test_without_a_home_folder_it_installs_nothing(computer: Computer) -> None:
 @posix
 def test_a_data_folder_that_is_not_absolute_is_not_used(computer: Computer) -> None:
     """As the XDG specification says of XDG_DATA_HOME."""
-    archive = _archive(computer.release)
+    archive = _archive(computer.folder / "dist")
 
     computer.installed(archive, XDG_DATA_HOME="relative/folder")
 
@@ -1006,49 +1075,180 @@ def _only(computer: Computer, *programs: str) -> str:
 _CHECKSUM = "sha256sum" if shutil.which("sha256sum", path="/usr/bin:/bin") else "shasum"
 # What the script runs before it downloads.
 _BEFORE_DOWNLOAD = ("mkdir", "rm", "mktemp", "cut", _CHECKSUM)
+# And what it runs to put a download in place.
+_TO_INSTALL = (*_BEFORE_DOWNLOAD, "tar", "gzip", "mv", "ln", "readlink", "dirname", "grep", "cat")
 
 
 @posix
 def test_a_computer_with_neither_curl_nor_wget_is_told_so(computer: Computer) -> None:
     (computer.stand_ins / "curl").unlink()
-    archive = _archive(computer.release)
+    computer.released(_archive(computer.folder / "dist"))
 
-    run = computer.install(
-        script=computer.pinning(archive), PATH=_only(computer, *_BEFORE_DOWNLOAD)
-    )
+    run = computer.install(PATH=_only(computer, *_BEFORE_DOWNLOAD))
 
     _refused(run, "neither curl nor wget")
     assert computer.working_folders() == []
     assert not computer.link.exists()
 
 
-@posix
-def test_wget_downloads_where_there_is_no_curl(computer: Computer) -> None:
+# wget, where there is no curl: a stand-in that answers `--version` and
+# `--help` as that wget does, hands out the release's files, and says a
+# file is not there in that wget's words.
+_STAND_IN_WGET = r"""case "$1" in
+    --version) ABOUT_VERSION ;;
+    --help) ABOUT_HELP ;;
+esac
+{ printf '%s\037' "$@"; printf '\n'; } >> "$STAND_IN_LOG.wget"
+while [ $# -gt 1 ]; do if [ "$1" = -O ]; then to=$2; fi; shift; done
+case "$1" in
+    */releases/latest/download/*) file=latest/download/${1##*/} ;;
+    */releases/download/*) file=download/${1#*/releases/download/} ;;
+esac
+if [ -z "${STAND_IN_RELEASES:-}" ]; then
+    echo "wget: unable to resolve host address 'github.com'" >&2
+    exit 4
+fi
+if [ ! -f "$STAND_IN_RELEASES/$file" ]; then
+    echo "NOT_THERE" >&2
+    exit 8
+fi
+cat "$STAND_IN_RELEASES/$file" > "$to"
+"""
+_NO_SUCH_OPTION = "echo \"wget: unrecognized option '$1'\" >&2; exit 1"
+# Each wget: what it says of itself, how it says a file is not there
+# (measured: GNU Wget 1.21.4, BusyBox 1.36.1), and the options the script
+# gives it.
+_WGETS = {
+    "GNU wget": (
+        "echo 'GNU Wget 1.21.4 built on linux-gnu.'; exit 0",
+        "echo 'Usage: wget [OPTION]... [URL]...'; exit 0",
+        "2026-11-30 06:09:37 ERROR 404: Not Found.",
+        ["-nv", "--connect-timeout=30", "--read-timeout=60", "--tries=3"],
+    ),
+    "BusyBox wget": (
+        _NO_SUCH_OPTION,
+        "echo 'Usage: wget [-cqS] [-O FILE] [-o LOGFILE] [-P DIR] [-U AGENT] [-T SEC] URL...' >&2; "
+        "echo '	-T SEC		Network read timeout is SEC seconds' >&2; exit 1",
+        "wget: server returned error: HTTP/1.1 404 Not Found",
+        ["-q", "-T", "60"],
+    ),
+    "a wget with no time limit to set": (
+        _NO_SUCH_OPTION,
+        "echo 'Usage: wget [-cq] [-O FILE] URL...' >&2; exit 1",
+        "wget: server returned error: HTTP/1.1 404 Not Found",
+        ["-q"],
+    ),
+}
+
+
+def _with_wget_alone(computer: Computer, which: str) -> list[str]:
+    """Take curl away and put that wget in its place. Returns the options
+    the script is to give it."""
+    version, usage, not_there, options = _WGETS[which]
     (computer.stand_ins / "curl").unlink()
-    asked = computer.folder / "asked"
-    computer.stand_in("wget", f'echo "$*" > "{asked}"\nexit 4')
-    archive = _archive(computer.release)
-
-    run = computer.install(
-        script=computer.pinning(archive), PATH=_only(computer, *_BEFORE_DOWNLOAD)
+    computer.stand_in(
+        "wget",
+        _STAND_IN_WGET.replace("ABOUT_VERSION", version)
+        .replace("ABOUT_HELP", usage)
+        .replace("NOT_THERE", not_there),
     )
+    return options
 
-    _refused(run, "could not download")
-    quiet, to, destination, address = asked.read_text(encoding="utf-8").split()
-    assert (quiet, to) == ("-q", "-O")
-    assert Path(destination).parent.parent == computer.base
-    assert address == f"{RELEASES}/local-executor-v{VERSION}/{archive.name}"
+
+def _wget_calls(computer: Computer) -> list[list[str]]:
+    log = Path(f"{computer.log}.wget")
+    if not log.exists():
+        return []
+    return [line.split("\x1f")[:-1] for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+@posix
+@pytest.mark.parametrize("which", list(_WGETS))
+def test_wget_downloads_where_there_is_no_curl(computer: Computer, which: str) -> None:
+    options = _with_wget_alone(computer, which)
+    archive = _archive(computer.folder / "dist")
+    computer.released(archive)
+
+    computer.downloaded(PATH=_only(computer, *_TO_INSTALL))
+
+    assert computer.says() == f"autogpt-shim {VERSION} (one)"
+    listed, download = _wget_calls(computer)
+    # The time limits that wget has options for.
+    for call, name in ((listed, SUMS), (download, archive.name)):
+        assert call[: len(options)] == options
+        assert call[len(options)] == "-O"
+        assert Path(call[len(options) + 1]).parent.parent == computer.base
+        assert call[len(options) + 2 :] == [f"{NEWEST}/{name}"]
+    assert computer.working_folders() == []
+
+
+@posix
+@pytest.mark.parametrize("which", list(_WGETS))
+def test_wget_tells_a_release_with_no_download_from_a_github_out_of_reach(
+    computer: Computer, which: str
+) -> None:
+    _with_wget_alone(computer, which)
+    path = _only(computer, *_TO_INSTALL)
+
+    not_there = computer.install(PATH=path)
+
+    _refused(not_there, "the newest AutoGPT release has no Local PC executor download yet")
+    # What wget said is shown as well.
+    assert _WGETS[which][2] in not_there.stderr
+    assert computer.working_folders() == []
+
+    out_of_reach = computer.install(PATH=path, STAND_IN_RELEASES=None)
+
+    _refused(out_of_reach, f"could not download {NEWEST}/{SUMS}")
+    assert "Check that this computer can reach github.com" in out_of_reach.stderr
+    assert "unable to resolve host address" in out_of_reach.stderr
+    assert computer.working_folders() == []
+
+
+@posix
+@pytest.mark.parametrize("which", ["wget", "busybox"])
+def test_this_computers_own_wget_downloads_and_says_when_a_file_is_not_there(
+    computer: Computer, which: str
+) -> None:
+    """The wget of the computer the tests run on, against a server on it:
+    what each wget prints for a file that is not there is its own."""
+    program = shutil.which(which, path="/usr/bin:/bin:/usr/sbin:/sbin")
+    if program is None:
+        pytest.skip(f"this computer has no {which}")
+    (computer.stand_ins / "curl").unlink()
+    path = _only(computer, *_TO_INSTALL)
+    # BusyBox is wget when it is called by that name.
+    (computer.stand_ins.with_name("only") / "wget").symlink_to(program)
+    archive = _archive(computer.folder / "dist")
+
+    # The releases are served from this computer, and a copy of the script
+    # names that server in the one line a fork changes. wget is not held to
+    # HTTPS, so plain HTTP serves.
+    with proof.served(computer.folder) as server:
+        script = computer.folder / "install-from-this-computer.sh"
+        there = f"{server.address}/releases"
+        script.write_bytes(_text(INSTALL_SH).replace(RELEASES, there).encode("ascii"))
+
+        not_there = computer.install(PATH=path, SCRIPT=str(script))
+
+        _refused(not_there, "the newest AutoGPT release has no Local PC executor download yet")
+        assert computer.working_folders() == []
+
+        computer.released(archive)
+        computer.downloaded(PATH=path, SCRIPT=str(script))
+
+    assert computer.says() == f"autogpt-shim {VERSION} (one)"
+    assert server.fetched(SUMS, under="/releases/latest/download/") == 2
+    assert server.fetched(archive.name, under="/releases/latest/download/") == 1
 
 
 @posix
 def test_a_computer_with_nothing_to_check_a_download_with_downloads_nothing(
     computer: Computer,
 ) -> None:
-    archive = _archive(computer.release)
+    computer.released(_archive(computer.folder / "dist"))
 
-    run = computer.install(
-        script=computer.pinning(archive), PATH=_only(computer, "mkdir", "rm", "mktemp", "cut")
-    )
+    run = computer.install(PATH=_only(computer, "mkdir", "rm", "mktemp", "cut"))
 
     _refused(run, "no sha256sum, shasum or openssl to check the download with")
     assert computer.curl_calls() == []
@@ -1056,21 +1256,189 @@ def test_a_computer_with_nothing_to_check_a_download_with_downloads_nothing(
 
 
 @posix
-def test_a_download_that_fails_its_checksum_is_refused_and_removed(computer: Computer) -> None:
-    archive = _archive(computer.folder / "expected")
-    script = computer.pinning(archive)
+@pytest.mark.parametrize("comes_down", ["another build", "not a build"])
+def test_a_download_that_fails_its_checksum_is_refused_and_removed(
+    computer: Computer, comes_down: str
+) -> None:
+    listed = _archive(computer.folder / "listed", "listed")
+    computer.released(listed)
     # What comes down under that name is something else.
-    served = computer.release / archive.name
-    served.write_bytes(b"not the build\n")
+    served = computer.releases / "latest" / "download" / listed.name
+    if comes_down == "another build":
+        shutil.copyfile(_archive(computer.folder / "other", "other"), served)
+    else:
+        served.write_bytes(b"not the build\n")
 
-    run = computer.install(script=script)
+    run = computer.install()
 
-    _refused(run, "the download does not match its pinned checksum")
-    assert f"expected {_sha256(archive)}, got {_sha256(served)}" in run.stderr
+    _refused(
+        run, "the download does not match the SHA-256 that the newest AutoGPT release lists for it"
+    )
+    assert f"expected {_sha256(listed)}, got {_sha256(served)}" in run.stderr
     assert "it was removed and nothing was installed" in run.stderr
+    # The list was read a second time before the download was refused, and
+    # the build was not downloaded again.
+    assert "the list was read twice" in run.stderr
+    assert computer.asked_for() == [
+        f"{NEWEST}/{SUMS}",
+        f"{NEWEST}/{listed.name}",
+        f"{NEWEST}/{SUMS}",
+    ]
+    assert computer.runs_of_a_build() == []
     assert computer.working_folders() == []
     assert computer.builds() == []
     assert not computer.link.exists()
+
+
+@posix
+def test_a_list_from_the_release_before_is_settled_by_a_second_look(computer: Computer) -> None:
+    """Two requests can fall either side of a new release: the list of
+    checksums of the one before, and the build of the new one."""
+    before, now = (_archive(computer.folder / label, label) for label in ("before", "now"))
+    computer.released(now, lines_at_first=[proof.checksum_line(before)])
+
+    run = computer.downloaded()
+
+    assert computer.asked_for() == [f"{NEWEST}/{SUMS}", f"{NEWEST}/{now.name}", f"{NEWEST}/{SUMS}"]
+    assert computer.says() == f"autogpt-shim {VERSION} (now)"
+    assert f"Installed autogpt-shim {VERSION} (now):" in run.stdout
+    # In the folder of the build that came down, not of the one first listed.
+    assert computer.builds() == [computer.build(now).name]
+    assert computer.working_folders() == []
+
+
+@posix
+def test_a_list_that_names_the_build_in_place_downloads_nothing(computer: Computer) -> None:
+    """The same straddle, for a computer that has the build of the release
+    before: its list names what is installed, and that is all it learns.
+    The next run finds the new release."""
+    before, now = (_archive(computer.folder / label, label) for label in ("before", "now"))
+    computer.released(before, tag="autogpt-platform-beta-v9.9.8")
+    computer.downloaded()
+    computer.released(now, lines_at_first=[proof.checksum_line(before)])
+
+    run = computer.downloaded()
+
+    assert f"autogpt-shim {VERSION} (before) is already installed:" in run.stdout
+    assert computer.asked_for()[2:] == [f"{NEWEST}/{SUMS}"]
+
+    run = computer.downloaded()
+
+    assert f"Installed autogpt-shim {VERSION} (now):" in run.stdout
+    assert computer.says() == f"autogpt-shim {VERSION} (now)"
+
+
+# ── A release that is named ──────────────────────────────────────────────────
+
+_EARLIER_TAG = "autogpt-platform-beta-v9.9.8"
+
+
+@posix
+def test_a_named_release_is_installed_in_place_of_the_newest(computer: Computer) -> None:
+    """For a deployment on an earlier release, and to go back one."""
+    earlier, newest = (_archive(computer.folder / label, label) for label in ("earlier", "newest"))
+    computer.released(earlier, tag=_EARLIER_TAG, newest=False)
+    computer.released(newest)
+    named = f"{RELEASES}/download/{_EARLIER_TAG}"
+
+    run = computer.downloaded(AUTOGPT_SHIM_INSTALL_RELEASE=_EARLIER_TAG)
+
+    assert computer.asked_for() == [f"{named}/{SUMS}", f"{named}/{earlier.name}"]
+    assert computer.says() == f"autogpt-shim {VERSION} (earlier)"
+    assert f"Looking for the Local PC executor in the release {_EARLIER_TAG}...\n" in run.stdout
+    assert f"Installed autogpt-shim {VERSION} (earlier):" in run.stdout
+    assert "AUTOGPT_SHIM_INSTALL_ARCHIVE" not in run.stdout
+
+
+@posix
+def test_naming_the_release_before_goes_back_to_its_build(computer: Computer) -> None:
+    earlier, newest = (_archive(computer.folder / label, label) for label in ("earlier", "newest"))
+    computer.released(earlier, tag=_EARLIER_TAG, newest=False)
+    computer.released(newest)
+    computer.downloaded(AUTOGPT_SHIM_INSTALL_RELEASE=_EARLIER_TAG)
+    computer.downloaded()
+    assert computer.says() == f"autogpt-shim {VERSION} (newest)"
+
+    run = computer.downloaded(AUTOGPT_SHIM_INSTALL_RELEASE=_EARLIER_TAG)
+
+    assert computer.says() == f"autogpt-shim {VERSION} (earlier)"
+    assert f"Installed autogpt-shim {VERSION} (earlier):" in run.stdout
+    assert "restart it to use this install" in run.stdout
+    # Its build was still there, so only the list of checksums was read.
+    assert computer.asked_for()[-1] == f"{RELEASES}/download/{_EARLIER_TAG}/{SUMS}"
+    assert "Downloading" not in run.stdout
+    assert computer.builds() == sorted([computer.build(earlier).name, computer.build(newest).name])
+
+
+@posix
+def test_a_named_release_with_no_downloads_is_said_to_have_none(computer: Computer) -> None:
+    """A release from before the executor was attached to them, or a tag
+    that names no release."""
+    computer.released(_archive(computer.folder / "dist"))
+
+    run = computer.install(AUTOGPT_SHIM_INSTALL_RELEASE=_EARLIER_TAG)
+
+    _refused(run, f"the release {_EARLIER_TAG} has no Local PC executor download")
+    assert "Check the tag in AUTOGPT_SHIM_INSTALL_RELEASE" in run.stderr
+    assert "a few minutes" not in run.stderr
+    assert computer.asked_for() == [f"{RELEASES}/download/{_EARLIER_TAG}/{SUMS}"]
+    assert computer.working_folders() == []
+    assert not computer.link.exists()
+
+
+_NO_TAGS = [
+    "../../elsewhere",
+    "..",
+    ".hidden",
+    "-rf",
+    "v1.0 beta",
+    "releases/v1.0",
+    "v1.0;id",
+    "$(id)",
+    "v1.0'",
+    'v1.0"',
+    "v1.0\nv2.0",
+    "v1.0?x=1",
+    "v1.0#top",
+    "v1.0%2F..",
+    "vé1",
+]
+
+
+@posix
+@pytest.mark.parametrize("named", _NO_TAGS)
+@pytest.mark.parametrize("with_a_file", [False, True])
+def test_a_release_named_by_what_is_no_tag_is_refused_before_any_download(
+    computer: Computer, named: str, with_a_file: bool
+) -> None:
+    """The name goes into an address. Only a plain tag does: letters,
+    digits, `.`, `-` and `_`, beginning with a letter or a digit. It is
+    refused also where a build is given as a file, which would be the one
+    installed."""
+    archive = _archive(computer.folder / "dist")
+    computer.released(archive)
+    settings = {"AUTOGPT_SHIM_INSTALL_ARCHIVE": str(archive)} if with_a_file else {}
+
+    run = computer.install(AUTOGPT_SHIM_INSTALL_RELEASE=named, **settings)
+
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert f"{FAILED} AUTOGPT_SHIM_INSTALL_RELEASE is" in run.stderr
+    assert "which is not a release's tag" in run.stderr
+    assert "autogpt-platform-beta-v0.12.2" in run.stderr
+    assert computer.curl_calls() == []
+    assert not computer.base.exists()
+    assert not computer.link.exists()
+
+
+@posix
+@pytest.mark.parametrize(
+    "named", ["autogpt-platform-beta-v0.12.2", "v1", "1.0_rc-1", "preview-seed-fixture", "A.b_c-9"]
+)
+def test_a_plain_tag_is_looked_for(computer: Computer, named: str) -> None:
+    run = computer.install(AUTOGPT_SHIM_INSTALL_RELEASE=named)
+
+    _refused(run, f"the release {named} has no Local PC executor download")
+    assert computer.asked_for() == [f"{RELEASES}/download/{named}/{SUMS}"]
 
 
 @posix
@@ -1084,9 +1452,9 @@ def test_a_download_that_fails_its_checksum_is_refused_and_removed(computer: Com
 def test_a_download_that_is_not_a_whole_build_is_refused(
     computer: Computer, build: dict, why: str
 ) -> None:
-    archive = _archive(computer.release, **build)
+    computer.released(_archive(computer.folder / "dist", **build))
 
-    run = computer.install(script=computer.pinning(archive))
+    run = computer.install()
 
     _refused(run, why)
     assert "nothing was installed" in run.stderr
@@ -1107,9 +1475,9 @@ def test_a_build_that_does_not_start_here_leaves_the_computer_as_it_was(
     before = _archive(computer.folder / "before", "before")
     computer.installed(before)
     link = os.readlink(computer.link)
-    archive = _archive(computer.release, "newer", program=_DOES_NOT_START)
+    computer.released(_archive(computer.folder / "newer", "newer", program=_DOES_NOT_START))
 
-    run = computer.install(script=computer.pinning(archive))
+    run = computer.install()
 
     _refused(run, "does not start on this computer")
     assert "GLIBC_2.28 not found" in run.stderr
@@ -1122,21 +1490,30 @@ def test_a_build_that_does_not_start_here_leaves_the_computer_as_it_was(
 
 
 @posix
-def test_a_second_run_downloads_nothing_and_changes_nothing(computer: Computer) -> None:
-    archive = _archive(computer.release)
-    script = computer.pinning(archive)
-    assert computer.install(script=script).returncode == 0
+def test_a_second_run_reads_the_list_and_changes_nothing(computer: Computer) -> None:
+    archive = _archive(computer.folder / "dist")
+    computer.released(archive)
+    computer.downloaded()
     link = computer.link.lstat()
     folder = (computer.build(archive) / "autogpt-shim").stat()
+    Path(f"{computer.log}.runs").unlink()
 
-    run = computer.install(script=script)
+    run = computer.downloaded()
 
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert len(computer.curl_calls()) == 1
+    # The newest release's list of checksums says the build in place is
+    # the newest, so nothing else is downloaded.
+    assert computer.asked_for() == [
+        f"{NEWEST}/{SUMS}",
+        f"{NEWEST}/{archive.name}",
+        f"{NEWEST}/{SUMS}",
+    ]
     assert f"autogpt-shim {VERSION} (one) is already installed:\n  {computer.link}\n" in run.stdout
     assert "Downloading" not in run.stdout
     assert "restart" not in run.stdout
     assert "go back to AutoGPT" in run.stdout
+    # The build was run once, to see that it still starts. What it said
+    # then is what the report gives.
+    assert computer.runs_of_a_build() == ["in place"]
     after = computer.link.lstat()
     assert (after.st_ino, after.st_mtime_ns) == (link.st_ino, link.st_mtime_ns)
     unpacked = (computer.build(archive) / "autogpt-shim").stat()
@@ -1170,6 +1547,27 @@ def test_an_update_moves_the_command_and_keeps_the_build_it_named(computer: Comp
     assert computer.builds() == sorted([computer.build(second).name, computer.build(third).name])
     assert computer.working_folders() == []
     assert sorted(path.name for path in computer.commands.iterdir()) == ["autogpt-shim"]
+
+
+@posix
+def test_a_weekly_release_updates_the_install(computer: Computer) -> None:
+    """The same command, a release later: the newest release's build takes
+    the command, and the one before it is kept for a shim still running."""
+    last_week, this_week = (
+        _archive(computer.folder / label, label) for label in ("last-week", "this-week")
+    )
+    computer.released(last_week, tag="autogpt-platform-beta-v9.9.8")
+    computer.downloaded()
+    computer.released(this_week)
+
+    run = computer.downloaded()
+
+    assert computer.says() == f"autogpt-shim {VERSION} (this-week)"
+    assert f"Installed autogpt-shim {VERSION} (this-week):" in run.stdout
+    assert "If the executor is running, restart it to use this install." in run.stdout
+    assert computer.builds() == sorted(
+        [computer.build(last_week).name, computer.build(this_week).name]
+    )
 
 
 @posix
@@ -1207,6 +1605,36 @@ def test_a_build_another_run_moved_the_command_to_is_not_removed(computer: Compu
 
 
 @posix
+def test_a_build_unpacked_since_this_run_started_is_not_removed(computer: Computer) -> None:
+    """Another run has unpacked its build and not yet moved the command to
+    it. The command doesn't name that build, and it is not the one this
+    run keeps for a shim still running: only that it was not here when
+    this run started says it is another run's. A build that was here then,
+    and that nothing uses, still goes."""
+    first, second, third, fourth = (
+        _archive(computer.folder / label, label) for label in ("first", "second", "third", "fourth")
+    )
+    computer.installed(first)
+    computer.installed(second)
+    theirs = computer.build(fourth)
+    # The other run's build lands as this one is about to move the command.
+    computer.stand_in(
+        "ln",
+        f'mkdir -p "{theirs}" && tar -xzf "{fourth}" -C "{theirs}"\nexec {_real("ln")} "$@"',
+    )
+
+    computer.installed(third)
+
+    assert computer.says() == f"autogpt-shim {VERSION} (third)"
+    assert (theirs / "autogpt-shim" / "autogpt-shim").is_file()
+    # The first build is gone; the one the command named, this run's own
+    # and the other run's are kept.
+    assert computer.builds() == sorted(
+        build.name for build in (computer.build(second), computer.build(third), theirs)
+    )
+
+
+@posix
 def test_going_back_to_a_build_that_is_still_there_unpacks_nothing(computer: Computer) -> None:
     first, second = (_archive(computer.folder / label, label) for label in ("first", "second"))
     computer.installed(first)
@@ -1228,9 +1656,9 @@ def test_going_back_to_a_build_that_is_still_there_unpacks_nothing(computer: Com
 def test_an_install_that_is_damaged_is_put_in_place_again(computer: Computer, damage: str) -> None:
     """What `doctor` and the shim's errors send a person back for: the
     driver comes inside every download, so one without it is damaged."""
-    archive = _archive(computer.release)
-    script = computer.pinning(archive)
-    assert computer.install(script=script).returncode == 0
+    archive = _archive(computer.folder / "dist")
+    computer.released(archive)
+    computer.downloaded()
     held = computer.build(archive) / "autogpt-shim"
     if damage == "no driver":
         (held / "_internal" / "cua_driver" / "bin" / "cua-driver").unlink()
@@ -1239,10 +1667,10 @@ def test_an_install_that_is_damaged_is_put_in_place_again(computer: Computer, da
     else:
         (held / "autogpt-shim").unlink()
 
-    run = computer.install(script=script)
+    run = computer.downloaded()
 
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert len(computer.curl_calls()) == 2
+    # The build was downloaded a second time.
+    assert computer.asked_for().count(f"{NEWEST}/{archive.name}") == 2
     assert computer.says() == f"autogpt-shim {VERSION} (one)"
     assert (held / "_internal" / "cua_driver" / "bin" / "cua-driver").is_file()
     assert f"Installed autogpt-shim {VERSION} (one):" in run.stdout
@@ -1257,19 +1685,24 @@ def test_a_build_another_run_put_in_place_meanwhile_is_used_and_left_alone(
 ) -> None:
     """Two first runs at once each download the build. The one that comes
     second must not move its copy over the one the first is running."""
-    archive = _archive(computer.release)
-    script = computer.pinning(archive)
+    archive = _archive(computer.folder / "dist")
+    computer.released(archive)
     build = computer.build(archive)
     # The other run's copy lands while this one is downloading its own.
+    hands_out = proof.stand_in_curl(computer.folder / "curl-itself")
     computer.stand_in(
         "curl",
-        _STAND_IN_CURL
-        + f'mkdir -p "{build}" && tar -xzf "$to" -C "{build}" && touch "{build}/autogpt-shim/theirs"',
+        f'"{hands_out}" "$@" || exit\n'
+        'case "$*" in\n'
+        "    *.tar.gz)\n"
+        f'        mkdir -p "{build}" && tar -xzf "{archive}" -C "{build}" &&\n'
+        f'            touch "{build}/autogpt-shim/theirs"\n'
+        "        ;;\n"
+        "esac",
     )
 
-    run = computer.install(script=script)
+    computer.downloaded()
 
-    assert run.returncode == 0, run.stdout + run.stderr
     assert (build / "autogpt-shim" / "theirs").is_file()
     assert not (build / "autogpt-shim" / "autogpt-shim" / "autogpt-shim").exists()
     assert computer.says() == f"autogpt-shim {VERSION} (one)"
@@ -1278,7 +1711,7 @@ def test_a_build_another_run_put_in_place_meanwhile_is_used_and_left_alone(
 
 @posix
 def test_a_build_folder_a_killed_run_left_empty_is_filled(computer: Computer) -> None:
-    archive = _archive(computer.release)
+    archive = _archive(computer.folder / "dist")
     computer.build(archive).mkdir(parents=True)
 
     computer.installed(archive)
@@ -1318,6 +1751,27 @@ def test_a_copy_that_lands_in_a_build_folder_found_empty_is_not_moved_away(
     assert computer.working_folders() == []
 
 
+@posix
+def test_a_build_that_could_not_be_put_in_place_is_not_reported_installed(
+    computer: Computer,
+) -> None:
+    """The copy that was unpacked started. Whether the one in place does
+    is asked of that one, from its place."""
+    archive = _archive(computer.folder / "dist")
+    # Whatever is moved into a build's folder does not arrive.
+    computer.stand_in(
+        "mv",
+        f'case "$2" in "{computer.base}"/standalone/*) exit 1 ;; esac\nexec {_real("mv")} "$@"',
+    )
+
+    run = computer.install(AUTOGPT_SHIM_INSTALL_ARCHIVE=str(archive))
+
+    _refused(run, "could not be put into")
+    assert "Installed" not in run.stdout
+    assert not computer.link.exists()
+    assert computer.working_folders() == []
+
+
 def _theirs(computer: Computer, kind: str) -> None:
     """Something at ~/.local/bin/autogpt-shim that this installer didn't make."""
     computer.commands.mkdir(parents=True)
@@ -1344,9 +1798,9 @@ def test_a_command_this_installer_did_not_make_is_never_replaced(
     stops before it downloads, and says what to remove."""
     _theirs(computer, kind)
     before = computer.link.lstat()
-    archive = _archive(computer.release)
+    computer.released(_archive(computer.folder / "dist"))
 
-    run = computer.install(script=computer.pinning(archive))
+    run = computer.install()
 
     _refused(run, "is not an install this command made")
     assert str(computer.link) in run.stderr
@@ -1379,28 +1833,48 @@ def test_a_command_made_under_another_data_folder_is_this_installers_too(
 
 
 @posix
-def test_a_build_from_a_file_is_installed_in_place_of_the_pinned_one(computer: Computer) -> None:
-    pinned = _archive(computer.release, "pinned")
+def test_a_build_from_a_file_is_installed_in_place_of_a_download(computer: Computer) -> None:
+    computer.released(_archive(computer.folder / "released", "released"))
     mine = _archive(computer.folder / "dist", "mine", version="0.0.1.dev0")
 
-    run = computer.install(script=computer.pinning(pinned), AUTOGPT_SHIM_INSTALL_ARCHIVE=str(mine))
+    run = computer.install(AUTOGPT_SHIM_INSTALL_ARCHIVE=str(mine))
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert computer.curl_calls() == []
     assert computer.says() == "autogpt-shim 0.0.1.dev0 (mine)"
-    assert computer.builds() == [f"0.0.1.dev0-{_sha256(mine)[:12]}"]
+    assert computer.builds() == [_sha256(mine)[:12]]
     assert f"Installing the build in {mine}..." in run.stdout
     assert f"It is the build in {mine} (SHA-256 {_sha256(mine)})." in run.stdout
+    assert "AUTOGPT_SHIM_INSTALL_RELEASE" not in run.stdout
 
 
 @posix
-def test_a_build_from_a_file_needs_no_release_to_be_pinned(computer: Computer) -> None:
+def test_a_build_from_a_file_needs_no_release_in_reach(computer: Computer) -> None:
     mine = _archive(computer.folder / "dist", "mine")
 
-    run = computer.install(script=_unpinned(computer), AUTOGPT_SHIM_INSTALL_ARCHIVE=str(mine))
+    run = computer.install(AUTOGPT_SHIM_INSTALL_ARCHIVE=str(mine), STAND_IN_RELEASES=None)
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert computer.says() == f"autogpt-shim {VERSION} (mine)"
+    assert computer.curl_calls() == []
+
+
+@posix
+def test_a_build_from_a_file_wins_over_a_named_release_and_says_so(computer: Computer) -> None:
+    computer.released(_archive(computer.folder / "released", "released"), tag=_EARLIER_TAG)
+    mine = _archive(computer.folder / "dist", "mine")
+
+    run = computer.install(
+        AUTOGPT_SHIM_INSTALL_ARCHIVE=str(mine), AUTOGPT_SHIM_INSTALL_RELEASE=_EARLIER_TAG
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert computer.says() == f"autogpt-shim {VERSION} (mine)"
+    assert computer.curl_calls() == []
+    assert (
+        f"AUTOGPT_SHIM_INSTALL_RELEASE is set as well ({_EARLIER_TAG}) and was not used: "
+        "AUTOGPT_SHIM_INSTALL_ARCHIVE names the build to install."
+    ) in run.stdout
 
 
 @posix
@@ -1408,16 +1882,17 @@ def test_a_build_from_a_file_needs_no_release_to_be_pinned(computer: Computer) -
     "name",
     [
         # Another computer's build.
-        f"autogpt-shim-{VERSION}-linux-aarch64.tar.gz",
-        f"autogpt-shim-{VERSION}-macos-arm64.tar.gz",
-        f"autogpt-shim-{VERSION}-windows-x86_64.zip",
+        "autogpt-shim-linux-aarch64.tar.gz",
+        "autogpt-shim-macos-arm64.tar.gz",
+        "autogpt-shim-windows-x86_64.zip",
         # Not as build_standalone.py names one.
         "build.tar.gz",
-        "autogpt-shim-linux-x86_64.tar.gz",
+        # As it named one while the name carried a version.
+        f"autogpt-shim-{VERSION}-linux-x86_64.tar.gz",
         "autogpt-shim--linux-x86_64.tar.gz",
-        f"autogpt-shim-{VERSION}-linux-x86_64.tar.gz.sha256",
-        f"autogpt-shim-{VERSION}-linux-x86_64.tgz",
-        "autogpt-shim-9 9-linux-x86_64.tar.gz",
+        "autogpt-shim-linux-x86_64.tar.gz.sha256",
+        "autogpt-shim-linux-x86_64.tgz",
+        "old-autogpt-shim-linux-x86_64.tar.gz",
         "autogpt-shim-$(id)-linux-x86_64.tar.gz",
     ],
 )
@@ -1426,10 +1901,11 @@ def test_a_file_that_is_not_named_as_this_computers_build_is_refused(
 ) -> None:
     mine = _archive(computer.folder / "dist", name=name)
 
-    run = computer.install(script=_unpinned(computer), AUTOGPT_SHIM_INSTALL_ARCHIVE=str(mine))
+    run = computer.install(AUTOGPT_SHIM_INSTALL_ARCHIVE=str(mine))
 
-    _refused(run, "a build for this computer is named autogpt-shim-<version>-linux-x86_64.tar.gz")
+    _refused(run, "a build for this computer is named autogpt-shim-linux-x86_64.tar.gz")
     assert f'names "{name}"' in run.stderr
+    assert computer.curl_calls() == []
     assert not computer.base.exists()
     assert not computer.link.exists()
 
@@ -1438,11 +1914,11 @@ def test_a_file_that_is_not_named_as_this_computers_build_is_refused(
 @pytest.mark.parametrize(
     "named",
     [
-        "{folder}/dist/autogpt-shim-9.9.9-linux-x86_64.tar.gz",
+        "{folder}/dist/autogpt-shim-linux-x86_64.tar.gz",
         "{folder}",
         # A file on this computer only, never an address.
-        "https://example.com/autogpt-shim-9.9.9-linux-x86_64.tar.gz",
-        "file://{folder}/there/autogpt-shim-9.9.9-linux-x86_64.tar.gz",
+        "https://example.com/autogpt-shim-linux-x86_64.tar.gz",
+        "file://{folder}/there/autogpt-shim-linux-x86_64.tar.gz",
     ],
 )
 def test_a_build_that_is_not_a_file_on_this_computer_is_refused(
@@ -1451,7 +1927,7 @@ def test_a_build_that_is_not_a_file_on_this_computer_is_refused(
     _archive(computer.folder / "there")
     named = named.format(folder=computer.folder)
 
-    run = computer.install(script=_unpinned(computer), AUTOGPT_SHIM_INSTALL_ARCHIVE=named)
+    run = computer.install(AUTOGPT_SHIM_INSTALL_ARCHIVE=named)
 
     _refused(run, "which is not a file on this computer")
     assert f'AUTOGPT_SHIM_INSTALL_ARCHIVE is "{named}"' in run.stderr

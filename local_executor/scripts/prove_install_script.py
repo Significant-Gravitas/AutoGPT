@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Prove the one-command install by running it the way a person does.
 
-    python scripts/prove_install_script.py --archive dist/autogpt-shim-<version>-<target>.tar.gz
-    python scripts/prove_install_script.py --pinned
+    python scripts/prove_install_script.py --archive dist/autogpt-shim-<target>.tar.gz
+    python scripts/prove_install_script.py --release autogpt-platform-beta-v<version>
 
 The platform's Local PC setup card shows one command per operating system,
 and the scripts those commands run are in the frontend's public/local-pc/
@@ -17,10 +17,21 @@ text.
 computer and installs it through AUTOGPT_SHIM_INSTALL_ARCHIVE. It then
 runs the command again, updates to two more builds (the same archive with
 one byte of its licence changed), has the companion write its autostart
-entry, serves the build as a release and installs it as a pinned download,
-checks that the script refuses what it should, and removes each install
-with the README's commands. --pinned installs the release the scripts pin,
-with nothing overridden.
+entry, checks that the script refuses what it should, and removes each
+install with the README's commands.
+
+It also has the script download the build, with no network and no release:
+the releases are folders on this computer, laid out as GitHub lays out a
+repository's. On macOS and Linux a stand-in for curl, first on PATH, hands
+their files out. On Windows the script's own Invoke-WebRequest fetches them
+from a server on this computer, which the one line a fork changes points
+the script at. That covers the newest release and a named one, a release
+with no downloads yet, a list of checksums that a second look settles and
+one that stays wrong, and a connection that never answers.
+
+--release installs a release's download from GitHub, by its tag, with
+nothing else overridden. The release workflow runs it once the downloads
+are attached.
 
 Everything runs with this machine's own Python unreachable, as
 scripts/check_standalone.py runs a build, and with stand-ins for the
@@ -47,7 +58,6 @@ import plistlib
 import re
 import shlex
 import shutil
-import ssl
 import subprocess
 import sys
 import tarfile
@@ -56,11 +66,11 @@ import threading
 import time
 import xml.etree.ElementTree as ElementTree
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
-from check_standalone import hostile_environment
-from pin_install_release import TAG_PREFIX, TARGETS, archive_names, pinned, with_pins
+from build_standalone import RELEASE_FILE, TARGETS, archive_name
+from check_standalone import hostile_environment, pyproject_version, says
 
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
@@ -74,6 +84,23 @@ NAME = "autogpt-shim"
 PROGRAM = f"{NAME}.exe" if WINDOWS else NAME
 FAILED = "AutoGPT Local PC install failed:"
 ARCHIVE_SETTING = "AUTOGPT_SHIM_INSTALL_ARCHIVE"
+RELEASE_SETTING = "AUTOGPT_SHIM_INSTALL_RELEASE"
+# The file of a release that lists its downloads' checksums.
+SUMS = "autogpt-shim-SHA256SUMS"
+# What install.sh gives curl besides the address, the file to write and
+# `-w '%{http_code}'`: how long it waits, and how often it tries.
+CURL_LIMITS = (
+    "--connect-timeout",
+    "30",
+    "--speed-limit",
+    "1",
+    "--speed-time",
+    "60",
+    "--retry",
+    "3",
+    "--retry-max-time",
+    "60",
+)
 PROFILE_MARK = "# Added by the AutoGPT Local PC installer"
 MANUAL_INSTALL = "local_executor/README.md#with-pipx"
 # Where the script records, on Windows, which archive the install's folder
@@ -89,9 +116,14 @@ POWERSHELLS = ("powershell.exe", "pwsh.exe")
 
 class _NoTextType(http.server.SimpleHTTPRequestHandler):
     """Serves a folder, and keeps the paths it was asked for. A path under
-    /redirect/ answers with a redirect to the path without it."""
+    /redirect/ answers with a redirect to the path without it. One under
+    /stalled/ is never answered. A file that has another beside it named
+    `<file>.once` is answered with that one, the first time it is asked
+    for. A path that has a file beside it named `<path>.dropped` has its
+    connection closed with nothing said, the first time it is asked for."""
 
     asked: list[str]
+    closing: threading.Event
 
     def guess_type(self, path):
         return "application/octet-stream"
@@ -107,6 +139,26 @@ class _NoTextType(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path.startswith(f"/{STALLED}/"):
+            # Held until the proof is over: the one who asked gives up first.
+            self.closing.wait()
+            self.close_connection = True
+            return
+        dropped = Path(self.translate_path(self.path) + DROPPED)
+        if dropped.is_file():
+            dropped.unlink()
+            self.close_connection = True
+            return
+        once = Path(self.translate_path(self.path) + ONCE)
+        if once.is_file():
+            content = once.read_bytes()
+            once.unlink()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            return
         super().do_GET()
 
 
@@ -117,32 +169,32 @@ class Served:
         self.address = address
         self.asked = asked
 
-    def fetched(self, name: str) -> int:
-        """How many times a file of that name was asked for."""
-        return len([path for path in self.asked if path.rsplit("/", 1)[-1] == name])
+    def fetched(self, name: str, *, under: str = "/") -> int:
+        """How many times a file of that name was asked for, under a path."""
+        return len(
+            [
+                path
+                for path in self.asked
+                if path.startswith(under) and path.rsplit("/", 1)[-1] == name
+            ]
+        )
 
 
 @contextlib.contextmanager
-def served(folder: Path, *, certificate: tuple[Path, Path] | None = None) -> Iterator[Served]:
-    """`folder` over HTTP on this computer, or over HTTPS with `certificate`
-    (its file and its key's)."""
+def served(folder: Path) -> Iterator[Served]:
+    """`folder` over HTTP on this computer."""
     asked: list[str] = []
+    closing = threading.Event()
     handler = functools.partial(
-        type("_Handler", (_NoTextType,), {"asked": asked}), directory=str(folder)
+        type("_Handler", (_NoTextType,), {"asked": asked, "closing": closing}),
+        directory=str(folder),
     )
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    scheme = "http"
-    if certificate is not None:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        # Nothing older, which Python's default still allows a server.
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(*certificate)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-        scheme = "https"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        yield Served(f"{scheme}://127.0.0.1:{server.server_address[1]}", asked)
+        yield Served(f"http://127.0.0.1:{server.server_address[1]}", asked)
     finally:
+        closing.set()
         server.shutdown()
         server.server_close()
 
@@ -256,6 +308,167 @@ class Terminal:
         return run(argv, self.env, cwd=self.folder)
 
 
+# ── Releases to download from, on this computer ──────────────────────────────
+
+# A repository whose releases never answer.
+STALLED = "stalled"
+# What a file is named that is handed out in another's place, once.
+ONCE = ".once"
+# Beside a file's path: the first time that path is asked for, the connection
+# is closed with nothing said.
+DROPPED = ".dropped"
+
+# curl, for install.sh's downloads alone. A release's address is answered
+# from $STAND_IN_RELEASES, a folder laid out as GitHub lays out a
+# repository's releases (latest/download/<file>, download/<tag>/<file>):
+#
+# - a file that is there is handed out, or `<file>.once` in its place the
+#   first time, as when a release was published between two requests;
+# - one that is not there is answered as GitHub answers, with a 404;
+# - a folder that holds a file named `stalled` never answers. curl gives
+#   such a connection up only when told how long to wait, so this ends at
+#   once when it was told, and waits ten minutes when it was not;
+# - with no folder named, GitHub can't be reached.
+#
+# Every call is written down in $STAND_IN_LOG.curl, one line each, with
+# \037 after each argument. Any other address is handed on to the curl of
+# this computer (@REAL@), which is how the card's command fetches the
+# script.
+STAND_IN_CURL = r"""#!/bin/sh
+if [ -n "${STAND_IN_LOG:-}" ]; then
+    { printf '%s\037' "$@"; printf '\n'; } >>"$STAND_IN_LOG.curl"
+fi
+to=''
+format=''
+gives_up=no
+previous=''
+for argument in "$@"; do
+    case "$previous" in
+        -o) to=$argument ;;
+        -w) format=$argument ;;
+    esac
+    if [ "$argument" = --speed-time ]; then
+        gives_up=yes
+    fi
+    previous=$argument
+done
+url=$previous
+answered() {
+    # The answer's status, as -w '%{http_code}' prints it.
+    if [ -n "$format" ]; then
+        printf '%s' "$1"
+    fi
+}
+case "$url" in
+    https://github.com/*/releases/latest/download/*) file=latest/download/${url##*/} ;;
+    https://github.com/*/releases/download/*) file=download/${url#*/releases/download/} ;;
+    *)
+        if [ -n "@REAL@" ]; then
+            exec "@REAL@" "$@"
+        fi
+        echo "curl: (6) Could not resolve host" >&2
+        exit 6
+        ;;
+esac
+releases=${STAND_IN_RELEASES:-}
+if [ -z "$releases" ]; then
+    answered 000
+    echo "curl: (6) Could not resolve host: github.com" >&2
+    exit 6
+fi
+if [ -e "$releases/stalled" ]; then
+    if [ "$gives_up" != yes ]; then
+        exec sleep 600
+    fi
+    answered 000
+    echo "curl: (28) Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds" >&2
+    exit 28
+fi
+if [ -f "$releases/$file.once" ]; then
+    mv "$releases/$file.once" "$to" || exit 23
+    answered 200
+    exit 0
+fi
+if [ ! -f "$releases/$file" ]; then
+    answered 404
+    echo "curl: (22) The requested URL returned error: 404" >&2
+    exit 22
+fi
+cp "$releases/$file" "$to" || exit 23
+answered 200
+"""
+
+
+def stand_in_curl(folder: Path, *, real: str | None = None) -> Path:
+    """Put the stand-in for curl in `folder`, to be first on a PATH. `real`
+    is the curl it hands every other address on to; without one it reaches
+    nothing else."""
+    folder.mkdir(parents=True, exist_ok=True)
+    program = folder / "curl"
+    program.write_text(STAND_IN_CURL.replace("@REAL@", real or ""), encoding="utf-8", newline="\n")
+    program.chmod(0o755)
+    return program
+
+
+def curl_calls(log: Path) -> list[list[str]]:
+    """Each call the stand-in for curl wrote down in `log`, as its arguments."""
+    written = Path(f"{log}.curl")
+    if not written.exists():
+        return []
+    return [line.split("\x1f")[:-1] for line in written.read_text(encoding="utf-8").splitlines()]
+
+
+def checksum_line(archive: Path) -> str:
+    """The archive's line in a release's list of checksums, as `sha256sum`
+    writes it."""
+    return f"{sha256(archive)}  {archive.name}"
+
+
+def attach(
+    releases: Path,
+    tag: str,
+    *archives: Path,
+    newest: bool = True,
+    lines: Sequence[str] | None = None,
+    lines_at_first: Sequence[str] | None = None,
+) -> None:
+    """Attach `archives` to the release `tag` of the repository whose
+    releases are the folder `releases`, with the list of their checksums,
+    or `lines` in that list's place. The newest release is also what
+    GitHub's `latest` names. `lines_at_first` is what the list holds the
+    first time it is asked for."""
+    folders = [releases / "download" / tag]
+    if newest:
+        folders.append(releases / "latest" / "download")
+    listed = [checksum_line(archive) for archive in archives] if lines is None else lines
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+        for archive in archives:
+            shutil.copyfile(archive, folder / archive.name)
+        (folder / SUMS).write_text(
+            "".join(f"{line}\n" for line in listed), encoding="ascii", newline="\n"
+        )
+        if lines_at_first is not None:
+            (folder / f"{SUMS}{ONCE}").write_text(
+                "".join(f"{line}\n" for line in lines_at_first), encoding="ascii", newline="\n"
+            )
+
+
+def downloading_from(releases: str) -> Callable[[str], str]:
+    """A change to install.ps1 as a fork makes it, in its one line: the
+    downloads are at `releases`."""
+
+    def change(script: str) -> str:
+        return re.sub(
+            r"^(    \$ShimReleases = )'[^'\n]*'$",
+            lambda found: f"{found.group(1)}'{releases}'",
+            script,
+            flags=re.MULTILINE,
+        )
+
+    return change
+
+
 # ── Builds ───────────────────────────────────────────────────────────────────
 
 
@@ -298,25 +511,39 @@ def this_target() -> str:
 
 class Build:
     """An archive that build_standalone.py made, or a copy of one with a
-    byte changed."""
+    byte changed or a release recorded in it."""
 
     def __init__(self, archive: Path) -> None:
         self.archive = archive.resolve()
         self.name = self.archive.name
-        target = this_target()
-        suffix = ".zip" if WINDOWS else ".tar.gz"
-        named = re.fullmatch(
-            rf"{NAME}-(?P<version>[A-Za-z0-9.+]+)-{re.escape(target)}{re.escape(suffix)}", self.name
-        )
-        if named is None:
+        if self.name != archive_name(this_target()):
             raise SystemExit(
                 f"{self.name} is not a build for this computer, which is named "
-                f"{NAME}-<version>-{target}{suffix}."
+                f"{archive_name(this_target())}."
             )
-        self.version = named["version"]
+        # The archive's name carries no version: it is the checkout's, which
+        # the build was made from.
+        self.version = pyproject_version()
         self.sha256 = sha256(self.archive)
-        # What the install's record of it says, as a line of SHA256SUMS.
+        # What the install's record of it says, as a line of `sha256sum`.
         self.line = f"{self.sha256}  {self.name}"
+        # The release the build was made for, if it records one, and with
+        # it what `--version` prints.
+        recorded = self.read(f"{NAME}/{RELEASE_FILE.as_posix()}")
+        self.release = recorded.decode("ascii").strip() if recorded is not None else None
+        self.says = says(self.version, self.release)
+
+    def read(self, name: str) -> bytes | None:
+        """The file `name` in the archive, or None where it has none."""
+        if self.archive.suffix == ".zip":
+            with zipfile.ZipFile(self.archive) as bundle:
+                return bundle.read(name) if name in bundle.namelist() else None
+        with tarfile.open(self.archive) as bundle:
+            try:
+                content = bundle.extractfile(name)
+            except KeyError:
+                return None
+            return content.read() if content is not None else None
 
     def files(self) -> dict[str, str]:
         """Each file in the archive, from `autogpt-shim/` down, with its
@@ -344,33 +571,67 @@ class Build:
         `folder` under the same name: another archive, with another
         SHA-256, that installs the same program."""
         licence = f"{NAME}/LICENSE"
+        changed = self._copy(folder, lambda name, content: content[:-1] + byte, licence)
+        if changed.sha256 == self.sha256 or licence not in changed.files():
+            raise SystemExit("NOT PROVED: the changed copy of the build is another archive")
+        return changed
+
+    def made_for(self, folder: Path, release: str) -> Build:
+        """The same build as build_standalone.py makes it with --release:
+        the release's tag in the one file a build records it in."""
+        record = f"{NAME}/{RELEASE_FILE.as_posix()}"
+        made = self._copy(folder, lambda name, content: content, None, add={record: release})
+        if made.release != release or made.says != says(self.version, release):
+            raise SystemExit("NOT PROVED: the copy of the build records the release")
+        return made
+
+    def _copy(
+        self,
+        folder: Path,
+        change: Callable[[str, bytes], bytes],
+        changed: str | None,
+        *,
+        add: dict[str, str] | None = None,
+    ) -> Build:
+        """The archive again in `folder`, under the same name: with the
+        file `changed` passed through `change`, and each file of `add` put
+        in as one line of text, in the place of one of that name."""
         folder.mkdir(parents=True)
         copy = folder / self.name
+        added = {name: f"{text}\n".encode("ascii") for name, text in (add or {}).items()}
         if self.archive.suffix == ".zip":
             with (
                 zipfile.ZipFile(self.archive) as old,
                 zipfile.ZipFile(copy, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as new,
             ):
                 for info in old.infolist():
+                    if info.filename in added:
+                        continue
                     content = old.read(info)
-                    if info.filename == licence:
-                        content = content[:-1] + byte
+                    if info.filename == changed:
+                        content = change(info.filename, content)
                     new.writestr(info, content)
+                for name, content in added.items():
+                    new.writestr(name, content)
         else:
             with (
                 tarfile.open(self.archive) as old,
                 tarfile.open(copy, "w:gz", compresslevel=1) as new,
             ):
                 for member in old:
-                    content = old.extractfile(member) if member.isfile() else None
-                    if member.name == licence:
-                        assert content is not None
-                        content = io.BytesIO(content.read()[:-1] + byte)
-                    new.addfile(member, content)
-        changed = Build(copy)
-        if changed.sha256 == self.sha256 or licence not in changed.files():
-            raise SystemExit("NOT PROVED: the changed copy of the build is another archive")
-        return changed
+                    if member.name in added:
+                        continue
+                    held = old.extractfile(member) if member.isfile() else None
+                    if member.name == changed:
+                        assert held is not None
+                        held = io.BytesIO(change(member.name, held.read()))
+                    new.addfile(member, held)
+                for name, content in added.items():
+                    member = tarfile.TarInfo(name)
+                    member.size = len(content)
+                    member.mode = 0o644
+                    new.addfile(member, io.BytesIO(content))
+        return Build(copy)
 
 
 def stand_in_build(folder: Path, like: Build, *, program: bytes | None, driver: bool) -> Path:
@@ -424,7 +685,8 @@ class Install:
         """The folder that holds `build` once it is installed."""
         if WINDOWS:
             return self.commands
-        return self.data / "standalone" / f"{build.version}-{build.sha256[:12]}" / NAME
+        # Named by the start of the archive's SHA-256, and nothing else.
+        return self.data / "standalone" / build.sha256[:12] / NAME
 
     def builds(self) -> list[str]:
         """The builds that are kept (macOS and Linux)."""
@@ -447,7 +709,7 @@ class Install:
             names = os.readlink(self.command)
             expect(names == str(folder / NAME), f"the command is a link to {folder / NAME}")
         self.expect_whole(build)
-        expect(self.version() == f"{NAME} {build.version}", f"it is {NAME} {build.version}")
+        expect(self.version() == build.says, f"it says it is {build.says}")
 
     def expect_whole(self, build: Build) -> None:
         """The folder of `build` holds that build's files, each as the
@@ -627,6 +889,10 @@ def prove_packaged(install: Install, build: Build, own_home: Terminal) -> None:
             "it runs as the packaged build, on no Python of this computer",
         )
         expect(report.get("version") == build.version, f"its version is {build.version}")
+        expect(
+            report.get("release") == build.release,
+            f"the release it was made for is {build.release or 'none'}",
+        )
         driver = report.get("driver") or {}
         held = (install.folder_of(build) / "_internal" / "cua_driver" / "bin").resolve()
         found = Path(driver.get("found") or ".").resolve()
@@ -772,7 +1038,7 @@ def prove_first_install(address: str, install: Install, build: Build) -> tuple[s
             address, then=then
         )
         expect(status == 0, "the command succeeds")
-        expect(f"Installed {NAME} {build.version}:" in said, "it says what it installed")
+        expect(f"Installed {build.says}:" in said, "it says what it installed")
         expect(
             str(install.command) in said, f"it prints the command's full path ({install.command})"
         )
@@ -782,7 +1048,7 @@ def prove_first_install(address: str, install: Install, build: Build) -> tuple[s
         if given is not None:
             expect("works in this window now" in said, "it says this window needs no restart")
             after = said.split("go back to AutoGPT", 1)[1]
-            expect(f"{NAME} {build.version}" in after, "the next command in that window found it")
+            expect(build.says in after, "the next command in that window found it")
             expect_account_path(
                 (f"{install.commands};{given[0]}", given[1]),
                 "the folder, then what was there character for character, of the same kind",
@@ -832,9 +1098,7 @@ def prove_second_run(address: str, install: Install, build: Build) -> None:
             address, host=POWERSHELLS[1]
         )
         expect(status == 0, "the command succeeds again")
-        expect(
-            f"{NAME} {build.version} is already installed:" in said, "it says the build is in place"
-        )
+        expect(f"{build.says} is already installed:" in said, "it says the build is in place")
         expect("Installing the build" not in said, "it unpacks nothing")
         expect("restart it" not in said, "it does not ask for a restart")
         expect("no new" in said, "it says no new terminal is needed")
@@ -884,7 +1148,7 @@ def prove_updates(
                 **{ARCHIVE_SETTING: str(second.archive)}
             ).install(address)
             expect(status == 0, "the command succeeds")
-            expect(f"Installed {NAME} {second.version}:" in said, "it says what it installed")
+            expect(f"Installed {second.says}:" in said, "it says what it installed")
             expect(
                 "If the executor is running, restart it" in said, "it says to restart the executor"
             )
@@ -901,7 +1165,7 @@ def prove_updates(
                 )
         status, said = install.terminal.run([str(program), "--version"])
         expect(
-            status == 0 and said.strip() == f"{NAME} {second.version}",
+            status == 0 and said.strip() == second.says,
             "the autostart entry's program still starts the companion",
         )
         if not WINDOWS:
@@ -950,28 +1214,6 @@ def prove_update_while_running(
         install.expect_tidy()
 
 
-def without_pins(script: str) -> str:
-    return with_pins(script, powershell=WINDOWS, version="", sums=[])
-
-
-def pinning(build: Build, releases: str, *, right: bool = True) -> Callable[[str], str]:
-    """A change to the script: it pins `build` as its release, fetched from
-    `releases`, with the build's checksum or one that is not."""
-
-    def change(script: str) -> str:
-        sums = []
-        for name in archive_names(build.version):
-            digest = (
-                build.sha256 if name == build.name else hashlib.sha256(name.encode()).hexdigest()
-            )
-            sums.append(f"{digest if right else digest[::-1]}  {name}")
-        return with_pins(
-            script, powershell=WINDOWS, version=build.version, sums=sums, releases=releases
-        )
-
-    return change
-
-
 def prove_refusals(address: str, install: Install, there: Build, scratch: Path) -> None:
     terminal = install.terminal
     given = terminal.having(**{ARCHIVE_SETTING: str(there.archive)})
@@ -982,16 +1224,27 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
                 status, said = given.install(address, option)
                 expect_refused(status, said, f'"{option}" is not an option of this installer')
 
-    with stage("With no release pinned and no build given, there is nothing to install"):
-        version, _releases, _sums = pinned(
-            (PUBLIC / SCRIPT).read_bytes().decode("ascii").replace("\r\n", "\n"), powershell=WINDOWS
+    # Before anything is downloaded: each would otherwise go into an address.
+    for named in ("../../elsewhere", "v1.0 beta", "-v1.0", "releases/v1.0", "v1.0;id"):
+        with stage(f"A release named by what is no tag is refused: {named}"):
+            status, said = terminal.having(**{RELEASE_SETTING: named}).install(address)
+            expect_refused(status, said, "which is not a release's tag")
+            # With a build given as well, which would otherwise be installed.
+            status, said = given.having(**{RELEASE_SETTING: named}).install(
+                address, host=POWERSHELLS[1]
+            )
+            expect_refused(status, said, "which is not a release's tag")
+
+    with stage("With a release named and a build given, the build is what is installed"):
+        status, said = given.having(**{RELEASE_SETTING: "a-release-that-is-not-there"}).install(
+            address
         )
-        if version:
-            with served_changed(without_pins) as unpinned:
-                status, said = terminal.install(unpinned)
-        else:
-            status, said = terminal.install(address)
-        expect_refused(status, said, "has no release of the Local PC executor to install yet")
+        expect(status == 0, "the command succeeds, and so asked for no release")
+        expect(
+            "AUTOGPT_SHIM_INSTALL_RELEASE is set as well (a-release-that-is-not-there) and "
+            "was not used" in " ".join(said.split()),
+            "it says the release was not used",
+        )
 
     for title, named in (
         ("a file that is not there", str(scratch / "nowhere" / there.name)),
@@ -1003,9 +1256,12 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
 
     others = scratch / "other-names"
     others.mkdir()
+    suffix = ".zip" if WINDOWS else ".tar.gz"
     for name in (
-        next(name for name in archive_names(there.version) if name != there.name),
-        "build" + (".zip" if WINDOWS else ".tar.gz"),
+        next(name for name in map(archive_name, TARGETS) if name != there.name),
+        f"build{suffix}",
+        # As a build was named while its name carried a version.
+        f"{NAME}-{there.version}-{this_target()}{suffix}",
     ):
         with stage(f"A file that is not named as this computer's build is refused: {name}"):
             shutil.copyfile(there.archive, others / name)
@@ -1156,97 +1412,313 @@ def prove_a_command_of_their_own_is_kept(
         expect(not theirs.data.exists(), "and nothing was unpacked")
 
 
-def make_certificate(folder: Path) -> tuple[Path, Path]:
-    """A certificate for 127.0.0.1 that is its own authority, and its key."""
-    folder.mkdir()
-    config, certificate, key = (
-        folder / "openssl.cnf",
-        folder / "certificate.pem",
-        folder / "key.pem",
-    )
-    config.write_text(
-        "[req]\ndistinguished_name = name\nx509_extensions = extensions\nprompt = no\n"
-        "[name]\nCN = 127.0.0.1\n"
-        "[extensions]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical, CA:TRUE\n",
-        encoding="ascii",
-    )
-    made = subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"]
-        + ["-config", str(config), "-keyout", str(key), "-out", str(certificate)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if made.returncode != 0:
-        raise SystemExit(f"NOT PROVED: openssl makes a certificate ({made.stderr[-600:]})")
-    return certificate, key
+class Downloads:
+    """Where the script downloads from in this proof: repositories' releases
+    that are folders on this computer.
+
+    On macOS and Linux a stand-in for curl, first on the terminal's PATH,
+    hands their files out, and the script is the one a deployment serves.
+    On Windows a server on this computer does, and the script is a copy
+    whose one line for a fork names that server: Invoke-WebRequest is the
+    script's own."""
+
+    def __init__(self, scratch: Path, tidy: contextlib.ExitStack) -> None:
+        self.root = scratch / "repositories"
+        self.root.mkdir()
+        self.logs = scratch / "downloads-asked"
+        self.logs.mkdir()
+        self.stand_ins = scratch / "stand-in-curl"
+        self.server: Served | None = None
+        if WINDOWS:
+            self.server = tidy.enter_context(served(self.root))
+        else:
+            stand_in_curl(self.stand_ins, real=shutil.which("curl"))
+
+    def out_of_reach(self, terminal: Terminal) -> Terminal:
+        """`terminal` with no release in reach, GitHub's own included: on
+        macOS and Linux the stand-in for curl answers for GitHub, and has
+        nothing to answer with."""
+        if WINDOWS:
+            return terminal
+        return terminal.with_path(self.stand_ins, on=True)
+
+    def repository(self, name: str) -> Path:
+        """The releases of a repository, which has none yet."""
+        releases = self.root / name / "releases"
+        (releases / "latest" / "download").mkdir(parents=True)
+        return releases
+
+    def stalled(self) -> Path:
+        """The releases of a repository that never answers."""
+        releases = self.repository(STALLED)
+        (releases / "stalled").write_text("Nothing arrives.\n", encoding="utf-8")
+        return releases
+
+    def dropping_once(self, name: str) -> Path:
+        """The releases of a repository with no downloads yet, which closes
+        the connection the first time its list of checksums is asked for.
+        (The server's doing, so on Windows only.)"""
+        releases = self.repository(name)
+        (releases / "latest" / "download" / f"{SUMS}{DROPPED}").write_text(
+            "Closed once.\n", encoding="utf-8"
+        )
+        return releases
+
+    @contextlib.contextmanager
+    def reaching(
+        self, releases: Path | None, terminal: Terminal, address: str
+    ) -> Iterator[tuple[Terminal, str]]:
+        """A terminal, and the address of the scripts, for a run that
+        downloads from `releases`: or, with none, from a place that can't
+        be reached."""
+        if self.server is not None:
+            # Nothing listens on port 1, so a download is refused at once.
+            there = "https://127.0.0.1:1/releases"
+            if releases is not None:
+                there = f"{self.server.address}/{releases.parent.name}/releases"
+            with served_changed(downloading_from(there)) as changed:
+                yield terminal, changed
+            return
+        settings = {"STAND_IN_LOG": str(self._log(releases))}
+        if releases is not None:
+            settings["STAND_IN_RELEASES"] = str(releases)
+        yield self.out_of_reach(terminal).having(**settings), address
+
+    def _log(self, releases: Path | None) -> Path:
+        return self.logs / (releases.parent.name if releases is not None else "nowhere")
+
+    def fetched(self, releases: Path, name: str) -> int:
+        """How many times the file `name` was asked for, of any release of
+        that repository."""
+        if self.server is not None:
+            return self.server.fetched(name, under=f"/{releases.parent.name}/")
+        return len(
+            [
+                call
+                for call in curl_calls(self._log(releases))
+                if "/releases/" in call[-1] and call[-1].rsplit("/", 1)[-1] == name
+            ]
+        )
 
 
-def prove_pinned_download(terminal: Terminal, build: Build, scratch: Path) -> Install:
-    """The script as it is once a release is pinned: it downloads the
-    build, holds it to the pinned SHA-256, and installs it. The release is
-    served on this computer, laid out as GitHub lays one out, and the
-    account's home folder has a space and other alphabets in its name."""
+def prove_curl_tells_a_missing_file_from_a_failure(address: str, terminal: Terminal) -> None:
+    """install.sh asks curl for the answer's status, to tell a release that
+    has no download from a GitHub it can't reach. This computer's curl has
+    to give it, and to know the options that set how long it waits. (The
+    script also holds it to HTTPS, which the address served here is not.)"""
+    with stage("This computer's curl says when a file is not there, and knows the time limits"):
+        limits = " ".join(CURL_LIMITS)
+        missing = f"{address}/local-pc/no-such-file"
+        status, said = terminal.run_line(
+            f"code=$(curl -fsSL {limits} -o /dev/null -w '%{{http_code}}' '{missing}' 2>/dev/null); "
+            'echo "status $? answer $code"'
+        )
+        expect(
+            "status 22 answer 404" in said, "for a file that is not there: status 22, answer 404"
+        )
+        status, said = terminal.run_line(
+            f"code=$(curl -fsSL {limits} -o /dev/null -w '%{{http_code}}' '{address}/{SCRIPT}' "
+            '2>/dev/null); echo "status $? answer $code"'
+        )
+        expect("status 0 answer 200" in said, "for one that is: status 0, answer 200")
+
+
+def prove_downloads(
+    downloads: Downloads, address: str, terminal: Terminal, build: Build, scratch: Path
+) -> tuple[Install, Build]:
+    """The script with nothing overridden: it reads the newest release's
+    list of checksums, downloads this computer's archive, holds it to the
+    list and installs it. The account's home folder has a space and other
+    alphabets in its name. Returns the install, and the build it holds at
+    the end."""
     install = Install(terminal.at_home(scratch / "Jürgen 山田's home"))
-    release = scratch / "release"
-    (release / f"{TAG_PREFIX}{build.version}").mkdir(parents=True)
-    shutil.copyfile(build.archive, release / f"{TAG_PREFIX}{build.version}" / build.name)
-    certificate = None
-    if not WINDOWS:
-        # curl is held to HTTPS, so the release is served over it, with a
-        # certificate made for the purpose that this run's curl is told of.
-        certificate = make_certificate(scratch / "certificate")
-        install = Install(install.terminal.having(CURL_CA_BUNDLE=str(certificate[0])))
     if WINDOWS:
         give_account_path("REG_SZ")
+    looking = "Looking for the Local PC executor in"
+    downloading = f"Downloading the Local PC executor for this computer ({this_target()})"
 
     with stage("A release that cannot be reached is refused, and nothing is left behind"):
-        with served_changed(pinning(build, "https://127.0.0.1:1")) as unreachable:
-            # Nothing listens on port 1, so the download is refused at once.
-            status, said = install.terminal.install(unreachable)
+        with downloads.reaching(None, install.terminal, address) as (reaching, script):
+            status, said = reaching.install(script)
         expect_refused(status, said, "could not download")
+        expect("can reach github.com" in " ".join(said.split()), "it says what to check")
         install.expect_nothing()
 
-    with served(release, certificate=certificate) as releases:
-        with stage("A download that fails its pinned checksum is refused and removed"):
-            with served_changed(pinning(build, releases.address, right=False)) as wrong:
-                status, said = install.terminal.install(wrong)
-            expect_refused(status, said, "does not match its pinned checksum")
-            expect(
-                "it was removed and nothing was installed" in " ".join(said.split()), "it says so"
-            )
-            expect(releases.fetched(build.name) == 1, "the build was downloaded")
+    stalled = downloads.stalled()
+    for host in POWERSHELLS if WINDOWS else ("sh",):
+        with stage(f"A connection that never answers is given up, with the same message ({host})"):
+            started = time.monotonic()
+            with downloads.reaching(stalled, install.terminal, address) as (reaching, script):
+                status, said = reaching.install(script, host=host)
+            waited = time.monotonic() - started
+            expect_refused(status, said, "could not download")
+            expect("can reach github.com" in " ".join(said.split()), "it says what to check")
+            expect(waited < 240, f"it gave up, after {waited:.0f} s")
+            expect(downloads.fetched(stalled, SUMS) >= 1, "it had asked for the list of checksums")
             install.expect_nothing()
 
-        with served_changed(pinning(build, releases.address)) as right:
-            with stage("The pinned release is downloaded, checked and installed"):
-                given = account_path() if WINDOWS else None
-                status, said = install.terminal.with_path(install.commands, on=False).install(right)
-                expect(status == 0, "the command succeeds")
-                expect(
-                    f"Downloading the Local PC executor {build.version} ({this_target()})" in said,
-                    "it says what it downloads",
-                )
-                expect(releases.fetched(build.name) == 2, "the build was downloaded once more")
-                install.expect_is(build)
-                install.expect_tidy()
-                if given is not None:
-                    expect_account_path(
-                        (f"{install.commands};{given[0]}", given[1]),
-                        "the folder, then what was there, still as REG_SZ",
-                    )
+    empty = downloads.repository("no-downloads-yet")
+    for host in POWERSHELLS if WINDOWS else ("sh",):
+        with stage(
+            f"A newest release with no downloads yet is told from one out of reach ({host})"
+        ):
+            with downloads.reaching(empty, install.terminal, address) as (reaching, script):
+                status, said = reaching.install(script, host=host)
+            expect_refused(
+                status, said, "the newest AutoGPT release has no Local PC executor download yet"
+            )
+            expect(
+                "arrive a few minutes after it is published" in " ".join(said.split()),
+                "it says the downloads arrive shortly after a release",
+            )
+            expect(
+                "can reach github.com" not in " ".join(said.split()),
+                "and does not send the person to check their network",
+            )
+            install.expect_nothing()
 
-            with stage("The command again downloads nothing"):
-                status, said = install.terminal.install(right, host=POWERSHELLS[1])
-                expect(status == 0, "the command succeeds")
-                expect(
-                    f"{NAME} {build.version} is already installed:" in " ".join(said.split()),
-                    "it says so",
-                )
-                expect(releases.fetched(build.name) == 2, "nothing was downloaded")
-                install.expect_is(build)
-    return install
+        with stage(f"A named release with no downloads is said to have none ({host})"):
+            named = install.terminal.having(**{RELEASE_SETTING: "v0.0.0-not-there"})
+            with downloads.reaching(empty, named, address) as (reaching, script):
+                status, said = reaching.install(script, host=host)
+            expect_refused(
+                status, said, "the release v0.0.0-not-there has no Local PC executor download"
+            )
+            install.expect_nothing()
+
+    # Windows PowerShell now and then loses the connection on GitHub's
+    # redirect from a release's address, and the next try goes through. The
+    # answer here is the one that was met for real: no downloads yet.
+    for number, host in enumerate(POWERSHELLS if WINDOWS else ()):
+        dropping = downloads.dropping_once(f"drops-once-{number}")
+        with stage(f"A connection that is closed once is tried again ({host})"):
+            with downloads.reaching(dropping, install.terminal, address) as (reaching, script):
+                status, said = reaching.install(script, host=host)
+            expect_refused(
+                status, said, "the newest AutoGPT release has no Local PC executor download yet"
+            )
+            expect(
+                "can reach github.com" not in " ".join(said.split()),
+                "and does not send the person to check their network",
+            )
+            expect(downloads.fetched(dropping, SUMS) == 2, "the list was asked for a second time")
+            install.expect_nothing()
+
+    # Another archive of the same build, as an earlier release's would be.
+    earlier = build.changed(scratch / "earlier-build", b"e")
+
+    wrong = downloads.repository("wrong-checksum")
+    attach(wrong, "v1", build.archive, lines=[f"{earlier.sha256}  {build.name}"])
+    with stage("A download that does not match the list of checksums is refused and removed"):
+        with downloads.reaching(wrong, install.terminal, address) as (reaching, script):
+            status, said = reaching.install(script)
+        expect_refused(status, said, "does not match the SHA-256 that the newest AutoGPT release")
+        said = " ".join(said.split())
+        expect(f"expected {earlier.sha256}, got {build.sha256}" in said, "it gives both")
+        expect("it was removed and nothing was installed" in said, "it says so")
+        expect(downloads.fetched(wrong, build.name) == 1, "the build was downloaded once")
+        expect(
+            downloads.fetched(wrong, SUMS) == 2,
+            "the list was read a second time before the download was refused",
+        )
+        install.expect_nothing()
+
+    newest = downloads.repository("newest")
+    attach(newest, "v2", build.archive)
+    with stage("The newest release's build is downloaded, checked and installed"):
+        given = account_path() if WINDOWS else None
+        with downloads.reaching(newest, install.terminal, address) as (reaching, script):
+            status, said = reaching.with_path(install.commands, on=False).install(script)
+        expect(status == 0, "the command succeeds")
+        expect(f"{looking} the newest AutoGPT release..." in said, "it says where it looks")
+        expect(downloading in said, "it says what it downloads")
+        expect(f"Installed {build.says}:" in said, "it says what it installed")
+        expect(downloads.fetched(newest, SUMS) == 1, "the list of checksums was read once")
+        expect(downloads.fetched(newest, build.name) == 1, "the build was downloaded once")
+        install.expect_is(build)
+        install.expect_tidy()
+        if given is not None:
+            expect_account_path(
+                (f"{install.commands};{given[0]}", given[1]),
+                "the folder, then what was there, still as REG_SZ",
+            )
+
+    with stage("The command again reads the list of checksums and downloads nothing else"):
+        with downloads.reaching(newest, install.terminal, address) as (reaching, script):
+            status, said = reaching.install(script, host=POWERSHELLS[1])
+        expect(status == 0, "the command succeeds")
+        expect(f"{build.says} is already installed:" in " ".join(said.split()), "it says so")
+        expect(downloading not in said, "it says nothing of a download")
+        expect(downloads.fetched(newest, SUMS) == 2, "the list was read once more")
+        expect(downloads.fetched(newest, build.name) == 1, "the build was not downloaded again")
+        install.expect_is(build)
+
+    # A release published between the script's two requests: the first is
+    # answered with the list of the release before, whose build this
+    # computer does not have, and the second with the new release's build.
+    before = hashlib.sha256(b"the build of the release before").hexdigest()
+    straddled = downloads.repository("published-meanwhile")
+    attach(straddled, "v3", earlier.archive, lines_at_first=[f"{before}  {build.name}"])
+    with stage("A list of checksums from the release before is settled by a second look"):
+        with downloads.reaching(straddled, install.terminal, address) as (reaching, script):
+            status, said = reaching.install(script)
+        expect(status == 0, "the command succeeds")
+        expect(f"Installed {earlier.says}:" in said, "it says what it installed")
+        expect(downloads.fetched(straddled, earlier.name) == 1, "the build was downloaded once")
+        expect(downloads.fetched(straddled, SUMS) == 2, "the list was read twice")
+        install.expect_is(earlier)
+        if not WINDOWS:
+            expect(
+                install.builds() == sorted([build.sha256[:12], earlier.sha256[:12]]),
+                f"each build's folder is named by the start of its SHA-256 ({install.builds()})",
+            )
+        install.expect_tidy()
+    return install, earlier
+
+
+def prove_release(address: str, terminal: Terminal, tag: str, *, made_for: bool = True) -> None:
+    """Install the release `tag` by naming it, with the card's command, in
+    an account that has no install; run what was installed; and remove it.
+
+    The release workflow runs this against GitHub once a release has its
+    downloads, with a terminal that has nothing overridden. The proof of a
+    build runs it against a release on this computer."""
+    install = Install(terminal)
+    named = terminal.having(**{RELEASE_SETTING: tag})
+    with stage(f"The release {tag} is installed by naming it"):
+        started = time.monotonic()
+        status, said = named.with_path(install.commands, on=False).install(address)
+        expect(status == 0, f"the command succeeds ({time.monotonic() - started:.0f} s)")
+        expect(
+            f"Looking for the Local PC executor in the release {tag}..." in said,
+            "it says which release it looks in",
+        )
+        answer = install.version()
+        expect(f"Installed {answer}:" in " ".join(said.split()), f"it says it installed {answer}")
+        if made_for:
+            expect(
+                answer.endswith(f" ({tag})"),
+                f"what is installed says it is that release's build ({answer})",
+            )
+        install.expect_tidy()
+        print(f"  the install: {folder_size(install.data) / 1e6:.0f} MB in {install.data}")
+
+    with stage("The command again installs nothing"):
+        status, said = named.install(address, host=POWERSHELLS[1])
+        expect(status == 0, "the command succeeds")
+        expect(f"{answer} is already installed:" in " ".join(said.split()), "it says so")
+
+    with stage("autogpt-shim doctor runs, and says which shim it is"):
+        there = terminal.with_path(install.commands, on=True)
+        status, said = there.run([str(install.command), "doctor"])
+        print(f"  observed: doctor's exit status is {status}", flush=True)
+        expect("Traceback" not in said, "doctor ends without an error of its own")
+        which = [line for line in said.splitlines() if line.startswith("[INFO] autogpt-shim")]
+        expect(
+            len(which) == 1 and which[0].rstrip().endswith(f"  {answer.removeprefix(f'{NAME} ')}"),
+            f"it names the shim as --version does ({which})",
+        )
+    prove_removal(install)
 
 
 def readme_commands(language: str, marker: str) -> str:
@@ -1304,10 +1776,13 @@ def scrubbed(env: dict[str, str]) -> dict[str, str]:
     return kept
 
 
-def prove_build(public: Served, archive: Path, scratch: Path) -> None:
+def prove_build(public: Served, archive: Path, scratch: Path, tidy: contextlib.ExitStack) -> None:
     address = public.address
     own_home, at_home, folder, marker = hostile_environment(scratch)
-    terminal = Terminal(scrubbed(at_home), folder)
+    downloads = Downloads(scratch, tidy)
+    # No release is in reach of this terminal: where the script is given no
+    # build, it has nothing to download.
+    terminal = downloads.out_of_reach(Terminal(scrubbed(at_home), folder))
     install = Install(terminal)
     first = Build(archive)
     print(
@@ -1325,6 +1800,7 @@ def prove_build(public: Served, archive: Path, scratch: Path) -> None:
     prove_no_redirect_is_followed(public, terminal, first, scratch)
     if not WINDOWS:
         prove_curl_is_held_to_https(address, terminal)
+        prove_curl_tells_a_missing_file_from_a_failure(address, terminal)
     had = prove_first_install(address, install, first)
     prove_packaged(install, first, own)
     prove_second_run(address, install, first)
@@ -1339,11 +1815,22 @@ def prove_build(public: Served, archive: Path, scratch: Path) -> None:
         prove_a_build_that_does_not_start_in_place_is_taken_out(address, install, there, scratch)
     else:
         prove_a_command_of_their_own_is_kept(address, terminal, first, scratch)
-    downloaded = prove_pinned_download(terminal, first, scratch)
-    prove_packaged(downloaded, first, own)
+    downloaded, held = prove_downloads(downloads, address, terminal, first, scratch)
+    prove_packaged(downloaded, held, own)
     observe_autostart(downloaded)
     for made in (install, downloaded):
         prove_removal(made, entry=autostart_entry(made))
+    # What the release workflow runs against GitHub, here against a release
+    # on this computer: the same build, made for that release.
+    tag = "autogpt-platform-beta-v9.9.9"
+    tagged = first.made_for(scratch / "build-made-for-a-release", tag)
+    released = downloads.repository("with-a-named-release")
+    attach(released, tag, tagged.archive, newest=False)
+    with downloads.reaching(released, terminal.at_home(scratch / "release-home"), address) as (
+        reaching,
+        script,
+    ):
+        prove_release(script, reaching, tag)
     if had is not None:
         import winreg
 
@@ -1390,34 +1877,11 @@ def folder_size(folder: Path) -> int:
     return sum(path.lstat().st_size for path in folder.rglob("*") if path.is_file())
 
 
-def reversed_checksums(script: str) -> str:
-    return re.sub(r"\b[0-9a-f]{64}\b", lambda found: found.group(0)[::-1], script)
-
-
-def prove_pinned(address: str, scratch: Path) -> None:
+def prove_released(address: str, tag: str, scratch: Path) -> None:
+    """--release: the download of the release `tag`, from GitHub."""
     own_home, at_home, folder, marker = hostile_environment(scratch)
     del own_home
-    terminal = Terminal(scrubbed(at_home), folder)
-    install = Install(terminal)
-    with stage("The release the script pins installs"):
-        started = time.monotonic()
-        status, _said = terminal.with_path(install.commands, on=False).install(address)
-        expect(
-            status == 0,
-            "the command succeeds, with nothing overridden "
-            f"({time.monotonic() - started:.0f} s). It fails while the scripts pin no release: "
-            "scripts/pin_install_release.py pins one",
-        )
-        install.version()
-        install.expect_tidy()
-        print(f"  the install: {folder_size(install.data) / 1e6:.0f} MB in {install.data}")
-    with stage("A download that fails its pinned checksum is refused and removed"):
-        other = Install(terminal.at_home(scratch / "other-home"))
-        with served_changed(reversed_checksums) as wrong:
-            status, said = other.terminal.install(wrong)
-        expect_refused(status, said, "does not match its pinned checksum")
-        other.expect_nothing()
-    prove_removal(install)
+    prove_release(address, Terminal(scrubbed(at_home), folder), tag)
     with stage("Nothing of this machine's Python was used"):
         expect(not marker.exists(), "none of the traps set for a Python of this machine ran")
 
@@ -1426,7 +1890,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--archive", type=Path, help="a build that build_standalone.py made")
-    what.add_argument("--pinned", action="store_true", help="install the release the scripts pin")
+    what.add_argument(
+        "--release", metavar="TAG", help="install that release's download, from GitHub"
+    )
     parser.add_argument(
         "--sandbox", type=Path, help="keep everything inside this folder, and keep it"
     )
@@ -1454,10 +1920,10 @@ def main() -> None:
             ).resolve()
         tidy.enter_context(account_path_put_back())
         public = tidy.enter_context(served(PUBLIC))
-        if arguments.pinned:
-            prove_pinned(public.address, scratch)
+        if arguments.release is not None:
+            prove_released(public.address, arguments.release, scratch)
         else:
-            prove_build(public, arguments.archive, scratch)
+            prove_build(public, arguments.archive, scratch, tidy)
     print("\nPROVED", flush=True)
 
 
