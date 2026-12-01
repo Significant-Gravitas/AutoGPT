@@ -103,6 +103,13 @@ jobs:
       # digest; each digest names the image for both processors.
       OLDEST_LINUX: almalinux:8-minimal@sha256:771e3223b49005328247f22e21f41164dab2f5c3f80ba06f6f970cfd0fb3691a
       CURRENT_LINUX: debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+      # Whether this build is handed the settings that say how to sign as
+      # this project: one for a release, in a run that a published release
+      # started, or that was started by hand on the default branch. The
+      # event is the calling workflow's. Not by the `release` input alone,
+      # which is whatever the caller passes: a pull request can change its
+      # caller to pass one, and its build runs the pull request's code.
+      SIGNS: ${{ inputs.release != '' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -185,18 +192,18 @@ jobs:
       # app a release installed is never offered a pull request's build.
       #
       # The files are signed only where the repository's variables say how,
-      # and only for a release: any other build runs a pull request's code,
-      # which must not get to sign as this project. No certificate is kept
-      # in the repository.
+      # and only in a build that may sign (SIGNS, above): any other runs a
+      # pull request's code, which must not get to sign as this project.
+      # No certificate is kept in the repository.
       - name: Make the Windows Setup
         if: runner.os == 'Windows'
         env:
           ARCHIVE: ${{ steps.archive.outputs.path }}
           RELEASE: ${{ inputs.release }}
           BUILD_NUMBER: ${{ github.run_number }}
-          AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS: ${{ inputs.release != '' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS || '' }}
-          AUTOGPT_SHIM_WINDOWS_SIGN_TEMPLATE: ${{ inputs.release != '' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE || '' }}
-          AUTOGPT_SHIM_WINDOWS_TRUSTED_SIGNING_FILE: ${{ inputs.release != '' && vars.LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE || '' }}
+          AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS || '' }}
+          AUTOGPT_SHIM_WINDOWS_SIGN_TEMPLATE: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE || '' }}
+          AUTOGPT_SHIM_WINDOWS_TRUSTED_SIGNING_FILE: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE || '' }}
         run: |
           made_for=(--build-number "$BUILD_NUMBER")
           if [ -n "$RELEASE" ]; then

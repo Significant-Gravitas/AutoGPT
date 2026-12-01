@@ -1293,25 +1293,256 @@ def test_the_windows_build_is_made_into_setup_after_it_was_run() -> None:
     assert build.count('--build-number "$BUILD_NUMBER"') == 2
 
 
-def test_a_pull_requests_build_is_never_signed() -> None:
-    """Signing is a setting of the repository, handed to a release's build
-    alone: any other build runs a pull request's code, which must not get
-    to sign as this project. And it is no secret handed to a build job."""
+class _Expression:
+    """What a workflow's `${{ ... }}` comes to for a run: the part of
+    GitHub's expressions the signing condition is written in. Names are
+    looked up in the run's contexts, `==` and `!=` compare text without
+    regard to case, `&&` and `||` give one of their sides as GitHub's do,
+    and `format` fills `{0}`."""
+
+    _TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|(==|!=|&&|\|\||[(),!])|([A-Za-z_][\w.-]*))")
+
+    def __init__(self, text: str, contexts: dict[str, object]) -> None:
+        self._contexts = contexts
+        self._tokens: list[tuple[str, str]] = []
+        at = 0
+        while at < len(text.rstrip()):
+            found = self._TOKEN.match(text, at)
+            assert found, f"not an expression these tests read: {text[at:]!r}"
+            at = found.end()
+            kind = "text" if found[1] is not None else "sign" if found[2] else "name"
+            self._tokens.append((kind, found[1] or found[2] or found[3]))
+        self._at = 0
+
+    @classmethod
+    def value(cls, text: str, contexts: dict[str, object]) -> object:
+        read = cls(text, contexts)
+        value = read._either()
+        assert read._at == len(read._tokens), f"something follows the expression: {text!r}"
+        return value
+
+    def _next(self, sign: str | None = None) -> tuple[str, str] | None:
+        if self._at >= len(self._tokens):
+            return None
+        token = self._tokens[self._at]
+        if sign is not None and token != ("sign", sign):
+            return None
+        self._at += 1
+        return token
+
+    def _either(self) -> object:
+        value = self._both()
+        while self._next("||"):
+            other = self._both()
+            value = value if self._true(value) else other
+        return value
+
+    def _both(self) -> object:
+        value = self._compared()
+        while self._next("&&"):
+            other = self._compared()
+            value = other if self._true(value) else value
+        return value
+
+    def _compared(self) -> object:
+        value = self._one()
+        for sign, same in (("==", True), ("!=", False)):
+            if self._next(sign):
+                return (self._text(value).lower() == self._text(self._one()).lower()) is same
+        return value
+
+    def _one(self) -> object:
+        if self._next("!"):
+            return not self._true(self._one())
+        if self._next("("):
+            value = self._either()
+            assert self._next(")"), "a bracket is not closed"
+            return value
+        token = self._next()
+        assert token is not None, "the expression ends too soon"
+        kind, word = token
+        if kind == "text":
+            return word[1:-1].replace("''", "'")
+        assert kind == "name", f"unexpected {word!r}"
+        if self._next("("):
+            assert word == "format", f"a function these tests don't read: {word}"
+            given = [self._either()]
+            while self._next(","):
+                given.append(self._either())
+            assert self._next(")"), "a bracket is not closed"
+            said = self._text(given[0])
+            for place, one in enumerate(given[1:]):
+                said = said.replace("{%d}" % place, self._text(one))
+            return said
+        value: object = self._contexts
+        for part in word.split("."):
+            # A name a run doesn't have is null, as GitHub has it.
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    @staticmethod
+    def _true(value: object) -> bool:
+        return value not in (None, False, "", 0)
+
+    @staticmethod
+    def _text(value: object) -> str:
+        if value is None:
+            return ""
+        return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def _a_run(event: str, *, ref: str = "refs/heads/master", release: str = "") -> dict[str, object]:
+    """The contexts of a build job: who called the workflow and how, and
+    the repository's signing variables, each set."""
+    return {
+        "inputs": {"release": release},
+        "github": {
+            "event_name": event,
+            "ref": ref,
+            "event": {"repository": {"default_branch": "master"}},
+        },
+        "vars": {
+            "LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS": "/a /fd SHA256",
+            "LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE": "sign {{file}}",
+            "LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE": "metadata.json",
+        },
+    }
+
+
+def _handed_to_the_build(run: dict[str, object]) -> dict[str, object]:
+    """The signing settings the step that makes Setup is handed in `run`,
+    by the workflow's own expressions."""
+    standalone = _workflow(STANDALONE)
+    build = _job(standalone, "build")
+    (signs,) = re.findall(r"^      SIGNS: \$\{\{ (.+) \}\}$", build, re.MULTILINE)
+    # A job's `env` is text by the time a step reads it.
+    said = _Expression._text(_Expression.value(signs, run))
+    step = dict(run, env={"SIGNS": said})
+    handed = {}
+    for setting in _pack_script().SIGNING:
+        (expression,) = re.findall(
+            rf"^\s+{setting}: \$\{{\{{ (.+) \}}\}}$", standalone, re.MULTILINE
+        )
+        handed[setting] = _Expression.value(expression, step)
+    return handed
+
+
+_A_RELEASE = "autogpt-platform-beta-v0.12.1"
+
+
+@pytest.mark.parametrize(
+    ("run", "signs", "why"),
+    [
+        (_a_run("release", ref=f"refs/tags/{_A_RELEASE}", release=_A_RELEASE), True, "a release"),
+        (
+            _a_run("workflow_dispatch", release=_A_RELEASE),
+            True,
+            "started by hand on the default branch, for a release that exists",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/heads/a-fix", release=_A_RELEASE),
+            False,
+            "started by hand on another branch, whose code is not the default branch's",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/tags/master", release=_A_RELEASE),
+            False,
+            "started by hand on a tag that is named as the default branch is",
+        ),
+        (
+            _a_run("pull_request", ref="refs/pull/17659/merge", release=_A_RELEASE),
+            False,
+            "a pull request that changed its caller to pass a release",
+        ),
+        (
+            _a_run("pull_request", ref="refs/pull/17659/merge", release="anything"),
+            False,
+            "a pull request that passes any text for one",
+        ),
+        (
+            _a_run("pull_request_target", release=_A_RELEASE),
+            False,
+            "a pull request's run on the base branch",
+        ),
+        (_a_run("push", release=_A_RELEASE), False, "a push that passes a release"),
+        (_a_run("merge_group", release=_A_RELEASE), False, "the merge queue"),
+        (_a_run("schedule", release=_A_RELEASE), False, "a run on a timer"),
+        (_a_run("pull_request", ref="refs/pull/17659/merge"), False, "a pull request"),
+        (_a_run("push"), False, "a push to a branch"),
+        (_a_run("workflow_dispatch"), False, "started by hand, for no release"),
+        (_a_run("release", ref=f"refs/tags/{_A_RELEASE}"), False, "a release, with no tag passed"),
+    ],
+)
+def test_only_a_releases_own_build_is_handed_the_signing_settings(
+    run: dict[str, object], signs: bool, why: str
+) -> None:
+    """Signing is a setting of the repository, handed to a build by the
+    event that started the run and not by what its caller passes: a
+    published release, or a run started by hand on the default branch.
+    Any other build runs a pull request's code, or a branch's, which must
+    not get to sign as this project. This reads the workflow's own
+    expressions and works them out for each kind of run."""
+    handed = _handed_to_the_build(run)
+    settings = run["vars"]
+    assert isinstance(settings, dict)
+
+    if signs:
+        assert list(handed.values()) == list(settings.values()), why
+    else:
+        assert set(handed.values()) == {""}, why
+
+
+def test_a_build_that_may_sign_is_handed_nothing_where_no_setting_is_made() -> None:
+    run = _a_run("release", ref=f"refs/tags/{_A_RELEASE}", release=_A_RELEASE)
+    run["vars"] = {}
+
+    assert set(_handed_to_the_build(run).values()) == {""}
+
+
+def test_the_signing_settings_are_variables_and_reach_one_step() -> None:
+    """And no secret is handed to a build job."""
     standalone = _workflow(STANDALONE)
     pack = _pack_script()
 
-    for setting in pack.SIGNING:
-        (line,) = re.findall(rf"^\s+{setting}: (.+)$", standalone, re.MULTILINE)
-        assert re.fullmatch(
-            r"\$\{\{ inputs\.release != '' && vars\.LOCAL_EXECUTOR_WINDOWS_[A-Z_]+ \|\| '' \}\}",
-            line,
-        ), line
     assert standalone.count("vars.") == len(pack.SIGNING)
     assert "secrets." not in standalone
+    for setting in pack.SIGNING:
+        assert standalone.count(f"{setting}:") == 1
+    made = standalone[standalone.index("      - name: Make the Windows Setup\n") :]
+    made = made[: made.index("\n\n")]
+    assert all(f"{setting}:" in made for setting in pack.SIGNING)
     # The step that proves Setup packs later versions of its own, unsigned.
     proves = standalone[standalone.index("Install, update and remove the app with Setup") :]
     proves = proves[: proves.index("\n\n")]
     assert "SIGN" not in proves
+    # Neither workflow that calls this one passes anything but the release.
+    for caller in (CI, RELEASE):
+        called = _workflow(caller)
+        assert "SIGN" not in called and "vars." not in called
+
+
+def test_the_expressions_are_read_as_github_reads_them() -> None:
+    """The reader above, held to what GitHub documents of its
+    expressions."""
+    contexts = {"github": {"event_name": "Release", "ref": "refs/heads/master"}, "inputs": {}}
+
+    def value(text: str) -> object:
+        return _Expression.value(text, contexts)
+
+    assert value("github.event_name == 'release'") is True, "without regard to case"
+    assert value("github.event_name != 'release'") is False
+    assert value("inputs.release != ''") is False, "a name that isn't there is null, as ''"
+    assert value("'a' && 'b'") == "b" and value("'' && 'b'") == ""
+    assert value("'a' || 'b'") == "a" and value("'' || 'b'") == "b"
+    assert value("'' && 'b' || 'c'") == "c", "&& binds before ||"
+    assert value("'a' == 'a' && ('' || 'd')") == "d"
+    assert value("github.ref == format('refs/heads/{0}', 'master')") is True
+    assert value("format('{0}-{1}', 'it''s', github.ref)") == "it's-refs/heads/master"
+    assert value("!github.nothing") is True
+    with pytest.raises(AssertionError):
+        value("github.ref ==")
+    with pytest.raises(AssertionError):
+        value("contains(github.ref, 'x')")
 
 
 def test_the_later_version_for_trying_an_update_never_reaches_a_release() -> None:

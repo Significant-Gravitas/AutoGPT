@@ -356,13 +356,25 @@ has all of it).
   `vpk`, which signs the build's programs, Setup and the updater, and
   leaves alone a file that already carries a signature Windows trusts
   (cua-driver's programs). The settings are three variables of the
-  repository, which the build workflow hands to a release's build alone,
-  never to a pull request's: `LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS`
-  (arguments for `signtool sign`), `LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE`
-  (a whole signing command, with `{{file}}` for the file) and
+  repository: `LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS` (arguments for
+  `signtool sign`), `LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE` (a whole
+  signing command, with `{{file}}` for the file) and
   `LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE` (a `metadata.json` for
-  Artifact Signing). None is set. A signing service that needs a sign-in
-  step in the job needs that step added to the workflow as well.
+  Artifact Signing). None is set. The build workflow hands them to a
+  build for a release, and only in a run that a published release started
+  or that was started by hand on the default branch: never in a pull
+  request's run, whatever that passes for a release. A test works the
+  workflow's own condition out for each kind of run. A signing service
+  that needs a sign-in step in the job needs that step added to the
+  workflow as well.
+
+  That condition is a line of the workflow, and a pull request made from
+  a branch of this repository runs its own copy of the workflow, which it
+  can change. So before any of the three is set, the signing identity
+  needs a gate that is not in the workflow file: an environment that only
+  the default branch and release tags may use, or a signing service that
+  checks the run's branch and event itself. The variables are for
+  settings, and must hold nothing that signs by itself.
 
 The certificates and keys belong in the repository's secrets or the
 signing service, entered by the person who holds them. They are never
