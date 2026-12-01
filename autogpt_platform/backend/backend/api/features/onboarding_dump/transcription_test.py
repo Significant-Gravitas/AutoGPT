@@ -1,5 +1,6 @@
 """Unit tests for the speech-to-text helpers. No network, no ffmpeg."""
 
+import importlib.util
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -10,11 +11,30 @@ from backend.api.features.onboarding_dump.models import MAX_DURATION_SECS
 
 
 @pytest.fixture(autouse=True)
-def no_configured_fallback_model(mocker: MockerFixture):
-    # conftest loads .env, so a developer's BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL
-    # would otherwise add fallback attempts to the default-path tests. A test
-    # that wants a fallback patches it again on top of this.
+def default_models(mocker: MockerFixture):
+    # conftest loads .env, so a developer's BRAIN_DUMP_TRANSCRIPTION_MODEL or
+    # BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL would otherwise change the models
+    # these tests send. A test that wants a fallback patches it again on top.
+    mocker.patch.object(transcription, "PRIMARY_MODEL", "gpt-transcribe")
     mocker.patch.object(transcription, "FALLBACK_MODEL", "")
+
+
+def test_the_module_defaults_to_gpt_transcribe_with_no_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # A fresh copy of the module, not importlib.reload: reloading would swap
+    # the exception classes other test files already imported.
+    monkeypatch.delenv("BRAIN_DUMP_TRANSCRIPTION_MODEL", raising=False)
+    monkeypatch.delenv("BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL", raising=False)
+    spec = importlib.util.spec_from_file_location(
+        "transcription_fresh_copy", transcription.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+
+    assert fresh.PRIMARY_MODEL == "gpt-transcribe"
+    assert fresh.FALLBACK_MODEL == ""
 
 
 @pytest.mark.parametrize(
