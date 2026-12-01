@@ -1,0 +1,755 @@
+"""What the tray program does (tray.app), with a stand-in for the OS's
+tray and for the programs it starts: it keeps the daemon running by
+supervise's rules, does what the menu's entries say, and is one for an
+account."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from autogpt_local_executor import install, local_state, packaged, supervise
+from autogpt_local_executor.local_state import CONNECTED, DaemonState
+from autogpt_local_executor.tray import app
+from autogpt_local_executor.tray.app import Tray
+from autogpt_local_executor.tray.model import Action, Icon, View
+
+ARGUMENTS = ["--platform-url", "https://autogpt.example.test"]
+_pids = itertools.count(40_000)
+
+
+def _until(holds: Callable[[], bool], what: str) -> None:
+    give_up = time.monotonic() + 30
+    while not holds():
+        assert time.monotonic() < give_up, f"never happened: {what}"
+        time.sleep(0.005)
+
+
+class _Process:
+    """A program the tray program started. A daemon runs until it is told
+    to exit, or until it finds a stop asked of it, as the real one does."""
+
+    def __init__(self, programs: _Programs, command: list[str], options: dict[str, Any]) -> None:
+        self.command, self.options = command, options
+        self.pid = next(_pids)
+        self.returncode: int | None = None
+        self.terminated = False
+        self._programs = programs
+        self._exited = threading.Event()
+
+    def exit(self, code: int) -> None:
+        self.returncode = code
+        self._exited.set()
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.exit(1)
+
+    def wait(self, timeout: float | None = None) -> int:
+        give_up = None if timeout is None else time.monotonic() + timeout
+        while not self._exited.wait(0.005):
+            if self._programs.daemons_obey and local_state.stop_asked(
+                self._programs.where, self.pid
+            ):
+                self._programs.order.append("the daemon stopped")
+                self.exit(0)
+            elif give_up is not None and time.monotonic() >= give_up:
+                raise subprocess.TimeoutExpired(self.command, timeout)
+        assert self.returncode is not None
+        return self.returncode
+
+
+class _Programs:
+    """Stands in for subprocess.Popen. `auth` and `revoke` end at once with
+    the status set for them."""
+
+    def __init__(self, where: Path) -> None:
+        self.where = where
+        self.started: list[_Process] = []
+        self.status = {"auth": 0, "revoke": 0}
+        self.daemons_obey = True
+        self.order: list[str] = []
+
+    def __call__(self, command: list[str], **options: Any) -> _Process:
+        process = _Process(self, list(command), options)
+        self.started.append(process)
+        if command[-1] in self.status:
+            self.order.append(command[-1])
+            process.exit(self.status[command[-1]])
+        return process
+
+    @property
+    def daemons(self) -> list[_Process]:
+        return [process for process in self.started if "start" in process.command]
+
+    def ran(self, command: str) -> list[_Process]:
+        return [process for process in self.started if process.command[-1] == command]
+
+    def daemon(self, number: int) -> _Process:
+        _until(lambda: len(self.daemons) >= number, f"daemon {number} started")
+        return self.daemons[number - 1]
+
+
+class _Shell:
+    """An OS's tray that draws nothing and remembers what it was asked."""
+
+    def __init__(self) -> None:
+        self.shown: list[View] = []
+        self.shows = True
+        self.asked: list[tuple[str, str]] = []
+        self.answer = True
+        self.told: list[tuple[str, str]] = []
+        self.opened: list[Path] = []
+        self.at_login: bool | None = False
+        self.owned: list[int] = []
+        self.quits = 0
+
+    def show(self, view: View) -> bool:
+        self.shown.append(view)
+        return self.shows
+
+    def confirm(self, title: str, text: str) -> bool:
+        self.asked.append((title, text))
+        return self.answer
+
+    def tell(self, title: str, text: str) -> None:
+        self.told.append((title, text))
+
+    def open_folder(self, folder: Path) -> None:
+        self.opened.append(folder)
+
+    def start_at_login(self) -> bool | None:
+        return self.at_login
+
+    def set_start_at_login(self, on: bool) -> None:
+        self.at_login = on
+
+    def own(self, pid: int) -> None:
+        self.owned.append(pid)
+
+    def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        tick()
+
+    def quit(self) -> None:
+        self.quits += 1
+
+
+def _no_service(found: bool = False) -> install.Uninstalled:
+    return install.Uninstalled(
+        status=install.status_for("linux", Path("home")),
+        entry_installed=found,
+        service=install.ServiceStop(found=found, said="Stopped the service."),
+    )
+
+
+class _Desk:
+    """A tray program with its stand-ins, and the folders it uses."""
+
+    def __init__(self, tmp_path: Path, *, service_found: bool = False) -> None:
+        self.where = tmp_path / "state"
+        self.own = tmp_path / "tray"
+        self.logs = tmp_path / "logs"
+        self.shell = _Shell()
+        self.programs = _Programs(self.where)
+        self.service_found = service_found
+        self.services_removed = 0
+        self.tray = self.again()
+
+    def again(self) -> Tray:
+        """The program, started afresh."""
+        return Tray(
+            self.shell,
+            ARGUMENTS,
+            self.where,
+            own=self.own,
+            logs=self.logs,
+            popen=self.programs,
+            remove_service=self._remove_service,
+        )
+
+    def _remove_service(self) -> install.Uninstalled:
+        self.services_removed += 1
+        return _no_service(self.service_found)
+
+    def begin(self) -> _Process:
+        """Start it, to where its daemon runs and nothing is under way."""
+        self.tray.begin()
+        daemon = self.programs.daemon(1)
+        self.settled()
+        return daemon
+
+    def settled(self) -> None:
+        _until(lambda: self.tray._doing is None, "what was asked is done")
+
+    def choose(self, action: Action) -> None:
+        self.tray.choose(action)
+        self.settled()
+
+    def view(self) -> View:
+        self.tray.tick()
+        return self.shell.shown[-1]
+
+    def said(self) -> str:
+        return self.view().menu[0].label
+
+
+@pytest.fixture
+def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    # No waits between two runs of a daemon that is started again.
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    made = _Desk(tmp_path)
+    yield made
+    made.tray.end()
+
+
+# ── The daemon is kept by supervise's rules ──────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("code", "again"), [(75, True), (1, True), (-9, True), (0, False), (77, False), (78, False)]
+)
+def test_the_daemon_is_started_again_after_the_exits_supervise_says(
+    desk: _Desk, code: int, again: bool
+) -> None:
+    assert again is (code not in supervise.STOP_CODES)
+    first = desk.begin()
+
+    first.exit(code)
+
+    if again:
+        assert desk.programs.daemon(2).command == first.command
+        assert desk.tray.keeper.keeping
+    else:
+        _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
+        assert len(desk.programs.daemons) == 1
+
+
+def test_the_rules_are_supervises_own_and_no_copy_of_them(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever supervise.supervise decides is what happens: with a loop
+    that runs the daemon twice and stops, the tray program runs it twice."""
+    runs: list[int] = []
+
+    def twice(run: Callable[[], int], stop: supervise.Stop) -> int:
+        runs.extend([run(), run()])
+        return 0
+
+    monkeypatch.setattr(supervise, "supervise", twice)
+    desk.tray.begin()
+
+    desk.programs.daemon(1).exit(0)
+    desk.programs.daemon(2).exit(0)
+
+    _until(lambda: not desk.tray.keeper.keeping, "the loop ended")
+    assert runs == [0, 0] and len(desk.programs.daemons) == 2
+
+
+def test_the_daemon_is_the_command_lines_own_start(desk: _Desk) -> None:
+    daemon = desk.begin()
+
+    assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start"]
+    assert daemon.command == supervise.daemon_command([*ARGUMENTS, "start"])
+    assert daemon.options["stdin"] == subprocess.DEVNULL
+    # No console window for it, and its output where a service's goes.
+    assert daemon.options["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    assert Path(daemon.options["stdout"].name) == desk.logs / install.default_stdout_log().name
+    assert Path(daemon.options["stderr"].name) == desk.logs / install.default_stderr_log().name
+    # The OS ends it with the tray program, however that ends.
+    assert desk.shell.owned == [daemon.pid]
+
+
+def test_stopping_asks_the_daemon_and_waits_for_it(desk: _Desk) -> None:
+    daemon = desk.begin()
+
+    desk.tray.keeper.stop()
+
+    assert daemon.returncode == 0 and not daemon.terminated
+    assert not desk.tray.keeper.keeping and len(desk.programs.daemons) == 1
+
+
+def test_a_daemon_that_doesnt_stop_when_asked_is_ended(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    desk.programs.daemons_obey = False
+    daemon = desk.begin()
+
+    desk.tray.keeper.stop()
+
+    assert daemon.terminated and not desk.tray.keeper.keeping
+
+
+def test_quitting_leaves_nothing_running(desk: _Desk) -> None:
+    daemon = desk.begin()
+    desk.tray.tick()
+    assert (desk.own / "status.json").exists()
+
+    desk.tray.choose(Action.QUIT)
+    assert desk.shell.quits == 1
+    desk.tray.end()
+
+    assert daemon.returncode == 0
+    assert not (desk.own / "status.json").exists()
+    # And what was still under way starts nothing after it.
+    desk.tray._keep()
+    assert len(desk.programs.daemons) == 1
+
+
+# ── One or the other: the tray program, or the service ───────────────────────
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_the_tray_program_takes_the_place_of_the_autostart_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    """A service `autogpt-shim install` set up is stopped and removed before
+    the tray program's daemon starts, and the tray program starts at login
+    in its place: never two daemons for one computer."""
+    desk = _Desk(tmp_path, service_found=found)
+    try:
+        desk.begin()
+
+        assert desk.services_removed == 1
+        assert desk.shell.at_login is found
+    finally:
+        desk.tray.end()
+
+
+def test_a_service_manager_that_cant_be_asked_doesnt_stop_the_tray_program(
+    tmp_path: Path,
+) -> None:
+    desk = _Desk(tmp_path)
+
+    def unreachable() -> install.Uninstalled:
+        raise OSError("no service manager here")
+
+    desk.tray._remove_service = unreachable
+    try:
+        assert desk.begin().returncode is None
+    finally:
+        desk.tray.end()
+
+
+# ── What the tray shows ──────────────────────────────────────────────────────
+
+
+def test_the_tray_shows_what_the_daemon_says(desk: _Desk) -> None:
+    desk.begin()
+    daemon_says = DaemonState(desk.where)
+    daemon_says.set(CONNECTED, signed_in=True)
+    daemon_says._put(daemon_says._payload())
+
+    shown = desk.view()
+
+    assert shown.icon is Icon.CONNECTED
+    assert shown.menu[0].label == local_state.describe(local_state.read(desk.where))
+    # Drawn once for a state, not once a second.
+    desk.tray.tick()
+    assert len(desk.shell.shown) == 1
+
+    daemon_says.work_started()
+    daemon_says._put(daemon_says._payload())
+    assert desk.view().icon is Icon.IN_USE
+    daemon_says.close("stopped")
+
+
+def test_the_tray_program_says_what_it_shows_in_its_own_folder(desk: _Desk) -> None:
+    desk.begin()
+    shown = desk.view()
+
+    said = json.loads((desk.own / "status.json").read_bytes())
+
+    assert said["pid"] == os.getpid() and said["shown"] is True
+    assert (said["icon"], said["tooltip"]) == (shown.icon.value, shown.tooltip)
+    assert [row["label"] for row in said["menu"]] == [e.label for e in shown.menu if e.label]
+
+
+def test_an_icon_the_os_didnt_take_is_shown_again(desk: _Desk) -> None:
+    desk.begin()
+    desk.shell.shows = False
+    desk.tray.tick()
+    desk.tray.tick()
+    assert len(desk.shell.shown) == 2
+    assert json.loads((desk.own / "status.json").read_bytes())["shown"] is False
+
+    desk.shell.shows = True
+    desk.tray.tick()
+    desk.tray.tick()
+    assert len(desk.shell.shown) == 3
+
+
+# ── What the menu's entries do ───────────────────────────────────────────────
+
+
+def _signed_out(desk: _Desk) -> None:
+    """The daemon found no sign-in: it says so and exits 77."""
+    daemon = desk.begin()
+    DaemonState(desk.where).close("signed_out")
+    daemon.exit(77)
+    _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
+
+
+def test_sign_in_runs_the_command_lines_auth_and_then_connects(desk: _Desk) -> None:
+    _signed_out(desk)
+    assert desk.said() == "Not signed in."
+
+    desk.choose(Action.SIGN_IN)
+
+    [auth] = desk.programs.ran("auth")
+    assert auth.command == [*packaged.shim_command(), *ARGUMENTS, "auth"]
+    assert auth.options["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    assert desk.programs.daemon(2).returncode is None
+    assert desk.shell.told == []
+
+
+def test_a_sign_in_that_didnt_finish_says_so_and_connects_nothing(desk: _Desk) -> None:
+    _signed_out(desk)
+    desk.programs.status["auth"] = 1
+
+    desk.choose(Action.SIGN_IN)
+
+    assert desk.shell.told == [("AutoGPT", app.SIGN_IN_FAILED)]
+    assert len(desk.programs.daemons) == 1
+    assert desk.said() == "Not signed in."
+
+
+def test_sign_out_stops_the_daemon_and_then_revokes(desk: _Desk) -> None:
+    desk.begin()
+
+    desk.choose(Action.SIGN_OUT)
+
+    assert desk.programs.order == ["the daemon stopped", "revoke"]
+    [revoke] = desk.programs.ran("revoke")
+    assert revoke.command == [*packaged.shim_command(), *ARGUMENTS, "revoke"]
+    assert not desk.tray.keeper.keeping
+    # The daemon's last word is from before the sign-out.
+    shown = desk.view()
+    assert shown.menu[0].label == "Not signed in."
+    assert [e.label for e in shown.menu if e.action is Action.SIGN_IN and e.enabled] == ["Sign in…"]
+
+
+def test_a_sign_out_that_failed_says_so_and_connects_again(desk: _Desk) -> None:
+    desk.begin()
+    desk.programs.status["revoke"] = 1
+
+    desk.choose(Action.SIGN_OUT)
+
+    assert desk.shell.told == [("AutoGPT", app.SIGN_OUT_FAILED)]
+    assert desk.programs.daemon(2).returncode is None
+
+
+def test_pause_and_resume_set_and_clear_the_daemons_pause(desk: _Desk) -> None:
+    daemon = desk.begin()
+
+    desk.choose(Action.PAUSE)
+    assert local_state.is_paused(desk.where)
+    assert desk.view().icon is Icon.PAUSED
+    # The daemon is the one that closes its connection: it keeps running.
+    assert daemon.returncode is None
+
+    desk.choose(Action.RESUME)
+    assert not local_state.is_paused(desk.where)
+    assert len(desk.programs.daemons) == 1
+
+
+def test_a_pause_outlasts_the_tray_program(desk: _Desk) -> None:
+    desk.begin()
+    desk.choose(Action.PAUSE)
+    desk.tray.end()
+
+    desk.tray = desk.again()
+    desk.tray.begin()
+    desk.programs.daemon(2)
+    desk.settled()
+
+    assert desk.view().icon is Icon.PAUSED
+    assert [e.label for e in desk.view().menu if e.action is Action.RESUME] == ["Resume"]
+
+
+def test_connect_starts_the_daemon_that_stopped(desk: _Desk) -> None:
+    daemon = desk.begin()
+    DaemonState(desk.where).close("replaced")
+    daemon.exit(0)
+    _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
+    assert desk.said() == "Another copy of AutoGPT connected as this computer."
+
+    desk.choose(Action.CONNECT)
+
+    assert desk.programs.daemon(2).returncode is None
+
+
+def test_turning_computer_use_on_asks_once_in_the_docs_words(desk: _Desk) -> None:
+    first = desk.begin()
+    desk.shell.answer = False
+
+    desk.choose(Action.COMPUTER_USE)
+
+    assert desk.shell.asked == [(app.COMPUTER_USE_TITLE, app.COMPUTER_USE_TEXT)]
+    assert first.returncode is None and len(desk.programs.daemons) == 1
+    assert not desk.tray._with_computer_use
+    # What it allows, as docs/COMPUTER_USE.md puts it.
+    allows = (
+        "operates apps on this computer: it reads windows, clicks, types, fills forms, "
+        "runs menus and drives Chromium pages"
+    )
+    doc = Path(__file__).parent.parent / "docs" / "COMPUTER_USE.md"
+    assert allows in " ".join(doc.read_text(encoding="utf-8").split())
+    assert allows in app.COMPUTER_USE_TEXT
+
+
+def test_computer_use_is_a_setting_the_daemon_is_started_again_with(desk: _Desk) -> None:
+    first = desk.begin()
+
+    desk.choose(Action.COMPUTER_USE)
+
+    second = desk.programs.daemon(2)
+    assert first.returncode == 0
+    assert second.command == [*first.command, "--enable-computer-use"]
+    assert [e.checked for e in desk.view().menu if e.action is Action.COMPUTER_USE] == [True]
+    # It is kept: the program started afresh starts the daemon with it.
+    assert desk.again()._daemon_command() == second.command
+
+    desk.choose(Action.COMPUTER_USE)
+
+    assert len(desk.shell.asked) == 1, "turning it off asks nothing"
+    assert desk.programs.daemon(3).command == first.command
+    assert desk.again()._daemon_command() == first.command
+
+
+def test_open_logs_opens_the_folder_whatever_is_under_way(desk: _Desk) -> None:
+    desk.begin()
+    desk.tray._doing = app.Doing.SIGNING_IN
+
+    desk.tray.choose(Action.OPEN_LOGS)
+    desk.tray.choose(Action.PAUSE)
+
+    assert desk.shell.opened == [desk.logs] and desk.logs.is_dir()
+    assert not local_state.is_paused(desk.where), "one thing at a time"
+    desk.tray._doing = None
+
+
+def test_start_at_login_makes_the_tray_program_what_starts(desk: _Desk) -> None:
+    desk.begin()
+    assert desk.services_removed == 1
+
+    desk.choose(Action.START_AT_LOGIN)
+    # The daemon alone no longer starts at login: the tray program does.
+    assert desk.shell.at_login is True and desk.services_removed == 2
+
+    desk.choose(Action.START_AT_LOGIN)
+    assert desk.shell.at_login is False and desk.services_removed == 2
+
+
+def test_a_stop_asked_of_the_tray_program_quits_it(desk: _Desk) -> None:
+    desk.begin()
+    local_state.ask_to_stop(desk.own, os.getpid() + 1)
+    desk.tray.tick()
+    assert desk.shell.quits == 0
+
+    local_state.ask_to_stop(desk.own, os.getpid())
+    desk.tray.tick()
+
+    assert desk.shell.quits == 1
+
+
+def test_a_log_that_grew_large_is_set_aside_once(tmp_path: Path) -> None:
+    log = tmp_path / install.default_stdout_log().name
+    log.write_bytes(b"x" * 10)
+
+    app._set_large_logs_aside(tmp_path)
+    assert log.read_bytes() == b"x" * 10
+
+    log.write_bytes(b"x" * (app.LOG_BYTES + 1))
+    app._set_large_logs_aside(tmp_path)
+
+    assert not log.exists() and log.with_name(log.name + ".1").stat().st_size == app.LOG_BYTES + 1
+
+
+# ── The program itself ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
+    """`main`, with the stand-ins in place of this OS's tray, of the
+    programs it starts and of the service manager, and logs of its own."""
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    logs = tmp_path / "logs"
+    monkeypatch.setattr(install, "default_stdout_log", lambda: logs / "shim.out.log")
+    monkeypatch.setattr(install, "default_stderr_log", lambda: logs / "shim.err.log")
+    desk = _Desk(tmp_path)
+    desk.tray.end()
+    desk.own = tmp_path / "own" / "tray"
+    monkeypatch.setattr(app, "_shell", lambda _arguments: desk.shell)
+
+    def tray(*given: Any, **options: Any) -> Tray:
+        desk.programs.where = given[2]
+        desk.tray = Tray(
+            *given, popen=desk.programs, remove_service=desk._remove_service, **options
+        )
+        return desk.tray
+
+    monkeypatch.setattr(app, "Tray", tray)
+    return desk
+
+
+def test_the_program_runs_until_its_tray_quits_and_stops_its_daemon(program: _Desk) -> None:
+    def run(tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        daemon = program.programs.daemon(1)
+        tick()
+        assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start"]
+        assert json.loads((program.own / "status.json").read_bytes())["pid"] == os.getpid()
+
+    program.shell.run = run  # type: ignore[method-assign]
+
+    assert app.main(ARGUMENTS) == 0
+
+    assert [daemon.returncode for daemon in program.programs.daemons] == [0]
+    assert program.shell.shown and not (program.own / "status.json").exists()
+    # The lock went with it: the next start is the one tray program again.
+    lock, free = local_state.take_lock(program.own / "lock")
+    assert free and lock is not None
+    lock.close()
+
+
+def test_a_second_tray_program_brings_nothing_up_and_exits_0(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One tray program for an account: the second finds the first one's
+    lock, starts no daemon and draws no icon."""
+
+    def no_tray(_arguments: list[str]) -> None:
+        raise AssertionError("a second tray program drew a tray")
+
+    monkeypatch.setattr(app, "_shell", no_tray)
+    first, free = local_state.take_lock(program.own / "lock")
+    assert free and first is not None
+    try:
+        assert app.main(ARGUMENTS) == 0
+        assert app.main([]) == 0
+    finally:
+        first.close()
+
+    assert program.programs.started == []
+
+
+def test_quit_asks_the_tray_program_that_runs_and_waits_for_it(program: _Desk) -> None:
+    running, free = local_state.take_lock(program.own / "lock")
+    assert free and running is not None
+    pid = 54_321
+    local_state._write(program.own / "status.json", json.dumps({"pid": pid}).encode())
+
+    def the_one_that_runs() -> None:
+        _until(lambda: local_state.stop_asked(program.own, pid), "it was asked to quit")
+        running.close()
+
+    quitting = threading.Thread(target=the_one_that_runs)
+    quitting.start()
+    try:
+        assert app.main(["--quit"]) == 0
+    finally:
+        quitting.join()
+
+    assert program.programs.started == []
+
+
+def test_quit_with_no_tray_program_running_is_done(program: _Desk) -> None:
+    assert app.main(["--quit"]) == 0
+    assert program.programs.started == [] and program.shell.shown == []
+
+
+def test_a_tray_program_that_doesnt_quit_is_reported(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "QUIT_SECONDS", 0.05)
+    running, free = local_state.take_lock(program.own / "lock")
+    assert free and running is not None
+    try:
+        # Nothing says which process it is.
+        assert app.main(["--quit"]) == 1
+        local_state._write(program.own / "status.json", json.dumps({"pid": 54_321}).encode())
+        assert app.main(["--quit"]) == 1
+    finally:
+        running.close()
+
+
+def test_a_configuration_that_cant_be_loaded_is_said_in_a_dialog(
+    program: _Desk, tmp_path: Path
+) -> None:
+    assert app.main(["--config", str(tmp_path / "no-such.toml")]) == 78
+
+    assert program.shell.told == [("AutoGPT", local_state.WHY["setting"])]
+    assert program.programs.started == []
+
+
+def test_an_os_with_no_tray_yet_says_so(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(app, "_shell", lambda _arguments: None)
+
+    assert app.main([]) == 1
+
+    assert "autogpt-shim start" in capsys.readouterr().err
+    assert program.programs.started == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has a tray")
+def test_only_windows_has_a_tray_so_far() -> None:
+    assert app._shell([]) is None
+
+
+# ── The build's two programs ─────────────────────────────────────────────────
+
+
+def _as_packaged(monkeypatch: pytest.MonkeyPatch, program: str) -> Path:
+    folder = Path(os.sep, "opt", "autogpt-shim").absolute()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(folder / program))
+    return folder
+
+
+@pytest.mark.parametrize("suffix", ["", ".exe"])
+def test_the_packaged_tray_program_runs_the_shim_beside_it(
+    monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    """In a build `sys.executable` is the program itself, and the tray
+    program has no command line of the shim's: `autogpt-tray start` would
+    start a second tray program."""
+    folder = _as_packaged(monkeypatch, "autogpt-tray" + suffix)
+    shim = str(folder / ("autogpt-shim" + suffix))
+
+    assert packaged.shim_command() == [shim]
+    assert packaged.script_command("consent-dialog") == [
+        shim,
+        "--packaged-helper",
+        "consent-dialog",
+    ]
+    assert packaged.tray_command() == [str(folder / ("autogpt-tray" + suffix))]
+    assert supervise.daemon_command(["start"]) == [shim, "start"]
+
+
+def test_the_packaged_shim_names_the_tray_program_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = _as_packaged(monkeypatch, "autogpt-shim.exe")
+
+    assert packaged.shim_command() == [str(folder / "autogpt-shim.exe")]
+    assert packaged.tray_command() == [str(folder / "autogpt-tray.exe")]
+
+
+def test_on_a_python_the_tray_program_is_a_module() -> None:
+    assert packaged.tray_command() == [sys.executable, "-m", "autogpt_local_executor.tray"]

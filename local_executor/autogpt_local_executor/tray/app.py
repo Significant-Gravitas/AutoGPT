@@ -1,0 +1,521 @@
+"""What the tray program does, whichever OS draws its tray.
+
+It keeps the daemon running as a child process (Keeper), by the rules the
+Windows task's supervisor has: supervise.supervise decides after each
+exit, so the two can't come to differ. It reads what the daemon says of
+itself each second (local_state) and has the OS's tray (a Shell) show
+model.view of it. And it does what a person chooses in the menu.
+
+One or the other, never both: the tray program takes the place of a
+service `autogpt-shim install` set up (Tray._take_the_services_place),
+and a daemon started some other way keeps the connection while the tray
+program's own doesn't start (local_state's lock).
+
+Signing in and out are the command line's own `auth` and `revoke`, run as
+the daemon is: the tray program holds no token and reads no keychain.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, Protocol
+
+from pydantic import ValidationError
+
+from .. import install, local_state, packaged, supervise
+from ..audit import _fallback_path
+from ..config import ConfigFileError, load_config
+from . import model
+from .model import Action, Doing, Facts, View
+
+logger = logging.getLogger(__name__)
+
+# How long the daemon gets to stop once it is asked, before it is ended.
+STOP_SECONDS = 10.0
+# How long `--quit` waits for the tray program that runs to be gone.
+QUIT_SECONDS = 30.0
+# Past this size a log is set aside, once, when the tray program starts.
+LOG_BYTES = 5 * 1024 * 1024
+# No console window for anything the tray program starts (Windows).
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# What turning computer use on allows, in docs/COMPUTER_USE.md's words.
+COMPUTER_USE_TITLE = "Turn on computer use?"
+COMPUTER_USE_TEXT = (
+    "With computer use, Otto operates apps on this computer: it reads windows, clicks, "
+    "types, fills forms, runs menus and drives Chromium pages. It works mostly in the "
+    "background, so the window you are using keeps focus.\n\n"
+    "Turn it on for this computer?"
+)
+SIGN_IN_FAILED = "The sign-in didn't finish. Choose Sign in to try again."
+SIGN_OUT_FAILED = "Couldn't sign out. Check the connection to AutoGPT, then try again."
+
+_DOING = {Action.SIGN_IN: Doing.SIGNING_IN, Action.SIGN_OUT: Doing.SIGNING_OUT}
+
+
+class Shell(Protocol):
+    """What an OS's tray does for the program."""
+
+    def show(self, view: View) -> bool:
+        """Draw the icon, its tooltip and the menu. False while the OS has
+        nowhere to put an icon (no taskbar yet): it is shown again later."""
+
+    def confirm(self, title: str, text: str) -> bool:
+        """Ask a yes-or-no question in a plain dialog."""
+
+    def tell(self, title: str, text: str) -> None: ...
+
+    def open_folder(self, folder: Path) -> None: ...
+
+    def start_at_login(self) -> bool | None:
+        """Whether the tray program starts at login; None where it can't
+        be set."""
+
+    def set_start_at_login(self, on: bool) -> None: ...
+
+    def own(self, pid: int) -> None:
+        """Have the OS end process `pid` when the tray program ends,
+        however it ends."""
+
+    def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        """Run until quit: `tick` about once a second, and `chosen` with
+        the action of a menu entry a person picked."""
+
+    def quit(self) -> None: ...
+
+
+class Keeper:
+    """Keeps the daemon running: a child process, started again after each
+    exit that supervise's rules say to, until one that means stop or until
+    `stop`. A thread of its own waits on the child, since the OS's tray
+    has the main one."""
+
+    def __init__(
+        self,
+        command: Callable[[], list[str]],
+        where: Path,
+        logs: Path,
+        *,
+        popen: Callable[..., Any] = subprocess.Popen,
+        own: Callable[[int], None] = lambda _pid: None,
+    ) -> None:
+        self._command = command
+        self._where = where
+        self._logs = logs
+        self._popen = popen
+        self._own = own
+        self._starting = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._process: Any = None
+
+    @property
+    def keeping(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        with self._starting:
+            if self.keeping:
+                return
+            stop = self._stop = threading.Event()
+            self._thread = threading.Thread(
+                target=lambda: supervise.supervise(lambda: self._run(stop), stop),
+                name="keeps-the-daemon",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the daemon and wait until it has gone."""
+        with self._starting:
+            self._stop.set()
+            self._end(self._process)
+            if self._thread is not None:
+                self._thread.join()
+            self._thread = None
+
+    def _run(self, stop: threading.Event) -> int:
+        """One run of the daemon, to its exit code. What it prints goes to
+        the logs a service manager's daemon writes."""
+        if stop.is_set():
+            return 0
+        with open_logs(self._logs) as (out, err):
+            process = self._process = self._popen(
+                self._command(),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                creationflags=NO_WINDOW,
+            )
+            try:
+                with contextlib.suppress(OSError):
+                    self._own(process.pid)
+                if stop.is_set():
+                    # Asked while the process was being made.
+                    self._end(process)
+                return int(process.wait())
+            finally:
+                self._process = None
+
+    def _end(self, process: Any) -> None:
+        """Ask the daemon to stop as its service manager's signal would
+        (Windows has none), and end it if it hasn't by STOP_SECONDS."""
+        if process is None or process.poll() is not None:
+            return
+        local_state.ask_to_stop(self._where, process.pid)
+        try:
+            process.wait(STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+
+
+@contextlib.contextmanager
+def open_logs(logs: Path) -> Any:
+    """The two files a daemon's output is added to, as under a service
+    manager (install.default_stdout_log)."""
+    logs.mkdir(parents=True, exist_ok=True)
+    out, err = install.default_stdout_log().name, install.default_stderr_log().name
+    with open(logs / out, "ab") as stdout, open(logs / err, "ab") as stderr:
+        yield stdout, stderr
+
+
+class Tray:
+    """The program behind the tray: `tick` and `choose` are what a Shell
+    calls, on the thread that draws. Anything that waits (a sign-in in the
+    browser, the daemon stopping) runs in a thread of its own, one thing at
+    a time, and the menu says what is under way meanwhile."""
+
+    def __init__(
+        self,
+        shell: Shell,
+        arguments: Sequence[str],
+        where: Path,
+        *,
+        own: Path,
+        logs: Path,
+        popen: Callable[..., Any] = subprocess.Popen,
+        remove_service: Callable[[], install.Uninstalled] = install.uninstall_autostart,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.shell = shell
+        # The daemon's state folder, and the tray program's own.
+        self.where, self.own, self.logs = where, own, logs
+        self._arguments = list(arguments)
+        self._popen = popen
+        self._remove_service = remove_service
+        self._clock = clock
+        # The program's own setting, kept beside the daemon's state: the
+        # daemon is started with computer use when it is on.
+        self._with_computer_use = _saved(where).get("computer_use") is True
+        # Signed out from the menu: the daemon's last word predates that.
+        self._signed_out = False
+        self._doing: Doing | None = Doing.STARTING
+        self._ended = False
+        self._command_process: Any = None
+        self._said: tuple[View, bool] | None = None
+        self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, own=shell.own)
+
+    def _daemon_command(self) -> list[str]:
+        setting = ["--enable-computer-use"] if self._with_computer_use else []
+        return supervise.daemon_command([*self._arguments, "start", *setting])
+
+    def begin(self) -> None:
+        self._say(None, False)
+        self._in_a_thread(self._start)
+
+    def _start(self) -> None:
+        self._take_the_services_place()
+        self._keep()
+
+    def _keep(self) -> None:
+        if not self._ended:
+            self.keeper.start()
+
+    def _take_the_services_place(self) -> None:
+        """Stop and remove the service `autogpt-shim install` set up, if
+        there is one, and start at login in its place: two daemons for one
+        computer would each end the other's connection. The lock keeps a
+        second one from starting in any case; this keeps the service from
+        being the one that wins at the next login."""
+        try:
+            done = self._remove_service()
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not look for an autostart service: %s", exc)
+            return
+        if done.service.found:
+            logger.info("Took the place of the autostart service: %s", done.service.said)
+            self.shell.set_start_at_login(True)
+        if done.may_still_run:
+            logger.warning("The autostart service may still run: %s", done.service.problem)
+
+    def end(self) -> None:
+        """Quit: nothing the program started outlives it, and what was
+        under way starts nothing more."""
+        self._ended = True
+        process = self._command_process
+        if process is not None and process.poll() is None:
+            process.terminate()
+        self.keeper.stop()
+        (self.own / "status.json").unlink(missing_ok=True)
+
+    # ── What the tray shows ──────────────────────────────────────────────
+
+    def facts(self) -> Facts:
+        state = local_state.read(self.where, clock=self._clock)
+        said = state is not None and (state.live or state.phase == local_state.STOPPED)
+        signed_in = state.signed_in if state is not None and said else None
+        if self._signed_out or (state is not None and said and state.why == "signed_out"):
+            signed_in = False
+        return Facts(
+            state=state,
+            now=self._clock(),
+            keeping=self.keeper.keeping,
+            paused=local_state.is_paused(self.where),
+            signed_in=signed_in,
+            computer_use=self._with_computer_use,
+            start_at_login=self.shell.start_at_login(),
+            doing=self._doing,
+        )
+
+    def tick(self) -> None:
+        if local_state.stop_asked(self.own, os.getpid()):
+            self.shell.quit()
+            return
+        view = model.view(self.facts())
+        if self._said is None or self._said[0] != view or not self._said[1]:
+            self._say(view, self.shell.show(view))
+
+    def _say(self, view: View | None, shown: bool) -> None:
+        """Keep what the tray shows in the program's own folder: how
+        `--quit` finds the program, and how a check without a mouse reads
+        the icon and the menu."""
+        said: dict[str, Any] = {"pid": os.getpid(), "shown": shown}
+        if view is not None:
+            self._said = (view, shown)
+            said.update(icon=view.icon.value, tooltip=view.tooltip)
+            said["menu"] = [
+                {"label": entry.label, "enabled": entry.enabled, "checked": entry.checked}
+                for entry in view.menu
+                if entry.label
+            ]
+        with contextlib.suppress(OSError):
+            local_state._write(self.own / "status.json", json.dumps(said).encode("utf-8"))
+
+    # ── What a person chooses ────────────────────────────────────────────
+
+    def choose(self, action: Action) -> None:
+        if action is Action.QUIT:
+            self.shell.quit()
+        elif action is Action.OPEN_LOGS:
+            self.logs.mkdir(parents=True, exist_ok=True)
+            self.shell.open_folder(self.logs)
+        elif self._doing is None:
+            turning_on = action is Action.COMPUTER_USE and not self._with_computer_use
+            # Asked once, before it is turned on, and not when it is turned off.
+            if turning_on and not self.shell.confirm(COMPUTER_USE_TITLE, COMPUTER_USE_TEXT):
+                return
+            work = {
+                Action.SIGN_IN: self._sign_in,
+                Action.SIGN_OUT: self._sign_out,
+                Action.PAUSE: self._pause,
+                Action.RESUME: self._resume,
+                Action.CONNECT: self._keep,
+                Action.COMPUTER_USE: self._switch_computer_use,
+                Action.START_AT_LOGIN: self._switch_start_at_login,
+            }[action]
+            self._doing = _DOING.get(action, Doing.WORKING)
+            self._in_a_thread(work)
+
+    def _in_a_thread(self, work: Callable[[], None]) -> None:
+        def run() -> None:
+            try:
+                work()
+            except Exception:
+                logger.exception("The tray program could not finish what was asked")
+            finally:
+                self._doing = None
+
+        threading.Thread(target=run, name="tray-work", daemon=True).start()
+
+    def _command(self, *command: str) -> int:
+        """Run `autogpt-shim <command>` to its end, as the daemon is run."""
+        with open_logs(self.logs) as (out, err):
+            process = self._command_process = self._popen(
+                [*packaged.shim_command(), *self._arguments, *command],
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                creationflags=NO_WINDOW,
+            )
+            try:
+                return int(process.wait())
+            finally:
+                self._command_process = None
+
+    def _sign_in(self) -> None:
+        """As `autogpt-shim auth` does it: the browser opens on the
+        platform's sign-in page, and the command waits for its answer."""
+        failed = self._command("auth") != 0
+        if failed and not self._ended:
+            self.shell.tell(model.NAME, SIGN_IN_FAILED)
+        if not failed:
+            self._signed_out = False
+            self._keep()
+
+    def _sign_out(self) -> None:
+        self.keeper.stop()
+        if self._command("revoke") == 0:
+            self._signed_out = True
+        elif not self._ended:
+            self.shell.tell(model.NAME, SIGN_OUT_FAILED)
+            self._keep()
+
+    def _pause(self) -> None:
+        local_state.pause(self.where)
+
+    def _resume(self) -> None:
+        local_state.resume(self.where)
+        self._keep()
+
+    def _switch_computer_use(self) -> None:
+        """The daemon takes the setting when it starts, so it is started
+        again with it."""
+        self._with_computer_use = not self._with_computer_use
+        settings = json.dumps({"computer_use": self._with_computer_use}).encode("utf-8")
+        local_state._write(self.where / "tray.json", settings)
+        if self.keeper.keeping:
+            self.keeper.stop()
+            self._keep()
+
+    def _switch_start_at_login(self) -> None:
+        on = not self.shell.start_at_login()
+        if on:
+            # What starts at login is the tray program, which runs the
+            # daemon, and no longer the daemon alone.
+            self._take_the_services_place()
+        self.shell.set_start_at_login(on)
+
+
+def _saved(where: Path) -> dict[str, Any]:
+    """The tray program's settings for the deployment whose state is in
+    `where`, or none."""
+    try:
+        saved = json.loads((where / "tray.json").read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def _set_large_logs_aside(logs: Path) -> None:
+    """Keep the daemon's logs from growing for good: one past LOG_BYTES
+    becomes `<name>.1`, in place of the one before it."""
+    for log in (install.default_stdout_log().name, install.default_stderr_log().name):
+        with contextlib.suppress(OSError):
+            if (logs / log).stat().st_size > LOG_BYTES:
+                os.replace(logs / log, logs / f"{log}.1")
+
+
+def _shell(arguments: Sequence[str]) -> Shell | None:
+    """This OS's tray, where there is one yet. It is told the program's
+    options, for the entry that starts the program at login."""
+    if sys.platform == "win32":
+        from .windows import WindowsShell
+
+        return WindowsShell(arguments)
+    return None
+
+
+def _quit_the_one_that_runs(own: Path, free: bool) -> int:
+    """`--quit`: ask the tray program that runs to quit, and wait until it
+    has. 0 once none runs."""
+    if free:
+        return 0
+    try:
+        pid = int(json.loads((own / "status.json").read_bytes())["pid"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return 1
+    local_state.ask_to_stop(own, pid)
+    give_up = time.monotonic() + QUIT_SECONDS
+    while time.monotonic() < give_up:
+        lock, free = local_state.take_lock(own / "lock")
+        if free:
+            if lock is not None:
+                lock.close()
+            return 0
+        time.sleep(0.2)
+    return 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """The tray program. It takes the options that say which platform and
+    which config file, as `autogpt-shim` does, and hands them on to it."""
+    parser = argparse.ArgumentParser(
+        prog=packaged.TRAY_NAME,
+        description="Show this computer's connection to AutoGPT in the tray, and run it from there.",
+    )
+    parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--platform-url", default=None)
+    parser.add_argument("--platform-oauth-url", default=None)
+    parser.add_argument(
+        "--quit", action="store_true", help="Ask the tray program that is running to quit."
+    )
+    args = parser.parse_args(argv)
+    own = _fallback_path().parent / "tray"
+    # One tray program for an account: held until this process ends.
+    lock, free = local_state.take_lock(own / "lock")
+    if args.quit:
+        return _quit_the_one_that_runs(own, free)
+    if not free:
+        return 0
+    packaged.restore_environment_for_children()
+    logs = install.default_stdout_log().parent
+    logs.mkdir(parents=True, exist_ok=True)
+    _set_large_logs_aside(logs)
+    logging.basicConfig(
+        filename=logs / "tray.log",
+        encoding="utf-8",
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    arguments: list[str] = []
+    overrides: dict[str, Any] = {}
+    if args.config is not None:
+        arguments += ["--config", str(args.config)]
+    for option in ("platform_url", "platform_oauth_url"):
+        if getattr(args, option) is not None:
+            arguments += ["--" + option.replace("_", "-"), getattr(args, option)]
+            overrides[option] = getattr(args, option)
+    shell = _shell(arguments)
+    if shell is None:
+        print(
+            "The tray program is for Windows so far. On this computer, run `autogpt-shim start`.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        config = load_config(config_path=args.config, overrides=overrides)
+    except (ValidationError, ConfigFileError) as exc:
+        logger.error("The configuration could not be loaded: %s", exc)
+        shell.tell(model.NAME, local_state.WHY["setting"])
+        return 78
+    tray = Tray(shell, arguments, local_state.folder(config), own=own, logs=logs)
+    tray.begin()
+    try:
+        shell.run(tray.tick, tray.choose)
+    finally:
+        tray.end()
+        del lock
+    return 0
+
+
+__all__ = ["Keeper", "Shell", "Tray", "main"]

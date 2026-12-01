@@ -40,6 +40,7 @@ _TH32CS_SNAPTHREAD = 0x00000004
 _BASIC_ACCOUNTING_INFORMATION = 1
 _EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 # ResumeThread's answer when it fails: (DWORD)-1.
 _RESUME_FAILED = 0xFFFFFFFF
 # The exit code TerminateJobObject gives each process, as Popen.kill() does.
@@ -288,4 +289,43 @@ def _resume(kernel32: Any, pid: int) -> None:
         raise OSError(f"process {pid} could not be resumed")
 
 
-__all__ = ["CREATE_SUSPENDED", "CommandJob", "run_in_job"]
+# The job whose processes Windows ends when this process does
+# (end_with_this_process), kept open for as long as this process runs.
+_ends_with_this_process: int | None = None
+
+
+def end_with_this_process(pid: int) -> None:
+    """Put process `pid` in a job that Windows ends when this process
+    ends, however it ends: the tray program's daemon, and what the daemon
+    started, must not run on after a tray program that crashed or was
+    ended from Task Manager, with nothing left to show or stop them.
+
+    The job is closed with this process's last handle to it, and
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE ends what is in it then. (A
+    command's job doesn't have that limit: see the top of this file.)"""
+    global _ends_with_this_process
+    kernel32 = _kernel32()
+    if _ends_with_this_process is None:
+        handle = kernel32.CreateJobObjectW(None, None)
+        if not handle:
+            raise _last_error()
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(
+            handle, _EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            error = _last_error()
+            kernel32.CloseHandle(handle)
+            raise error
+        _ends_with_this_process = handle
+    process = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+    if not process:
+        raise _last_error()
+    try:
+        if not kernel32.AssignProcessToJobObject(_ends_with_this_process, process):
+            raise _last_error()
+    finally:
+        kernel32.CloseHandle(process)
+
+
+__all__ = ["CREATE_SUSPENDED", "CommandJob", "end_with_this_process", "run_in_job"]
