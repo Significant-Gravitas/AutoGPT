@@ -1627,8 +1627,8 @@ async def _agent_graph(
         )
         if library_agent is None:
             return None, None
-        # Keyed on the caller's own id, never on the org: a chat has no role
-        # check, and an org read would admit a co-member's shared workflow.
+        # Keyed on the caller's own id: get_graph's org mode is for a
+        # membership-verified request context, which a chat does not carry.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
             library_agent.graph_id,

@@ -319,8 +319,8 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             graph_version = library_agent.graph_version
 
         org_id, _ = await chat_tenancy(user_id, session)
-        # Keyed on the caller's own id, never on the org: a bare graph_id names
-        # any workflow, and an org read would resolve a co-member's shared one.
+        # Keyed on the caller's own id: get_graph's org mode is for a
+        # membership-verified request context, which a chat does not carry.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
             graph_id, graph_version, user_id=user_id, include_subgraphs=True

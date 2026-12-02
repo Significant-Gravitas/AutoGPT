@@ -87,8 +87,8 @@ async def world(mocker) -> AsyncIterator[World]:
             'WHERE "id" = $1',
             untagged_preset.id,
         )
-        # A workflow a co-member shares with the whole organization. Every
-        # chat read is keyed on the caller's own id, so none may resolve it.
+        # A workflow another member shares with the whole organization. Every
+        # chat read is keyed on the caller's own id, so none resolves it.
         await prisma.orgmember.create(
             data={"orgId": work.id, "userId": creator.id, "status": "ACTIVE"}
         )
@@ -284,8 +284,8 @@ async def test_otto_sets_up_a_trigger_only_from_its_workflows_organization(
 async def test_otto_does_not_run_a_workflow_a_co_member_shares_with_the_org(
     world: World, queue: AsyncMock, call: str
 ):
-    """The organization sees it; the user does not own it. A chat carries no
-    role check, so its lookups stay on the caller's own workflows."""
+    """The organization sees it; the user does not own it, so Otto reaches it
+    through the marketplace or not at all."""
     session = make_session(user_id=world.user)
     session.organization_id, session.team_id = world.orgs["work"]
 
@@ -307,8 +307,8 @@ async def test_otto_does_not_run_a_workflow_a_co_member_shares_with_the_org(
 async def test_otto_does_not_trigger_a_workflow_a_co_member_shares_with_the_org(
     world: World,
 ):
-    """A bare graph_id names any workflow, with no library entry in front of
-    it, so this lookup is the only thing deciding what the chat may reach."""
+    """A bare graph_id takes the library-entry branch out of the path, so this
+    lookup alone decides what the chat reaches."""
     session = make_session(user_id=world.user)
     session.organization_id, session.team_id = world.orgs["work"]
 
