@@ -912,7 +912,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_json_output=True,
                 supports_reasoning=True,
                 # OpenRouter 2026-12-02, Google's own endpoint:
-                # $4.00/$20.00 per 1M, cache read $0.20.
+                # $4.00/$20.00 per 1M, cache read $0.20, cache write $0.375.
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=600.0,
@@ -954,7 +954,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_json_output=True,
                 supports_reasoning=True,
                 # OpenRouter 2026-12-02, Google's own endpoint:
-                # $4.00/$20.00 per 1M, cache read $0.20.
+                # $4.00/$20.00 per 1M, cache read $0.20, cache write $0.375.
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=600.0,
