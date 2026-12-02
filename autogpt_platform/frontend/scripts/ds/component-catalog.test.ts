@@ -189,6 +189,14 @@ describe("guideProblems", () => {
     ]);
   });
 
+  it("ignores an attribute whose name only ends in an axis name", () => {
+    expect(
+      check(
+        "```tsx\n<Badge data-size='preview' aria-variant=\"x\" variant='info' />\n```\n",
+      ),
+    ).toEqual([]);
+  });
+
   it("checks another component's options against that component", () => {
     expect(
       check('```tsx\n<Button variant="primary">Go</Button>\n```\n'),

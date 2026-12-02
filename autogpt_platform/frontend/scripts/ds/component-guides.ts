@@ -11,7 +11,9 @@ type Options = Map<string, Set<string>>;
 
 const FENCE = /^```([^\n]*)\n([\s\S]*?)^```[^\n]*$/gm;
 const CODE_SPAN = /`([^`\n]+)`/g;
-const ATTRIBUTE = /\b(variant|size|shape|tone)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+// `(?<![\w-])` keeps `data-size=` and `iconSize=` from reading as `size=`.
+const ATTRIBUTE =
+  /(?<![\w-])(variant|size|shape|tone)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 // A tag's text up to its closing `>`, read past the `=>` of an arrow function.
 const TAG_END = /^(?:[^=>]|=(?!>)|=>)*/;
 

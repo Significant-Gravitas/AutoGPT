@@ -24,7 +24,7 @@ Is it the one main action of the view or dialog (Save, Run, Continue)?
 ## Size, shape, tone, icons
 
 - `size="small"` (36px) is what more than half the call sites set (about 525). The default `large` (46px, about 215 sites) is common in library and chat dialogs; match the buttons beside yours. `size="row"` (32px) and `size="xs"` (28px) are for actions inside a list row or card.
-- `shape` defaults to `pill`, except on the `toggle` and `floating` variants, which default to `sharp`. Set `shape="soft"`, `"rounded"` or `"sharp"` only to match a container's corners. Never set a radius class.
+- `shape` defaults to `pill`, except on the `toggle` and `floating` variants, which default to `sharp`, and on `link`, which has no box and so no shape. Set `shape="soft"`, `"rounded"` or `"sharp"` only to match a container's corners. Never set a radius class.
 - `tone="quiet"` on a ghost button greys it until hover; `tone="quiet-danger"` turns it red on hover for remove actions.
 - `leadingIcon` takes a Hugeicon and sizes it to the button. `leftIcon` (a ReactNode) is the older prop: use `leadingIcon` in new code. `rightIcon` is still a ReactNode.
 - An icon-only button needs `aria-label`. With `variant="icon"` or size `icon-sm`, `icon-xs` or `icon-2xs` it shows that label as a tooltip; `size="icon"` on another variant does not.
