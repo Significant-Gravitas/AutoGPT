@@ -45,26 +45,13 @@ class StagehandRecommendedLLMModel(str, Enum):
     # OpenAI
     GPT6_1_TERRA = "gpt-6.1-terra"
     GPT6_LUNA = "gpt-6-luna"
-    # Shutting down (``_RETIRING_MODELS``): the list no longer offers them,
-    # and a node saved on one runs on it until its shutdown date.
+    # OpenAI shuts these down on 2027-01-14 (``_RETIRING_MODELS``). Listed
+    # until then, so saved nodes, and Otto's edits of them, keep them.
     GPT41 = "gpt-4.1-2025-04-14"
     GPT41_MINI = "gpt-4.1-mini-2025-04-14"
 
     # Anthropic
     CLAUDE_4_6_SONNET = "claude-sonnet-4-6"
-
-    @classmethod
-    def __get_pydantic_json_schema__(cls, core_schema, handler):
-        """The list offers only current models; a saved retiring value is
-        checked as its replacement (``_StagehandInput.validate_data``)."""
-        json_schema = handler(core_schema)
-        target = handler.resolve_ref_schema(json_schema)
-        target["enum"] = [
-            value
-            for value in target["enum"]
-            if value not in {model.value for model in _RETIRING_MODELS}
-        ]
-        return json_schema
 
     def runs_as(self) -> "StagehandRecommendedLLMModel":
         """The model a node set to this one runs: its replacement from its
@@ -119,10 +106,10 @@ _RETIRED_MODELS: dict[str, StagehandRecommendedLLMModel] = {
     LLMModel.CLAUDE_4_5_SONNET.value: StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
 }
 
-# Models this block offered that their provider shuts down on a date, what a
-# node saved on one runs on from that date, and the date. OpenAI shuts GPT-4.1
+# Models this block still lists that their provider shuts down on a date, what
+# a node set to one runs on from that date, and the date. OpenAI shuts GPT-4.1
 # and GPT-4.1 mini down on 2027-01-14; each moves to the nearest GPT-6 tier,
-# which costs less. Until then a saved node runs as it was saved.
+# which costs less. Until then a node runs as it was saved.
 _RETIRING_MODELS: dict[
     StagehandRecommendedLLMModel, tuple[StagehandRecommendedLLMModel, date]
 ] = {
@@ -146,18 +133,6 @@ def _replacement_for(value: object) -> StagehandRecommendedLLMModel | None:
     return _RETIRED_MODELS.get(value) if isinstance(value, str) else None
 
 
-def _listed_value(value: object) -> object:
-    """*value* as the list the JSON schema offers reads it: a retired or
-    retiring model as its replacement, any other value as it is."""
-    replacement = _replacement_for(value)
-    if replacement is not None:
-        return replacement.value
-    for retiring, (replacement, _) in _RETIRING_MODELS.items():
-        if value == retiring.value:
-            return replacement.value
-    return value
-
-
 class _StagehandInput(BlockSchemaInput):
     @classmethod
     def validate_data(
@@ -165,12 +140,13 @@ class _StagehandInput(BlockSchemaInput):
         data: BlockInput,
         exclude_fields: set[str] | None = None,
     ) -> str | None:
-        """Check a node saved on a retired or retiring model as its
-        replacement: the JSON schema lists only the current models, so it
-        would refuse the saved value before the ``model`` field resolves it.
-        Works on a copy, so the caller's data keeps the saved value."""
-        if "model" in data:
-            data = {**data, "model": _listed_value(data["model"])}
+        """Check a node saved on a retired model as its replacement: the JSON
+        schema lists only the current models, so it would refuse the saved
+        value before the ``model`` field resolves it. Works on a copy, so the
+        caller's data keeps the saved value."""
+        replacement = _replacement_for(data.get("model"))
+        if replacement is not None:
+            data = {**data, "model": replacement.value}
         return super().validate_data(data, exclude_fields=exclude_fields)
 
     @field_validator("model", mode="after", check_fields=False)

@@ -27,6 +27,8 @@ from typing import Any
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
+from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
+
 from .llm_client import GraphitiOpenAIClient
 from .models import is_luna_model, is_reasoning_model
 
@@ -39,6 +41,17 @@ class FlexOpenAIClient(GraphitiOpenAIClient):
     """
 
     SERVICE_TIER = "flex"
+
+    @classmethod
+    def _effort(cls, model: str, reasoning: str | None) -> str | None:
+        """The effort sent for *reasoning*. graphiti-core's default,
+        ``"auto"``, is a sentinel the API refuses: it becomes the model's
+        least effort when we know it, else graphiti-core's own pick."""
+        if reasoning == "auto":
+            least = OPENAI_LEAST_REASONING_EFFORT.get(model.removeprefix("openai/"))
+            if least is not None:
+                return least
+        return cls._resolve_reasoning_effort(model, reasoning)
 
     async def _create_structured_completion(
         self,
@@ -74,8 +87,9 @@ class FlexOpenAIClient(GraphitiOpenAIClient):
         if temperature_value is not None:
             request_kwargs["temperature"] = temperature_value
 
-        if reasoning_model and reasoning is not None:
-            request_kwargs["reasoning"] = {"effort": reasoning}
+        effort = self._effort(model, reasoning)
+        if reasoning_model and effort:
+            request_kwargs["reasoning"] = {"effort": effort}
 
         if reasoning_model and verbosity is not None:
             request_kwargs["text"] = {"verbosity": verbosity}

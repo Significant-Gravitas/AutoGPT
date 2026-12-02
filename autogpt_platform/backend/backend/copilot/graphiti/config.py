@@ -1,5 +1,6 @@
 """Configuration for Graphiti temporal knowledge graph integration."""
 
+import logging
 import os
 from pathlib import Path
 
@@ -14,6 +15,8 @@ from pydantic_settings import (
 from backend.util.clients import OPENROUTER_BASE_URL
 
 from .models import DEFAULT_LLM_MODEL, is_retired_model
+
+logger = logging.getLogger(__name__)
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
@@ -355,10 +358,19 @@ class GraphitiConfig(BaseSettings):
         down (``RETIRED_LLM_MODEL_PREFIXES``) runs the cloud default, on
         every transport; under local transport that default is rewritten
         next."""
-        if is_retired_model(self.llm_model):
-            object.__setattr__(self, "llm_model", _DEFAULT_LLM_MODEL)
-        if is_retired_model(self.reranker_model):
-            object.__setattr__(self, "reranker_model", _DEFAULT_RERANKER_MODEL)
+        for field, default in (
+            ("llm_model", _DEFAULT_LLM_MODEL),
+            ("reranker_model", _DEFAULT_RERANKER_MODEL),
+        ):
+            model = getattr(self, field)
+            if is_retired_model(model):
+                logger.warning(
+                    "Graphiti %s %s is a model OpenAI shuts down; running %s",
+                    field,
+                    model,
+                    default,
+                )
+                object.__setattr__(self, field, default)
         return self
 
     @model_validator(mode="after")
