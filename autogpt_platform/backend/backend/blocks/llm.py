@@ -526,7 +526,10 @@ async def _llm_call(
         # provider's own, where a longer prompt bills at a higher rate
         # than the catalog's (OpenAI above 272K), so it is never sent.
         raise PromptOverWindowError(
-            llm_model.metadata.display_name, estimated_input_tokens, context_window
+            llm_model.metadata.display_name,
+            estimated_input_tokens,
+            context_window,
+            compressed=compress_prompt_to_fit,
         )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output

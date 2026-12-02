@@ -49,14 +49,24 @@ class PromptOverWindowError(RequestTooLargeError):
     is never sent. That window can sit below the provider's own, so the
     sentence names the model rather than blaming the provider."""
 
-    def __init__(self, model_name: str, prompt_tokens: int, window: int) -> None:
-        ValueError.__init__(
-            self,
-            f"This prompt is longer than {model_name} takes in one call. It "
-            f"was about {prompt_tokens:,} tokens; the limit is {window:,}. "
-            "Turn on prompt compression, shorten the input, or choose a "
-            "model with a higher limit.",
-        )
+    def __init__(
+        self, model_name: str, prompt_tokens: int, window: int, *, compressed: bool
+    ) -> None:
+        if compressed:
+            message = (
+                f"This prompt is longer than {model_name} takes in one call, "
+                f"even after compression. It was still about {prompt_tokens:,} "
+                f"tokens; the limit is {window:,}. Shorten the input, or choose "
+                "a model with a higher limit."
+            )
+        else:
+            message = (
+                f"This prompt is longer than {model_name} takes in one call. It "
+                f"was about {prompt_tokens:,} tokens; the limit is {window:,}. "
+                "Turn on prompt compression, shorten the input, or choose a "
+                "model with a higher limit."
+            )
+        ValueError.__init__(self, message)
 
 
 def is_request_too_large(error: BaseException) -> bool:
