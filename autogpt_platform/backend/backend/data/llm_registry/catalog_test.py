@@ -106,8 +106,29 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "cohere/command-a-vision-07-2025": "cohere/command-a-03-2025",
     "moonshotai/kimi-k2-thinking": "moonshotai/kimi-k2.6",
     "qwen/qwen3-235b-a22b-thinking-2507": "qwen/qwen3.8-flash",
-    "nousresearch/hermes-3-llama-3.1-405b": "meta-llama/llama-4-maverick",
-    "nousresearch/hermes-3-llama-3.1-70b": "meta-llama/llama-4-maverick",
+    "nousresearch/hermes-3-llama-3.1-405b": "meta/muse-ember",
+    "nousresearch/hermes-3-llama-3.1-70b": "meta/muse-ember",
+    "mistralai/mistral-medium-3.1": "mistralai/mistral-large-4-0",
+    # Read 2026-12-02. Dead today: no OpenRouter endpoint serves these, and
+    # Google shut the Gemini 3.1 Flash Lite preview down 2026-05-25 and routes
+    # 3.5 Flash to 3.6 Flash (https://aistudio.google.com/docs/deprecations).
+    "inception/mercury-2.5": "xiaomi/mimo-v2.6-flash",
+    "unbiased/pareto": "google/gemini-4-hydrogen",
+    "google/gemini-3.1-flash-lite-preview": "google/gemini-3.1-flash-lite",
+    "google/gemini-3.5-flash": "google/gemini-3.8-flash",
+    # Dated: OpenRouter's expiration_date (Phi-4, Mistral Medium 3.5), OpenAI's
+    # and Anthropic's deprecation pages above. GPT-5.1 goes to gpt-6.1-sol, the
+    # same price as the listed gpt-6.2-sol. gpt-5.3-codex (shut 2027-04-01)
+    # stays on: it is the Codex block's own default, which moves with that block.
+    "microsoft/phi-4": "xiaomi/mimo-v2.6-flash",
+    "gpt-4o": "gpt-6-luna",
+    "gpt-4o-mini": "gpt-6-luna",
+    "gpt-4.1-2025-04-14": "gpt-6-luna",
+    "gpt-4.1-mini-2025-04-14": "gpt-6-luna",
+    "claude-opus-4-5-20251101": "claude-opus-5-5",
+    "mistralai/mistral-medium-3-5": "mistralai/mistral-large-4-0",
+    "gpt-5.1-2025-11-13": "gpt-6.1-sol",
+    "gpt-5.4-nano-2026-03-17": "gpt-6-luna",
 }
 # Still served when switched off: these run as themselves until shutdown_at.
 STILL_SERVED = frozenset(
@@ -121,6 +142,15 @@ STILL_SERVED = frozenset(
         "gpt-5-nano-2025-08-07",
         "google/gemini-2.5-flash",
         "google/gemini-2.5-pro",
+        "microsoft/phi-4",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-4.1-2025-04-14",
+        "gpt-4.1-mini-2025-04-14",
+        "claude-opus-4-5-20251101",
+        "mistralai/mistral-medium-3-5",
+        "gpt-5.1-2025-11-13",
+        "gpt-5.4-nano-2026-03-17",
     }
 )
 
@@ -148,6 +178,40 @@ def test_models_their_provider_shuts_down_are_switched_off(
         assert retired_model_fallback(slug) is None
         monkeypatch.setattr(llm_models, "_today", lambda: shutdown_at)
     assert retired_model_fallback(slug) == LLMModel(replacement)
+
+
+# Models shut down with their provider's whole service, so their fallback is
+# another provider's model. Read 2026-12-02: Vercel's v0 Model API route
+# (https://api.v0.dev/v1/chat/completions) returns 404 and its docs page is
+# gone. v0's MD models go to Claude Sonnet 5.5 and its LG model to Claude
+# Opus 5.5, Anthropic's current mid and top tiers.
+SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
+    "v0-1.0-md": "claude-sonnet-5-5",
+    "v0-1.5-md": "claude-sonnet-5-5",
+    "v0-1.5-lg": "claude-opus-5-5",
+}
+
+
+@pytest.mark.parametrize("slug", sorted(SHUT_DOWN_WITH_THEIR_PROVIDER))
+def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
+    """Off in the block picker and refused by the copilot, with an enabled
+    model of another provider as the retire CLI's default target. A block
+    given one still runs it as it is: the node's credentials are for the
+    provider that shut it down, so no run-time fallback can swap it."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    replacement = SHUT_DOWN_WITH_THEIR_PROVIDER[slug]
+
+    assert not by_slug[slug].is_enabled
+    assert by_slug[slug].shutdown_at is None
+    assert by_slug[slug].fallback_model_slug == replacement
+    assert by_slug[replacement].is_enabled
+    assert by_slug[replacement].provider != by_slug[slug].provider
+    # The retire CLI writes the slug as it is; the boot pass would move a value
+    # outside the enum to the platform default.
+    assert replacement in {m.value for m in LLMModel}
+    assert replacement not in SHUT_DOWN_WITH_THEIR_PROVIDER
+    assert replacement not in PROVIDER_SHUTDOWNS
+    assert retired_model_fallback(slug) is None
 
 
 def test_only_a_switched_off_model_has_a_shutdown_date():

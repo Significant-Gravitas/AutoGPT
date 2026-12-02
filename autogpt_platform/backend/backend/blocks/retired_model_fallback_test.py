@@ -60,7 +60,7 @@ def on_day(monkeypatch: pytest.MonkeyPatch):
         # Already shut down by OpenAI: no date, the fallback at once.
         ("o3-mini", LLMModel.GPT6_1_TERRA),
         # Switched off before this change, with a fallback already set.
-        ("mistralai/mistral-medium-3.1", LLMModel.MISTRAL_MEDIUM_3_5),
+        ("mistralai/mistral-medium-3.1", LLMModel.MISTRAL_LARGE_4),
         # A model the catalog serves runs as it is.
         ("gpt-6.1-sol", None),
         # An unknown value isn't redirected; the block refuses it.
