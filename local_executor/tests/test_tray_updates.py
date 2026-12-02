@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable, Sequence
@@ -1080,15 +1081,120 @@ def test_the_setting_names_another_place_to_look(monkeypatch: pytest.MonkeyPatch
     assert package.made[1].source == r"D:\a\feed"
 
 
-@pytest.mark.parametrize(
-    "value",
-    ["http://updates.example.test/", "ftp://updates.example.test/", "HTTP://127.0.0.1:8000/"],
-)
-def test_an_address_that_is_not_https_is_refused_as_a_setting(value: str) -> None:
+# What is not an https address is handed to Velopack as it is, and Velopack
+# reads an address wherever it can: with one slash after the scheme or with
+# none, with backslashes for slashes, and with a tab or a line break
+# anywhere in it.
+_AN_ADDRESS_TO_VELOPACK = [
+    "http://updates.example.test/",
+    "HTTP://127.0.0.1:8000/",
+    "http:/updates.example.test/feed/",
+    "http:updates.example.test/feed/",
+    "HTTP:updates.example.test",
+    "Http:/updates.example.test",
+    "http:\\\\updates.example.test\\feed",
+    # https, and still not an address the app would fetch from as one: it
+    # would go to Velopack as a folder, with none of the app's limits.
+    "https:/updates.example.test/feed/",
+    "https:updates.example.test/feed/",
+    "HTTPS:\\\\updates.example.test\\feed",
+]
+_NOT_HTTPS = [
+    *_AN_ADDRESS_TO_VELOPACK,
+    "https:",
+    "ftp://updates.example.test/",
+    "ftp:updates.example.test",
+    "file:///C:/feed",
+    "file:C:/feed",
+    "ws://updates.example.test/",
+    "h2-x.y+z:feed",
+]
+_WITH_A_CONTROL_CHARACTER = [
+    "ht\ttp://updates.example.test/",
+    "h\nttp://updates.example.test/feed/",
+    "http\r://updates.example.test/",
+    "\x00http://updates.example.test/",
+    "\x1bhttp://updates.example.test/",
+    "https://updates.example.test/\tfeed/",
+    "C:\\feed\x7f",
+]
+_FOLDERS = [
+    r"C:\Users\me\feed",
+    r"C:\Users\A Name\try an update",
+    "c:/feed",
+    "C:feed",
+    "D:",
+    r"\\server\share\feed",
+    r"\\?\C:\feed",
+    "feed",
+    "./feed/a:b",
+    "../http:/x",
+    "/srv/feed",
+    "/srv/http://x",
+    "1http://x",
+    "~/feed",
+]
+
+
+def _an_address_to_velopack(value: str) -> bool:
+    """Whether Velopack 1.2.161 could fetch from `value` over http or https
+    where it is handed it as it is (AutoSource.is_http_url, which asks the
+    `url` library): spaces and control characters at its ends are dropped,
+    then every tab and line break, and what begins with a scheme and a
+    colon has that scheme. (Of what begins so, the library refuses a few,
+    one with no host among them: this says yes to those as well.)"""
+    read = re.sub(r"[\t\n\r]", "", value.strip("".join(map(chr, range(33)))))
+    scheme = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", read)
+    return scheme is not None and scheme[1].lower() in ("http", "https")
+
+
+@pytest.mark.parametrize("value", _NOT_HTTPS)
+def test_an_address_that_does_not_start_with_https_is_refused_as_a_setting(value: str) -> None:
     """A package fetched over plain http would be checked against a feed
-    that came the same way."""
+    that came the same way. With the two slashes or without: Velopack
+    reads `http:/host/feed/` and `http:host/feed/` as http addresses."""
     with pytest.raises(ValueError, match="must start with https://"):
         ShimConfig(update_source=value)
+    with pytest.raises(ValueError, match="must start with https://"):
+        ShimConfig(update_source=f"  {value}  ")
+
+
+@pytest.mark.parametrize("value", _WITH_A_CONTROL_CHARACTER)
+def test_a_setting_with_a_control_character_in_it_is_refused(value: str) -> None:
+    """Velopack drops a tab or a line break wherever it stands in an
+    address, so one in the scheme would hide an address from the app."""
+    with pytest.raises(ValueError, match="no control character"):
+        ShimConfig(update_source=value)
+
+
+@pytest.mark.parametrize("value", _FOLDERS)
+def test_a_drive_letter_and_any_other_path_is_a_folder(value: str) -> None:
+    assert ShimConfig(update_source=value).update_source == value
+    assert not _an_address_to_velopack(value), "and Velopack reads it as a folder too"
+
+
+def test_nothing_the_setting_takes_for_a_folder_is_an_address_to_velopack() -> None:
+    """Whatever is not an https:// address goes to Velopack as it is, to
+    read files from. Nothing of that may be something Velopack would fetch
+    from over http instead."""
+    assert all(_an_address_to_velopack(value) for value in _AN_ADDRESS_TO_VELOPACK)
+    scheme_and_rest = [
+        f"{scheme}{colon}{rest}"
+        for scheme in ("http", "https", "HTTP", "hTtPs", "h\tttp", " http", "\x0bhttps", "c", "ab")
+        for colon in (":", "\t:", ":\n", "")
+        for rest in ("//host/feed/", "/host/feed/", "host/feed/", "\\\\host\\feed", "")
+    ]
+    taken_for_a_folder = []
+    for value in [*scheme_and_rest, *_NOT_HTTPS, *_WITH_A_CONTROL_CHARACTER, *_FOLDERS]:
+        try:
+            kept = ShimConfig(update_source=value).update_source
+        except ValueError:
+            continue
+        if kept is not None and not kept.lower().startswith("https://"):
+            taken_for_a_folder.append(kept)
+
+    assert len(taken_for_a_folder) > len(_FOLDERS)
+    assert [value for value in taken_for_a_folder if _an_address_to_velopack(value)] == []
 
 
 @pytest.mark.parametrize(
@@ -1097,6 +1203,7 @@ def test_an_address_that_is_not_https_is_refused_as_a_setting(value: str) -> Non
         ("https://updates.example.test/next/", "https://updates.example.test/next/"),
         ("  HTTPS://updates.example.test/  ", "HTTPS://updates.example.test/"),
         (r"C:\Users\me\feed", r"C:\Users\me\feed"),
+        ("  C:\\feed\n", "C:\\feed"),
         ("/srv/feed", "/srv/feed"),
         ("", None),
         ("   ", None),
