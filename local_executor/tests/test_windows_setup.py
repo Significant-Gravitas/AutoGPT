@@ -1692,6 +1692,83 @@ def test_the_apps_own_keeper_takes_the_stand_in_daemons_no_and_its_yes(
         keeper.stop(for_good=True)
 
 
+def test_the_address_that_gives_no_answer_holds_a_request_until_it_is_let_go(
+    check: ModuleType,
+) -> None:
+    """What stands in for a look that is under way: a request to it is
+    neither answered nor refused for as long as the check holds it, and
+    fails once the check lets go."""
+    import threading
+    import urllib.error
+    import urllib.request
+
+    no_answer = check.NoAnswer()
+    came_to: list[object] = []
+
+    def ask() -> None:
+        try:
+            with urllib.request.urlopen(no_answer.address + "releases.win-x64.json", timeout=60):  # noqa: S310
+                came_to.append("answered")
+        except (urllib.error.URLError, OSError) as exc:
+            came_to.append(exc)
+
+    assert no_answer.address.startswith("https://127.0.0.1:") and no_answer.asked() == 0
+    # An address the app's own setting takes for one.
+    from autogpt_local_executor.config import ShimConfig
+
+    assert ShimConfig(update_source=no_answer.address).update_source == no_answer.address
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    try:
+        _wait_until(lambda: no_answer.asked() == 1, "the request reached it")
+        asking.join(1.5)
+        assert asking.is_alive() and came_to == [], "held, with no answer"
+    finally:
+        no_answer.let_go()
+    asking.join(30)
+
+    assert not asking.is_alive()
+    assert len(came_to) == 1 and isinstance(came_to[0], OSError)
+    # And a second time there is nothing left to let go of.
+    no_answer.let_go()
+
+
+def test_the_proof_runs_its_steps_in_the_order_each_needs() -> None:
+    """By the script's own lines, which run on Windows: the versions each
+    step updates to are made first, the step that holds a version behind
+    a look and the one that holds it under the first start's dialog come
+    after the last version before them is in place, and the removal is
+    last."""
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+    main = script[script.index("def main() -> None:") :]
+
+    made = main.index("        for number in range(1, 8):\n            releases.make(number)\n")
+    steps = [
+        "check_update_while_idle(app, releases, wanted_at_login)",
+        "check_two_releases_behind(app, releases)",
+        "check_update_the_daemon_decides(app, releases, scratch)",
+        "check_update_at_the_next_start(app, releases)",
+        "check_update_not_behind_a_look(app, releases)",
+        "check_update_not_under_a_dialog(app, releases)",
+        "check_a_removals_name_alone(app)",
+        "check_removal(app, keychain, scratch)",
+    ]
+    places = [main.index(f"            {step}\n") for step in steps]
+    assert made < places[0] and places == sorted(places)
+    # Each of the two takes the version after the one the step before left.
+    behind_a_look = script[script.index("def check_update_not_behind_a_look(") :]
+    behind_a_look = behind_a_look[: behind_a_look.index("\ndef ")]
+    assert "releases.version(5)" in behind_a_look and "releases.feeds[6]" in behind_a_look
+    under_a_dialog = script[script.index("def check_update_not_under_a_dialog(") :]
+    under_a_dialog = under_a_dialog[: under_a_dialog.index("\ndef ")]
+    assert "releases.version(6)" in under_a_dialog and "releases.feeds[7]" in under_a_dialog
+    # Its first start is made one as an install makes it, by the app's own
+    # start for that moment, with the app's log held by another program.
+    assert '"--veloapp-install"' in under_a_dialog
+    assert 'app.own / "tray" / "first-start"' in under_a_dialog
+    assert "    with held_alone(app.logs / " in under_a_dialog
+
+
 def test_the_stand_in_program_is_told_where_everything_is(check: ModuleType) -> None:
     source = check.stand_in_source(
         r"C:\Python\python.exe", r'C:\a "quoted" folder\check.py', r"C:\Temp\stand-in"

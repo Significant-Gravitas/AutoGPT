@@ -15,7 +15,10 @@ runs as, and then does what a person's computer does over the weeks after:
   the desktop.
 - The first start says that the app is here (one dialog, which is read and
   answered here without a mouse) and turns start at login on. A later
-  start says nothing.
+  start says nothing. A newer version that is fetched while that dialog
+  is up waits until it is answered.
+- A start of Velopack's own does its work where the app's log can't be
+  opened: the install's, which leaves its note of a first start.
 - A look for a newer version that can't succeed is one line in the app's
   log and nothing a person sees: no network, a release with no Windows
   files, a package that is not the one its feed describes, a package that
@@ -28,15 +31,20 @@ runs as, and then does what a person's computer does over the weeks after:
   five minutes the app asks for, and put in place once the daemon says it
   wasn't; held back while another program of the app is open from the
   install, which is left running; never by itself while a daemon runs
-  that the app did not start, at its start or later; and at its next
-  start, for a version that was fetched before the app ended.
+  that the app did not start, at its start or later; at its next start,
+  for a version that was fetched before the app ended; and held back
+  while the app is looking for a newer version, at an address that takes
+  the connection and gives no answer, then put in place once that look
+  is over.
 - The name of Velopack's start for a removal, given with no version,
   removes nothing.
 - Windows' own way of removing the app leaves no folder, no entry in the
   list of installed apps or in the Start menu, no start-at-login entry and
   no process. It ends the sign-in of an address the app was started for,
   though the config file that named the address is gone: AutoGPT is asked
-  to revoke it, and it is deleted from the keychain.
+  to revoke it, and it is deleted from the keychain. The state of each
+  address the app was started for goes with it, and the state of an
+  address it was never started for stays, with its pause.
 
 All the while no console window may appear, and no window of the app's or
 of Velopack's but the first start's dialog: the desktop is looked at twenty
@@ -103,6 +111,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -150,6 +159,9 @@ UPDATE_ENTRY = "An update is ready: install now"
 # autogpt_local_executor/tray/model.py). In the Start menu and in the list
 # of installed apps it is listed by Setup's title (pack.TITLE).
 APP_SAYS = "AutoGPT"
+# An address the app is never started for. A daemon for it is another
+# program's, with a state folder of its own beside the app's.
+ANOTHER_PLATFORM = "https://another-address.autogpt.example.test"
 # A release that this repository will never have: its files answer 404, as
 # a release's do whose Windows build failed.
 NO_SUCH_RELEASE = (
@@ -1415,6 +1427,46 @@ class AutoGPT:
         self._thread.join(5)
 
 
+class NoAnswer:
+    """Stands in for an address that takes a connection and never answers
+    it: a look for a newer version there is under way for as long as the
+    check holds the connection, as one is for the length of a download,
+    and fails the moment the check lets go."""
+
+    def __init__(self) -> None:
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._listener.settimeout(0.2)
+        self.address = f"https://127.0.0.1:{self._listener.getsockname()[1]}/"
+        self._held: list[socket.socket] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="gives-no-answer", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                connection, _from = self._listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self._held.append(connection)
+
+    def asked(self) -> int:
+        """How many connections were made to it, each still held."""
+        return len(self._held)
+
+    def let_go(self) -> None:
+        """Close what it holds and take no more: who waited has no answer."""
+        self._stop.set()
+        self._thread.join(5)
+        for connection in self._held:
+            with contextlib.suppress(OSError):
+                connection.close()
+        with contextlib.suppress(OSError):
+            self._listener.close()
+
+
 @contextlib.contextmanager
 def held_alone(file: Path) -> Iterator[None]:
     """Hold `file` open with nothing else allowed to open it, as Velopack
@@ -2013,6 +2065,190 @@ def check_update_at_the_next_start(app: App, releases: Releases) -> None:
     check_in_place(app, releases, 5, what)
 
 
+def check_update_not_behind_a_look(app: App, releases: Releases) -> None:
+    """A version that is ready is not put in place while the app is
+    looking for a newer one. The look here is at an address that takes
+    the connection and gives no answer (NoAnswer), so it is under way for
+    as long as the check likes, as a look is for the whole of a download.
+
+    The version is fetched first, with a daemon running that the app did
+    not start, which holds it back. The app is then started to look at
+    that address, and the daemon ends: nothing else holds the version."""
+    what = "an update that is ready while the app looks for a newer one"
+    folder = app.state_folder()
+    if folder is None:
+        return
+    expect(app.quit(), f"{what}: the app the last update started quits ({app.running()})")
+    in_use: InUse | None = InUse(folder, busy=False)
+    no_answer: NoAnswer | None = None
+    again: subprocess.Popen[bytes] | None = None
+    running = app.start(str(releases.feeds[6]))
+    try:
+        expect(
+            until(
+                lambda: app.said().get("pid") == running.pid and UPDATE_ENTRY in app.menu(),
+                PATIENCE,
+            ),
+            f"{what}: the next version is fetched, and waits while a daemon runs that the app "
+            f"did not start ({app.menu()})",
+        )
+        expect(app.quit(), f"{what}: the app quits with the update waiting ({app.running()})")
+        no_answer = NoAnswer()
+        app.new_log_lines()
+        again = app.start(no_answer.address)
+        expect(
+            until(
+                lambda: app.said().get("pid") == again.pid and UPDATE_ENTRY in app.menu(),
+                PATIENCE,
+            ),
+            f"{what}: the app comes up, and its menu says an update is ready ({app.said()})",
+        )
+        expect(
+            until(lambda: no_answer.asked() >= 1, PATIENCE),
+            f"{what}: the app's look is under way: it asked at {no_answer.address}, and has no "
+            f"answer ({no_answer.asked()})",
+        )
+        # The daemon that held the version back ends: nothing is using the
+        # computer, and nothing but the look is in the way.
+        in_use.stop()
+        in_use = None
+        line = app.logged("the app is looking for a newer one right now", 30)
+        expect(
+            line is not None and f"Version {releases.version(6)} waits" in line,
+            f"{what}: the app puts the version off, and its log says why ({line!r})",
+        )
+        time.sleep(8)
+        said = app.said()
+        expect(
+            again.poll() is None
+            and installed_version(app.root) == releases.version(5)
+            and UPDATE_ENTRY in app.menu()
+            and "Installing an update" not in str(said.get("tooltip")),
+            f"{what}: eight seconds on nothing was handed over, and the app is in the tray as "
+            f"before, with the update in its menu ({installed_version(app.root)}, "
+            f"exit {again.poll()}, {said.get('tooltip')!r})",
+        )
+        expect(
+            no_answer.asked() >= 1 and app.logged("could not be put in place", 1) is None,
+            f"{what}: the look is still under way, and nothing was tried and failed",
+        )
+        no_answer.let_go()
+        expect(
+            app.logged("Could not look for an update", 60) is not None,
+            f"{what}: the look ends with no answer, which is one line in the log",
+        )
+        expect(
+            goes_in(app, again, releases.version(6)),
+            f"{what}: about a minute after it was put off the app tries again, and the "
+            f"version goes in (exit {again.poll()}, {app.said()})",
+        )
+        check_in_place(app, releases, 6, what)
+        expect(
+            app.settled(),
+            f"{what}: and the app is in the tray as after any update "
+            f"({app.said().get('tooltip')!r})",
+        )
+        expect(app.quit(), f"{what}: the app quits when asked ({app.running()})")
+    finally:
+        if no_answer is not None:
+            no_answer.let_go()
+        if in_use is not None:
+            in_use.stop()
+        for started in (running, again):
+            if started is not None and started.poll() is None:
+                started.kill()
+
+
+def check_update_not_under_a_dialog(app: App, releases: Releases) -> None:
+    """A first start whose Setup is from before the newest release: the
+    newer version is fetched while the first start's dialog is up, and
+    nothing is using the computer, since nobody has signed in. It waits
+    for the dialog's answer.
+
+    The first start is made one as an install makes it: by the app's own
+    start for the install's moment, which leaves the note. That start is
+    made with the app's log held by another program, which a start of
+    Velopack's own has to get past: it does its work with nothing logged."""
+    what = "a start of Velopack's own whose log can't be opened"
+    note = app.own / "tray" / "first-start"
+    expect(not note.exists(), f"{what}: before it, no start is noted as the first")
+    with held_alone(app.logs / "tray.log"):
+        try:
+            (app.logs / "tray.log").open("ab").close()
+            opened = True
+        except OSError:
+            opened = False
+        expect(not opened, f"{what}: the app's log can't be opened while another program holds it")
+        ended = ends(
+            [str(app.tray), "--veloapp-install", releases.version(6)],
+            env=app.env,
+            cwd=app.work,
+            seconds=60,
+        )
+    expect(
+        ended == 0 and note.is_file(),
+        f"{what}: the install's start still ends with 0, and leaves its note that the next "
+        f"start is the first (exit {ended})",
+    )
+
+    what = "an update while the first start's dialog is up"
+    app.new_log_lines()
+    running = app.start(str(releases.feeds[7]))
+    app.watch.allowed.add(running.pid)
+    try:
+        expect(
+            until(lambda: "dialog" in app.said() and bool(dialogs_of(running.pid)), PATIENCE),
+            f"{what}: the start is a first start, and shows its dialog "
+            f"({(app.said().get('dialog') or {}).get('heading')!r})",
+        )
+        expect(
+            until(lambda: UPDATE_ENTRY in app.menu(), PATIENCE),
+            f"{what}: the newer version is fetched meanwhile, and the menu says so "
+            f"({app.menu()})",
+        )
+        expect(
+            "Not signed in." in str(app.said().get("tooltip")),
+            f"{what}: nobody has signed in, so no daemon runs and nothing is using the "
+            f"computer ({app.said().get('tooltip')!r})",
+        )
+        time.sleep(10)
+        expect(
+            running.poll() is None
+            and len(dialogs_of(running.pid)) == 1
+            and "dialog" in app.said()
+            and installed_version(app.root) == releases.version(6)
+            and UPDATE_ENTRY in app.menu(),
+            f"{what}: ten seconds on the dialog is still up, the app runs, and the version "
+            f"waits ({installed_version(app.root)}, exit {running.poll()})",
+        )
+
+        def closed() -> bool:
+            for window in dialogs_of(running.pid):
+                press(window, NOT_NOW_BUTTON)
+            return running.poll() is not None or not dialogs_of(running.pid)
+
+        expect(until(closed, 30), f"{what}: Not now closes the dialog")
+        expect(
+            goes_in(app, running, releases.version(7)),
+            f"{what}: with the dialog answered, the version goes in "
+            f"(exit {running.poll()}, {app.said()})",
+        )
+        check_in_place(app, releases, 7, what)
+        time.sleep(3)
+        again = app.pid()
+        expect(
+            again is not None and not dialogs_of(again) and "dialog" not in app.said(),
+            f"{what}: and the app the updater started shows no dialog",
+        )
+        expect(
+            app.settled(),
+            f"{what}: it is in the tray as after any update ({app.said().get('tooltip')!r})",
+        )
+    finally:
+        if running.poll() is None:
+            running.kill()
+
+
 def check_a_removals_name_alone(app: App) -> None:
     """`autogpt-tray.exe --veloapp-uninstall`, as somebody might type it:
     not a start of Velopack's, which always gives a version after the
@@ -2050,6 +2286,7 @@ def check_removal(app: App, keychain: Keychain, scratch: Path) -> None:
     the time the app is removed."""
     what = "removing the app"
     expect(app.quit(), f"{what}: the app the last update started quits ({app.running()})")
+    state = app.own / "state"
     autogpt = AutoGPT()
     config = scratch / "another-address.toml"
     config.write_text(f'platform_url = "{autogpt.address}"\n', encoding="utf-8")
@@ -2074,9 +2311,33 @@ def check_removal(app: App, keychain: Keychain, scratch: Path) -> None:
         ]
         expect(
             len(written) == 1
-            and set(written[0]) == {"service", "entry", "revoke_url", "client_id"},
-            f"{what}: the app wrote down where that address's sign-in is kept and where it "
-            f"is ended, and no more ({written})",
+            and set(written[0]) == {"service", "entry", "revoke_url", "client_id", "state"},
+            f"{what}: the app wrote down where that address's sign-in is kept, where it is "
+            f"ended and which folder its state is in, and no more ({written})",
+        )
+        started_for = sorted(folder.name for folder in state.iterdir() if folder.is_dir())
+        expect(
+            len(started_for) == 2 and bool(written) and written[0].get("state") in started_for,
+            f"{what}: the app has a state folder for each of the two addresses it was "
+            f"started for, this start's among them ({started_for})",
+        )
+        # A daemon for another address, which this app was never started
+        # for: paused, as `autogpt-shim pause` leaves it wherever it runs.
+        paused = run(
+            [str(app.shim), "--platform-url", ANOTHER_PLATFORM, "pause"],
+            env=app.env,
+            cwd=app.work,
+            no_window=True,
+        )
+        theirs = [
+            folder
+            for folder in state.iterdir()
+            if folder.is_dir() and folder.name not in started_for
+        ]
+        expect(
+            paused.returncode == 0 and len(theirs) == 1 and (theirs[0] / "paused").is_file(),
+            f"{what}: a daemon for another address is paused, and keeps that in a state "
+            f"folder of its own ({paused.stderr!r}, {[folder.name for folder in theirs]})",
         )
         if written:
             keychain.keep(
@@ -2111,8 +2372,16 @@ def check_removal(app: App, keychain: Keychain, scratch: Path) -> None:
         )
         expect(app.nothing_runs(30), f"{what}: no program of it is left running ({app.running()})")
         expect(
-            not (app.own / "tray").exists() and not (app.own / "state").exists(),
-            f"{what}: the app's own state went with it",
+            not (app.own / "tray").exists()
+            and not [name for name in started_for if (state / name).exists()],
+            f"{what}: the app's own state went with it: its own folder, and the state folder "
+            f"of each address it was started for",
+        )
+        left = sorted(folder.name for folder in state.iterdir()) if state.is_dir() else []
+        expect(
+            len(theirs) == 1 and left == [theirs[0].name] and (theirs[0] / "paused").is_file(),
+            f"{what}: the state folder of the address it was never started for is left, and "
+            f"that daemon is still paused ({left})",
         )
         expect(
             (app.logs / "tray.log").is_file()
@@ -2263,7 +2532,7 @@ def main() -> None:
         if not vpk.is_file():
             vpk = pack.fetch_vpk(scratch / "vpk")
         releases = Releases(build, version, vpk, scratch)
-        for number in range(1, 6):
+        for number in range(1, 8):
             releases.make(number)
         if args.keep_next is not None:
             kept = args.keep_next.resolve()
@@ -2339,6 +2608,8 @@ def main() -> None:
             check_two_releases_behind(app, releases)
             check_update_the_daemon_decides(app, releases, scratch)
             check_update_at_the_next_start(app, releases)
+            check_update_not_behind_a_look(app, releases)
+            check_update_not_under_a_dialog(app, releases)
             check_a_removals_name_alone(app)
             check_removal(app, keychain, scratch)
         watch.stop()
