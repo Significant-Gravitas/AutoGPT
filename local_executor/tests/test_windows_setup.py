@@ -1442,13 +1442,14 @@ def test_the_check_presses_the_buttons_the_dialog_has(check: ModuleType) -> None
 def test_the_check_goes_by_the_apps_own_times_and_file_names(
     check: ModuleType, tmp_path: Path
 ) -> None:
-    from autogpt_local_executor import local_state
+    from autogpt_local_executor import local_state, supervise
     from autogpt_local_executor.tray import hooks, model, updates
 
     assert check.QUIET_SECONDS == model.HELD_SECONDS
     assert check.ASK_AGAIN_SECONDS == updates.ASK_AGAIN_SECONDS
     assert check.SIGN_INS == hooks.SIGN_INS
     assert check.STOPPED_IDLE == local_state.IDLE
+    assert check.IDLE_STOP == supervise.IDLE_STOP
     # The files a daemon is asked through are the ones the app writes.
     local_state.ask_to_stop(tmp_path, 7)
     local_state.ask_to_stop_if_idle(tmp_path, 7, "a-run", 300)
@@ -1611,8 +1612,9 @@ def test_the_stand_in_daemon_says_of_itself_what_the_app_reads_of_a_daemon(
     daemon.give({"busy": False, "ended_ago": 301})
     second = local_state.ask_to_stop_if_idle(folder, os.getpid(), said.run, 300)
 
-    assert daemon.wait(30) == 0
-    # Its yes, as the app takes one: in its last word, by the ask's name.
+    assert daemon.wait(30) == check.IDLE_STOP
+    # Its yes, as the app takes one: by what it ended with, and in its last
+    # word, by the ask's name.
     last = local_state.read(folder)
     assert last is not None and (last.phase, last.why, last.live) == ("stopped", "idle", False)
     assert last.answered == second.id and last.run == said.run
@@ -1684,7 +1686,9 @@ def test_the_apps_own_keeper_takes_the_stand_in_daemons_no_and_its_yes(
 
         daemon.give({"busy": False, "ended_ago": 300})
         assert asked(3) is True
-        assert daemon.poll() == 0 and not keeper.keeping
+        # Its yes, as the real daemon gives it: by what it ends with too.
+        assert daemon.poll() == supervise.IDLE_STOP == check.IDLE_STOP
+        assert not keeper.keeping
         assert [asked["answer"] for asked in daemon.asked()] == ["no", "no", "stops"]
         assert not (daemon.folder / "stop-if-idle").exists()
     finally:

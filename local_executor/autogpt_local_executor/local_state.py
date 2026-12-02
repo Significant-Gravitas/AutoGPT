@@ -590,6 +590,9 @@ class DaemonState:
         self.run = secrets.token_hex(8)
         # The ask this daemon said yes to, if it did (accept).
         self._accepted: IdleStop | None = None
+        # Whether the daemon's stop was its yes to an ask (close): what
+        # `start` then ends with says so too (supervise.IDLE_STOP).
+        self.said_yes = False
         self._fields: dict[str, Any] = {
             "phase": STARTING,
             "since": clock(),
@@ -746,6 +749,7 @@ class DaemonState:
         if self._accepted is not None and why == "stopped":
             why = IDLE
             self._fields["answered"] = self._accepted.id
+            self.said_yes = True
         self.set(STOPPED, why=why)
         self._working = 0
         # After a write that is under way, so that it can't land on top of

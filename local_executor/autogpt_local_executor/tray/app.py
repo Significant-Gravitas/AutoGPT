@@ -51,8 +51,7 @@ STOP_SECONDS = 10.0
 STOP_AGAIN_SECONDS = 1.0
 # What a daemon is taken to have exited with that stopped for an ask to
 # stop if nothing was using the computer which the program no longer waited
-# on (Keeper._stopped_for_nobody): a code its supervisor starts it again
-# after.
+# on (Keeper._takes_the_yes): a code its supervisor starts it again after.
 START_AGAIN = 75
 # How long `--quit` waits for the tray program that runs to be gone.
 QUIT_SECONDS = 30.0
@@ -224,12 +223,13 @@ class Keeper:
         request cut off that began in between. One that says no, or gives
         no answer in the time, is left running.
 
-        True only for a daemon that said yes: its last word says that it
-        stopped because nothing was using the computer, and names this ask
-        (_stopped_for_nobody reads it). One that ended for anything else
-        while it was asked (it was told to stop, its sign-in was taken
-        away, another copy took its connection) has not said so, however
-        cleanly it ended.
+        True only for a daemon that said yes: it ended with the code that
+        says it stopped because nothing was using the computer
+        (supervise.IDLE_STOP), and its last word, where it could be
+        written, names this ask (_takes_the_yes). One that ended for
+        anything else while it was asked (it was told to stop, its sign-in
+        was taken away, another copy took its connection) has not said so,
+        however cleanly it ended.
 
         The ask is for the daemon that runs now, by its process and by the
         name it gave this run of itself, and is taken back when this
@@ -269,7 +269,7 @@ class Keeper:
                 self._wait_for_an_answer(process, ask, stop)
             finally:
                 # However the wait ended. From here on a stop for this ask
-                # is one nobody waits for (_stopped_for_nobody).
+                # is one nobody waits for (_takes_the_yes).
                 local_state.withdraw_stop_if_idle(self._where, ask)
                 with self._answers:
                     self._waited = None
@@ -311,29 +311,38 @@ class Keeper:
         give_up = time.monotonic() + STOP_SECONDS
         while self._process is process and time.monotonic() < give_up:
             time.sleep(0.005)
-        if not stop.is_set() and local_state.stopped_for(self._where, process.pid) != ask.id:
+        with self._answers:
+            said_yes = self._yes is ask
+        if not stop.is_set() and not said_yes:
             logger.warning(
                 "The daemon ended while it was asked to stop if it is idle, and not for that"
             )
 
-    def _stopped_for_nobody(self, process: Any, stop: threading.Event) -> bool:
-        """Whether the daemon that just ended stopped for an ask to stop if
-        nothing is using the computer that the program no longer waits on:
-        no update took its place, and it is started again.
+    def _takes_the_yes(self, process: Any) -> bool:
+        """Whether the yes the daemon just ended with (supervise.IDLE_STOP:
+        it stopped because it was asked to if nothing was using the
+        computer, and nothing was) is the answer stop_if_idle waits on. It
+        is then noted here, under the lock stop_if_idle gives up under, and
+        the daemon stays stopped for the update. Otherwise nobody waits on
+        it (the program gave up on the ask, or the yes was to an ask
+        before this one): no update takes the daemon's place, and it is
+        started again.
 
-        By its own last word, which names the ask. Where that ask is the
-        one stop_if_idle is waiting on, the daemon has said yes to it,
-        which is noted here, under the lock stop_if_idle gives up under:
-        a yes is either taken there, or the daemon is started again."""
+        Which ask it answered is in its last word. Where that could not be
+        written (a home folder that stalls, a full disk), the yes stands
+        all the same: the daemon decided that nothing was using the
+        computer, and stopped. Left to the last word alone, such a daemon
+        had stopped for an update that then never went in, and nothing
+        started it again."""
         answered = local_state.stopped_for(self._where, process.pid)
-        if answered is None:
-            return False
         with self._answers:
             waited = self._waited
-            if waited is not None and waited[0] is process and waited[1].id == answered:
-                self._yes = waited[1]
+            if waited is None or waited[0] is not process:
                 return False
-        return not stop.is_set()
+            if answered is not None and answered != waited[1].id:
+                return False
+            self._yes = waited[1]
+            return True
 
     def _run(self, stop: threading.Event) -> int:
         """One run of the daemon, to its exit code. What it prints goes to
@@ -360,8 +369,10 @@ class Keeper:
                     # Asked while the process was being made.
                     self._end(process)
                 code = int(process.wait())
-                if code == 0 and self._stopped_for_nobody(process, stop):
-                    logger.info("The daemon stopped late for an update that waits: starting it")
+                if code == supervise.IDLE_STOP:
+                    if self._takes_the_yes(process):
+                        return 0
+                    logger.info("The daemon stopped for an update nobody waits with: starting it")
                     return START_AGAIN
                 return code
             finally:

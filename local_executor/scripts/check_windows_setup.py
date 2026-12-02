@@ -183,6 +183,9 @@ ASK_AGAIN_SECONDS = 60.0
 # nothing is using the computer (local_state.IDLE).
 STOP, STOP_IF_IDLE, NOT_IDLE = "stop", "stop-if-idle", "not-idle"
 STOPPED_IDLE = "idle"
+# And what a daemon ends with then (supervise.IDLE_STOP): its yes as well,
+# for an asker whose last word of it could not be written.
+IDLE_STOP = 79
 # Where the app writes down the sign-ins that its removal ends (tray/hooks.py).
 SIGN_INS = "sign-ins.json"
 # The option that runs this script as the stand-in for the app's own daemon.
@@ -1117,6 +1120,7 @@ def stand_in_daemon(control: Path, pid: int) -> int:
     nothing is using the computer, by that ask's name, which is the yes
     the app goes by."""
     lock = None
+    ends_with = 0
     try:
         folder = Path((control / "folder.txt").read_text(encoding="utf-8").strip())
         if sys.platform == "win32":
@@ -1142,6 +1146,7 @@ def stand_in_daemon(control: Path, pid: int) -> int:
                     last_word = state_of(
                         pid, run, phase="stopped", why=STOPPED_IDLE, answered=answered[2]
                     )
+                    ends_with = IDLE_STOP
                 if answered[0] != "no":
                     break
             time.sleep(0.2)
@@ -1152,7 +1157,7 @@ def stand_in_daemon(control: Path, pid: int) -> int:
     finally:
         if lock is not None:
             let_go_of_the_lock(lock)
-    return 0
+    return ends_with
 
 
 # The stand-in program: started as the app starts its daemon, it runs this

@@ -464,6 +464,13 @@ async def _cmd_start(config) -> int:
             loop.remove_signal_handler(signal.SIGTERM)
         if state is not None:
             state.close(why)
+    if state is not None and state.said_yes:
+        # Its yes to an ask to stop if nothing is using this computer, for
+        # an asker whose only other word of it is the last one just
+        # written, which a folder that stalls keeps from being written.
+        from . import supervise
+
+        return supervise.IDLE_STOP
     return 0
 
 

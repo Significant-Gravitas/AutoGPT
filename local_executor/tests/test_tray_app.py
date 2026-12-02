@@ -159,10 +159,14 @@ class _Programs:
         assert daemon.says is not None
         if self.if_idle == "stops" and daemon.returncode is None:
             self.order.append("the daemon stopped, with nothing using the computer")
-            # As the real one says yes: in its last word, by the ask's name.
+            # As the real one says yes: by what it ends with, and in its
+            # last word, by the ask's name.
             daemon.says.accept(ask)
             daemon.says.close("stopped")
-            daemon.exit(0)
+            daemon.exit(supervise.IDLE_STOP)
+        elif self.if_idle == "stops and can't say so" and daemon.returncode is None:
+            self.order.append("the daemon stopped, and its last word could not be written")
+            daemon.exit(supervise.IDLE_STOP)
         elif self.if_idle == "says no":
             self.order.append("the daemon said the computer is in use")
             daemon.says.decline(ask)
@@ -175,7 +179,7 @@ class _Programs:
             earlier = local_state.IdleStop(quiet=ask.quiet, by=ask.by, id="an-earlier-ask")
             daemon.says.accept(earlier)
             daemon.says.close("stopped")
-            daemon.exit(0)
+            daemon.exit(supervise.IDLE_STOP)
 
     @property
     def daemons(self) -> list[_Process]:
@@ -1820,7 +1824,7 @@ def test_a_daemon_that_stops_after_the_program_stopped_waiting_is_started_again(
 
     says.accept(ask)
     says.close("stopped")
-    daemon.exit(0)
+    daemon.exit(supervise.IDLE_STOP)
 
     assert desk.programs.daemon(2).command == daemon.command
     assert desk.tray.keeper.keeping
@@ -1909,9 +1913,56 @@ def test_a_yes_to_another_ask_is_no_yes_to_this_one(desk: _Desk) -> None:
     second = desk.programs.daemon(2)
     desk.settled()
 
-    assert daemon.returncode == 0 and installed.handed_over == [] and desk.shell.quits == 0
+    assert daemon.returncode == supervise.IDLE_STOP
+    assert installed.handed_over == [] and desk.shell.quits == 0
     assert second.returncode is None and desk.tray.keeper.keeping
     assert not (desk.where / "stop-if-idle").exists()
+
+
+def test_a_yes_whose_last_word_could_not_be_written_is_still_the_daemons_yes(
+    desk: _Desk,
+) -> None:
+    """The daemon's yes was in its last word alone. In a home folder that
+    stalls, or on a full disk, that word is not written: the daemon had
+    decided that nothing was using the computer and stopped, the program
+    took its end for none of its asking, the update did not go in, and
+    nothing started the daemon again. The computer stayed disconnected
+    until a person came by. What the daemon ends with says yes as well."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    _daemon_says(desk)
+    desk.programs.if_idle = "stops and can't say so"
+
+    desk.tray.tick()
+    desk.settled()
+
+    assert daemon.returncode == supervise.IDLE_STOP
+    assert local_state.stopped_for(desk.where, daemon.pid) is None, "no last word"
+    assert installed.handed_over == [("0.12.2", ARGUMENTS)]
+    assert len(desk.programs.daemons) == 1
+
+
+def test_a_yes_nobody_waits_for_starts_the_daemon_again_with_or_without_its_last_word(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other side of the same end: the program gave up on the ask, and
+    the daemon then stops for it. With no last word either, it is still a
+    daemon that stopped for an update that didn't go in."""
+    monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    _daemon_says(desk)
+    desk.programs.if_idle = "says nothing"
+
+    desk.tray.tick()
+    desk.settled()
+    assert installed.handed_over == [] and daemon.returncode is None
+
+    daemon.exit(supervise.IDLE_STOP)
+
+    assert desk.programs.daemon(2).command == daemon.command
+    assert desk.tray.keeper.keeping and installed.handed_over == []
 
 
 @pytest.mark.parametrize("answer", ["stops", "says no", "says nothing", "never looks"])

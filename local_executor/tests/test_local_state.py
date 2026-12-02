@@ -2079,6 +2079,50 @@ async def test_starts_last_word_says_why_it_stopped(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("its_last_word_is_written", [True, False])
+async def test_a_start_that_stopped_for_an_ask_says_yes_by_what_it_ends_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, its_last_word_is_written: bool
+) -> None:
+    """The daemon's yes to an ask to stop if nothing is using the computer
+    was in its last word alone, which a folder that stalls or a full disk
+    keeps from being written: its asker then had a daemon that had stopped
+    and no word of why. `start` ends with a code of its own for it, whether
+    or not the word was written, and with 0 for any other stop."""
+    from autogpt_local_executor import supervise
+
+    class SaysYes(_Ends):
+        def __init__(self, **given: Any) -> None:
+            self.state = given["local_state"]
+
+        async def run(self) -> None:
+            self.state.accept(local_state.IdleStop(quiet=300.0, by=time.time() + 10, id="an-ask"))
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(daemon_module, "ShimDaemon", SaysYes)
+    monkeypatch.setattr("autogpt_local_executor.auth.KeychainTokenStore", lambda _config: object())
+    config = _config(tmp_path)
+    if not its_last_word_is_written:
+        write = local_state.write_file
+
+        def a_folder_that_takes_no_last_word(path: Path, data: bytes) -> None:
+            if path.name == "status.json" and b'"stopped"' in data:
+                raise OSError(28, "No space left on device")
+            write(path, data)
+
+        monkeypatch.setattr(local_state, "write_file", a_folder_that_takes_no_last_word)
+
+    assert await cli._cmd_start(config) == supervise.IDLE_STOP
+
+    last = local_state.read(local_state.folder(config))
+    assert last is not None
+    if its_last_word_is_written:
+        assert (last.phase, last.why, last.answered) == (STOPPED, local_state.IDLE, "an-ask")
+    else:
+        assert last.phase != STOPPED
+    assert supervise.IDLE_STOP not in supervise.STOP_CODES
+
+
+@pytest.mark.asyncio
 async def test_a_start_that_crashes_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
