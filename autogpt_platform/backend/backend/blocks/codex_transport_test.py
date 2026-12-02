@@ -62,9 +62,9 @@ def test_openai_api_costs_are_model_specific():
     )
     assert (
         CodeGenerationBlock._compute_token_usd(
-            CodexModel.GPT6_2_SOL, 1_000_000, 1_000_000
+            CodexModel.GPT6_2_SOL, 100_000, 1_000_000
         )
-        == 12.0
+        == 10.2
     )
     assert (
         CodeGenerationBlock._compute_token_usd(

@@ -175,9 +175,12 @@ def test_validate_codex_costs_catches_missing_model():
     "input_tokens, output_tokens, expected_usd",
     [
         # GPT-6.2 Sol: $2 / 1M input, $10 / 1M output.
-        (1_000_000, 0, 2.0),
+        (200_000, 0, 0.4),
         (0, 1_000_000, 10.0),
         (100_000, 10_000, 0.3),  # 0.2 + 0.1
+        (272_000, 0, 0.544),
+        # Past 272K input tokens the whole request bills at $4 / $15.
+        (300_000, 1_000, 1.215),  # 1.2 + 0.015
         (0, 0, 0.0),
     ],
 )

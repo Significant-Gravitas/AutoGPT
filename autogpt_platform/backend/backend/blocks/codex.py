@@ -196,7 +196,8 @@ class CodeGenerationBlock(Block):
             default=CodexReasoningEffort.MEDIUM,
             description=(
                 "Controls the selected transport's reasoning effort. OpenAI API "
-                "does not support 'ultra'; select 'none' to omit reasoning config."
+                "does not support 'ultra'; select 'none' to omit reasoning config "
+                "(GPT-6.2 Sol, which needs one, gets 'low')."
             ),
             advanced=True,
         )
@@ -278,6 +279,11 @@ class CodeGenerationBlock(Block):
         CodexModel.GPT5_6_TERRA: (2.5, 15.0),
         CodexModel.GPT5_6_LUNA: (1.0, 6.0),
     }
+    # OpenAI bills a whole request whose input passes the threshold at the
+    # higher rates: (input tokens threshold, input, output USD per 1M).
+    _LONG_CONTEXT_USD_PER_1M: ClassVar[dict[CodexModel, tuple[int, float, float]]] = {
+        CodexModel.GPT6_2_SOL: (272_000, 4.0, 15.0),
+    }
 
     def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
         if input_data.get("transport") not in (
@@ -306,6 +312,9 @@ class CodeGenerationBlock(Block):
         output_tokens: int,
     ) -> float:
         input_rate, output_rate = cls._MODEL_USD_PER_1M[model]
+        long_context = cls._LONG_CONTEXT_USD_PER_1M.get(model)
+        if long_context is not None and input_tokens > long_context[0]:
+            _, input_rate, output_rate = long_context
         return (input_tokens * input_rate + output_tokens * output_rate) / 1_000_000
 
     async def call_codex(
