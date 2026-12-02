@@ -17,11 +17,7 @@ from fastapi import BackgroundTasks, HTTPException
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from pytest_mock import MockerFixture
 
-from backend.api.features.onboarding_dump import (
-    interview,
-    quality,
-    service,
-)
+from backend.api.features.onboarding_dump import interview, quality, service
 from backend.api.features.onboarding_dump.interview_endings import InterviewEnding
 from backend.api.features.onboarding_dump.models import (
     MAX_PROFILE_ROW_CHARS,
@@ -1670,6 +1666,70 @@ async def test_the_window_leaves_no_corrections(
 
     assert standing.corrections_left == 0
     assert standing.confirmed_profile == CONFIRMED
+
+
+def _rows_seen_by_the_plan(
+    interview_context: AsyncMock, session_id: str
+) -> list[ConfirmedProfile | None]:
+    """The rows kept for *session_id* each time the plan's jobs read the
+    interview."""
+    seen: list[ConfirmedProfile | None] = []
+
+    async def read(*_: object) -> None:
+        standing = await interview.typed_take_standing(USER_ID, session_id)
+        seen.append(standing.confirmed_profile)
+
+    interview_context.side_effect = read
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_a_route", [True, False])
+async def test_the_corrected_plan_reads_the_rows_confirmed_with_the_edits(
+    from_a_route: bool,
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+    interview_context: AsyncMock,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    session_id = stored.session.session_id
+    await _close(session_id)
+    seen = _rows_seen_by_the_plan(interview_context, session_id)
+
+    if from_a_route:
+        await _finalize(session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+    else:
+        await interview.finalize_onboarding_interview(
+            USER_ID, session_id, None, corrections=ROUNDS[0], profile=CONFIRMED
+        )
+
+    assert seen == [CONFIRMED]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_a_route", [True, False])
+async def test_the_first_plan_reads_the_rows_confirmed_before_the_hand_off(
+    from_a_route: bool,
+    stored: StoredInterview,
+    dumps: DumpStore,
+    ending: AsyncMock,
+    corrections_store,
+    interview_context: AsyncMock,
+):
+    ending.return_value = InterviewEnding.PROFILE_CARD.value
+    session_id = stored.session.session_id
+    seen = _rows_seen_by_the_plan(interview_context, session_id)
+
+    if from_a_route:
+        await _finalize(session_id, corrections=ROUNDS[0], profile=CONFIRMED)
+    else:
+        await interview.finalize_onboarding_interview(
+            USER_ID, session_id, None, corrections=ROUNDS[0], profile=CONFIRMED
+        )
+
+    assert seen == [CONFIRMED]
 
 
 def test_a_confirmed_row_is_cut_to_its_limit_and_unknown_rows_are_dropped() -> None:

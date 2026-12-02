@@ -1641,7 +1641,8 @@ async def finalize_onboarding_interview(
     changed within :data:`TYPED_CORRECTION_WINDOW`; later corrections are
     answered with the take as it stands and spend nothing. The *profile*
     rows the person confirmed are kept with the take once it stands on
-    these corrections (:func:`take_stands_on`). Runs through
+    these corrections (:func:`take_stands_on`), before any of the take's
+    pipeline jobs runs, so the plan's jobs read them. Runs through
     :func:`close_onboarding_interview`, so it is idempotent the same way: an
     interview already handed off is not handed off again, so a newer take
     the user made since is never replaced by it, and the response describes
@@ -1665,12 +1666,35 @@ async def finalize_onboarding_interview(
     # Read before the close queues any pipeline job on this response: a read
     # that fails then refuses the finish with nothing left half done.
     made = await _typed_corrections(session_id) if edits else 0
+    # The take's pipeline jobs run only once the rows are kept: the plan's
+    # jobs read them (``plan_context.read_plan_context``).
+    tasks = background_tasks if background_tasks is not None else BackgroundTasks()
+    try:
+        return await _finish_and_keep(
+            user_id, session_id, tasks, corrections, edits, made, profile
+        )
+    finally:
+        if background_tasks is None:
+            await tasks()
+
+
+async def _finish_and_keep(
+    user_id: str,
+    session_id: str,
+    tasks: BackgroundTasks,
+    corrections: str | None,
+    edits: str,
+    made: int,
+    profile: ConfirmedProfile | None,
+) -> FinalizeResponse:
+    """:func:`finalize_onboarding_interview`'s hand-off or correction, with
+    the take's jobs queued on *tasks*, and the *profile* rows kept."""
     closure = await close_onboarding_interview(
         user_id,
         session_id,
         reason="user",
         corrections=corrections,
-        background_tasks=background_tasks,
+        background_tasks=tasks,
     )
     response = closure.hand_off
     if profile is not None and profile.is_empty():
@@ -1681,7 +1705,6 @@ async def finalize_onboarding_interview(
     transcript = interview_transcript(session.messages)
     recording_id = interview_recording_id(session_id)
     if edits and made < MAX_TAKE_CORRECTIONS and not _past_its_correction(stored):
-        tasks = background_tasks if background_tasks is not None else BackgroundTasks()
         corrected = await correct_the_take(
             user_id,
             recording_id,
@@ -1691,8 +1714,6 @@ async def finalize_onboarding_interview(
             input_mode=BrainDumpInputMode.typed,
             mark_corrected=lambda: _count_typed_correction(session_id),
         )
-        if background_tasks is None:
-            await tasks()
         response = corrected or response
     if profile is not None:
         await _keep_typed_profile(

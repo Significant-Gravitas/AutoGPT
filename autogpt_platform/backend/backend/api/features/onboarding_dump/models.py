@@ -460,9 +460,10 @@ ProfileRowText = Annotated[str | None, BeforeValidator(_profile_row)]
 
 class ConfirmedProfile(BaseModel):
     """The profile's five rows as the person confirmed them on the ending
-    screen, each cut to :data:`MAX_PROFILE_ROW_CHARS`. Display text only:
-    shown back to them, never read by a model. A row not sent is left
-    out, and a key that names no row is dropped."""
+    screen, each cut to :data:`MAX_PROFILE_ROW_CHARS`: shown back to them,
+    and read by the plan's jobs as the person's checked word
+    (``plan_context.confirmed_rows``). A row not sent is left out, and a
+    key that names no row is dropped."""
 
     model_config = ConfigDict(extra="ignore")
 

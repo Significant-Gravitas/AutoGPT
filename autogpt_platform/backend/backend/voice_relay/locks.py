@@ -595,7 +595,8 @@ class CallRecord(BaseModel):
     # take (:func:`claim_correction`).
     corrections: int = 0
     # The profile's rows as the person last confirmed them for the call's
-    # take (:func:`keep_confirmed_profile`); display text only.
+    # take (:func:`keep_confirmed_profile`), shown back to them and read by
+    # the plan's jobs.
     confirmed_profile: ConfirmedProfile | None = None
     # Attempts at the transcript job, and at the hand-off, and when the
     # hand-off's next attempt is due, in seconds since the epoch.
