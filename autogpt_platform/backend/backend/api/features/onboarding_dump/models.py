@@ -41,6 +41,10 @@ OttoReplyKind = Literal[
 # one recording — generous enough that no honest dump ever hits it.
 MAX_RECORDING_BYTES = 50 * 1024 * 1024
 
+# Both buffer hashes are keyed by part index, so this bounds the fields one
+# recording can hold: 4h at the client's 3s timeslice, 8x its 30-min hard stop.
+MAX_PARTS = 4_800
+
 # Typed fallback. Copilot's own message ceiling is 64,000 chars; the typed
 # composer is a paragraph or two, so cap well below that.
 MAX_TYPED_CHARS = 20_000

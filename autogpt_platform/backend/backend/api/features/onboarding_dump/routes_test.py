@@ -35,6 +35,7 @@ from backend.api.features.onboarding_dump import (
 from backend.api.features.onboarding_dump.models import (
     MAX_DURATION_SECS,
     MAX_PART_BYTES,
+    MAX_PARTS,
     MAX_RECORDING_BYTES,
     ExpertRecommendations,
     RecommendedExpert,
@@ -547,6 +548,21 @@ def test_part_over_the_per_part_limit_is_rejected():
 
     assert response.status_code == 413
     assert "part exceeds" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "part_index, status, writes",
+    [(MAX_PARTS - 1, 200, 1), (MAX_PARTS, 422, 0)],
+)
+def test_a_part_index_past_the_cap_never_reaches_the_buffer(
+    storage_mocks: dict[str, AsyncMock], part_index: int, status: int, writes: int
+):
+    """Both buffer hashes are keyed by part index, so refusing an index at
+    the cap is what bounds how many fields one recording can hold."""
+    response = upload_part(part_index=part_index)
+
+    assert response.status_code == status
+    assert storage_mocks["append_part"].await_count == writes
 
 
 def test_part_pushing_the_recording_over_the_total_limit_is_rejected(
