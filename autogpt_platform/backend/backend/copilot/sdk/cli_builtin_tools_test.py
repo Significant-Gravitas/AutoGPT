@@ -48,9 +48,9 @@ def bash_available(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     return _apply_sandbox_case(request.param, monkeypatch)
 
 
-# Each case launches the real CLI (about 5 s), and every sandbox setting comes
-# down to "bash offered or not", which the MCP test below checks for all eight.
-# So the CLI sees one case of each.
+# Each case launches the real CLI (about 5 s). The MCP test below checks all
+# eight sandbox settings; the CLI sees one without bash and e2b-active, which
+# offers the most tools of any case (bash and the E2B desktop tools).
 @pytest.fixture(params=[_NO_SANDBOX, _E2B_ACTIVE])
 def cli_bash_available(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch

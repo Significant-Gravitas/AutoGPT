@@ -50,6 +50,12 @@ TOOL_CALLS = 2
 # so this leaves a slow runner room on both sides.
 TOOL_CALL_DELAY_LIMIT_S = 30
 PLATFORM_ANTHROPIC_KEY = "billing-e2e-platform-key"  # pragma: allowlist secret
+# The pod's first call to its own database service is refused until that
+# service has started, about 15 to 30 s in, and the RPC client backs off up to
+# 30 s between tries: a service ready just after one try sat idle until the
+# next, about 16 s later. One second between tries keeps every attempt and
+# stops waiting soon after the service is up.
+POD_RPC_RETRY_ENV = {"PYRO_CLIENT_MAX_WAIT": "1"}
 
 # An executor pod, as a deployment runs one: the executor's worker takes the
 # queued run under its cluster lock, beside the database service it bills
@@ -201,58 +207,19 @@ async def _start_run(
     return message
 
 
-# TEMPORARY (SECRT-3848 measurement, removed before review): times each phase
-# of the pod and every retry the RPC client logs, reported as a warning.
-_TIMING_PRELUDE = textwrap.dedent(
-    """
-    import logging as _tl, time as _tt
-    _T0 = _tt.monotonic()
-    def _timing(label):
-        print(f"[timing] {_tt.monotonic() - _T0:7.2f}s {label}", flush=True)
-    class _TimingHandler(_tl.Handler):
-        def emit(self, record):
-            _timing(f"{record.name} {record.levelname}: {record.getMessage()[:160]}")
-    _tl.getLogger("backend.util.retry").addHandler(_TimingHandler())
-    _tl.getLogger("backend.util.service").addHandler(_TimingHandler())
-    _timing("interpreter up")
-    """
-)
-
-
-def _timed(script: str) -> str:
-    script = script.replace("\nentry = ", "\n_timing('imports done')\nentry = ", 1)
-    script = script.replace(
-        "with DatabaseManager():\n",
-        "with DatabaseManager():\n    _timing('DatabaseManager started')\n",
-        1,
-    )
-    script = script.replace(
-        "    init_worker()\n", "    init_worker()\n    _timing('init_worker done')\n", 1
-    )
-    script = script.replace(
-        "    lock.release()\n",
-        "    lock.release()\n    _timing('run done')\n",
-        1,
-    )
-    return _TIMING_PRELUDE + script + "_timing('pod exiting')\n"
-
-
 async def _run_on_an_executor_pod(
     run_entry: str, model_url: str, script: str = EXECUTOR_POD
 ) -> None:
-    import time
-    import warnings
-
-    launched = time.monotonic()
     pod = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
-        _timed(script),
+        script,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env={
             **os.environ,
+            **POD_RPC_RETRY_ENV,
             "ENABLE_CREDIT": "true",
             "DATABASE_API_PORT": str(_free_port()),
             "ANTHROPIC_API_KEY": PLATFORM_ANTHROPIC_KEY,
@@ -269,15 +236,6 @@ async def _run_on_an_executor_pod(
             _kill_process_tree(pod.pid)
             await pod.wait()
         raise
-    timing = [
-        line
-        for line in output.decode(errors="replace").splitlines()
-        if line.startswith("[timing]")
-    ]
-    warnings.warn(
-        f"SECRT-3848 pod timing, wall {time.monotonic() - launched:.1f}s:\n"
-        + "\n".join(timing)
-    )
     assert pod.returncode == 0, output.decode(errors="replace")[-6000:]
 
 
