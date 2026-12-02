@@ -346,8 +346,14 @@ async def test_a_write_that_stalls_doesnt_keep_a_pause_from_being_seen(
     assert under_way is not None
     await asyncio.to_thread(under_way.result, 30)
 
-    # The folder answers again, and the state that waited is written.
+    # The folder answers again, and the state that waited is written. A
+    # tick waits only a moment for its write (WRITE_WAIT_SECONDS), so the
+    # write is waited for here: counted when it begins, it has not landed
+    # yet on a machine that is slow to write.
     await asyncio.wait_for(state.tick(), timeout=30)
+    written = state._write_under_way
+    assert written is not None
+    await asyncio.to_thread(written.result, 30)
     assert states_written == 2 and _written(tmp_path)["phase"] == CONNECTED
 
 
