@@ -1,7 +1,10 @@
 """Thin async client for the PostOnce public API (https://docs.postonce.to)."""
 
+import asyncio
 from typing import Any
+from urllib.parse import quote
 
+import aiohttp
 from pydantic import TypeAdapter, ValidationError
 
 from backend.sdk import APIKeyCredentials, BaseModel, Requests
@@ -28,7 +31,8 @@ class PostOnceAPIError(ValueError):
 
 
 class PostOnceUnknownOutcomeError(PostOnceAPIError):
-    """A write got a 2xx status but an unreadable body: it may have succeeded."""
+    """A write whose result is unknown (5xx, lost connection or unreadable 2xx
+    body): PostOnce may already have made the change."""
 
 
 class PostOnceClient:
@@ -48,15 +52,15 @@ class PostOnceClient:
         return body.get("data") or {}
 
     async def get_post(self, post_id: str) -> dict[str, Any]:
-        body = await self._call("GET", f"/posts/{post_id}")
+        body = await self._call("GET", _post_path(post_id))
         return body.get("data") or {}
 
     async def cancel_post(self, post_id: str) -> dict[str, Any]:
-        body = await self._call("POST", f"/posts/{post_id}/cancel")
+        body = await self._call("POST", f"{_post_path(post_id)}/cancel")
         return body.get("data") or {}
 
     async def get_post_analytics(self, post_id: str) -> dict[str, Any]:
-        body = await self._call("GET", f"/posts/{post_id}/analytics")
+        body = await self._call("GET", f"{_post_path(post_id)}/analytics")
         return body.get("data") or {}
 
     async def _call(
@@ -67,31 +71,60 @@ class PostOnceClient:
         json_body: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        requests = self.reads if method == "GET" else self.writes
-        response = await requests.request(
-            method,
-            f"{API_V1}{path}",
-            json=json_body,
-            headers=headers,
-            allow_redirects=False,
-        )
+        is_write = method != "GET"
+        requests = self.writes if is_write else self.reads
+        try:
+            response = await requests.request(
+                method,
+                f"{API_V1}{path}",
+                json=json_body,
+                headers=headers,
+                allow_redirects=False,
+            )
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            if is_write:
+                raise _unknown_outcome(
+                    method, path, f"no response: {error}", 0
+                ) from error
+            raise
+        if is_write and response.status >= 500:
+            raise _unknown_outcome(
+                method, path, _error_message(response), response.status
+            )
         if not response.ok:
             raise PostOnceAPIError(_error_message(response), response.status)
         try:
             return _OBJECT_BODY.validate_json(response.content)
         except ValidationError as error:
-            if method != "GET":
-                raise PostOnceUnknownOutcomeError(
-                    f"PostOnce accepted the {method} {path} request (HTTP "
-                    f"{response.status}) but returned an unexpected body, so the "
-                    "change may already have been made. Check it in PostOnce "
-                    "before retrying.",
+            if is_write:
+                raise _unknown_outcome(
+                    method,
+                    path,
+                    f"HTTP {response.status} with an unexpected body",
                     response.status,
                 ) from error
             raise PostOnceAPIError(
                 f"PostOnce returned an unexpected success body: {error}",
                 response.status,
             ) from error
+
+
+def _post_path(post_id: str) -> str:
+    """Path of one post, with the ID escaped so it cannot reach another route."""
+    post_id = post_id.strip()
+    if not post_id:
+        raise ValueError("Give a PostOnce post ID")
+    return f"/posts/{quote(post_id, safe='')}"
+
+
+def _unknown_outcome(
+    method: str, path: str, detail: str, status: int
+) -> PostOnceUnknownOutcomeError:
+    return PostOnceUnknownOutcomeError(
+        f"PostOnce may already have handled the {method} {path} request "
+        f"({detail}). Check it in PostOnce before retrying.",
+        status,
+    )
 
 
 def _requests(credentials: APIKeyCredentials, attempts: int) -> Requests:

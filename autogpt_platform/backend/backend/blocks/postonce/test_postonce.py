@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import aiohttp
 import pytest
 
 from backend.blocks.postonce._api import (
@@ -149,6 +150,45 @@ async def test_post_routes(call: str, method: str, path: str):
 
 
 @pytest.mark.asyncio
+async def test_post_id_is_escaped_into_one_path_segment():
+    client, request = client_with(FakeResponse(200, {"data": {"id": "x"}}))
+    await client.cancel_post("p1/publish?")
+    assert request.call_args.args == ("POST", f"{API_V1}/posts/p1%2Fpublish%3F/cancel")
+
+
+@pytest.mark.asyncio
+async def test_empty_post_id_is_rejected():
+    client, request = client_with(FakeResponse(200, {"data": {}}))
+    with pytest.raises(ValueError, match="post ID"):
+        await client.get_post(" ")
+    request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_write_5xx_is_an_unknown_outcome():
+    client, _ = client_with(FakeResponse(502, {}))
+    with pytest.raises(PostOnceUnknownOutcomeError, match="before retrying") as error:
+        await client.create_post({"targets": []})
+    assert error.value.status == 502
+
+
+@pytest.mark.asyncio
+async def test_write_without_a_response_is_an_unknown_outcome():
+    client, request = client_with(FakeResponse(200, {}))
+    request.side_effect = aiohttp.ServerDisconnectedError()
+    with pytest.raises(PostOnceUnknownOutcomeError, match="before retrying"):
+        await client.create_post({"targets": []})
+
+
+@pytest.mark.asyncio
+async def test_read_5xx_is_a_plain_error():
+    client, _ = client_with(FakeResponse(502, {}))
+    with pytest.raises(PostOnceAPIError) as error:
+        await client.get_post("p1")
+    assert not isinstance(error.value, PostOnceUnknownOutcomeError)
+
+
+@pytest.mark.asyncio
 async def test_api_error_carries_code_message_and_hint():
     body = {
         "error": {
@@ -193,6 +233,27 @@ def test_payload_maps_targets_media_and_schedule():
         "publish_at": "2030-04-01T14:00:00Z",
         "external_id": "launch-001",
     }
+
+
+def test_naive_publish_at_is_read_in_the_user_time_zone():
+    input_data = PostOnceCreatePostBlock.Input.model_validate(
+        {
+            "credentials": CREDENTIALS_INPUT,
+            "account_ids": ["acc_1"],
+            "content": "Hello",
+            "publish_at": "2030-04-01T14:00",
+        }
+    )
+    assert build_payload(input_data, "Asia/Tokyo")["publish_at"] == (
+        "2030-04-01T05:00:00Z"
+    )
+    assert build_payload(input_data)["publish_at"] == "2030-04-01T14:00:00Z"
+
+
+def test_main_create_post_fields_are_not_advanced():
+    fields = PostOnceCreatePostBlock.Input.model_json_schema()["properties"]
+    for name in ("content", "media_urls", "publish_at"):
+        assert fields[name].get("advanced") is False, name
 
 
 @pytest.mark.parametrize(

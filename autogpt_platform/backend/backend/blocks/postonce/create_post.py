@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from backend.data.execution import ExecutionContext
 from backend.sdk import (
     APIKeyCredentials,
     Block,
@@ -27,15 +29,17 @@ class PostOnceCreatePostBlock(Block):
             "List Accounts",
             min_length=1,
         )
-        content: str = SchemaField(description="Post text", default="")
+        content: str = SchemaField(description="Post text", default="", advanced=False)
         media_urls: list[str] = SchemaField(
             description="Public HTTP(S) URLs of images or videos to attach",
             default_factory=list,
+            advanced=False,
         )
         publish_at: Optional[datetime] = SchemaField(
-            description="When to publish (UTC if no time zone is given). Leave "
-            "empty to publish now.",
+            description="When to publish, in your time zone unless the value "
+            "gives one. Leave empty to publish now.",
             default=None,
+            advanced=False,
         )
         content_overrides: dict[str, str] = SchemaField(
             description="Different text for some accounts, keyed by account ID",
@@ -97,16 +101,22 @@ class PostOnceCreatePostBlock(Block):
         return await PostOnceClient(credentials).create_post(payload, idempotency_key)
 
     async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials,
+        execution_context: ExecutionContext,
+        **kwargs,
     ) -> BlockOutput:
-        post = await self._create(
-            credentials, build_payload(input_data), input_data.idempotency_key
-        )
+        payload = build_payload(input_data, execution_context.user_timezone)
+        post = await self._create(credentials, payload, input_data.idempotency_key)
         for output in post_outputs(post):
             yield output
 
 
-def build_payload(input_data: PostOnceCreatePostBlock.Input) -> dict[str, Any]:
+def build_payload(
+    input_data: PostOnceCreatePostBlock.Input, user_timezone: str = "UTC"
+) -> dict[str, Any]:
     unknown = (
         set(input_data.content_overrides) | set(input_data.platform_options)
     ) - set(input_data.account_ids)
@@ -125,7 +135,7 @@ def build_payload(input_data: PostOnceCreatePostBlock.Input) -> dict[str, Any]:
     if input_data.media_urls:
         payload["media"] = [{"url": url} for url in input_data.media_urls]
     if input_data.publish_at:
-        payload["publish_at"] = _utc_iso(input_data.publish_at)
+        payload["publish_at"] = _utc_iso(input_data.publish_at, user_timezone)
     if input_data.external_id:
         payload["external_id"] = input_data.external_id
     return payload
@@ -140,7 +150,16 @@ def _target(input_data: PostOnceCreatePostBlock.Input, account_id: str) -> dict:
     return target
 
 
-def _utc_iso(value: datetime) -> str:
+def _utc_iso(value: datetime, user_timezone: str) -> str:
+    # The builder's date-time picker sends wall-clock time with no offset, so a
+    # naive value is read in the user's time zone.
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=_zone(user_timezone))
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _zone(name: str) -> timezone | ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return timezone.utc

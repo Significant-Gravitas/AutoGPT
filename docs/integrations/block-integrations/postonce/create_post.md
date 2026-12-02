@@ -20,7 +20,7 @@ The block sends one `POST /posts` request with a target for each account ID, the
 | account_ids | IDs of the connected accounts to post to, from PostOnce List Accounts | List[str] | Yes |
 | content | Post text | str | No |
 | media_urls | Public HTTP(S) URLs of images or videos to attach | List[str] | No |
-| publish_at | When to publish (UTC if no time zone is given). Leave empty to publish now. | str (date-time) | No |
+| publish_at | When to publish, in your time zone unless the value gives one. Leave empty to publish now. | str (date-time) | No |
 | content_overrides | Different text for some accounts, keyed by account ID | Dict[str, str] | No |
 | platform_options | Platform settings keyed by account ID, e.g. {"<youtube account>": {"title": "Launch video"}} | Dict[str, Dict[str, Any]] | No |
 | external_id | Your own reference for this post | str | No |
