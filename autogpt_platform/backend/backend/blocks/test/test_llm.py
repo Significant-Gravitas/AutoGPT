@@ -24,6 +24,7 @@ from backend.util.llm.prompt_refusal_test import (
     openai_sdk_error,
 )
 from backend.util.llm.providers import FAST_FAIL_TIMEOUT_SECONDS, ProviderResponse
+from backend.util.prompt import estimate_token_count
 from backend.util.settings import Config
 
 # TEST_CREDENTIALS_INPUT is a plain dict that satisfies AICredentials at runtime
@@ -2371,8 +2372,9 @@ class TestOllamaCredentials:
         assert str(raised.value) == (
             "This prompt is longer than GPT-5.6 Terra takes in one call. It was "
             f"about {estimate:,} tokens; the limit is 263,840. Shorten the "
-            "input, turn on the block's prompt compression or auto-compaction "
-            "setting, or choose a model with a higher limit."
+            'input, turn on the block\'s "Compress Prompt To Fit" or "Context '
+            'window auto-compaction" setting, or choose a model with a higher '
+            "limit."
         )
 
     @pytest.mark.asyncio
@@ -2554,6 +2556,147 @@ class TestOllamaCredentials:
         assert compress.call_args.kwargs["target_tokens"] == model.context_window // 2
 
     @pytest.mark.asyncio
+    async def test_tool_schemas_alone_over_the_input_limit_name_the_tools(self):
+        """Compression can't shorten tool schemas, so when they alone fill
+        the limit the call stops before compressing, naming the largest."""
+        from backend.util.llm.request_too_large import ToolSchemasOverWindowError
+
+        def tool(name: str, words: int) -> dict:
+            return {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": "word " * words,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+
+        tools = [tool("small_tool", 10), tool("huge_tool", 270_000)]
+        with (
+            patch(
+                "backend.blocks.llm.compress_context", new_callable=AsyncMock
+            ) as compress,
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(ToolSchemasOverWindowError) as raised,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                tools=tools,
+            )
+
+        compress.assert_not_awaited()
+        call_provider.assert_not_awaited()
+        message = str(raised.value)
+        assert message.startswith(
+            "The tools connected to this block are longer than GPT-5.6 Terra "
+            "takes in one call, before any prompt. They come to about "
+        )
+        assert message.endswith(
+            "tokens; the limit is 263,840. The largest are huge_tool, "
+            "small_tool. Connect fewer tools, or choose a model with a higher "
+            "limit."
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("compress", [False, True])
+    async def test_replayed_reasoning_items_count_toward_the_input_limit(
+        self, compress
+    ):
+        """An orchestrator loop on GPT-5.x sends every reasoning item back,
+        and OpenAI bills the reasoning in each encrypted blob as input. A
+        loop whose blobs carry about 265K tokens must not reach OpenAI,
+        even though its text alone is a few hundred tokens. Compaction
+        can't shrink reasoning items, so it doesn't save the call."""
+        from backend.util.llm.request_too_large import PromptOverWindowError
+
+        sent: list[int] = []
+        with (
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(PromptOverWindowError),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=_reasoning_loop(turns=10, blob_chars=106_000),
+                max_tokens=100,
+                compress_prompt_to_fit=compress,
+                on_request_sent=sent.append,
+            )
+
+        call_provider.assert_not_awaited()
+        assert sent == []
+
+    @pytest.mark.asyncio
+    async def test_compaction_keeps_reasoning_items_and_fits_the_loop(self):
+        """With compaction on (the orchestrator's default), a loop whose tool
+        outputs push it past the input limit is cut down by truncating those
+        outputs. Every reasoning item is still sent, since OpenAI refuses a
+        function_call without the reasoning item that produced it."""
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=100_000, completion_tokens=1
+        )
+        prompt = _reasoning_loop(turns=10, blob_chars=40_000, output_words=30_000)
+        with patch(
+            "backend.util.llm.providers.call_provider",
+            new=AsyncMock(return_value=provider_response),
+        ) as call_provider:
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=prompt,
+                max_tokens=100,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_awaited_once()
+        sent_prompt = call_provider.call_args.kwargs["messages"]
+        assert [m for m in sent_prompt if m.get("type") == "reasoning"] == [
+            m for m in prompt if m.get("type") == "reasoning"
+        ]
+        total = estimate_token_count(sent_prompt, model="gpt-5.6-terra")
+        assert 150_000 < total <= 263_840
+
+    @pytest.mark.asyncio
+    async def test_compaction_fits_a_loop_whose_reasoning_fills_half_the_limit(
+        self,
+    ):
+        """Reasoning items fall outside compaction's target, so a loop with
+        about 140K tokens of reasoning and 128K of tool output is under that
+        target but over the 263,840 limit. Compaction must keep truncating
+        tool outputs until the whole prompt fits, not leave it for the guard
+        to stop."""
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=200_000, completion_tokens=1
+        )
+        prompt = _reasoning_loop(turns=10, blob_chars=56_000, output_words=12_800)
+        assert estimate_token_count(prompt, model="gpt-5.6-terra") > 263_840
+        with patch(
+            "backend.util.llm.providers.call_provider",
+            new=AsyncMock(return_value=provider_response),
+        ) as call_provider:
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=prompt,
+                max_tokens=100,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_awaited_once()
+        sent_prompt = call_provider.call_args.kwargs["messages"]
+        assert [m for m in sent_prompt if m.get("type") == "reasoning"] == [
+            m for m in prompt if m.get("type") == "reasoning"
+        ]
+        assert estimate_token_count(sent_prompt, model="gpt-5.6-terra") <= 263_840
+
+    @pytest.mark.asyncio
     async def test_text_block_runs_ollama_without_credentials_kwarg(self):
         block = llm.AITextGeneratorBlock()
         input_data = block.Input(
@@ -2583,6 +2726,39 @@ class TestOllamaCredentials:
         assert isinstance(execution_context, ExecutionContext)
         assert structured_input.credentials is None
         assert structured_input.model == llm.LLMModel.OLLAMA_LLAMA3_3
+
+
+def _reasoning_loop(
+    *, turns: int, blob_chars: int, output_words: int = 5
+) -> list[dict]:
+    """An orchestrator prompt on the Responses API: each turn replays a
+    reasoning item with its encrypted blob, a function_call and its output."""
+    prompt: list[dict] = [
+        {"role": "system", "content": "You are a research assistant."},
+        {"role": "user", "content": "Find recent papers on solar storage."},
+    ]
+    for turn in range(turns):
+        prompt += [
+            {
+                "type": "reasoning",
+                "id": f"rs_{turn}",
+                "summary": [],
+                "encrypted_content": "gAAAAAB" + "x" * blob_chars,
+            },
+            {
+                "type": "function_call",
+                "id": f"fc_{turn}",
+                "call_id": f"call_{turn}",
+                "name": "search_the_web",
+                "arguments": '{"query": "solar storage"}',
+            },
+            {
+                "type": "function_call_output",
+                "call_id": f"call_{turn}",
+                "output": "result " * output_words,
+            },
+        ]
+    return prompt
 
 
 def _prompt_of_about(tokens: int) -> str:
@@ -2631,17 +2807,17 @@ class TestDefaultModelLongPrompts:
         assert call_provider.call_args.kwargs["max_tokens"] == 128_000
 
     @pytest.mark.asyncio
-    async def test_a_300k_prompt_is_shortened_below_the_price_step(self):
-        """A prompt past OpenAI's 272K price step is shortened under the
-        input limit before it is sent, never sent whole."""
-        from backend.util.prompt import estimate_token_count
-
+    @pytest.mark.parametrize("length", [300_000, 500_000])
+    async def test_a_longer_prompt_is_shortened_to_the_input_limit(self, length):
+        """A prompt past OpenAI's 272K price step is shortened to the input
+        limit before it is sent: never sent whole, and not cut far below
+        what fits (dev sent prompts up to 525K whole)."""
         model = llm.DEFAULT_LLM_MODEL
-        call_provider = await self._run(_prompt_of_about(300_000))
+        call_provider = await self._run(_prompt_of_about(length))
 
         call_provider.assert_awaited_once()
         sent = call_provider.call_args.kwargs["messages"]
-        assert estimate_token_count(sent, model=model.value) <= 263_840
+        assert 263_000 <= estimate_token_count(sent, model=model.value) <= 263_840
 
 
 @pytest.mark.parametrize(

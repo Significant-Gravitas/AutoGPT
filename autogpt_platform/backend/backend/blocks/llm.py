@@ -66,6 +66,7 @@ from backend.util.llm.providers import timeout_error
 from backend.util.llm.request_too_large import (
     PromptOverWindowError,
     RequestTooLargeError,
+    ToolSchemasOverWindowError,
     is_request_too_large,
 )
 from backend.util.llm.saturation import track_llm_call
@@ -453,6 +454,15 @@ def _is_platform_credential(credentials: APIKeyCredentials | None) -> bool:
     return credentials is not None and is_system_credential(credentials.id)
 
 
+def _largest_tool_names(tools: list[dict], model: str, limit: int = 5) -> list[str]:
+    """The names of the tools with the longest schemas, longest first."""
+    sized = sorted(
+        tools, key=lambda t: estimate_token_count_str(t, model=model), reverse=True
+    )
+    names = [(t.get("function") or {}).get("name") or t.get("name") for t in sized]
+    return [str(name) for name in names[:limit] if name]
+
+
 async def _llm_call(
     credentials: APIKeyCredentials | None,
     llm_model: LLMModel,
@@ -504,17 +514,33 @@ async def _llm_call(
         )
     # Tool schemas are billed as input too.
     tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
+    if tools and tool_tokens >= input_limit:
+        # Compression can't shorten tool schemas, so no prompt would fit.
+        raise ToolSchemasOverWindowError(
+            llm_model.metadata.display_name,
+            _largest_tool_names(tools, llm_model.value),
+            tool_tokens,
+            input_limit,
+        )
 
     if compress_prompt_to_fit:
+        target = max(min(context_window // 2, input_limit - tool_tokens), 1)
         # Pass the model so compaction measures in the same corrected token
         # space as the max_tokens sizing below — or Claude-5 prompts pass
         # compaction on raw counts and overflow at serve time.
         result = await compress_context(
             messages=prompt,
-            target_tokens=max(min(context_window // 2, input_limit - tool_tokens), 1),
+            target_tokens=target,
             model=llm_model.value,
             client=None,  # Truncation-only, no LLM summarization
             reserve=0,  # Caller handles response token budget separately
+            # Replayed reasoning items fall outside the target, so the whole
+            # prompt must also come in under the guard below.
+            hard_limit_tokens=input_limit - tool_tokens,
+            # Keep as much of a long prompt as fits: cut messages from the
+            # target down, and the last-resort trim only by what is over.
+            start_cap=target,
+            trim_to_fit=True,
         )
         if result.error:
             logger.warning(
