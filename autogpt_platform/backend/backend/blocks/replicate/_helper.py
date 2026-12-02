@@ -1,11 +1,12 @@
 import asyncio
 import logging
 import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field, SecretStr
-from replicate.client import RetryTransport
 from replicate.helpers import FileOutput
 
 logger = logging.getLogger(__name__)
@@ -17,11 +18,13 @@ _REQUEST_TIMEOUT_SECONDS = 30
 _CANCEL_TIMEOUT_SECONDS = 10
 _POLL_SECONDS = 0.5
 _RUNNING_STATUSES = ("starting", "processing")
-# GET requests (the polls and the model lookup) that meet one of these are
-# sent again, after the wait Retry-After names or a backoff. Creating a
-# prediction is a POST and is never retried: a second one would be billed.
+# GET requests (the polls and the model lookup) that meet one of these, or a
+# connection error, are sent again, after the wait Retry-After names or a
+# backoff. Creating a prediction is a POST and is never retried: a second one
+# would be billed.
 _RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 _RETRY_MAX_ATTEMPTS = 5
+_RETRY_BACKOFF_SECONDS = 0.5
 _RETRY_MAX_WAIT_SECONDS = 30
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -106,7 +109,7 @@ async def run_prediction(
             )
         finally:
             if prediction.get("status") in _RUNNING_STATUSES:
-                await _cancel_in_background(headers, prediction_id)
+                await _send_cancel_shielded(headers, prediction_id)
 
 
 async def _create(
@@ -165,7 +168,7 @@ async def _resolve_latest_version(http: httpx.AsyncClient, model_name: str) -> s
 async def _request_json(
     http: httpx.AsyncClient, method: str, path: str, *, json: dict | None = None
 ) -> dict:
-    response = await http.request(method, f"{REPLICATE_API}{path}", json=json)
+    response = await _send(http, method, path, json=json)
     if response.is_error:
         raise ReplicateAPIError(response.status_code, _error_detail(response))
     try:
@@ -175,6 +178,51 @@ async def _request_json(
     if not isinstance(body, dict):
         raise RuntimeError(f"Unexpected answer from Replicate: {_shorten(repr(body))}")
     return body
+
+
+async def _send(
+    http: httpx.AsyncClient, method: str, path: str, *, json: dict | None = None
+) -> httpx.Response:
+    """Send one request. A GET that meets a connection error or a status in
+    ``_RETRY_STATUS_CODES`` is sent again, up to ``_RETRY_MAX_ATTEMPTS`` times
+    in all. A POST is sent once: a second create would start a second
+    prediction."""
+    url = f"{REPLICATE_API}{path}"
+    retries_left = _RETRY_MAX_ATTEMPTS - 1 if method == "GET" else 0
+    attempt = 1
+    while True:
+        try:
+            response = await http.request(method, url, json=json)
+        except httpx.TransportError:
+            if retries_left < 1:
+                raise
+            wait = _retry_wait(attempt, None)
+        else:
+            if retries_left < 1 or response.status_code not in _RETRY_STATUS_CODES:
+                return response
+            wait = _retry_wait(attempt, response.headers.get("Retry-After"))
+            await response.aclose()
+        logger.debug("Retrying Replicate %s %s in %.1fs", method, path, wait)
+        await asyncio.sleep(wait)
+        attempt += 1
+        retries_left -= 1
+
+
+def _retry_wait(attempt: int, retry_after: str | None) -> float:
+    """Seconds to wait before sending a GET again: what Retry-After names (in
+    seconds or as a date), else a backoff that doubles each attempt. Never
+    more than ``_RETRY_MAX_WAIT_SECONDS``."""
+    wait = _RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1)
+    retry_after = (retry_after or "").strip()
+    if retry_after.isdigit():
+        wait = float(retry_after)
+    elif retry_after:
+        try:
+            until = parsedate_to_datetime(retry_after)
+            wait = (until - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            pass
+    return max(0.0, min(wait, _RETRY_MAX_WAIT_SECONDS))
 
 
 def _error_detail(response: httpx.Response) -> str:
@@ -194,25 +242,9 @@ def _shorten(text: str) -> str:
     return text if len(text) <= limit else f"{text[:limit]}…"
 
 
-class _RetryTransport(RetryTransport):
-    """The SDK's retry, with the wait a numeric Retry-After names capped too."""
-
-    def _calculate_sleep(self, attempts_made, headers) -> float:
-        return min(
-            super()._calculate_sleep(attempts_made, headers), self.max_backoff_wait
-        )
-
-
 def _client(headers: dict[str, str]) -> httpx.AsyncClient:
-    transport = _RetryTransport(
-        _transport(),
-        max_attempts=_RETRY_MAX_ATTEMPTS,
-        max_backoff_wait=_RETRY_MAX_WAIT_SECONDS,
-        backoff_factor=0.5,
-        retry_status_codes=_RETRY_STATUS_CODES,
-    )
     return httpx.AsyncClient(
-        transport=transport, headers=headers, timeout=_REQUEST_TIMEOUT_SECONDS
+        transport=_transport(), headers=headers, timeout=_REQUEST_TIMEOUT_SECONDS
     )
 
 
@@ -224,7 +256,7 @@ def _transport() -> httpx.AsyncBaseTransport:
 _pending_cancels: set[asyncio.Task] = set()
 
 
-async def _cancel_in_background(headers: dict[str, str], prediction_id: str) -> None:
+async def _send_cancel_shielded(headers: dict[str, str], prediction_id: str) -> None:
     """Cancel the prediction. Shielded, so a caller that is cancelled again
     while it waits still sends the request."""
     task = asyncio.ensure_future(_cancel(headers, prediction_id))

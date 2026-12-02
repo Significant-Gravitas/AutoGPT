@@ -2,8 +2,8 @@
 
 For official models Replicate answers a new prediction with
 ``"version": null``, which the replicate SDK 1.x can't parse: the prediction
-started (and was billed) but the block failed. The blocks now call Replicate
-over plain HTTP through ``_helper.run_prediction``. A fake Replicate API,
+started (and was billed) but the block failed. The blocks call Replicate over
+plain HTTP through ``_helper.run_prediction``. A fake Replicate API,
 mounted with an ``httpx.MockTransport`` under the real request code, answers
 like the real one, and each block is run through its ``run``.
 """
@@ -30,6 +30,7 @@ from backend.blocks.replicate._helper import (
 from backend.blocks.replicate.flux_advanced import ReplicateFluxAdvancedModelBlock
 from backend.blocks.replicate.replicate_block import ReplicateModelBlock
 from backend.data.execution import ExecutionContext
+from backend.util.exceptions import BlockInputError
 
 IMAGE_URL = "https://replicate.delivery/xezq/out-0.webp"
 API_KEY = TEST_CREDENTIALS.api_key
@@ -40,7 +41,8 @@ class FakeReplicateAPI:
 
     A new prediction reports ``statuses[0]``; each poll moves one step along
     ``statuses`` (staying on the last). ``poll_errors`` are answered to the
-    first polls, before any status.
+    first polls, before any status: a response is sent, an exception (such
+    as ``httpx.ReadError``) is raised as the transport would.
     """
 
     def __init__(
@@ -50,7 +52,7 @@ class FakeReplicateAPI:
         output: object = (IMAGE_URL,),
         error: str | None = None,
         create_error: httpx.Response | None = None,
-        poll_errors: tuple[httpx.Response, ...] = (),
+        poll_errors: tuple[httpx.Response | Exception, ...] = (),
     ):
         self.statuses = statuses
         self.output = list(output) if isinstance(output, tuple) else output
@@ -93,7 +95,10 @@ class FakeReplicateAPI:
             return httpx.Response(201, json=self._prediction(self.statuses[0], version))
         if request.method == "GET" and path == "/v1/predictions/pred-1":
             if self.poll_errors:
-                return self.poll_errors.pop(0)
+                answer = self.poll_errors.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
             self.polls += 1
             status = self.statuses[min(self.polls, len(self.statuses) - 1)]
             return httpx.Response(200, json=self._prediction(status, None))
@@ -114,6 +119,7 @@ def fake_api(monkeypatch):
         return fake
 
     monkeypatch.setattr(_helper, "_POLL_SECONDS", 0)
+    monkeypatch.setattr(_helper, "_RETRY_BACKOFF_SECONDS", 0)
     return install
 
 
@@ -181,14 +187,20 @@ async def test_error_while_waiting_cancels_the_prediction(fake_api):
 
 
 @pytest.mark.asyncio
-async def test_timeout_while_waiting_cancels_the_prediction(fake_api):
+async def test_stopping_the_wait_cancels_the_prediction(fake_api):
+    """A block timeout or a stopped run cancels the task while it polls."""
     fake = fake_api(statuses=("starting", "processing"))
 
-    with pytest.raises(TimeoutError):
-        async with asyncio.timeout(0.05):
-            await run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(
+            run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
+        )
+        while fake.polls == 0:
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
-    assert fake.polls > 0
     assert fake.cancels == 1
 
 
@@ -207,20 +219,21 @@ async def test_cancel_is_sent_even_if_the_caller_is_cancelled_again(
         await send_cancel(headers, prediction_id)
 
     monkeypatch.setattr(_helper, "_cancel", slow_cancel)
-    task = asyncio.create_task(
-        run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
-    )
-    while fake.polls == 0:
-        await asyncio.sleep(0)
-    task.cancel()
-    await cancel_started.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(
+            run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
+        )
+        while fake.polls == 0:
+            await asyncio.sleep(0)
+        task.cancel()
+        await cancel_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
-    release_cancel.set()
-    while _helper._pending_cancels:
-        await asyncio.sleep(0)
+        release_cancel.set()
+        while _helper._pending_cancels:
+            await asyncio.sleep(0)
     assert fake.cancels == 1
 
 
@@ -256,6 +269,34 @@ async def test_rate_limited_poll_is_retried_after_retry_after(fake_api):
 
     assert prediction.output == [IMAGE_URL]
     assert fake.cancels == 0
+
+
+@pytest.mark.asyncio
+async def test_poll_connection_error_is_retried(fake_api):
+    fake = fake_api(poll_errors=(httpx.ReadError("reset"), httpx.ConnectError("x")))
+
+    prediction = await run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
+
+    assert prediction.output == [IMAGE_URL]
+    assert fake.cancels == 0
+
+
+@pytest.mark.asyncio
+async def test_poll_connection_errors_give_up_and_cancel(fake_api):
+    fake = fake_api(
+        statuses=("starting", "processing"),
+        poll_errors=tuple(
+            httpx.ReadError("reset") for _ in range(_helper._RETRY_MAX_ATTEMPTS)
+        ),
+    )
+
+    with pytest.raises(httpx.ReadError):
+        await run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
+
+    assert fake.requests.count(("GET", "/v1/predictions/pred-1")) == (
+        _helper._RETRY_MAX_ATTEMPTS
+    )
+    assert fake.cancels == 1
 
 
 @pytest.mark.asyncio
@@ -444,9 +485,36 @@ async def test_replicate_model_block_runs_official_model(fake_api):
 
 
 @pytest.mark.asyncio
-async def test_retry_wait_is_capped():
-    async with _helper._client({}) as http:
-        transport = http._transport
-    assert isinstance(transport, _helper._RetryTransport)
-    wait = transport._calculate_sleep(1, httpx.Headers({"Retry-After": "3600"}))
-    assert wait == _helper._RETRY_MAX_WAIT_SECONDS
+async def test_replicate_model_block_maps_rejected_inputs_to_input_error(fake_api):
+    fake_api(
+        create_error=httpx.Response(
+            422, json={"detail": "Input validation failed: prompt is required"}
+        )
+    )
+    block = ReplicateModelBlock()
+
+    with pytest.raises(BlockInputError, match="prompt is required"):
+        await _outputs(
+            block,
+            ReplicateModelBlock.Input(
+                credentials=TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
+                model_name="black-forest-labs/flux-schnell",
+                model_inputs={},
+            ),
+            execution_context=_context(),
+        )
+
+
+@pytest.mark.parametrize(
+    "retry_after, expected",
+    [
+        ("2", 2.0),
+        ("3600", _helper._RETRY_MAX_WAIT_SECONDS),
+        ("Fri, 31 Dec 2999 23:59:59 GMT", _helper._RETRY_MAX_WAIT_SECONDS),
+        ("Thu, 01 Jan 1970 00:00:00 GMT", 0.0),
+        (None, _helper._RETRY_BACKOFF_SECONDS * 4),
+        ("soon", _helper._RETRY_BACKOFF_SECONDS * 4),
+    ],
+)
+def test_retry_wait_follows_retry_after_and_is_capped(retry_after, expected):
+    assert _helper._retry_wait(3, retry_after) == expected
