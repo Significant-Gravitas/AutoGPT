@@ -177,11 +177,12 @@ def _explanation(response: Response, email: str | None) -> str:
     text = body.decode("utf-8", errors="replace")
     try:
         parsed = json.loads(text)
-    except RecursionError:
-        # Too deep to be an error message, and it may be a nested record.
-        return ""
-    except ValueError:
+    except json.JSONDecodeError:
         parsed = None
+    except (ValueError, RecursionError):
+        # JSON Python won't read (too deep, or a huge number) is no error
+        # message, and it may be a record holding what someone typed.
+        return ""
     else:
         text = _reason(parsed)
     return _scrubbed(text, email)

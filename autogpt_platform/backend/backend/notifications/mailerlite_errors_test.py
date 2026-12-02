@@ -141,10 +141,18 @@ async def test_errors_given_as_a_list_are_kept():
 
 
 @pytest.mark.asyncio
-async def test_a_body_too_deeply_nested_to_parse_says_nothing_of_its_contents():
-    record = b'{"role_other": "typed by them"}'
-    body = b"[" * 100_000 + record + b"]" * 100_000
-    message = await _refusal(_refusing(413, body), _write_fields)
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"[" * 100_000 + b'{"role_other": "typed by them"}' + b"]" * 100_000,
+        b'{"data": {"role_other": "typed by them"}, "n": ' + b"9" * 5_000 + b"}",
+    ],
+    ids=["too deep", "huge number"],
+)
+async def test_json_python_will_not_read_says_nothing_of_its_contents(body):
+    client = MagicMock()
+    client.post = AsyncMock(return_value=MagicMock(status=413, content=body))
+    message = await _refusal(client, _write_fields)
 
     assert message.endswith("failed with 413")
 
