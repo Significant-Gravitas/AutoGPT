@@ -375,7 +375,7 @@ def test_more_than_twenty_domains_fails_the_schema_check():
         }
     )
     assert error is not None
-    assert "is too long" in error
+    assert error == "search_domain_filter: must have at most 20 items"
 
 
 @pytest.mark.asyncio
