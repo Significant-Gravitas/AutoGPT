@@ -2,8 +2,6 @@ from enum import Enum
 from typing import Literal
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
-from replicate.helpers import FileOutput
 
 from backend.blocks._base import (
     Block,
@@ -12,6 +10,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.replicate._helper import run_prediction
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     APIKeyCredentials,
@@ -192,24 +191,14 @@ class AIImageGeneratorBlock(Block):
         self, credentials: APIKeyCredentials, model_name: str, input_params: dict
     ):
         try:
-            # Initialize Replicate client
-            client = ReplicateClient(api_token=credentials.api_key.get_secret_value())
+            prediction = await run_prediction(
+                credentials.api_key, model_name, input_params
+            )
+            output = prediction.output
 
-            # Run the model with input parameters
-            output = await client.async_run(model_name, input=input_params, wait=False)
-
-            # Process output
             if isinstance(output, list) and len(output) > 0:
-                if isinstance(output[0], FileOutput):
-                    result_url = output[0].url
-                else:
-                    result_url = output[0]
-            elif isinstance(output, FileOutput):
-                result_url = output.url
-            elif isinstance(output, str):
-                result_url = output
-            else:
-                result_url = None
+                output = output[0]
+            result_url = output if isinstance(output, str) else None
 
             return result_url
 

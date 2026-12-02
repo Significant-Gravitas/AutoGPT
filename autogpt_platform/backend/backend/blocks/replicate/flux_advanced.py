@@ -2,7 +2,6 @@ import os
 from enum import Enum
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
 
 from backend.blocks._base import (
     Block,
@@ -17,7 +16,11 @@ from backend.blocks.replicate._auth import (
     TEST_CREDENTIALS_INPUT,
     ReplicateCredentialsInput,
 )
-from backend.blocks.replicate._helper import ReplicateOutputs, extract_result
+from backend.blocks.replicate._helper import (
+    as_file_outputs,
+    extract_result,
+    run_prediction,
+)
 from backend.data.model import APIKeyCredentials, CredentialsField, SchemaField
 
 
@@ -186,13 +189,10 @@ class ReplicateFluxAdvancedModelBlock(Block):
         output_quality,
         safety_tolerance,
     ):
-        # Initialize Replicate client with the API key
-        client = ReplicateClient(api_token=api_key.get_secret_value())
-
-        # Run the model with additional parameters
-        output: ReplicateOutputs = await client.async_run(  # type: ignore This is because they changed the return type, and didn't update the type hint! It should be overloaded depending on the value of `use_file_output` to `FileOutput | list[FileOutput]` but it's `Any | Iterator[Any]`
-            f"{model_name}",
-            input={
+        prediction = await run_prediction(
+            api_key,
+            model_name,
+            {
                 "prompt": prompt,
                 "seed": seed,
                 "steps": steps,
@@ -203,9 +203,5 @@ class ReplicateFluxAdvancedModelBlock(Block):
                 "output_quality": output_quality,
                 "safety_tolerance": safety_tolerance,
             },
-            wait=False,  # don't arbitrarily return data:octect/stream or sometimes url depending on the model???? what is this api
         )
-
-        result = extract_result(output)
-
-        return result
+        return extract_result(as_file_outputs(prediction.output, api_key))

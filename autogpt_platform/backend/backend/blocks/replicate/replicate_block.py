@@ -2,7 +2,6 @@ import logging
 from typing import Optional
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
 
 from backend.blocks._base import (
     Block,
@@ -19,8 +18,9 @@ from backend.blocks.replicate._auth import (
 )
 from backend.blocks.replicate._helper import (
     ReplicateModelNotRunnableError,
-    create_unpinned_prediction,
+    as_file_outputs,
     extract_result,
+    run_prediction,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
@@ -240,9 +240,10 @@ class ReplicateModelBlock(Block):
         """
         Run the Replicate model. This method can be mocked for testing.
 
-        Uses predictions.async_create + async_wait instead of async_run so
-        we can read ``prediction.metrics.predict_time`` after completion
-        and emit it as ``provider_cost`` for the COST_USD resolver.
+        Waits for the prediction to finish so we can read
+        ``metrics.predict_time`` and emit it as ``provider_cost`` for the
+        COST_USD resolver. A failed or canceled prediction raises before
+        anything is billed.
 
         Args:
             model_ref: The model reference (e.g., "owner/model-name:version")
@@ -252,43 +253,20 @@ class ReplicateModelBlock(Block):
         Returns:
             Model output (same shape as previous async_run path)
         """
-        api_key_str = api_key.get_secret_value()
-        client = ReplicateClient(api_token=api_key_str)
+        model_name, _, version = model_ref.partition(":")
+        prediction = await run_prediction(
+            api_key, model_name, model_inputs, version=version or None
+        )
 
-        # Replicate SDK: version-pinned refs use `version=`; unpinned refs
-        # try `model=` and fall back to the latest version (see _helper).
-        # Matches the `owner/name[:version]` contract above.
-        if ":" in model_ref:
-            model_name, version = model_ref.split(":", 1)
-            prediction = await client.predictions.async_create(
-                version=version, input=model_inputs
-            )
-        else:
-            prediction = await create_unpinned_prediction(
-                client, model_ref, model_inputs
-            )
-
-        await prediction.async_wait()
-
-        # async_wait returns normally on "failed"/"canceled" — only async_run
-        # raises. Without this check we'd bill partial compute time on a
-        # failed run and silently yield empty output.
-        if prediction.status == "failed":
-            raise RuntimeError(
-                f"Replicate prediction failed: {prediction.error or 'unknown error'}"
-            )
-        if prediction.status == "canceled":
-            raise RuntimeError("Replicate prediction was canceled")
-
-        if prediction.metrics and prediction.metrics.get("predict_time"):
-            predict_time = float(prediction.metrics["predict_time"])
+        predict_time = prediction.metrics.get("predict_time")
+        if predict_time:
             self.merge_stats(
                 NodeExecutionStats(
-                    provider_cost=predict_time * _REPLICATE_USD_PER_SEC,
+                    provider_cost=float(predict_time) * _REPLICATE_USD_PER_SEC,
                     provider_cost_type="cost_usd",
                 )
             )
 
         if prediction.output is None:
             raise RuntimeError("Replicate prediction returned no output")
-        return extract_result(prediction.output)
+        return extract_result(as_file_outputs(prediction.output, api_key))
