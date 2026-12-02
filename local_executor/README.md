@@ -178,6 +178,9 @@ Two things hold an update back:
 
 More about updates:
 
+- **What a chat opened stays open.** For an update the app stops its
+  connection and ends, and the new version starts. An app that was opened
+  on this computer for you is left as it is.
 - **What an update is checked against.** The app asks github.com, over
   https, for the newest release's feed (`releases.win-x64.json`). Before
   it fetches anything, the app checks the feed's entry for the package:
@@ -221,7 +224,10 @@ somebody is trying.
 
 **To remove it**, use Windows' own list: Settings, Apps, Installed apps,
 **AutoGPT Local PC**, Uninstall. That stops the app and takes away its
-folder, its Start menu entry and its start-at-login entry. It ends this computer's
+folder, its Start menu entry and its start-at-login entry. (Removal ends
+the app at once where it is running, and with it whatever a chat had
+opened on this computer: choose **Quit** in the menu first to keep those
+open.) It ends this computer's
 sign-in for each AutoGPT address the app was started for: it asks that
 address to end the sign-in, and deletes what this computer keeps of it
 whether or not an answer came. That is your account's one sign-in for

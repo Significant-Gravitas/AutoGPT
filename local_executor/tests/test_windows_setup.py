@@ -1526,7 +1526,7 @@ class _StandInRuns:
 
         self.pid = os.getpid()
         self.control, self.folder = tmp_path / "control", tmp_path / "state"
-        self.control.mkdir()
+        self.control.mkdir(parents=True)
         self.folder.mkdir()
         (self.control / "folder.txt").write_text(str(self.folder), encoding="utf-8")
         self.give({"busy": True})
@@ -1623,6 +1623,41 @@ def test_the_stand_in_daemon_says_of_itself_what_the_app_reads_of_a_daemon(
         {"answer": "no", "quiet": 300.0},
         {"answer": "stops", "quiet": 300.0},
     ]
+
+
+def test_a_stand_in_daemon_leaves_a_program_running_only_where_it_is_told_to(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    """The Windows proof holds an update to this: what the app's daemon
+    started and left is still running once the app has ended."""
+    import os
+    import signal
+    import sys
+
+    from autogpt_local_executor import local_state
+
+    quiet = _StandInRuns(check, tmp_path / "quiet")
+    quiet([])
+    _wait_until(lambda: (quiet.control / "up.txt").is_file(), "it is up")
+    quiet.terminate()
+    assert quiet.wait(30) == 0
+    assert not (quiet.control / check.LEFT_RUNNING).exists()
+
+    told = _StandInRuns(check, tmp_path / "told")
+    (told.control / check.LEAVES_ONE_RUNNING).write_bytes(b"")
+    told([])
+    _wait_until(lambda: (told.control / "up.txt").is_file(), "it is up")
+    left = int((told.control / check.LEFT_RUNNING).read_text(encoding="ascii"))
+    try:
+        told.terminate()
+        assert told.wait(30) == 0
+        assert local_state.process_runs(left), "the program ended with the stand-in"
+        assert check.is_this_python(sys.executable)
+        assert not check.is_this_python("") and not check.is_this_python(sys.executable + "w")
+    finally:
+        os.kill(left, signal.SIGTERM)
+        if sys.platform != "win32":
+            os.waitpid(left, 0)
 
 
 def test_a_stand_in_daemon_that_is_told_to_stop_has_not_said_yes(

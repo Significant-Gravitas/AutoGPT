@@ -84,8 +84,12 @@ one update whose daemon has to say no and then yes: a stand-in program is
 put where the app's `autogpt-shim.exe` is, so that the app starts it as
 its daemon, and it answers the app by the state this script gives it
 (StandIn). Its yes is a daemon's: a last word that says it stopped
-because nothing was using the computer, and names the ask. What the real daemon answers is held by its own tests, which
-run on Windows too; here the real one is asked once, paused, and stops.
+because nothing was using the computer, and names the ask. What the real
+daemon answers is held by its own tests, which run on Windows too; here
+the real one is asked once, paused, and stops. The stand-in also starts a
+program that goes on running and leaves it, as a daemon leaves an app that
+computer use opened for a person: it must still be running once the app
+has ended for the update and the new version is in.
 
 The keychain is stood in for as well, by a file in the check's folder
 (KEYRING): this account's Credential Manager is neither read nor written.
@@ -190,6 +194,13 @@ IDLE_STOP = 79
 SIGN_INS = "sign-ins.json"
 # The option that runs this script as the stand-in for the app's own daemon.
 STAND_IN_OPTION = "--stand-in-daemon"
+# In the stand-in's folder: that it is to start a program and leave it
+# running, and which process that is, once it has.
+LEAVES_ONE_RUNNING = "leaves-one-running"
+LEFT_RUNNING = "left-running.txt"
+# How long such a program runs if nothing ends it: longer than the check
+# needs it, and not for ever on an account the check was stopped on.
+LEFT_RUNS_SECONDS = 900
 # What Velopack's packer puts into a package's folder of the app beside the
 # build's files: its note of the version (MANIFEST), the updater and the
 # starter. Setup puts the last two beside the app's folder, the updater as
@@ -705,6 +716,12 @@ def program_of(pid: int) -> str:
         _kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
+def is_this_python(program: str) -> bool:
+    """Whether `program`, a running process's file, is the Python this
+    script runs with."""
+    return bool(program) and os.path.normcase(program) == os.path.normcase(sys.executable)
+
+
 def visible_windows() -> dict[int, tuple[int, str, str]]:
     """Every window there is to see on this desktop, by its handle: the
     process it belongs to, the kind of window it is and its title."""
@@ -1131,6 +1148,8 @@ def stand_in_daemon(control: Path, pid: int) -> int:
         for name in (STOP_IF_IDLE, NOT_IDLE):
             with contextlib.suppress(OSError):
                 (folder / name).unlink()
+        if (control / LEAVES_ONE_RUNNING).is_file():
+            leave_one_running(control)
         (control / "up.txt").write_text(str(pid), encoding="ascii")
         last_word = state_of(pid, run, phase="stopped", why="stopped")
         while True:
@@ -1158,6 +1177,22 @@ def stand_in_daemon(control: Path, pid: int) -> int:
         if lock is not None:
             let_go_of_the_lock(lock)
     return ends_with
+
+
+def leave_one_running(control: Path) -> int:
+    """Start a program that goes on running, and leave it: what a daemon
+    does with an app that computer use opened for a person. It is this
+    process's child, so it is in whatever the app put its daemon in. Which
+    process it is, is written down in `control` and returned."""
+    left = subprocess.Popen(
+        [sys.executable, "-E", "-s", "-c", f"import time; time.sleep({LEFT_RUNS_SECONDS})"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    (control / LEFT_RUNNING).write_text(str(left.pid), encoding="ascii")
+    return left.pid
 
 
 # The stand-in program: started as the app starts its daemon, it runs this
@@ -1215,6 +1250,7 @@ class StandIn:
         (self.control / "folder.txt").write_text(str(folder), encoding="utf-8")
         self.program = self.control / "stand-in.exe"
         self._the_apps_own = self.control / "the-apps-own.exe"
+        (self.control / LEAVES_ONE_RUNNING).write_bytes(b"")
         self.give(busy=True)
 
     def give(
@@ -1271,6 +1307,25 @@ class StandIn:
 
     def up(self) -> bool:
         return (self.control / "up.txt").is_file()
+
+    def left_running(self) -> int | None:
+        """The process the daemon started and left, if it still runs: one
+        of this Python's, which is what the daemon started."""
+        try:
+            pid = int((self.control / LEFT_RUNNING).read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            return None
+        return pid if is_this_python(program_of(pid)) else None
+
+    def end_what_was_left(self) -> None:
+        pid = self.left_running()
+        if pid is not None:
+            run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                env=dict(os.environ),
+                cwd=self.control,
+                no_window=True,
+            )
 
     def asked(self) -> list[dict[str, Any]]:
         """Each ask the daemon took, with what it answered."""
@@ -1875,6 +1930,11 @@ def check_update_the_daemon_decides(app: App, releases: Releases, scratch: Path)
             until(daemon.up, PATIENCE),
             f"{what}: the app starts the stand-in as its daemon ({daemon.error()!r})",
         )
+        left = daemon.left_running()
+        expect(
+            left is not None,
+            f"{what}: the daemon starts a program and leaves it running ({daemon.error()!r})",
+        )
         expect(
             until(lambda: UPDATE_ENTRY in app.menu(), PATIENCE),
             f"{what}: the menu says an update is ready ({app.menu()})",
@@ -1937,7 +1997,17 @@ def check_update_the_daemon_decides(app: App, releases: Releases, scratch: Path)
             not daemon.in_place(),
             f"{what}: the new version brought its own {NAME}.exe",
         )
+        # The app that held it has ended, and the one the updater started
+        # is another process: Windows ends what a job holds within a
+        # moment of the job's close, so this is long after.
+        expect(
+            left is not None and daemon.left_running() == left,
+            f"{what}: what the daemon had left running is still running after the app "
+            f"ended for the update, as an app opened on this computer for a person is "
+            f"(process {left}: {program_of(left) if left is not None else ''!r})",
+        )
     finally:
+        daemon.end_what_was_left()
         daemon.give(exit=True)
         expect(app.quit(), f"{what}: the app quits when asked ({app.running()})")
         if running.poll() is None:
