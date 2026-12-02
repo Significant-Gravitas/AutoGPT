@@ -201,7 +201,9 @@ platform's own deploy is another workflow and is not held up.
   log, and looks again some hours later. Nobody is shown anything.
 - **A build that needs a fix:** fix it in a pull request to `dev`, whose
   `standalone` jobs run the same build. Once it is merged, attach to the
-  release by hand from the fixed branch (next section). Those downloads
+  release by hand from the fixed branch (next section: once a signing
+  variable is set, that has to be the default branch, so the fix has to
+  be there first). Those downloads
   are built from that branch and not from the release's own commit, and
   still say the release's tag. Where the release has its feed already,
   only the archives come from the fixed branch: the Windows app's files
@@ -211,7 +213,8 @@ platform's own deploy is another workflow and is not held up.
   by then, and the setup card's command installs them. Read the job's
   log. If the build is at fault, take the list off the release, which
   puts the release back to "no downloads yet" for the setup card's
-  command, and attach again from a fixed branch:
+  command, and attach again from a fixed branch (the default branch,
+  once a signing variable is set):
 
   ```bash
   gh release delete-asset autogpt-platform-beta-v<version> autogpt-shim-SHA256SUMS --repo Significant-Gravitas/AutoGPT
@@ -233,6 +236,18 @@ gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT -
 
 - GitHub offers a run by hand only once the workflow file is on the
   default branch (`master`).
+- **Once a signing variable is set** ([Signing](#signing-not-set-up-yet)),
+  start it on the default branch, `--ref master`, and on no other. A run
+  by hand is handed the signing settings only there. On any other
+  branch, `dev` among them, the Windows build stops at the step that
+  makes Setup and says to start the run on the default branch, and the
+  run attaches nothing, the five archives included. Its Setup, package
+  and feed would have gone onto the release unsigned, and once a feed is
+  on a release every later run keeps the three files it finds there
+  ([A second run for a release](#a-second-run-for-a-release)). So a fix
+  has to be on the default branch before the run that needs it. With no
+  signing variable set, which is how things are, a run from `dev` is
+  built and attached unsigned, as every build is.
 - The tag has to be a platform release's (`autogpt-platform-...`), and
   the release has to be published already. The workflow makes no
   release and no tag.
@@ -372,8 +387,11 @@ what is then on the computer to the build in two steps:
 - every file of the package is the build's, byte for byte as the `.zip`
   holds it. Where the pack step was told how to sign
   ([Signing](#signing-not-set-up-yet)), that leaves out the programs and
-  libraries the packer signs, which are no longer the `.zip`'s bytes: each
-  of those must carry a signature Windows calls valid, and so must Setup.
+  libraries the packer signed, which are no longer the `.zip`'s bytes: each
+  of those must carry a signature Windows calls valid, by the signer that
+  is expected, and so must Setup. A program that carried a valid signature
+  in the build already (cua-driver's) is not among them, and is still the
+  `.zip`'s byte for byte.
 
 It reads and answers the first start's dialog, and has five looks for an
 update fail quietly. It then updates the app from folders laid out as
@@ -388,12 +406,23 @@ releases are:
 - held back while another program of the app is open from the install,
   which is left running;
 - left waiting at a start while a daemon runs that the app did not start;
-- and put in place at the next start.
+- put in place at the next start;
+- held back while the app is looking for a newer version, at an address
+  of the check's that takes the connection and never answers: nothing is
+  handed over and nothing is stopped, and about a minute after the look
+  ends the version goes in;
+- and held back while the first start's dialog is up, for a version that
+  was fetched meanwhile, then put in place once the dialog is answered.
+  That first start is made one by the app's start for an install's
+  moment, run with the app's log held open by another program: it leaves
+  its note all the same.
 
 It gives the removal's start by its name alone, which removes nothing,
 and then removes the app through Windows' own command, with the config
 file that named its address deleted first: the sign-in is still revoked
-and deleted from the keychain. No console window may appear at any point,
+and deleted from the keychain. The state folders of the two addresses
+the app was started for go with it, and the one a daemon for a third
+address keeps its pause in is left. No console window may appear at any point,
 and no window of the app's or of Velopack's but the first start's dialog:
 the check looks at the desktop twenty times a second, all the while.
 
@@ -470,30 +499,59 @@ has all of it).
   that needs a sign-in step in the job needs that step added to the
   workflow as well.
 
+  Every build is told one more thing: whether any of the three is set,
+  as `true` or `false`, and nothing of what one holds. A build for a
+  release that is told `true` and was handed no settings is a run by hand
+  on a branch that is not the default one. It stops at the step that
+  makes Setup, before anything is made, and says to start the run on the
+  default branch
+  ([Attaching to a release by hand](#attaching-to-a-release-by-hand)):
+  the release would otherwise get an unsigned Setup, package and feed,
+  which every later run keeps. A build for no release is never signed and
+  never stopped for it.
+
   With a setting made, the check of Setup changes with it, by itself. The
   pack step writes down which of the packer's signing options it was
   given (their names, in `build/windows-setup/signing-options.json`, and
-  never what a setting holds), and the check reads that. It then holds
-  every `.exe`, `.dll` and `.node` of the package, the updater and the
-  starter among them, and Setup itself, to a signature Windows calls
-  valid, where without a setting it holds them to the build's bytes. Every
-  other file is still the build's byte for byte, and what Setup installs
-  is the package's byte for byte either way. So a signature the build
-  machine does not accept (a certificate made for a trial, a root it does
-  not have) stops the release there. The later versions the check makes
-  to update to are never signed.
+  never what a setting holds), and the check reads that. It then sorts
+  every `.exe`, `.dll` and `.node` of the package into two groups, by
+  what Windows says of the file in the build, before the packer had it:
+
+  - One that carried a valid signature there (cua-driver's programs) is
+    one the packer leaves alone. It is still the build's byte for byte.
+  - Every other one, the updater and the starter that Velopack adds among
+    them, is one the packer signed. It must carry a signature Windows
+    calls valid, made by the signer that is expected, and so must Setup.
+
+  The signer that is expected is Setup's own, so that everything the
+  packer signed is signed by one certificate. A fourth variable,
+  `LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT`, names it outright: the
+  thumbprint of the certificate, 40 hex digits as Windows shows it, which
+  is no secret (anyone can read it off a signed file) and signs nothing.
+  Where it is set, Setup and every file the packer signed must be signed
+  with that certificate; set it when the signing settings are. One that
+  is not a thumbprint stops the check. The check also holds how many files
+  are in each group to what is known of a build: the app's two programs,
+  the updater and the starter are the packer's to sign, and the driver's
+  program carried its maker's signature already.
+
+  Every other file is still the build's byte for byte, and what Setup
+  installs is the package's byte for byte either way. So a signature the
+  build machine does not accept (a certificate made for a trial, a root
+  it does not have), or one by another signer, stops the release there.
+  The later versions the check makes to update to are never signed.
 
   That part of the check has never been run: there is no certificate.
   Tests hold it with stand-ins for the files and for Windows' answers. At
   every build Windows is asked about two programs of the build, cua-driver's,
   which carries its maker's signature, and the tray program, which
   carries none, so the question and the reading of its answer are run for
-  real. The first release with a setting made is the first time the rest
-  is.
+  real: whether each signature is valid, and who signed. The first release
+  with a setting made is the first time the rest is.
 
   That condition is a line of the workflow, and a pull request made from
   a branch of this repository runs its own copy of the workflow, which it
-  can change. So before any of the three is set, the signing identity
+  can change. So before any of the three signing settings is set, the signing identity
   needs a gate that is not in the workflow file: an environment that only
   the default branch and release tags may use, or a signing service that
   checks the run's branch and event itself. The variables are for

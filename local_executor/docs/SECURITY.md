@@ -306,7 +306,12 @@ released and unchanged. What that means for trust:
   testing. Whoever can write this account's config file or environment
   can point the app at a feed of their own, and so replace the app: as
   they can by replacing the app's files, which the same account owns. An
-  address must be https.
+  address must start with `https://`. Anything else that begins as an
+  address does (a scheme and a colon, with two slashes, one or none:
+  `http:/host/feed/`, `https:host/`) is refused as a setting, and so is a
+  value with a control character in it: what is not an https address is
+  handed to Velopack as a folder, and Velopack would fetch from any of
+  those as from an address. A single letter before the colon is a drive.
 - **Removing the app** ends the sign-in for each AutoGPT address the app
   was started for: it reads what the keychain holds for that address,
   asks the address to revoke it, within 25 seconds for all of them, and

@@ -212,10 +212,12 @@ program there to start.
 
 For testing, the `update_source` setting (`AUTOGPT_SHIM_UPDATE_SOURCE`, or
 `update_source` in the config file) names another place to look: a
-folder, or an https address, that holds a `releases.win-x64.json` and the
-package it names. A build made for no release looks nowhere unless that
-setting says where, so that a release never replaces a build somebody is
-trying.
+folder, or an address that starts with `https://`, that holds a
+`releases.win-x64.json` and the package it names. Any other address is
+refused, `http:` with one slash or none after it too; a drive letter
+(`C:\feed`) is a folder. A build made for no release looks nowhere unless
+that setting says where, so that a release never replaces a build
+somebody is trying.
 
 **To remove it**, use Windows' own list: Settings, Apps, Installed apps,
 **AutoGPT Local PC**, Uninstall. That stops the app and takes away its
@@ -230,7 +232,9 @@ where each sign-in is kept when it started. (With no network no answer
 comes, and AutoGPT goes on accepting that sign-in until it runs out:
 choose **Sign out** in the menu first to be sure.) It also clears what
 the app kept for itself, such as whether it was paused and whether
-computer use was on.
+computer use was on, for each address it was started for. What an
+`autogpt-shim` that runs from somewhere else keeps for another address
+(its pause, say) is not the app's, and stays.
 
 Removing the app doesn't stop an `autogpt-shim` that runs from somewhere
 else (one the command or pipx installed). If such a one is refreshing its
