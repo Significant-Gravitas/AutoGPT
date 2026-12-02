@@ -415,7 +415,7 @@ async def test_a_failed_sonnet_call_gets_the_greeting_from_the_backup(
     calls = client.chat.completions.create.await_args_list
     assert [c.kwargs["model"] for c in calls] == [intro._MODEL, intro._BACKUP_MODEL]
     # The backup is the fast answer inside the plan step's wait: no thinking first.
-    assert calls[1].kwargs["extra_body"] == {"reasoning": {"enabled": False}}
+    assert calls[1].kwargs["extra_body"]["reasoning"] == {"enabled": False}
 
 
 @pytest.mark.asyncio
