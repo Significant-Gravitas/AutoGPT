@@ -402,6 +402,13 @@ function startFailsWith(
   );
 }
 
+// Whether *first* comes before *second* in the page.
+function precedes(first: Node, second: Node) {
+  return Boolean(
+    first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+}
+
 async function sendAnswer(text: string) {
   const user = userEvent.setup();
   const input = await screen.findByPlaceholderText("Type your answer…");
@@ -1439,7 +1446,9 @@ describe("onboarding interview: starting over", () => {
 
     await user.click(await screen.findByRole("button", { name: "Start over" }));
     const ways = screen.getByRole("group", { name: "Start over" });
-    expect(ways.textContent).toContain("This replaces what you told Otto.");
+    expect(ways.textContent).toContain(
+      "Your plan is rebuilt from the new conversation.",
+    );
     expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
     // No call is on offer while voice is off for the person.
     expect(screen.queryByRole("button", { name: "Call again" })).toBeNull();
@@ -1467,7 +1476,7 @@ describe("onboarding interview: starting over", () => {
     await user.click(await screen.findByRole("button", { name: "Start over" }));
     expect(
       screen.getByRole("group", { name: "Start over" }).textContent,
-    ).not.toContain("This replaces what you told Otto.");
+    ).not.toContain("Your plan is rebuilt from the new conversation.");
   });
 
   it("opens a fresh typed interview from Type instead, asking the server to start over", async () => {
@@ -1843,6 +1852,46 @@ describe("onboarding interview: the meter on a phone", () => {
     ).toBeNull();
   });
 
+  it("styles I'm done as the primary button once all five topics are covered", async () => {
+    opensOnAPhone({ topics: ["work"] });
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run a bakery.");
+    const partly = await screen.findByRole("button", { name: "I'm done" });
+    expect(partly.className).not.toContain("bg-action");
+
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: { topics: ["work", "team", "week", "first_task", "tools"] },
+      }),
+    );
+    await sendAnswer("And that's everything.");
+
+    const meter = await screen.findByRole("group", {
+      name: "5 of 5 topics covered",
+    });
+    const done = within(meter).getByRole("button", { name: "I'm done" });
+    expect(done.className).toContain("bg-action");
+  });
+
+  it("shows no message footer in the typed interview: no time, copy, feedback or read aloud", async () => {
+    opensOnAPhone({ topics: ["work"] });
+
+    render(<OnboardingPage />);
+    await sendAnswer("I run a bakery.");
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    await within(chat).findByText("Nice. Where does your week go?");
+
+    expect(within(chat).queryByTestId("turn-end-line")).toBeNull();
+    expect(within(chat).queryByRole("button", { name: /copy/i })).toBeNull();
+    expect(
+      within(chat).queryByRole("button", { name: /good response|helpful/i }),
+    ).toBeNull();
+    expect(
+      within(chat).queryByRole("button", { name: /read aloud/i }),
+    ).toBeNull();
+  });
+
   it("hides the step's heading on a phone once the typed chat shows, keeping it for screen readers", async () => {
     opensOnAPhone(null);
 
@@ -2014,7 +2063,12 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     const chat = screen.getByRole("region", { name: "Interview with Otto" });
     expect(chat.contains(panel)).toBe(false);
     expect(within(panel).getByText("What Otto has heard so far")).toBeDefined();
-    expect(within(panel).getAllByText("Not yet")).toHaveLength(5);
+    // Each empty row shows only its label; "Not yet" is for screen readers.
+    const empty = within(panel).getAllByText("Not yet");
+    expect(empty).toHaveLength(5);
+    empty.forEach((line) =>
+      expect(line.closest("dd")?.className).toContain("sr-only"),
+    );
     expect(
       within(panel)
         .getAllByRole("term")
@@ -2103,12 +2157,12 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     await user.click(
       await screen.findByRole("button", { name: "Add your tools" }),
     );
-    expect(screen.getByText("Enter to keep · Esc to undo")).toBeDefined();
+    expect(screen.queryByText(/Enter to keep/)).toBeNull();
     await user.type(
       screen.getByRole("textbox", { name: "Your tools" }),
       "QuickBooks{Enter}",
     );
-    expect(screen.queryByText("Enter to keep · Esc to undo")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
@@ -2124,6 +2178,57 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
         },
       },
     ]);
+  });
+
+  it("edits a row with Save and Cancel under a 16 px field, marking a saved change Updated", async () => {
+    closesBeside(CLOSING_DETAILS);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Edit your work" }),
+    );
+    const work = screen.getByRole("textbox", { name: "Your work" });
+    expect(work.className).toContain("text-body-lg");
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
+    expect(precedes(work, save)).toBe(true);
+    await user.clear(work);
+    await user.type(work, "Juniper Prints");
+
+    await user.click(save);
+
+    expect(screen.queryByRole("textbox", { name: "Your work" })).toBeNull();
+    expect(screen.getByText("Juniper Prints")).toBeDefined();
+    const panel = screen.getByRole("region", { name: "Your profile" });
+    expect(within(panel).getAllByText("Updated")).toHaveLength(1);
+    expect(within(panel).queryByText("Saved")).toBeNull();
+    expect(
+      within(panel).getByText("Updated").closest("dt")?.textContent,
+    ).toContain("Your work");
+    expect(document.activeElement).toBe(
+      within(panel).getByRole("button", { name: "Edit your work" }),
+    );
+  });
+
+  it("puts a row back on Cancel, with no Updated mark", async () => {
+    closesBeside(CLOSING_DETAILS);
+    const user = userEvent.setup();
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await user.click(
+      await screen.findByRole("button", { name: "Edit your work" }),
+    );
+    const work = screen.getByRole("textbox", { name: "Your work" });
+    await user.clear(work);
+    await user.type(work, "Something else");
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.getByText("Juniper Print Shop")).toBeDefined();
+    expect(screen.queryByText("Updated")).toBeNull();
   });
 
   it("puts a row back on Escape and sends nothing for it", async () => {

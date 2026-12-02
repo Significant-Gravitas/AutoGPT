@@ -3,6 +3,7 @@
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
 import { InterviewSurfaceContext } from "@/app/(platform)/copilot/components/ChatMessagesContainer/InterviewSurfaceContext";
+import { MessageFootersContext } from "@/app/(platform)/copilot/components/ChatMessagesContainer/MessageFootersContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
@@ -12,7 +13,12 @@ import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../helpers";
 import { CoverageMeter } from "./Endings/components/CoverageMeter";
 import { type EndingData, InterviewEnding } from "./Endings/InterviewEnding";
-import { type EndingArm, type ProfileEdits } from "./Endings/helpers";
+import {
+  coveredCount,
+  type EndingArm,
+  METER_TOPICS,
+  type ProfileEdits,
+} from "./Endings/helpers";
 
 type ChatProps = React.ComponentProps<typeof ChatMessagesContainer>;
 
@@ -72,11 +78,18 @@ export function InterviewChat({
 }: Props) {
   const isMeter = ending.arm === "06-coverage-ring";
   const covered = ending.data.details?.topics ?? [];
+  // Everything is covered: finishing is the way on, so it leads.
+  const isAllCovered =
+    isMeter && !isOver && coveredCount(covered) === METER_TOPICS.length;
+  const isMeterLink = isMeter && !isAllCovered;
   const finishButton = canFinishEarly && (
     <Button
-      variant={isMeter ? "link" : "secondary"}
-      size={isMeter ? "inline-xs" : "small"}
-      className={cn(isMeter && "min-h-11 min-w-11 shrink-0 justify-end")}
+      variant={isAllCovered ? "primary" : isMeterLink ? "link" : "secondary"}
+      size={isMeterLink ? "inline-xs" : "small"}
+      className={cn(
+        isMeterLink && "min-h-11 min-w-11 shrink-0 justify-end",
+        isAllCovered && "shrink-0",
+      )}
       loading={isLeaving}
       disabled={isLeaving}
       onClick={() => void onFinish()}
@@ -96,19 +109,23 @@ export function InterviewChat({
       >
         <div className="flex min-h-0 flex-1 flex-col">
           <InterviewSurfaceContext value={true}>
-            <ChatMessagesContainer
-              messages={messages}
-              status={status}
-              error={error}
-              isLoading={isHydrating}
-              sessionID={sessionId}
-              queuedMessages={queuedMessages}
-              isTurnSettling={isTurnSettling}
-              variant="compact"
-              // The step's heading names Otto; a chip floating over the top
-              // of a card this small would cover the transcript's first line.
-              showThreadHeader={false}
-            />
+            {/* The interview is no chat of its own: no message shows its
+                time, copy, feedback or read-aloud footer. */}
+            <MessageFootersContext value={false}>
+              <ChatMessagesContainer
+                messages={messages}
+                status={status}
+                error={error}
+                isLoading={isHydrating}
+                sessionID={sessionId}
+                queuedMessages={queuedMessages}
+                isTurnSettling={isTurnSettling}
+                variant="compact"
+                // The step's heading names Otto; a chip floating over the top
+                // of a card this small would cover the transcript's first line.
+                showThreadHeader={false}
+              />
+            </MessageFootersContext>
           </InterviewSurfaceContext>
         </div>
         <div className="flex shrink-0 flex-col gap-2 border-t border-separator px-3 py-3">

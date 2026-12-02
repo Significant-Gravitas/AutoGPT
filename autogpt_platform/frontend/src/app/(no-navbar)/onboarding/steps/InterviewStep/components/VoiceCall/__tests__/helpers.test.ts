@@ -5,6 +5,7 @@ import {
   answerOf,
   callStartFailureCopy,
   callStartFailureOf,
+  callWaitLabel,
   callStatusCopy,
   finishingOf,
   ENDING_POLL_MS,
@@ -21,7 +22,6 @@ import {
   roomPassOf,
   secondsBetween,
   timeLeftCopy,
-  turnsLeftCopy,
   voiceFinishOutcome,
   withCaption,
 } from "../helpers";
@@ -492,12 +492,9 @@ describe("the call's copy", () => {
     expect(secondsBetween(5_000, 1_000)).toBe(0);
   });
 
-  it("counts the time and the turns left", () => {
+  it("counts the time left", () => {
     expect(timeLeftCopy(299_400)).toBe("4:59 left");
     expect(timeLeftCopy(-5_000)).toBe("0:00 left");
-    expect(turnsLeftCopy(2)).toBe("2 turns left");
-    expect(turnsLeftCopy(1)).toBe("1 turn left");
-    expect(turnsLeftCopy(0)).toBe("Wrapping up");
   });
 
   it("explains a call that could not start, and when another can", () => {
@@ -509,14 +506,10 @@ describe("the call's copy", () => {
           heldBy: null,
         }),
       ),
-    ).toBe(
-      "You've made a few calls already. You can call again in an hour, or type instead.",
-    );
+    ).toBe("You can call Otto again in an hour. Typing works right now.");
     expect(
       callStartFailureCopy({ kind: "busy", retryAfterSeconds: null }),
-    ).toBe(
-      "You've made a few calls already. You can call again a little later, or type instead.",
-    );
+    ).toBe("You can call Otto again a little later. Typing works right now.");
     expect(
       callStartFailureCopy(
         callStartFailureOf({
@@ -638,5 +631,14 @@ describe("the call's room", () => {
       "failed",
     );
     expect(roomJoinFailureOf(null)).toBe("failed");
+  });
+});
+
+describe("the call button while calls wait", () => {
+  it("names the wait in whole minutes, then hours", () => {
+    expect(callWaitLabel(10)).toBe("Call in 1 min");
+    expect(callWaitLabel(400)).toBe("Call in 7 min");
+    expect(callWaitLabel(3_540)).toBe("Call in 59 min");
+    expect(callWaitLabel(3_660)).toBe("Call in 2 hr");
   });
 });

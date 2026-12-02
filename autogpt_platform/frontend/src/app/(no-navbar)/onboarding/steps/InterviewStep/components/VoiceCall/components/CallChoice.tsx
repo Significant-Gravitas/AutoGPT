@@ -5,8 +5,9 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Call02Icon, KeyboardIcon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import { PrivacyNote } from "../../../../BrainDumpStep/components/PrivacyNote";
-import { type CallStartFailure, callStartFailureCopy } from "../helpers";
+import type { CallStartFailure } from "../helpers";
 import { CallAura } from "./CallAura";
+import { useCallChoice } from "./useCallChoice";
 
 interface Props {
   // The microphone check, in place of the choice's buttons while it runs.
@@ -22,6 +23,8 @@ export function CallChoice({
   onTalk,
   onTypeInstead,
 }: Props) {
+  const { waitLabel, prefersTyping, waitMessage, error } =
+    useCallChoice(failure);
   return (
     <div className="flex w-full flex-col items-center gap-5">
       <CallAura levels={null} isActive={false} />
@@ -31,15 +34,16 @@ export function CallChoice({
       {check ?? (
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Button
-            variant="primary"
+            variant={prefersTyping ? "secondary" : "primary"}
             size="large"
             leadingIcon={Call02Icon}
+            disabled={waitLabel !== null}
             onClick={onTalk}
           >
-            Talk to Otto
+            {waitLabel ?? "Talk to Otto"}
           </Button>
           <Button
-            variant="secondary"
+            variant={prefersTyping ? "primary" : "secondary"}
             size="large"
             leadingIcon={KeyboardIcon}
             onClick={onTypeInstead}
@@ -48,7 +52,18 @@ export function CallChoice({
           </Button>
         </div>
       )}
-      {failure && (
+      {waitMessage && (
+        <Text
+          variant="small"
+          tone="secondary"
+          role="status"
+          align="center"
+          className="max-w-md"
+        >
+          {waitMessage}
+        </Text>
+      )}
+      {error && (
         <Text
           variant="small"
           tone="error"
@@ -56,7 +71,7 @@ export function CallChoice({
           align="center"
           className="max-w-md"
         >
-          {callStartFailureCopy(failure)}
+          {error}
         </Text>
       )}
       <PrivacyNote />

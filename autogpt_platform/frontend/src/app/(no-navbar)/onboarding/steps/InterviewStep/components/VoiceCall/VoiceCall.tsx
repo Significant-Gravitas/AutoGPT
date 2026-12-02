@@ -24,7 +24,6 @@ import {
   isReturnedEnding,
   isOnCallPhase,
   isSettledEnding,
-  turnsLeftCopy,
 } from "./helpers";
 import type { VoiceCallState } from "./useVoiceCall";
 
@@ -138,15 +137,10 @@ export function VoiceCall({ call, progress }: Props) {
           </Text>
         )}
 
-        {isOnCall && call.timeLeft && call.turnsLeft !== null && (
-          <div className="flex items-center gap-4">
-            <Text variant="small" tone="muted" tabular>
-              {call.timeLeft}
-            </Text>
-            <Text variant="small" tone="muted">
-              {turnsLeftCopy(call.turnsLeft)}
-            </Text>
-          </div>
+        {isOnCall && call.timeLeft && (
+          <Text variant="small" tone="muted" tabular>
+            {call.timeLeft}
+          </Text>
         )}
 
         {/* Once the call has ended, what comes next leads, above the words. */}

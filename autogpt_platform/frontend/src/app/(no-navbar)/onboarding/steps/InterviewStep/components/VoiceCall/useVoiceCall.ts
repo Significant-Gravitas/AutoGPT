@@ -192,7 +192,6 @@ export function useVoiceCall(args: Args) {
   const [captions, setCaptions] = useState<CaptionLine[]>([]);
   const [endsAt, setEndsAt] = useState<number | null>(null);
   const [now, setNow] = useState(0);
-  const [turnsLeft, setTurnsLeft] = useState<number | null>(null);
   const [resumedAt, setResumedAt] = useState<number | null>(null);
   const [isWrappingUp, setIsWrappingUp] = useState(false);
   const [isHalfDuplex, setIsHalfDuplex] = useState(false);
@@ -699,7 +698,6 @@ export function useVoiceCall(args: Args) {
     keepTicket(call);
     setNow(startedAt);
     setEndsAt(startedAt + caps.max_call_s * 1000);
-    setTurnsLeft(caps.max_agent_turns);
     setPhase("live");
     const marks = call.marks;
     if (marks && marks.ready === null) {
@@ -729,7 +727,6 @@ export function useVoiceCall(args: Args) {
       call.turnsLeft = left;
       keepTicket(call);
     }
-    setTurnsLeft(left);
   }
 
   function onResumed(gapS: number) {
@@ -1457,7 +1454,6 @@ export function useVoiceCall(args: Args) {
     conn.shownCallId = kept.callId;
     setNow(Date.now());
     setEndsAt(kept.startedAt + kept.caps.max_call_s * 1000);
-    setTurnsLeft(kept.turnsLeft);
     // The socket resumes the call while the browser gets back into its room.
     openDropWindow(rejoined);
     openSocket({ type: "resume", ticket: kept.ticket });
@@ -1534,7 +1530,6 @@ export function useVoiceCall(args: Args) {
   function resetView() {
     setCaptions([]);
     setEndsAt(null);
-    setTurnsLeft(null);
     setResumedAt(null);
     callRoom.clearReconnecting();
     setIsWrappingUp(false);
@@ -1605,7 +1600,6 @@ export function useVoiceCall(args: Args) {
     phase,
     captions,
     timeLeft: endsAt !== null ? timeLeftCopy(endsAt - now) : null,
-    turnsLeft,
     isWrappingUp,
     // Otto's voice reaches the microphone, so the relay stops listening while
     // he speaks, for the rest of the call.

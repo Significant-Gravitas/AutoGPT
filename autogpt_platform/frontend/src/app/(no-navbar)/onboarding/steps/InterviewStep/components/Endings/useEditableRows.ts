@@ -3,9 +3,9 @@ import { type KeyboardEvent, useState } from "react";
 import { flushSync } from "react-dom";
 import { type ProfileRow, rowActionId } from "./helpers";
 
-// A profile's rows as the person puts them right, one at a time: Enter keeps
-// a change and Escape puts the row back as it was. Either one hands focus
-// back to the row's own button.
+// A profile's rows as the person puts them right, one at a time: Save or
+// Enter keeps a change, and Cancel or Escape puts the row back as it was.
+// Each hands focus back to the row's own button.
 export function useEditableRows(rows: ProfileRow[]) {
   const [edited, setEdited] = useState(rows);
   const [editing, setEditing] = useState<number | null>(null);
@@ -30,20 +30,36 @@ export function useEditableRows(rows: ProfileRow[]) {
     if (key) document.getElementById(rowActionId(key))?.focus();
   }
 
+  function save(index: number) {
+    finishEditing(index);
+  }
+
+  function cancel(index: number) {
+    if (before !== null) change(index, before);
+    finishEditing(index);
+  }
+
   function handleKeyDown(
     index: number,
     event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
   ) {
     if (isKey(event, "Enter")) {
       event.preventDefault();
-      finishEditing(index);
+      save(index);
       return;
     }
     if (isKey(event, "Escape")) {
       event.preventDefault();
-      if (before !== null) change(index, before);
-      finishEditing(index);
+      cancel(index);
     }
+  }
+
+  // The row differs from what the card opened with, and is not being edited.
+  function isUpdated(index: number) {
+    return (
+      editing !== index &&
+      (edited[index]?.value ?? "").trim() !== (rows[index]?.value ?? "").trim()
+    );
   }
 
   return {
@@ -51,6 +67,9 @@ export function useEditableRows(rows: ProfileRow[]) {
     editing,
     change,
     edit,
+    save,
+    cancel,
+    isUpdated,
     handleKeyDown,
     stopEditing: () => setEditing(null),
   };

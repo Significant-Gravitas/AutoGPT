@@ -66,6 +66,9 @@ interface Surface {
   plainText?: boolean;
   /** Cards this surface leaves out on purpose: nothing of theirs shows. */
   hidesCard?: (type: string) => boolean;
+  /** The surface leaves every message's footer off on purpose: the turn's
+   *  time and work line, and its buttons. */
+  hidesFooters?: boolean;
 }
 
 const MAIN: Surface = {
@@ -176,6 +179,7 @@ const OTHER_SURFACES: Surface[] = [
     name: "onboarding interview",
     host: "app/(no-navbar)/onboarding/steps/InterviewStep/components/InterviewChat.tsx",
     plainText: true,
+    hidesFooters: true,
     // An interview shows question cards, and no other tool call.
     hidesCard: (type) =>
       type.startsWith("tool-") && type !== "tool-ask_question",
@@ -238,7 +242,7 @@ const KEPT_ATTRIBUTES = new Set([
 /** What the reader gets from the thread: its elements, text, roles and
  *  controls, without styling or generated ids — a compact panel is allowed
  *  to look smaller, not to render something else. */
-function threadSignature(onlyCardRow = false): string {
+function threadSignature(onlyCardRow = false, withoutFooters = false): string {
   const logs = document.body.querySelectorAll('[role="log"]');
   expect(logs.length).toBe(1);
   const scope = onlyCardRow
@@ -246,6 +250,11 @@ function threadSignature(onlyCardRow = false): string {
     : logs[0];
   expect(scope).not.toBeNull();
   const clone = scope!.cloneNode(true) as Element;
+  if (withoutFooters) {
+    clone
+      .querySelectorAll('[data-testid="turn-end-line"]')
+      .forEach((footer) => footer.remove());
+  }
   for (const element of [clone, ...clone.querySelectorAll("*")]) {
     for (const attribute of [...element.attributes]) {
       if (!KEPT_ATTRIBUTES.has(attribute.name))
@@ -340,6 +349,7 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
       await settle();
       const expected = threadSignature();
       const expectedCardRow = threadSignature(true);
+      const expectedCardRowWithoutFooters = threadSignature(true, true);
       expect(
         document.body.querySelector('[role="log"]')?.textContent,
       ).toContain(fixture.marker);
@@ -374,7 +384,13 @@ describe("chat surface parity", { timeout: 30_000 }, () => {
         expect(
           threadSignature(surface.plainText),
           `${type} in the ${surface.name}`,
-        ).toBe(surface.plainText ? expectedCardRow : expected);
+        ).toBe(
+          surface.plainText
+            ? surface.hidesFooters
+              ? expectedCardRowWithoutFooters
+              : expectedCardRow
+            : expected,
+        );
         cleanup();
       }
     },

@@ -4,7 +4,6 @@ import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/atoms/Button/Button";
-import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   type ProfileEdits,
@@ -13,6 +12,8 @@ import {
   rowActionId,
 } from "../helpers";
 import { useEditableRows } from "../useEditableRows";
+import { RowEditor } from "./RowEditor";
+import { UpdatedMark } from "./UpdatedMark";
 import { StickyFooter } from "./StickyFooter";
 
 interface Props {
@@ -31,8 +32,17 @@ export function ProfileCardEnding({
   isLeaving = false,
   onConfirm,
 }: Props) {
-  const { edited, editing, change, edit, handleKeyDown, stopEditing } =
-    useEditableRows(rows);
+  const {
+    edited,
+    editing,
+    change,
+    edit,
+    save,
+    cancel,
+    isUpdated,
+    handleKeyDown,
+    stopEditing,
+  } = useEditableRows(rows);
 
   return (
     <section
@@ -48,23 +58,23 @@ export function ProfileCardEnding({
       <dl className="flex flex-col gap-3">
         {edited.map((row, index) => (
           <div key={row.key} className="flex flex-col gap-1">
-            <dt>
+            <dt className="flex items-center gap-2">
               <Text variant="small" tone="muted">
                 {row.label}
               </Text>
+              {isUpdated(index) && <UpdatedMark />}
             </dt>
             <dd className="flex items-start justify-between gap-2">
               {editing === index ? (
-                <Input
+                <RowEditor
                   id={`profile-${row.key}`}
                   label={row.label}
-                  hideLabel
-                  size="small"
                   value={row.value}
-                  autoFocus
-                  onChange={(event) => change(index, event.target.value)}
+                  onChange={(value) => change(index, value)}
                   onKeyDown={(event) => handleKeyDown(index, event)}
                   onBlur={stopEditing}
+                  onSave={() => save(index)}
+                  onCancel={() => cancel(index)}
                 />
               ) : (
                 <Text variant="body" weight="medium">

@@ -69,7 +69,7 @@ export function StartOver({
       {refused}
       {hasKept && (
         <Text variant="small" tone="muted" align="center">
-          This replaces what you told Otto.
+          Your plan is rebuilt from the new conversation.
         </Text>
       )}
       <div className="flex flex-wrap items-center justify-center gap-2">

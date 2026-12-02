@@ -12,6 +12,11 @@ interface Props {
   // In place of the value, while it is edited.
   field?: ReactNode;
   action?: ReactNode;
+  // Beside the label: the row was changed on the card.
+  mark?: ReactNode;
+  // An empty row shows only its label, saying "Not yet" to screen readers
+  // alone.
+  isEmptyQuiet?: boolean;
 }
 
 // One of the panel's five slots: its label, and its value or "Not yet".
@@ -20,6 +25,8 @@ export function SlotRow({
   isChanged = false,
   field = null,
   action = null,
+  mark = null,
+  isEmptyQuiet = false,
 }: Props) {
   return (
     <div
@@ -29,12 +36,18 @@ export function SlotRow({
         isChanged ? "border-brand" : "border-transparent",
       )}
     >
-      <dt>
+      <dt className="flex items-center gap-2">
         <Text variant="small" tone="muted">
           {slot.label}
         </Text>
+        {mark}
       </dt>
-      <dd className="flex items-start justify-between gap-2">
+      <dd
+        className={cn(
+          "flex items-start justify-between gap-2",
+          isEmptyQuiet && !slot.value && !field && !action && "sr-only",
+        )}
+      >
         {field ??
           (slot.value ? (
             <Text

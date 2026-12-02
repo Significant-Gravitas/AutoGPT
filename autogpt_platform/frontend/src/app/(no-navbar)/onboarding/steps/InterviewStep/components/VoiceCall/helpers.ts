@@ -613,12 +613,7 @@ export function callStartFailureOf(refusal: Refusal): CallStartFailure {
 }
 
 export function callStartFailureCopy(failure: CallStartFailure) {
-  if (failure.kind === "busy") {
-    const wait = failure.retryAfterSeconds
-      ? `in ${describeWait(failure.retryAfterSeconds)}`
-      : "a little later";
-    return `You've made a few calls already. You can call again ${wait}, or type instead.`;
-  }
+  if (failure.kind === "busy") return callWaitCopy(failure.retryAfterSeconds);
   if (failure.kind === "unavailable") {
     const wait = failure.retryAfterSeconds
       ? describeWait(failure.retryAfterSeconds)
@@ -632,6 +627,22 @@ export function callStartFailureCopy(failure: CallStartFailure) {
     return "This browser can't make calls. You can type instead, or call from another browser.";
   }
   return "We couldn't start the call. Try again, or type instead.";
+}
+
+// The person's calls are spent for now: when they come back, and that
+// typing is open meanwhile.
+export function callWaitCopy(retryAfterSeconds: number | null) {
+  const wait = retryAfterSeconds
+    ? `in ${describeWait(retryAfterSeconds)}`
+    : "a little later";
+  return `You can call Otto again ${wait}. Typing works right now.`;
+}
+
+// The call button's label while the person's calls wait.
+export function callWaitLabel(seconds: number) {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  if (minutes < 60) return `Call in ${minutes} min`;
+  return `Call in ${Math.ceil(minutes / 60)} hr`;
 }
 
 export type MicrophoneRefusal = "blocked" | "unavailable";
@@ -680,7 +691,7 @@ export function withCaption(
   return [...lines, { id: (last?.id ?? 0) + 1, who, text: text.trimStart() }];
 }
 
-// --- The clock and the turns ------------------------------------------------
+// --- The clock ------------------------------------------------
 
 // Seconds from *start* (epoch ms) to *end*, to a tenth, as the relay counts
 // a call's length.
@@ -691,9 +702,4 @@ export function secondsBetween(start: number, end: number) {
 export function timeLeftCopy(msLeft: number) {
   const seconds = Math.max(0, Math.round(msLeft / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left`;
-}
-
-export function turnsLeftCopy(turnsLeft: number) {
-  if (turnsLeft <= 0) return "Wrapping up";
-  return turnsLeft === 1 ? "1 turn left" : `${turnsLeft} turns left`;
 }
