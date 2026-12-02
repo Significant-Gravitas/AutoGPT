@@ -118,6 +118,44 @@ const openWindows = new Map<string, OpenWindow>();
 // for whatever error follows, but are not issues of their own.
 const EXPECTED_STATUSES = new Set([401, 402, 403, 404, 499]);
 
+interface ExpectedAnswer {
+  method: string;
+  route: string;
+  status: number;
+  detail: string;
+}
+
+// The parts route's refusal of a part whose take was thrown away. The upload
+// queue matches the same detail, so only this answer is read as a discard.
+export const DISCARDED_RECORDING_DETAIL = "This recording was discarded";
+
+// One feature's answers that it asks for and handles, each named by route,
+// status and the server's detail. The same status elsewhere, or another
+// detail on the route, is still reported.
+const EXPECTED_ANSWERS: ExpectedAnswer[] = [
+  // A recording part still on its way when the person threw its take away
+  // (Retry recording, Discard recording): the server has dropped the take and
+  // refuses the part (BUILDER-9A6). A part of a take that is still being
+  // recorded refused this way is reported by the upload queue itself.
+  {
+    method: "POST",
+    route: "/api/onboarding/brain-dump/parts",
+    status: 409,
+    detail: DISCARDED_RECORDING_DETAIL,
+  },
+];
+
+function isExpected(failure: RequestFailure, route: string) {
+  if (EXPECTED_STATUSES.has(failure.status)) return true;
+  return EXPECTED_ANSWERS.some(
+    (answer) =>
+      answer.method === failure.method &&
+      answer.route === route &&
+      answer.status === failure.status &&
+      answer.detail === failure.errorMessage,
+  );
+}
+
 // Long enough for a validation detail, short enough that an HTML error page
 // from a proxy does not ride along.
 const MAX_DETAIL_LENGTH = 300;
@@ -126,7 +164,7 @@ function emit(failure: RequestFailure) {
   const route = routeTemplate(failure.url);
   const message = summarize(failure);
 
-  if (EXPECTED_STATUSES.has(failure.status)) {
+  if (isExpected(failure, route)) {
     console.info(message);
     Sentry.addBreadcrumb({
       category: "http.client.failure",
