@@ -225,9 +225,9 @@ somebody is trying.
 **To remove it**, use Windows' own list: Settings, Apps, Installed apps,
 **AutoGPT Local PC**, Uninstall. That stops the app and takes away its
 folder, its Start menu entry and its start-at-login entry. (Removal ends
-the app at once where it is running, and with it whatever a chat had
-opened on this computer: choose **Quit** in the menu first to keep those
-open.) It ends this computer's
+the app at once where it is running, and may close what a chat had opened
+on this computer: choose **Quit** in the menu first to keep those open.)
+It ends this computer's
 sign-in for each AutoGPT address the app was started for: it asks that
 address to end the sign-in, and deletes what this computer keeps of it
 whether or not an answer came. That is your account's one sign-in for
