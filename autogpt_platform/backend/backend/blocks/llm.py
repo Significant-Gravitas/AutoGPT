@@ -491,6 +491,9 @@ async def _llm_call(
             f"Credentials are required for {provider_key(provider)}/{llm_model.value}."
         )
     api_key = credentials.api_key.get_secret_value() if credentials else ""
+    prompt_limit = context_window - int(context_window * PROMPT_WINDOW_MARGIN)
+    # Tool schemas are billed as input too.
+    tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
 
     if compress_prompt_to_fit:
         # Pass the model so compaction measures in the same corrected token
@@ -502,6 +505,9 @@ async def _llm_call(
             model=llm_model.value,
             client=None,  # Truncation-only, no LLM summarization
             reserve=0,  # Caller handles response token budget separately
+            # Reasoning items fall outside the target, so the whole prompt
+            # must also come in under the guard below.
+            hard_limit_tokens=prompt_limit - tool_tokens - 1,
         )
         if result.error:
             logger.warning(
@@ -524,11 +530,9 @@ async def _llm_call(
                 )
 
     # Calculate available tokens based on context window and input length
-    estimated_input_tokens = estimate_token_count(prompt, model=llm_model.value)
-    if tools:
-        # Tool schemas are billed as input too.
-        estimated_input_tokens += estimate_token_count_str(tools, model=llm_model.value)
-    prompt_limit = context_window - int(context_window * PROMPT_WINDOW_MARGIN)
+    estimated_input_tokens = (
+        estimate_token_count(prompt, model=llm_model.value) + tool_tokens
+    )
     if estimated_input_tokens >= prompt_limit:
         # Some windows sit below the provider's own, where a longer prompt
         # bills at a higher rate than the catalog's (OpenAI above 272K), so

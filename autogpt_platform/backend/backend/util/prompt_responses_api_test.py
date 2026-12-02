@@ -768,3 +768,29 @@ class TestCompressContextResponsesApi:
         kept = {m["id"] for m in result.messages if m.get("type") == "reasoning"}
         assert "rs_9" in kept
         assert kept != {"rs_0", "rs_1", "rs_2", "rs_3", "rs_9"}
+
+    @pytest.mark.asyncio
+    async def test_a_user_message_item_does_not_keep_an_orphaned_reasoning_item(
+        self,
+    ):
+        messages: list[dict] = [
+            {"role": "system", "content": "You are helpful."},
+            {
+                "type": "reasoning",
+                "id": "rs_0",
+                "summary": [],
+                "encrypted_content": "gAAAAAB" + "x" * 40,
+            },
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Answer " * 300}],
+            },
+            {"type": "message", "role": "user", "content": "And then?"},
+        ]
+
+        result = await compress_context(
+            messages, target_tokens=50, client=None, reserve=0, start_cap=64
+        )
+
+        assert all(m.get("type") != "reasoning" for m in result.messages)

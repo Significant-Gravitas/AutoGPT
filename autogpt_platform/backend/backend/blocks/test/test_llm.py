@@ -2534,6 +2534,39 @@ class TestOllamaCredentials:
         assert total < 263_840
 
     @pytest.mark.asyncio
+    async def test_compaction_fits_a_loop_whose_reasoning_fills_half_the_window(
+        self,
+    ):
+        """Reasoning items fall outside compaction's half-window target, so a
+        loop with about 140K tokens of reasoning and 128K of tool output is
+        under that target but over the 263,840 limit. Compaction must keep
+        truncating tool outputs until the whole prompt fits, not leave it
+        for the guard to stop."""
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=200_000, completion_tokens=1
+        )
+        prompt = _reasoning_loop(turns=10, blob_chars=56_000, output_words=12_800)
+        assert estimate_token_count(prompt, model="gpt-5.6-terra") > 263_840
+        with patch(
+            "backend.util.llm.providers.call_provider",
+            new=AsyncMock(return_value=provider_response),
+        ) as call_provider:
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=prompt,
+                max_tokens=100,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_awaited_once()
+        sent_prompt = call_provider.call_args.kwargs["messages"]
+        assert [m for m in sent_prompt if m.get("type") == "reasoning"] == [
+            m for m in prompt if m.get("type") == "reasoning"
+        ]
+        assert estimate_token_count(sent_prompt, model="gpt-5.6-terra") < 263_840
+
+    @pytest.mark.asyncio
     async def test_text_block_runs_ollama_without_credentials_kwarg(self):
         block = llm.AITextGeneratorBlock()
         input_data = block.Input(
