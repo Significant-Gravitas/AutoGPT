@@ -137,14 +137,14 @@ class TestResolveRerankerModel:
         assert cfg.resolve_reranker_model() == "gpt-6-luna:nitro"
 
     def test_another_model_on_openrouter_gets_the_variant_too(self) -> None:
-        cfg = GraphitiConfig(llm_base_url="", reranker_model="openai/gpt-4.1-nano")
-        assert cfg.resolve_reranker_model() == "openai/gpt-4.1-nano:nitro"
+        cfg = GraphitiConfig(llm_base_url="", reranker_model="openai/gpt-5.6-luna")
+        assert cfg.resolve_reranker_model() == "openai/gpt-5.6-luna:nitro"
 
     def test_a_model_naming_its_own_variant_is_sent_as_named(self) -> None:
         cfg = GraphitiConfig(
-            llm_base_url="", reranker_model="openai/gpt-4.1-nano:floor"
+            llm_base_url="", reranker_model="openai/gpt-5.6-luna:floor"
         )
-        assert cfg.resolve_reranker_model() == "openai/gpt-4.1-nano:floor"
+        assert cfg.resolve_reranker_model() == "openai/gpt-5.6-luna:floor"
 
     def test_an_empty_variant_sends_the_model_as_named(
         self, monkeypatch: pytest.MonkeyPatch
@@ -309,7 +309,14 @@ class TestRetiredGraphitiModels:
 
     @pytest.mark.parametrize(
         "model",
-        ["gpt-4.1-mini", "gpt-4.1-mini-2025-04-14", "openai/gpt-4o-mini", "gpt-4o"],
+        [
+            "gpt-4.1-mini",
+            "gpt-4.1-mini-2025-04-14",
+            "gpt-4.1-nano",
+            "openai/gpt-4o-mini",
+            "gpt-4o",
+            "gpt-4o-2024-05-13",
+        ],
     )
     def test_a_retired_model_runs_the_default_under_cloud_transport(
         self, monkeypatch: pytest.MonkeyPatch, model: str

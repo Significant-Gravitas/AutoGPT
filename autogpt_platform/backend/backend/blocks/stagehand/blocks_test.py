@@ -1,36 +1,62 @@
+from datetime import date
 from unittest.mock import patch
 
 import pytest
 from pydantic import SecretStr
 
 from backend.blocks.stagehand.blocks import (
+    _RETIRING_MODELS,
     StagehandActBlock,
     StagehandExtractBlock,
     StagehandObserveBlock,
     StagehandRecommendedLLMModel,
 )
 from backend.data.execution import ExecutionContext
+from backend.data.llm_registry.catalog import get_catalog
 from backend.data.model import APIKeyCredentials
 
 # Anthropic retires this model on 2026-11-30; it left Stagehand's list.
 SONNET_4_5 = "claude-sonnet-4-5-20250929"
 
-# Models Stagehand's list offered whose provider shuts them down, the model a
-# node saved on each runs on, and the name Stagehand is sent.
-RETIRED = [
+# OpenAI shuts these down on 2027-01-14, and Stagehand's list no longer
+# offers them.
+GPT_4_1 = "gpt-4.1-2025-04-14"
+GPT_4_1_MINI = "gpt-4.1-mini-2025-04-14"
+OPENAI_SHUTDOWN = date(2027, 1, 14)
+THE_DAY_BEFORE = date(2027, 1, 13)
+
+SAVED_ON_A_MODEL_THE_LIST_DROPPED = [SONNET_4_5, GPT_4_1, GPT_4_1_MINI]
+
+# A node's saved model, the day it runs, the model it runs on, and the name
+# Stagehand is sent.
+RUNS = [
     (
         SONNET_4_5,
+        THE_DAY_BEFORE,
         StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
         "anthropic/claude-sonnet-4-6",
     ),
-    # OpenAI shuts both down on 2027-01-14.
     (
-        "gpt-4.1-2025-04-14",
+        GPT_4_1,
+        THE_DAY_BEFORE,
+        StagehandRecommendedLLMModel.GPT41,
+        "openai/gpt-4.1-2025-04-14",
+    ),
+    (
+        GPT_4_1,
+        OPENAI_SHUTDOWN,
         StagehandRecommendedLLMModel.GPT6_1_TERRA,
         "openai/gpt-6.1-terra",
     ),
     (
-        "gpt-4.1-mini-2025-04-14",
+        GPT_4_1_MINI,
+        THE_DAY_BEFORE,
+        StagehandRecommendedLLMModel.GPT41_MINI,
+        "openai/gpt-4.1-mini-2025-04-14",
+    ),
+    (
+        GPT_4_1_MINI,
+        OPENAI_SHUTDOWN,
         StagehandRecommendedLLMModel.GPT6_LUNA,
         "openai/gpt-6-luna",
     ),
@@ -75,20 +101,20 @@ def saved_inputs(block: type, model: str) -> dict:
     return {**data, "instruction": "find the first link"}
 
 
-@pytest.mark.parametrize("retired", [retired for retired, _, _ in RETIRED])
+@pytest.mark.parametrize("saved", SAVED_ON_A_MODEL_THE_LIST_DROPPED)
 @pytest.mark.parametrize(
     "block", [StagehandObserveBlock, StagehandActBlock, StagehandExtractBlock]
 )
-def test_a_node_saved_on_a_retired_model_passes_input_validation(
-    block: type, retired: str
+def test_a_node_saved_on_a_model_the_list_dropped_passes_input_validation(
+    block: type, saved: str
 ):
     """The executor checks a node's inputs against the JSON schema before the
-    ``model`` field resolves them, and the schema no longer lists the retired
+    ``model`` field resolves them, and the schema no longer lists the saved
     model. The check reads the saved value as its replacement, on a copy."""
-    data = saved_inputs(block, retired)
+    data = saved_inputs(block, saved)
 
     assert block.Input.validate_data(data) is None
-    assert data["model"] == retired
+    assert data["model"] == saved
 
 
 def test_a_model_stagehand_never_offered_is_still_refused():
@@ -98,14 +124,16 @@ def test_a_model_stagehand_never_offered_is_still_refused():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("retired, replacement, stagehand_name", RETIRED)
-async def test_a_node_saved_on_a_retired_model_runs_on_its_replacement(
-    retired: str,
-    replacement: StagehandRecommendedLLMModel,
+@pytest.mark.parametrize("saved, today, runs_on, stagehand_name", RUNS)
+async def test_a_node_saved_on_a_model_the_list_dropped_runs_on_the_right_model(
+    saved: str,
+    today: date,
+    runs_on: StagehandRecommendedLLMModel,
     stagehand_name: str,
 ):
-    """Through the real execute path: input validation, then the input model,
-    which resolves the saved value to its replacement."""
+    """Through the real execute path: input validation, then the input model.
+    A retired model runs on its replacement at once; a GPT-4.1 model runs as
+    saved until OpenAI shuts it down, and on its replacement from that day."""
     block = StagehandObserveBlock()
     models: list[StagehandRecommendedLLMModel] = []
 
@@ -113,22 +141,42 @@ async def test_a_node_saved_on_a_retired_model_runs_on_its_replacement(
         models.append(input_data.model)
         yield "selector", "//a[1]"
 
-    with patch.object(block, "run", run):
+    with (
+        patch.object(block, "run", run),
+        patch("backend.blocks.stagehand.blocks._today", return_value=today),
+    ):
         outputs = [
             output
             async for output in block.execute(
-                saved_inputs(StagehandObserveBlock, retired),
+                saved_inputs(StagehandObserveBlock, saved),
                 execution_context=ExecutionContext(user_id="user"),
                 stagehand_credentials=STAGEHAND_CREDENTIALS,
-                model_credentials=model_credentials(retired),
+                model_credentials=model_credentials(saved),
             )
         ]
 
     assert outputs == [("selector", "//a[1]")]
-    assert models == [replacement]
+    assert models == [runs_on]
     assert models[0].provider_name == stagehand_name
 
 
-@pytest.mark.parametrize("retired", [retired for retired, _, _ in RETIRED])
-def test_the_model_list_no_longer_offers_a_retired_model(retired: str):
-    assert retired not in {model.value for model in StagehandRecommendedLLMModel}
+@pytest.mark.parametrize("saved", SAVED_ON_A_MODEL_THE_LIST_DROPPED)
+def test_the_model_list_no_longer_offers_a_dropped_model(saved: str):
+    offered = StagehandObserveBlock.Input.jsonschema()["properties"]["model"]["enum"]
+
+    assert saved not in offered
+
+
+@pytest.mark.parametrize(
+    "retiring, shutdown_at",
+    [
+        (model.value, shutdown_at)
+        for model, (_, shutdown_at) in _RETIRING_MODELS.items()
+    ],
+)
+def test_the_switch_date_is_the_catalog_shutdown_date(retiring: str, shutdown_at: date):
+    """Once the catalog records the model's shutdown date, it is the day
+    Stagehand switches the model too."""
+    entry = next(m for m in get_catalog().models if m.slug == retiring)
+
+    assert entry.shutdown_at in (None, shutdown_at)

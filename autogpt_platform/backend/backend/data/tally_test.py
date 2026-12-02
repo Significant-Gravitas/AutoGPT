@@ -5,6 +5,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai import omit
 
 import backend.data.tally as tally_module
 from backend.data.tally import (
@@ -448,7 +449,7 @@ def _extraction_client() -> AsyncMock:
 @pytest.mark.asyncio
 async def test_extraction_runs_on_gpt_6_luna_with_reasoning_off_in_the_cloud():
     """OpenAI shuts gpt-4o-mini down on 2027-01-14. Its replacement reasons by
-    default, so the cloud call turns reasoning off."""
+    default, so the cloud call turns reasoning off and sends no temperature."""
     from backend.copilot.config import ChatConfig
 
     mock_client = _extraction_client()
@@ -468,11 +469,12 @@ async def test_extraction_runs_on_gpt_6_luna_with_reasoning_off_in_the_cloud():
     kwargs = mock_client.chat.completions.create.call_args.kwargs
     assert kwargs["model"] == "openai/gpt-6-luna"
     assert kwargs["extra_body"] == {"reasoning": {"effort": "none"}}
+    assert kwargs["temperature"] is omit
     assert "max_tokens" not in kwargs
 
 
 @pytest.mark.asyncio
-async def test_extraction_sends_a_local_model_no_reasoning_setting():
+async def test_extraction_sends_a_local_model_temperature_and_no_reasoning_setting():
     from backend.copilot.config import ChatConfig
 
     mock_client = _extraction_client()
@@ -490,6 +492,7 @@ async def test_extraction_sends_a_local_model_no_reasoning_setting():
 
     kwargs = mock_client.chat.completions.create.call_args.kwargs
     assert kwargs["model"] == local.title_model
+    assert kwargs["temperature"] == 0.0
     assert kwargs["extra_body"] is None
 
 

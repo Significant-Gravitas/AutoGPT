@@ -32,6 +32,7 @@ from backend.integrations.codex.models import (
 from backend.integrations.codex.transport import get_codex_transport
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.providers import ProviderName
+from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
 
 
 @dataclass
@@ -83,15 +84,6 @@ class CodexReasoningEffort(str, Enum):
     XHIGH = "xhigh"
     MAX = "max"
     ULTRA = "ultra"
-
-
-# What a model that refuses ``none`` is sent for it. "none" otherwise leaves
-# out the reasoning config, which runs the model at its default effort (medium
-# on GPT-6). OpenAI's API refuses ``none`` on gpt-6.2-sol without listing what
-# it takes; "low" is the next effort on the GPT-6 models whose lists it gives.
-_LEAST_REASONING_EFFORT: dict[CodexModel, CodexReasoningEffort] = {
-    CodexModel.GPT6_2_SOL: CodexReasoningEffort.LOW,
-}
 
 
 class CodexExecutionTransport(str, Enum):
@@ -339,7 +331,12 @@ class CodeGenerationBlock(Block):
         if max_output_tokens is not None:
             request_payload["max_output_tokens"] = max_output_tokens
         if reasoning_effort == CodexReasoningEffort.NONE:
-            reasoning_effort = _LEAST_REASONING_EFFORT.get(model, reasoning_effort)
+            # "none" leaves the reasoning config out, which runs the model at
+            # its default effort (medium on GPT-6). A model that refuses
+            # ``none`` is sent its least effort instead.
+            reasoning_effort = CodexReasoningEffort(
+                OPENAI_LEAST_REASONING_EFFORT.get(model.value, reasoning_effort.value)
+            )
         if reasoning_effort != CodexReasoningEffort.NONE:
             request_payload["reasoning"] = {"effort": reasoning_effort.value}
 

@@ -350,6 +350,18 @@ class GraphitiConfig(BaseSettings):
         return None  # OpenAI SDK default
 
     @model_validator(mode="after")
+    def _replace_retired_graphiti_models(self) -> "GraphitiConfig":
+        """A ``GRAPHITI_*_MODEL`` setting that names a model OpenAI shuts
+        down (``RETIRED_LLM_MODEL_PREFIXES``) runs the cloud default, on
+        every transport; under local transport that default is rewritten
+        next."""
+        if is_retired_model(self.llm_model):
+            object.__setattr__(self, "llm_model", _DEFAULT_LLM_MODEL)
+        if is_retired_model(self.reranker_model):
+            object.__setattr__(self, "reranker_model", _DEFAULT_RERANKER_MODEL)
+        return self
+
+    @model_validator(mode="after")
     def _apply_local_graphiti_models(self) -> "GraphitiConfig":
         """Rewrite cloud model defaults to local-friendly slugs under
         ``CHAT_USE_LOCAL=true``.
@@ -373,18 +385,11 @@ class GraphitiConfig(BaseSettings):
 
         Operator overrides (custom slugs like ``qwen3:8b`` or
         ``hf.co/...``) pass through untouched — only the literal cloud
-        defaults and models OpenAI shuts down (``RETIRED_LLM_MODELS``, the
-        legacy ``gpt-4.1-mini`` default among them) trigger rewriting. On
-        any transport a retired model first becomes the cloud default.
-        Lazy-imports ``chat_cfg`` to avoid
-        the ``copilot.sdk.env`` ↔ ``util/clients`` cycle dev's PR
+        defaults trigger rewriting (a retired model has already become one,
+        ``_replace_retired_graphiti_models``). Lazy-imports ``chat_cfg`` to
+        avoid the ``copilot.sdk.env`` ↔ ``util/clients`` cycle dev's PR
         established.
         """
-        if is_retired_model(self.llm_model):
-            object.__setattr__(self, "llm_model", _DEFAULT_LLM_MODEL)
-        if is_retired_model(self.reranker_model):
-            object.__setattr__(self, "reranker_model", _DEFAULT_RERANKER_MODEL)
-
         try:
             from backend.copilot.sdk.env import config as chat_cfg
         except Exception:

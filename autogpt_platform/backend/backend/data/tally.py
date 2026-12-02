@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
+from openai import omit
 from openai.types.chat import ChatCompletionUserMessageParam
 
 from backend.data.redis_client import get_redis_async
@@ -42,11 +43,10 @@ _MAX_PAGES = 100
 _LLM_TIMEOUT = 30
 
 # Cloud-transport model for ``extract_business_understanding``; local
-# transport routes through ``chat_cfg.title_model`` instead. OpenAI shuts the
-# earlier ``gpt-4o-mini`` down on 2027-01-14 and lists GPT-6 Luna as its
-# replacement. Luna reasons by default: OpenRouter's ``reasoning`` setting
-# turns that off, so the call costs and answers like a plain completion. The
-# call sets no output cap, which leaves the JSON all the room it needs.
+# transport routes through ``chat_cfg.title_model`` instead. GPT-6 Luna
+# reasons by default: OpenRouter's ``reasoning`` setting turns that off, and
+# the call sends no ``temperature``, which OpenAI's reasoning models refuse.
+# The call sets no output cap, which leaves the JSON all the room it needs.
 _EXTRACTION_MODEL_CLOUD = "openai/gpt-6-luna"
 _EXTRACTION_NO_REASONING = {"reasoning": {"effort": "none"}}
 
@@ -374,7 +374,7 @@ async def extract_business_understanding(
     the auto-derivation from ``fast_standard_model`` flows through here too —
     one less env to remember for self-hosted operators. Cloud transports
     (OpenRouter / direct-Anthropic) use ``_EXTRACTION_MODEL_CLOUD`` with its
-    reasoning off. Reuses the module-level ``ChatConfig``
+    reasoning off and no ``temperature``. Reuses the module-level ``ChatConfig``
     singleton from ``copilot.sdk.env`` to avoid a fresh ``.env``-parse on
     every Tally submission.
     """
@@ -413,7 +413,7 @@ async def extract_business_understanding(
                 model=model,
                 messages=messages,
                 response_format={"type": "json_object"},
-                temperature=0.0,
+                temperature=0.0 if is_local else omit,
                 extra_body=None if is_local else _EXTRACTION_NO_REASONING,
             ),
             timeout=timeout_s,
