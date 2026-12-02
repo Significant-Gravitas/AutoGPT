@@ -9,6 +9,19 @@ const enableSourceMaps = process.env.NEXT_PUBLIC_SOURCEMAPS !== "false";
 // `pnpm types` as their own jobs.
 const skipBuildChecks = process.env.NEXT_SKIP_BUILD_CHECKS === "true";
 
+// Only production may be indexed: every other deployment sends noindex here.
+// robots.txt must keep allowing crawls there, or search engines never see it.
+// This mirrors environment.isProd() and isVercelPreview(), since branch
+// previews build with production's app env.
+const vercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+const isVercelBranchPreview =
+  process.env.VERCEL_ENV === "preview" &&
+  (!vercelTargetEnv || vercelTargetEnv === "preview");
+const isProductionDeployment =
+  process.env.NEXT_PUBLIC_BEHAVE_AS === "CLOUD" &&
+  ["prod", "production"].includes(process.env.NEXT_PUBLIC_APP_ENV) &&
+  !isVercelBranchPreview;
+
 // Read by the React Compiler coverage test too, so both cover the same files.
 export const reactCompilerSources = [
   "/src/app/(platform)/copilot/",
@@ -175,6 +188,9 @@ const nextConfig = {
           },
           // Enables Sentry browser JS self-profiling.
           { key: "Document-Policy", value: "js-profiling" },
+          ...(isProductionDeployment
+            ? []
+            : [{ key: "X-Robots-Tag", value: "noindex" }]),
         ],
       },
       // Self-hosted Next.js fonts are served from `/_next/static/media/`.

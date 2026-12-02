@@ -30,6 +30,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 
 export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
+  const outputsLabel = "Workflow Outputs";
   const hasOutputs = useGraphStore(useShallow((state) => state.hasOutputs));
   const nodes = useNodeStore(useShallow((state) => state.nodes));
 
@@ -96,6 +97,8 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
               <Button
                 variant="outline"
                 size="icon"
+                aria-label={outputsLabel}
+                withTooltip={false}
                 data-id="agent-outputs-button"
                 disabled={!flowID || !hasOutputs()}
               >
@@ -104,7 +107,7 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             </SheetTrigger>
           </TooltipTrigger>
           <TooltipContent>
-            <p>Workflow Outputs</p>
+            <p>{outputsLabel}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>

@@ -143,6 +143,9 @@ class _Replay(_GatewayState):
     body: bytes
     streamed: bool
     expires_at: float
+    # The failure the response named, so a replay of an error stream leaves
+    # the turn the same reason the first answer did.
+    failure: ProviderFailure | None = None
 
 
 class _Conversation(_GatewayState):
@@ -220,7 +223,9 @@ class CodexAnthropicGateway:
         # The last failure this gateway named, kept so the service layer can
         # report *what* went wrong. By the time a failure reaches the CLI it
         # is an HTTP status and a sentence; the typed exception only exists
-        # in here.
+        # in here. One value per gateway, so it assumes one request at a
+        # time: a side request running alongside the turn's can clear it, and
+        # the turn then falls back to retrying, which is safe.
         self.last_failure: ProviderFailure | None = None
         # The last request this gateway refused itself, as opposed to a
         # provider failure it relays. The service layer only ever sees the
@@ -383,6 +388,7 @@ class CodexAnthropicGateway:
     def _refuse(self, status: int, error_type: str, message: str) -> web.Response:
         """Answer a request this gateway rejects itself, and remember it."""
         self.last_refusal = message
+        self.last_failure = None
         return _anthropic_error(status, error_type, message)
 
     async def _handle_health(self, request: web.Request) -> web.Response:
@@ -408,6 +414,11 @@ class CodexAnthropicGateway:
         return web.json_response({"input_tokens": _estimate_input_tokens(payload)})
 
     async def _handle_messages(self, request: web.Request) -> web.StreamResponse:
+        # The service stops a turn on what ``last_failure`` holds, so it only
+        # ever describes the latest request. A failure the CLI swallowed, such
+        # as a side request's, must not stop a turn whose next request fails
+        # for a reason of its own, or doesn't fail at all.
+        self.last_failure = None
         if not self._is_authorized(request):
             return self._refuse(401, "authentication_error", "Unauthorized")
         try:
@@ -505,6 +516,8 @@ class CodexAnthropicGateway:
                 "invalid_request_error",
                 "This tool-result request was already accepted",
             )
+        # The replayed answer is this request's answer, failure included.
+        self.last_failure = replay.failure
         if not replay.streamed:
             return web.Response(
                 status=replay.status,
@@ -658,12 +671,20 @@ class CodexAnthropicGateway:
         except asyncio.CancelledError:
             raise
         except BaseException as exc:
-            logger.error(
+            # Queued before anything else: the request waiting on this
+            # conversation is answered even if naming the failure goes wrong.
+            await conversation.queue.put(_Failed(error=exc))
+            failure = classify_provider_failure(exc, auth_provider="codex")
+            logger.log(
+                (
+                    logging.WARNING
+                    if failure is not None and failure.expected
+                    else logging.ERROR
+                ),
                 "Codex gateway conversation failed: exception_type=%s error=%s",
                 type(exc).__name__,
                 _safe_exception_message(exc, secrets_to_redact=(self._auth_token,)),
             )
-            await conversation.queue.put(_Failed(error=exc))
 
     def _failure_response(self, failed: "_Failed") -> web.Response:
         """Answer a failed conversation with a status the CLI can act on.
@@ -693,6 +714,10 @@ class CodexAnthropicGateway:
             status_for(failure),
             failure.kind.value,
             failure.message,
+            # The bundled CLI reads this before its own rules, which retry a
+            # 401 and a 429 ten times: for a login that stays expired, or a
+            # quota that resets days later.
+            headers=None if failure.retryable else {"x-should-retry": "false"},
         )
 
     async def _streaming_response(
@@ -720,6 +745,9 @@ class CodexAnthropicGateway:
         first = await conversation.queue.get()
         if isinstance(first, _Failed):
             return self._failure_response(first)
+        # Answered, so a failure named for an earlier request no longer says
+        # why this turn would stop: the service stops on what this holds.
+        self.last_failure = None
 
         headers = {
             "Content-Type": "text/event-stream",
@@ -750,7 +778,7 @@ class CodexAnthropicGateway:
                     },
                 },
             )
-            await self._write_boundary(sink, conversation, first)
+            failure = await self._write_boundary(sink, conversation, first)
             await sink.write_eof()
         except asyncio.CancelledError:
             if conversation.task is not None:
@@ -767,6 +795,7 @@ class CodexAnthropicGateway:
                     body=body,
                     streamed=True,
                     expires_at=_now() + _REPLAY_TTL_SECONDS,
+                    failure=failure,
                 ),
             )
         return response
@@ -776,7 +805,8 @@ class CodexAnthropicGateway:
         sink: _SseSink,
         conversation: _Conversation,
         first: _ConversationEvent,
-    ) -> None:
+    ) -> ProviderFailure | None:
+        """Write events up to the next boundary; the failure it named, if any."""
         index = 0
         text_open = False
         emitted_text = False
@@ -867,7 +897,7 @@ class CodexAnthropicGateway:
                         },
                     },
                 )
-                return
+                return failure
             else:
                 await _write_sse(
                     sink,
@@ -933,11 +963,16 @@ class CodexAnthropicGateway:
                     event.result.usage.output_tokens if event.result.usage else 0
                 )
                 break
+            # The CLI falls back to this path when a stream fails, a 404 among
+            # others, so a failure here is named as the stream names it.
+            if isinstance(event, _Failed):
+                return self._failure_response(event)
             return _anthropic_error(
                 502,
                 "api_error",
                 "Codex model transport failed",
             )
+        self.last_failure = None
         response = web.json_response(
             {
                 "id": f"msg_codex_{uuid4().hex}",
@@ -1415,13 +1450,19 @@ async def _write_message_end(
     await _write_sse(sink, {"type": "message_stop"})
 
 
-def _anthropic_error(status: int, error_type: str, message: str) -> web.Response:
+def _anthropic_error(
+    status: int,
+    error_type: str,
+    message: str,
+    headers: dict[str, str] | None = None,
+) -> web.Response:
     return web.json_response(
         {
             "type": "error",
             "error": {"type": error_type, "message": message},
         },
         status=status,
+        headers=headers,
     )
 
 
