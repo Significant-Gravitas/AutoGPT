@@ -102,6 +102,12 @@ import {
   type RelayMessage,
 } from "./protocol";
 import { useCallRoom } from "./useCallRoom";
+import { useMicCheck } from "./useMicCheck";
+import {
+  forgetUnheardCall,
+  isUnheardCall,
+  rememberUnheardCall,
+} from "./unheardCall";
 import { callStartBody, type ProfileEdits } from "../Endings/helpers";
 
 type EndingAction =
@@ -159,6 +165,17 @@ export function useVoiceCall(args: Args) {
       if (!marks || marks.firstSound !== null) return;
       marks.firstSound = Date.now();
       reportStartWhenMarked(call);
+    },
+  });
+
+  // After a call that heard nothing, the next one waits until the
+  // microphone hears the person, and starts on its own then.
+  const micCheck = useMicCheck({
+    onHeard(context, player, microphone) {
+      void startCall(context, player, Date.now(), microphone);
+    },
+    onRefused(error) {
+      refuseMicrophone(error);
     },
   });
 
@@ -306,15 +323,25 @@ export function useVoiceCall(args: Args) {
   // --- Starting a call ------------------------------------------------------
 
   function talk() {
+    if (isUnheardCall(argsRef.current.userId)) {
+      micCheck.open();
+      return;
+    }
+    callNow();
+  }
+
+  function callNow() {
     const clicked = Date.now();
     const context = createCallContext();
     void startCall(context, createCallPlayer(context), clicked);
   }
 
+  // *heard* is a microphone the check opened, which the call takes over.
   async function startCall(
     context: AudioContext,
     player: HTMLAudioElement,
     clicked: number,
+    heard: MediaStream | null = null,
   ) {
     const conn = connRef.current;
     const attempt = beginAttempt();
@@ -336,7 +363,7 @@ export function useVoiceCall(args: Args) {
       : beginCall(attempt, sdk, newCallMarks(clicked));
     let microphone: MediaStream;
     try {
-      microphone = await openMicrophone();
+      microphone = heard ?? (await openMicrophone());
     } catch (error) {
       releasePlayer(player);
       closeContext(context);
@@ -624,6 +651,7 @@ export function useVoiceCall(args: Args) {
         addCaption("otto", message.text);
         return;
       case "user_text":
+        forgetUnheardCall();
         addCaption("you", message.text);
         return;
       case "turn_complete":
@@ -993,6 +1021,9 @@ export function useVoiceCall(args: Args) {
       setConfirmedProfile(call.confirmed_profile ?? null);
       setCorrectionsLeft(call.corrections_left ?? 0);
     }
+    if (next.kind === "no_words") {
+      rememberUnheardCall(argsRef.current.userId);
+    }
     setEnding(next);
     setFinishFailure(null);
     setIsFreshEnding(
@@ -1049,6 +1080,7 @@ export function useVoiceCall(args: Args) {
     isStartOver = false,
   }: { isStartOver?: boolean } = {}) {
     const conn = connRef.current;
+    micCheck.cancel();
     if (phase === "ended") trackEndingAction("type_instead");
     const attempt = ++conn.attempt;
     conn.poll += 1;
@@ -1085,8 +1117,13 @@ export function useVoiceCall(args: Args) {
     argsRef.current.onTypeInstead({ remember: true, isStartOver });
   }
 
+  // After a call that heard nothing, the microphone is checked first.
   function callAgain() {
     trackEndingAction("call_again");
+    if (ending?.kind === "no_words") {
+      micCheck.open();
+      return;
+    }
     talk();
   }
 
@@ -1105,7 +1142,8 @@ export function useVoiceCall(args: Args) {
         : { from: "typed", id: typedSessionId };
     setStartOverFailure(null);
     conn.hasChecked = true;
-    callAgain();
+    trackEndingAction("call_again");
+    callNow();
   }
 
   // A fresh typed interview in place of the call's: the step asks the
@@ -1600,6 +1638,14 @@ export function useVoiceCall(args: Args) {
     // The call took the interview.
     isOver,
     talk,
+    // The microphone check before a call: where it is, how loud the
+    // microphone is, and the ways on from it.
+    micCheck: {
+      status: micCheck.status,
+      level: micCheck.level,
+      tryAgain: micCheck.open,
+      cancel: micCheck.cancel,
+    },
     rejoin,
     endHeldCall,
     hangUp,

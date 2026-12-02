@@ -12,6 +12,7 @@ import { CallChoice } from "./components/CallChoice";
 import { CallEnded } from "./components/CallEnded";
 import { CallFinishing } from "./components/CallFinishing";
 import { CallInProgress } from "./components/CallInProgress";
+import { MicCheck } from "./components/MicCheck";
 import { CoverageMeter } from "../Endings/components/CoverageMeter";
 import { PanelFailure } from "../Endings/components/PanelFailure";
 import { SidePanel } from "../Endings/components/SidePanel";
@@ -49,9 +50,20 @@ export function VoiceCall({ call, progress }: Props) {
       </Text>
     );
   }
+  const check = call.micCheck.status ? (
+    <MicCheck
+      status={call.micCheck.status}
+      level={call.micCheck.level}
+      onTryAgain={call.micCheck.tryAgain}
+      onTypeInstead={() => void call.typeInstead()}
+      onCancel={call.micCheck.cancel}
+    />
+  ) : null;
+
   if (call.phase === "idle") {
     return (
       <CallChoice
+        check={check}
         failure={call.startFailure}
         onTalk={call.talk}
         onTypeInstead={() => void call.typeInstead()}
@@ -140,6 +152,7 @@ export function VoiceCall({ call, progress }: Props) {
         {/* Once the call has ended, what comes next leads, above the words. */}
         {call.phase === "ended" && call.ending && (
           <CallEnded
+            check={check}
             ending={call.ending}
             endReason={call.endReason}
             isLeaving={call.isLeaving}

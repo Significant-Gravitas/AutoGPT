@@ -2,6 +2,7 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../../../helpers";
 import {
   type EndingData,
@@ -13,6 +14,8 @@ import { type CallEnding, endedCopy } from "../helpers";
 import { CallInsufficient } from "./CallInsufficient";
 
 interface Props {
+  // The microphone check, in place of the ways on while it runs.
+  check?: ReactNode;
   ending: CallEnding;
   endReason: string | null;
   isLeaving: boolean;
@@ -37,6 +40,7 @@ interface Props {
 // What became of a call's words: read from how the call ended first, then
 // from the hand-off's answer.
 export function CallEnded({
+  check = null,
   ending,
   endReason,
   isLeaving,
@@ -77,7 +81,7 @@ export function CallEnded({
     ending.kind === "team" ||
     ending.kind === "lost" ||
     ending.kind === "saved_before";
-  const otherWays = (
+  const otherWays = check ?? (
     <>
       <Button
         variant={leadsWithCall ? "primary" : "secondary"}

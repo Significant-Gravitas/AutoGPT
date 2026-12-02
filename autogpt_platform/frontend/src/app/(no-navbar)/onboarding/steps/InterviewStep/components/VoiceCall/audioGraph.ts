@@ -7,6 +7,13 @@
 // level (about -34 dBFS); it is read this often until it does.
 const SOUND_LEVEL = 0.02;
 const SOUND_POLL_MS = 50;
+// The microphone hears the person once it carries sound on this many polls
+// in a row (about 200 ms), so a single click or knock does not count.
+const HEARD_POLLS = 4;
+// The microphone's level meter: its steps, and the sample level that fills
+// it.
+export const LEVEL_STEPS = 5;
+const FULL_LEVEL = 0.25;
 
 export interface CallAudio {
   // The person's voice and Otto's mixed, for the call's aura.
@@ -53,6 +60,48 @@ export function openMicrophone() {
       autoGainControl: true,
     },
   });
+}
+
+interface MicrophoneWatch {
+  // How loud the microphone is, in the meter's steps, on every poll.
+  onLevel: (level: number) => void;
+  // Once, when the microphone first carries sound long enough.
+  onHeard: () => void;
+}
+
+// Reads the microphone's level in the browser, as Otto's track is read for
+// sound; returns a stop that lets the reading go.
+export function watchMicrophone(
+  context: AudioContext,
+  microphone: MediaStream,
+  { onLevel, onHeard }: MicrophoneWatch,
+) {
+  const source = context.createMediaStreamSource(microphone);
+  const analyser = context.createAnalyser();
+  source.connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  let soundPolls = 0;
+  const watch = setInterval(() => {
+    analyser.getFloatTimeDomainData(samples);
+    const peak = samples.reduce(
+      (loudest, sample) => Math.max(loudest, Math.abs(sample)),
+      0,
+    );
+    onLevel(
+      Math.min(LEVEL_STEPS, Math.round((peak / FULL_LEVEL) * LEVEL_STEPS)),
+    );
+    soundPolls = peak >= SOUND_LEVEL ? soundPolls + 1 : 0;
+    if (soundPolls < HEARD_POLLS) return;
+    stop();
+    onHeard();
+  }, SOUND_POLL_MS);
+
+  function stop() {
+    clearInterval(watch);
+    source.disconnect();
+  }
+
+  return stop;
 }
 
 // What the browser applied to the microphone it opened, as

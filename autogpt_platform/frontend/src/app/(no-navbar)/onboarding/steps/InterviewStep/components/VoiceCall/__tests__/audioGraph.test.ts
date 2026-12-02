@@ -11,7 +11,9 @@ import {
   createCallPlayer,
   microphoneSettingsOf,
   openMicrophone,
+  LEVEL_STEPS,
   releasePlayer,
+  watchMicrophone,
 } from "../audioGraph";
 
 let fakes: VoiceFakes;
@@ -156,5 +158,70 @@ describe("the call's audio", () => {
 
     expect(microphone.getTracks()[0].stop).toHaveBeenCalledTimes(1);
     expect(context.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the microphone check's reading", () => {
+  function watch() {
+    vi.useFakeTimers();
+    const context = createCallContext();
+    const onLevel = vi.fn();
+    const onHeard = vi.fn();
+    const stop = watchMicrophone(context, fakeMediaStream(), {
+      onLevel,
+      onHeard,
+    });
+    return { onLevel, onHeard, stop };
+  }
+
+  it("hears the person once their voice lasts about 200 ms", () => {
+    const { onHeard } = watch();
+
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(150);
+    expect(onHeard).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(50);
+
+    expect(onHeard).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(500);
+    expect(onHeard).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take a single click for the person's voice", () => {
+    const { onHeard } = watch();
+
+    for (let click = 0; click < 10; click += 1) {
+      fakes.personSpeaks(0.9);
+      vi.advanceTimersByTime(50);
+      fakes.personFallsSilent();
+      vi.advanceTimersByTime(100);
+    }
+
+    expect(onHeard).not.toHaveBeenCalled();
+  });
+
+  it("reads the microphone's level into the meter's steps, and Otto's sound not at all", () => {
+    const { onLevel } = watch();
+
+    fakes.ottoSounds();
+    vi.advanceTimersByTime(50);
+    expect(onLevel).toHaveBeenLastCalledWith(0);
+    fakes.personSpeaks(0.1);
+    vi.advanceTimersByTime(50);
+    expect(onLevel).toHaveBeenLastCalledWith(2);
+    fakes.personSpeaks(0.9);
+    vi.advanceTimersByTime(50);
+    expect(onLevel).toHaveBeenLastCalledWith(LEVEL_STEPS);
+  });
+
+  it("reads nothing more once stopped", () => {
+    const { onLevel, onHeard, stop } = watch();
+
+    stop();
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(1_000);
+
+    expect(onLevel).not.toHaveBeenCalled();
+    expect(onHeard).not.toHaveBeenCalled();
   });
 });

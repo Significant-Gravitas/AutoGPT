@@ -4708,6 +4708,254 @@ describe("onboarding interview by voice: the call's progress", () => {
   });
 });
 
+describe("onboarding interview by voice: the microphone check after a call that heard nothing", () => {
+  const UNHEARD_KEY = "autogpt:onboarding-voice-unheard";
+  const SAY_HI = "Say hi so we know we can hear you.";
+  const STILL_NOT = "We still can't hear you.";
+
+  // A call that ends with nothing heard from the person.
+  async function callHeardNothing() {
+    callStates[CALL_ID] = [
+      callRecord({
+        status: "failed",
+        end_reason: "user_hangup",
+        hand_off: {
+          status: "failed",
+          input_mode: "typed",
+          error_code: "no_usable_speech",
+        },
+      }),
+    ];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    await screen.findByText(DIDNT_HEAR_YOU);
+    return socket;
+  }
+
+  // The microphone the page asked for *nth* (from 0).
+  async function microphone(nth: number) {
+    const stream = (await fakes.getUserMedia.mock.results[nth]
+      ?.value) as MediaStream;
+    return stream.getTracks()[0] as unknown as { stop: () => void };
+  }
+
+  async function clickButton(name: string) {
+    await userEvent.setup().click(screen.getByRole("button", { name }));
+  }
+
+  it("remembers in the browser that the last call heard nothing", async () => {
+    await callHeardNothing();
+
+    expect(localStorage.getItem(UNHEARD_KEY)).toBe(USER_ID);
+  });
+
+  it("checks the microphone instead of calling again, then calls on its own once the person is heard", async () => {
+    const first = await callHeardNothing();
+
+    await clickButton("Call again");
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(
+      screen.getByRole("meter", { name: "Microphone level" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Call again" })).toBeNull();
+    expect(mints).toBe(1);
+    expect(fakes.getUserMedia).toHaveBeenCalledTimes(2);
+    // The check's click began the audio the call will play through.
+    const checkContext = fakes.contexts().at(-1)!;
+
+    fakes.personSpeaks();
+
+    const socket = await relaySocketAfter(first);
+    act(() => socket.accept());
+    expect(mints).toBe(2);
+    // The call takes the check's microphone, and the audio its click began.
+    expect(fakes.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(checkContext.close).not.toHaveBeenCalled();
+    expect((await microphone(1)).stop).not.toHaveBeenCalled();
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+  });
+
+  it("makes no request and starts no call while it listens", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    const before = requests.length;
+
+    await passTime(5_000);
+
+    expect(requests.slice(before)).toEqual([]);
+    expect(mints).toBe(1);
+    expect(fakes.sockets).toHaveLength(1);
+  });
+
+  it("says it still can't hear the person after 10 seconds, lets the microphone go, and tries again as often as asked", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+
+    await passTime(10_000);
+
+    expect(await screen.findByText(STILL_NOT)).toBeDefined();
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+    expect(fakes.contexts().at(-1)!.close).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Type instead" })).toBeDefined();
+
+    for (const attempt of [2, 3]) {
+      await clickButton("Try again");
+      expect(await screen.findByText(SAY_HI)).toBeDefined();
+      expect(fakes.getUserMedia).toHaveBeenCalledTimes(attempt + 1);
+      await passTime(10_000);
+      expect(await screen.findByText(STILL_NOT)).toBeDefined();
+    }
+
+    await clickButton("Try again");
+    await screen.findByText(SAY_HI);
+    fakes.personSpeaks();
+
+    await waitFor(() => expect(mints).toBe(2));
+  });
+
+  it("does not take a single click for the person", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+
+    fakes.personSpeaks(0.9);
+    await passTime(50);
+    fakes.personFallsSilent();
+    await passTime(1_000);
+
+    expect(screen.getByText(SAY_HI)).toBeDefined();
+    expect(mints).toBe(1);
+  });
+
+  it("opens the typed interview on Type instead, with no microphone left open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    await passTime(10_000);
+    await screen.findByText(STILL_NOT);
+
+    await clickButton("Type instead");
+
+    expect(
+      await screen.findByRole("region", { name: "Interview with Otto" }),
+    ).toBeDefined();
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+    expect(fakes.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(mints).toBe(1);
+  });
+
+  it("lets the microphone go and shows the ending again on Cancel", async () => {
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    await waitFor(() => expect(fakes.getUserMedia).toHaveBeenCalledTimes(2));
+
+    await clickButton("Cancel");
+
+    expect(screen.getByRole("button", { name: "Call again" })).toBeDefined();
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+  });
+
+  it("leaves the check, starting no call, when the browser refuses the microphone", async () => {
+    await callHeardNothing();
+    fakes.refuseMicrophone("NotAllowedError");
+
+    await clickButton("Call again");
+
+    await waitFor(() => expect(screen.queryByText(SAY_HI)).toBeNull());
+    expect(tracked("voice_interview_mic_denied")).toHaveLength(1);
+    expect(mints).toBe(1);
+    expect(fakes.contexts().at(-1)!.close).toHaveBeenCalled();
+  });
+
+  it("lets the microphone go when the step goes mid-check", async () => {
+    await callHeardNothing();
+    await clickButton("Call again");
+    await screen.findByText(SAY_HI);
+    await waitFor(() => expect(fakes.getUserMedia).toHaveBeenCalledTimes(2));
+
+    cleanup();
+
+    expect((await microphone(1)).stop).toHaveBeenCalled();
+  });
+
+  it("checks the microphone before Talk to Otto after a reload, and forgets once a call hears the person", async () => {
+    localStorage.setItem(UNHEARD_KEY, USER_ID);
+    render(<OnboardingPage />);
+
+    await talkToOtto();
+
+    expect(await screen.findByText(SAY_HI)).toBeDefined();
+    expect(mints).toBe(0);
+    fakes.personSpeaks();
+    const socket = await relaySocketAfter();
+    act(() => socket.accept());
+    ready(socket);
+    await screen.findByText("You're on the call with Otto");
+    expect(localStorage.getItem(UNHEARD_KEY)).toBe(USER_ID);
+
+    act(() => socket.relay({ type: "user_text", text: "Hello?" }));
+
+    expect(localStorage.getItem(UNHEARD_KEY)).toBeNull();
+  });
+
+  it("calls at once from Talk to Otto when the browser's storage is unavailable", async () => {
+    localStorage.setItem(UNHEARD_KEY, USER_ID);
+    const getItem = window.localStorage.getItem.bind(window.localStorage);
+    const read = vi
+      .spyOn(window.localStorage, "getItem")
+      .mockImplementation((key: string) => {
+        if (key === UNHEARD_KEY) throw new Error("Storage is off");
+        return getItem(key);
+      });
+    try {
+      render(<OnboardingPage />);
+
+      await talkToOtto();
+      await relaySocketAfter();
+
+      expect(screen.queryByText(SAY_HI)).toBeNull();
+      expect(mints).toBe(1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("starts a first call without any check", async () => {
+    render(<OnboardingPage />);
+
+    await talkToOtto();
+    await relaySocketAfter();
+
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+    expect(mints).toBe(1);
+  });
+
+  it("calls again at once after any other ending", async () => {
+    callStates[CALL_ID] = [callRecord({ end_reason: "client_gone" })];
+    render(<OnboardingPage />);
+    const first = await liveCall();
+    endCall(first, "client_gone");
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Call again" }));
+    await relaySocketAfter(first);
+
+    expect(screen.queryByText(SAY_HI)).toBeNull();
+    expect(mints).toBe(2);
+  });
+});
+
 describe("onboarding interview by voice: the call fits the window", () => {
   // The step's column, which the page's padding and the window size.
   function stepColumn() {
