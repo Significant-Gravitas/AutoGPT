@@ -403,29 +403,43 @@ def split_command_line(line: str) -> list[str]:
 
 
 def autostart_arguments(
-    *, home: Path | None = None, platform_name: str | None = None
+    *,
+    home: Path | None = None,
+    platform_name: str | None = None,
+    run: CommandRunner | None = None,
 ) -> list[str] | None:
-    """What the installed autostart entry starts the shim with, after the
-    program itself: the options `install` was given, then `start`. They
-    say which AutoGPT the service connects this computer to. None where no
-    entry is installed.
+    """What the autostart service starts the shim with, after the program
+    itself: the options `install` was given, then `start`. They say which
+    AutoGPT the service connects this computer to. None where there is no
+    service.
 
-    ValueError where the entry's command can't be read: a file changed by
-    hand, or an OS whose entry is not read here yet (only Windows has a
-    program that asks)."""
+    On Windows this is read from the task that is registered, which is
+    what the next login starts, and not from the copy of its XML that
+    `install` keeps beside the shim: a task registered for another address
+    whose copy was gone was taken for no service at all.
+
+    ValueError where the command can't be read: Task Scheduler couldn't be
+    asked, the task is not one `install` wrote, or the OS is one whose
+    entry is not read here yet (only Windows has a program that asks)."""
     plat = platform_name or _current_platform_for_install()
-    target = target_path_for(plat, home)
-    if not target.is_file():
+    if plat == "windows":
+        return _registered_task_arguments(run or run_command)
+    if not target_path_for(plat, home).is_file():
         return None
-    if plat != "windows":
-        raise ValueError(f"the autostart entry's command is not read on {plat}")
-    try:
-        entry = target.read_bytes().decode("utf-16")
-    except UnicodeError as exc:
-        raise ValueError(f"{target} is not the task's file as `install` writes it") from exc
-    found = re.findall(r"<Arguments>(.*?)</Arguments>", entry, flags=re.DOTALL)
+    raise ValueError(f"the autostart entry's command is not read on {plat}")
+
+
+def _registered_task_arguments(run: CommandRunner) -> list[str] | None:
+    seen = run(["schtasks", "/Query", "/TN", TASKSCHED_TASK_NAME, "/XML"], _ASK_SECONDS)
+    if seen.failure is not None:
+        raise ValueError(f"Task Scheduler could not be asked: {seen.failure}")
+    if not seen.succeeded:
+        # None that this account sees. (schtasks exits 1 for every failure
+        # and words them in the system's language: _stop_scheduled_task.)
+        return None
+    found = re.findall(r"<Arguments>(.*?)</Arguments>", seen.output, flags=re.DOTALL)
     if len(found) != 1:
-        raise ValueError(f"{target} names no command, or more than one")
+        raise ValueError(f"the task {TASKSCHED_TASK_NAME} names no command, or more than one")
     return split_command_line(_xml_unescape(found[0]))
 
 
