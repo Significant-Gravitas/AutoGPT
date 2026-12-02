@@ -62,7 +62,8 @@ What is on the computer is held to the build in two steps (check_files):
   valid signature in the build. They are no longer the build's bytes.
   Each must carry a signature Windows calls valid, made by the signer
   that is expected: Setup's own, and the one whose thumbprint the run was
-  given to expect (SIGNER), where it was given one. A program that carried
+  given to expect (SIGNER), where it was given one, which is for a
+  certificate that lasts and not for Artifact Signing's. A program that carried
   a valid signature in the build already, as cua-driver's do, is one the
   packer leaves alone, and is still the build's byte for byte. How many
   files are in each of the two groups is held as well (Signed, check_files).
@@ -122,7 +123,7 @@ import tempfile
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -221,7 +222,18 @@ SIGNATURES_AT_ONCE = 40
 # it (40 hex digits). A plain value, which anyone can read off a signed
 # file, and no secret. With none given, the files the packer signed are
 # held to Setup's signer.
+#
+# For a certificate that lasts: one of a signing command's (the packer's
+# --signParams or --signTemplate). Artifact Signing signs with a
+# certificate that is made anew about every day and is good for three, so
+# no thumbprint stays its signer's: one that was right when it was set
+# would fail this check, and with it the release's downloads, a release
+# later. A run that is given both is stopped at once, and told to leave
+# this unset (signer_to_expect).
 SIGNER = "AUTOGPT_SHIM_WINDOWS_SIGNER_THUMBPRINT"
+# The packer's option for Artifact Signing, as its note of how Setup was
+# packed names it (pack.SIGNING).
+SHORT_LIVED_SIGNER = "--azureTrustedSignFile"
 _THUMBPRINT = re.compile(r"[0-9A-F]{40}")
 
 
@@ -502,11 +514,16 @@ def signatures_of(files: list[Path]) -> list[Signature]:
     return said
 
 
-def signer_to_expect(given: str | None) -> str | None:
+def signer_to_expect(given: str | None, signing: Sequence[str] = ()) -> str | None:
     """The thumbprint the run was given to expect of a signed build's
     files (SIGNER), in capitals and with no spaces, as Windows prints one;
     None where it was given none. One that is no thumbprint stops the
-    check: it would be expected of no file, or of every file in vain."""
+    check: it would be expected of no file, or of every file in vain.
+
+    So does one given for a build that Artifact Signing signed (`signing`,
+    the options the packer was given): that certificate is another one
+    about every day, and a thumbprint that holds today fails the release
+    after it. Said at the first build, and not found out then."""
     if given is None or not given.strip():
         return None
     thumbprint = "".join(given.split()).upper()
@@ -514,6 +531,13 @@ def signer_to_expect(given: str | None) -> str | None:
         raise SystemExit(
             f"{SIGNER} is not a certificate's thumbprint: 40 hex digits, as Windows shows "
             "one for the certificate that signs."
+        )
+    if SHORT_LIVED_SIGNER in signing:
+        raise SystemExit(
+            f"{SIGNER} is set, and this build is signed through Artifact Signing "
+            f"({SHORT_LIVED_SIGNER}), whose certificate is made anew about every day: no "
+            "thumbprint stays its signer's, and one that is right today fails the next "
+            "release. Leave it unset. The signed files are then held to Setup's own signer."
         )
     return thumbprint
 
@@ -2556,7 +2580,7 @@ def main() -> None:
         f"the feed lists the one whole package, {package.name}, by its SHA-256 ({assets})",
     )
     signing = signing_of(args.work.resolve())
-    signer = signer_to_expect(os.environ.get(SIGNER))
+    signer = signer_to_expect(os.environ.get(SIGNER), signing)
     root = install_root()
     task = run(
         ["schtasks", "/Query", "/TN", build_check.AUTOSTART_TASK],

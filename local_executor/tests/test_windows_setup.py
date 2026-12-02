@@ -947,12 +947,57 @@ def test_a_signer_to_expect_that_is_no_thumbprint_stops_the_check(
     assert given not in str(stopped.value)
 
 
+THUMBPRINT = "A1B2C3D4E5F60718293A4B5C6D7E8F9012345678"
+
+
+def test_a_thumbprint_to_expect_of_artifact_signing_stops_the_check_at_once(
+    check: ModuleType, pack: ModuleType
+) -> None:
+    """That service signs with a certificate it makes anew about every
+    day. A thumbprint that was right on the day it was set would pass
+    that day's build and fail the release after it, downloads and all."""
+    artifact_signing = pack.SIGNING["AUTOGPT_SHIM_WINDOWS_TRUSTED_SIGNING_FILE"]
+    assert check.SHORT_LIVED_SIGNER == artifact_signing
+
+    with pytest.raises(SystemExit) as stopped:
+        check.signer_to_expect(THUMBPRINT, [artifact_signing])
+
+    said = str(stopped.value)
+    assert check.SIGNER in said and "Leave it unset" in said
+    assert "Artifact Signing" in said and THUMBPRINT not in said
+
+
+def test_a_thumbprint_to_expect_is_for_a_certificate_that_lasts(
+    check: ModuleType, pack: ModuleType
+) -> None:
+    """With a signing command of one's own, and with a build that is not
+    signed at all, where it is expected of no file. And none given is
+    none, whatever signs."""
+    for option in ("--signParams", "--signTemplate"):
+        assert option in pack.SIGNING.values()
+        assert check.signer_to_expect(THUMBPRINT, [option]) == THUMBPRINT
+    assert check.signer_to_expect(THUMBPRINT, []) == THUMBPRINT
+    assert check.signer_to_expect(None, [check.SHORT_LIVED_SIGNER]) is None
+    assert check.signer_to_expect("  ", [check.SHORT_LIVED_SIGNER]) is None
+
+
+def test_the_runbook_says_which_signing_the_thumbprint_is_for() -> None:
+    runbook = (ROOT / "docs" / "RELEASE_RUNBOOK.md").read_text(encoding="utf-8")
+    said = " ".join(runbook.split())
+
+    assert (
+        "**Leave it unset with Artifact Signing** (`LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE`)"
+        in said
+    )
+    assert "set it when the signing settings are" not in said
+
+
 def test_the_check_is_given_the_signer_to_expect_by_its_own_setting() -> None:
     """A setting of the check's, which is none of the signing settings: by
     the script's own lines, which run on Windows, and the workflow's."""
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
 
-    assert "    signer = signer_to_expect(os.environ.get(SIGNER))\n" in script
+    assert "    signer = signer_to_expect(os.environ.get(SIGNER), signing)\n" in script
     assert "setup, app, build, package, signing, scratch, version, target, at_login, signer\n" in (
         script
     )

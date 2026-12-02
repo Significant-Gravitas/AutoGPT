@@ -529,8 +529,17 @@ has all of it).
   thumbprint of the certificate, 40 hex digits as Windows shows it, which
   is no secret (anyone can read it off a signed file) and signs nothing.
   Where it is set, Setup and every file the packer signed must be signed
-  with that certificate; set it when the signing settings are. One that
-  is not a thumbprint stops the check. The check also holds how many files
+  with that certificate. It is for a certificate that lasts: set it with
+  `LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS` or
+  `LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE`, when the certificate those sign
+  with is one you hold for months. **Leave it unset with Artifact Signing**
+  (`LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE`): that service signs with
+  a certificate it makes anew about every day, good for three, so a
+  thumbprint that is right on the day it is set fails the check, and with
+  it the release's downloads, one release later. The check stops at once
+  where it is given both, and says so; the files are held to Setup's own
+  signer either way. One that is not a thumbprint stops the check too. The
+  check also holds how many files
   are in each group to what is known of a build: the app's two programs,
   the updater and the starter are the packer's to sign, and the driver's
   program carried its maker's signature already.
