@@ -13,7 +13,7 @@ from pydantic_settings import (
 
 from backend.util.clients import OPENROUTER_BASE_URL
 
-from .models import DEFAULT_LLM_MODEL
+from .models import DEFAULT_LLM_MODEL, is_retired_model
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
@@ -373,11 +373,18 @@ class GraphitiConfig(BaseSettings):
 
         Operator overrides (custom slugs like ``qwen3:8b`` or
         ``hf.co/...``) pass through untouched — only the literal cloud
-        defaults and the legacy ``gpt-4.1-mini`` default trigger rewriting.
+        defaults and models OpenAI shuts down (``RETIRED_LLM_MODELS``, the
+        legacy ``gpt-4.1-mini`` default among them) trigger rewriting. On
+        any transport a retired model first becomes the cloud default.
         Lazy-imports ``chat_cfg`` to avoid
         the ``copilot.sdk.env`` ↔ ``util/clients`` cycle dev's PR
         established.
         """
+        if is_retired_model(self.llm_model):
+            object.__setattr__(self, "llm_model", _DEFAULT_LLM_MODEL)
+        if is_retired_model(self.reranker_model):
+            object.__setattr__(self, "reranker_model", _DEFAULT_RERANKER_MODEL)
+
         try:
             from backend.copilot.sdk.env import config as chat_cfg
         except Exception:
@@ -392,9 +399,9 @@ class GraphitiConfig(BaseSettings):
         if chat_cfg.transport.name != "local":
             return self
 
-        if self.llm_model in (_DEFAULT_LLM_MODEL, "gpt-4.1-mini"):
+        if self.llm_model == _DEFAULT_LLM_MODEL:
             object.__setattr__(self, "llm_model", _LOCAL_LLM_MODEL)
-        if self.reranker_model in (_DEFAULT_RERANKER_MODEL, "gpt-4.1-mini"):
+        if self.reranker_model == _DEFAULT_RERANKER_MODEL:
             object.__setattr__(self, "reranker_model", _LOCAL_RERANKER_MODEL)
         if self.embedder_model == _DEFAULT_EMBEDDER_MODEL:
             object.__setattr__(self, "embedder_model", _LOCAL_EMBEDDER_MODEL)

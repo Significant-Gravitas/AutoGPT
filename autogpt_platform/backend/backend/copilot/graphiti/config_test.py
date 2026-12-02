@@ -232,7 +232,7 @@ class TestApplyLocalGraphitiModels:
 
     @pytest.mark.parametrize(
         "model_override",
-        [None, "gpt-6-luna", "gpt-4.1-mini"],
+        [None, "gpt-6-luna", "gpt-4.1-mini", "gpt-4o-mini"],
     )
     def test_rewrites_cloud_defaults_under_local(
         self, monkeypatch: pytest.MonkeyPatch, model_override: str | None
@@ -284,7 +284,7 @@ class TestApplyLocalGraphitiModels:
         assert cfg.reranker_model == "gpt-6-luna"
         assert cfg.embedder_model == "text-embedding-3-small"
 
-    @pytest.mark.parametrize("model", ["gpt-4.1-mini", "gpt-5.6-luna"])
+    @pytest.mark.parametrize("model", ["gpt-6.1-terra", "gpt-5.6-luna"])
     def test_model_env_overrides_under_cloud_transport(
         self, monkeypatch: pytest.MonkeyPatch, model: str
     ) -> None:
@@ -301,3 +301,29 @@ class TestApplyLocalGraphitiModels:
         cfg = GraphitiConfig()
         assert cfg.llm_model == model
         assert cfg.reranker_model == model
+
+
+class TestRetiredGraphitiModels:
+    """OpenAI shuts the GPT-4o and GPT-4.1 models down on 2027-01-14, so a
+    ``GRAPHITI_*_MODEL`` setting that still names one runs the default."""
+
+    @pytest.mark.parametrize(
+        "model",
+        ["gpt-4.1-mini", "gpt-4.1-mini-2025-04-14", "openai/gpt-4o-mini", "gpt-4o"],
+    )
+    def test_a_retired_model_runs_the_default_under_cloud_transport(
+        self, monkeypatch: pytest.MonkeyPatch, model: str
+    ) -> None:
+        _patch_chat_cfg(
+            monkeypatch,
+            ChatConfig(
+                use_openrouter=True,
+                api_key="or-key",
+                base_url="https://openrouter.ai/api/v1",
+            ),
+        )
+        monkeypatch.setenv("GRAPHITI_LLM_MODEL", model)
+        monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", model)
+        cfg = GraphitiConfig()
+        assert cfg.llm_model == "gpt-6-luna"
+        assert cfg.reranker_model == "gpt-6-luna"

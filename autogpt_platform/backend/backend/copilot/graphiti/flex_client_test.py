@@ -63,12 +63,16 @@ async def test_completion_sends_service_tier_in_extra_body():
 
 
 @pytest.mark.asyncio
-async def test_reasoning_model_skips_temperature_keeps_flex():
-    """gpt-5 family doesn't accept temperature, but still gets the flex tag."""
+@pytest.mark.parametrize(
+    "model", ["gpt-5-thinking", "gpt-6.1-terra", "openai/gpt-6.2-sol"]
+)
+async def test_reasoning_model_skips_temperature_keeps_flex(model: str):
+    """The gpt-5 and gpt-6 families don't accept temperature, but still get
+    the flex tag."""
     client, parse_mock, chat_create_mock = _make_client_with_stub_openai()
 
     await client._create_structured_completion(
-        model="gpt-5-thinking",
+        model=model,
         messages=[{"role": "user", "content": "hi"}],
         temperature=0.5,
         max_tokens=128,
@@ -84,7 +88,7 @@ async def test_reasoning_model_skips_temperature_keeps_flex():
     assert parse_kwargs["extra_body"] == {"service_tier": "flex"}
 
     await client._create_completion(
-        model="gpt-5-thinking",
+        model=model,
         messages=[{"role": "user", "content": "hi"}],
         temperature=0.5,
         max_tokens=128,

@@ -52,18 +52,19 @@ class CodexModel(str, Enum):
         replacement (``RETIRED_CODEX_MODELS``)."""
         return _replacement_for(value)
 
+    GPT6_2_SOL = "gpt-6.2-sol"
     GPT5_6_SOL = "gpt-5.6-sol"
     GPT5_6_TERRA = "gpt-5.6-terra"
     GPT5_6_LUNA = "gpt-5.6-luna"
-    GPT5_3_CODEX = "gpt-5.3-codex"
 
 
-# Models this block offered that OpenAI has shut down, and what a node saved on
-# one runs on. OpenAI shut gpt-5.1-codex down on 2026-07-23. gpt-5.3-codex is
-# this block's default and the one Codex model OpenAI still serves, at the
-# nearest price; OpenAI's listed gpt-5.6-sol costs several times more.
+# Models this block offered that OpenAI has shut down or is shutting down, and
+# what a node saved on one runs on. OpenAI shut gpt-5.1-codex down on
+# 2026-07-23 and shuts gpt-5.3-codex down on 2027-04-01; it lists gpt-6.2-sol,
+# this block's default, as the replacement for both.
 RETIRED_CODEX_MODELS: dict[str, CodexModel] = {
-    "gpt-5.1-codex": CodexModel.GPT5_3_CODEX,
+    "gpt-5.1-codex": CodexModel.GPT6_2_SOL,
+    "gpt-5.3-codex": CodexModel.GPT6_2_SOL,
 }
 
 
@@ -82,6 +83,15 @@ class CodexReasoningEffort(str, Enum):
     XHIGH = "xhigh"
     MAX = "max"
     ULTRA = "ultra"
+
+
+# What a model that refuses ``none`` is sent for it. "none" otherwise leaves
+# out the reasoning config, which runs the model at its default effort (medium
+# on GPT-6). OpenAI's API refuses ``none`` on gpt-6.2-sol without listing what
+# it takes; "low" is the next effort on the GPT-6 models whose lists it gives.
+_LEAST_REASONING_EFFORT: dict[CodexModel, CodexReasoningEffort] = {
+    CodexModel.GPT6_2_SOL: CodexReasoningEffort.LOW,
+}
 
 
 class CodexExecutionTransport(str, Enum):
@@ -174,7 +184,7 @@ class CodeGenerationBlock(Block):
         )
         model: CodexModel = SchemaField(
             title="Codex Model",
-            default=CodexModel.GPT5_3_CODEX,
+            default=CodexModel.GPT6_2_SOL,
             description=(
                 "OpenAI API transport only. Codex App Server selects the current "
                 "subscription model from its live model catalog."
@@ -263,10 +273,10 @@ class CodeGenerationBlock(Block):
         self.execution_stats = NodeExecutionStats()
 
     _MODEL_USD_PER_1M: ClassVar[dict[CodexModel, tuple[float, float]]] = {
+        CodexModel.GPT6_2_SOL: (2.0, 10.0),
         CodexModel.GPT5_6_SOL: (5.0, 30.0),
         CodexModel.GPT5_6_TERRA: (2.5, 15.0),
         CodexModel.GPT5_6_LUNA: (1.0, 6.0),
-        CodexModel.GPT5_3_CODEX: (1.75, 14.0),
     }
 
     def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
@@ -319,6 +329,8 @@ class CodeGenerationBlock(Block):
             request_payload["instructions"] = system_prompt
         if max_output_tokens is not None:
             request_payload["max_output_tokens"] = max_output_tokens
+        if reasoning_effort == CodexReasoningEffort.NONE:
+            reasoning_effort = _LEAST_REASONING_EFFORT.get(model, reasoning_effort)
         if reasoning_effort != CodexReasoningEffort.NONE:
             request_payload["reasoning"] = {"effort": reasoning_effort.value}
 

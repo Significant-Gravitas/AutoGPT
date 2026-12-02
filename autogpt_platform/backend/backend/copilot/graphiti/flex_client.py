@@ -28,7 +28,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from .llm_client import GraphitiOpenAIClient
-from .models import is_luna_model
+from .models import is_luna_model, is_reasoning_model
 
 
 class FlexOpenAIClient(GraphitiOpenAIClient):
@@ -60,11 +60,7 @@ class FlexOpenAIClient(GraphitiOpenAIClient):
                 reasoning,
                 verbosity,
             )
-        is_reasoning_model = (
-            model.startswith("gpt-5")
-            or model.startswith("o1")
-            or model.startswith("o3")
-        )
+        reasoning_model = is_reasoning_model(model)
 
         request_kwargs: dict[str, Any] = {
             "model": model,
@@ -74,14 +70,14 @@ class FlexOpenAIClient(GraphitiOpenAIClient):
             "extra_body": {"service_tier": self.SERVICE_TIER},
         }
 
-        temperature_value = temperature if not is_reasoning_model else None
+        temperature_value = temperature if not reasoning_model else None
         if temperature_value is not None:
             request_kwargs["temperature"] = temperature_value
 
-        if is_reasoning_model and reasoning is not None:
+        if reasoning_model and reasoning is not None:
             request_kwargs["reasoning"] = {"effort": reasoning}
 
-        if is_reasoning_model and verbosity is not None:
+        if reasoning_model and verbosity is not None:
             request_kwargs["text"] = {"verbosity": verbosity}
 
         return await self.client.responses.parse(**request_kwargs)
@@ -106,16 +102,12 @@ class FlexOpenAIClient(GraphitiOpenAIClient):
                 reasoning,
                 verbosity,
             )
-        is_reasoning_model = (
-            model.startswith("gpt-5")
-            or model.startswith("o1")
-            or model.startswith("o3")
-        )
+        reasoning_model = is_reasoning_model(model)
 
         return await self.client.chat.completions.create(
             model=model,
             messages=messages,
-            temperature=temperature if not is_reasoning_model else None,
+            temperature=temperature if not reasoning_model else None,
             max_tokens=max_tokens,
             response_format={"type": "json_object"},
             extra_body={"service_tier": self.SERVICE_TIER},

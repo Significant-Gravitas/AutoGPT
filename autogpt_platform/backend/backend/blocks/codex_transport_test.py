@@ -62,9 +62,9 @@ def test_openai_api_costs_are_model_specific():
     )
     assert (
         CodeGenerationBlock._compute_token_usd(
-            CodexModel.GPT5_3_CODEX, 1_000_000, 1_000_000
+            CodexModel.GPT6_2_SOL, 1_000_000, 1_000_000
         )
-        == 15.75
+        == 12.0
     )
     assert (
         CodeGenerationBlock._compute_token_usd(
@@ -175,7 +175,7 @@ async def test_codex_app_server_uses_existing_lease_and_records_non_usd_usage():
     input_data = CodeGenerationBlock.Input(
         prompt="implement it",
         system_prompt="be concise",
-        model=CodexModel.GPT5_3_CODEX,
+        model=CodexModel.GPT6_2_SOL,
         reasoning_effort=CodexReasoningEffort.HIGH,
         transport=CodexExecutionTransport.CODEX_APP_SERVER,
         credentials=_credential_metadata(credentials),
