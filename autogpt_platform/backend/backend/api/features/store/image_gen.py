@@ -39,6 +39,11 @@ _RUNNING_STATUSES = ("starting", "processing")
 # wait Retry-After names or a backoff; the thumbnail deadline bounds the total.
 _RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 _RETRY_MAX_ATTEMPTS = 5
+# A poll that loses its connection mid-answer, and a cancel that fails, are
+# tried this many times in all; the deadline (10 s for a cancel) bounds them.
+_POLL_ATTEMPTS = 3
+_CANCEL_ATTEMPTS = 3
+_CANCEL_BACKOFF_SECONDS = 0.5
 
 
 class ImageSize(str, Enum):
@@ -159,12 +164,7 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
                 )
                 while prediction.get("status") in _RUNNING_STATUSES:
                     await asyncio.sleep(_POLL_SECONDS)
-                    prediction = await _replicate_json(
-                        http.get(
-                            f"{REPLICATE_API}/predictions/{prediction['id']}",
-                            headers=auth,
-                        )
-                    )
+                    prediction = await _poll(http, prediction["id"], auth)
                 if prediction.get("status") != "succeeded":
                     raise RuntimeError(
                         f"{THUMBNAIL_MODEL} prediction {prediction.get('status')}: "
@@ -183,11 +183,29 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
                 await _cancel_prediction(http, prediction["id"], auth)
 
 
+async def _poll(
+    http: httpx.AsyncClient, prediction_id: str, auth: dict[str, str]
+) -> dict:
+    for attempt in range(1, _POLL_ATTEMPTS + 1):
+        try:
+            return await _replicate_json(
+                http.get(f"{REPLICATE_API}/predictions/{prediction_id}", headers=auth)
+            )
+        except (httpx.ReadError, httpx.RemoteProtocolError):
+            if attempt == _POLL_ATTEMPTS:
+                raise
+            await asyncio.sleep(_POLL_SECONDS)
+    raise AssertionError("unreachable")
+
+
 async def _download(url: str) -> bytes:
     """Fetch the file from Replicate's storage provider; Requests checks the
     address. A failure is ours, not the caller's, so it is not a ValueError."""
     try:
-        response = await Requests(max_response_bytes=MAX_THUMBNAIL_BYTES).get(url)
+        # The picture is already paid for, so a throttled download is retried.
+        response = await Requests(
+            max_response_bytes=MAX_THUMBNAIL_BYTES, retry_max_attempts=3
+        ).get(url)
     except Exception as exc:
         raise RuntimeError(f"Could not download the {THUMBNAIL_MODEL} output") from exc
     return response.content
@@ -215,7 +233,8 @@ def _is_https_url(output: object) -> TypeGuard[str]:
 
 
 def _thumbnail_transport() -> httpx.AsyncHTTPTransport:
-    return httpx.AsyncHTTPTransport()
+    # Retries a failed connect; RetryTransport above it retries the answers.
+    return httpx.AsyncHTTPTransport(retries=2)
 
 
 def _thumbnail_deadline() -> asyncio.Timeout:
@@ -225,19 +244,40 @@ def _thumbnail_deadline() -> asyncio.Timeout:
 async def _cancel_prediction(
     http: httpx.AsyncClient, prediction_id: str, auth: dict[str, str]
 ) -> None:
-    """Stop a prediction nobody waits for any more, so it is not billed."""
+    """Stop a prediction nobody waits for any more, so it is not billed.
+
+    A cancel is safe to repeat, so a throttled, failing or unreachable one is
+    sent again; the shared transport retries only GETs, not this POST."""
+    url = f"{REPLICATE_API}/predictions/{prediction_id}/cancel"
     try:
         async with asyncio.timeout(10):
-            await _replicate_json(
-                http.post(
-                    f"{REPLICATE_API}/predictions/{prediction_id}/cancel",
-                    headers=auth,
-                )
-            )
+            for attempt in range(1, _CANCEL_ATTEMPTS + 1):
+                try:
+                    response = await http.post(url, headers=auth)
+                except httpx.TransportError:
+                    if attempt == _CANCEL_ATTEMPTS:
+                        raise
+                    await asyncio.sleep(_CANCEL_BACKOFF_SECONDS * attempt)
+                    continue
+                if (
+                    response.status_code in _RETRY_STATUS_CODES
+                    and attempt < _CANCEL_ATTEMPTS
+                ):
+                    await asyncio.sleep(_retry_after(response, attempt))
+                    continue
+                response.raise_for_status()
+                return
     except Exception:
         logger.warning(
             "Could not cancel thumbnail prediction %s", prediction_id, exc_info=True
         )
+
+
+def _retry_after(response: httpx.Response, attempt: int) -> float:
+    retry_after = response.headers.get("Retry-After", "").strip()
+    if retry_after.isdigit():
+        return float(retry_after)
+    return _CANCEL_BACKOFF_SECONDS * attempt
 
 
 async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.BytesIO:

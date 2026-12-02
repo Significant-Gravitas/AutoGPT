@@ -108,6 +108,9 @@ class FakeReplicate:
         self.stuck = False
         self.cancel_fails = False
         self.create_body: bytes | None = None
+        self.create_status = 201
+        self.poll_drops = 0
+        self.cancel_errors: list[int] = []
         self.poll_errors: list[int] = []
         self.always_unavailable = False
         self.failed_polls = 0
@@ -132,12 +135,17 @@ class FakeReplicate:
             self.creates.append((model, json.loads(request.content)["input"]))
             if self.create_body is not None:
                 return httpx.Response(201, content=self.create_body)
+            if self.create_status != 201:
+                return httpx.Response(self.create_status, headers={"Retry-After": "0"})
             return httpx.Response(201, json=self.prediction("starting"))
         if path == "/v1/predictions/p1":
             if self.always_unavailable or self.poll_errors:
                 self.failed_polls += 1
                 status = 503 if self.always_unavailable else self.poll_errors.pop(0)
                 return httpx.Response(status, headers={"Retry-After": "0"})
+            if self.poll_drops:
+                self.poll_drops -= 1
+                raise httpx.RemoteProtocolError("Server disconnected")
             self.polls += 1
             if self.stuck and self.polls == 3:
                 pass_deadline(self.deadlines)
@@ -150,6 +158,9 @@ class FakeReplicate:
             self.cancels += 1
             if self.cancel_fails:
                 raise httpx.ConnectError("Replicate is down")
+            if self.cancel_errors:
+                status = self.cancel_errors.pop(0)
+                return httpx.Response(status, headers={"Retry-After": "0"})
             return httpx.Response(200, json=self.prediction("canceled"))
         return httpx.Response(404)
 
@@ -165,6 +176,7 @@ def use_fake_replicate(monkeypatch, *args, **kwargs) -> FakeReplicate:
     fake.deadlines = deadlines_that_never_pass_alone(monkeypatch)
     monkeypatch.setattr(image_gen, "_thumbnail_transport", lambda: fake.transport)
     monkeypatch.setattr(image_gen, "_POLL_SECONDS", 0)
+    monkeypatch.setattr(image_gen, "_CANCEL_BACKOFF_SECONDS", 0)
     requests = Mock(get=AsyncMock(side_effect=fake.download))
     fake.requests_class = Mock(return_value=requests)
     monkeypatch.setattr(image_gen, "Requests", fake.requests_class)
@@ -224,7 +236,9 @@ async def test_generated_thumbnail_upload_and_reuse(
     assert model == "black-forest-labs/flux-2-klein-4b"
     assert fake.cancels == 0
     assert fake.downloads == [PICTURE_URL]
-    fake.requests_class.assert_called_once_with(max_response_bytes=10 * 1024 * 1024)
+    fake.requests_class.assert_called_once_with(
+        max_response_bytes=10 * 1024 * 1024, retry_max_attempts=3
+    )
     fake.transport.aclose.assert_awaited_once()
     assert model_input["aspect_ratio"] == "16:9"
     assert model_input["output_megapixels"] == "1"
@@ -423,12 +437,13 @@ async def test_a_stuck_prediction_gives_up_and_is_cancelled(
         graph, "test-user", "library-agent-1"
     )
 
+    sends = image_gen._CANCEL_ATTEMPTS if cancel_fails else 1
     assert result is None
-    assert fake.cancels == 1
+    assert fake.cancels == sends
     fake.polls = 0
     with pytest.raises(TimeoutError):
         await routes.generate_image(graph.id, user_id="test-user")
-    assert fake.cancels == 2
+    assert fake.cancels == 2 * sends
     assert fake.transport.aclose.await_count == 2
     assert not fake.downloads
     update.assert_not_awaited()
@@ -518,6 +533,55 @@ async def test_a_provider_failure_is_a_server_error_not_a_bad_request(
 
     assert not isinstance(exc_info.value, ValueError)
     assert not objects
+
+
+async def test_a_throttled_cancel_is_sent_again(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch)
+    fake.stuck = True
+    fake.cancel_errors = [429, 503]
+
+    with pytest.raises(TimeoutError):
+        await routes.generate_image(graph.id, user_id="test-user")
+
+    assert fake.cancels == 3
+    assert not fake.cancel_errors
+
+
+async def test_a_dropped_poll_connection_is_tried_again(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch, _png())
+    fake.poll_drops = image_gen._POLL_ATTEMPTS - 1
+
+    result = await routes.generate_image(graph.id, user_id="test-user")
+
+    assert result.image_url.endswith("agent_graph-1.jpeg")
+    assert fake.poll_drops == 0
+    assert fake.downloads == [PICTURE_URL]
+
+
+async def test_a_failed_create_is_not_sent_twice(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch)
+    fake.create_status = 503
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await routes.generate_image(graph.id, user_id="test-user")
+
+    assert len(fake.creates) == 1
+    assert fake.cancels == 0
+    assert fake.polls == fake.failed_polls == 0
+
+
+def test_a_failed_connect_is_tried_again():
+    transport = image_gen._thumbnail_transport()
+    assert transport._pool._retries == 2
 
 
 def _png() -> bytes:
