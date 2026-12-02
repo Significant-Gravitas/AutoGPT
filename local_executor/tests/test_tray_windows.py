@@ -480,8 +480,9 @@ _DAEMON = (
     "    print('not started:', exc, flush=True)\n"
 )
 # And the tray program's: it starts that daemon, has Windows tie it to
-# itself, and only then lets it start anything. It ends once the daemon has,
-# in order (having said that what is left may run on) or just so.
+# itself, and only then lets it start anything. Once the daemon has ended it
+# ends too: in order (having said that what is left may run on), or just so.
+# Or it ends what is left and stays, until its input is closed.
 _TRAY = (
     "import subprocess, sys\n"
     "from autogpt_local_executor import windows_jobs\n"
@@ -495,8 +496,11 @@ _TRAY = (
     "started = daemon.stdout.readline()\n"
     "daemon.wait()\n"
     "if sys.argv[3] == 'in order':\n"
-    "    windows_jobs.let_what_is_left_run()\n"
+    "    windows_jobs.let_what_is_left_run(daemon.pid)\n"
     "print(started, flush=True)\n"
+    "if sys.argv[3] == 'ended':\n"
+    "    windows_jobs.end_what_is_left(daemon.pid)\n"
+    "    sys.stdin.readline()\n"
 )
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
@@ -558,6 +562,27 @@ def test_what_is_left_runs_on_after_a_tray_program_that_ended_in_order() -> None
 
 
 @on_windows
+def test_what_a_daemon_that_had_to_be_ended_started_is_ended_while_the_tray_program_runs() -> None:
+    """Not left to the tray program's end, which may be weeks away."""
+    tray = subprocess.Popen(
+        [sys.executable, "-c", _TRAY, _DAEMON, "0", "ended"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        assert tray.stdout is not None
+        said = tray.stdout.readline().strip()
+        assert said.isdigit(), said
+        _has_ended(int(said))
+        assert tray.poll() is None, "the tray program had ended, which ends them anyway"
+    finally:
+        tray.kill()
+        tray.wait()
+
+
+@on_windows
 def test_a_program_that_asks_to_leave_the_tray_programs_job_is_started_and_leaves() -> None:
     """Windows starts no program that asks for CREATE_BREAKAWAY_FROM_JOB
     from a job that doesn't allow it. A command's job allows it, and so
@@ -570,13 +595,19 @@ class _Kernel32:
     """Stands in for kernel32's job calls, and keeps what was asked."""
 
     def __init__(self) -> None:
+        self.jobs = 70
         self.limits: list[tuple[int, int]] = []
         self.held: list[tuple[int, int]] = []
+        self.done: list[tuple[str, int]] = []
+        self.refuses: set[str] = set()
 
     def CreateJobObjectW(self, _attributes: Any, _name: Any) -> int:
-        return 71
+        self.jobs += 1
+        return self.jobs
 
     def SetInformationJobObject(self, job: int, _kind: int, limits: Any, _size: int) -> int:
+        if "limit" in self.refuses:
+            return 0
         self.limits.append((job, limits._obj.BasicLimitInformation.LimitFlags))
         return 1
 
@@ -587,50 +618,122 @@ class _Kernel32:
         self.held.append((job, process))
         return 1
 
-    def CloseHandle(self, _handle: int) -> int:
+    def TerminateJobObject(self, job: int, _code: int) -> int:
+        self.done.append(("ended", job))
+        return 1
+
+    def CloseHandle(self, handle: int) -> int:
+        self.done.append(("closed", handle))
         return 1
 
 
-def test_the_tray_programs_job_ends_what_it_holds_and_may_be_left_or_let_go(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    kernel32 = _Kernel32()
-    monkeypatch.setattr(windows_jobs, "_kernel32", lambda: kernel32)
-    monkeypatch.setattr(windows_jobs, "_ends_with_this_process", None)
-    ends_with_it = windows_jobs._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    may_be_left = windows_jobs._JOB_OBJECT_LIMIT_BREAKAWAY_OK
-    assert (ends_with_it, may_be_left) == (0x2000, 0x800)  # winnt.h
+@pytest.fixture
+def kernel32(monkeypatch: pytest.MonkeyPatch) -> _Kernel32:
+    stand_in = _Kernel32()
+    monkeypatch.setattr(windows_jobs, "_kernel32", lambda: stand_in)
+    monkeypatch.setattr(windows_jobs, "_last_error", lambda: OSError(5, "Access is denied"))
+    monkeypatch.setattr(windows_jobs, "_ends_with_this_process", {})
+    return stand_in
 
-    # With no job yet there is nothing to let go.
-    windows_jobs.let_what_is_left_run()
-    assert kernel32.limits == []
+
+ENDS_WITH_IT, MAY_BE_LEFT = 0x2000, 0x800  # winnt.h
+
+
+def test_each_process_the_tray_program_owns_has_a_job_of_its_own(kernel32: _Kernel32) -> None:
+    """One job for all of them was settled once, at the tray program's
+    end, for every daemon it had kept by then."""
+    assert (
+        windows_jobs._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        windows_jobs._JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    ) == (ENDS_WITH_IT, MAY_BE_LEFT)
 
     windows_jobs.end_with_this_process(4)
-    assert kernel32.limits == [(71, ends_with_it | may_be_left)]
-    assert kernel32.held == [(71, 1004)]
-
-    windows_jobs.let_what_is_left_run()
-    assert kernel32.limits[-1] == (71, may_be_left)
-
-    # One job for all of them, which ends what it holds again from the
-    # next one it is given.
     windows_jobs.end_with_this_process(5)
-    assert kernel32.limits[-1] == (71, ends_with_it | may_be_left)
-    assert kernel32.held == [(71, 1004), (71, 1005)]
+
+    # Each ends what it holds with this process, and lets a program leave
+    # that asks to.
+    assert kernel32.limits == [(71, ENDS_WITH_IT | MAY_BE_LEFT), (72, ENDS_WITH_IT | MAY_BE_LEFT)]
+    assert kernel32.held == [(71, 1004), (72, 1005)]
+    # Neither job is closed: closing one ends what it holds.
+    assert [done for done in kernel32.done if done[1] in (71, 72)] == []
 
 
-def test_the_windows_tray_lets_go_through_that_job(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_what_one_process_left_is_let_go_without_the_others(kernel32: _Kernel32) -> None:
+    windows_jobs.end_with_this_process(4)
+    windows_jobs.end_with_this_process(5)
+
+    windows_jobs.let_what_is_left_run(4)
+
+    # The limit comes off before the job is closed: closed with it, the
+    # job would end what it holds.
+    assert kernel32.limits[-1] == (71, MAY_BE_LEFT)
+    assert [done for done in kernel32.done if done[1] in (71, 72)] == [("closed", 71)]
+    # Once, and with no job there is nothing to do.
+    windows_jobs.let_what_is_left_run(4)
+    windows_jobs.let_what_is_left_run(99)
+    assert len(kernel32.limits) == 3
+
+
+def test_what_one_process_left_is_ended_without_the_others(kernel32: _Kernel32) -> None:
+    windows_jobs.end_with_this_process(4)
+    windows_jobs.end_with_this_process(5)
+
+    windows_jobs.end_what_is_left(5)
+
+    assert [done for done in kernel32.done if done[1] in (71, 72)] == [
+        ("ended", 72),
+        ("closed", 72),
+    ]
+    windows_jobs.end_what_is_left(5)
+    windows_jobs.end_what_is_left(99)
+    assert len(kernel32.done) == 4  # and the two handles of the processes
+
+
+def test_a_job_whose_limit_cant_be_taken_off_is_kept_and_not_closed(kernel32: _Kernel32) -> None:
+    """Closed with the limit on it, it would end what it was to let go."""
+    windows_jobs.end_with_this_process(4)
+    kernel32.refuses.add("limit")
+
+    with pytest.raises(OSError, match="Access is denied"):
+        windows_jobs.let_what_is_left_run(4)
+
+    assert ("closed", 71) not in kernel32.done
+    # Still there for another try, or for this process's end.
+    kernel32.refuses.clear()
+    windows_jobs.let_what_is_left_run(4)
+    assert ("closed", 71) in kernel32.done
+
+
+def test_a_process_that_cant_be_put_in_its_job_leaves_no_job_behind(kernel32: _Kernel32) -> None:
+    kernel32.refuses.add("limit")
+
+    with pytest.raises(OSError, match="Access is denied"):
+        windows_jobs.end_with_this_process(4)
+
+    assert kernel32.done == [("closed", 71)] and kernel32.held == []
+    kernel32.refuses.clear()
+    windows_jobs.let_what_is_left_run(4)
+    windows_jobs.end_what_is_left(4)
+    assert kernel32.done == [("closed", 71)]
+
+
+def test_the_windows_tray_does_these_through_the_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     done: list[str] = []
-    monkeypatch.setattr(
-        windows_jobs, "end_with_this_process", lambda pid: done.append(f"own {pid}")
-    )
-    monkeypatch.setattr(windows_jobs, "let_what_is_left_run", lambda: done.append("let go"))
+    for name in ("end_with_this_process", "let_what_is_left_run", "end_what_is_left"):
+        monkeypatch.setattr(windows_jobs, name, lambda pid, name=name: done.append(f"{name} {pid}"))
     shell = WindowsShell([])
 
     shell.own(7)
-    shell.leave_running()
+    shell.leave_running(7)
+    shell.own(8)
+    shell.end_what_it_started(8)
 
-    assert done == ["own 7", "let go"]
+    assert done == [
+        "end_with_this_process 7",
+        "let_what_is_left_run 7",
+        "end_with_this_process 8",
+        "end_what_is_left 8",
+    ]
 
 
 # ── A question with buttons of its own ───────────────────────────────────────

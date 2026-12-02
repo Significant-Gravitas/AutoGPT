@@ -325,19 +325,24 @@ by the same rules as the task's supervisor: `supervise.supervise` decides
 after each exit for both.
 
 Windows ends the daemon, and all it started, with a tray program that ends
-without having stopped it: one that crashed, or was ended from Task Manager
-(a job object, `windows_jobs.end_with_this_process`). A tray program that
-ends in order, by Quit or for an update, stops its daemon first, and then
-leaves running what the daemon left running on purpose: an app that
-computer use opened, a program a command started to outlive it. A daemon
-under the task leaves those running too, as Linux and macOS do. Where the
-daemon didn't stop when it was asked and had to be ended, it stopped
-nothing, and all of it ends with the tray program. The job allows a
-program to leave that asks to (`CREATE_BREAKAWAY_FROM_JOB`), as a
-command's job does. A sign-in's command is not in the job, so the browser
-it opens never is. An app that was opened by computer use still ends with
-a tray program that crashed or was ended: it is the driver's child, and
-Windows can't tell it from the rest.
+without having stopped it: one that crashed, or was ended from Task Manager.
+Each daemon the tray program starts is in a job of its own for that
+(`windows_jobs.end_with_this_process`), and the job is settled when that
+daemon ends, by how it ended:
+
+- One that stopped by itself (asked to, for Quit or an update, or to be
+  started again) left running what it meant to: an app that computer use
+  opened, a program a command started to outlive it. Its job is let go, and
+  those run on whatever becomes of the tray program, as under the task, and
+  as on Linux and macOS.
+- One that didn't stop when it was asked and had to be ended stopped
+  nothing. What it started is ended with it, then and there.
+
+A job allows a program to leave that asks to (`CREATE_BREAKAWAY_FROM_JOB`),
+as a command's job does. A sign-in's command is in no such job, so the
+browser it opens never is. What the daemon that runs now has opened by
+computer use still ends with a tray program that crashed or was ended: it
+is the driver's child, and Windows can't tell it from the rest.
 
 | Dimension | Windows | Notes |
 |---|---|---|

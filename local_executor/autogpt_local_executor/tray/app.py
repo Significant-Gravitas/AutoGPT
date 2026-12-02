@@ -127,9 +127,12 @@ class Shell(Protocol):
         """Have the OS end process `pid`, and what it started, when the
         tray program ends, however it ends."""
 
-    def leave_running(self) -> None:
-        """Take that back for whatever is still running: it runs on after
-        the tray program."""
+    def leave_running(self, pid: int) -> None:
+        """Take that back for what process `pid`, which has ended, left
+        running: it runs on, also after the tray program."""
+
+    def end_what_it_started(self, pid: int) -> None:
+        """End now what process `pid`, which has ended, left running."""
 
     def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
         """Run until quit: `tick` about once a second, and `chosen` with
@@ -151,13 +154,16 @@ class Keeper:
         logs: Path,
         *,
         popen: Callable[..., Any] = subprocess.Popen,
-        own: Callable[[int], None] = lambda _pid: None,
+        shell: Shell | None = None,
     ) -> None:
         self._command = command
         self._where = where
         self._logs = logs
         self._popen = popen
-        self._own = own
+        # The OS's tray, for what it does with a daemon's processes (own,
+        # leave_running, end_what_it_started); none where a test keeps a
+        # daemon with no OS behind it.
+        self._shell = shell
         self._starting = threading.Lock()
         self._closed = False
         self._thread: threading.Thread | None = None
@@ -174,9 +180,9 @@ class Keeper:
         # The ask that daemon stopped for, by its own last word, if it did
         # while that ask was waited for.
         self._yes: local_state.IdleStop | None = None
-        # Whether a daemon that didn't stop when it was asked was ended.
-        # Such a one stopped nothing it had started.
-        self.ended_one = False
+        # The daemon that didn't stop when it was asked and was ended, if
+        # the one that runs is such a one: it stopped nothing it had started.
+        self._had_to_end: Any = None
 
     @property
     def keeping(self) -> bool:
@@ -369,7 +375,8 @@ class Keeper:
             )
             try:
                 try:
-                    self._own(process.pid)
+                    if self._shell is not None:
+                        self._shell.own(process.pid)
                 except OSError as exc:
                     logger.warning("The daemon may outlive the tray program: %s", exc)
                 if stop.is_set():
@@ -384,6 +391,35 @@ class Keeper:
                 return code
             finally:
                 self._process = None
+                self._settle(process)
+
+    def _settle(self, process: Any) -> None:
+        """What becomes of what a daemon that has ended left running, which
+        the OS would end with the tray program (Shell.own).
+
+        One that stopped by itself stopped what it had under way. What is
+        still running, it left running on purpose (an app that computer
+        use opened for a person, a program a command started to outlive
+        it), as a daemon under a service manager does: it runs on from
+        here, whatever becomes of the tray program. Quitting the tray
+        program, or an update of it, must not close a person's document.
+
+        One that had to be ended stopped nothing, and nothing else will:
+        what it started is ended with it.
+
+        Each daemon's by how that daemon ended. Kept for the tray
+        program's end, one daemon that had to be ended decided for every
+        later one too, and what those had opened was closed at Quit."""
+        if self._shell is None:
+            return
+        had_to_end, self._had_to_end = self._had_to_end is process, None
+        try:
+            if had_to_end:
+                self._shell.end_what_it_started(process.pid)
+            else:
+                self._shell.leave_running(process.pid)
+        except OSError as exc:
+            logger.warning("What the daemon left running ends with the tray program: %s", exc)
 
     def _end(self, process: Any) -> None:
         """Ask the daemon to stop as its service manager's signal would
@@ -404,7 +440,8 @@ class Keeper:
                 return
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= give_up:
-                    self.ended_one = True
+                    if process.poll() is None:
+                        self._had_to_end = process
                     process.terminate()
                     return
 
@@ -480,7 +517,7 @@ class Tray:
         self._said: tuple[View, bool, Asked | None] | None = None
         # Whether what the tray shows was written down the last time.
         self._kept = False
-        self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, own=shell.own)
+        self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, shell=shell)
 
     def _daemon_command(self) -> list[str]:
         setting = ["--enable-computer-use"] if self._with_computer_use else []
@@ -641,20 +678,6 @@ class Tray:
         if process is not None and process.poll() is None:
             process.terminate()
         self.keeper.stop(for_good=True)
-        if not self.keeper.ended_one:
-            # The daemon stopped when it was asked, and stopped what it had
-            # under way. What is still running, it left running on purpose
-            # (an app that computer use opened for a person, a program a
-            # command started to outlive it), as a daemon under a service
-            # manager does: quitting the tray program, or an update of it,
-            # must not close a person's document. Left as it is, the OS
-            # ends all of it with this process (Shell.own), which is for a
-            # tray program that ended any other way, and for a daemon that
-            # had to be ended and so stopped nothing.
-            try:
-                self.shell.leave_running()
-            except OSError as exc:
-                logger.warning("What the daemon left running ends with the tray program: %s", exc)
         with contextlib.suppress(OSError):
             (self.own / "status.json").unlink(missing_ok=True)
 
