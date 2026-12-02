@@ -552,20 +552,17 @@ def feed_lists(feed: Any, package: Path, version: str) -> bool:
 # source is read as the UTF-8 it is written as: with no byte-order mark,
 # Windows PowerShell reads a file in the account's own code page, and a
 # path in it with a letter outside ASCII was compiled in as another.
-STAND_IN_SOURCE, STAND_IN_PROGRAM = (
-    "AUTOGPT_CHECK_STAND_IN_SOURCE",
-    "AUTOGPT_CHECK_STAND_IN_PROGRAM",
-)
+BUILD_FROM, BUILD_INTO = "AUTOGPT_CHECK_STAND_IN_SOURCE", "AUTOGPT_CHECK_STAND_IN_PROGRAM"
 BUILD_COMMAND = (
-    f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath $env:{STAND_IN_SOURCE}) "
-    f"-OutputAssembly $env:{STAND_IN_PROGRAM} -OutputType WindowsApplication"
+    f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath $env:{BUILD_FROM}) "
+    f"-OutputAssembly $env:{BUILD_INTO} -OutputType WindowsApplication"
 )
 
 
 def build_environment(source: Path, program: Path) -> dict[str, str]:
     """The environment BUILD_COMMAND is run in: this one, with the C# it
     reads and the program it makes."""
-    return dict(os.environ, **{STAND_IN_SOURCE: str(source), STAND_IN_PROGRAM: str(program)})
+    return dict(os.environ, **{BUILD_FROM: str(source), BUILD_INTO: str(program)})
 
 
 def read_signatures(printed: str, count: int) -> list[Signature]:
