@@ -270,6 +270,8 @@ class CodeGenerationBlock(Block):
     }
     # OpenAI bills a request whose prompt is over 272K input tokens at a
     # higher long-context rate (developers.openai.com pricing, 2026-12-02).
+    # A model missing here has none: gpt-5.3-codex's window is 400K, with
+    # no long-context price listed. Add one with any new 1M-window model.
     _LONG_CONTEXT_INPUT_TOKENS: ClassVar[int] = 272_000
     _MODEL_LONG_CONTEXT_USD_PER_1M: ClassVar[dict[CodexModel, tuple[float, float]]] = {
         CodexModel.GPT5_6_SOL: (10.0, 45.0),

@@ -2342,6 +2342,31 @@ class TestOllamaCredentials:
         call_provider.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_prompt_that_fills_the_window_is_never_sent(self):
+        """GPT-5.6 Terra's window stops at 272K, where OpenAI's long-context
+        rate starts; with compression off, a longer prompt must not reach
+        OpenAI and bill above the catalog rate."""
+        from backend.util.llm.request_too_large import RequestTooLargeError
+
+        model = llm.LLMModel("gpt-5.6-terra")
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=300_000),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(RequestTooLargeError, match=r"It was 300,000 tokens"),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=model,
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                compress_prompt_to_fit=False,
+            )
+
+        call_provider.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_text_block_runs_ollama_without_credentials_kwarg(self):
         block = llm.AITextGeneratorBlock()
         input_data = block.Input(
