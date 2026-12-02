@@ -63,7 +63,10 @@ class _Process:
     def wait(self, timeout: float | None = None) -> int:
         give_up = None if timeout is None else time.monotonic() + timeout
         while not self._exited.wait(0.005):
-            if self._programs.daemons_obey and local_state.stop_asked(
+            if self._programs.stops_lost and (self._programs.where / "stop").exists():
+                (self._programs.where / "stop").unlink()
+                self._programs.stops_lost -= 1
+            elif self._programs.daemons_obey and local_state.stop_asked(
                 self._programs.where, self.pid
             ):
                 # Once, whichever of the threads that wait for it saw the stop.
@@ -86,6 +89,9 @@ class _Programs:
         self.started: list[_Process] = []
         self.status = {"auth": 0, "revoke": 0}
         self.daemons_obey = True
+        # How many stops a daemon takes away unread, as one that is still
+        # starting does with what it finds in its folder.
+        self.stops_lost = 0
         self.order: list[str] = []
         self.stopping = threading.Lock()
 
@@ -317,6 +323,23 @@ def test_a_daemon_that_doesnt_stop_when_asked_is_ended(
     desk.tray.keeper.stop()
 
     assert daemon.terminated and not desk.tray.keeper.keeping
+
+
+def test_a_stop_that_a_starting_daemon_took_away_is_asked_for_again(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon that is starting removes a stop it finds in its folder,
+    which would be an earlier daemon's. Quit in that moment, and the one
+    stop the tray program asked for was gone: it waited ten seconds and
+    ended the daemon the hard way."""
+    monkeypatch.setattr(app, "ASK_AGAIN_SECONDS", 0.05)
+    desk.programs.stops_lost = 2
+    daemon = desk.begin()
+
+    desk.tray.keeper.stop()
+
+    assert daemon.returncode == 0 and not daemon.terminated
+    assert desk.programs.stops_lost == 0 and not desk.tray.keeper.keeping
 
 
 def test_a_daemon_that_cant_be_started_shows_as_not_connected(desk: _Desk) -> None:
