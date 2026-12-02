@@ -547,6 +547,7 @@ def test_virus_detected_rejects_and_marks_the_dump_failed(
 def test_a_part_past_the_open_recording_ceiling_never_reaches_the_buffer(
     storage_mocks: dict[str, AsyncMock],
     dumps: DumpStore,
+    test_user_id: str,
 ):
     """The ceiling is per account, so the refusal lands before both writes."""
     storage_mocks["claim_recording_slot"].return_value = False
@@ -557,6 +558,11 @@ def test_a_part_past_the_open_recording_ceiling_never_reaches_the_buffer(
     assert str(MAX_OPEN_RECORDINGS) in response.json()["detail"]
     storage_mocks["append_part"].assert_not_awaited()
     assert dumps.row is None
+    # Pins the account the ceiling counts and the limit the route enforces with,
+    # which a literal in place of the constant would otherwise pass.
+    storage_mocks["claim_recording_slot"].assert_awaited_once_with(
+        test_user_id, RECORDING_ID, MAX_OPEN_RECORDINGS
+    )
 
 
 def test_part_over_the_per_part_limit_is_rejected():
