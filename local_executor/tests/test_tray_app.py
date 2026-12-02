@@ -332,7 +332,7 @@ def test_a_stop_that_a_starting_daemon_took_away_is_asked_for_again(
     which would be an earlier daemon's. Quit in that moment, and the one
     stop the tray program asked for was gone: it waited ten seconds and
     ended the daemon the hard way."""
-    monkeypatch.setattr(app, "ASK_AGAIN_SECONDS", 0.05)
+    monkeypatch.setattr(app, "STOP_AGAIN_SECONDS", 0.05)
     desk.programs.stops_lost = 2
     daemon = desk.begin()
 

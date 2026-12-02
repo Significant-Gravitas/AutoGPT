@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 # How long the daemon gets to stop once it is asked, before it is ended,
 # and how often it is asked meanwhile.
 STOP_SECONDS = 10.0
-ASK_AGAIN_SECONDS = 1.0
+STOP_AGAIN_SECONDS = 1.0
 # How long `--quit` waits for the tray program that runs to be gone.
 QUIT_SECONDS = 30.0
 # Past this size a log is set aside, once, when the tray program starts.
@@ -214,7 +214,7 @@ class Keeper:
             with contextlib.suppress(OSError):
                 local_state.ask_to_stop(self._where, process.pid)
             try:
-                process.wait(min(ASK_AGAIN_SECONDS, max(give_up - time.monotonic(), 0.0)))
+                process.wait(min(STOP_AGAIN_SECONDS, max(give_up - time.monotonic(), 0.0)))
                 return
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= give_up:
