@@ -11,19 +11,19 @@ not dropped.
 
 import asyncio
 import logging
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from typing import Any
 
 from redis.asyncio.cluster import ClusterNode as AsyncClusterNode
-from redis.asyncio.cluster import NodesManager as AsyncNodesManager
 from redis.asyncio.cluster import RedisCluster as AsyncRedisCluster
 from redis.asyncio.retry import Retry as AsyncRetry
 from redis.backoff import NoBackoff
-from redis.cluster import ClusterNode, NodesManager, RedisCluster
-from redis.exceptions import AskError, MovedError
+from redis.cluster import ClusterNode, RedisCluster
 
+from backend.data.redis_cluster import _AsyncNodesManager as _AsyncNodesManager
+from backend.data.redis_cluster import _AsyncRedisCluster as _AsyncRedisCluster
+from backend.data.redis_cluster import _RedisCluster
 from backend.util.retry import conn_retry
 from backend.util.settings import Settings
 
@@ -166,16 +166,3 @@ def _new_async_redis() -> AsyncRedisCluster:
         # does after 8.1. A connection error still makes it read the map again.
         reinitialize_steps=0,
     )
-
-
-# Subclasses and redirect remapping are shared from backend.data.redis_cluster (#17074, #17090)
-from backend.data.redis_cluster import (
-    Remap,
-    _AsyncClusterNode,
-    _AsyncNodesManager,
-    _AsyncRedisCluster,
-    _NodesManager,
-    _RedisCluster,
-    _get_node,
-    _remap_reply,
-)

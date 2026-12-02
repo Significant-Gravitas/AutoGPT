@@ -87,8 +87,15 @@ class _AsyncClusterNode(AsyncClusterNode):
 class _AsyncNodesManager(AsyncNodesManager):
     __slots__ = ()
 
-    async def initialize(self) -> None:
-        await super().initialize()
+    async def initialize(
+        self,
+        additional_startup_nodes_info: list[tuple[str, int]] | None = None,
+        last_failed_node_name: str | None = None,
+    ) -> None:
+        await super().initialize(
+            additional_startup_nodes_info=additional_startup_nodes_info,
+            last_failed_node_name=last_failed_node_name,
+        )
         for node in self.nodes_cache.values():
             node.__class__ = _AsyncClusterNode
         for node in self.startup_nodes.values():

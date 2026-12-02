@@ -8,22 +8,19 @@ Tests that:
 3. Node caches consistently upgrade nodes to _AsyncClusterNode.
 """
 
-import asyncio
 from collections import deque
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from redis.asyncio.cluster import ClusterNode as AsyncClusterNode
+from redis.asyncio.cluster import NodesManager as AsyncNodesManager
 from redis.asyncio.connection import Connection as AsyncConnection
 from redis.cluster import ClusterNode
-from redis.exceptions import AskError, MovedError
+from redis.exceptions import AskError
 
 from backend.data.redis_cluster import (
     _AsyncClusterNode,
     _AsyncNodesManager,
-    _AsyncRedisCluster,
-    _NodesManager,
-    _RedisCluster,
     _get_node,
     _remap_reply,
 )
@@ -100,7 +97,10 @@ def test_get_node_finds_remapped_announced_address() -> None:
 @pytest.mark.asyncio
 async def test_async_nodes_manager_upgrades_nodes_to_lifo() -> None:
     """Nodes added to _AsyncNodesManager are upgraded to _AsyncClusterNode."""
-    remap = lambda host, port: (host, port)
+
+    def remap(host: str, port: int) -> tuple[str, int]:
+        return (host, port)
+
     manager = _AsyncNodesManager(
         startup_nodes=[AsyncClusterNode("127.0.0.1", 7000)],
         require_full_coverage=False,
@@ -117,3 +117,43 @@ async def test_async_nodes_manager_upgrades_nodes_to_lifo() -> None:
     assert retrieved is not None
     assert isinstance(retrieved, _AsyncClusterNode)
     assert retrieved.__class__ is _AsyncClusterNode
+
+
+@pytest.mark.asyncio
+async def test_async_nodes_manager_initialize_forwards_redis81_kwargs() -> None:
+    """redis-py 8.1 passes additional_startup_nodes_info and last_failed_node_name
+    to NodesManager.initialize; _AsyncNodesManager.initialize must forward them."""
+
+    def remap(host: str, port: int) -> tuple[str, int]:
+        return (host, port)
+
+    startup_node = AsyncClusterNode("127.0.0.1", 7000)
+    cached_node = AsyncClusterNode("127.0.0.1", 7001)
+    default_node = AsyncClusterNode("127.0.0.1", 7002)
+    manager = _AsyncNodesManager(
+        startup_nodes=[startup_node],
+        require_full_coverage=False,
+        connection_kwargs={},
+        address_remap=remap,
+    )
+
+    async def fake_super_initialize(
+        self: AsyncNodesManager,
+        additional_startup_nodes_info: list[tuple[str, int]] | None = None,
+        last_failed_node_name: str | None = None,
+    ) -> None:
+        self.nodes_cache[cached_node.name] = cached_node
+        self.default_node = default_node
+
+    with patch.object(
+        AsyncNodesManager, "initialize", new=fake_super_initialize
+    ) as mock_init:
+        await manager.initialize(
+            additional_startup_nodes_info=[("127.0.0.1", 7003)],
+            last_failed_node_name="127.0.0.1:7000",
+        )
+
+    assert mock_init is fake_super_initialize
+    assert startup_node.__class__ is _AsyncClusterNode
+    assert cached_node.__class__ is _AsyncClusterNode
+    assert default_node.__class__ is _AsyncClusterNode
