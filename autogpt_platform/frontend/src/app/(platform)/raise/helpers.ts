@@ -3,6 +3,10 @@ import type { VoiceSample } from "@/app/api/__generated__/models/voiceSample";
 import { legacyCategoryForRole } from "./legacyCategory";
 import { creditsToUsdLabel } from "@/lib/credits";
 import {
+  isDraftOwner,
+  RAISE_DRAFT_STORAGE_KEY,
+} from "@/services/account-drafts/account-drafts";
+import {
   buildVoicePreferences,
   type VoicePickResult,
 } from "@/components/organisms/VoicePicker/helpers";
@@ -122,14 +126,16 @@ export const EMPTY_DRAFT: RaiseDraft = {
   skills: null,
 };
 
-const DRAFT_STORAGE_KEY = "raise-expert-draft";
-
-export function loadDraft(): RaiseDraft {
+export function loadDraft(userId: string): RaiseDraft {
   if (typeof window === "undefined") return EMPTY_DRAFT;
   try {
-    const raw = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(RAISE_DRAFT_STORAGE_KEY);
     if (!raw) return EMPTY_DRAFT;
-    const { role, ...parsed } = JSON.parse(raw) as StoredDraft;
+    const { role, ownerId, ...parsed } = JSON.parse(raw) as StoredDraft;
+    if (!isDraftOwner(ownerId, userId)) {
+      clearDraft();
+      return EMPTY_DRAFT;
+    }
     if (role && !categoryForRole(role)) parsed.legacyRole = role;
     if (role && parsed.jobTitle == null) return reopenedAtJobTitle(role);
     const step = migrateStep(parsed.step);
@@ -148,6 +154,7 @@ export function loadDraft(): RaiseDraft {
 type StoredDraft = Omit<Partial<RaiseDraft>, "step"> & {
   step?: string;
   role?: string | null;
+  ownerId?: string;
 };
 
 // A draft written before the job title beat existed has a role and no title.
@@ -199,9 +206,12 @@ function backfillSkippedVoice(draft: RaiseDraft): RaiseDraft {
   return { ...draft, voiceLabel: VOICE_SKIPPED_LABEL };
 }
 
-export function saveDraft(draft: RaiseDraft) {
+export function saveDraft(userId: string, draft: RaiseDraft) {
   try {
-    window.sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    window.sessionStorage.setItem(
+      RAISE_DRAFT_STORAGE_KEY,
+      JSON.stringify({ ...draft, ownerId: userId }),
+    );
   } catch {
     // Draft persistence is best-effort when storage is blocked or full.
   }
@@ -209,7 +219,7 @@ export function saveDraft(draft: RaiseDraft) {
 
 export function clearDraft() {
   try {
-    window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    window.sessionStorage.removeItem(RAISE_DRAFT_STORAGE_KEY);
   } catch {
     // Clearing is best-effort under the same storage restrictions.
   }

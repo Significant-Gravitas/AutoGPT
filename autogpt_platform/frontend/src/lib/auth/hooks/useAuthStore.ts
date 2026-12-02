@@ -6,6 +6,7 @@ import {
   setAnalyticsIdentitySignedIn,
 } from "@/services/analytics/anonymous-id";
 import { resetAnalyticsIdentity } from "@/services/analytics/reset-identity";
+import { clearAccountDrafts } from "@/services/account-drafts/account-drafts";
 import {
   clearImpersonationEverywhere,
   ImpersonationState,
@@ -357,6 +358,9 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     // expired the session cookies, or a tab could reload into the old session.
     broadcastLogout();
     clearOnboardingHandoff();
+    // Unsaved drafts outlive the session in this browser; the next account
+    // to sign in here must not be offered them.
+    await afterSignOut("clear unsaved drafts", clearAccountDrafts);
   }
 
   async function validateSessionInternal(
@@ -562,6 +566,9 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
 
     if (!result.shouldLogout) return;
 
+    // The tab that signed out cleared the shared drafts; this tab's own
+    // sessionStorage still holds its keys.
+    clearAccountDraftsQuietly();
     cancelRetry();
     endSessionEpoch();
     set({
@@ -650,6 +657,10 @@ useAuthStore.subscribe((state, previousState) => {
   if (previousState.user && previousState.user.id !== state.user?.id) {
     resetAnalyticsIdentity();
     clearCopilotCompletedSessions();
+    // Another account took over. A dropped session keeps its drafts for the
+    // same person signing back in; a draft is only ever restored for the
+    // account that wrote it.
+    if (state.user) clearAccountDraftsQuietly();
   }
   // Signing out is reported here; the signed-out state on load once
   // initialize() is done. After the reset above, which already rotated the id.
@@ -681,6 +692,12 @@ function reportAnalyticsSession(userID: string | null): void {
   if (isAnonymousIDSpentFor(userID)) {
     resetAnalyticsIdentity({ keepLanding: true });
   }
+}
+
+function clearAccountDraftsQuietly() {
+  clearAccountDrafts().catch((error) => {
+    console.debug("Couldn't clear unsaved drafts:", error);
+  });
 }
 
 // Loaded lazily: the copilot store pulls in React hooks the auth store

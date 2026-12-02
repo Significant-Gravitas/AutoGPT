@@ -29,12 +29,12 @@ import { useFlowProgress } from "./useFlowProgress";
 import { useRaiseSubmission } from "./useRaiseSubmission";
 import { useSkillsAvailability } from "./useSkillsAvailability";
 
-export function useRaisePage() {
+export function useRaisePage(userId: string) {
   const searchParams = useSearchParams();
   // Seeded in the initialiser rather than an effect: an effect would render
   // the area question first and then snatch it away.
   const [draft, setDraft] = useState<RaiseDraft>(() =>
-    draftWithPrefilledRole(loadDraft(), searchParams.get("role")),
+    draftWithPrefilledRole(loadDraft(userId), searchParams.get("role")),
   );
   const { hasSkillsToOffer } = useSkillsAvailability();
   const hasSkillsBeat = draft.marketplace !== null || hasSkillsToOffer;
@@ -47,7 +47,7 @@ export function useRaisePage() {
 
   function update(changes: Partial<RaiseDraft>) {
     const next = { ...draft, ...changes };
-    saveDraft(next);
+    saveDraft(userId, next);
     setDraft(next);
   }
 

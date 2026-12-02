@@ -7,6 +7,7 @@ import {
   DraftData,
 } from "@/services/builder-draft/draft-service";
 import { BuilderDraft } from "@/lib/dexie/db";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import {
   cleanNodes,
   cleanEdges,
@@ -39,6 +40,9 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     draft: null,
     diff: null,
   });
+
+  // Drafts are saved under, and only offered to, the signed-in account.
+  const userId = useAuth().user?.id ?? null;
 
   const [{ flowID, flowVersion }] = useQueryStates({
     flowID: parseAsString,
@@ -94,6 +98,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   }, [getCurrentState, cleanStateForComparison]);
 
   const saveDraft = useCallback(async () => {
+    if (!userId) return;
     const effectiveFlowId = getEffectiveFlowId();
     const currentState = getCurrentState();
 
@@ -106,13 +111,13 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     }
 
     try {
-      await draftService.saveDraft(effectiveFlowId, currentState);
+      await draftService.saveDraft(effectiveFlowId, currentState, userId);
       lastSavedStateRef.current = currentState;
       isDirtyRef.current = false;
     } catch (error) {
       console.error("[DraftPersistence] Failed to save draft:", error);
     }
-  }, [getEffectiveFlowId, getCurrentState, hasChanges]);
+  }, [userId, getEffectiveFlowId, getCurrentState, hasChanges]);
 
   const scheduleSave = useCallback(() => {
     isDirtyRef.current = true;
@@ -147,7 +152,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
 
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (isDirtyRef.current) {
+      if (isDirtyRef.current && userId) {
         const effectiveFlowId = getEffectiveFlowId();
         const currentState = getCurrentState();
 
@@ -158,9 +163,11 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
           return;
         }
 
-        draftService.saveDraft(effectiveFlowId, currentState).catch(() => {
-          // Ignore errors on unload
-        });
+        draftService
+          .saveDraft(effectiveFlowId, currentState, userId)
+          .catch(() => {
+            // Ignore errors on unload
+          });
       }
     };
 
@@ -168,7 +175,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     return () => {
       window.removeEventListener("beforeunload", handleBeforeUnload);
     };
-  }, [getEffectiveFlowId, getCurrentState]);
+  }, [userId, getEffectiveFlowId, getCurrentState]);
 
   useEffect(() => {
     return () => {
@@ -193,12 +200,12 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   const checkForDraft = useCallback(async () => {
     const effectiveFlowId = flowID || getTempFlowId();
 
-    if (!effectiveFlowId) {
+    if (!effectiveFlowId || !userId) {
       return;
     }
 
     try {
-      const draft = await draftService.loadDraft(effectiveFlowId);
+      const draft = await draftService.loadDraft(effectiveFlowId, userId);
 
       if (!draft) {
         return;
@@ -231,14 +238,14 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     } catch (error) {
       console.error("[DraftRecovery] Failed to check for draft:", error);
     }
-  }, [flowID]);
+  }, [flowID, userId]);
 
   useEffect(() => {
-    if (isInitialLoadComplete && !hasCheckedForDraft.current) {
+    if (isInitialLoadComplete && userId && !hasCheckedForDraft.current) {
       hasCheckedForDraft.current = true;
       checkForDraft();
     }
-  }, [isInitialLoadComplete, checkForDraft]);
+  }, [isInitialLoadComplete, userId, checkForDraft]);
 
   useEffect(() => {
     hasCheckedForDraft.current = false;
@@ -247,7 +254,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
       draft: null,
       diff: null,
     });
-  }, [flowID]);
+  }, [flowID, userId]);
 
   const loadDraft = useCallback(async () => {
     if (!state.draft) return;

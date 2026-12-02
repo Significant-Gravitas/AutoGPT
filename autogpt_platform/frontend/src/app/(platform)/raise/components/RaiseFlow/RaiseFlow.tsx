@@ -27,8 +27,12 @@ import { RestartConfirmDialog } from "./components/RestartConfirmDialog";
 const STEP_ANIMATION =
   "duration-500 animate-in fade-in slide-in-from-bottom-2 fill-mode-both motion-reduce:animate-none";
 
-export function RaiseFlow() {
-  const flow = useRaisePage();
+interface Props {
+  userId: string;
+}
+
+export function RaiseFlow({ userId }: Props) {
+  const flow = useRaisePage(userId);
   const {
     hasStarted,
     items,

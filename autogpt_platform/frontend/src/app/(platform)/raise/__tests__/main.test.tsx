@@ -108,7 +108,7 @@ function mockReducedMotion() {
 }
 
 function seedAtBudget(name = "Otto") {
-  saveDraft({
+  saveDraft("user-1", {
     step: "budget",
     hasStarted: true,
     category: "marketing",
@@ -129,7 +129,7 @@ function seedAtSkills(
   name = "Otto",
   budget: { credits: number | null } = { credits: null },
 ) {
-  saveDraft({
+  saveDraft("user-1", {
     step: "skills",
     hasStarted: true,
     category: "marketing",
@@ -175,13 +175,14 @@ test.each([null, "finance"])(
     window.sessionStorage.setItem(
       "raise-expert-draft",
       JSON.stringify({
-        ...loadDraft(),
+        ...loadDraft("user-1"),
+        ownerId: "user-1",
         category,
         role: "Invoice chaser",
         jobTitle: "Accounts Receivable Specialist",
       }),
     );
-    saveDraft(loadDraft());
+    saveDraft("user-1", loadDraft("user-1"));
     renderRaise();
 
     await userEvent.click(
@@ -266,7 +267,7 @@ test("posts null when the job title was skipped", async () => {
   );
 
   seedAtSkills();
-  saveDraft({ ...loadDraft(), jobTitle: "" });
+  saveDraft("user-1", { ...loadDraft("user-1"), jobTitle: "" });
   renderRaise();
   await userEvent.click(
     await screen.findByRole("button", { name: /Bring Otto to life/ }),
@@ -415,7 +416,7 @@ test("toasts failed attachments and still opens copilot", async () => {
 });
 
 test("picking a job title records it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "marketing",
@@ -438,14 +439,14 @@ test("picking a job title records it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({
+  expect(loadDraft("user-1")).toMatchObject({
     jobTitle: "Marketing Manager",
     step: "name",
   });
 });
 
 test("typing a job title trims it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "research",
@@ -466,14 +467,14 @@ test("typing a job title trims it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({
+  expect(loadDraft("user-1")).toMatchObject({
     jobTitle: "Chief of Staff",
     step: "name",
   });
 });
 
 test("skipping a job title records it and asks for a name", async () => {
-  saveDraft({
+  saveDraft("user-1", {
     ...EMPTY_DRAFT,
     hasStarted: true,
     category: "marketing",
@@ -493,7 +494,7 @@ test("skipping a job title records it and asks for a name", async () => {
       { timeout: 5000 },
     ),
   ).toBeDefined();
-  expect(loadDraft()).toMatchObject({ jobTitle: "", step: "name" });
+  expect(loadDraft("user-1")).toMatchObject({ jobTitle: "", step: "name" });
 });
 
 test("picking a weekly budget advances to marketplace workflows", async () => {
@@ -622,7 +623,7 @@ test("back returns to the previous step and the draft survives", async () => {
     await screen.findByRole("button", { name: "Skip for now" }),
   ).toBeDefined();
 
-  const draft = loadDraft();
+  const draft = loadDraft("user-1");
   expect(draft.step).toBe("voice");
   expect(draft.voiceLabel).toBeNull();
   expect(draft).toMatchObject({
@@ -664,7 +665,7 @@ test.each([400, 422, 503])(
       ),
     );
     seedAtSkills();
-    const draft = loadDraft();
+    const draft = loadDraft("user-1");
     renderRaise();
     const finish = await screen.findByRole("button", {
       name: /Bring Otto to life/,
@@ -675,7 +676,7 @@ test.each([400, 422, 503])(
         "Upload this image again through the appearance picker so it can be reviewed.",
       ),
     ).toBeDefined();
-    expect(loadDraft()).toEqual(draft);
+    expect(loadDraft("user-1")).toEqual(draft);
     expect(pushMock).not.toHaveBeenCalled();
     expect(finish.hasAttribute("disabled")).toBe(false);
   },
