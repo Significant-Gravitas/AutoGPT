@@ -1,7 +1,9 @@
 import asyncio
 import io
 import logging
+from collections.abc import Awaitable
 from enum import Enum
+from typing import TypeGuard
 
 import httpx
 from fastapi import HTTPException
@@ -9,8 +11,7 @@ from PIL import Image
 from prisma.models import AgentGraph
 from replicate.client import Client as ReplicateClient
 from replicate.exceptions import ReplicateError
-from replicate.helpers import FileOutput, transform_output
-from replicate.prediction import Prediction
+from replicate.helpers import FileOutput
 
 from backend.data.graph import GraphBaseMeta
 from backend.data.redis_client import get_redis_async
@@ -28,6 +29,8 @@ DAILY_LIMIT = 25
 # Replicate bills this model per output megapixel; thumbnails are 1 MP.
 THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-4b"
 THUMBNAIL_TIMEOUT_SECONDS = 120
+REPLICATE_API = "https://api.replicate.com/v1"
+_POLL_SECONDS = 0.5
 _FINISHED_STATUSES = ("succeeded", "failed", "canceled")
 
 
@@ -113,53 +116,74 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
         "prioritizing clear visual storytelling and thematic clarity above all else."
     )
 
-    transport = _thumbnail_transport()
-    client = ReplicateClient(
-        api_token=settings.secrets.replicate_api_key, transport=transport
-    )
-    prediction: Prediction | None = None
-    try:
-        async with _thumbnail_deadline():
-            # A timeout while this call is still in flight leaves a prediction
-            # we never learn the id of, so it can't be cancelled. That costs one
-            # thumbnail (about $0.001) at most, which we accept.
-            prediction = await client.predictions.async_create(
-                model=THUMBNAIL_MODEL,
-                input={
-                    "prompt": prompt,
-                    "aspect_ratio": "16:9",
-                    "output_megapixels": "1",
-                    "output_format": "jpg",
-                    "output_quality": 90,
-                },
-            )
-            await prediction.async_wait()
-            if prediction.status != "succeeded":
-                raise RuntimeError(
-                    f"{THUMBNAIL_MODEL} prediction {prediction.status}: "
-                    f"{prediction.error}"
-                )
-            output = transform_output(prediction.output, client)
-            if isinstance(output, list) and output:
-                output = output[0]
-            if not isinstance(output, FileOutput):
-                raise RuntimeError(
-                    f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}"
-                )
-            return io.BytesIO(await output.aread())
-    finally:
+    auth = {"Authorization": f"Bearer {settings.secrets.replicate_api_key}"}
+    # Plain HTTP, not the replicate SDK: for official models Replicate answers
+    # with "version": null, which replicate 1.x can't parse.
+    async with httpx.AsyncClient(transport=_thumbnail_transport(), timeout=30) as http:
+        prediction: dict | None = None
         try:
-            if prediction is not None and prediction.status not in _FINISHED_STATUSES:
-                await _cancel_prediction(prediction)
+            async with _thumbnail_deadline():
+                # A timeout while this call is still in flight leaves a
+                # prediction we never learn the id of, so it can't be cancelled.
+                # That costs one thumbnail (about $0.001) at most; we accept it.
+                prediction = await _replicate_json(
+                    http.post(
+                        f"{REPLICATE_API}/models/{THUMBNAIL_MODEL}/predictions",
+                        headers=auth,
+                        json={
+                            "input": {
+                                "prompt": prompt,
+                                "aspect_ratio": "16:9",
+                                "output_megapixels": "1",
+                                "output_format": "jpg",
+                                "output_quality": 90,
+                            }
+                        },
+                    )
+                )
+                while prediction["status"] not in _FINISHED_STATUSES:
+                    await asyncio.sleep(_POLL_SECONDS)
+                    prediction = await _replicate_json(
+                        http.get(
+                            f"{REPLICATE_API}/predictions/{prediction['id']}",
+                            headers=auth,
+                        )
+                    )
+                if prediction["status"] != "succeeded":
+                    raise RuntimeError(
+                        f"{THUMBNAIL_MODEL} prediction {prediction['status']}: "
+                        f"{prediction.get('error')}"
+                    )
+                output = prediction.get("output")
+                if isinstance(output, list) and output:
+                    output = output[0]
+                if not _is_https_url(output):
+                    raise RuntimeError(
+                        f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}"
+                    )
+                # The file is on Replicate's storage provider; Requests checks
+                # the address and caps the size.
+                response = await Requests().get(output)
+                return io.BytesIO(response.content)
         finally:
-            await transport.aclose()
+            if (
+                prediction is not None
+                and prediction["status"] not in _FINISHED_STATUSES
+            ):
+                await _cancel_prediction(http, prediction["id"], auth)
+
+
+async def _replicate_json(request: Awaitable[httpx.Response]) -> dict:
+    response = await request
+    response.raise_for_status()
+    return response.json()
+
+
+def _is_https_url(output: object) -> TypeGuard[str]:
+    return isinstance(output, str) and httpx.URL(output).scheme == "https"
 
 
 def _thumbnail_transport() -> httpx.AsyncHTTPTransport:
-    """Our own transport, so the connection pool is closed after each thumbnail.
-
-    It is async only: a sync call on its client (FileOutput.read) would fail.
-    """
     return httpx.AsyncHTTPTransport()
 
 
@@ -167,14 +191,21 @@ def _thumbnail_deadline() -> asyncio.Timeout:
     return asyncio.timeout(THUMBNAIL_TIMEOUT_SECONDS)
 
 
-async def _cancel_prediction(prediction: Prediction) -> None:
+async def _cancel_prediction(
+    http: httpx.AsyncClient, prediction_id: str, auth: dict[str, str]
+) -> None:
     """Stop a prediction nobody waits for any more, so it is not billed."""
     try:
         async with asyncio.timeout(10):
-            await prediction.async_cancel()
+            await _replicate_json(
+                http.post(
+                    f"{REPLICATE_API}/predictions/{prediction_id}/cancel",
+                    headers=auth,
+                )
+            )
     except Exception:
         logger.warning(
-            "Could not cancel thumbnail prediction %s", prediction.id, exc_info=True
+            "Could not cancel thumbnail prediction %s", prediction_id, exc_info=True
         )
 
 
