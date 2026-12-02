@@ -359,6 +359,12 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     def max_output_tokens(self) -> int | None:
         return self.metadata.max_output_tokens
 
+    @property
+    def max_input_tokens(self) -> int | None:
+        """The largest prompt the blocks send, when it is below the window
+        (the provider's long-context price step); None means the window."""
+        return MAX_INPUT_TOKENS.get(self)
+
 
 # OpenRouter exposes Anthropic models under canonical ``anthropic/<model>``
 # slugs that drop the snapshot-date suffix Anthropic's own API uses
@@ -420,6 +426,14 @@ def _build_model_metadata() -> dict["LLMModel", ModelMetadata]:
 
 
 MODEL_METADATA = _build_model_metadata()
+
+# Kept beside MODEL_METADATA rather than in it: that projection is pinned to
+# the pre-catalog snapshot and shared with the router's view.
+MAX_INPUT_TOKENS: dict[LLMModel, int] = {
+    LLMModel(m.slug): m.max_input_tokens
+    for m in get_catalog().models
+    if m.max_input_tokens is not None and m.slug in LLMModel._value2member_map_
+}
 
 
 def _picker_hidden_slugs(payload: "CatalogPayload") -> frozenset[str]:

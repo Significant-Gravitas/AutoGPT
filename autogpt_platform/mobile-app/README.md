@@ -84,17 +84,21 @@ Set these in `.env.local` (see `.env.example`). Trailing slashes are dropped.
 
 ## Builds
 
-There is one app, AutoGPT (`co.agpt.autogpt.app`, link scheme `autogpt-app://`). The two EAS profiles build it against different servers. The server addresses come from the profile's `env` in `eas.json` and are fixed when the app is built.
+There is one app, AutoGPT (`co.agpt.autogpt.app`, link scheme `autogpt-app://`). The EAS profiles build it against different servers. The server addresses come from the profile's `env` in `eas.json` and are fixed when the app is built.
 
 | Profile | Web app | Backend | Goes to |
 | --- | --- | --- | --- |
 | `dev` | `https://dev-builder.agpt.co` | `https://dev-server.agpt.co` | The team: an APK link on Android, an internal build on iOS |
 | `production` | `https://platform.agpt.co` | `https://backend.agpt.co` | TestFlight and Play internal testing, then the same build to the stores |
+| `production-apk` | `https://platform.agpt.co` | `https://backend.agpt.co` | Testers who sign in with their real accounts: an APK link on Android |
 
 ```sh
 eas build --profile dev --platform android
 eas build --profile production --platform all
+eas build --profile production-apk --platform android
 ```
+
+A `dev` build only signs in accounts that exist on the dev server. Someone with an account on platform.agpt.co gets "Wrong email or password" there; give them a `production-apk` build. It listens on the `production` channel and takes the next `versionCode`, like a `production` build.
 
 ### Variables in EAS
 
@@ -124,7 +128,7 @@ The scripts set the channel's server addresses themselves, because `eas update` 
 
 The backend's `MOBILE_MIN_APP_VERSION` setting (for example `0.2.0`) is the oldest app version it still lets in. The app reads it from the public `/api/platform-config` at launch and whenever it comes back to the front, before sign-in. An older app shows "Update AutoGPT" with a button to its store page and goes no further. An empty setting, the default, lets every version in. If the initial check fails or the server does not answer within four seconds, the app lets you in. A failed check on return to the foreground keeps the last answer, so an app already blocked stays blocked.
 
-Both builds share one app ID, so a phone holds one of them at a time. On Android, moving between a `dev` APK and the Play build means uninstalling first, because the two are signed with different keys. Only submit builds from the `production` profile to the stores.
+Both builds share one app ID, so a phone holds one of them at a time. On Android, moving between an APK (`dev` or `production-apk`) and the Play build means uninstalling first, because the two are signed with different keys. Only submit builds from the `production` profile to the stores.
 
 ## Scripts
 
