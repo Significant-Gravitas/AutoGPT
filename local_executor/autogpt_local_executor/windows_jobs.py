@@ -289,22 +289,29 @@ def _resume(kernel32: Any, pid: int) -> None:
         raise OSError(f"process {pid} could not be resumed")
 
 
-# The job whose processes Windows ends when this process does
-# (end_with_this_process), kept open for as long as this process runs.
-_ends_with_this_process: int | None = None
+# The jobs whose processes Windows ends when this process does
+# (end_with_this_process), each by the process it was made for, and kept
+# open until that one's is settled (let_what_is_left_run, end_what_is_left)
+# or this process ends.
+_ends_with_this_process: dict[int, int] = {}
 
 
 def end_with_this_process(pid: int) -> None:
-    """Put process `pid` in a job that Windows ends when this process
-    ends, however it ends: the tray program's daemon, and what the daemon
-    started, must not run on after a tray program that crashed or was
-    ended from Task Manager, with nothing left to show or stop them.
+    """Put process `pid` in a job of its own that Windows ends when this
+    process ends, however it ends: the tray program's daemon, and what the
+    daemon started, must not run on after a tray program that crashed or
+    was ended from Task Manager, with nothing left to show or stop them.
 
     The job is closed with this process's last handle to it, and
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE ends what is in it then. (A
-    command's job doesn't have that limit: see the top of this file.) A
-    process that ends in order, with what it put here stopped, takes the
-    limit off first (let_what_is_left_run).
+    command's job doesn't have that limit: see the top of this file.) Once
+    `pid` has ended, its job is settled one of two ways, and nothing of it
+    is left to this process's end: what is in it runs on
+    (let_what_is_left_run), or is ended (end_what_is_left).
+
+    A job for each process, and not one for all: what one daemon left
+    running is then settled when that daemon ends, by how that daemon
+    ended, whatever a daemon before or after it did.
 
     Like a command's job it allows JOB_OBJECT_LIMIT_BREAKAWAY_OK. What the
     daemon starts outside a command's job is in this one alone (the driver
@@ -312,45 +319,74 @@ def end_with_this_process(pid: int) -> None:
     turn), and Windows starts no program for one of those that asks for
     CREATE_BREAKAWAY_FROM_JOB in a job that doesn't allow it
     (ERROR_ACCESS_DENIED)."""
-    global _ends_with_this_process
     kernel32 = _kernel32()
-    job = _ends_with_this_process
-    if job is None:
-        job = kernel32.CreateJobObjectW(None, None)
-        if not job:
-            raise _last_error()
-    try:
-        # Each time, and not only for a new job: the limit may have been
-        # taken off since (let_what_is_left_run).
-        _limit(kernel32, job, _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_BREAKAWAY_OK)
-    except OSError:
-        if _ends_with_this_process is None:
-            kernel32.CloseHandle(job)
-        raise
-    _ends_with_this_process = job
-    process = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
-    if not process:
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
         raise _last_error()
     try:
-        if not kernel32.AssignProcessToJobObject(_ends_with_this_process, process):
+        _limit(kernel32, job, _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+        process = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not process:
+            raise _last_error()
+        try:
+            if not kernel32.AssignProcessToJobObject(job, process):
+                raise _last_error()
+        finally:
+            kernel32.CloseHandle(process)
+    except OSError:
+        # Closed with nothing in it, or with a process that is in it after
+        # all and then ends: which is what was asked for.
+        kernel32.CloseHandle(job)
+        raise
+    # A number Windows gave out again, whose first process was never
+    # settled: that one's job stays open, under no name, to this process's end.
+    _ends_with_this_process[pid] = job
+
+
+def let_what_is_left_run(pid: int) -> None:
+    """Let go of the job that `pid` was put in (end_with_this_process):
+    what is still in it runs on, also after this process.
+
+    For a daemon that has stopped by itself. What is in its job then is
+    what it left running on purpose: an app that computer use opened for a
+    person, a program a command started to outlive it. A daemon under a
+    service manager leaves those running too, as Linux and macOS do, and a
+    person who quits the tray program, or whose tray program is updated,
+    must not lose a document for it. With no job for `pid`, there is
+    nothing to do.
+
+    The limit is taken off before the job is closed: closed with it, the
+    job would end what it holds. Where it can't be taken off, the job is
+    kept as it is, and what is in it ends with this process."""
+    job = _ends_with_this_process.get(pid)
+    if job is None:
+        return
+    kernel32 = _kernel32()
+    _limit(kernel32, job, _JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+    del _ends_with_this_process[pid]
+    kernel32.CloseHandle(job)
+
+
+def end_what_is_left(pid: int) -> None:
+    """End everything in the job that `pid` was put in
+    (end_with_this_process), now, and let go of the job.
+
+    For a daemon that didn't stop when it was asked and had to be ended.
+    It stopped nothing it had under way, and nothing else will: a command
+    it was running, the driver of computer use. What it had opened for a
+    person goes with those: Windows can't tell the one from the other.
+    With no job for `pid`, there is nothing to do."""
+    job = _ends_with_this_process.pop(pid, None)
+    if job is None:
+        return
+    kernel32 = _kernel32()
+    try:
+        if not kernel32.TerminateJobObject(job, _KILLED_EXIT_CODE):
             raise _last_error()
     finally:
-        kernel32.CloseHandle(process)
-
-
-def let_what_is_left_run() -> None:
-    """Take JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE off the job of
-    end_with_this_process: what is still in it runs on after this process.
-
-    For a tray program that ends in order, after its daemon stopped when it
-    was asked. What is in the job then is what that daemon left running on
-    purpose: an app that computer use opened for a person, a program a
-    command started to outlive it. A daemon under a service manager leaves
-    those running too, as Linux and macOS do, and a person who quits the
-    tray program, or whose tray program is updated, must not lose a
-    document for it. With no job, there is nothing to do."""
-    if _ends_with_this_process is not None:
-        _limit(_kernel32(), _ends_with_this_process, _JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+        # Which ends what the job holds as well, where the call above
+        # could not: the limit is still on it.
+        kernel32.CloseHandle(job)
 
 
 def _limit(kernel32: Any, job: int, flags: int) -> None:
@@ -365,6 +401,7 @@ def _limit(kernel32: Any, job: int, flags: int) -> None:
 __all__ = [
     "CREATE_SUSPENDED",
     "CommandJob",
+    "end_what_is_left",
     "end_with_this_process",
     "let_what_is_left_run",
     "run_in_job",

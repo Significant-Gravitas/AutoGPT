@@ -142,7 +142,9 @@ class _Shell:
         # Why the program can't start at login as it was started, if it can't.
         self.cant_at_login: str | None = None
         self.owned: list[int] = []
-        self.left_running = 0
+        # What became of what each daemon left running, in order.
+        self.left_running: list[int] = []
+        self.ended: list[int] = []
         # What taking `own` back raises, for an OS that refuses.
         self.cant_leave_running: Exception | None = None
         self.quits = 0
@@ -175,10 +177,13 @@ class _Shell:
     def own(self, pid: int) -> None:
         self.owned.append(pid)
 
-    def leave_running(self) -> None:
+    def leave_running(self, pid: int) -> None:
         if self.cant_leave_running is not None:
             raise self.cant_leave_running
-        self.left_running += 1
+        self.left_running.append(pid)
+
+    def end_what_it_started(self, pid: int) -> None:
+        self.ended.append(pid)
 
     def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
         tick()
@@ -351,15 +356,15 @@ def test_what_a_daemon_that_stopped_when_asked_left_running_is_left_running(desk
     command started to outlive it. Quit closed them, and so would an
     update of the tray program."""
     daemon = desk.begin()
-    assert desk.shell.left_running == 0
+    assert desk.shell.left_running == []
 
     desk.tray.end()
 
     assert daemon.returncode == 0 and not daemon.terminated
-    assert desk.shell.left_running == 1
+    assert desk.shell.left_running == [daemon.pid] and desk.shell.ended == []
 
 
-def test_what_a_daemon_that_had_to_be_ended_started_ends_with_the_tray_program(
+def test_what_a_daemon_that_had_to_be_ended_started_is_ended_with_it(
     desk: _Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It stopped nothing it had under way, and nothing else will."""
@@ -370,30 +375,47 @@ def test_what_a_daemon_that_had_to_be_ended_started_ends_with_the_tray_program(
     desk.tray.end()
 
     assert daemon.terminated
-    assert desk.shell.left_running == 0
+    assert desk.shell.ended == [daemon.pid] and desk.shell.left_running == []
 
 
-def test_one_daemon_that_had_to_be_ended_is_remembered_to_the_end(
+def test_a_daemon_that_had_to_be_ended_decides_nothing_for_the_one_after_it(
     desk: _Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Ended at a sign-out, say, with a later daemon that stops when it is
-    asked: what the first one started is still there, and still nobody's."""
+    asked. That one's is left running: remembered to the tray program's
+    end, the first decided for both, and Quit closed what a chat had
+    opened in the days since."""
     monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
     desk.programs.daemons_obey = False
     first = desk.begin()
     desk.tray.keeper.stop()
-    assert first.terminated
+    assert first.terminated and desk.shell.ended == [first.pid]
     desk.programs.daemons_obey = True
     desk.tray.keeper.start()
-    _until(lambda: len(desk.programs.daemons) == 2, "a second daemon was started")
+    second = desk.programs.daemon(2)
 
     desk.tray.end()
 
-    assert not desk.programs.daemon(2).terminated
-    assert desk.shell.left_running == 0
+    assert not second.terminated
+    assert desk.shell.ended == [first.pid] and desk.shell.left_running == [second.pid]
 
 
-def test_an_os_that_wont_leave_them_running_doesnt_keep_the_tray_program_from_ending(
+def test_what_a_daemon_left_is_settled_when_it_ends_and_not_at_the_tray_programs_end(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that ends to be started again: what it left is let go then, so
+    that a tray program that ends any other way later doesn't take it."""
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    first = desk.begin()
+
+    first.exit(75)
+    second = desk.programs.daemon(2)
+
+    _until(lambda: desk.shell.left_running == [first.pid], "what the first left was let go")
+    assert second.returncode is None and desk.shell.ended == []
+
+
+def test_an_os_that_wont_let_go_of_them_doesnt_keep_the_tray_program_from_ending(
     desk: _Desk, caplog: pytest.LogCaptureFixture
 ) -> None:
     desk.begin()
@@ -403,7 +425,7 @@ def test_an_os_that_wont_leave_them_running_doesnt_keep_the_tray_program_from_en
         desk.tray.end()
 
     assert "ends with the tray program" in caplog.text
-    assert not (desk.own / "status.json").exists()
+    assert not desk.tray.keeper.keeping and not (desk.own / "status.json").exists()
 
 
 def test_a_stop_that_a_starting_daemon_took_away_is_asked_for_again(
