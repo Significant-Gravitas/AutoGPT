@@ -1277,6 +1277,31 @@ def test_the_first_start_turns_start_at_login_on_and_says_so(desk: _Desk) -> Non
     assert len(desk.programs.daemons) == 1, "the daemon is started as at any start"
 
 
+@pytest.mark.parametrize("how", ["the OS refuses", "the command is too long"])
+def test_a_first_start_that_cant_start_at_login_says_so_in_its_dialog(
+    desk: _Desk, how: str
+) -> None:
+    """The first start turns start at login on. Where that could not be,
+    what it came to was dropped: the dialog said nothing of starting at
+    login, and no other dialog did."""
+    desk.shell.presses = model.NOT_NOW
+    if how == "the OS refuses":
+        desk.shell.at_login_refused = OSError(5, "Access is denied")
+    else:
+        desk.shell.cant_at_login = "The options are longer than Windows runs at login."
+
+    _first_start(desk)
+    desk.settled()
+
+    assert not desk.shell.at_login
+    (asked,) = desk.shell.dialogs
+    assert asked == model.welcome(signed_in=False, starts_at_login=False, could_not=True)
+    assert model.WELCOME_NOT_AT_LOGIN in asked.text
+    assert "now starts when you sign in" not in asked.text
+    # In the one dialog, and in no second one beside it.
+    assert desk.shell.told == []
+
+
 def test_sign_in_in_the_first_starts_dialog_is_the_menus_sign_in(desk: _Desk) -> None:
     desk.shell.presses = model.SIGN_IN_NOW
 
@@ -1364,12 +1389,14 @@ def test_a_start_at_login_that_cant_be_set_is_not_claimed_and_stops_nothing(
     _first_start(desk)
     desk.settled()
 
-    assert desk.shell.dialogs == [model.welcome(signed_in=False, starts_at_login=False)]
-    assert "starts when you sign in" not in desk.shell.dialogs[0].text
+    assert desk.shell.dialogs == [
+        model.welcome(signed_in=False, starts_at_login=False, could_not=True)
+    ]
+    assert "now starts when you sign in" not in desk.shell.dialogs[0].text
     desk.programs.daemon(1)
     assert len(desk.programs.daemons) == 1
     # One dialog, not two: a person who just opened Setup didn't ask for
-    # start at login, and is not told that it couldn't be had.
+    # start at login, and is told in that one that it couldn't be had.
     assert desk.shell.told == []
 
 

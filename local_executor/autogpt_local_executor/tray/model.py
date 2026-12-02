@@ -233,6 +233,12 @@ WELCOME_AT_LOGIN = (
     f"{NAME} now starts when you sign in to Windows. To turn that off, choose its icon, "
     "then Start at login."
 )
+# Where the first start could not turn that on: said in the same place,
+# with where to try again. The menu's entry says why when it is chosen.
+WELCOME_NOT_AT_LOGIN = (
+    f"{NAME} could not be set to start when you sign in to Windows. To try again, choose "
+    "its icon, then Start at login."
+)
 WELCOME_SIGN_IN = f"Sign in to connect this computer to your {NAME} account."
 WELCOME_SIGNED_IN = f"This computer is signed in to {NAME}."
 SIGN_IN_NOW, NOT_NOW, OK = "Sign in", "Not now", "OK"
@@ -252,14 +258,22 @@ UPDATE_OTHER_TEXT = (
 )
 
 
-def welcome(*, signed_in: bool, starts_at_login: bool) -> Asked:
+def welcome(*, signed_in: bool, starts_at_login: bool, could_not: bool = False) -> Asked:
     """The first start's dialog: that the app is here, where its icon is
     and what it is called in the Start menu, that it now starts at login
     (when that was turned on) and where to turn it off, and the sign-in,
-    which the first button starts."""
+    which the first button starts.
+
+    `could_not` where the first start tried to turn start at login on and
+    couldn't: the dialog says so in the same place, and where to try
+    again. Left out, the dialog said nothing of starting at login, and a
+    person took the app for one that does, as an app Setup installed is
+    expected to. In this one dialog, and in no second one."""
     said = [f"{WELCOME_ICON} {WELCOME_START_MENU}"]
     if starts_at_login:
         said.append(WELCOME_AT_LOGIN)
+    elif could_not:
+        said.append(WELCOME_NOT_AT_LOGIN)
     said.append(WELCOME_SIGNED_IN if signed_in else WELCOME_SIGN_IN)
     buttons = (OK,) if signed_in else (SIGN_IN_NOW, NOT_NOW)
     return Asked(NAME, WELCOME_HEADING, "\n\n".join(said), buttons)

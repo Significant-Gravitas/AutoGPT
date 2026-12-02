@@ -530,7 +530,9 @@ class Tray:
             # daemon's first word: a version that was fetched meanwhile
             # would go in between that word and the dialog, and the program
             # that the updater starts is at no first start.
-            welcome = threading.Thread(target=self._welcome, name="first-start", daemon=True)
+            welcome = threading.Thread(
+                target=self._welcome, args=(not_at_login,), name="first-start", daemon=True
+            )
             self._count_dialogs(1)
             try:
                 welcome.start()
@@ -541,15 +543,17 @@ class Tray:
             # Said once the daemon is starting: a dialog waits for its button.
             self._tell(not_at_login)
 
-    def _welcome(self) -> None:
+    def _welcome(self, not_at_login: str | None = None) -> None:
         """Once, at the first start after Setup: say that the program is
-        here, where its icon is and that it now starts at login, and start
-        the sign-in if that is chosen."""
+        here, where its icon is and that it now starts at login, or that
+        it could not be made to (`not_at_login`, what turning that on came
+        to), and start the sign-in if that is chosen."""
         try:
             self._wait(lambda: self.facts().signed_in is not None)
             asked = model.welcome(
                 signed_in=bool(self.facts().signed_in),
                 starts_at_login=bool(self.shell.start_at_login()),
+                could_not=not_at_login is not None,
             )
             self._asking = asked
             try:

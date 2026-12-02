@@ -705,6 +705,21 @@ def test_the_dialog_says_start_at_login_is_on_only_when_it_is() -> None:
     assert len(said.text.split("\n\n")) == 2
 
 
+def test_the_dialog_says_that_the_app_could_not_be_set_to_start_at_login() -> None:
+    """The first start turns it on. Where that failed, the dialog said
+    nothing of starting at login at all, and what it came to was dropped."""
+    said = welcome(signed_in=False, starts_at_login=False, could_not=True)
+
+    assert said.text.split("\n\n")[1:] == [
+        "AutoGPT could not be set to start when you sign in to Windows. To try again, "
+        "choose its icon, then Start at login.",
+        "Sign in to connect this computer to your AutoGPT account.",
+    ]
+    # And where it is on, there is nothing to explain.
+    on = welcome(signed_in=False, starts_at_login=True, could_not=True)
+    assert on == welcome(signed_in=False, starts_at_login=True)
+
+
 def test_a_computer_that_is_signed_in_already_is_not_asked_to_sign_in() -> None:
     """One that was connected from a terminal before Setup was opened."""
     said = welcome(signed_in=True, starts_at_login=True)
