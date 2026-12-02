@@ -36,10 +36,11 @@ from __future__ import annotations
 import logging
 import signal
 import subprocess
-import sys
 import time
 from collections.abc import Callable, Sequence
 from typing import Protocol
+
+from . import packaged
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +135,8 @@ def supervise(
 def daemon_command(arguments: Sequence[str]) -> list[str]:
     """The command that runs the daemon itself for a supervisor started with
     `arguments` (its own, without the program): the same ones without the
-    option that asked for the supervisor, run by this interpreter.
+    option that asked for the supervisor, run as this shim is
+    (packaged.shim_command).
 
     However the option was written. argparse takes any beginning of a long
     option that no other option shares, `--supervis` say, and a daemon
@@ -144,9 +146,7 @@ def daemon_command(arguments: Sequence[str]) -> list[str]:
     option is the option: argparse reads nothing that starts with `--` as
     another option's value."""
     return [
-        sys.executable,
-        "-m",
-        "autogpt_local_executor",
+        *packaged.shim_command(),
         *(argument for argument in arguments if not _is_the_option(argument)),
     ]
 
