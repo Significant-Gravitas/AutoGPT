@@ -22,6 +22,11 @@ when, and what of a feed is taken at all (unlike_ours):
 - Before a version is handed to the updater, nothing of the app but this
   program may still be running from the app's folder: the updater ends
   every program it finds there (Updates.put_in_place).
+- A look and a version going in never wait for each other. A look can
+  take as long as its fetch, and what is put in place while one is under
+  way is put off instead, before the daemon is asked to stop
+  (Updates.no_look_meanwhile). What is handed over is what Velopack says
+  is fetched at that moment.
 - Only ever a newer version, and only ever a whole package: a part-package
   made against the release before would be laid over whatever this
   computer has, with nothing to tell that it fits.
@@ -37,6 +42,7 @@ without it.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import logging
 import os
@@ -45,7 +51,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -213,7 +219,13 @@ class Updates:
         self._sleep = sleep
         self._in_a_thread = in_a_thread or _in_a_thread
         self._next_look = clock() + FIRST_LOOK_SECONDS
+        # Held by a look for as long as it takes, and for a version that is
+        # being put in place, from before the daemon is asked to stop
+        # (no_look_meanwhile). Always taken without waiting: neither waits
+        # for the other.
         self._looking = threading.Lock()
+        # The thread that holds it for a version that is being put in place.
+        self._putting: int | None = None
         # Not tried by the app itself before this, after a try that failed.
         self._not_before = 0.0
         self.ready: Fetched | None = None
@@ -264,8 +276,10 @@ class Updates:
         return self.put_in_place(arguments)
 
     def tick(self) -> None:
-        """Start a look when one is due."""
-        if not self._looks or self._clock() < self._next_look:
+        """Start a look when one is due. Not while a version is being put
+        in place, or while the look before it is still under way: it is
+        started once that is over."""
+        if not self._looks or self._clock() < self._next_look or self._looking.locked():
             return
         early_or_late = self._jitter(-LOOK_JITTER_SECONDS, LOOK_JITTER_SECONDS)
         self._next_look = self._clock() + LOOK_SECONDS + early_or_late
@@ -278,15 +292,50 @@ class Updates:
             return
         try:
             found = self._accepted(self._safely(self._source.look, "look for an update"))
-            if found is not None and found != self.ready:
-                logger.info(
-                    "Version %s is fetched. It is put in place when nothing is using "
-                    "this computer.",
-                    found.version,
-                )
-                self.ready = found
         finally:
             self._looking.release()
+        # Said once the look is over: the app may put it in place the moment
+        # it is ready, which it does only with no look under way.
+        if found is not None and found != self.ready:
+            logger.info(
+                "Version %s is fetched. It is put in place when nothing is using this computer.",
+                found.version,
+            )
+            self.ready = found
+
+    @contextlib.contextmanager
+    def no_look_meanwhile(self) -> Iterator[bool]:
+        """For putting the version that is ready in place: whether that may
+        begin now, and, where it may, no look starts until this is left.
+
+        False while a look is under way, asked without waiting. A look
+        holds Velopack for as long as its fetch takes, FETCH_SECONDS at the
+        most, and a version put in place behind it would wait that long
+        with the daemon already stopped: this computer disconnected for
+        the whole of a download, and at its end a version handed over that
+        the look has replaced. So the app asks here first, before it asks
+        anything of the daemon, and puts the version off where the answer
+        is no (put_off_for_a_look)."""
+        if not self._looking.acquire(blocking=False):
+            yield False
+            return
+        self._putting = threading.get_ident()
+        try:
+            yield True
+        finally:
+            self._putting = None
+            self._looking.release()
+
+    def put_off_for_a_look(self) -> None:
+        """A look is under way, so the version that is ready is not put in
+        place now. The app tries again as it does after the daemon said
+        that this computer is in use."""
+        ready = self.ready
+        logger.info(
+            "Version %s waits: the app is looking for a newer one right now",
+            ready.version if ready is not None else None,
+        )
+        self.put_off(ASK_AGAIN_SECONDS)
 
     def due(self, idle: bool) -> bool:
         """Whether the app should put the version that is ready in place
@@ -295,7 +344,7 @@ class Updates:
 
     def put_off(self, seconds: float) -> None:
         """Not tried by the app itself for `seconds`: the daemon said that
-        this computer is in use."""
+        this computer is in use, or a look is under way."""
         self._not_before = self._clock() + seconds
 
     def put_in_place(self, arguments: Sequence[str]) -> bool:
@@ -307,7 +356,29 @@ class Updates:
         Not while another program of the app is running from the app's
         folder: the updater ends every program it finds there, whatever
         that program is in the middle of. They are waited for, for
-        ALONE_SECONDS, and with one still there nothing is handed over."""
+        ALONE_SECONDS, and with one still there nothing is handed over.
+
+        And not while a look is under way, which is never waited for: the
+        version is put off (no_look_meanwhile). The app asks that before it
+        stops the daemon, and holds looks off from then on; asked here
+        again for a caller that didn't.
+
+        What is handed over is what Velopack says is fetched now, asked
+        after the wait for the other programs and not before: a look that
+        fetched a later version has taken the package of the one before
+        it away, and that one can no longer go in."""
+        if self.ready is None:
+            return False
+        if self._putting == threading.get_ident():
+            return self._hand_to_the_updater(arguments)
+        with self.no_look_meanwhile() as free:
+            if not free:
+                self.put_off_for_a_look()
+                return False
+            return self._hand_to_the_updater(arguments)
+
+    def _hand_to_the_updater(self, arguments: Sequence[str]) -> bool:
+        """put_in_place, with no look under way and none to start."""
         ready = self.ready
         if ready is None:
             return False
@@ -315,6 +386,18 @@ class Updates:
             still = self._still_running()
             if still:
                 raise RuntimeError(f"still running from the app's folder: {', '.join(still)}")
+            fetched = self._accepted(self._source.fetched())
+            if fetched is None:
+                # Nothing to offer in the menu either, until a look finds it.
+                self.ready = None
+                raise RuntimeError("its package is no longer among what was fetched")
+            if fetched != ready:
+                logger.info(
+                    "Version %s was fetched since, and is put in place and not %s",
+                    fetched.version,
+                    ready.version,
+                )
+            self.ready = ready = fetched
             self._source.put_in_place(ready, arguments)
         except Exception as exc:
             logger.warning("Version %s could not be put in place: %s", ready.version, exc)
@@ -364,7 +447,9 @@ def _in_a_thread(work: Callable[[], None]) -> None:
 
 class Velopack:
     """Source, by Velopack's package. Its calls are made one at a time
-    (the package refuses a second one while a fetch is under way)."""
+    (the package refuses a second one while a fetch is under way). A look
+    has the turn for as long as its fetch takes, so a version is handed
+    over only where the turn is free, and is never made to wait for it."""
 
     def __init__(self, package: Any, manager: Any) -> None:
         self._package = package
@@ -401,9 +486,15 @@ class Velopack:
             return self._fetched()
 
     def put_in_place(self, fetched: Fetched, arguments: Sequence[str]) -> None:
-        with self._one_at_a_time:
+        # Without waiting. Updates keeps a look and this apart already; a
+        # caller that didn't is refused, not held for a fetch's length.
+        if not self._one_at_a_time.acquire(blocking=False):
+            raise RuntimeError("a look for a newer version is under way")
+        try:
             # With no window of the updater's own.
             self._manager.wait_exit_then_apply_updates(fetched.package, True, True, list(arguments))
+        finally:
+            self._one_at_a_time.release()
 
 
 def source_of(setting: str | None) -> str | None:

@@ -1118,11 +1118,15 @@ class _Install:
         self.offers: Fetched | None = None
         self.refuses = False
         self.handed_over: list[tuple[str, list[str]]] = []
+        # What had last happened each time it was asked what is fetched.
+        self.asked_after: list[str | None] = []
 
     def version(self) -> str:
         return "0.12.1"
 
     def fetched(self) -> Fetched | None:
+        order = self.desk.programs.order
+        self.asked_after.append(order[-1] if order else None)
         return self.waiting
 
     def look(self) -> Fetched | None:
@@ -1139,7 +1143,8 @@ def _with_updates(desk: _Desk, *, ready: str | None = "0.12.2", **more: Any) -> 
     """The program as Setup installed it, with a version fetched."""
     install_ = _Install(desk)
     keeps = Updates(install_, looks=False, in_a_thread=lambda work: work(), **more)
-    keeps.ready = Fetched(ready) if ready else None
+    # Fetched, as Velopack says when it is asked, and known to the program.
+    install_.waiting = keeps.ready = Fetched(ready) if ready else None
     desk.tray.end()
     desk.tray = desk.again(updates=keeps)
     return install_
@@ -1224,6 +1229,132 @@ def test_an_update_waits_while_a_chat_is_between_two_requests(desk: _Desk) -> No
     desk.settled()
 
     assert installed.handed_over == []
+    says.close("stopped")
+
+
+def _a_look_under_way(desk: _Desk) -> threading.Event:
+    """Have the program be in the middle of a look for a newer version, as
+    it is for the whole of a fetch: until the event that is returned is
+    set."""
+    keeps = desk.tray.updates
+    assert keeps is not None
+    begun, over = threading.Event(), threading.Event()
+
+    def fetching() -> None:
+        begun.set()
+        over.wait(30)
+
+    keeps._source.look = fetching  # type: ignore[method-assign,assignment]
+    threading.Thread(target=keeps.look, daemon=True).start()
+    assert begun.wait(30)
+    return over
+
+
+def _the_look_ends(desk: _Desk, over: threading.Event) -> None:
+    keeps = desk.tray.updates
+    assert keeps is not None
+    over.set()
+    _until(lambda: not keeps._looking.locked(), "the look is over")
+
+
+def test_an_update_waits_for_a_look_that_is_under_way_and_the_daemon_is_not_asked(
+    desk: _Desk, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A look can take as long as a download. A daemon stopped for a
+    version that then waited behind the look left this computer
+    disconnected for all of it. So the look is asked about first, without
+    waiting, and with one under way nothing is asked of the daemon: the
+    version is put off, as after the daemon's own no."""
+    now = [1000.0]
+    installed = _with_updates(desk, clock=lambda: now[0])
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+    over = _a_look_under_way(desk)
+    caplog.set_level("INFO")
+
+    desk.tray.tick()
+    desk.settled()
+
+    assert desk.programs.asked_if_idle == [] and not (desk.where / "stop-if-idle").exists()
+    assert daemon.returncode is None and desk.tray.keeper.keeping
+    assert len(desk.programs.daemons) == 1
+    assert installed.handed_over == [] and desk.shell.quits == 0
+    assert installed.asked_after == [], "nothing was begun"
+    assert "Version 0.12.2 waits: the app is looking for a newer one right now" in caplog.text
+    assert desk.view().menu[1].label == "An update is ready: install now"
+    # Not at every tick: about a minute on, as after a daemon's no.
+    desk.tray.tick()
+    desk.settled()
+    assert caplog.text.count("is looking for a newer one right now") == 1
+
+    _the_look_ends(desk, over)
+    now[0] += updates.ASK_AGAIN_SECONDS - 1
+    desk.tray.tick()
+    desk.settled()
+    assert installed.handed_over == [] and desk.programs.asked_if_idle == []
+    now[0] += 1
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+    assert len(desk.programs.asked_if_idle) == 1
+    says.close("stopped")
+
+
+def test_an_update_chosen_in_the_menu_stops_nothing_while_a_look_is_under_way(
+    desk: _Desk, caplog: pytest.LogCaptureFixture
+) -> None:
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    # In use, so that the program does not try by itself meanwhile.
+    says = _daemon_says(desk, busy=True)
+    over = _a_look_under_way(desk)
+    caplog.set_level("INFO")
+
+    desk.choose(Action.UPDATE)
+
+    assert daemon.returncode is None and "the daemon stopped" not in desk.programs.order
+    assert desk.tray.keeper.keeping and len(desk.programs.daemons) == 1
+    assert installed.handed_over == [] and desk.shell.quits == 0
+    assert "Version 0.12.2 waits: the app is looking for a newer one right now" in caplog.text
+    assert desk.view().menu[1].label == "An update is ready: install now"
+
+    # With the look over, choosing it puts it in place.
+    _the_look_ends(desk, over)
+    desk.tray.choose(Action.UPDATE)
+    _until(lambda: installed.handed_over, "the update went in")
+    assert daemon.returncode == 0
+    says.close("stopped")
+
+
+def test_from_the_daemons_stop_to_the_hand_over_no_look_starts_and_velopack_is_asked_again(
+    desk: _Desk,
+) -> None:
+    """A look that began after the daemon had stopped would have the
+    version wait behind it, with this computer disconnected. And what is
+    handed over is what is fetched once the daemon has stopped: a look
+    that ended a moment before may have fetched a later version, and
+    taken this one's package away."""
+    looked: list[bool] = []
+
+    def others() -> list[str]:
+        # The daemon has stopped, and is waited for: a look comes due.
+        keeps = desk.tray.updates
+        assert keeps is not None
+        keeps.look()
+        return []
+
+    installed = _with_updates(desk, others=others)
+    installed.look = lambda: looked.append(True)  # type: ignore[method-assign,assignment,return-value]
+    desk.begin()
+    says = _daemon_says(desk)
+    # Fetched by a look whose word the program has not taken in.
+    installed.waiting = Fetched("0.12.3")
+
+    desk.tray.tick()
+    _until(lambda: desk.shell.quits, "the program ends for the updater")
+
+    assert looked == []
+    assert installed.asked_after == ["the daemon stopped, with nothing using the computer"]
+    assert installed.handed_over == [("0.12.3", ARGUMENTS)]
     says.close("stopped")
 
 

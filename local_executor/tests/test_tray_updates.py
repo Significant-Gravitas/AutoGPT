@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from autogpt_local_executor import packaged
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.tray import updates
 from autogpt_local_executor.tray.updates import (
+    ASK_AGAIN_SECONDS,
     FIRST_LOOK_SECONDS,
     LOOK_JITTER_SECONDS,
     LOOK_SECONDS,
@@ -68,6 +70,17 @@ class _Source:
         if self.refuses is not None:
             raise self.refuses
         self.handed_over.append((fetched.version, list(arguments)))
+
+    def during_a_look(self, then: Callable[[], None]) -> None:
+        """Have `then` run in the middle of each look: while the fetch is
+        under way, with nothing found yet."""
+        look = self.look
+
+        def slow() -> Fetched | None:
+            then()
+            return look()
+
+        self.look = slow  # type: ignore[method-assign]
 
 
 class _Clock:
@@ -326,6 +339,121 @@ def test_a_version_that_cant_be_read_keeps_everything_out(
 # ── When it goes in ──────────────────────────────────────────────────────────
 
 
+def test_a_version_is_not_put_in_place_while_a_look_is_under_way(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A look has Velopack for as long as its fetch takes, which can be
+    half an hour. A version put in place behind it would wait that long,
+    with the daemon stopped for it. So it is not begun: asked without
+    waiting, and put off as after a daemon's no."""
+    source, clock = _Source("0.12.1"), _Clock()
+    source.waiting = Fetched("0.12.2")
+    looking = _updates(source, clock)
+    looking.ready = Fetched("0.12.2")
+    seen: list[Any] = []
+    caplog.set_level(logging.INFO)
+
+    def during() -> None:
+        with looking.no_look_meanwhile() as free:
+            seen.append(free)
+        seen.append(looking.put_in_place(ARGUMENTS))
+        seen.append(list(source.handed_over))
+        seen.append(looking.due(True))
+
+    source.during_a_look(during)
+    looking.look()
+
+    assert seen == [False, False, [], False], "asked, refused, nothing handed over, put off"
+    assert "Version 0.12.2 waits: the app is looking for a newer one right now" in caplog.text
+    assert "could not be put in place" not in caplog.text, "put off, and not a try that failed"
+    # Tried again as after the daemon said the computer is in use, and not
+    # six hours on.
+    clock.now += ASK_AGAIN_SECONDS - 1
+    assert not looking.due(True)
+    clock.now += 1
+    assert looking.due(True)
+    assert ASK_AGAIN_SECONDS < TRY_AGAIN_SECONDS / 100
+    # With the look over, it goes in.
+    with looking.no_look_meanwhile() as free:
+        assert free is True
+    assert looking.put_in_place(ARGUMENTS) is True
+    assert source.handed_over == [("0.12.2", ARGUMENTS)]
+
+
+def test_no_look_starts_while_a_version_is_being_put_in_place() -> None:
+    """From before the daemon is asked to stop until the version was
+    handed over or was not. A look that came due meanwhile is made once
+    that is over, and not six hours later."""
+    source, clock = _Source("0.12.1"), _Clock()
+    source.waiting = Fetched("0.12.2")
+    looking = _updates(source, clock)
+    looking.ready = Fetched("0.12.2")
+    clock.now += FIRST_LOOK_SECONDS
+
+    with looking.no_look_meanwhile() as free:
+        assert free is True
+        looking.tick()
+        looking.look()
+        assert source.looked == 0
+        # Nor does the version wait for itself.
+        assert looking.put_in_place(ARGUMENTS) is True
+        looking.tick()
+        assert source.looked == 0
+
+    looking.tick()
+    assert source.looked == 1
+
+
+def test_what_is_handed_over_is_what_is_fetched_at_that_moment(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Asked of Velopack after the wait for the app's other programs, and
+    not taken from what the app knew before: a look that fetched a later
+    version has taken the package of the one before it away, and that one
+    can no longer go in."""
+    source, clock = _Source("0.12.1"), _Clock()
+    source.waiting = Fetched("0.12.2", "the package of 0.12.2")
+    still = [["autogpt-shim.exe (process 4242)"], []]
+
+    def others() -> list[str]:
+        # While the daemon that was just stopped is waited for.
+        source.waiting = Fetched("0.12.3", "the package of 0.12.3")
+        return still.pop(0)
+
+    handed: list[Any] = []
+    source.put_in_place = lambda fetched, arguments: handed.append(fetched.package)  # type: ignore[method-assign]
+    looking = _updates(source, clock, others=others, sleep=_slept(clock))
+    looking.ready = Fetched("0.12.2", "the package of 0.12.2")
+    caplog.set_level(logging.INFO)
+
+    assert looking.put_in_place(ARGUMENTS) is True
+
+    assert handed == ["the package of 0.12.3"] and still == []
+    assert looking.ready == Fetched("0.12.3")
+    assert "Version 0.12.3 was fetched since, and is put in place and not 0.12.2" in caplog.text
+
+
+@pytest.mark.parametrize("fetched", [None, "0.12.1", "0.12.0", "not-a-version"])
+def test_a_version_whose_package_is_no_longer_there_is_not_handed_over(
+    fetched: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nothing fetched any more, or nothing that is newer than what is
+    installed: the menu stops offering it, and the next look fetches
+    again."""
+    source = _Source("0.12.1")
+    source.waiting = Fetched(fetched) if fetched else None
+    looking = _updates(source)
+    looking.ready = Fetched("0.12.2")
+
+    assert looking.put_in_place(ARGUMENTS) is False
+
+    assert source.handed_over == [] and looking.ready is None
+    assert (
+        "Version 0.12.2 could not be put in place: its package is no longer among what was "
+        "fetched"
+    ) in caplog.text
+
+
 def test_what_waits_goes_in_when_the_computer_is_free_and_not_before() -> None:
     source = _Source()
     source.offers = Fetched("0.12.2")
@@ -465,6 +593,7 @@ def test_the_programs_looked_for_are_those_in_the_folder_setup_installed_into(
     looking = updates.installed()
     assert looking is not None
     looking.ready = Fetched("0.12.2")
+    package.made[0].on_disk = SimpleNamespace(Version="0.12.2")
 
     assert packaged.installed_in() == str((tmp_path / "AutoGPTLocalPC").resolve())
     assert looking.put_in_place(ARGUMENTS) is False
@@ -768,6 +897,46 @@ def test_the_updater_is_handed_the_package_with_no_window_and_the_apps_options()
     # Silent, and starts the app again, with the options it was started with.
     assert manager.calls == [("apply", manager.on_disk, True, True, ARGUMENTS)]
     assert velopack.version() == "0.12.1"
+
+
+def test_the_updater_is_never_made_to_wait_for_a_look() -> None:
+    """A look has Velopack's turn for the whole of its fetch. A version
+    handed over meanwhile is refused at once, and not held until the
+    fetch is over: by then the look has replaced it."""
+    manager = _Manager()
+    manager.on_disk = SimpleNamespace(Version="0.12.2")
+    velopack = Velopack(_package(), manager)
+    waiting = velopack.fetched()
+    assert waiting is not None
+    came_to: list[Any] = []
+
+    def hand_over() -> None:
+        try:
+            velopack.put_in_place(waiting, ARGUMENTS)
+        except Exception as exc:
+            came_to.append(exc)
+        else:
+            came_to.append("handed over")
+
+    def fetching() -> None:
+        handing = threading.Thread(target=hand_over, daemon=True)
+        handing.start()
+        handing.join(10)
+        came_to.append("still waiting" if handing.is_alive() else "answered at once")
+
+    manager.check_for_updates = fetching  # type: ignore[method-assign]
+
+    assert velopack.look() is None
+
+    refused, when = came_to
+    assert when == "answered at once"
+    assert isinstance(refused, RuntimeError)
+    assert str(refused) == "a look for a newer version is under way"
+    assert not [call for call in manager.calls if call[0] == "apply"]
+    # With no look under way it is handed over, and the turn is let go of.
+    velopack.put_in_place(waiting, ARGUMENTS)
+    velopack.put_in_place(waiting, ARGUMENTS)
+    assert [call[0] for call in manager.calls] == ["apply", "apply"]
 
 
 def test_velopacks_calls_are_made_one_at_a_time() -> None:

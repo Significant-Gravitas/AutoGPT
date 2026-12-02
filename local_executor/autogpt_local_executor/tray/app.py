@@ -755,53 +755,73 @@ class Tray:
         waits.
 
         Where the updater doesn't take it, the daemon is started again and
-        the program goes on as the version it is."""
+        the program goes on as the version it is.
+
+        Not while the program is looking for a newer version, which can
+        take as long as a download: asked first, without waiting, and with
+        a look under way nothing is stopped and the version waits
+        (Updates.no_look_meanwhile). From then on no look starts until the
+        version was handed over, or was not."""
         ready = self.updates
         if ready is None or ready.ready is None:
             return
-        kept = self.keeper.keeping
-        self.keeper.stop()
-        other = None if kept else local_state.read(self.where, clock=self._clock)
-        if other is not None and other.live:
-            if not stops_other or not self._stop_the_other(other.pid):
-                logger.warning(
-                    "A connection that was started outside this app is running, so "
-                    "version %s is not put in place",
-                    ready.ready.version,
-                )
-                ready.put_off(updates.ASK_AGAIN_SECONDS)
+        with ready.no_look_meanwhile() as free:
+            if not free:
+                ready.put_off_for_a_look()
                 return
-            kept = True
-        self._hand_over(ready, kept)
+            kept = self.keeper.keeping
+            self.keeper.stop()
+            other = None if kept else local_state.read(self.where, clock=self._clock)
+            if other is not None and other.live:
+                if not stops_other or not self._stop_the_other(other.pid):
+                    logger.warning(
+                        "A connection that was started outside this app is running, so "
+                        "version %s is not put in place",
+                        ready.ready.version,
+                    )
+                    ready.put_off(updates.ASK_AGAIN_SECONDS)
+                    return
+                kept = True
+            self._hand_over(ready, kept)
 
     def _update_if_idle(self) -> None:
         """Put the version that is ready in place if nothing is using this
         computer, with nobody asked: the daemon says whether anything is,
         and stops only if nothing is (Keeper.stop_if_idle). One that says
         no runs on, and is asked again after ASK_AGAIN_SECONDS. With no
-        daemon running there is nothing to ask and nothing to cut off."""
+        daemon running there is nothing to ask and nothing to cut off.
+
+        The daemon is not asked while the program is looking for a newer
+        version: it would stop, and the version would then wait behind the
+        look with this computer disconnected. Asked first, without waiting
+        (Updates.no_look_meanwhile), and tried again after
+        ASK_AGAIN_SECONDS as well."""
         ready = self.updates
         if ready is None or ready.ready is None:
             return
-        kept = self.keeper.keeping
-        if kept:
-            if not self.keeper.stop_if_idle(model.HELD_SECONDS):
+        with ready.no_look_meanwhile() as free:
+            if not free:
+                ready.put_off_for_a_look()
+                return
+            kept = self.keeper.keeping
+            if kept:
+                if not self.keeper.stop_if_idle(model.HELD_SECONDS):
+                    logger.info(
+                        "Version %s waits: the daemon did not stop when asked to if nothing "
+                        "is using this computer",
+                        ready.ready.version,
+                    )
+                    ready.put_off(updates.ASK_AGAIN_SECONDS)
+                    return
                 logger.info(
-                    "Version %s waits: the daemon did not stop when asked to if nothing is "
-                    "using this computer",
+                    "The daemon stopped for version %s: nothing is using this computer",
                     ready.ready.version,
                 )
-                ready.put_off(updates.ASK_AGAIN_SECONDS)
+            if not kept and model.other_connection(self.facts()):
+                # One that something else started came up meanwhile.
                 return
-            logger.info(
-                "The daemon stopped for version %s: nothing is using this computer",
-                ready.ready.version,
-            )
-        if not kept and model.other_connection(self.facts()):
-            # One that something else started came up meanwhile.
-            return
-        self._doing = Doing.UPDATING
-        self._hand_over(ready, kept)
+            self._doing = Doing.UPDATING
+            self._hand_over(ready, kept)
 
     def _hand_over(self, ready: Updates, kept: bool) -> None:
         """Hand the version to the updater and end, with the daemon
