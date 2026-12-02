@@ -33,7 +33,7 @@ from backend.voice_relay.config import (
 )
 from backend.voice_relay.conftest import MemoryRecordings, ScriptedTranscriber
 from backend.voice_relay.locks import DuplexStats, TurnMark
-from backend.voice_relay.metering import POSTCALLS, Row
+from backend.voice_relay.metering import POSTCALLS, TRANSCRIBED_CALLS, Row
 from backend.voice_relay.names import NamesRead
 from backend.voice_relay.postcall import (
     GeminiTranscriber,
@@ -700,6 +700,36 @@ async def test_a_near_silent_clip_is_an_empty_turn_and_the_job_completes(rig: Ri
     assert record.transcript_of_record == ""
     assert record.hand_off is None
     assert await locks.postcall_pending(rig.redis) == [call_id]
+
+
+def _transcribed(words: str, reason: str) -> float:
+    return TRANSCRIBED_CALLS.labels(words=words, reason=reason)._value.get()
+
+
+async def test_a_call_with_no_word_from_the_person_is_counted_apart(rig: Rig):
+    silent, marks = recording_of(quiet(2.0))
+    call_id = await rig.call(silent, marks, end_reason="idle")
+    none_before = _transcribed("none", "idle")
+    some_before = _transcribed("some", "idle")
+
+    await rig.run(rig.postcall(ScriptedTranscriber(SAID[:1])), call_id, pcm=silent)
+
+    assert _transcribed("none", "idle") == none_before + 1
+    assert _transcribed("some", "idle") == some_before
+
+
+async def test_a_call_that_had_words_then_went_quiet_is_counted_with_words(
+    rig: Rig,
+):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, end_reason="idle")
+    none_before = _transcribed("none", "idle")
+    some_before = _transcribed("some", "idle")
+
+    await rig.run(rig.postcall(ScriptedTranscriber(SAID[:1])), call_id, pcm=pcm)
+
+    assert _transcribed("some", "idle") == some_before + 1
+    assert _transcribed("none", "idle") == none_before
 
 
 async def test_a_call_where_nothing_was_heard_stores_an_empty_transcript(rig: Rig):

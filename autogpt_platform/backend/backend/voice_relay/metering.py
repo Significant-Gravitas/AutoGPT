@@ -169,6 +169,13 @@ POSTCALLS = Counter(
     "or lost_claim (another process holds the job)",
     ["outcome"],
 )
+TRANSCRIBED_CALLS = Counter(
+    "voice_interview_transcribed_calls_total",
+    "Calls whose transcript of record was made, by whether it holds any of "
+    "the person's words (words: none, the call settles as no take; some) and "
+    "how the call ended (reason)",
+    ["words", "reason"],
+)
 
 # The Prometheus role of each model a call pays for besides the live one.
 _ROLES = {

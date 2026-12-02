@@ -11,6 +11,7 @@ from redis.cluster import key_slot
 from redis.exceptions import RedisClusterException, RedisError
 
 from backend.api.features.onboarding_dump import rate_limit
+from backend.monitoring.instrumentation import ONBOARDING_VOICE_REFUSALS
 from backend.util.settings import BehaveAs
 
 
@@ -353,3 +354,77 @@ async def test_a_self_hosted_call_is_never_counted_by_the_relay(voice_counters, 
     await rate_limit.count_voice_call(voice_counters, "user-1")
 
     assert await voice_counters.keys("onboarding:voice_interview:*") == []
+
+
+def _refusals(scope: str, window: str) -> float:
+    return ONBOARDING_VOICE_REFUSALS.labels(scope=scope, window=window)._value.get()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer, window, wait", [(1200, "hour", "1200"), (-50_000, "day", "50000")]
+)
+async def test_a_voice_call_refusal_is_counted_by_its_window(
+    admission, answer: int, window: str, wait: str
+):
+    _, _, redis, _ = admission
+    redis.eval.return_value = answer
+    before = _refusals("voice_interview", window)
+
+    with pytest.raises(HTTPException) as caught:
+        await rate_limit.enforce_voice_call_budget("user-1")
+
+    assert caught.value.headers == {"Retry-After": wait}
+    assert _refusals("voice_interview", window) == before + 1
+
+
+@pytest.mark.asyncio
+async def test_a_voice_start_past_its_hour_is_counted_as_the_hour_s(
+    voice_counters, mid_hour, mocker
+):
+    mocker.patch.object(rate_limit.settings.config, "voice_interview_hourly_starts", 1)
+    await rate_limit.enforce_voice_start_budget("user-1")
+    before = _refusals("voice_start", "hour")
+
+    with pytest.raises(HTTPException):
+        await rate_limit.enforce_voice_start_budget("user-1")
+
+    assert _refusals("voice_start", "hour") == before + 1
+
+
+@pytest.mark.asyncio
+async def test_a_voice_call_past_its_day_is_counted_as_the_day_s(
+    voice_counters, mid_hour, mocker
+):
+    mocker.patch.object(
+        rate_limit, "_VOICE_INTERVIEW", rate_limit._VOICE_INTERVIEW._replace(hourly=10)
+    )
+    for _ in range(rate_limit.VOICE_DAILY_CALLS):
+        await rate_limit.count_voice_call(voice_counters, "user-1")
+    before = _refusals("voice_interview", "day")
+
+    with pytest.raises(HTTPException) as caught:
+        await rate_limit.enforce_voice_call_budget("user-1")
+
+    assert _refusals("voice_interview", "day") == before + 1
+    assert int(caught.value.headers["Retry-After"]) > 3600
+
+
+@pytest.mark.asyncio
+async def test_other_budgets_refusals_are_not_counted_as_voice_refusals(admission):
+    _, _, redis, _ = admission
+    redis.eval.return_value = 600
+    before = {
+        (scope, window): _refusals(scope, window)
+        for scope in ("voice_interview", "voice_start")
+        for window in ("hour", "day")
+    }
+
+    for enforce in (
+        rate_limit.enforce_personalization_budget,
+        rate_limit.enforce_interview_turn_budget,
+    ):
+        with pytest.raises(HTTPException):
+            await enforce("user-1")
+
+    assert before == {key: _refusals(*key) for key in before}

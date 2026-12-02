@@ -84,6 +84,7 @@ from backend.voice_relay.locks import CallRecord
 from backend.voice_relay.metering import (
     POSTCALL_SECONDS,
     POSTCALLS,
+    TRANSCRIBED_CALLS,
     CallMeter,
     CostSink,
 )
@@ -578,6 +579,10 @@ class PostCall:
         )
         await self._discard_recording(recording, made)
         logger.info(f"Voice call {call_id}: transcribed after ending {made.end_reason}")
+        TRANSCRIBED_CALLS.labels(
+            words="some" if (made.transcript_of_record or "").strip() else "none",
+            reason=made.end_reason or "unknown",
+        ).inc()
         return locks.TRANSCRIBED
 
     async def _make_transcript(

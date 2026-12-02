@@ -13,7 +13,10 @@ from prisma.enums import SubscriptionTier
 from backend.copilot.onboarding_interview import INTERVIEW_TURN_CAP
 from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.data.user import get_user_subscription_tier
-from backend.monitoring.instrumentation import record_rate_limit_hit
+from backend.monitoring.instrumentation import (
+    record_onboarding_voice_refusal,
+    record_rate_limit_hit,
+)
 from backend.util.platform_payment import is_platform_payment_enabled
 from backend.util.settings import BehaveAs, Settings
 
@@ -44,14 +47,16 @@ VOICE_HOURLY_CALLS = 2
 VOICE_DAILY_CALLS = 3
 
 # Both counters share a cluster slot. Rejection changes neither counter, and
-# admission checks/increments both atomically across API workers.
+# admission checks/increments both atomically across API workers. A refusal
+# answers the wait before another; negative when the day's window refused it
+# (the day's window always ends at or after the hour's).
 _ADMIT = """
 local hourly = tonumber(redis.call('GET', KEYS[1]) or '0')
 local daily = tonumber(redis.call('GET', KEYS[2]) or '0')
 local retry_after = 0
 if hourly >= tonumber(ARGV[1]) then retry_after = tonumber(ARGV[3]) end
 if daily >= tonumber(ARGV[2]) then
-    retry_after = math.max(retry_after, tonumber(ARGV[4]))
+    return -math.max(retry_after, tonumber(ARGV[4]))
 end
 if retry_after > 0 then return retry_after end
 if redis.call('INCR', KEYS[1]) == 1 then
@@ -63,15 +68,15 @@ end
 return 0
 """
 
-# The admission's check alone: the wait before another, or 0, counting
-# nothing.
+# The admission's check alone: the wait before another, as the admission
+# answers it, or 0, counting nothing.
 _CHECK = """
 local hourly = tonumber(redis.call('GET', KEYS[1]) or '0')
 local daily = tonumber(redis.call('GET', KEYS[2]) or '0')
 local retry_after = 0
 if hourly >= tonumber(ARGV[1]) then retry_after = tonumber(ARGV[3]) end
 if daily >= tonumber(ARGV[2]) then
-    retry_after = math.max(retry_after, tonumber(ARGV[4]))
+    return -math.max(retry_after, tonumber(ARGV[4]))
 end
 return retry_after
 """
@@ -128,6 +133,10 @@ _VOICE_INTERVIEW = _Budget(
     exhausted="You have started several voice calls. Your progress is saved; you can type instead, or call again later.",
     all_tiers=True,
 )
+
+
+# The budgets whose refusals are counted by scope and window.
+_VOICE_SCOPES = frozenset({"voice_interview", "voice_start"})
 
 
 async def enforce_personalization_budget(user_id: str) -> None:
@@ -220,10 +229,14 @@ async def _enforce(user_id: str, budget: _Budget, *, script: str = _ADMIT) -> No
 
     if retry_after:
         record_rate_limit_hit(budget.route, user_id)
+        if budget.scope in _VOICE_SCOPES:
+            record_onboarding_voice_refusal(
+                budget.scope, "day" if retry_after < 0 else "hour"
+            )
         raise HTTPException(
             status_code=429,
             detail=budget.exhausted,
-            headers={"Retry-After": str(retry_after)},
+            headers={"Retry-After": str(abs(retry_after))},
         )
 
 
