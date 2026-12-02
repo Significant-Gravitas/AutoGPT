@@ -15,6 +15,9 @@ export const dynamic = "force-dynamic";
 const EXPERT_LIST_REVALIDATE_SECONDS = 3600;
 const AGENT_LIST_REVALIDATE_SECONDS = 3600;
 const AGENT_PAGE_SIZE = 100;
+// The store's stand-in creator for an agent whose creator has no username.
+// The agent page route can't resolve it, so those agents are left out.
+const NO_CREATOR_USERNAME = "Needs Profile";
 const STATIC_PATHS = ["/marketplace"];
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -68,7 +71,11 @@ async function listPublicAgentPaths(): Promise<string[]> {
         console.error("sitemap: store agents request failed", response.status);
         break;
       }
-      paths.push(...response.data.agents.map(toAgentPath));
+      paths.push(
+        ...response.data.agents
+          .filter((agent) => agent.creator !== NO_CREATOR_USERNAME)
+          .map(toAgentPath),
+      );
       totalPages = response.data.pagination.total_pages;
     }
   } catch (error) {

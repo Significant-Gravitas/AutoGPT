@@ -226,6 +226,20 @@ describe("sitemap", () => {
     }
   });
 
+  test("leaves out agents whose creator has no username", async () => {
+    mockTemplates([]);
+    mockAgentPages([
+      [storeAgent("Needs Profile", "no-profile"), storeAgent("toran", "kept")],
+    ]);
+
+    const urls = urlsOf(await sitemap());
+
+    expect(urls).toEqual([
+      `${SITE_URL}/marketplace`,
+      `${SITE_URL}/marketplace/agent/toran/kept`,
+    ]);
+  });
+
   test("keeps the agents listed before a page that fails", async () => {
     mockTemplates([template({ id: "expert-1" })]);
     vi.mocked(getV2ListStoreAgents)
