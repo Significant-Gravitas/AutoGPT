@@ -50,13 +50,19 @@ What is on the computer is held to the build in two steps (check_files):
 - What the package holds, to the build's `.zip`: every file byte for byte.
   Where scripts/pack_windows_setup.py was told how to sign, which it notes
   in the folder it worked in, that goes for every file but the programs
-  and libraries the packer signs (SIGNED_KINDS). Those are no longer the
-  build's bytes: each must carry a signature Windows calls valid, and so
-  must Setup.
+  and libraries the packer signed (SIGNED_KINDS): those that carried no
+  valid signature in the build. They are no longer the build's bytes.
+  Each must carry a signature Windows calls valid, made by the signer
+  that is expected: Setup's own, and the one whose thumbprint the run was
+  given to expect (SIGNER), where it was given one. A program that carried
+  a valid signature in the build already, as cua-driver's do, is one the
+  packer leaves alone, and is still the build's byte for byte. How many
+  files are in each of the two groups is held as well (Signed, check_files).
 
 Windows is asked about two programs of the build either way: cua-driver's,
 which carries its maker's signature, and the tray program, which carries
-none. So the question itself is put, and read, at every build.
+none. So the question itself is put, and read, at every build, with who
+signed the first.
 
 The later versions are made here, from the same build with one file added
 that says which it is, under versions that are above the one being checked
@@ -104,8 +110,9 @@ import threading
 import time
 import zipfile
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import check_standalone as build_check
 import pack_windows_setup as pack
@@ -183,6 +190,13 @@ VALID = "Valid"
 # How many files Windows is asked about in one command, whose length has a
 # limit.
 SIGNATURES_AT_ONCE = 40
+# The setting that names the signer to expect of a signed build: the
+# thumbprint of the certificate the files are signed with, as Windows shows
+# it (40 hex digits). A plain value, which anyone can read off a signed
+# file, and no secret. With none given, the files the packer signed are
+# held to Setup's signer.
+SIGNER = "AUTOGPT_SHIM_WINDOWS_SIGNER_THUMBPRINT"
+_THUMBPRINT = re.compile(r"[0-9A-F]{40}")
 
 
 def local_app_data() -> Path:
@@ -330,71 +344,125 @@ def unlike_the_package(package: dict[str, str], installed: dict[str, str]) -> li
 
 
 def set_to_sign(path: str) -> bool:
-    """Whether the packer, told how to sign, signs the file `path`."""
+    """Whether the packer, told how to sign, signs the file `path` where
+    it carries no signature Windows trusts yet."""
     return path.lower().endswith(SIGNED_KINDS)
 
 
+class Signature(NamedTuple):
+    """What Windows says of the signature a file carries: its word for it
+    ("Valid" for one it accepts, "NotSigned" for a file with none, another
+    word for one it doesn't accept, nothing where it gave no answer), and
+    who signed, as the thumbprint of the certificate in capitals, or
+    nothing where Windows names nobody."""
+
+    status: str = ""
+    signer: str = ""
+
+
+@dataclass(frozen=True)
+class Signed:
+    """What a package is held to whose packer was told how to sign.
+
+    Its programs and libraries (set_to_sign) are in two groups, by what
+    Windows says of each in the build, before the packer had it:
+
+    - `already`: the build's that carried a valid signature there. The
+      packer leaves such a file alone, so it is still the build's byte for
+      byte, as a file of any other kind is.
+    - Every other one, and the two programs Velopack adds: signed by the
+      packer. `said` is what Windows says of each in the package, which
+      must be that its signature is valid, and that `signer` made it."""
+
+    already: frozenset[str]
+    said: dict[str, Signature]
+    # The thumbprint to expect. None where there is none to go by: Setup
+    # names no signer, and the run was given none.
+    signer: str | None
+
+    def not_as_signed(self, path: str) -> str | None:
+        """What is wrong with the signature of the package's file at
+        `path`, which the packer was to sign, or None for one that is
+        valid and the expected signer's."""
+        said = self.said.get(path, Signature())
+        if said.status != VALID:
+            return "carries no valid signature"
+        if self.signer is None or said.signer != self.signer:
+            whose = said.signer or "a signer Windows does not name"
+            return f"is signed by {whose}, not by {self.signer or 'a signer that is known'}"
+        return None
+
+
 def unlike_the_build(
-    build: dict[str, str], package: dict[str, str], valid: Callable[[str], bool] | None = None
+    build: dict[str, str], package: dict[str, str], signed: Signed | None = None
 ) -> list[str]:
     """How a package's folder of the app differs from the build it was
     made from: files missing, files that are not the build's bytes, and
     files the build doesn't have, but for Velopack's own three.
 
-    `valid` is for a package whose packer was told how to sign, and says
-    whether the package's file at a path carries a signature Windows calls
-    valid. The files the packer signs (set_to_sign) are then held to that,
-    and not to the build's bytes, which a signature changes. So are the two
-    programs Velopack adds. Every other file is the build's byte for byte,
-    as all of them are with nothing signed."""
+    `signed` is for a package whose packer was told how to sign. The
+    programs and libraries the packer then signs are not the build's
+    bytes, which a signature changes: each is held to a valid signature by
+    the expected signer (Signed), and so are the two programs Velopack
+    adds. One that carried a valid signature in the build is not among
+    them, and is the build's byte for byte, as every other file is, and as
+    all of them are with nothing signed."""
     own = {MANIFEST, UPDATER_IN_PACKAGE, STARTER_IN_PACKAGE}
     found = [f"{path} is missing" for path in sorted(build.keys() - package.keys())]
     for path in sorted(build.keys() & package.keys()):
-        if valid is not None and set_to_sign(path):
-            if not valid(path):
-                found.append(f"{path} was to be signed, and carries no valid signature")
+        if signed is not None and set_to_sign(path) and path not in signed.already:
+            wrong = signed.not_as_signed(path)
+            if wrong is not None:
+                found.append(f"{path} was to be signed, and {wrong}")
         elif build[path] != package[path]:
-            found.append(f"{path} is not the build's")
+            carried = signed is not None and path in signed.already
+            found.append(
+                f"{path} carried a valid signature in the build, and is not the build's"
+                if carried
+                else f"{path} is not the build's"
+            )
     found += [f"{path} was added" for path in sorted(package.keys() - build.keys() - own)]
-    if valid is not None:
-        found += [
-            f"{path}, which Velopack adds, carries no valid signature"
-            for path in sorted((package.keys() - build.keys()) & own)
-            if set_to_sign(path) and not valid(path)
-        ]
+    if signed is not None:
+        for path in sorted((package.keys() - build.keys()) & own):
+            wrong = signed.not_as_signed(path) if set_to_sign(path) else None
+            if wrong is not None:
+                found.append(f"{path}, which Velopack adds, {wrong}")
     return found
 
 
 def signatures_command(files: list[Path]) -> str:
     """The PowerShell that prints, for each of `files` by its number in
-    the list, what Windows says of the signature it carries."""
+    the list, what Windows says of the signature it carries and the
+    thumbprint of the certificate that signed it."""
     asks = []
     for number, file in enumerate(files):
         # Single quotes: the path is PowerShell text, with any quote doubled.
         quoted = str(file).replace("'", "''")
         asks.append(
-            f"$s = Get-AuthenticodeSignature -LiteralPath '{quoted}'; \"{number}|$($s.Status)\""
+            f"$s = Get-AuthenticodeSignature -LiteralPath '{quoted}'; "
+            f'"{number}|$($s.Status)|$($s.SignerCertificate.Thumbprint)"'
         )
     return "; ".join(asks)
 
 
-def read_statuses(printed: str, count: int) -> list[str]:
+def read_signatures(printed: str, count: int) -> list[Signature]:
     """What signatures_command printed for `count` files, in their order.
-    Nothing for a file it gave no line for."""
-    said = [""] * count
+    Nothing for a file it gave no line for, and no signer where the line
+    names none or names something that is no thumbprint."""
+    said = [Signature()] * count
     for line in printed.splitlines():
-        number, bar, status = line.strip().partition("|")
+        number, _bar, rest = line.strip().partition("|")
+        status, bar, signer = rest.partition("|")
         if bar and number.isdigit() and int(number) < count:
-            said[int(number)] = status
+            signer = signer.strip().upper()
+            said[int(number)] = Signature(status, signer if _THUMBPRINT.fullmatch(signer) else "")
     return said
 
 
-def signature_statuses(files: list[Path]) -> list[str]:
+def signatures_of(files: list[Path]) -> list[Signature]:
     """What Windows says of the signature each of `files` carries, in
-    their order: "Valid" for one it accepts, "NotSigned" for a file with
-    none, another word for one it doesn't accept, and nothing where it
-    gave no answer."""
-    said: list[str] = []
+    their order (Signature)."""
+    said: list[Signature] = []
     for start in range(0, len(files), SIGNATURES_AT_ONCE):
         some = files[start : start + SIGNATURES_AT_ONCE]
         asked = run(
@@ -404,8 +472,24 @@ def signature_statuses(files: list[Path]) -> list[str]:
             # No console window, which the check would take for the app's.
             no_window=True,
         )
-        said += read_statuses(asked.stdout, len(some))
+        said += read_signatures(asked.stdout, len(some))
     return said
+
+
+def signer_to_expect(given: str | None) -> str | None:
+    """The thumbprint the run was given to expect of a signed build's
+    files (SIGNER), in capitals and with no spaces, as Windows prints one;
+    None where it was given none. One that is no thumbprint stops the
+    check: it would be expected of no file, or of every file in vain."""
+    if given is None or not given.strip():
+        return None
+    thumbprint = "".join(given.split()).upper()
+    if not _THUMBPRINT.fullmatch(thumbprint):
+        raise SystemExit(
+            f"{SIGNER} is not a certificate's thumbprint: 40 hex digits, as Windows shows "
+            "one for the certificate that signs."
+        )
+    return thumbprint
 
 
 def signing_of(work: Path) -> list[str]:
@@ -430,12 +514,15 @@ def check_files(
     setup: Path,
     signing: list[str],
     scratch: Path,
-    statuses: Callable[[list[Path]], list[str]] = signature_statuses,
+    signatures: Callable[[list[Path]], list[Signature]] = signatures_of,
+    signer: str | None = None,
 ) -> None:
     """What Setup installed in `root`, held to the build in two steps: to
     the package, byte for byte; and the package to the build, byte for
     byte but for what the packer signed, where `signing` names the options
-    it was given for that. `statuses` asks Windows about signatures."""
+    it was given for that. `signatures` asks Windows about signatures, and
+    `signer` is the thumbprint the run was given to expect of what the
+    packer signed, if it was given one (signer_to_expect)."""
     packed = unpack_package(package, scratch / "package")
     in_build, in_package = files_of(build), files_of(packed)
     differ = unlike_the_package(in_package, installed_files(root))
@@ -448,13 +535,25 @@ def check_files(
     # Asked whatever was signed: what the answers are read from is then
     # known to give both, for the day a package's files are held to them.
     with_one, with_none = build / DRIVER_FOLDER / f"{DRIVER}.exe", build / f"{TRAY}.exe"
-    told = statuses([with_one, with_none])
+    told = signatures([with_one, with_none])
     expect(
-        told[:1] == [VALID] and len(told) == 2 and told[1] != VALID,
+        len(told) == 2 and told[0].status == VALID and told[1].status != VALID,
         f"Windows tells a program that carries a valid signature from one that carries "
-        f"none: the build's {with_one.name} and its {with_none.name} ({told})",
+        f"none: the build's {with_one.name} and its {with_none.name} "
+        f"({[one.status for one in told]})",
+    )
+    expect(
+        len(told) == 2 and bool(told[0].signer) and not told[1].signer,
+        f"and names who signed the first, by a certificate's thumbprint, and nobody for the "
+        f"second ({[one.signer for one in told]})",
     )
     if not signing:
+        if signer is not None:
+            print(
+                f"note  the run was given a signer to expect ({signer}), and nothing was to "
+                "be signed: no file is held to it",
+                flush=True,
+            )
         differ = unlike_the_build(in_build, in_package)
         expect(
             not differ,
@@ -468,24 +567,46 @@ def check_files(
             f"{MANIFEST} ({differ[:8]})",
         )
         return
-    signed = sorted(path for path in in_package if set_to_sign(path))
-    said = dict(zip(signed, statuses([packed / path for path in signed])))
-    differ = unlike_the_build(in_build, in_package, lambda path: said.get(path) == VALID)
+    # The package's programs and libraries, in two groups by what Windows
+    # says of each in the build, before the packer had it.
+    kinds = sorted(path for path in in_package if set_to_sign(path))
+    from_the_build = [path for path in kinds if path in in_build]
+    before = dict(zip(from_the_build, signatures([build / path for path in from_the_build])))
+    already = frozenset(path for path, said in before.items() if said.status == VALID)
+    by_the_packer = [path for path in kinds if path not in already]
+    after = dict(zip(kinds, signatures([packed / path for path in kinds])))
+    told = signatures([setup])
+    of_setup = told[0] if len(told) == 1 else Signature()
+    # Who is to have signed: the one the run was given, or else Setup's.
+    wanted = signer or of_setup.signer or None
+    expect(
+        of_setup.status == VALID and wanted is not None and of_setup.signer == wanted,
+        f"{setup.name} itself carries a signature Windows calls valid, by "
+        f"{wanted or 'a signer Windows names'} ({of_setup.status!r}, by {of_setup.signer!r})",
+    )
+    differ = unlike_the_build(in_build, in_package, Signed(already, after, wanted))
     expect(
         not differ,
         f"packed with {', '.join(signing)}: every file of the build is in the package byte "
-        f"for byte but the {len(signed)} programs and libraries the packer signs, each of "
-        f"which carries a signature Windows calls valid, and no other but Velopack's own "
-        f"three ({differ[:8]})",
+        f"for byte but the programs and libraries the packer signed, each of which carries "
+        f"a signature Windows calls valid, by {wanted or 'the signer of Setup'}, and no "
+        f"other but Velopack's own three ({differ[:8]})",
     )
-    left = [path for path in signed if in_build.get(path) == in_package[path]]
-    print(
-        f"note  {len(signed) - len(left)} of them were signed when the package was made; "
-        f"{len(left)} carried a signature already and are the build's bytes",
-        flush=True,
+    # How many are in each group, held to what is known of the build: its
+    # own two programs and the two Velopack adds carry no signature until
+    # the packer signs them, and the driver's program carries its maker's.
+    ours = [f"{TRAY}.exe", f"{NAME}.exe", UPDATER_IN_PACKAGE, STARTER_IN_PACKAGE]
+    drivers = with_one.relative_to(build).as_posix()
+    expect(
+        all(path in by_the_packer for path in ours)
+        and drivers in already
+        and len(by_the_packer) + len(already) == len(kinds),
+        f"of the package's {len(kinds)} programs and libraries, {len(by_the_packer)} were "
+        f"the packer's to sign, the app's two programs, the updater and the starter among "
+        f"them, and {len(already)} carried a valid signature in the build and are left as "
+        f"they were, the driver's program among them "
+        f"({sorted(set(ours) - set(by_the_packer))}, {drivers in already})",
     )
-    told = statuses([setup])
-    expect(told == [VALID], f"{setup.name} itself carries a signature Windows calls valid ({told})")
 
 
 def remove_installed_entry() -> bool:
@@ -1368,10 +1489,12 @@ def check_install(
     version: str,
     target: str,
     at_login: str | None,
+    signer: str | None = None,
 ) -> bool:
     """Setup, run with no window of its own. Whether the app is there to
-    go on with. `package` is the one beside Setup, and `signing` names the
-    options the packer was given to sign with, if any."""
+    go on with. `package` is the one beside Setup, `signing` names the
+    options the packer was given to sign with, if any, and `signer` is the
+    thumbprint the run was given to expect of what it signed."""
     root = app.root
     started = time.monotonic()
     code = ends([str(setup), "--silent"], env=app.env, cwd=app.work, seconds=300)
@@ -1391,7 +1514,7 @@ def check_install(
         installed_version(root) == version,
         f"the install is version {version} (it says {installed_version(root)})",
     )
-    check_files(build, package, root, setup, signing, scratch)
+    check_files(build, package, root, setup, signing, scratch, signer=signer)
     build_check.check_driver_files(app.current, target, "windows")
     entry = listed()
     expect(
@@ -2089,6 +2212,7 @@ def main() -> None:
         f"the feed lists the one whole package, {package.name}, by its SHA-256 ({assets})",
     )
     signing = signing_of(args.work.resolve())
+    signer = signer_to_expect(os.environ.get(SIGNER))
     root = install_root()
     task = run(
         ["schtasks", "/Query", "/TN", build_check.AUTOSTART_TASK],
@@ -2166,7 +2290,9 @@ def main() -> None:
 
         watch = Watch(ours)
         app = App(root, env, scratch, watch)
-        if check_install(setup, app, build, package, signing, scratch, version, target, at_login):
+        if check_install(
+            setup, app, build, package, signing, scratch, version, target, at_login, signer
+        ):
             check_first_start(app, version)
             check_later_start(app)
             wanted_at_login = subprocess.list2cmdline([str(app.tray), *app.platform])

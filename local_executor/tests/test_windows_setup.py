@@ -9,6 +9,7 @@ What decides anything before that is held here, where it runs on every OS.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib
 import io
 import json
@@ -19,6 +20,7 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -617,6 +619,7 @@ _BUILD = {
     "licenses/LICENSE.txt": b"a licence",
 }
 _SIGNED = b", signed by the packer"
+_OTHERS = b", signed by somebody else"
 
 
 def _written(folder: Path, files: dict[str, bytes]) -> Path:
@@ -633,10 +636,33 @@ def _named(failed: str) -> list[str]:
     return ast.literal_eval(found[1])
 
 
-def _windows_says(files: list[Path]) -> list[str]:
+def _thumbprint(of: str) -> str:
+    """The thumbprint of a made-up signer's certificate: 40 hex digits in
+    capitals, as Windows prints one."""
+    return hashlib.sha1(of.encode(), usedforsecurity=False).hexdigest().upper()
+
+
+_PACKER, _MAKER, _SOMEBODY = (
+    _thumbprint("the packer"),
+    _thumbprint("its maker"),
+    _thumbprint("somebody else"),
+)
+
+
+def _windows_says(files: list[Path]) -> list[Any]:
     """What Windows says of each file's signature, for files these tests
-    wrote: one that says it is signed carries a valid one."""
-    return ["Valid" if b"signed by" in file.read_bytes() else "NotSigned" for file in files]
+    wrote: one that says who signed it carries a valid signature of
+    theirs."""
+    check = importlib.import_module("check_windows_setup")
+    said = []
+    for file in files:
+        _content, signed, whom = file.read_bytes().rpartition(b"signed by ")
+        said.append(
+            check.Signature("Valid", _thumbprint(whom.decode()))
+            if signed
+            else check.Signature("NotSigned", "")
+        )
+    return said
 
 
 class _Packed:
@@ -688,18 +714,21 @@ class _Packed:
     def checked(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        says: Callable[[list[Path]], list[str]] = _windows_says,
+        says: Callable[[list[Path]], list[Any]] = _windows_says,
+        signer: str | None = None,
     ) -> list[str]:
-        """Run the check's proof of the files, and return what failed."""
+        """Run the check's proof of the files, and return what failed.
+        `signer` is the thumbprint the run was given to expect."""
         seen: list[tuple[bool, str]] = []
         monkeypatch.setattr(self._check, "expect", lambda ok, said: seen.append((ok, said)))
         # A folder of its own each time, as the check's is.
         self._checks += 1
         scratch = self._scratch / str(self._checks)
         self._check.check_files(
-            self.build, self.package, self.root, self.setup, self.signing, scratch, says
+            self.build, self.package, self.root, self.setup, self.signing, scratch, says, signer
         )
         assert seen, "the proof looked at nothing"
+        self.passed = [said for ok, said in seen if ok]
         return [said for ok, said in seen if not ok]
 
 
@@ -739,6 +768,84 @@ def test_a_package_whose_programs_the_packer_signed_passes_the_proof(
     assert packed.checked(monkeypatch) == []
 
 
+def test_a_signed_package_is_held_to_the_signer_the_run_was_given_to_expect(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thumbprint of the certificate that signs, which is no secret:
+    Setup and every file the packer signed must be signed with it. And
+    with none given, the files are held to whoever signed Setup."""
+    packed = _Packed(check, tmp_path, signs=True)
+
+    assert packed.checked(monkeypatch, signer=_PACKER) == []
+    assert any(f"by {_PACKER}" in said for said in packed.passed)
+
+    of_setup, of_the_files = packed.checked(monkeypatch, signer=_SOMEBODY)
+    assert of_setup.startswith(
+        f"AutoGPTLocalPC-win-x64-Setup.exe itself carries a signature Windows calls valid, "
+        f"by {_SOMEBODY} ('Valid', by '{_PACKER}')"
+    )
+    assert _named(of_the_files) == [
+        f"_internal/python312.DLL was to be signed, and is signed by {_PACKER}, not by {_SOMEBODY}",
+        f"autogpt-shim.exe was to be signed, and is signed by {_PACKER}, not by {_SOMEBODY}",
+        f"autogpt-tray.exe was to be signed, and is signed by {_PACKER}, not by {_SOMEBODY}",
+        f"AutoGPT Local PC_ExecutionStub.exe, which Velopack adds, is signed by {_PACKER}, "
+        f"not by {_SOMEBODY}",
+        f"Squirrel.exe, which Velopack adds, is signed by {_PACKER}, not by {_SOMEBODY}",
+    ]
+    # The driver's program is its maker's, and nobody else's to sign: it is
+    # held to the build's bytes, and to no signer.
+    assert not any("cua-driver" in said for said in _named(of_the_files))
+
+
+def test_a_setup_signed_by_another_than_its_files_fails_with_no_signer_given(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = _Packed(check, tmp_path, signs=True)
+    packed.setup.write_bytes(b"Setup" + _OTHERS)
+
+    (failed,) = packed.checked(monkeypatch)
+
+    assert f"by {_SOMEBODY}, and no other but Velopack's own three" in failed
+    assert len(_named(failed)) == 5
+    assert all(f"is signed by {_PACKER}, not by {_SOMEBODY}" in said for said in _named(failed))
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "A1B2C3D4E5F60718293A4B5C6D7E8F9012345678"),
+        (
+            " A1 B2 C3 D4 E5 F6 07 18 29 3A 4B 5C 6D 7E 8F 90 12 34 56 78\n",
+            "A1B2C3D4E5F60718293A4B5C6D7E8F9012345678",
+        ),
+    ],
+)
+def test_the_signer_to_expect_is_a_thumbprint_as_windows_shows_one(
+    check: ModuleType, given: str | None, expected: str | None
+) -> None:
+    assert check.signer_to_expect(given) == expected
+
+
+@pytest.mark.parametrize(
+    "given",
+    ["CN=AutoGPT", "a1b2c3", "A1B2C3D4E5F60718293A4B5C6D7E8F901234567", "g" * 40, "ab" * 32],
+)
+def test_a_signer_to_expect_that_is_no_thumbprint_stops_the_check(
+    check: ModuleType, given: str
+) -> None:
+    """Not passed over: it would be expected of no file, with nobody the
+    wiser."""
+    with pytest.raises(SystemExit) as stopped:
+        check.signer_to_expect(given)
+
+    assert "is not a certificate's thumbprint: 40 hex digits" in str(stopped.value)
+    assert check.SIGNER == "AUTOGPT_SHIM_WINDOWS_SIGNER_THUMBPRINT" in str(stopped.value)
+    assert given not in str(stopped.value)
+
+
 def _a_program_left_unsigned(packed: _Packed) -> str:
     packed.in_package["autogpt-shim.exe"] = _BUILD["autogpt-shim.exe"]
     return "autogpt-shim.exe was to be signed, and carries no valid signature"
@@ -776,6 +883,42 @@ def _velopacks_updater_left_unsigned(packed: _Packed) -> str:
     return "Squirrel.exe, which Velopack adds, carries no valid signature"
 
 
+def _a_program_signed_by_somebody_else(packed: _Packed) -> str:
+    """Another program in its place, with a signature Windows calls valid:
+    valid is not enough."""
+    packed.in_package["autogpt-tray.exe"] = b"another program" + _OTHERS
+    return f"autogpt-tray.exe was to be signed, and is signed by {_SOMEBODY}, not by {_PACKER}"
+
+
+def _velopacks_starter_signed_by_somebody_else(packed: _Packed) -> str:
+    packed.in_package["AutoGPT Local PC_ExecutionStub.exe"] = b"another starter" + _OTHERS
+    return (
+        "AutoGPT Local PC_ExecutionStub.exe, which Velopack adds, is signed by "
+        f"{_SOMEBODY}, not by {_PACKER}"
+    )
+
+
+_DRIVER = "_internal/cua_driver/bin/cua-driver.exe"
+
+
+def _the_drivers_program_replaced_by_one_the_packer_signed(packed: _Packed) -> str:
+    """It carried its maker's signature in the build, and the packer
+    leaves such a file alone: it is the build's bytes or it is not the
+    driver, whoever signed what is there."""
+    packed.in_package[_DRIVER] = b"another driver" + _SIGNED
+    return f"{_DRIVER} carried a valid signature in the build, and is not the build's"
+
+
+def _the_drivers_program_replaced_by_another_its_maker_signed(packed: _Packed) -> str:
+    packed.in_package[_DRIVER] = b"an older driver, signed by its maker"
+    return f"{_DRIVER} carried a valid signature in the build, and is not the build's"
+
+
+def _the_drivers_program_with_its_signature_gone(packed: _Packed) -> str:
+    packed.in_package[_DRIVER] = b"the driver"
+    return f"{_DRIVER} carried a valid signature in the build, and is not the build's"
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -786,24 +929,76 @@ def _velopacks_updater_left_unsigned(packed: _Packed) -> str:
         _a_file_of_the_build_left_out,
         _a_file_the_build_has_not,
         _velopacks_updater_left_unsigned,
+        _a_program_signed_by_somebody_else,
+        _velopacks_starter_signed_by_somebody_else,
+        _the_drivers_program_replaced_by_one_the_packer_signed,
+        _the_drivers_program_replaced_by_another_its_maker_signed,
+        _the_drivers_program_with_its_signature_gone,
     ],
     ids=lambda change: change.__name__.strip("_"),
 )
+@pytest.mark.parametrize("given", [None, _PACKER], ids=["by Setup's signer", "by a given one"])
 def test_a_signed_package_is_still_held_to_the_build(
-    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change, given: str | None
 ) -> None:
     """Signing accounts for a program or a library that is not the build's
-    bytes, and for nothing else: each of those carries a valid signature,
-    and every other file is the build's."""
+    bytes where the packer signed it, and for nothing else: each of those
+    carries a valid signature by the expected signer, one that carried a
+    valid signature in the build is still the build's, and so is every
+    other file."""
     packed = _Packed(check, tmp_path, signs=True)
     says = change(packed)
     packed.pack()
     packed.install()
 
-    (failed,) = packed.checked(monkeypatch)
+    (failed,) = packed.checked(monkeypatch, signer=given)
 
     assert failed.startswith("packed with --signParams: every file of the build is in the")
     assert _named(failed) == [says]
+
+
+def test_how_many_files_are_in_each_group_is_held_and_not_only_said(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which files the packer was to sign and which it was to leave alone
+    is read off the build, and the proof fails where that is not what is
+    known of a build: its own programs unsigned, the driver's signed."""
+    packed = _Packed(check, tmp_path, signs=True)
+
+    assert packed.checked(monkeypatch) == []
+    (groups,) = (said for said in packed.passed if "were the packer's to sign" in said)
+    assert groups.startswith(
+        "of the package's 6 programs and libraries, 5 were the packer's to sign, the app's "
+        "two programs, the updater and the starter among them, and 1 carried a valid "
+        "signature in the build and are left as they were, the driver's program among them"
+    )
+
+    # A build whose console program came signed already: the packer would
+    # leave it alone, and it would go out under whatever signature that is.
+    (packed.build / "autogpt-shim.exe").write_bytes(_BUILD["autogpt-shim.exe"] + _OTHERS)
+    packed.in_package["autogpt-shim.exe"] = _BUILD["autogpt-shim.exe"] + _OTHERS
+    packed.pack()
+    packed.install()
+
+    (failed,) = packed.checked(monkeypatch)
+    assert failed.startswith(
+        "of the package's 6 programs and libraries, 4 were the packer's to sign"
+    )
+    assert failed.endswith("(['autogpt-shim.exe'], True)")
+
+    # And one whose driver carries no valid signature: Windows would not
+    # tell it from any other program.
+    packed = _Packed(check, tmp_path / "another", signs=True)
+    (packed.build / _DRIVER).write_bytes(b"the driver")
+    packed.in_package[_DRIVER] = b"the driver" + _SIGNED
+    packed.pack()
+    packed.install()
+
+    failed = packed.checked(monkeypatch)
+    assert failed[-1].startswith(
+        "of the package's 6 programs and libraries, 6 were the packer's to sign"
+    )
+    assert failed[-1].endswith("([], False)")
 
 
 def test_a_setup_that_carries_no_valid_signature_fails_a_signed_build(
@@ -812,9 +1007,18 @@ def test_a_setup_that_carries_no_valid_signature_fails_a_signed_build(
     packed = _Packed(check, tmp_path, signs=True)
     packed.setup.write_bytes(b"Setup")
 
-    (failed,) = packed.checked(monkeypatch)
+    of_setup, of_the_files = packed.checked(monkeypatch)
 
-    assert "Setup.exe itself carries a signature Windows calls valid (['NotSigned'])" in failed
+    assert of_setup.startswith(
+        "AutoGPTLocalPC-win-x64-Setup.exe itself carries a signature Windows calls valid, by "
+        "a signer Windows names ('NotSigned', by '')"
+    )
+    # With no signer to go by, no file is taken to be signed as it should be.
+    assert len(_named(of_the_files)) == 5
+    assert all("not by a signer that is known" in said for said in _named(of_the_files))
+
+    of_setup, *_others = packed.checked(monkeypatch, signer=_PACKER)
+    assert f"by {_PACKER} ('NotSigned', by '')" in of_setup and _others == []
 
 
 @pytest.mark.parametrize("signs", [False, True], ids=["nothing signed", "signed"])
@@ -850,9 +1054,9 @@ def test_what_setup_installs_is_held_to_the_package_either_way(
 @pytest.mark.parametrize(
     "says",
     [
-        lambda files: ["Valid"] * len(files),
-        lambda files: ["NotSigned"] * len(files),
-        lambda files: [""] * len(files),
+        lambda files: [("Valid", _MAKER)] * len(files),
+        lambda files: [("NotSigned", "")] * len(files),
+        lambda files: [("", "")] * len(files),
         lambda files: [],
     ],
     ids=["all valid", "none signed", "no answer", "nothing said"],
@@ -862,7 +1066,7 @@ def test_the_proof_asks_windows_about_a_signed_program_and_an_unsigned_one_first
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     signs: bool,
-    says: Callable[[list[Path]], list[str]],
+    says: Callable[[list[Path]], list[tuple[str, str]]],
 ) -> None:
     """Whatever was signed, at every build: an answer that calls the
     build's unsigned program valid, or its signed one not, is one a signed
@@ -870,9 +1074,9 @@ def test_the_proof_asks_windows_about_a_signed_program_and_an_unsigned_one_first
     packed = _Packed(check, tmp_path, signs=signs)
     asked: list[list[str]] = []
 
-    def answers(files: list[Path]) -> list[str]:
+    def answers(files: list[Path]) -> list[Any]:
         asked.append([file.relative_to(tmp_path).as_posix() for file in files])
-        return says(files)
+        return [check.Signature(*one) for one in says(files)]
 
     failed = packed.checked(monkeypatch, answers)
 
@@ -886,6 +1090,29 @@ def test_the_proof_asks_windows_about_a_signed_program_and_an_unsigned_one_first
     ), failed
     # With nothing signed that is all Windows is asked.
     assert signs or len(asked) == 1
+
+
+@pytest.mark.parametrize("signs", [False, True], ids=["nothing signed", "signed"])
+def test_the_proof_has_windows_name_who_signed_at_every_build(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signs: bool
+) -> None:
+    """Who signed is what a signed package's files are held to, and no
+    package has been signed yet: so the reading of it is run at every
+    build, on the driver's program, which names its maker, and on the
+    tray program, which names nobody."""
+    packed = _Packed(check, tmp_path, signs=signs)
+
+    def nobody_named(files: list[Path]) -> list[Any]:
+        return [check.Signature(said.status, "") for said in _windows_says(files)]
+
+    failed = packed.checked(monkeypatch, nobody_named)
+
+    assert failed[0].startswith(
+        "and names who signed the first, by a certificate's thumbprint, and nobody for the "
+        "second (['', ''])"
+    )
+    assert packed.checked(monkeypatch) == []
+    assert any(f"(['{_MAKER}', ''])" in said for said in packed.passed)
 
 
 def test_an_install_is_laid_out_as_setup_lays_it_out(check: ModuleType) -> None:
@@ -954,29 +1181,48 @@ def test_windows_is_asked_about_each_file_by_its_number(
         ran.append(command)
         asked = command[-1].count("Get-AuthenticodeSignature")
         # Out of order, with one file given no line, and a line for no file.
-        lines = [f"{number}|{'Valid' if number % 2 else 'NotSigned'}" for number in range(asked)]
-        return Answered("\r\n".join(reversed([*lines[:3], *lines[4:], f"{asked}|Valid", "junk"])))
+        lines = [
+            f"{number}|Valid|{_PACKER.lower()}" if number % 2 else f"{number}|NotSigned|"
+            for number in range(asked)
+        ]
+        if asked > 6:
+            lines[5] = "5|Valid|CN=no thumbprint"
+            lines[6] = "6|UnknownError"
+        return Answered(
+            "\r\n".join(reversed([*lines[:3], *lines[4:], f"{asked}|Valid|{_PACKER}", "junk"]))
+        )
 
     monkeypatch.setattr(check, "run", answer)
 
-    said = check.signature_statuses(files)
+    said = check.signatures_of(files)
 
     assert [command[:4] for command in ran] == [
         ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
     ] * 2
     first = ran[0][-1]
+    who = "$($s.SignerCertificate.Thumbprint)"
     assert first.startswith(
-        f"$s = Get-AuthenticodeSignature -LiteralPath '{files[0]}'; \"0|$($s.Status)\"; "
+        f"$s = Get-AuthenticodeSignature -LiteralPath '{files[0]}'; \"0|$($s.Status)|{who}\"; "
         f"$s = Get-AuthenticodeSignature -LiteralPath '{tmp_path / 'it'}''s.exe'; "
-        '"1|$($s.Status)"; '
+        f'"1|$($s.Status)|{who}"; '
     )
     assert first.count("Get-AuthenticodeSignature") == check.SIGNATURES_AT_ONCE
     assert ran[1][-1].count("Get-AuthenticodeSignature") == 2
-    assert f"-LiteralPath '{files[-1]}'; \"1|$($s.Status)\"" in ran[1][-1]
+    assert f"-LiteralPath '{files[-1]}'; \"1|$($s.Status)|{who}\"" in ran[1][-1]
     assert len(said) == len(files)
-    assert said[:5] == ["NotSigned", "Valid", "NotSigned", "", "NotSigned"]
-    assert said[check.SIGNATURES_AT_ONCE :] == ["NotSigned", "Valid"]
-    assert check.signature_statuses([]) == []
+    # Each with who signed it, in capitals; nobody where none is named, or
+    # where what is named is no thumbprint.
+    assert said[:7] == [
+        ("NotSigned", ""),
+        ("Valid", _PACKER),
+        ("NotSigned", ""),
+        ("", ""),
+        ("NotSigned", ""),
+        ("Valid", ""),
+        ("", ""),
+    ]
+    assert said[check.SIGNATURES_AT_ONCE :] == [("NotSigned", ""), ("Valid", _PACKER)]
+    assert check.signatures_of([]) == []
     # One command stays well inside the 32,767 characters Windows takes,
     # with every path as long as Windows lets a path be without its
     # long-path setting.
@@ -1014,8 +1260,14 @@ def test_the_check_takes_how_setup_was_packed_from_the_run_that_packed_it(
         assert "--work" not in workflow.read_text(encoding="utf-8")
     # And the check hands what it read to the proof of the files.
     assert "    signing = signing_of(args.work.resolve())\n" in scripts[1]
-    assert "    check_files(build, package, root, setup, signing, scratch)\n" in scripts[1]
-    assert "if check_install(setup, app, build, package, signing, scratch, " in scripts[1]
+    assert (
+        "    check_files(build, package, root, setup, signing, scratch, signer=signer)\n"
+        in scripts[1]
+    )
+    assert (
+        "if check_install(\n            setup, app, build, package, signing, scratch, "
+        in scripts[1]
+    )
 
 
 def test_the_later_versions_the_check_makes_are_never_signed(
@@ -1478,7 +1730,9 @@ def test_the_check_keeps_the_start_menus_entry_before_setup_and_puts_it_back_aft
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
 
     before = script.index("    shortcut_before = read_shortcut(start_menu_entry())\n")
-    install = script.index("if check_install(setup, app, build, package, signing, scratch, ")
+    install = script.index(
+        "if check_install(\n            setup, app, build, package, signing, scratch, "
+    )
     whatever_happened = script.index("    finally:\n        if watch is not None:")
     uninstalled = script.index('[str(updater), "--uninstall", "--silent"]')
     after = script.index("done = put_shortcut_back(start_menu_entry(), shortcut_before)")
@@ -1595,7 +1849,9 @@ def test_the_check_leaves_velopacks_log_as_it_found_it() -> None:
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
 
     before = script.index("log_before = velopack_log().read_bytes() if velopack_log().is_file()")
-    install = script.index("if check_install(setup, app, build, package, signing, scratch, ")
+    install = script.index(
+        "if check_install(\n            setup, app, build, package, signing, scratch, "
+    )
     after = script.index("velopack_log().write_bytes(log_before)")
     assert before < install < after
     assert "if log_before is None:\n                velopack_log().unlink()" in script
