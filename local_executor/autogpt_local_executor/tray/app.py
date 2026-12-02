@@ -582,37 +582,6 @@ def _set_large_logs_aside(logs: Path) -> None:
                 os.replace(logs / log, logs / f"{log}.1")
 
 
-def _shell(arguments: Sequence[str]) -> Shell | None:
-    """This OS's tray, where there is one yet. It is told the program's
-    options, for the entry that starts the program at login."""
-    if sys.platform == "win32":
-        from .windows import WindowsShell
-
-        return WindowsShell(arguments)
-    return None
-
-
-def _quit_the_one_that_runs(own: Path, free: bool) -> int:
-    """`--quit`: ask the tray program that runs to quit, and wait until it
-    has. 0 once none runs."""
-    if free:
-        return 0
-    try:
-        pid = int(json.loads((own / "status.json").read_bytes())["pid"])
-    except (OSError, ValueError, TypeError, KeyError):
-        return 1
-    local_state.ask_to_stop(own, pid)
-    give_up = time.monotonic() + QUIT_SECONDS
-    while time.monotonic() < give_up:
-        lock, free = local_state.take_lock(own / "lock")
-        if free:
-            if lock is not None:
-                lock.close()
-            return 0
-        time.sleep(0.2)
-    return 1
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """The tray program. It takes the options that say which platform and
     which config file, as `autogpt-shim` does, and hands them on to it."""
@@ -701,6 +670,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         tray.end()
         del lock
     return 0
+
+
+def _shell(arguments: Sequence[str]) -> Shell | None:
+    """This OS's tray, where there is one yet. It is told the program's
+    options, for the entry that starts the program at login."""
+    if sys.platform == "win32":
+        from .windows import WindowsShell
+
+        return WindowsShell(arguments)
+    return None
+
+
+def _quit_the_one_that_runs(own: Path, free: bool) -> int:
+    """`--quit`: ask the tray program that runs to quit, and wait until it
+    has. 0 once none runs."""
+    if free:
+        return 0
+    try:
+        pid = int(json.loads((own / "status.json").read_bytes())["pid"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return 1
+    local_state.ask_to_stop(own, pid)
+    give_up = time.monotonic() + QUIT_SECONDS
+    while time.monotonic() < give_up:
+        lock, free = local_state.take_lock(own / "lock")
+        if free:
+            if lock is not None:
+                lock.close()
+            return 0
+        time.sleep(0.2)
+    return 1
 
 
 __all__ = ["CantStartAtLogin", "Keeper", "Shell", "Tray", "main"]

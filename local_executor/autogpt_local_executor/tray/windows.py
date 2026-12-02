@@ -113,60 +113,6 @@ class _NotifyIconData(ctypes.Structure):
     ]
 
 
-_user32_lib: Any = None
-_shell32_lib: Any = None
-
-
-def _libraries() -> tuple[Any, Any]:
-    """user32 and shell32, with the signatures of the calls used here: a
-    handle or an LPARAM is wider than the int ctypes assumes."""
-    if sys.platform != "win32":
-        raise OSError("Windows only")
-    global _user32_lib, _shell32_lib
-    if _user32_lib is None:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
-        handle, uint, integer, text = wintypes.HANDLE, wintypes.UINT, ctypes.c_int, wintypes.LPCWSTR
-        wparam, lparam, result = wintypes.WPARAM, wintypes.LPARAM, ctypes.c_ssize_t
-        signatures: dict[str, tuple[list[Any], Any]] = {
-            "DefWindowProcW": ([handle, uint, wparam, lparam], result),
-            "RegisterClassW": ([ctypes.c_void_p], wintypes.ATOM),
-            "CreateWindowExW": (
-                [wintypes.DWORD, text, text, wintypes.DWORD, *([integer] * 4), *([handle] * 4)],
-                handle,
-            ),
-            "DestroyWindow": ([handle], wintypes.BOOL),
-            "UnregisterClassW": ([text, handle], wintypes.BOOL),
-            "RegisterWindowMessageW": ([text], uint),
-            "SetTimer": ([handle, ctypes.c_size_t, uint, ctypes.c_void_p], ctypes.c_size_t),
-            "GetMessageW": ([ctypes.c_void_p, handle, uint, uint], wintypes.BOOL),
-            "TranslateMessage": ([ctypes.c_void_p], wintypes.BOOL),
-            "DispatchMessageW": ([ctypes.c_void_p], result),
-            "PostMessageW": ([handle, uint, wparam, lparam], wintypes.BOOL),
-            "PostQuitMessage": ([integer], None),
-            "LoadImageW": ([handle, text, uint, integer, integer, uint], handle),
-            "GetSystemMetrics": ([integer], integer),
-            "CreatePopupMenu": ([], handle),
-            "AppendMenuW": ([handle, uint, ctypes.c_size_t, text], wintypes.BOOL),
-            "DestroyMenu": ([handle], wintypes.BOOL),
-            "GetCursorPos": ([ctypes.c_void_p], wintypes.BOOL),
-            "SetForegroundWindow": ([handle], wintypes.BOOL),
-            "GetForegroundWindow": ([], handle),
-            "TrackPopupMenu": (
-                [handle, uint, integer, integer, integer, handle, ctypes.c_void_p],
-                wintypes.BOOL,
-            ),
-            "MessageBoxW": ([handle, text, text, uint], integer),
-        }
-        for name, (argtypes, restype) in signatures.items():
-            function = getattr(user32, name)
-            function.argtypes, function.restype = argtypes, restype
-        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
-        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
-        _user32_lib, _shell32_lib = user32, shell32
-    return _user32_lib, _shell32_lib
-
-
 class WindowsShell:
     """app.Shell for Windows. Everything but `quit`, the dialogs and the
     start-at-login setting runs on the thread that called `run`."""
@@ -422,6 +368,60 @@ class WindowsShell:
                 winreg.DeleteValue(key, RUN_NAME)
             except FileNotFoundError:
                 pass
+
+
+_user32_lib: Any = None
+_shell32_lib: Any = None
+
+
+def _libraries() -> tuple[Any, Any]:
+    """user32 and shell32, with the signatures of the calls used here: a
+    handle or an LPARAM is wider than the int ctypes assumes."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    global _user32_lib, _shell32_lib
+    if _user32_lib is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        handle, uint, integer, text = wintypes.HANDLE, wintypes.UINT, ctypes.c_int, wintypes.LPCWSTR
+        wparam, lparam, result = wintypes.WPARAM, wintypes.LPARAM, ctypes.c_ssize_t
+        signatures: dict[str, tuple[list[Any], Any]] = {
+            "DefWindowProcW": ([handle, uint, wparam, lparam], result),
+            "RegisterClassW": ([ctypes.c_void_p], wintypes.ATOM),
+            "CreateWindowExW": (
+                [wintypes.DWORD, text, text, wintypes.DWORD, *([integer] * 4), *([handle] * 4)],
+                handle,
+            ),
+            "DestroyWindow": ([handle], wintypes.BOOL),
+            "UnregisterClassW": ([text, handle], wintypes.BOOL),
+            "RegisterWindowMessageW": ([text], uint),
+            "SetTimer": ([handle, ctypes.c_size_t, uint, ctypes.c_void_p], ctypes.c_size_t),
+            "GetMessageW": ([ctypes.c_void_p, handle, uint, uint], wintypes.BOOL),
+            "TranslateMessage": ([ctypes.c_void_p], wintypes.BOOL),
+            "DispatchMessageW": ([ctypes.c_void_p], result),
+            "PostMessageW": ([handle, uint, wparam, lparam], wintypes.BOOL),
+            "PostQuitMessage": ([integer], None),
+            "LoadImageW": ([handle, text, uint, integer, integer, uint], handle),
+            "GetSystemMetrics": ([integer], integer),
+            "CreatePopupMenu": ([], handle),
+            "AppendMenuW": ([handle, uint, ctypes.c_size_t, text], wintypes.BOOL),
+            "DestroyMenu": ([handle], wintypes.BOOL),
+            "GetCursorPos": ([ctypes.c_void_p], wintypes.BOOL),
+            "SetForegroundWindow": ([handle], wintypes.BOOL),
+            "GetForegroundWindow": ([], handle),
+            "TrackPopupMenu": (
+                [handle, uint, integer, integer, integer, handle, ctypes.c_void_p],
+                wintypes.BOOL,
+            ),
+            "MessageBoxW": ([handle, text, text, uint], integer),
+        }
+        for name, (argtypes, restype) in signatures.items():
+            function = getattr(user32, name)
+            function.argtypes, function.restype = argtypes, restype
+        shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+        _user32_lib, _shell32_lib = user32, shell32
+    return _user32_lib, _shell32_lib
 
 
 __all__ = [
