@@ -205,6 +205,16 @@ describe("getAnimationText", () => {
       },
     });
     expect(singular).toBe("Plan ready (1 step)");
+
+    const omittedStepCount = getAnimationText({
+      state: "output-available",
+      output: {
+        type: "task_decomposition",
+        goal: "Ship cleanly",
+        steps: DECOMPOSITION.steps.slice(0, 1),
+      },
+    });
+    expect(omittedStepCount).toBe("Plan ready (1 step)");
   });
 
   it("shows analyzing when output-available but output is not a decomposition", () => {

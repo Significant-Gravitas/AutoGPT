@@ -21,7 +21,7 @@ describe("formatCount", () => {
     expect(formatCount(0, "run")).toBe("0 runs");
     expect(formatCount(1, "run")).toBe("1 run");
     expect(formatCount(2, "run")).toBe("2 runs");
-    expect(formatCount(1200, "run")).toBe("1,200 runs");
+    expect(formatCount(1200, "run")).toBe(`${(1200).toLocaleString()} runs`);
     expect(formatCount(1, "step")).toBe("1 step");
     expect(formatCount(3, "step")).toBe("3 steps");
   });

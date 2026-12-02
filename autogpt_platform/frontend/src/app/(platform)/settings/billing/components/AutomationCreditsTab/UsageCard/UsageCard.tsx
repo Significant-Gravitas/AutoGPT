@@ -141,7 +141,7 @@ function UsageBar({
           aria-label={
             isEmpty
               ? `${day.date}: $0.00, 0 runs`
-              : `${day.date}: $${day.amount.toFixed(2)}, ${day.runs} runs`
+              : `${day.date}: $${day.amount.toFixed(2)}, ${formatCount(day.runs, "run")}`
           }
           className="group flex h-full flex-1 flex-col justify-end focus-visible:ring-2 focus-visible:ring-foreground-subtle focus-visible:outline-none"
         >
@@ -176,7 +176,7 @@ function UsageBar({
             ${day.amount.toFixed(2)}
           </span>
           <span className="text-caption text-foreground-subtle tabular-nums">
-            {day.runs} runs
+            {formatCount(day.runs, "run")}
           </span>
         </div>
       </TooltipContent>

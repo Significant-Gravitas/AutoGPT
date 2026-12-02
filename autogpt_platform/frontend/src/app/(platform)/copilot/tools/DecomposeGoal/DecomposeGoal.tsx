@@ -66,7 +66,7 @@ export function DecomposeGoalTool({ part }: Props) {
       {output && isDecompositionOutput(output) && (
         <ToolAccordion
           icon={<AccordionIcon />}
-          title={`Build Plan — ${formatCount(output.step_count, "step")}`}
+          title={`Build Plan — ${formatCount(output.step_count ?? output.steps.length, "step")}`}
           description={output.goal}
           defaultExpanded
         >

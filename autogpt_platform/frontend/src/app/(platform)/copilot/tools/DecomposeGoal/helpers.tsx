@@ -102,7 +102,7 @@ export function getAnimationText(part: {
     case "output-available": {
       const output = parseOutput(part.output);
       if (output && isDecompositionOutput(output))
-        return `Plan ready (${formatCount(output.step_count, "step")})`;
+        return `Plan ready (${formatCount(output.step_count ?? output.steps.length, "step")})`;
       return "Analyzing your goal...";
     }
     case "output-error":
