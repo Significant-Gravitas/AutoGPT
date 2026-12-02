@@ -698,5 +698,19 @@
     "irreversible": [
       "manage_social_posts"
     ]
+  },
+  "mcp_mrscraper": {
+    "source": "https://docs.mrscraper.com/docs/getting-started/mcp-server",
+    "read": [
+      "scrapeBrand",
+      "status",
+      "webSearch"
+    ],
+    "external": [
+      "getScreenshot",
+      "scrapeHtml",
+      "scrapeJson",
+      "scrapeMarkdown"
+    ]
   }
 }
