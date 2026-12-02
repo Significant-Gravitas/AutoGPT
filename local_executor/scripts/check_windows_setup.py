@@ -286,14 +286,16 @@ def listed() -> dict[str, str]:
     return held
 
 
-def kept_at_login() -> tuple[str, int] | None:
+def kept_at_login() -> tuple[Any, int] | None:
     """What the account's sign-in runs under the tray program's name, and
     which kind of value that is in the registry (plain text, or text with
     %variables% in it for Windows to fill in): kept before the check, to
     put the entry back as. None with no entry there.
 
-    Both in one read. OSError where the entry may be there and can't be
-    read: taken for none, the check deleted it at its end."""
+    Both in one read, and the value as the registry holds it: made into
+    text, one of another kind (bytes, a number) could not be put back as
+    what it was. OSError where the entry may be there and can't be read:
+    taken for none, the check deleted it at its end."""
     import winreg
 
     try:
@@ -301,10 +303,10 @@ def kept_at_login() -> tuple[str, int] | None:
             value, kind = winreg.QueryValueEx(key, RUN_ENTRY)
     except FileNotFoundError:
         return None
-    return str(value), int(kind)
+    return value, int(kind)
 
 
-def set_starts_at_login(value: str | None, kind: int | None = None) -> None:
+def set_starts_at_login(value: Any, kind: int | None = None) -> None:
     """Put the account's entry back as the check found it: what it held,
     as the kind of value it was (`kind`, from kept_at_login). Written as
     plain text whatever it had been, an entry with %variables% in it came
@@ -556,6 +558,16 @@ BUILD_FROM, BUILD_INTO = "AUTOGPT_CHECK_STAND_IN_SOURCE", "AUTOGPT_CHECK_STAND_I
 BUILD_COMMAND = (
     f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath $env:{BUILD_FROM}) "
     f"-OutputAssembly $env:{BUILD_INTO} -OutputType WindowsApplication"
+)
+
+
+# The PowerShell that lists the programs running from the install's
+# folder, which it is given in its environment for the same reason.
+RUNNING_UNDER = "AUTOGPT_CHECK_INSTALL_ROOT"
+RUNNING_COMMAND = (
+    "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+    f"$_.ExecutablePath.StartsWith($env:{RUNNING_UNDER}, 'OrdinalIgnoreCase') }} | "
+    'ForEach-Object { "$($_.Name) $($_.ProcessId)" }'
 )
 
 
@@ -1048,18 +1060,9 @@ class App:
         Windows couldn't be asked. (Asked from a folder that is still
         there once the install is gone, and with no console window, which
         the check would take for the app's.)"""
-        quoted = str(self.root).replace("'", "''")
         asked = run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
-                f"$_.ExecutablePath.StartsWith('{quoted}\\', 'OrdinalIgnoreCase') }} | "
-                'ForEach-Object { "$($_.Name) $($_.ProcessId)" }',
-            ],
-            env=dict(os.environ),
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", RUNNING_COMMAND],
+            env=dict(os.environ, **{RUNNING_UNDER: f"{self.root}\\"}),
             cwd=self.work,
             no_window=True,
         )
@@ -2708,12 +2711,14 @@ def main() -> None:
         raise SystemExit(f"\n{len(failures)} check(s) failed:\n- " + "\n- ".join(failures))
 
     try:
-        at_login, at_login_kind = kept_at_login() or (None, None)
+        at_login_kept, at_login_kind = kept_at_login() or (None, None)
     except OSError as exc:
         raise SystemExit(
             f"What this account starts at login could not be read ({exc}), so it could not "
             "be put back after the check. Nothing was installed."
         ) from exc
+    # As starts_at_login gives it, for what the checks compare it with.
+    at_login = None if at_login_kept is None else str(at_login_kept)
     # What is there before the check and is not the check's to take away:
     # Velopack's log of an earlier install on this account, and a Start
     # menu entry of the same name as the app's. Each is kept whole, to be
@@ -2887,7 +2892,7 @@ def main() -> None:
             print(f"note  {done}", flush=True)
         as_found(
             "put back what this account starts at login",
-            lambda: set_starts_at_login(at_login, at_login_kind),
+            lambda: set_starts_at_login(at_login_kept, at_login_kind),
         )
         # Velopack's log: as it was before the check, or gone if there
         # was none.

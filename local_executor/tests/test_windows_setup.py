@@ -276,7 +276,9 @@ def _the_repositorys_files() -> list[str]:
     Where this is no checkout, every file outside what a build leaves."""
     asks = ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     try:
-        listed = subprocess.run(asks, capture_output=True, check=True, timeout=120).stdout
+        listed = subprocess.run(
+            asks, capture_output=True, check=True, timeout=120, env=_no_repository_named()
+        ).stdout
     except (OSError, subprocess.SubprocessError):
         return [
             path.relative_to(ROOT).as_posix()
@@ -286,13 +288,26 @@ def _the_repositorys_files() -> list[str]:
     return [name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name]
 
 
-def test_the_rule_reads_what_git_keeps_and_not_what_it_ignores(tmp_path: Path) -> None:
+def _no_repository_named() -> dict[str, str]:
+    """This environment without git's own variables. A hook that runs the
+    tests has GIT_DIR and GIT_INDEX_FILE set for the repository it runs
+    in: with those, `git -C` elsewhere still reads, and writes, that one."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+
+def test_the_rule_reads_what_git_keeps_and_not_what_it_ignores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     if shutil.which("git") is None:
         pytest.skip("no git here")
     for name in ("committed.txt", "new.pem", "ignored.cer"):
         (tmp_path / name).write_bytes(b"")
     (tmp_path / ".gitignore").write_text("ignored.cer\n", encoding="utf-8")
-    quiet = {"capture_output": True, "check": True}
+    # As under a hook of another repository: none of it is that one's.
+    elsewhere = tmp_path.parent / f"{tmp_path.name}-another-repository"
+    monkeypatch.setenv("GIT_DIR", str(elsewhere / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(elsewhere / ".git" / "index"))
+    quiet = {"capture_output": True, "check": True, "env": _no_repository_named()}
     git = ["git", "-C", str(tmp_path)]
     subprocess.run([*git, "init", "--quiet"], **quiet)  # type: ignore[call-overload]
     # Whatever this account has git ignore everywhere (`*.pem`, say): this
@@ -307,6 +322,7 @@ def test_the_rule_reads_what_git_keeps_and_not_what_it_ignores(tmp_path: Path) -
         files = _the_repositorys_files()
 
     assert sorted(files) == [".gitignore", "committed.txt", "new.pem"]
+    assert not elsewhere.exists()
 
 
 class _Made:
@@ -2266,6 +2282,14 @@ def test_the_stand_ins_build_is_given_its_paths_and_not_written_with_them(
     and the stand-in started nothing."""
     source = Path("C:/Users/O\u2019Neil's/Temp/stand-in.cs")
     program = Path("C:/Users/O\u2019Neil's/Temp/stand-in.exe")
+    # Whatever the two were set to before: an earlier run's, say.
+    with pytest.MonkeyPatch.context() as before:
+        before.setenv("AUTOGPT_CHECK_STAND_IN_SOURCE", "an-earlier-one.cs")
+        before.setenv("AUTOGPT_CHECK_STAND_IN_PROGRAM", "an-earlier-one.exe")
+        replaced = check.build_environment(source, program)
+        assert replaced["AUTOGPT_CHECK_STAND_IN_SOURCE"] == str(source)
+        assert replaced["AUTOGPT_CHECK_STAND_IN_PROGRAM"] == str(program)
+        assert len(replaced) == len(os.environ)
 
     environment = check.build_environment(source, program)
 
@@ -2295,6 +2319,17 @@ def test_the_stand_ins_build_is_given_its_paths_and_not_written_with_them(
     assert "                BUILD_COMMAND,\n" in script
     assert "env=build_environment(source, self.program)," in script
     assert script.count("Add-Type -TypeDefinition") == 1
+    # The same for the folder whose running programs are asked for: the
+    # command names a variable, and the folder is in the environment.
+    assert check.RUNNING_COMMAND == (
+        "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+        "$_.ExecutablePath.StartsWith($env:AUTOGPT_CHECK_INSTALL_ROOT, 'OrdinalIgnoreCase') } | "
+        'ForEach-Object { "$($_.Name) $($_.ProcessId)" }'
+    )
+    assert check.RUNNING_UNDER == "AUTOGPT_CHECK_INSTALL_ROOT"
+    assert '"-Command", RUNNING_COMMAND],' in script
+    assert 'env=dict(os.environ, **{RUNNING_UNDER: f"{self.root}\\\\"}),' in script
+    assert "StartsWith('" not in script
 
 
 def test_a_step_of_the_clean_up_that_fails_leaves_the_steps_after_it_to_be_made(
@@ -2324,8 +2359,43 @@ def test_a_step_of_the_clean_up_that_fails_leaves_the_steps_after_it_to_be_made(
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
     cleans_up = script[script.index("    finally:\n        if watch is not None:") :]
     assert "lambda: subprocess.run(uninstall, env=env, timeout=300, check=False)," in cleans_up
-    assert "lambda: set_starts_at_login(at_login, at_login_kind)," in cleans_up
+    assert "lambda: set_starts_at_login(at_login_kept, at_login_kind)," in cleans_up
     assert "subprocess.run(" not in cleans_up.replace("lambda: subprocess.run(", "")
+
+
+def test_what_starts_at_login_is_kept_as_the_registry_holds_it(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Made into text when it was read, a value of another kind (bytes)
+    went back as text under the kind it had been, which is not what was
+    there."""
+    held: dict[str, tuple[Any, int]] = {check.RUN_ENTRY: (b"\x01\x02", 3)}
+
+    class Registry:
+        HKEY_CURRENT_USER, REG_SZ = "HKCU", 1
+
+        @contextlib.contextmanager
+        def _key(self, _root: str, _path: str) -> Any:
+            yield self
+
+        CreateKey = OpenKey = _key
+
+        def QueryValueEx(self, _key: Any, name: str) -> tuple[Any, int]:  # noqa: N802
+            return held[name]
+
+        def SetValueEx(self, _key: Any, name: str, _zero: int, kind: int, value: Any) -> None:  # noqa: N802
+            held[name] = (value, kind)
+
+    monkeypatch.setitem(sys.modules, "winreg", Registry())
+    kept = check.kept_at_login()
+    assert kept == (b"\x01\x02", 3)
+
+    held[check.RUN_ENTRY] = ("C:\\the\\app.exe", 1)
+    check.set_starts_at_login(*kept)
+
+    assert held[check.RUN_ENTRY] == (b"\x01\x02", 3)
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+    assert "at_login = None if at_login_kept is None else str(at_login_kept)" in script
 
 
 @pytest.mark.parametrize("kind", [1, 2, None])
