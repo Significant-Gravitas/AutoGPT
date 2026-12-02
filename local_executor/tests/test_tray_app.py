@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -142,6 +143,9 @@ class _Shell:
         # Why the program can't start at login as it was started, if it can't.
         self.cant_at_login: str | None = None
         self.owned: list[int] = []
+        self.left_running = 0
+        # What taking `own` back raises, for an OS that refuses.
+        self.cant_leave_running: Exception | None = None
         self.quits = 0
 
     def show(self, view: View) -> bool:
@@ -171,6 +175,11 @@ class _Shell:
 
     def own(self, pid: int) -> None:
         self.owned.append(pid)
+
+    def leave_running(self) -> None:
+        if self.cant_leave_running is not None:
+            raise self.cant_leave_running
+        self.left_running += 1
 
     def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
         tick()
@@ -334,6 +343,68 @@ def test_a_daemon_that_doesnt_stop_when_asked_is_ended(
     desk.tray.keeper.stop()
 
     assert daemon.terminated and not desk.tray.keeper.keeping
+
+
+def test_what_a_daemon_that_stopped_when_asked_left_running_is_left_running(desk: _Desk) -> None:
+    """The OS ends the daemon and all it started with the tray program
+    (Shell.own), and that took in what the daemon had left running on
+    purpose: an app that computer use opened for a person, a program a
+    command started to outlive it. Quit closed them, and so would an
+    update of the tray program."""
+    daemon = desk.begin()
+    assert desk.shell.left_running == 0
+
+    desk.tray.end()
+
+    assert daemon.returncode == 0 and not daemon.terminated
+    assert desk.shell.left_running == 1
+
+
+def test_what_a_daemon_that_had_to_be_ended_started_ends_with_the_tray_program(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It stopped nothing it had under way, and nothing else will."""
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    desk.programs.daemons_obey = False
+    daemon = desk.begin()
+
+    desk.tray.end()
+
+    assert daemon.terminated
+    assert desk.shell.left_running == 0
+
+
+def test_one_daemon_that_had_to_be_ended_is_remembered_to_the_end(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ended at a sign-out, say, with a later daemon that stops when it is
+    asked: what the first one started is still there, and still nobody's."""
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    desk.programs.daemons_obey = False
+    first = desk.begin()
+    desk.tray.keeper.stop()
+    assert first.terminated
+    desk.programs.daemons_obey = True
+    desk.tray.keeper.start()
+    _until(lambda: len(desk.programs.daemons) == 2, "a second daemon was started")
+
+    desk.tray.end()
+
+    assert not desk.programs.daemon(2).terminated
+    assert desk.shell.left_running == 0
+
+
+def test_an_os_that_wont_leave_them_running_doesnt_keep_the_tray_program_from_ending(
+    desk: _Desk, caplog: pytest.LogCaptureFixture
+) -> None:
+    desk.begin()
+    desk.shell.cant_leave_running = OSError(5, "Access is denied")
+
+    with caplog.at_level(logging.WARNING, logger=app.logger.name):
+        desk.tray.end()
+
+    assert "ends with the tray program" in caplog.text
+    assert not (desk.own / "status.json").exists()
 
 
 def test_a_stop_that_a_starting_daemon_took_away_is_asked_for_again(
@@ -631,8 +702,10 @@ def test_sign_in_runs_the_command_lines_auth_and_then_connects(desk: _Desk) -> N
     assert auth.options["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
     assert desk.programs.daemon(2).returncode is None
     assert desk.shell.told == []
-    # It ends with the tray program too, as the daemon does.
-    assert auth.pid in desk.shell.owned
+    # Not handed to the OS to end with the tray program, as the daemon is:
+    # the browser it opens for the sign-in, where none was running, is its
+    # child, and would be ended with the tray program too.
+    assert auth.pid not in desk.shell.owned
 
 
 def test_a_sign_in_that_didnt_finish_says_so_and_connects_nothing(desk: _Desk) -> None:

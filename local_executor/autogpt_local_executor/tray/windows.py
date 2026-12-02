@@ -330,6 +330,9 @@ class WindowsShell:
     def own(self, pid: int) -> None:
         windows_jobs.end_with_this_process(pid)
 
+    def leave_running(self) -> None:
+        windows_jobs.let_what_is_left_run()
+
     def start_at_login(self) -> bool | None:
         """Whether the account's sign-in starts this tray program, with
         these options: an entry for another copy of it, or another
