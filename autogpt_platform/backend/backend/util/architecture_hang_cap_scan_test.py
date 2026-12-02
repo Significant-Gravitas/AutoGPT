@@ -92,6 +92,11 @@ _BODY_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
 _Span = tuple[int, int]
 
 
+def may_cap(source: str) -> bool:
+    """Whether *source* can hold a cap at all, read without parsing it."""
+    return "asyncio" in source and bool(_CAP_NAMES.search(source))
+
+
 def hang_caps(
     source: str, package: str, tree: ast.Module | None = None
 ) -> list[tuple[int, float, bool]]:
@@ -99,7 +104,7 @@ def hang_caps(
     seconds are known: its line, its seconds, and whether a ``# hang-cap:
     <reason>`` comment covers it. *tree* is *source* already parsed, if the
     caller has it."""
-    if "asyncio" not in source or not _CAP_NAMES.search(source):
+    if not may_cap(source):
         return []
     if tree is None:
         tree = ast.parse(source)

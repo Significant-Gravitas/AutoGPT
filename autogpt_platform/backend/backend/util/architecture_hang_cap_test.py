@@ -507,9 +507,12 @@ def _scan(
         for path in sorted(root.rglob("*.py")):
             if "__pycache__" in path.parts or not bounds._is_test_module(path):
                 continue
+            source = _source(path)
+            if not reader.may_cap(source):
+                continue
             module_package = ".".join([package, *path.relative_to(root).parts[:-1]])
             rel = path.relative_to(base).as_posix()
-            caps = reader.hang_caps(_source(path), module_package, _parsed(path))
+            caps = reader.hang_caps(source, module_package, _parsed(path))
             found += [
                 (rel, line, seconds)
                 for line, seconds, reason in caps
