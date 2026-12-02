@@ -832,8 +832,8 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=65536,
                 price_tier=1,
-                # Google shut the preview down 2026-05-25. The GA model is the same
-                # price.
+                # Google deprecated the preview 2026-05-25 (OpenRouter still lists
+                # it). The GA model is the same price.
                 is_enabled=False,
                 fallback_model_slug="google/gemini-3.1-flash-lite",
                 cost=CatalogModelCost(
@@ -864,8 +864,8 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=65536,
                 price_tier=2,
-                # Google now routes this endpoint to gemini-3.6-flash. Gemini 3.8
-                # Flash is newer and cheaper.
+                # Google reroutes this endpoint to gemini-3.6-flash (OpenRouter
+                # still lists it). Gemini 3.8 Flash is newer and cheaper.
                 is_enabled=False,
                 fallback_model_slug="google/gemini-3.8-flash",
                 supports_tools=True,

@@ -1463,7 +1463,7 @@ async def test_nested_tool_is_charged_for_the_model_it_runs():
             tool_input={
                 "input_value": "hi",
                 "condition": "is a greeting",
-                "model": "anthropic/claude-opus-4-5",
+                "model": "anthropic/claude-sonnet-5.5",
                 "credentials": {
                     "id": anthropic_credentials.id,
                     "provider": anthropic_credentials.provider,
@@ -1474,7 +1474,7 @@ async def test_nested_tool_is_charged_for_the_model_it_runs():
 
     assert events == ["charge", "run"]
     [spend] = wallet.spend_credits.call_args_list
-    assert spend.kwargs["cost"] == MODEL_COST[LLMModel.CLAUDE_4_5_OPUS] > 0
+    assert spend.kwargs["cost"] == MODEL_COST[LLMModel.CLAUDE_5_5_SONNET] > 0
 
 
 @pytest.mark.asyncio

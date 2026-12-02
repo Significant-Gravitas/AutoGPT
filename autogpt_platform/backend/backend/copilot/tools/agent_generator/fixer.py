@@ -1908,7 +1908,7 @@ class AgentFixer:
         # Apply OrchestratorBlock defaults BEFORE fix_ai_model_parameter so that
         # the orchestrator-specific model (claude-opus-5-5) is set first and
         # fix_ai_model_parameter sees it as a valid allowed model instead of
-        # overwriting it with the generic default (gpt-4o).
+        # overwriting it with the generic default (gpt-6-luna).
         agent = self.fix_orchestrator_blocks(agent)
 
         # Apply fixes that require blocks information

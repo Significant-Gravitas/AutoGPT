@@ -109,9 +109,11 @@ PROVIDER_SHUTDOWNS: dict[str, str] = {
     "nousresearch/hermes-3-llama-3.1-405b": "meta/muse-ember",
     "nousresearch/hermes-3-llama-3.1-70b": "meta/muse-ember",
     "mistralai/mistral-medium-3.1": "mistralai/mistral-large-4-0",
-    # Read 2026-12-02. Dead today: no OpenRouter endpoint serves these, and
-    # Google shut the Gemini 3.1 Flash Lite preview down 2026-05-25 and routes
-    # 3.5 Flash to 3.6 Flash (https://aistudio.google.com/docs/deprecations).
+    # Read 2026-12-02. No OpenRouter endpoint serves Mercury 2.5 or Pareto.
+    # Google deprecated the Gemini 3.1 Flash Lite preview (2026-05-25) and
+    # reroutes 3.5 Flash to 3.6 Flash
+    # (https://aistudio.google.com/docs/deprecations); OpenRouter still lists
+    # both, and each goes to a successor at the same price or less.
     "inception/mercury-2.5": "xiaomi/mimo-v2.6-flash",
     "unbiased/pareto": "google/gemini-4-hydrogen",
     "google/gemini-3.1-flash-lite-preview": "google/gemini-3.1-flash-lite",
