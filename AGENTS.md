@@ -63,7 +63,7 @@ See `docs/AGENTS.md` before adding a document.
 
 ## Frontend guidelines:
 
-**Design system, for every UI change:** before you add or change a component, page or style, read `autogpt_platform/frontend/DESIGN.md` and follow it. It says which colour role, `Text` variant, `Button` props, radius, shadow, layer and motion token to use for each need. Never write a design value at a call site (a hex or `rgb()` colour, a pixel radius, a hand-written shadow, a raw `z-index`, a cubic-bezier, a font size): name a token, or add one as that page describes. `pnpm lint` enforces this through the `design-system/*` rules; never raise the baseline or add a suppression to get past one.
+**Design system, for every UI change:** before you add or change a component, page or style, read `autogpt_platform/frontend/DESIGN.md` and follow it. It says which colour role, `Text` variant, `Button` props, radius, shadow, layer and motion token to use for each need. Never write a design value at a call site (a hex or `rgb()` colour, a pixel radius, a hand-written shadow, a raw `z-index`, a cubic-bezier, a font size): name a token, or add one as that page describes. `pnpm lint` enforces this through the `design-system/*` rules; never raise the baseline or add a suppression to get past one. Before building any UI, read `autogpt_platform/frontend/COMPONENTS.md` and reuse what it lists; after adding, changing, moving or removing a shared component, update its note in `autogpt_platform/frontend/scripts/ds/component-notes.json` and, from `autogpt_platform/frontend`, run `npx tsx scripts/ds/component-catalog.ts --write`.
 
 See `/frontend/CONTRIBUTING.md` for complete patterns. Quick reference:
 
@@ -71,7 +71,7 @@ See `/frontend/CONTRIBUTING.md` for complete patterns. Quick reference:
    - Add `usePageName.ts` hook for logic
    - Put sub-components in local `components/` folder
 2. **Components**: Structure as `ComponentName/ComponentName.tsx` + `useComponentName.ts` + `helpers.ts`
-   - Use design system components from `src/components/` (atoms, molecules, organisms)
+   - Use design system components from `src/components/` (atoms, molecules, organisms), as listed in `autogpt_platform/frontend/COMPONENTS.md`
    - Never use `src/components/__legacy__/*`
 3. **Data fetching**: Use generated API hooks from `@/app/api/__generated__/endpoints/`
    - Regenerate with `pnpm generate:api`
