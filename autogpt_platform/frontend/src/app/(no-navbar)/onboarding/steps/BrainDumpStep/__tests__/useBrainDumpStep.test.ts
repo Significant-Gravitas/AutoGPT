@@ -147,7 +147,7 @@ beforeEach(() => {
     recorderState.permissionDenied = false;
   });
   recorderState.stop.mockResolvedValue(0);
-  recorderState.flushUploads.mockResolvedValue(true);
+  recorderState.flushUploads.mockResolvedValue({ uploaded: true });
   recorderState.findRecoverable.mockResolvedValue(null);
   recorderState.adoptRecovered.mockResolvedValue(undefined);
   recorderState.resendAllParts.mockResolvedValue([]);
@@ -493,7 +493,10 @@ describe("useBrainDumpStep — finishing a take", () => {
 
   it("fails without calling finalize when parts are still unsent", async () => {
     recorderState.recordingId = "rec-1";
-    recorderState.flushUploads.mockResolvedValue(false);
+    recorderState.flushUploads.mockResolvedValue({
+      uploaded: false,
+      refusedWith: null,
+    });
     const { result } = await renderStep();
 
     await act(async () => {
@@ -667,15 +670,33 @@ describe("useBrainDumpStep — insufficient content", () => {
   it.each([
     {
       isOffline: true,
+      refusedWith: null,
       reason: "We couldn't reach the server. Check your connection.",
     },
-    { isOffline: false, reason: "Part of your recording didn't reach us." },
+    {
+      isOffline: false,
+      refusedWith: null,
+      reason: "Part of your recording didn't reach us.",
+    },
+    {
+      isOffline: false,
+      refusedWith: 413,
+      reason: "Part of your recording didn't reach us.",
+    },
+    {
+      isOffline: false,
+      refusedWith: 429,
+      reason: "You've tried a few times already. Wait a bit first.",
+    },
   ])(
-    "says an upload failed without blaming the connection unless offline ($isOffline)",
-    async ({ isOffline, reason }) => {
+    "says why an upload failed (offline: $isOffline, refused with: $refusedWith)",
+    async ({ isOffline, refusedWith, reason }) => {
       recorderState.recordingId = "rec-1";
       recorderState.isOffline = isOffline;
-      recorderState.flushUploads.mockResolvedValue(false);
+      recorderState.flushUploads.mockResolvedValue({
+        uploaded: false,
+        refusedWith,
+      });
       const { result } = await renderStep();
 
       await act(async () => {
