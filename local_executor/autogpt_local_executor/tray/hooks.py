@@ -252,21 +252,25 @@ def _held(own: Path) -> list[dict[str, str]]:
 def remembered(own: Path) -> list[KeptSignIn]:
     """Where the sign-in of each address the tray program was started for
     is kept and revoked, in the order they were first written down."""
-    from ..auth import KeptSignIn
-
-    names = [field.name for field in fields(KeptSignIn)]
-    return list(
-        dict.fromkeys(
-            KeptSignIn(**{name: one[name] for name in names}) for one in _written_down(own)
-        )
-    )
+    return _sign_ins(_written_down(own))
 
 
 def state_folders(own: Path) -> list[str]:
     """The names of the state folders of the addresses the tray program
     was started for: the app's own state, which its removal takes away.
     No other folder beside them is the app's."""
-    return list(dict.fromkeys(one[STATE] for one in _written_down(own) if STATE in one))
+    return _states(_written_down(own))
+
+
+def _sign_ins(held: list[dict[str, str]]) -> list[KeptSignIn]:
+    from ..auth import KeptSignIn
+
+    names = [field.name for field in fields(KeptSignIn)]
+    return list(dict.fromkeys(KeptSignIn(**{name: one[name] for name in names}) for one in held))
+
+
+def _states(held: list[dict[str, str]]) -> list[str]:
+    return list(dict.fromkeys(one[STATE] for one in held if STATE in one))
 
 
 def remember(own: Path, config: ShimConfig) -> None:
@@ -330,15 +334,34 @@ def remember(own: Path, config: ShimConfig) -> None:
 def remove_from_this_account() -> None:
     """Before Velopack deletes the app's folder: take away what the app
     set up outside it. Velopack has ended every program of the app by now,
-    and ends this one if it is still running after a minute."""
+    and ends this one if it is still running after a minute.
+
+    The list of what the app was started for is read once, for the
+    sign-ins and for the state folders alike. Where it is there and can't
+    be read, neither is touched, and the list stays where it is: taken
+    for an empty one, removal ended no sign-in, and then deleted the
+    folder the list is in, the only word of what it had left behind. An
+    app installed again adds to that list, and its removal goes by all of
+    it."""
     from .. import local_state
 
     own = _own()
-    for step in (
-        _stop_starting_at_login,
-        lambda: sign_out(remembered(own)),
-        lambda: _forget_state(local_state.own_folder(), state_folders(own)),
-    ):
+    steps: list[Callable[[], object]] = [_stop_starting_at_login]
+    try:
+        held = _held(own)
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "The list of this computer's sign-ins could not be read, so none was ended and "
+            "what the app kept for itself was left, the list with it, in %s: %s",
+            own,
+            exc,
+        )
+    else:
+        steps += [
+            lambda: sign_out(_sign_ins(held)),
+            lambda: _forget_state(local_state.own_folder(), _states(held)),
+        ]
+    for step in steps:
         try:
             step()
         except Exception:
@@ -365,9 +388,10 @@ MAY_BE_LEFT = (
     "A sign-in for %s may be left on this computer. Another AutoGPT Local PC program was "
     "signing in, or refreshing its sign-in, for all the time the removal had: a copy of "
     "the command-line program, autogpt-shim, that runs from outside the app's folder, "
-    "which removing the app does not stop. What that program stores when it is done is "
-    "its own sign-in, and stays in this account's keychain. To end it: stop that program, "
-    "then run `autogpt-shim revoke` with the options it was started with."
+    "which removing the app does not stop. The sign-in is that program's as well, and "
+    "stays in this account's keychain with whatever that program stores when it is done. "
+    "To end it: stop that program, then run `autogpt-shim revoke` with the options it "
+    "was started with."
 )
 
 
@@ -390,17 +414,20 @@ def sign_out(
     or changed since changes nothing. One that can't be ended doesn't keep
     the next from it.
 
-    Each is ended at once, whoever has its turn. Where another program had
-    it (a copy of the command-line program that is not in the app's
-    folder, which Velopack therefore did not end, in the middle of a
-    refresh or a sign-in), what that program then writes lands after the
-    entry was deleted. So, once every sign-in has been ended, those are
-    waited for with the time that is left, and the keychain is looked at
-    again in their turn: what is found is ended as well
+    AutoGPT is asked to end each at once, whoever has its turn. Where
+    another program had it (a copy of the command-line program that is
+    not in the app's folder, which Velopack therefore did not end, in the
+    middle of a refresh or a sign-in), the entry is not deleted then:
+    nothing is written to the keychain outside the turn, and what that
+    program stores a moment later would otherwise go unread. So, once
+    AutoGPT has been asked about every sign-in, those are waited for with
+    the time that is left, and the keychain is looked at again in their
+    turn: what is found is ended and deleted
     (auth.end_what_was_stored_since). After the others, so that one
     program's long refresh takes no time from the rest. Where the time
-    runs out with a turn still the other program's, the log says that a
-    sign-in may be left, and how to end it (MAY_BE_LEFT)."""
+    runs out with a turn still the other program's, the entry stays, as
+    that program's, and the log says that a sign-in may be left, and how
+    to end it (MAY_BE_LEFT)."""
     from ..auth import end_kept_sign_in, end_what_was_stored_since
 
     give_up = clock() + seconds
@@ -414,7 +441,17 @@ def sign_out(
                 "A sign-in could not be deleted from this computer: %s", type(exc).__name__
             )
             continue
-        if ended.said == "revoked":
+        if not ended.in_turn:
+            # Still in the keychain: what became of it is said at the look
+            # that follows.
+            not_in_turn.append(one)
+            if ended.said == "revoked":
+                logger.info(
+                    "AutoGPT ended this computer's sign-in at %s. Another program has its "
+                    "turn, so what this computer keeps of it goes once that program is done",
+                    one.revoke_url,
+                )
+        elif ended.said == "revoked":
             logger.info("Ended this computer's sign-in at %s", one.revoke_url)
         elif ended.said == "deleted":
             logger.warning(
@@ -422,8 +459,6 @@ def sign_out(
                 "or gave no answer about",
                 one.revoke_url,
             )
-        if not ended.in_turn:
-            not_in_turn.append(one)
     for one in not_in_turn:
         try:
             said = (again or end_what_was_stored_since)(one, seconds=max(give_up - clock(), 0.0))
@@ -436,14 +471,14 @@ def sign_out(
             logger.warning(MAY_BE_LEFT, one.revoke_url)
         elif said == "revoked":
             logger.info(
-                "Ended a sign-in at %s that another program stored while the app was being "
-                "removed",
+                "Ended this computer's sign-in at %s, once the program that had its turn "
+                "was done",
                 one.revoke_url,
             )
         elif said == "deleted":
             logger.warning(
-                "Deleted a sign-in for %s that another program stored while the app was "
-                "being removed, which AutoGPT was not asked to end or gave no answer about",
+                "Deleted this computer's sign-in for %s, once the program that had its turn "
+                "was done, which AutoGPT was not asked to end or gave no answer about",
                 one.revoke_url,
             )
 

@@ -677,8 +677,9 @@ def _revocation(token: str, token_type_hint: str, client_id: str) -> dict[str, s
 
 
 # How long the end of a kept sign-in waits for the stored sign-in's turn
-# before it goes on without it: what is kept is ended at once either way,
-# and removal doesn't put that off for another process's refresh.
+# before it goes on without it: AutoGPT is asked to end what is kept at
+# once either way, and removal doesn't put that off for another process's
+# refresh.
 _END_TURN_SECONDS = 3.0
 
 
@@ -689,12 +690,14 @@ class Ended:
     # "none" where no sign-in was kept there, "revoked" where AutoGPT took
     # the revocations, and "deleted" where only this computer's copy is
     # gone (AutoGPT goes on accepting that sign-in until it runs out).
+    # Without the turn nothing is deleted: "revoked" then too, or "kept"
+    # where AutoGPT did not take them.
     said: str
     # Whether it was done in the stored sign-in's turn. Where not, another
-    # process had the turn: it may be between its look at the keychain and
-    # its write, and store a sign-in after this one was deleted. The
-    # keychain is then looked at again once the turn is had
-    # (end_what_was_stored_since).
+    # process had the turn, between its look at the keychain and its
+    # write: this computer's copy is still there, and what that process
+    # stores will be. The keychain is looked at again, and the entry
+    # deleted, once the turn is had (end_what_was_stored_since).
     in_turn: bool
 
 
@@ -708,11 +711,14 @@ def end_kept_sign_in(kept: KeptSignIn, *, seconds: float) -> Ended:
     In the stored sign-in's turn where that is had within
     _END_TURN_SECONDS, so that a refresh under way in another process (an
     install the command made, for the same account) ends first, and the
-    pair revoked is the one it stored. Where it is not had, what is kept
-    is ended all the same, at once, and the answer says so (Ended.in_turn):
-    the process that has the turn can still store a pair after this, or
-    while AutoGPT is being asked. One stored meanwhile is not deleted
-    unread here: it is left for the look that follows in its turn
+    pair revoked is the one it stored. Where it is not had, AutoGPT is
+    asked to end what is kept all the same, at once, and the answer says
+    so (Ended.in_turn). The entry is then not deleted here. The process
+    that has the turn is between its look at the keychain and its write,
+    and the keychain can't compare and delete in one step: a pair it
+    stored a moment before the delete went unread, and nobody asked
+    AutoGPT to end it. Nothing is written to the keychain outside the
+    turn. The entry goes at the look that follows, in the turn
     (end_what_was_stored_since).
 
     The tokens are sent to `kept.revoke_url` only where the stored sign-in
@@ -735,11 +741,11 @@ def end_what_was_stored_since(kept: KeptSignIn, *, seconds: float) -> str | None
     what that came to, or None where the turn was another process's for
     all of that time, and nothing more was looked at.
 
-    For a sign-in that was ended without its turn. The process that had
-    the turn was between its look at the keychain and its write (a refresh
-    whose exchange was under way, a sign-in being stored), and what it
-    wrote landed after the entry was deleted: a sign-in in the keychain
-    again, which nobody asked AutoGPT to end. Once the turn is had here,
+    For a sign-in that AutoGPT was asked to end without its turn, whose
+    entry is still there. The process that had the turn was between its
+    look at the keychain and its write (a refresh whose exchange was
+    under way, a sign-in being stored), and may have stored another pair
+    since, which nobody asked AutoGPT to end. Once the turn is had here,
     that write is over, and a refresh that waits behind this one stores
     nothing: the token it would use up is gone (store_refreshed)."""
     give_up = time.monotonic() + max(seconds, 0.0)
@@ -763,56 +769,35 @@ def _took(turn: _Turn, wait: float) -> bool:
 
 def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str:
     """Read what the keychain holds for `kept`, ask AutoGPT to revoke it
-    until `give_up` (time.monotonic), and delete the entry whether or not
-    AutoGPT answered: "none", "revoked" or "deleted" (Ended.said).
+    until `give_up` (time.monotonic), and, in the stored sign-in's turn,
+    delete the entry whether or not AutoGPT answered: "none", "revoked" or
+    "deleted" (Ended.said).
 
-    Without the stored sign-in's turn (`in_turn`), the entry is deleted
-    only while it is seen to hold what was read. Asking AutoGPT can take most
-    of the time there is, and the process that has the turn, a refresh
-    under way, stores its new pair meanwhile where it still finds the old
-    one (KeychainTokenStore.store_refreshed). That pair was then deleted
-    here unread: nobody asked AutoGPT to end it, the look that follows
-    found nothing, and the log said nothing of a sign-in the other program
-    went on using. It is left where it is, for that look to end
-    (end_what_was_stored_since)."""
+    Without the turn (`in_turn` false) the entry is left where it is:
+    "revoked" where AutoGPT took the revocations, and "kept" where it did
+    not. It is deleted by the look that follows, in the turn
+    (end_kept_sign_in says why)."""
     try:
         stored = keyring.get_password(kept.service, kept.entry)
     except Exception as exc:
         # Not readable (a keychain that is locked): there is nothing to
-        # send, and the entry is still deleted where it can be.
+        # send, and in the turn the entry is still deleted where it can be.
         logger.warning("A kept sign-in could not be read: %s", type(exc).__name__)
         stored = ""
     if stored is None:
         return "none"
+    revoked = False
     try:
         revoked = _ask_to_revoke(kept, stored, give_up)
     finally:
-        if in_turn or _still_holds(kept, stored):
+        if in_turn:
             try:
                 keyring.delete_password(kept.service, kept.entry)
             except keyring.errors.PasswordDeleteError:
                 pass
+    if not in_turn:
+        return "revoked" if revoked else "kept"
     return "revoked" if revoked else "deleted"
-
-
-def _still_holds(kept: KeptSignIn, stored: str) -> bool:
-    """Whether the keychain is seen to hold for `kept` what was read of it
-    before AutoGPT was asked (`stored`), or nothing. An entry that can't
-    be read again is not seen to: it may be the pair another process
-    stored meanwhile, which nobody has asked AutoGPT to end, and deleted
-    unread it left nothing for the look that follows to end. It stays for
-    that look, which has the turn and deletes whatever is there. The
-    keychain can't compare and delete in one step, so one stored between
-    this look and the delete that follows it is still deleted."""
-    try:
-        now = keyring.get_password(kept.service, kept.entry)
-    except Exception as exc:
-        logger.warning(
-            "A kept sign-in could not be read again, so it is left for now: %s",
-            type(exc).__name__,
-        )
-        return False
-    return now is None or now == stored
 
 
 def _ask_to_revoke(kept: KeptSignIn, stored: str, give_up: float) -> bool:
@@ -835,46 +820,39 @@ def _ask_to_revoke(kept: KeptSignIn, stored: str, give_up: float) -> bool:
     if left <= 0:
         logger.warning("No time left to ask AutoGPT to end a sign-in")
         return False
-    answered: list[bool] = []
+    took: list[str] = []
 
-    def ask() -> None:
-        # Each of the two is sent, whatever became of the other: this
-        # computer's copy is deleted next, and a refresh token that was not
-        # sent because the access token's request failed could never be
-        # sent again. AutoGPT ends the access tokens of a refresh token it
-        # revokes, so the second request alone still ends the sign-in.
-        took = []
+    def ask(token: str, hint: str) -> None:
         try:
             with httpx.Client(timeout=left) as client:
-                for token, hint in tokens:
-                    try:
-                        answer = client.post(
-                            kept.revoke_url, json=_revocation(token, hint, kept.client_id)
-                        )
-                        answer.raise_for_status()
-                    except Exception as exc:
-                        # Its kind and not its text, which can hold a token.
-                        logger.warning(
-                            "AutoGPT was not asked to end a sign-in: %s", type(exc).__name__
-                        )
-                        took.append(False)
-                    else:
-                        took.append(True)
+                answer = client.post(kept.revoke_url, json=_revocation(token, hint, kept.client_id))
+                answer.raise_for_status()
         except Exception as exc:
+            # Its kind and not its text, which can hold a token.
             logger.warning("AutoGPT was not asked to end a sign-in: %s", type(exc).__name__)
         else:
-            if all(took):
-                answered.append(True)
+            took.append(hint)
 
-    # In a thread that the wait is given up on: a timeout of the client's
-    # is for each read, and an address that answers a byte at a time would
-    # hold the removal for as long as it liked.
-    asking = threading.Thread(target=ask, name="ends-a-sign-in", daemon=True)
-    asking.start()
-    asking.join(left)
-    if asking.is_alive():
+    # Each of the two in a thread of its own, and neither waits for the
+    # other: this computer's copy is deleted next, and a refresh token
+    # that was not sent, because the access token's request had failed or
+    # was still waiting for its answer, could never be sent again. AutoGPT
+    # ends the access tokens of a refresh token it revokes, so that
+    # request alone still ends the sign-in.
+    #
+    # And in threads that the wait is given up on: a timeout of the
+    # client's is for each read, and an address that answers a byte at a
+    # time would hold the removal for as long as it liked.
+    asking = [
+        threading.Thread(target=ask, args=one, name="ends-a-sign-in", daemon=True) for one in tokens
+    ]
+    for thread in asking:
+        thread.start()
+    for thread in asking:
+        thread.join(max(give_up - time.monotonic(), 0.0))
+    if any(thread.is_alive() for thread in asking):
         logger.warning("AutoGPT gave no answer in time when asked to end a sign-in")
-    return bool(answered)
+    return len(took) == len(tokens)
 
 
 # The longest reason from a denied sign-in the terminal shows.

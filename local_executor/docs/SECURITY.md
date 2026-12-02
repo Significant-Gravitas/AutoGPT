@@ -315,7 +315,9 @@ released and unchanged. What that means for trust:
 - **Removing the app** ends the sign-in for each AutoGPT address the app
   was started for: it reads what the keychain holds for that address,
   asks the address to revoke it, within 25 seconds for all of them, and
-  deletes the keychain's entry whether or not an answer came. It goes by
+  deletes the keychain's entry whether or not an answer came. Each of the
+  two tokens is sent by itself, so that one request that fails or gets no
+  answer does not keep the other from being sent. It goes by
   a list the tray program adds to each time it starts
   (`~/.autogpt-local-executor/tray/sign-ins.json`: the entry's name, the
   address that revokes and the client ID, and no token), so a config file
@@ -327,13 +329,17 @@ released and unchanged. What that means for trust:
 
   Removal ends the app's own programs, and not a shim that runs from
   another folder. Such a one can be in the middle of a refresh, with the
-  stored sign-in's turn, when the entry is deleted, and write its new
-  pair afterwards. So where removal ended a sign-in without having its
-  turn, it waits for the turn with what is left of the 25 seconds and
-  reads the keychain again: what is there is revoked and deleted as well.
-  Where the turn stays the other program's for all of that time, a
-  sign-in may be left in the keychain, and `tray.log` says so and how to
-  end it (`autogpt-shim revoke`, once that program is stopped).
+  stored sign-in's turn, and write its new pair a moment later. Removal
+  writes nothing to the keychain outside that turn: a pair stored between
+  its look and its delete would go unread, with nobody having asked
+  AutoGPT to end it. So where it does not have the turn within three
+  seconds, it asks AutoGPT at once to revoke what it read, leaves the
+  entry, and waits for the turn with what is left of the 25 seconds. It
+  then reads the keychain again, and what is there is revoked and
+  deleted. Where the turn stays the other program's for all of that
+  time, the entry stays in the keychain, as that program's, and
+  `tray.log` says so and how to end it (`autogpt-shim revoke`, once that
+  program is stopped).
 
 ## Token Security
 

@@ -244,8 +244,10 @@ computer use was on, for each address it was started for. What an
 
 Removing the app doesn't stop an `autogpt-shim` that runs from somewhere
 else (one the command or pipx installed). If such a one is refreshing its
-sign-in at that moment, what it stores a moment later is ended as well:
-the removal waits for it, for up to 25 seconds in all. Where that is not
+sign-in at that moment, the removal still asks AutoGPT to end the sign-in
+at once. It deletes what this computer keeps of it once that program is
+done, along with what that program stored meanwhile, and waits for that
+for up to 25 seconds in all. Where that is not
 long enough, a sign-in may be left on this computer, and `tray.log` says
 so, with what ends it: stop that program, then run its `autogpt-shim
 revoke`. Its own copy, by its full path where that is not on `PATH` (the
