@@ -676,22 +676,41 @@ def _revocation(token: str, token_type_hint: str, client_id: str) -> dict[str, s
     }
 
 
-# How long the end of a kept sign-in waits for the stored sign-in's turn:
-# removal doesn't wait out another process's refresh.
+# How long the end of a kept sign-in waits for the stored sign-in's turn
+# before it goes on without it: what is kept is ended at once either way,
+# and removal doesn't put that off for another process's refresh.
 _END_TURN_SECONDS = 3.0
 
 
-def end_kept_sign_in(kept: KeptSignIn, *, seconds: float) -> str:
+@dataclass(frozen=True)
+class Ended:
+    """What ending a kept sign-in came to (end_kept_sign_in)."""
+
+    # "none" where no sign-in was kept there, "revoked" where AutoGPT took
+    # the revocations, and "deleted" where only this computer's copy is
+    # gone (AutoGPT goes on accepting that sign-in until it runs out).
+    said: str
+    # Whether it was done in the stored sign-in's turn. Where not, another
+    # process had the turn: it may be between its look at the keychain and
+    # its write, and store a sign-in after this one was deleted. The
+    # keychain is then looked at again once the turn is had
+    # (end_what_was_stored_since).
+    in_turn: bool
+
+
+def end_kept_sign_in(kept: KeptSignIn, *, seconds: float) -> Ended:
     """End the sign-in `kept` names, with no configuration loaded: read
     what the keychain holds for it, ask AutoGPT to revoke that within
     `seconds`, and delete the entry whether or not AutoGPT answered. For
     when the program is being removed: a sign-in left in the keychain
     would outlive it, with nothing on the computer to show or delete it.
 
-    What it came to: "none" where no sign-in is kept there, "revoked" where
-    AutoGPT took the revocations, and "deleted" where only this computer's
-    copy is gone (AutoGPT goes on accepting that sign-in until it runs
-    out).
+    In the stored sign-in's turn where that is had within
+    _END_TURN_SECONDS, so that a refresh under way in another process (an
+    install the command made, for the same account) ends first, and the
+    pair revoked is the one it stored. Where it is not had, what is kept
+    is ended all the same, at once, and the answer says so (Ended.in_turn):
+    the process that has the turn can still store a pair after this.
 
     The tokens are sent to `kept.revoke_url` only where the stored sign-in
     itself names that address and that client. The entry binds a sign-in to
@@ -701,30 +720,65 @@ def end_kept_sign_in(kept: KeptSignIn, *, seconds: float) -> str:
     give_up = time.monotonic() + max(seconds, 0.0)
     turn = _Turn(kept.entry)
     try:
-        # Its turn, so that a refresh under way in another process (an
-        # install the command made, for the same account) ends first, and
-        # the pair revoked is the one it stored. Not waited for long.
-        with contextlib.suppress(SignInBusyError):
-            turn.take(min(max(seconds, 0.0), _END_TURN_SECONDS))
-        try:
-            stored = keyring.get_password(kept.service, kept.entry)
-        except Exception as exc:
-            # Not readable (a keychain that is locked): there is nothing to
-            # send, and the entry is still deleted where it can be.
-            logger.warning("A kept sign-in could not be read: %s", type(exc).__name__)
-            stored = ""
-        if stored is None:
-            return "none"
-        try:
-            revoked = _ask_to_revoke(kept, stored, give_up)
-        finally:
-            try:
-                keyring.delete_password(kept.service, kept.entry)
-            except keyring.errors.PasswordDeleteError:
-                pass
-        return "revoked" if revoked else "deleted"
+        in_turn = _took(turn, min(max(seconds, 0.0), _END_TURN_SECONDS))
+        return Ended(_end_what_is_kept(kept, give_up), in_turn)
     finally:
         turn.release()
+
+
+def end_what_was_stored_since(kept: KeptSignIn, *, seconds: float) -> str | None:
+    """Wait for the stored sign-in's turn, for `seconds` at most, and end
+    what the keychain holds for `kept` by then, as end_kept_sign_in does:
+    what that came to, or None where the turn was another process's for
+    all of that time, and nothing more was looked at.
+
+    For a sign-in that was ended without its turn. The process that had
+    the turn was between its look at the keychain and its write (a refresh
+    whose exchange was under way, a sign-in being stored), and what it
+    wrote landed after the entry was deleted: a sign-in in the keychain
+    again, which nobody asked AutoGPT to end. Once the turn is had here,
+    that write is over, and a refresh that waits behind this one stores
+    nothing: the token it would use up is gone (store_refreshed)."""
+    give_up = time.monotonic() + max(seconds, 0.0)
+    turn = _Turn(kept.entry)
+    try:
+        if not _took(turn, max(seconds, 0.0)):
+            return None
+        return _end_what_is_kept(kept, give_up)
+    finally:
+        turn.release()
+
+
+def _took(turn: _Turn, wait: float) -> bool:
+    """Take `turn` within `wait` seconds, and say whether it was had."""
+    try:
+        turn.take(wait)
+    except SignInBusyError:
+        return False
+    return True
+
+
+def _end_what_is_kept(kept: KeptSignIn, give_up: float) -> str:
+    """Read what the keychain holds for `kept`, ask AutoGPT to revoke it
+    until `give_up` (time.monotonic), and delete the entry whether or not
+    AutoGPT answered: "none", "revoked" or "deleted" (Ended.said)."""
+    try:
+        stored = keyring.get_password(kept.service, kept.entry)
+    except Exception as exc:
+        # Not readable (a keychain that is locked): there is nothing to
+        # send, and the entry is still deleted where it can be.
+        logger.warning("A kept sign-in could not be read: %s", type(exc).__name__)
+        stored = ""
+    if stored is None:
+        return "none"
+    try:
+        revoked = _ask_to_revoke(kept, stored, give_up)
+    finally:
+        try:
+            keyring.delete_password(kept.service, kept.entry)
+        except keyring.errors.PasswordDeleteError:
+            pass
+    return "revoked" if revoked else "deleted"
 
 
 def _ask_to_revoke(kept: KeptSignIn, stored: str, give_up: float) -> bool:

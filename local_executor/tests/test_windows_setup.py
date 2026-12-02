@@ -1207,7 +1207,7 @@ def test_the_checks_keychain_is_one_keyring_loads_and_the_removal_empties(
             check.a_sign_in(kept.revoke_url, kept.client_id, "an-access", "a-refresh"),
         )
 
-        assert auth.end_kept_sign_in(kept, seconds=20) == "revoked"
+        assert auth.end_kept_sign_in(kept, seconds=20) == auth.Ended("revoked", in_turn=True)
     finally:
         autogpt.stop()
 

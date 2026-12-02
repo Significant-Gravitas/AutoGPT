@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from ..auth import KeptSignIn
+    from ..auth import Ended, KeptSignIn
     from ..config import ShimConfig
 
 logger = logging.getLogger(__name__)
@@ -62,10 +62,12 @@ BEFORE_REMOVAL = "--veloapp-uninstall"
 # How long Velopack waits for each before it ends the program (1.2.161:
 # commands/install.rs, apply_windows_impl.rs and uninstall.rs).
 HOOK_SECONDS = {AFTER_INSTALL: 30, BEFORE_UPDATE: 15, AFTER_UPDATE: 15, BEFORE_REMOVAL: 60}
-# How long removal spends asking AutoGPT to end this computer's sign-ins,
-# all of them together: well inside the 60 seconds, with the rest of the
-# removal still to do. What is kept on this computer is deleted whether or
-# not AutoGPT answered.
+# How long removal spends ending this computer's sign-ins, all of them
+# together: asking AutoGPT to end each, and then waiting for any that
+# another program was in the middle of changing (sign_out). Well inside the
+# 60 seconds, with the rest of the removal still to do. What is kept on this
+# computer is deleted whether or not AutoGPT answered. With no other program
+# in the way, none of it is spent waiting.
 SIGN_OUT_SECONDS = 25.0
 # What Setup sets in the environment of the app it starts after an install.
 FIRST_RUN_VARIABLE = "VELOPACK_FIRSTRUN"
@@ -252,11 +254,25 @@ def _stop_starting_at_login() -> None:
         logger.info("Removed the entry that started AutoGPT at login")
 
 
+# What the log says where another program kept a stored sign-in's turn for
+# as long as the removal could wait: whose sign-in may be left, and what
+# ends it. With the address AutoGPT is asked at to end that sign-in.
+MAY_BE_LEFT = (
+    "A sign-in for %s may be left on this computer. Another AutoGPT Local PC program was "
+    "signing in, or refreshing its sign-in, for all the time the removal had: a copy of "
+    "the command-line program, autogpt-shim, that runs from outside the app's folder, "
+    "which removing the app does not stop. What that program stores when it is done is "
+    "its own sign-in, and stays in this account's keychain. To end it: stop that program, "
+    "then run `autogpt-shim revoke` with the options it was started with."
+)
+
+
 def sign_out(
     kept: Sequence[KeptSignIn],
     *,
     seconds: float = SIGN_OUT_SECONDS,
-    end: Callable[..., str] | None = None,
+    end: Callable[..., Ended] | None = None,
+    again: Callable[..., str | None] | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """End this computer's sign-in for each address the app was started
@@ -268,25 +284,62 @@ def sign_out(
     By what was written down when the app started, and by nothing else:
     no configuration is loaded, so a config file that was moved, deleted
     or changed since changes nothing. One that can't be ended doesn't keep
-    the next from it."""
-    from ..auth import end_kept_sign_in
+    the next from it.
+
+    Each is ended at once, whoever has its turn. Where another program had
+    it (a copy of the command-line program that is not in the app's
+    folder, which Velopack therefore did not end, in the middle of a
+    refresh or a sign-in), what that program then writes lands after the
+    entry was deleted. So, once every sign-in has been ended, those are
+    waited for with the time that is left, and the keychain is looked at
+    again in their turn: what is found is ended as well
+    (auth.end_what_was_stored_since). After the others, so that one
+    program's long refresh takes no time from the rest. Where the time
+    runs out with a turn still the other program's, the log says that a
+    sign-in may be left, and how to end it (MAY_BE_LEFT)."""
+    from ..auth import end_kept_sign_in, end_what_was_stored_since
 
     give_up = clock() + seconds
+    not_in_turn: list[KeptSignIn] = []
     for one in dict.fromkeys(kept):
         try:
-            said = (end or end_kept_sign_in)(one, seconds=max(give_up - clock(), 0.0))
+            ended = (end or end_kept_sign_in)(one, seconds=max(give_up - clock(), 0.0))
         except Exception as exc:
             # Its kind and not its text, which can hold what the keychain held.
             logger.warning(
                 "A sign-in could not be deleted from this computer: %s", type(exc).__name__
             )
             continue
-        if said == "revoked":
+        if ended.said == "revoked":
             logger.info("Ended this computer's sign-in at %s", one.revoke_url)
-        elif said == "deleted":
+        elif ended.said == "deleted":
             logger.warning(
                 "Deleted this computer's sign-in for %s, which AutoGPT was not asked to end "
                 "or gave no answer about",
+                one.revoke_url,
+            )
+        if not ended.in_turn:
+            not_in_turn.append(one)
+    for one in not_in_turn:
+        try:
+            said = (again or end_what_was_stored_since)(one, seconds=max(give_up - clock(), 0.0))
+        except Exception as exc:
+            logger.warning(
+                "A sign-in could not be deleted from this computer: %s", type(exc).__name__
+            )
+            continue
+        if said is None:
+            logger.warning(MAY_BE_LEFT, one.revoke_url)
+        elif said == "revoked":
+            logger.info(
+                "Ended a sign-in at %s that another program stored while the app was being "
+                "removed",
+                one.revoke_url,
+            )
+        elif said == "deleted":
+            logger.warning(
+                "Deleted a sign-in for %s that another program stored while the app was "
+                "being removed, which AutoGPT was not asked to end or gave no answer about",
                 one.revoke_url,
             )
 
@@ -308,6 +361,7 @@ __all__ = [
     "FIRST_RUN_VARIABLE",
     "FIRST_START",
     "HOOK_SECONDS",
+    "MAY_BE_LEFT",
     "RESTARTED_VARIABLE",
     "SIGN_INS",
     "SIGN_OUT_SECONDS",
