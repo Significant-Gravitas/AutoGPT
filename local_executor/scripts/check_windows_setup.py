@@ -39,7 +39,8 @@ runs as, and then does what a person's computer does over the weeks after:
   to revoke it, and it is deleted from the keychain.
 
 All the while no console window may appear, and no window of the app's or
-of Velopack's but the first start's dialog.
+of Velopack's but the first start's dialog: the desktop is looked at twenty
+times a second, from a thread, for as long as the check runs (Watch).
 
 What is on the computer is held to the build in two steps (check_files):
 
@@ -68,7 +69,8 @@ writes, as one started from a terminal would. And the app's own, for the
 one update whose daemon has to say no and then yes: a stand-in program is
 put where the app's `autogpt-shim.exe` is, so that the app starts it as
 its daemon, and it answers the app by the state this script gives it
-(StandIn). What the real daemon answers is held by its own tests, which
+(StandIn). Its yes is a daemon's: a last word that says it stopped
+because nothing was using the computer, and names the ask. What the real daemon answers is held by its own tests, which
 run on Windows too; here the real one is asked once, paused, and stops.
 
 The keychain is stood in for as well, by a file in the check's folder
@@ -76,9 +78,11 @@ The keychain is stood in for as well, by a file in the check's folder
 
 The install is a real one, in the account's own profile and registry,
 where a person's is. So the check is run only on an account that doesn't
-have the app, and removes what it installed whatever happens. The app's
-own folders (its state, its logs, its config) are in a folder of the
-check's.
+have the app, and removes what it installed whatever happens. What was
+there before it under a name Setup uses is put back as it was: Velopack's
+log of an earlier install, and a Start menu entry of the app's name. The
+app's own folders (its state, its logs, its config) are in a folder of
+the check's.
 
 Windows only.
 """
@@ -985,8 +989,9 @@ def stand_in_daemon(control: Path, pid: int) -> int:
         if sys.platform == "win32":
             lock = take_the_daemons_lock(folder)
         run = a_run()
-        # A daemon that starts takes away what was asked of one before it.
-        for name in (STOP, STOP_IF_IDLE, NOT_IDLE):
+        # A daemon that starts takes away an ask to stop if nothing is
+        # using the computer that it finds: none can be for this run.
+        for name in (STOP_IF_IDLE, NOT_IDLE):
             with contextlib.suppress(OSError):
                 (folder / name).unlink()
         (control / "up.txt").write_text(str(pid), encoding="ascii")

@@ -2279,6 +2279,27 @@ def test_an_asker_takes_back_its_own_ask_and_no_other(tmp_path: Path) -> None:
     assert not local_state.withdraw_stop_if_idle(tmp_path, second)
 
 
+def test_an_ask_a_reader_has_open_for_an_instant_is_still_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to delete a file another process has open, which
+    the daemon has for the instant its look takes. Given up at the first
+    refusal, the ask stayed in the folder after the wait for it."""
+    ask = local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), RUN, QUIET)
+    unlink, refused = Path.unlink, []
+
+    def open_elsewhere(path: Path, *given: Any, **more: Any) -> None:
+        if path.name == "stop-if-idle" and len(refused) < 2:
+            refused.append(path)
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(path, *given, **more)
+
+    monkeypatch.setattr(Path, "unlink", open_elsewhere)
+
+    assert local_state.withdraw_stop_if_idle(tmp_path, ask)
+    assert len(refused) == 2 and not (tmp_path / "stop-if-idle").exists()
+
+
 def test_a_yes_is_the_daemons_last_word_and_names_the_ask(tmp_path: Path) -> None:
     """Only that: a daemon that stopped for anything else has not said
     that nothing is using the computer, however cleanly it ended."""

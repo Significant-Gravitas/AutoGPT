@@ -433,13 +433,20 @@ def withdraw_stop_if_idle(where: Path, ask: IdleStop) -> bool:
     """Take `ask` back, if the daemon didn't come to it: whether it was
     still there. Another ask that is there in its place (a later one, or
     another program's) is not this asker's to take away."""
-    try:
-        if json.loads((where / "stop-if-idle").read_bytes())["id"] != ask.id:
+    for _refused in range(REPLACE_TRIES):
+        try:
+            if json.loads((where / "stop-if-idle").read_bytes())["id"] != ask.id:
+                return False
+            (where / "stop-if-idle").unlink()
+        except PermissionError:
+            # Windows won't open or delete a file another process has open,
+            # which the daemon has for the instant its look takes.
+            time.sleep(0.02)
+        except (OSError, ValueError, TypeError, KeyError):
             return False
-        (where / "stop-if-idle").unlink()
-    except (OSError, ValueError, TypeError, KeyError):
-        return False
-    return True
+        else:
+            return True
+    return False
 
 
 def declined(where: Path, ask: IdleStop) -> bool:
