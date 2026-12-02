@@ -60,13 +60,24 @@ class _Process:
         self.terminated = True
         self.exit(1)
 
+    def _takes_a_stop_away(self) -> bool:
+        """Remove a stop unread, where the stand-in is set to lose one. By
+        one thread at a time: the keeper and whoever stops the daemon both
+        wait on it, and both saw the file there."""
+        with self._programs.stopping:
+            stop = self._programs.where / "stop"
+            if not self._programs.stops_lost or not stop.exists():
+                return False
+            stop.unlink()
+            self._programs.stops_lost -= 1
+            return True
+
     def wait(self, timeout: float | None = None) -> int:
         give_up = None if timeout is None else time.monotonic() + timeout
         while not self._exited.wait(0.005):
-            if self._programs.stops_lost and (self._programs.where / "stop").exists():
-                (self._programs.where / "stop").unlink()
-                self._programs.stops_lost -= 1
-            elif self._programs.daemons_obey and local_state.stop_asked(
+            if self._takes_a_stop_away():
+                continue
+            if self._programs.daemons_obey and local_state.stop_asked(
                 self._programs.where, self.pid
             ):
                 # Once, whichever of the threads that wait for it saw the stop.
