@@ -95,8 +95,9 @@ async def search(
     requests = Requests(
         trusted_origins=[PERPLEXITY_API_URL],
         raise_for_status=False,
-        # Unbounded by default; cap it so a lasting 429/5xx reaches the
-        # error message below instead of retrying until the block times out.
+        # Pinned rather than left to the Requests default (also 3), so a
+        # lasting throttle status such as 429 or 503 reaches the error
+        # message below after three attempts.
         retry_max_attempts=3,
         extra_headers={
             "Authorization": f"Bearer {api_key}",
@@ -107,8 +108,9 @@ async def search(
         async with asyncio.timeout(REQUEST_DEADLINE_SECONDS):
             response = await requests.post(
                 f"{PERPLEXITY_API_URL}/search",
-                # Requests re-sends extra_headers on every hop; never follow
-                # a redirect carrying the bearer token to another host.
+                # The Search API is not expected to redirect, and Requests
+                # would resend a 301 or 302 to this POST as a GET without the
+                # body, so a 3xx is reported as a failed request instead.
                 allow_redirects=False,
                 timeout=REQUEST_TIMEOUT,
                 json=payload,
