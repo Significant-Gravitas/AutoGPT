@@ -354,6 +354,106 @@ class TestTheFlagFlipsBetweenTurns:
             return await box_pinned(sandbox_id)
 
 
+@contextlib.contextmanager
+def _rolled_back(redis: _Redis):
+    """``E2B_EGRESS_PROXY_ADDRESS`` emptied after boxes were pinned."""
+    with (
+        _settings(None, per_user=False),
+        patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)),
+        patch(f"{_M}._rotation_lock", _no_lock),
+        patch(f"{_M}.trust_proxy_ca", AsyncMock(return_value={})) as trust,
+    ):
+        yield trust
+
+
+class TestTheProxyRolledBack:
+    @pytest.mark.asyncio
+    async def test_a_box_pinned_before_its_pause_is_unpinned_at_its_reconnect(self):
+        """The pause took the binding; the record says pinned.  Left alone,
+        the box would keep naming a proxy that may be the reason for the
+        rollback, with no egress until killed."""
+        box = _box("sb-1")
+        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+        with _rolled_back(redis) as trust:
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+            assert await box_pinned("sb-1") is False
+        box.update_network.assert_awaited_once_with({})
+        assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+        trust.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_running_box_bound_with_no_record_is_unpinned_and_forgotten(self):
+        box = _box("sb-1")
+        redis = _Redis(
+            {"e2b:egress:box:sb-1": "box-a1", "e2b:egress:cred:box-a1": "{}"}
+        )
+        with _rolled_back(redis):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        box.update_network.assert_awaited_once_with({})
+        assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "store",
+        [{}, {"e2b:egress:pinned:sb-1": "0"}],
+        ids=["never pinned", "known direct"],
+    )
+    async def test_a_box_that_is_not_pinned_costs_no_call(self, store):
+        box, redis = _box("sb-1"), _Redis(store)
+        with _rolled_back(redis):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        box.update_network.assert_not_awaited()
+        assert redis.store == store
+
+    @pytest.mark.asyncio
+    async def test_a_box_e2b_will_not_unpin_is_tried_again_at_its_next_reconnect(
+        self,
+    ):
+        """With no proxy left to pin it to, the box is not re-pinned: its
+        record stays, so the next reconnect tries again."""
+        box = _box("sb-1")
+        box.update_network = AsyncMock(side_effect=[RuntimeError("e2b"), None])
+        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+        with _rolled_back(redis):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+            assert redis.store == {"e2b:egress:pinned:sb-1": "1"}
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        assert [c.args[0] for c in box.update_network.await_args_list] == [{}, {}]
+        assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+
+    @pytest.mark.asyncio
+    async def test_a_connect_that_only_pauses_or_kills_changes_nothing(self):
+        box = _box("sb-1")
+        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+        with _rolled_back(redis):
+            await connect_sandbox(
+                _sdk(box), "sb-1", _block(_FLAGGED), apply_network=False, api_key="own"
+            )
+        box.update_network.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_box_pinned_with_the_proxy_on_is_direct_again_after_the_rollback():
+    """Rollback end to end: a box created behind the proxy, paused, then
+    reconnected once the address is emptied egresses directly, reads as
+    direct (real tokens), and the reconnect after costs no E2B call."""
+    box, redis = _box("sb-1"), _Redis()
+    cls = _sdk(box)
+    with _env(redis, per_user=False):
+        await create_sandbox(cls, _block(_FLAGGED), api_key="own")
+    assert cls.create.await_args.kwargs["network"]["egress_proxy"]["address"] == _PROXY
+    # Paused: the binding and credential go, as forget_sandbox does.
+    for key in [k for k in redis.store if not k.startswith("e2b:egress:pinned:")]:
+        await redis.delete(key)
+    with _rolled_back(redis):
+        await connect_sandbox(cls, "sb-1", _block(_FLAGGED), api_key="own")
+        await connect_sandbox(cls, "sb-1", _block(_FLAGGED), api_key="own")
+        pinned = await box_pinned("sb-1")
+    box.update_network.assert_awaited_once_with({})
+    assert pinned is False
+    assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+
+
 @pytest.mark.asyncio
 async def test_a_flagged_user_gets_a_pinned_box_and_an_unflagged_one_a_direct_box():
     """The rollout end to end at the egress door: with the proxy per user,

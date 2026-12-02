@@ -171,7 +171,10 @@ resolves to nothing. A grant lasts as long as a paused box can, so a process a
 command left running keeps working.
 
 Without the proxy (`E2B_EGRESS_PROXY_ADDRESS` empty) commands get the real
-tokens as before, and the box's own environment gets nothing.
+tokens as before, and the box's own environment gets nothing. Emptying the
+address rolls the proxy back: a box pinned while it was set is un-pinned at
+its next reconnect, its credential forgotten, so it never keeps pointing at a
+proxy that is gone.
 
 ## Why a separate package
 
