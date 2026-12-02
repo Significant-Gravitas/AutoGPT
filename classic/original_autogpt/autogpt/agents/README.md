@@ -1,6 +1,6 @@
 # 🤖 Agents
 
-Agent is composed of [🧩 Components](../../../../docs/content/forge/components/components.md) and responsible for executing pipelines and some additional logic. The base class for all agents is `BaseAgent`, it has the necessary logic to collect components and execute protocols.
+Agent is composed of [🧩 Components](../../../forge/forge/components/README.md) and responsible for executing pipelines and some additional logic. The base class for all agents is `BaseAgent`, it has the necessary logic to collect components and execute protocols.
 
 ## Important methods
 
