@@ -61,32 +61,31 @@ class _Process:
         self.terminated = True
         self.exit(1)
 
-    def _takes_a_stop_away(self) -> bool:
-        """Remove a stop unread, where the stand-in is set to lose one. By
-        one thread at a time: the keeper and whoever stops the daemon both
-        wait on it, and both saw the file there."""
+    def _does_as_asked(self) -> None:
+        """One look at the stop in its folder, and one thing done about it:
+        taken away unread where the stand-in is set to lose one, obeyed
+        otherwise. By one thread at a time, since the keeper and whoever
+        stops the daemon both wait on it. And in one look: taken as two (is
+        there one to lose, then is one asked), a stop written between them
+        was obeyed with one still to lose."""
         with self._programs.stopping:
             stop = self._programs.where / "stop"
-            if not self._programs.stops_lost or not stop.exists():
-                return False
-            stop.unlink()
-            self._programs.stops_lost -= 1
-            return True
+            if self.returncode is not None or not stop.exists():
+                return
+            if self._programs.stops_lost:
+                stop.unlink()
+                self._programs.stops_lost -= 1
+            elif self._programs.daemons_obey and local_state.stop_asked(
+                self._programs.where, self.pid
+            ):
+                self._programs.order.append("the daemon stopped")
+                self.exit(0)
 
     def wait(self, timeout: float | None = None) -> int:
         give_up = None if timeout is None else time.monotonic() + timeout
         while not self._exited.wait(0.005):
-            if self._takes_a_stop_away():
-                continue
-            if self._programs.daemons_obey and local_state.stop_asked(
-                self._programs.where, self.pid
-            ):
-                # Once, whichever of the threads that wait for it saw the stop.
-                with self._programs.stopping:
-                    if self.returncode is None:
-                        self._programs.order.append("the daemon stopped")
-                        self.exit(0)
-            elif give_up is not None and time.monotonic() >= give_up:
+            self._does_as_asked()
+            if self.returncode is None and give_up is not None and time.monotonic() >= give_up:
                 raise subprocess.TimeoutExpired(self.command, timeout)
         assert self.returncode is not None
         return self.returncode
