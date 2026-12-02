@@ -51,9 +51,10 @@ def _annotation_names(annotation: ast.expr | None) -> set[str]:
 
 
 # The rules here and in the sibling architecture_*_test.py files read the
-# whole backend. Parsing it takes about 10 s, and each rule used to parse it
-# again (6 minutes of a CI job in all), so a session lists, reads and parses
-# each file once and every rule shares the result.
+# whole backend, which takes about 10 s to parse, so a session lists, reads
+# and parses each file once and every rule shares the result. The file list
+# is fixed for the session: a file added mid-session is not listed, while a
+# listed file that changes is read again.
 
 
 @functools.cache

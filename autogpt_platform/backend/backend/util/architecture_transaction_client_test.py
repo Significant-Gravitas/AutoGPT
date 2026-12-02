@@ -14,9 +14,12 @@ import functools
 import pathlib
 from collections.abc import Iterator
 
-from backend.util.architecture_test import _iter_backend_py_files, _parsed
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+)
 
-BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = BACKEND_ROOT.parent
 _TRANSACTION_OPENERS = frozenset({"transaction", "tx"})
 _RAW_HELPERS = frozenset({"query_raw_with_schema", "execute_raw_with_schema"})

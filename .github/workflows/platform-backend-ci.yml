@@ -238,8 +238,8 @@ jobs:
 
   # The source checks (backend/util/architecture*_test.py) read the code and
   # start nothing: the same answer on every Python, and nothing for coverage
-  # to measure. Run once here, without services or coverage, instead of in a
-  # test shard on every Python leg (about 6 minutes of each). See STATIC in
+  # to measure. They run once here, without services or coverage, and every
+  # test shard leaves them out. See STATIC in
   # .github/scripts/backend_test_shard.py.
   static:
     name: test (static)
