@@ -210,7 +210,11 @@ Two fields of HELLO, sent on every connection
   the shim keeps in `~/.autogpt-local-executor/machine-id-seed`, readable
   by its owner only. Neither of those leaves the computer or is written to
   the audit log, a folder grant or the terminal, and the ID can't be
-  turned back into either. It holds no hostname.
+  turned back into either. It holds no hostname. On Linux the shim also
+  keeps `machine-id-kept` beside the stored value, readable by its owner
+  only: the ID itself and what `stat` says of the file the identifier was
+  read from, never the identifier
+  ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#machine-id)).
 - `display_name`, the label shown beside the computer in the platform's
   folder dialog. By default it is the hostname, which often carries the
   person's name; set another with `display_name` in the config file or
