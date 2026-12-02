@@ -33,14 +33,11 @@ from backend.data.execution import (
 )
 from backend.executor import manager
 from backend.executor.manager import ExecutionProcessor
-from backend.executor.manager_db_test_helpers import (
-    HELD_FOR,
-    _a_queued_run,
-    _no_credit_check,
-    processor,
-)
+from backend.executor.manager_db_test_helpers import HELD_FOR, _a_queued_run
 from backend.executor.utils import CancelExecutionEvent, stop_graph_execution
 from backend.util.test import SpinTestServer
+
+pytestmark = pytest.mark.usefixtures("_no_credit_check")
 
 
 @pytest.fixture

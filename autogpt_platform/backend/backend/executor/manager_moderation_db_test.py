@@ -5,7 +5,6 @@ queued, and a run whose outputs AutoMod refuses fails with every output masked.
 
 import asyncio
 import threading
-from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -24,7 +23,6 @@ from backend.data.execution import (
 from backend.data.model import User
 from backend.executor import manager
 from backend.executor.manager import ExecutionProcessor
-from backend.executor.manager_db_test_helpers import processor
 from backend.executor.manager_moderation_test import (
     _automod_that_never_answers,
     _automod_verdict,
