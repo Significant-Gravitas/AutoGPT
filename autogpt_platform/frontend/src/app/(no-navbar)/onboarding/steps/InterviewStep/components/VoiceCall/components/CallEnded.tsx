@@ -2,7 +2,6 @@
 
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import type { ReactNode } from "react";
 import { finishFailureCopy, type StartFailure } from "../../../helpers";
 import {
   type EndingData,
@@ -25,8 +24,6 @@ interface Props {
   // The step opened on a call already over that can be put right no more:
   // the ending asks nothing again.
   isSettled: boolean;
-  // The way to do the interview over, under a call that took it.
-  startOver: ReactNode;
   onConfirm: (edits: ProfileEdits | null) => void;
   // The ending's edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
@@ -47,7 +44,6 @@ export function CallEnded({
   endingData,
   endsBeside,
   isSettled,
-  startOver,
   onConfirm,
   onLeaveWithoutChanges,
   onMeetTeam,
@@ -170,7 +166,6 @@ export function CallEnded({
               endsBeside ? undefined : onLeaveWithoutChanges
             }
             fallback={endsBeside ? null : meetButton}
-            startOver={startOver}
           />
         )}
         {ending.kind === "retry" && (

@@ -39,6 +39,7 @@ export function ProfilePanelConfirm({
   return (
     <PanelFrame
       title="Is this you?"
+      isTitleProminent
       footer={
         <div className="flex flex-col items-center gap-2 pt-1">
           <Button

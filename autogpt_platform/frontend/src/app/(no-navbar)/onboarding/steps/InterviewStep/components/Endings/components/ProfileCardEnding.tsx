@@ -13,6 +13,7 @@ import {
   rowActionId,
 } from "../helpers";
 import { useEditableRows } from "../useEditableRows";
+import { StickyFooter } from "./StickyFooter";
 
 interface Props {
   rows: ProfileRow[];
@@ -41,7 +42,7 @@ export function ProfileCardEnding({
         "flex w-full max-w-md flex-col gap-3 rounded-large border border-border-base bg-surface p-5",
       )}
     >
-      <Text variant="small" weight="medium" tone="muted">
+      <Text variant="body" weight="medium" tone="muted">
         Is this you?
       </Text>
       <dl className="flex flex-col gap-3">
@@ -87,17 +88,20 @@ export function ProfileCardEnding({
         ))}
       </dl>
       {onConfirm && (
-        <Button
-          variant="primary"
-          size="large"
-          loading={isLeaving}
-          disabled={isLeaving}
-          onClick={() =>
-            onConfirm(profileEditsOf({ heard, shown: rows, edited }))
-          }
-        >
-          That&apos;s me
-        </Button>
+        <StickyFooter corner="large">
+          <Button
+            variant="primary"
+            size="large"
+            className="w-full"
+            loading={isLeaving}
+            disabled={isLeaving}
+            onClick={() =>
+              onConfirm(profileEditsOf({ heard, shown: rows, edited }))
+            }
+          >
+            That&apos;s me
+          </Button>
+        </StickyFooter>
       )}
     </section>
   );

@@ -87,7 +87,6 @@ export function VoiceCall({ call, progress }: Props) {
         isOnCall && "flex min-h-0 flex-1 flex-col",
         panel &&
           "flex flex-col-reverse gap-6 lg:flex-row lg:items-stretch lg:justify-center",
-        panel && !isOnCall && "lg:min-h-[34rem]",
       )}
     >
       <div
@@ -157,17 +156,6 @@ export function VoiceCall({ call, progress }: Props) {
               call.isFreshEnding,
               call.correctionsLeft,
             )}
-            startOver={
-              <StartOver
-                canCall
-                hasKept
-                isDisabled={call.isLeaving}
-                failure={call.startOverFailure}
-                onOpen={call.openStartOver}
-                onCallAgain={() => call.startOverByCall()}
-                onTypeInstead={call.startOverByTyping}
-              />
-            }
             onConfirm={(edits) => void call.meetTeam(edits)}
             onLeaveWithoutChanges={leaveWithoutChanges}
             onMeetTeam={() => void call.meetTeam()}
@@ -187,6 +175,19 @@ export function VoiceCall({ call, progress }: Props) {
           isLive={isOnCall}
           isFitted={isOnCall}
         />
+
+        {/* The way to do the interview over, under a call that took it. */}
+        {call.phase === "ended" && call.ending?.kind === "team" && (
+          <StartOver
+            canCall
+            hasKept
+            isDisabled={call.isLeaving}
+            failure={call.startOverFailure}
+            onOpen={call.openStartOver}
+            onCallAgain={() => call.startOverByCall()}
+            onTypeInstead={call.startOverByTyping}
+          />
+        )}
 
         {/* The meter sits just above the call's buttons. */}
         {(progress.meter || isOnCall) && (
@@ -225,9 +226,13 @@ export function VoiceCall({ call, progress }: Props) {
       </div>
       {panel && (
         // Beside the call, out of the row's flow, so the call never moves
-        // when the panel's content changes; above it on a narrow screen.
+        // when the panel's content changes; above it on a narrow screen. It
+        // may run past the window, and the page scrolls to the rest of it.
         <div className="relative w-full lg:w-[336px] lg:shrink-0">
-          <div className="flex flex-col lg:absolute lg:inset-x-0 lg:top-0 lg:max-h-full lg:overflow-y-auto">
+          <div
+            data-testid="call-side-panel"
+            className="flex flex-col lg:absolute lg:inset-x-0 lg:top-0 lg:pb-8"
+          >
             <SidePanel
               state={panel}
               details={call.details}

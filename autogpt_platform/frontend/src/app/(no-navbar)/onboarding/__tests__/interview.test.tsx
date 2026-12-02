@@ -2419,7 +2419,7 @@ describe("onboarding interview: the panel's ending", () => {
     server.use(getGetOnboardingInterviewDetailsMockHandler200({ details }));
   }
 
-  it("keeps the title and That's me outside the rows, which alone scroll", async () => {
+  it("lets the rows grow with the card, keeping the title above them and That's me stuck below", async () => {
     closesWith(FIVE_SLOTS);
 
     render(<OnboardingPage />);
@@ -2428,7 +2428,13 @@ describe("onboarding interview: the panel's ending", () => {
     const title = await screen.findByText("Is this you?");
     const rows = screen.getByTestId("profile-panel-rows");
     const confirm = screen.getByRole("button", { name: "That's me" });
-    expect(rows.className).toContain("overflow-y-auto");
+    expect(rows.className).not.toContain("overflow-y-auto");
+    expect(screen.getByTestId("profile-card-footer").contains(confirm)).toBe(
+      true,
+    );
+    expect(screen.getByTestId("profile-card-footer").className).toContain(
+      "sticky",
+    );
     expect(within(rows).getAllByRole("term")).toHaveLength(5);
     expect(rows.contains(confirm)).toBe(false);
     expect(rows.contains(title)).toBe(false);

@@ -4448,6 +4448,46 @@ describe("onboarding interview by voice: the call's progress", () => {
       expect(finishes).toEqual([CALL_ID]);
     });
 
+    it("lets Is this you? grow past the window with That's me held at its bottom, and Start over under the transcript", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      act(() => socket.relay({ type: "agent_text", text: "Hi, I'm Otto." }));
+
+      endCall(socket, "finished");
+
+      const title = await inProfile((panel) =>
+        within(panel).getByText("Is this you?"),
+      );
+      expect(title.className).toContain("text-body");
+      expect(title.className).not.toContain("text-caption");
+      const rows = screen.getByTestId("profile-panel-rows");
+      expect(rows.className).not.toContain("overflow-y-auto");
+      const panel = screen.getByTestId("call-side-panel");
+      expect(panel.className).not.toContain("overflow-y-auto");
+      expect(panel.className).not.toContain("max-h-full");
+      const footer = within(profile()).getByTestId("profile-card-footer");
+      expect(footer.className).toContain("sticky");
+      expect(footer.className).toContain("bottom-0");
+      expect(
+        within(footer).getByRole("button", { name: "That's me" }),
+      ).toBeDefined();
+      const captions = screen.getByRole("log", { name: "Call captions" });
+      const startOver = screen.getByRole("button", { name: "Start over" });
+      expect(precedes(captions, startOver)).toBe(true);
+      expect(precedes(screen.getByText(/^That's everything/), startOver)).toBe(
+        true,
+      );
+    });
+
+    it("keeps What Otto has heard so far a step smaller than Is this you?", async () => {
+      render(<OnboardingPage />);
+      await liveCall();
+
+      const title = within(profile()).getByText("What Otto has heard so far");
+      expect(title.className).toContain("text-caption");
+    });
+
     it("shows no panel on the ending of a call that heard nothing", async () => {
       callStates[CALL_ID] = [
         callRecord({
@@ -4511,6 +4551,15 @@ describe("onboarding interview by voice: the call's progress", () => {
       expect(
         within(profile()).queryByRole("button", { name: "Add your customers" }),
       ).toBeNull();
+      // That's me is held at the bottom of the window as the card runs on.
+      const footer = within(profile()).getByTestId("profile-card-footer");
+      expect(footer.className).toContain("sticky");
+      expect(
+        within(footer).getByRole("button", { name: "That's me" }),
+      ).toBeDefined();
+      expect(within(profile()).getByText("Is this you?").className).toContain(
+        "text-body",
+      );
       expect(screen.getAllByRole("button", { name: "That's me" })).toHaveLength(
         1,
       );
