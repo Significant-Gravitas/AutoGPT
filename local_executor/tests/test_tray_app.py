@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1942,6 +1943,29 @@ def test_a_daemon_that_gives_no_answer_is_left_running(
     says.close("stopped")
 
 
+def _asked_with_no_word_in_the_time(desk: _Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the program ask its daemon, the daemon take the ask and say
+    nothing, and the program's wait for a word run out.
+
+    Over by the program's own clock, which is moved on once the daemon
+    has the ask and not before. With the time for an answer itself cut to
+    a twentieth of a second, a daemon whose thread was held up for that
+    long never took the ask: the program took it back unread, and the test
+    failed before it came to what it is about."""
+    moved_on = [0.0]
+    clock = SimpleNamespace(
+        time=lambda: time.time() + moved_on[0], monotonic=time.monotonic, sleep=time.sleep
+    )
+    monkeypatch.setattr(app, "time", clock)
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    desk.programs.if_idle = "says nothing"
+
+    desk.tray.tick()
+    _until(lambda: desk.programs.asked_if_idle, "the daemon took the ask")
+    moved_on[0] = local_state.ANSWER_SECONDS + 60
+    desk.settled()
+
+
 def test_a_daemon_that_stops_after_the_program_stopped_waiting_is_started_again(
     desk: _Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1949,15 +1973,11 @@ def test_a_daemon_that_stops_after_the_program_stopped_waiting_is_started_again(
     written, or a stop that takes long. If it then stops for that ask, by
     its own last word, it stopped for an update that didn't go in, and
     nothing has taken its place."""
-    monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
     installed = _with_updates(desk)
     daemon = desk.begin()
     says = _daemon_says(desk)
-    desk.programs.if_idle = "says nothing"
 
-    desk.tray.tick()
-    desk.settled()
+    _asked_with_no_word_in_the_time(desk, monkeypatch)
     assert installed.handed_over == [] and daemon.returncode is None
     [ask] = desk.programs.asked_if_idle
 
@@ -1982,15 +2002,11 @@ def test_a_daemon_that_ends_for_another_reason_after_the_wait_is_not_started_aga
     another copy had taken connected again, and took it back. Whether a
     daemon is started again after it ended for another reason is the
     supervisor's rule, as at any other time."""
-    monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
     installed = _with_updates(desk)
     daemon = desk.begin()
     says = _daemon_says(desk)
-    desk.programs.if_idle = "says nothing"
 
-    desk.tray.tick()
-    desk.settled()
+    _asked_with_no_word_in_the_time(desk, monkeypatch)
     assert len(desk.programs.asked_if_idle) == 1 and daemon.returncode is None
 
     says.close("replaced")
@@ -2087,15 +2103,11 @@ def test_a_yes_nobody_waits_for_starts_the_daemon_again_with_or_without_its_last
     """The other side of the same end: the program gave up on the ask, and
     the daemon then stops for it. With no last word either, it is still a
     daemon that stopped for an update that didn't go in."""
-    monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
     installed = _with_updates(desk)
     daemon = desk.begin()
     _daemon_says(desk)
-    desk.programs.if_idle = "says nothing"
 
-    desk.tray.tick()
-    desk.settled()
+    _asked_with_no_word_in_the_time(desk, monkeypatch)
     assert installed.handed_over == [] and daemon.returncode is None
 
     daemon.exit(supervise.IDLE_STOP)
@@ -2216,6 +2228,59 @@ def test_only_a_daemon_that_has_said_which_run_it_is_is_asked(
     says = _daemon_says(desk)
     assert desk.tray.keeper.stop_if_idle(300.0) is True
     assert asked == [(desk.where, daemon.pid, says.run, 300.0)]
+
+
+def test_a_daemon_that_ended_just_before_it_was_asked_has_not_said_yes(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The program saw that it keeps a daemon, and the daemon ended for a
+    reason of its own before it could be asked: another copy took its
+    connection, say, which a chat may be using. None to ask was taken for
+    a yes, and the version went in at once, with the look for a connection
+    the program didn't start left out too. The version waits, and what
+    there is then is looked at afresh."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+    ask_it = desk.tray.keeper.stop_if_idle
+
+    def ended_first(quiet: float) -> bool:
+        daemon.exit(0)
+        _until(lambda: not desk.tray.keeper.keeping, "the daemon is kept no more")
+        return ask_it(quiet)
+
+    monkeypatch.setattr(desk.tray.keeper, "stop_if_idle", ended_first)
+    desk.tray.tick()
+    desk.settled()
+
+    assert installed.handed_over == [] and desk.programs.asked_if_idle == []
+    assert not desk.shell.quits and not desk.tray.updates.due(True), "put off"
+    says.close("stopped")
+
+
+def test_no_version_goes_in_by_itself_over_what_began_while_the_tray_looked(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tray reads what is under way and then decides. The first
+    start's sign-in begins on its dialog's thread, and can begin between
+    the two: the version then went in under the sign-in, and whichever of
+    the two ended first said that nothing was under way."""
+    installed = _with_updates(desk)
+    desk.begin()
+    says = _daemon_says(desk)
+    due = desk.tray.updates.due
+
+    def began_meanwhile(idle: bool) -> bool:
+        desk.tray._doing = app.Doing.SIGNING_IN
+        return due(idle)
+
+    monkeypatch.setattr(desk.tray.updates, "due", began_meanwhile)
+    desk.tray.tick()
+
+    assert desk.tray._doing is app.Doing.SIGNING_IN
+    assert installed.handed_over == [] and desk.programs.asked_if_idle == []
+    desk.tray._doing = None
+    says.close("stopped")
 
 
 def _the_other_stops_when_asked(

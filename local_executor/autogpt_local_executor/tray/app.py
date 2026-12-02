@@ -244,9 +244,12 @@ class Keeper:
         with self._asking:
             process, stop = self._process, self._stop
             if process is None or process.poll() is not None:
-                # None to ask. Between two runs of one that is being
-                # started again is not the moment either.
-                return not self.keeping
+                # None to ask, so none that said yes: not between two runs
+                # of one that is being started again, and not one that
+                # ended a moment ago for a reason of its own (another copy
+                # took its connection, say, and may be in use). What there
+                # is then is the caller's to look at afresh.
+                return False
             said = None
             for _unread in range(local_state.REPLACE_TRIES):
                 said = local_state.read(self._where)
@@ -501,6 +504,8 @@ class Tray:
         # Signed out from the menu: the daemon's last word predates that.
         self._signed_out = False
         self._doing: Doing | None = Doing.STARTING
+        # Held to look at what is under way and to say what is now (_begin).
+        self._one_at_a_time = threading.Lock()
         self._ended = False
         # Held while a command is started, and while quitting looks for one.
         self._commands = threading.Lock()
@@ -725,9 +730,9 @@ class Tray:
             if self.updates.due(model.by_itself(facts)):
                 # Nothing is using this computer, by what the daemon last
                 # wrote: it is asked, and the version that waits goes in if
-                # it says the same.
-                self._doing = Doing.WORKING
-                self._in_a_thread(self._update_if_idle)
+                # it says the same. Not where something began since the
+                # facts were read: the version waits for the next look.
+                self._begin(Doing.WORKING, self._update_if_idle)
 
     def _say(self, view: View | None, shown: bool, asking: Asked | None = None) -> None:
         """Keep what the tray shows in the program's own folder: how
@@ -785,9 +790,6 @@ class Tray:
                     question = (model.UPDATE_TITLE, model.UPDATE_TEXT)
             if question is not None and not self._confirm(*question):
                 return
-            if self._doing is not None:
-                # Something else was chosen while the question stood.
-                return
             works: dict[Action, Callable[[], None]] = {
                 Action.UPDATE: functools.partial(self._update, stops_other),
                 Action.SIGN_IN: self._sign_in,
@@ -798,8 +800,25 @@ class Tray:
                 Action.COMPUTER_USE: self._switch_computer_use,
                 Action.START_AT_LOGIN: self._switch_start_at_login,
             }
-            self._doing = _DOING.get(action, Doing.WORKING)
-            self._in_a_thread(works[action])
+            # Not where something else was chosen while the question stood.
+            self._begin(_DOING.get(action, Doing.WORKING), works[action])
+
+    def _begin(self, doing: Doing, work: Callable[[], None]) -> bool:
+        """Start `work` in a thread of its own, as what is under way, and
+        say whether it was started: not while something else is.
+
+        Looked at and said in one step. The menu and the version that goes
+        in by itself are the drawing thread's, and the first start's
+        sign-in is its dialog's thread's: each looked first and said
+        afterwards, so two could start, a sign-in and an update that ends
+        the program under it, and the first to finish said that nothing
+        was under way."""
+        with self._one_at_a_time:
+            if self._doing is not None:
+                return False
+            self._doing = doing
+        self._in_a_thread(work)
+        return True
 
     def _in_a_thread(self, work: Callable[[], None]) -> None:
         def run() -> None:

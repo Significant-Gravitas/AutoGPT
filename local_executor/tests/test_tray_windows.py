@@ -8,7 +8,9 @@ and the job that ends the daemon with the tray program."""
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
+import os
 import struct
 import subprocess
 import sys
@@ -808,6 +810,25 @@ def test_the_plain_dialog_says_which_button_is_which(monkeypatch: pytest.MonkeyP
     assert how & windows._MB_TOPMOST and how & windows._MB_SETFOREGROUND, "in front of the rest"
 
 
+@pytest.mark.parametrize("buttons", [("Sign in", "Not now"), ("OK",)])
+def test_a_message_box_windows_could_not_show_is_no_button_chosen(
+    monkeypatch: pytest.MonkeyPatch, buttons: tuple[str, ...]
+) -> None:
+    """Windows answers 0 where it showed none. Taken for the second
+    button, a first start's dialog that never opened passed for one that
+    was read and closed, and nothing was written of it."""
+
+    class User32:
+        def MessageBoxW(self, _window: Any, _text: str, _title: str, _how: int) -> int:  # noqa: N802
+            return 0
+
+    monkeypatch.setattr(windows, "_libraries", lambda: (User32(), None))
+    asked = dataclasses.replace(_asked(), buttons=buttons)
+
+    with pytest.raises(OSError, match="showed no message box"):
+        WindowsShell()._plain_dialog(asked)
+
+
 def test_the_task_dialogs_call_is_described_as_it_is_made(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -877,6 +898,32 @@ def test_the_task_dialogs_call_is_described_as_it_is_made(
     assert put_in_front == [("placed", 7, -1, 0, 0, 0, 0, 0x1 | 0x2), ("to the front", 7)]
 
 
+def _dialog_of_this_process(title: str) -> int | None:
+    """The dialog titled `title` that this process is showing, if it is.
+    Asked of Windows by its title alone, any program's dialog of that name
+    was found: on a desktop where the app itself runs, the test pressed a
+    button of the app's dialog, and waited for its own until its time ran
+    out."""
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32")
+    found: list[int] = []
+
+    def look(window: int, _unused: int) -> bool:
+        owner = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
+        kind, text = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(ctypes.c_void_p(window), kind, 256)
+        user32.GetWindowTextW(ctypes.c_void_p(window), text, 256)
+        if (int(owner.value), kind.value, text.value) == (os.getpid(), "#32770", title):
+            found.append(window)
+        return True
+
+    each = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)  # type: ignore[attr-defined]
+    user32.EnumWindows(each(look), None)
+    return found[0] if found else None
+
+
 @on_windows
 def test_the_task_dialog_is_called_with_the_arguments_it_takes(
     monkeypatch: pytest.MonkeyPatch,
@@ -896,14 +943,13 @@ def test_the_task_dialog_is_called_with_the_arguments_it_takes(
     thread = threading.Thread(target=lambda: answer.append(shell.ask(asked)), daemon=True)
     thread.start()
     user32 = ctypes.WinDLL("user32")
-    user32.FindWindowW.restype = ctypes.c_void_p
     give_up = time.monotonic() + 60
     # Pressed until the dialog has closed: a press that arrives while the
     # dialog is still being put together is not taken.
     user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
     topmost: list[bool] = []
     while thread.is_alive() and time.monotonic() < give_up:
-        window = user32.FindWindowW("#32770", asked.title)
+        window = _dialog_of_this_process(asked.title)
         if window is not None:
             # GWL_EXSTYLE, and WS_EX_TOPMOST in it: above the other windows.
             topmost.append(bool(user32.GetWindowLongW(ctypes.c_void_p(window), -20) & 0x8))

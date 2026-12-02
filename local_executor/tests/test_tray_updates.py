@@ -720,6 +720,23 @@ def test_a_start_where_velopack_cant_say_what_was_fetched_goes_on(
     assert "Could not look at what was fetched: packages: access denied" in caplog.text
 
 
+def test_a_start_after_the_updater_where_what_was_fetched_cant_be_read_doesnt_say_updated(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The updater starts the app again whether or not the version went
+    in. Where Velopack can't say what still waits, which of the two it was
+    is not known: the log, which is where a person looks for why an update
+    failed, said "Updated" with the version that was there before."""
+    caplog.set_level(logging.INFO)
+    source = _Source("0.12.1")
+    source.fetched = lambda: (_ for _ in ()).throw(OSError("packages: access denied"))  # type: ignore[method-assign]
+
+    assert _updates(source).begin(ARGUMENTS, restarted=True) is False
+
+    assert "Could not look at what was fetched: packages: access denied" in caplog.text
+    assert "Updated" not in caplog.text
+
+
 # ── Velopack's package, as it is called ──────────────────────────────────────
 
 

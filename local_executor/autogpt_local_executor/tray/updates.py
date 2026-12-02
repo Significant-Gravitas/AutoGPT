@@ -251,9 +251,15 @@ class Updates:
         (`daemon_runs`), which something else started, since this program
         has started none yet: a chat may be using the computer through it.
         The version waits as any other does."""
-        waiting = self._accepted(self._safely(self._source.fetched, "look at what was fetched"))
+        try:
+            fetched = self._source.fetched()
+        except Exception as exc:
+            # Whether a version went in is then not known, and not said.
+            logger.warning("Could not look at what was fetched: %s", exc)
+            return False
+        waiting = self._accepted(fetched)
         if waiting is None:
-            if restarted:
+            if restarted and fetched is None:
                 logger.info("Updated: this is version %s", self.version)
             return False
         self.ready = waiting

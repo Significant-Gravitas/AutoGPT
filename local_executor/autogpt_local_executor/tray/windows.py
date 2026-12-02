@@ -534,16 +534,25 @@ class WindowsShell:
 
     def _plain_dialog(self, asked: Asked) -> str | None:
         """The same in a message box, whose buttons are Windows' own: Yes
-        for the first of two, and OK for an only one."""
+        for the first of two, and OK for an only one.
+
+        OSError where Windows showed none (it answers 0): that is no
+        button a person chose, and taken for the second one, a dialog
+        that never opened passed for one that was read and closed."""
         user32, _shell32 = _libraries()
         text = f"{asked.heading}\n\n{asked.text}"
         in_front = _MB_INFORMATION | _MB_SETFOREGROUND | _MB_TOPMOST
-        if len(asked.buttons) < 2:
-            user32.MessageBoxW(None, text, asked.title, _MB_OK | in_front)
+        two = len(asked.buttons) >= 2
+        if two:
+            text = f"{text}\n\nYes: {asked.buttons[0]}. No: {asked.buttons[1]}."
+        chosen = user32.MessageBoxW(
+            None, text, asked.title, (_MB_YESNO if two else _MB_OK) | in_front
+        )
+        if not chosen:
+            raise OSError("MessageBoxW showed no message box")
+        if not two:
             return asked.buttons[0] if asked.buttons else None
-        how = _MB_YESNO | in_front
-        text = f"{text}\n\nYes: {asked.buttons[0]}. No: {asked.buttons[1]}."
-        return asked.buttons[0 if user32.MessageBoxW(None, text, asked.title, how) == _IDYES else 1]
+        return asked.buttons[0 if chosen == _IDYES else 1]
 
     def open_folder(self, folder: Path) -> None:
         """Open `folder` in Explorer, by Windows' own copy of it and not
