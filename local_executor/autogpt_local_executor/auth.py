@@ -681,10 +681,12 @@ def _revocation(token: str, token_type_hint: str, client_id: str) -> dict[str, s
 # once either way, and removal doesn't put that off for another process's
 # refresh.
 _END_TURN_SECONDS = 3.0
-# The least time AutoGPT is given to answer before a sign-in's entry is
-# deleted, in its turn, whatever is left of the time for all of them: with
-# none left, the entry was deleted with AutoGPT never asked, and nothing
-# was left on this computer to ask it with.
+# The least time AutoGPT is given to answer about a sign-in, whatever is
+# left of the time for all of them, counted from the moment it is asked:
+# after the wait for the sign-in's turn and the read of the keychain,
+# either of which can have used up what there was. With none left, an
+# entry was deleted with AutoGPT never asked, and nothing was left on this
+# computer to ask it with.
 _ASK_SECONDS_AT_LEAST = 3.0
 
 
@@ -783,10 +785,9 @@ def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str
     not. It is deleted by the look that follows, in the turn
     (end_kept_sign_in says why).
 
-    In the turn, AutoGPT is asked before the entry goes, for
-    _ASK_SECONDS_AT_LEAST where `give_up` is sooner than that."""
-    if in_turn:
-        give_up = max(give_up, time.monotonic() + _ASK_SECONDS_AT_LEAST)
+    AutoGPT is asked before an entry goes, and at once where the turn is
+    another program's: for _ASK_SECONDS_AT_LEAST where `give_up` is sooner
+    than that, counted from once the keychain has been read."""
     try:
         stored = keyring.get_password(kept.service, kept.entry)
     except Exception as exc:
@@ -796,6 +797,7 @@ def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str
         stored = ""
     if stored is None:
         return "none"
+    give_up = max(give_up, time.monotonic() + _ASK_SECONDS_AT_LEAST)
     revoked = False
     try:
         revoked = _ask_to_revoke(kept, stored, give_up)

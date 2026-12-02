@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -638,6 +639,8 @@ class _Keychain:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.held: dict[tuple[str, str], str] = {}
         self.deleted: list[tuple[str, str]] = []
+        # Called as an entry is about to be deleted.
+        self.at_delete: Callable[[], object] = lambda: None
         monkeypatch.setattr(auth.keyring, "get_password", self._get)
         monkeypatch.setattr(auth.keyring, "delete_password", self._delete)
 
@@ -649,6 +652,7 @@ class _Keychain:
         return self.held.get((service, name))
 
     def _delete(self, service: str, name: str) -> None:
+        self.at_delete()
         # Gone before it is said to be: a test that waits for the word and
         # then stores something there would have it taken away again.
         self.held.pop((service, name), None)
@@ -774,29 +778,57 @@ def test_a_kept_sign_in_is_deleted_whether_or_not_autogpt_answered(
 
 
 def test_autogpt_is_asked_before_an_entry_goes_however_little_time_is_left(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, no_lock_files: None
+    monkeypatch: pytest.MonkeyPatch, no_lock_files: None
 ) -> None:
     """With none of removal's time left, the entry was deleted with
     AutoGPT never asked: the sign-in went on being accepted, and nothing
-    was left on this computer to end it with. In its turn, a sign-in is
-    given a few seconds of its own. Without the turn nothing is deleted,
-    so nothing needs asking first."""
+    was left on this computer to end it with. A sign-in is given a few
+    seconds of its own, in its turn and without it, in the first pass and
+    in the look that follows. And the requests come before the delete."""
     keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
     kept = _kept(PREVIEW)
     keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
     was = dict(keychain.held)
+    asked_by_the_delete: list[int] = []
+    keychain.at_delete = lambda: asked_by_the_delete.append(len(autogpt.posted))
 
+    # Without the turn: asked at once all the same, and nothing deleted.
     with _file_lock(_lock_file(kept)):
-        assert auth.end_kept_sign_in(kept, seconds=0.0) == Ended("kept", in_turn=False)
-    assert autogpt.posted == [] and keychain.held == was
-    assert "No time left to ask AutoGPT to end a sign-in" in caplog.text
+        assert auth.end_kept_sign_in(kept, seconds=0.0) == Ended("revoked", in_turn=False)
+    assert len(autogpt.posted) == 2 and keychain.held == was and asked_by_the_delete == []
 
     assert auth.end_kept_sign_in(kept, seconds=0.0) == Ended("revoked", in_turn=True)
-    assert len(autogpt.posted) == 2 and keychain.held == {}
+    assert len(autogpt.posted) == 4 and keychain.held == {}
     # And the look that follows a pass without the turn, the same.
     keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
     assert auth.end_what_was_stored_since(kept, seconds=0.0) == "revoked"
-    assert len(autogpt.posted) == 4 and keychain.held == {}
+    assert len(autogpt.posted) == 6 and keychain.held == {}
+    assert asked_by_the_delete == [4, 6], "an entry went before both of its tokens were sent"
+
+
+def test_a_keychain_that_is_slow_to_read_takes_none_of_the_time_to_ask(
+    monkeypatch: pytest.MonkeyPatch, no_lock_files: None
+) -> None:
+    """The least time to ask was counted from before the keychain was
+    read: a read that took longer left none, and the entry was deleted
+    with AutoGPT never asked."""
+    monkeypatch.setattr(auth, "_ASK_SECONDS_AT_LEAST", 2.0)
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    kept = _kept(PREVIEW)
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    now = [1000.0]
+
+    def slow(service: str, name: str) -> str | None:
+        now[0] += 60.0
+        return keychain._get(service, name)
+
+    monkeypatch.setattr(auth.keyring, "get_password", slow)
+    # The clock the deadline goes by, moved on by the read alone. (Waits
+    # on threads and events are real, and short.)
+    monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+
+    assert auth.end_kept_sign_in(kept, seconds=0.0) == Ended("revoked", in_turn=True)
+    assert len(autogpt.posted) == 2 and keychain.held == {}
 
 
 @pytest.mark.parametrize("fails", ["access_token", "refresh_token"])

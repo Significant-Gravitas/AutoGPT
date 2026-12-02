@@ -317,9 +317,11 @@ released and unchanged. What that means for trust:
   asks the address to revoke it, within 25 seconds for all of them, and
   deletes the keychain's entry whether or not an answer came. So removal
   tries to end the sign-in at AutoGPT, and can't promise it: with no
-  network, or an address that does not answer, only this computer's copy
-  is gone, AutoGPT goes on accepting that sign-in until it runs out, and
-  `tray.log` says which it was. Each address has an equal share of the
+  network, or an address that does not answer, this computer's copy is
+  gone and AutoGPT may go on accepting that sign-in until it runs out.
+  `tray.log` says what removal saw, an answer or none, which is not the
+  same as what AutoGPT did: a request can have been taken with its answer
+  lost on the way. Each address has an equal share of the
   time, so that one that does not answer takes none of the others', and a
   sign-in is always asked about for a few seconds before its entry goes.
   Each of the two tokens is sent by itself, so that one request that
