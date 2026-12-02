@@ -178,6 +178,17 @@ describe("guideProblems", () => {
     ]);
   });
 
+  it("reads single quotes and spaces around the equals sign", () => {
+    expect(
+      check(
+        "```tsx\n<Badge variant='ghost' size = \"huge\" />\n<Badge variant = 'info' size='tiny' />\n```\n",
+      ),
+    ).toEqual([
+      'atoms/Badge/Badge.md: Badge has no variant="ghost"',
+      'atoms/Badge/Badge.md: Badge has no size="huge"',
+    ]);
+  });
+
   it("checks another component's options against that component", () => {
     expect(
       check('```tsx\n<Button variant="primary">Go</Button>\n```\n'),
