@@ -16,7 +16,12 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { withCalendarDates } from "../../modals/RunAgentInputs/helpers";
+import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  readFormValues,
+  withCalendarDates,
+} from "../../modals/RunAgentInputs/helpers";
 import {
   mergePresetInputs,
   splitPresetInputs,
@@ -129,10 +134,32 @@ export function useSelectedTemplateView({
     },
   });
 
+  // The inputs to store or send, read as `readFormValues` reads a form's;
+  // null, once the user is asked for it, if a required number was left
+  // empty. `mergedOver` is what they are merged over, if anything.
+  function readInputs(mergedOver?: Record<string, unknown>) {
+    const missing = [
+      ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+    ];
+    if (missing.length > 0) {
+      toast(missingInputsToast(missing));
+      return null;
+    }
+    return mergePresetInputs({
+      inputs: readFormValues(inputSchema, inputs, mergedOver),
+      // A trigger's config is sent whole, under its mask key, so nothing of
+      // the stored config is merged back into it.
+      triggerConfig: readFormValues(triggerConfigSchema, triggerConfig),
+      maskKey,
+    });
+  }
+
   function handleSaveChanges() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    const storedInputs = readInputs();
+    if (!storedInputs) return;
 
     const updateData: LibraryAgentPresetUpdatable = {};
     if (name !== (query.data.name || "")) {
@@ -164,7 +191,12 @@ export function useSelectedTemplateView({
   function handleStartTask() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    // The backend merges what a task is started with over what the template
+    // stores, so an emptied input it stores must be sent to clear it.
+    const storedInputs = readInputs(
+      splitPresetInputs(query.data.inputs).inputs,
+    );
+    if (!storedInputs) return;
 
     const inputsChanged =
       JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
