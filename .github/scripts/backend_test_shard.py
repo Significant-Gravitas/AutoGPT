@@ -34,7 +34,7 @@ SHARD_E2E_FLAGS = {
 # database manager calls with a fake (backend/copilot/database_manager_fixtures.py);
 # this is the backstop for a call that slips past it, so it fails after a few
 # tries instead of retrying until the job's time limit.
-SHARDS_WITHOUT_DATABASE_MANAGER = {"copilot-sdk", "remainder"}  # TEMP diagnostic
+SHARDS_WITHOUT_DATABASE_MANAGER = {"copilot-sdk"}
 
 
 def _is_within(path: str, parent: str) -> bool:

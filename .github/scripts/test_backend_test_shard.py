@@ -139,7 +139,7 @@ class BackendShardTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     os.environ.get("PYRO_CLIENT_COMM_RETRY"),
-                    "3" if shard in ("copilot-sdk", "remainder") else None,
+                    "3" if shard == "copilot-sdk" else None,
                 )
                 run.assert_called_once_with(
                     ["poetry", "run", "pytest", *shard_args(shard), "-q"], check=False
