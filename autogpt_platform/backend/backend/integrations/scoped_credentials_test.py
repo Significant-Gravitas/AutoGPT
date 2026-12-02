@@ -4,9 +4,11 @@ These lock the in-function authz rules — the store must not trust
 callers to have verified team membership before handing out secrets.
 """
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from prisma.models import OrgMember
 
 from backend.integrations import scoped_credentials
 
@@ -171,3 +173,87 @@ async def test_delete_allowed_for_org_admin(mock_prisma):
         "cred-1", user_id=USER_ID, organization_id=ORG_ID, is_org_admin=True
     )
     mock_prisma.integrationcredential.update.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [
+        pytest.param({}, id="plain-member"),
+        pytest.param({"isOwner": True}, id="owner"),
+        pytest.param({"isAdmin": True}, id="admin"),
+        pytest.param(
+            {"isOwner": True, "isBillingManager": True}, id="owner-and-billing"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_org_cred_allowed_for_role_covering_resources(mock_prisma, roles):
+    mock_prisma.integrationcredential.find_unique = AsyncMock(
+        return_value=_cred(owner_type="ORG", owner_id=ORG_ID, created_by=OTHER_USER)
+    )
+    mock_prisma.orgmember.find_unique = AsyncMock(return_value=_org_member(**roles))
+
+    result = await scoped_credentials.get_credential_by_id(
+        "cred-1", user_id=USER_ID, organization_id=ORG_ID
+    )
+
+    assert result is not None
+    assert result["scope"] == "ORG"
+    mock_prisma.orgmember.find_unique.assert_awaited_once_with(
+        where={"orgId_userId": {"orgId": ORG_ID, "userId": USER_ID}}
+    )
+
+
+@pytest.mark.parametrize(
+    "membership",
+    [
+        pytest.param(
+            lambda: _org_member(isBillingManager=True), id="billing-manager-only"
+        ),
+        pytest.param(
+            lambda: _org_member(status="SUSPENDED"), id="membership-suspended"
+        ),
+        pytest.param(lambda: None, id="not-a-member"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_org_cred_denied_without_a_role_covering_resources(
+    mock_prisma, membership
+):
+    """An org role covering only billing covers the org's spend, not its
+    secrets, so it must not resolve an ORG credential — with ``decrypt``, hand
+    over the payload."""
+    mock_prisma.integrationcredential.find_unique = AsyncMock(
+        return_value=_cred(owner_type="ORG", owner_id=ORG_ID, created_by=OTHER_USER)
+    )
+    mock_prisma.orgmember.find_unique = AsyncMock(return_value=membership())
+
+    result = await scoped_credentials.get_credential_by_id(
+        "cred-1", user_id=USER_ID, organization_id=ORG_ID, decrypt=True
+    )
+
+    assert result is None
+
+
+def _org_member(**roles) -> OrgMember:
+    """An ACTIVE org membership with no role flags, unless *roles* sets some.
+
+    Real booleans, not a mock: every attribute of a ``MagicMock`` is truthy, so
+    a mocked membership passes any role check put to it.
+    """
+    now = datetime.now(timezone.utc)
+    return OrgMember.model_validate(
+        {
+            "id": "orgmember-1",
+            "createdAt": now,
+            "updatedAt": now,
+            "orgId": ORG_ID,
+            "userId": USER_ID,
+            "isOwner": False,
+            "isAdmin": False,
+            "isBillingManager": False,
+            "status": "ACTIVE",
+            "joinedAt": now,
+            **roles,
+        }
+    )
