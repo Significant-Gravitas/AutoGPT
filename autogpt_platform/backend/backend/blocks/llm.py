@@ -126,6 +126,16 @@ _SPEND_BURNED_MIN_IN_FLIGHT_SECONDS = 30
 # a 30s floor would rule out every retry.
 LLM_MIN_ATTEMPT_SECONDS = 30
 
+# A prompt stays this far below a model's max_input_tokens (OpenAI's 272K
+# long-context price step). Our estimate (a stand-in tokenizer, our own
+# message framing, tool schemas as JSON) can fall a few percent short of
+# what the provider counts and bills.
+INPUT_LIMIT_MARGIN = 0.03
+
+# The fewest reply tokens a call is sent with; OpenAI's Responses API
+# refuses a max_output_tokens below 16.
+MIN_OUTPUT_TOKENS = 16
+
 # One clock for the retry deadline and timeout classification; tests patch it.
 _now = time.monotonic
 
@@ -485,13 +495,23 @@ async def _llm_call(
         )
     api_key = credentials.api_key.get_secret_value() if credentials else ""
 
+    # The largest prompt this call may send: under the model's input price
+    # step, with a margin, and leaving room for a reply in the window.
+    input_limit = context_window - MIN_OUTPUT_TOKENS
+    if llm_model.max_input_tokens is not None:
+        input_limit = min(
+            input_limit, int(llm_model.max_input_tokens * (1 - INPUT_LIMIT_MARGIN))
+        )
+    # Tool schemas are billed as input too.
+    tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
+
     if compress_prompt_to_fit:
         # Pass the model so compaction measures in the same corrected token
         # space as the max_tokens sizing below — or Claude-5 prompts pass
         # compaction on raw counts and overflow at serve time.
         result = await compress_context(
             messages=prompt,
-            target_tokens=llm_model.context_window // 2,
+            target_tokens=max(min(context_window // 2, input_limit - tool_tokens), 1),
             model=llm_model.value,
             client=None,  # Truncation-only, no LLM summarization
             reserve=0,  # Caller handles response token budget separately
@@ -517,18 +537,17 @@ async def _llm_call(
                 )
 
     # Calculate available tokens based on context window and input length
-    estimated_input_tokens = estimate_token_count(prompt, model=llm_model.value)
-    if tools:
-        # Tool schemas are billed as input too.
-        estimated_input_tokens += estimate_token_count_str(tools, model=llm_model.value)
-    if estimated_input_tokens >= context_window:
-        # Nothing is left for the reply. Some windows sit below the
-        # provider's own, where a longer prompt bills at a higher rate
-        # than the catalog's (OpenAI above 272K), so it is never sent.
+    estimated_input_tokens = (
+        estimate_token_count(prompt, model=llm_model.value) + tool_tokens
+    )
+    if estimated_input_tokens > input_limit:
+        # Past the price step the provider bills more than the model's
+        # credits, and past the window there is no room for a reply, so the
+        # prompt is never sent.
         raise PromptOverWindowError(
             llm_model.metadata.display_name,
             estimated_input_tokens,
-            context_window,
+            input_limit,
             compressed=compress_prompt_to_fit,
         )
     model_max_output = llm_model.max_output_tokens or int(2**15)

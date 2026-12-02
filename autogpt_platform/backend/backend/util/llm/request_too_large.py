@@ -45,26 +45,27 @@ class RequestTooLargeError(ValueError):
 
 
 class PromptOverWindowError(RequestTooLargeError):
-    """A prompt that fills the model's context window in the catalog, so it
-    is never sent. That window can sit below the provider's own, so the
-    sentence names the model rather than blaming the provider."""
+    """A prompt over the most a block sends to the model in one call, so it
+    is never sent. That limit can sit below the provider's own window (where
+    the provider's price for longer prompts rises), so the sentence names
+    the model rather than blaming the provider."""
 
     def __init__(
-        self, model_name: str, prompt_tokens: int, window: int, *, compressed: bool
+        self, model_name: str, prompt_tokens: int, limit: int, *, compressed: bool
     ) -> None:
         if compressed:
             message = (
                 f"This prompt is longer than {model_name} takes in one call, "
-                f"even after compression. It was still about {prompt_tokens:,} "
-                f"tokens; the limit is {window:,}. Shorten the input, or choose "
-                "a model with a higher limit."
+                f"even after it was shortened to fit. It was still about "
+                f"{prompt_tokens:,} tokens; the limit is {limit:,}. Shorten the "
+                "input, or choose a model with a higher limit."
             )
         else:
             message = (
                 f"This prompt is longer than {model_name} takes in one call. It "
-                f"was about {prompt_tokens:,} tokens; the limit is {window:,}. "
-                "Turn on prompt compression, shorten the input, or choose a "
-                "model with a higher limit."
+                f"was about {prompt_tokens:,} tokens; the limit is {limit:,}. "
+                "Shorten the input, turn on the block's prompt compression or "
+                "auto-compaction setting, or choose a model with a higher limit."
             )
         ValueError.__init__(self, message)
 

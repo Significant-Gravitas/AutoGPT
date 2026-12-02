@@ -22,7 +22,7 @@ from backend.blocks.llm import (
 from backend.data.block_cost_config import BLOCK_COSTS, MODEL_COST, TOKEN_COST
 from backend.data.llm_registry import llm_models
 from backend.data.llm_registry.catalog import get_catalog
-from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION
+from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION, CatalogModel
 from backend.data.llm_registry.llm_models import retired_model_fallback
 
 CATALOG = get_catalog()
@@ -339,20 +339,33 @@ def test_deepseek_chat_display_rate_tracks_openrouter():
         ("gpt-5.6-terra", (375.0, 2250.0), (4.0, 18.0)),
     ],
 )
-def test_gpt5_6_windows_stop_where_their_rate_bills_below_cost(
+def test_gpt5_6_prompts_stop_where_their_rate_bills_below_cost(
     slug, credits, long_context_usd
 ):
     """OpenAI bills a GPT-5.6 Sol or Terra prompt over 272K input tokens at
     its long-context rate (pricing page, read 2026-12-02), above the
-    catalog's input credits, so the window stops at 272K. The credits
-    themselves stay as they are."""
+    catalog's input credits, so the blocks send at most 272K. The window
+    and the credits themselves stay as they are."""
     model = LLMModel(slug)
     rate = TOKEN_COST[model]
     assert (rate.input, rate.output) == credits
     assert rate.input < long_context_usd[0] * 100
-    entry = next(m for m in CATALOG.models if m.slug == slug)
-    assert entry.context_window == 272000
-    assert model.context_window == 272000
+    assert model.max_input_tokens == 272000
+    assert model.context_window == 1050000
+
+
+def test_input_price_step_leaves_otto_compaction_alone():
+    """Otto's routes bill what the provider reports, so its history
+    compaction still works from the real 1.05M window."""
+    from backend.util.prompt import get_compression_target
+
+    assert get_compression_target("gpt-5.6-terra") == 1050000 - 60000
+
+
+def test_max_input_tokens_cannot_exceed_the_window():
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-terra")
+    with pytest.raises(ValueError, match="max_input_tokens"):
+        CatalogModel.model_validate(entry.model_dump() | {"context_window": 200000})
 
 
 # OpenAI models whose list price has no long-context step (developers.openai
@@ -383,17 +396,17 @@ _OPENAI_FLAT_PRICED_OVER_272K = {
 _OPENAI_LONG_CONTEXT_COVERED = {"gpt-5.6-luna"}
 
 
-def test_openai_windows_stop_at_the_272k_price_step():
+def test_openai_prompts_stop_at_the_272k_price_step():
     """A direct OpenAI model bills our credits at its up-to-272K rate, so a
-    window past 272K would bill longer prompts below what OpenAI charges.
-    A new long-window model goes on an allowlist only when OpenAI's
-    pricing page shows no long-context rate for it, or its credits cover
-    that rate."""
+    block sending a prompt past 272K would bill it below what OpenAI
+    charges. A long-window model needs max_input_tokens at 272K, or goes on
+    an allowlist only when OpenAI's pricing page shows no long-context rate
+    for it, or its credits cover that rate."""
     over = sorted(
         m.slug
         for m in CATALOG.models
         if m.provider == "openai"
-        and m.context_window > 272000
+        and (m.max_input_tokens or m.context_window) > 272000
         and m.slug not in _OPENAI_FLAT_PRICED_OVER_272K
         and m.slug not in _OPENAI_LONG_CONTEXT_COVERED
     )
@@ -501,7 +514,8 @@ def test_gpt6_astra_bills_at_authored_rates():
     assert MODEL_METADATA[astra].max_output_tokens == 128000
     astra_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-astra")
     assert astra_entry.price_tier == 3
-    assert astra_entry.context_window == 272000
+    assert astra_entry.context_window == 1050000
+    assert astra_entry.max_input_tokens == 272000
 
 
 def test_gpt6_2_astra_bills_at_authored_rates():
@@ -538,7 +552,8 @@ def test_gpt6_sol_bills_at_authored_rates():
     assert MODEL_METADATA[sol].max_output_tokens == 128000
     sol_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-sol")
     assert sol_entry.price_tier == 2
-    assert sol_entry.context_window == 272000
+    assert sol_entry.context_window == 1050000
+    assert sol_entry.max_input_tokens == 272000
 
 
 def test_gpt6_1_sol_bills_at_authored_rates():
@@ -556,7 +571,8 @@ def test_gpt6_1_sol_bills_at_authored_rates():
     assert MODEL_METADATA[sol].max_output_tokens == 128000
     sol_entry = next(m for m in CATALOG.models if m.slug == "gpt-6.1-sol")
     assert sol_entry.price_tier == 2
-    assert sol_entry.context_window == 272000
+    assert sol_entry.context_window == 1050000
+    assert sol_entry.max_input_tokens == 272000
 
 
 def test_gpt6_2_sol_bills_at_authored_rates():
@@ -593,7 +609,8 @@ def test_gpt6_1_terra_bills_at_authored_rates():
     assert MODEL_METADATA[terra].max_output_tokens == 128000
     terra_entry = next(m for m in CATALOG.models if m.slug == "gpt-6.1-terra")
     assert terra_entry.price_tier == 2
-    assert terra_entry.context_window == 272000
+    assert terra_entry.context_window == 1050000
+    assert terra_entry.max_input_tokens == 272000
 
 
 def test_gpt6_luna_bills_at_authored_rates():
@@ -611,7 +628,8 @@ def test_gpt6_luna_bills_at_authored_rates():
     assert MODEL_METADATA[luna].max_output_tokens == 128000
     luna_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-luna")
     assert luna_entry.price_tier == 1
-    assert luna_entry.context_window == 272000
+    assert luna_entry.context_window == 1050000
+    assert luna_entry.max_input_tokens == 272000
 
 
 def test_claude_fable_5_1_bills_at_authored_rates():

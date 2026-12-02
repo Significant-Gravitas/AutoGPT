@@ -2124,10 +2124,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-6 Astra",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $20/$75 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $20/$75,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 # $10/1M in, $50/1M out — OpenAI list price at launch,
                 # credited at the catalog's standard usd_per_1m x 150
@@ -2148,10 +2148,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-6 Sol",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $4/$15 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $4/$15,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 # $2/1M in, $10/1M out — the cost-efficient high-end tier
                 # below flagship Astra, live OpenRouter rate as of
@@ -2169,10 +2169,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-6.1 Sol",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $4/$15 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $4/$15,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 # $2/1M in, $10/1M out — same list price as gpt-6-sol,
                 # live OpenRouter rate as of 2026-09-30. Tier 2 like
@@ -2212,10 +2212,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-6.1 Terra",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $2/$7.50 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $2/$7.50,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 # $1/1M in, $5/1M out, $0.05/1M cache read -- live
                 # OpenRouter rate as of 2026-10-27. Mid tier between
@@ -2254,10 +2254,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-6 Luna",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $0.20/$0.75 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $0.20/$0.75,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 # $0.10/1M in, $0.50/1M out — the fast, cheapest GPT-6
                 # tier, live OpenRouter rate as of 2026-09-22.
@@ -2277,10 +2277,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-5.6 Sol",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $10/$45 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $10/$45,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -2294,10 +2294,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-5.6 Terra",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $4/$18 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $4/$18,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 price_tier=2,
                 is_recommended=True,
@@ -2326,10 +2326,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-5.5",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $10/$45 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $10/$45,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -2343,10 +2343,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-5.5 Pro",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $60/$270 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $60/$270,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -2360,10 +2360,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-5.4",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $5/$22.50 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $5/$22.50,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -2405,10 +2405,10 @@ def _build_catalog() -> CatalogPayload:
                 display_name="GPT-5.4 Pro",
                 provider="openai",
                 creator="openai",
-                # Capped at the 272K base-price tier: OpenAI bills prompts
-                # above 272K at $60/$270 and the catalog has no tiered
-                # billing, so a larger window would under-bill.
-                context_window=272000,
+                context_window=1050000,
+                # OpenAI bills prompts above 272K input tokens at $60/$270,
+                # above these credits, so the blocks stop there.
+                max_input_tokens=272000,
                 max_output_tokens=128000,
                 price_tier=3,
                 cost=CatalogModelCost(
