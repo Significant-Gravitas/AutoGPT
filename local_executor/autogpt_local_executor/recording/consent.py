@@ -27,9 +27,10 @@ import json
 import logging
 import secrets
 import subprocess
-import sys
 import time
 from hashlib import sha256
+
+from .. import packaged
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +41,12 @@ CONSENT_TOKEN_TTL_SECONDS: float = 300.0
 # How long the dialog waits for an answer; one left unanswered counts as no.
 CONSENT_PROMPT_TIMEOUT_SECONDS: float = 300.0
 
-# The dialog, run as `python -I -c` in a process of its own, with its title
-# and message as arguments. Tk has to own the main thread on macOS, and the
-# shim asks from a worker thread (asyncio.to_thread), where starting Tk
-# aborts the whole process. It imports only tkinter, so it runs from any
-# install, and it prints its answer.
+# The dialog, run in a process of its own (packaged.script_command: `python
+# -I -c`, or the packaged shim's own helper), with its title and message as
+# arguments. Tk has to own the main thread on macOS, and the shim asks from
+# a worker thread (asyncio.to_thread), where starting Tk aborts the whole
+# process. It imports only tkinter, so it runs from any install, and it
+# prints its answer.
 _DIALOG_SCRIPT = """\
 import sys
 import tkinter as tk
@@ -194,8 +196,8 @@ def request_user_consent(
     The dialog runs in a process of its own (_DIALOG_SCRIPT), whose main
     thread can own Tk, and only its printed "approved", with exit code 0,
     mints a token. Returns ``None`` when the prompt is declined, can't be
-    shown (no display, no tkinter, a packaged build whose executable isn't
-    Python), or goes unanswered for CONSENT_PROMPT_TIMEOUT_SECONDS. A headless
+    shown (no display, no tkinter), or goes unanswered for
+    CONSENT_PROMPT_TIMEOUT_SECONDS. A headless
     shim therefore fails closed instead of silently authorizing a recording.
     """
     # A co-pilot recording sends each step as it is captured (RECORDING_STEP),
@@ -220,10 +222,7 @@ def request_user_consent(
             "AutoGPT to your authenticated browser for review."
         )
     argv = [
-        sys.executable,
-        "-I",  # no PYTHON* settings, user site, or working folder on its path
-        "-c",
-        _DIALOG_SCRIPT,
+        *packaged.script_command("consent-dialog"),
         "Allow AutoGPT workflow recording?",
         f"AutoGPT wants to start a {mode} recording.\n\n{detail}",
     ]

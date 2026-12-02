@@ -19,6 +19,7 @@ worse than saying nothing, because the user plans around it.
 import logging
 import re
 import time
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -34,8 +35,13 @@ from openai import (
 )
 from pydantic import BaseModel, Field
 
+from backend.copilot.provider_failure_wording import (
+    chatgpt_message,
+    chatgpt_usage_limit_message,
+    codex_message,
+)
 from backend.copilot.rate_limit import UserPaywalledError
-from backend.integrations.codex.http_client import usage_limit_resets_at
+from backend.integrations.codex.http_client import quota_spent, usage_limit_resets_at
 from backend.integrations.codex.transport import (
     CodexCredentialBusyError,
     CodexCredentialIntegrityError,
@@ -73,6 +79,15 @@ class ProviderFailureKind(str, Enum):
 # itself. Everything else needs the user to do something first.
 _RETRYABLE = frozenset({ProviderFailureKind.TRANSIENT})
 
+# What a turn stops on rather than retries.
+STOP_KINDS = frozenset(set(ProviderFailureKind) - _RETRYABLE)
+
+# The person's own state rather than anything wrong on our side, so it logs
+# below error: Sentry's logging integration files every ERROR record as an
+# issue. A spent quota only -- an expired login can also mean our token
+# refresh broke, which someone should see.
+_EXPECTED = frozenset({ProviderFailureKind.USAGE_LIMIT})
+
 # The kinds a reconnect would actually clear.
 _RECONNECTABLE = frozenset(
     {
@@ -106,6 +121,11 @@ class ProviderFailure(BaseModel):
     def reconnect_fixes_it(self) -> bool:
         return self.kind in _RECONNECTABLE
 
+    @property
+    def expected(self) -> bool:
+        """The person's own state, not a fault of ours to look into."""
+        return self.kind in _EXPECTED
+
     def as_part(self) -> dict[str, Any]:
         """The payload carried on the stream, including derived advice.
 
@@ -124,39 +144,6 @@ class ProviderFailure(BaseModel):
         }
 
 
-# Codex failures arrive carrying an internal code as their message
-# ("codex_credential_busy"), which is a log line, not something to show a
-# person. These say the same thing in the user's terms, and say what to do.
-_CODEX_MESSAGES: dict[type[BaseException], str] = {
-    # Deliberately does not say "only one chat at a time". Measured against a
-    # live ChatGPT connection, concurrent chats do NOT contend: three
-    # simultaneous turns all completed in ~8s, and a short turn fired six
-    # seconds into a 42s one answered in 4s, with no busy error in either
-    # case. The five-second timeout is on the *credential* lease, which is
-    # contended when something needs to write the credential -- a token
-    # refresh -- not by ordinary turns sharing it.
-    #
-    # So this is rarer than "you have two chats open", and wording it that
-    # way would send the user to close a chat that is not the problem.
-    CodexCredentialBusyError: (
-        "This ChatGPT connection is briefly unavailable. " "Try again in a moment."
-    ),
-    CodexCredentialIntegrityError: (
-        "This ChatGPT connection can't be used. Reconnect the account in "
-        "Settings, then send this again."
-    ),
-    CodexTransportOverloadedError: (
-        "ChatGPT is busy right now. Try again in a moment."
-    ),
-    CodexInvocationTimeoutError: ("ChatGPT took too long to respond. Try again."),
-}
-
-
-def _humanize(exc: BaseException) -> str | None:
-    """A user-facing sentence for a failure whose own message is a code."""
-    return _CODEX_MESSAGES.get(type(exc))
-
-
 def classify(
     exc: BaseException,
     *,
@@ -171,16 +158,35 @@ def classify(
     code dressed up as a provider failure would send the user to reconnect
     an account that was never broken.
     """
-    kind = _kind_of(exc)
+    kind = _kind_of(exc, auth_provider)
     if kind is None:
         return None
+    resets_at = _representable(_resets_at(exc, auth_provider))
     return ProviderFailure(
         kind=kind,
-        message=message or _humanize(exc) or str(exc) or type(exc).__name__,
+        message=message
+        or _humanize(exc, kind, auth_provider, resets_at)
+        or str(exc)
+        or type(exc).__name__,
         auth_provider=auth_provider,
         credential_id=credential_id,
-        resets_at=_resets_at(exc, auth_provider),
+        resets_at=resets_at,
     )
+
+
+def _humanize(
+    exc: BaseException,
+    kind: ProviderFailureKind,
+    auth_provider: str | None,
+    resets_at: int | None,
+) -> str | None:
+    """A user-facing sentence for a failure whose own message is a code, or
+    a status line and a raw ChatGPT error body."""
+    if auth_provider != "codex":
+        return codex_message(exc)
+    if kind is ProviderFailureKind.USAGE_LIMIT:
+        return chatgpt_usage_limit_message(resets_at)
+    return codex_message(exc) or chatgpt_message(exc)
 
 
 # HTTP status the compat gateway should answer with for each kind, so the
@@ -202,7 +208,9 @@ def status_for(failure: "ProviderFailure") -> int:
     return _STATUS_BY_KIND.get(failure.kind, 502)
 
 
-def _kind_of(exc: BaseException) -> ProviderFailureKind | None:
+def _kind_of(
+    exc: BaseException, auth_provider: str | None
+) -> ProviderFailureKind | None:
     if isinstance(exc, UserPaywalledError):
         return ProviderFailureKind.ENTITLEMENT_REQUIRED
     # Codex runs behind a CLI, so its failures arrive as transport
@@ -224,6 +232,11 @@ def _kind_of(exc: BaseException) -> ProviderFailureKind | None:
     if isinstance(exc, PermissionDeniedError):
         return ProviderFailureKind.POLICY_DENIED
     if isinstance(exc, RateLimitError):
+        # ChatGPT says which 429 it is. Requests arriving too fast clear in
+        # seconds, so only a spent quota is named a limit; the turn stops on
+        # that one, and retries the other.
+        if auth_provider == "codex" and not quota_spent(exc.response.headers, exc.body):
+            return ProviderFailureKind.TRANSIENT
         return ProviderFailureKind.USAGE_LIMIT
     if isinstance(exc, NotFoundError):
         return ProviderFailureKind.MODEL_UNAVAILABLE
@@ -261,9 +274,29 @@ def _resets_at(exc: BaseException, auth_provider: str | None = None) -> int | No
         return None
     try:
         return _to_unix_seconds(str(raw))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
+        # OverflowError: a duration too long for a float is infinite, which
+        # no int (and no date) can hold.
         logger.debug("Unparseable rate-limit reset header: %r", raw)
         return None
+
+
+def _representable(resets_at: int | None) -> int | None:
+    """*resets_at* if a date can hold it, else ``None``.
+
+    A provider can report a time no date can hold, such as epoch milliseconds
+    where seconds belong. Worded, it would raise inside the failure handler;
+    sent on, the browser would count down to a reset tens of thousands of
+    years away. So it is dropped, like any other reset we cannot read.
+    """
+    if resets_at is None:
+        return None
+    try:
+        datetime.fromtimestamp(resets_at, UTC)
+    except (OverflowError, OSError, ValueError):
+        logger.debug("Reset time out of range: %r", resets_at)
+        return None
+    return resets_at
 
 
 def _to_unix_seconds(raw: str) -> int | None:
