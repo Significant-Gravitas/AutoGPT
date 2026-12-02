@@ -1,7 +1,16 @@
+---
+description: Find web pages similar to a given URL with Exa's Find Similar API, which Exa has deprecated.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Similar
 <!-- MANUAL: file_description -->
 Blocks for finding web pages similar to a given URL using Exa's Find Similar API, which Exa has deprecated.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Find Similar
 
