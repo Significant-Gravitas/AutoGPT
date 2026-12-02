@@ -2296,18 +2296,19 @@ def test_the_stand_ins_build_is_given_its_paths_and_not_written_with_them(
     # By the names the command reads them under, spelled out here: given
     # the name of another of the script's constants, the program's whole
     # source became the name of a variable, which Windows refuses.
-    added = {name: value for name, value in environment.items() if name not in os.environ}
-    assert added == {
+    # Whatever this environment already holds, those two among it.
+    given = {
         "AUTOGPT_CHECK_STAND_IN_SOURCE": str(source),
         "AUTOGPT_CHECK_STAND_IN_PROGRAM": str(program),
     }
+    assert {name: environment[name] for name in given} == given
     assert all(
         f"$env:{name})" in check.BUILD_COMMAND or f"$env:{name} " in check.BUILD_COMMAND
-        for name in added
+        for name in given
     )
-    assert {name: value for name, value in environment.items() if name in os.environ} == dict(
-        os.environ
-    )
+    assert {name: value for name, value in environment.items() if name not in given} == {
+        name: value for name, value in os.environ.items() if name not in given
+    }
     # The stand-in's source is still what the script compiles, under its own name.
     assert "class" in check.STAND_IN_PROGRAM and "=" in check.STAND_IN_PROGRAM
     assert check.BUILD_COMMAND == (
