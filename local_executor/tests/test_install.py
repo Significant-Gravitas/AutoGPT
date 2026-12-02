@@ -244,6 +244,30 @@ def test_what_the_registered_task_starts_the_shim_with_is_read_from_the_task(
     assert asked == [["schtasks", "/Query", "/TN", install_mod.TASKSCHED_TASK_NAME, "/XML"]]
 
 
+@pytest.mark.parametrize(
+    "quote", ['"', "&quot;", "&#34;", "&#x22;"], ids=["as itself", "by name", "by number", "in hex"]
+)
+def test_a_quote_in_the_registered_tasks_command_is_read_however_it_is_written(
+    tmp_path: Path, quote: str
+) -> None:
+    """Windows writes the task out its own way. With a quote written as
+    `&quot;`, a config path with a space in it came back as pieces, and its
+    address could not be worked out."""
+    exported = (
+        "<Task><Actions><Exec><Command>shim.exe</Command>"
+        f"<Arguments>--config {quote}C:\\Users\\A Person\\R&amp;D\\config.toml{quote} "
+        "start --supervise</Arguments></Exec></Actions></Task>"
+    )
+    _asked, run = _task_scheduler(install_mod.CommandResult(0, exported))
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="windows", run=run) == [
+        "--config",
+        r"C:\Users\A Person\R&D\config.toml",
+        "start",
+        "--supervise",
+    ]
+
+
 def test_no_registered_task_is_no_service_and_one_that_cant_be_read_is_said(
     tmp_path: Path,
 ) -> None:
