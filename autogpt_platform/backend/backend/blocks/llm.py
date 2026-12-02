@@ -70,7 +70,11 @@ from backend.util.llm.request_too_large import (
 )
 from backend.util.llm.saturation import track_llm_call
 from backend.util.logging import TruncatedLogger
-from backend.util.prompt import compress_context, estimate_token_count
+from backend.util.prompt import (
+    compress_context,
+    estimate_token_count,
+    estimate_token_count_str,
+)
 from backend.util.settings import Settings
 from backend.util.text import TextFormatter
 
@@ -514,6 +518,9 @@ async def _llm_call(
 
     # Calculate available tokens based on context window and input length
     estimated_input_tokens = estimate_token_count(prompt, model=llm_model.value)
+    if tools:
+        # Tool schemas are billed as input too.
+        estimated_input_tokens += estimate_token_count_str(tools, model=llm_model.value)
     if estimated_input_tokens >= context_window:
         # Nothing is left for the reply. Some windows sit below the
         # provider's own, where a longer prompt bills at a higher rate

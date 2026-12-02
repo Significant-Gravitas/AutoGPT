@@ -2397,6 +2397,47 @@ class TestOllamaCredentials:
         assert call_provider.call_args.kwargs["max_tokens"] == 1
 
     @pytest.mark.asyncio
+    async def test_tool_schemas_count_toward_the_window(self):
+        """An orchestrator call sends its tool schemas as input too, so
+        messages just under 272K plus the tools must not reach OpenAI."""
+        from backend.util.llm.request_too_large import RequestTooLargeError
+
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_the_web",
+                    "description": "Search the web and return the top results.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                },
+            }
+        ]
+        sent: list[int] = []
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=271_990),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(RequestTooLargeError),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                tools=tools,
+                compress_prompt_to_fit=False,
+                on_request_sent=sent.append,
+            )
+
+        call_provider.assert_not_awaited()
+        assert sent == []
+
+    @pytest.mark.asyncio
     async def test_text_block_runs_ollama_without_credentials_kwarg(self):
         block = llm.AITextGeneratorBlock()
         input_data = block.Input(
