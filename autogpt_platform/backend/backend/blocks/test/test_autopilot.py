@@ -158,8 +158,11 @@ class TestRunValidation:
         input_data = block.Input(prompt="do something", max_recursion_depth=3)
         ctx = _make_context()
         outputs = {}
-        async for name, value in block.run(input_data, execution_context=ctx):
-            outputs[name] = value
+        # The recovery re-run reads the session through the database manager,
+        # which this test doesn't start.
+        with patch("backend.blocks.autopilot._enqueue_for_recovery"):
+            async for name, value in block.run(input_data, execution_context=ctx):
+                outputs[name] = value
 
         assert outputs["session_id"] == "sess-fail"
         assert "boom" in outputs.get("error", "")
