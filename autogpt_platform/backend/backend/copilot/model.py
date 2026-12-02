@@ -561,28 +561,36 @@ class ChatSessionInfo(BaseModel):
 
     @property
     def is_unread(self) -> bool:
-        """A turn ended since the owner last opened the chat. Counted in SQL
-        by ``db._UNREAD_SQL``; keep the two in step."""
-        if self.last_turn_ended_at is None:
+        """A turn ended since the owner last opened the chat, which is theirs
+        to read (see ``reports_to_owner``). Counted in SQL by
+        ``db._UNREAD_SQL``; keep the two in step."""
+        if self.last_turn_ended_at is None or not self.reports_to_owner:
             return False
         return self.last_read_at is None or self.last_read_at < self.last_turn_ended_at
 
     @property
-    def asks_owner(self) -> bool:
-        """The chat waits on the owner's answer to a question. A delegated
-        sub-chat's question is its caller's to report, so it doesn't count
-        unless the chat was handed off. Same rule as Home's "Needs You";
-        counted in SQL by ``db._ASKS_OWNER_SQL``."""
+    def reports_to_owner(self) -> bool:
+        """Whether what the chat says is for its owner. A delegated sub-chat
+        reports to the chat that delegated it, which tells the owner, so its
+        turns and questions aren't theirs to read unless it was handed off.
+        Same rule as Home's "Needs You"; ``db._REPORTS_TO_OWNER_SQL`` in SQL."""
         metadata = self.metadata
-        return metadata.pending_question is not None and (
+        return (
             metadata.delegated_by_session_id is None
             or metadata.handed_off_from_expert_id is not None
         )
 
+    @property
+    def asks_owner(self) -> bool:
+        """The chat waits on the owner's answer to a question. Counted in SQL
+        by ``db._ASKS_OWNER_SQL``."""
+        return self.metadata.pending_question is not None and self.reports_to_owner
+
     def attention(self, awaiting_review: bool) -> ChatAttention | None:
         """What the chat wants from its owner, the most urgent first:
         ``needs_you`` (a question or an approval waits), ``error`` (an unread
-        turn failed) or ``unread``."""
+        turn failed) or ``unread``. An approval counts in any chat: only the
+        owner can give it."""
         if awaiting_review or self.asks_owner:
             return "needs_you"
         if not self.is_unread:

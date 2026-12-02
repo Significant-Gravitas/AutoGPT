@@ -115,6 +115,20 @@ def test_a_delegated_sub_chats_question_is_its_callers_to_report():
     assert _info(metadata=handed_off).attention(awaiting_review=False) == ("needs_you")
 
 
+def test_a_delegated_sub_chats_turns_are_its_callers_to_report():
+    delegated = ChatSessionMetadata(delegated_by_session_id="caller")
+    chat = _info(ended_minutes_ago=5, failed=True, metadata=delegated)
+    assert chat.attention(awaiting_review=False) is None
+    # Only the owner can give an approval, wherever it waits.
+    assert chat.attention(awaiting_review=True) == "needs_you"
+
+    handed_off = ChatSessionMetadata(
+        delegated_by_session_id="caller", handed_off_from_expert_id="maria"
+    )
+    chat = _info(ended_minutes_ago=5, failed=True, metadata=handed_off)
+    assert chat.attention(awaiting_review=False) == "error"
+
+
 # ---------- SQL construction (mocked) ----------
 
 

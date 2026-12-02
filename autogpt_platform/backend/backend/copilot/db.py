@@ -853,14 +853,18 @@ EXCLUDE_ARCHIVED_SESSIONS_SQL = '"archivedAt" IS NULL'
 
 # The sidebar's markers, counted per group in SQL. Each mirrors a
 # ChatSessionInfo property (is_unread, asks_owner); keep them in step.
+_REPORTS_TO_OWNER_SQL = (
+    "(\"metadata\" ->> 'delegated_by_session_id' IS NULL "
+    "OR \"metadata\" ->> 'handed_off_from_expert_id' IS NOT NULL)"
+)
 _UNREAD_SQL = (
     '("lastTurnEndedAt" IS NOT NULL AND '
-    '("lastReadAt" IS NULL OR "lastReadAt" < "lastTurnEndedAt"))'
+    '("lastReadAt" IS NULL OR "lastReadAt" < "lastTurnEndedAt") AND '
+    f"{_REPORTS_TO_OWNER_SQL})"
 )
 _ASKS_OWNER_SQL = (
     "(jsonb_typeof(\"metadata\" -> 'pending_question') = 'object' AND "
-    "(\"metadata\" ->> 'delegated_by_session_id' IS NULL "
-    "OR \"metadata\" ->> 'handed_off_from_expert_id' IS NOT NULL))"
+    f"{_REPORTS_TO_OWNER_SQL})"
 )
 # Ids of the chats of user $1 with an approval waiting. Rows an older deploy
 # wrote name the chat in a synthetic graph execution id instead.
