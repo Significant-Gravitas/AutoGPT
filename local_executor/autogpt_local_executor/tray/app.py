@@ -124,8 +124,12 @@ class Shell(Protocol):
         person can do something about, and OSError where the OS refused."""
 
     def own(self, pid: int) -> None:
-        """Have the OS end process `pid` when the tray program ends,
-        however it ends."""
+        """Have the OS end process `pid`, and what it started, when the
+        tray program ends, however it ends."""
+
+    def leave_running(self) -> None:
+        """Take that back for whatever is still running: it runs on after
+        the tray program."""
 
     def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
         """Run until quit: `tick` about once a second, and `chosen` with
@@ -170,6 +174,9 @@ class Keeper:
         # The ask that daemon stopped for, by its own last word, if it did
         # while that ask was waited for.
         self._yes: local_state.IdleStop | None = None
+        # Whether a daemon that didn't stop when it was asked was ended.
+        # Such a one stopped nothing it had started.
+        self.ended_one = False
 
     @property
     def keeping(self) -> bool:
@@ -397,6 +404,7 @@ class Keeper:
                 return
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= give_up:
+                    self.ended_one = True
                     process.terminate()
                     return
 
@@ -624,15 +632,29 @@ class Tray:
         return True
 
     def end(self) -> None:
-        """Quit: nothing the program started outlives it, and what was
-        under way starts nothing more. A sign-out that was waiting for the
-        daemon to stop doesn't go on to revoke the sign-in after this."""
+        """Quit: the daemon and a command under way are stopped, and what
+        was under way starts nothing more. A sign-out that was waiting for
+        the daemon to stop doesn't go on to revoke the sign-in after this."""
         with self._commands:
             self._ended = True
             process = self._command_process
         if process is not None and process.poll() is None:
             process.terminate()
         self.keeper.stop(for_good=True)
+        if not self.keeper.ended_one:
+            # The daemon stopped when it was asked, and stopped what it had
+            # under way. What is still running, it left running on purpose
+            # (an app that computer use opened for a person, a program a
+            # command started to outlive it), as a daemon under a service
+            # manager does: quitting the tray program, or an update of it,
+            # must not close a person's document. Left as it is, the OS
+            # ends all of it with this process (Shell.own), which is for a
+            # tray program that ended any other way, and for a daemon that
+            # had to be ended and so stopped nothing.
+            try:
+                self.shell.leave_running()
+            except OSError as exc:
+                logger.warning("What the daemon left running ends with the tray program: %s", exc)
         with contextlib.suppress(OSError):
             (self.own / "status.json").unlink(missing_ok=True)
 
@@ -787,8 +809,10 @@ class Tray:
                     stderr=err,
                     creationflags=NO_WINDOW,
                 )
-                with contextlib.suppress(OSError):
-                    self.shell.own(process.pid)
+                # Not handed to the OS as the daemon is (Shell.own): a
+                # sign-in opens the person's browser, and a browser that
+                # wasn't running would be this command's child, and end
+                # with the tray program. Quit ends the command itself (end).
             try:
                 return int(process.wait())
             finally:

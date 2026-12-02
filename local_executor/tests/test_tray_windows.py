@@ -433,6 +433,175 @@ def test_what_the_tray_program_owns_ends_with_it() -> None:
     assert callable(windows_jobs.end_with_this_process)
 
 
+# A daemon's stand-in: once it is told to, it starts a program that goes on
+# running, with the flags it is given, says which, and ends.
+_DAEMON = (
+    "import subprocess, sys\n"
+    "nothing = subprocess.DEVNULL\n"
+    "sys.stdin.readline()\n"
+    "try:\n"
+    "    started = subprocess.Popen(\n"
+    "        [sys.executable, '-c', 'import time; time.sleep(600)'],\n"
+    "        stdin=nothing, stdout=nothing, stderr=nothing, creationflags=int(sys.argv[1]),\n"
+    "    )\n"
+    "    print(started.pid, flush=True)\n"
+    "except OSError as exc:\n"
+    "    print('not started:', exc, flush=True)\n"
+)
+# And the tray program's: it starts that daemon, has Windows tie it to
+# itself, and only then lets it start anything. It ends once the daemon has,
+# in order (having said that what is left may run on) or just so.
+_TRAY = (
+    "import subprocess, sys\n"
+    "from autogpt_local_executor import windows_jobs\n"
+    "daemon = subprocess.Popen(\n"
+    "    [sys.executable, '-c', sys.argv[1], sys.argv[2]],\n"
+    "    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,\n"
+    ")\n"
+    "windows_jobs.end_with_this_process(daemon.pid)\n"
+    "daemon.stdin.write('now\\n')\n"
+    "daemon.stdin.flush()\n"
+    "started = daemon.stdout.readline()\n"
+    "daemon.wait()\n"
+    "if sys.argv[3] == 'in order':\n"
+    "    windows_jobs.let_what_is_left_run()\n"
+    "print(started, flush=True)\n"
+)
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
+def _started_under_a_tray_program(ends: str, flags: int = 0) -> int:
+    """The process number of what a daemon started and left running, under
+    a tray program that has ended by the time this returns."""
+    ran = subprocess.run(
+        [sys.executable, "-c", _TRAY, _DAEMON, str(flags), ends],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    said = ran.stdout.strip()
+    assert said.isdigit(), said
+    return int(said)
+
+
+def _has_ended(pid: int) -> None:
+    give_up = time.monotonic() + 60
+    try:
+        while local_state.process_runs(pid):
+            assert time.monotonic() < give_up, "it outlived the tray program"
+            time.sleep(0.05)
+    finally:
+        _end(pid)
+
+
+def _runs_on(pid: int) -> None:
+    """Still there some seconds after the tray program ended: Windows ends
+    a job's processes within a moment of the job's close."""
+    try:
+        give_up = time.monotonic() + 3
+        while time.monotonic() < give_up:
+            assert local_state.process_runs(pid), "it ended with the tray program"
+            time.sleep(0.05)
+    finally:
+        _end(pid)
+
+
+def _end(pid: int) -> None:
+    if local_state.process_runs(pid):
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
+
+
+@on_windows
+def test_what_the_owned_one_started_ends_with_the_tray_program_too() -> None:
+    """Also once the owned one has ended itself: what it left is nobody's."""
+    _has_ended(_started_under_a_tray_program("just so"))
+
+
+@on_windows
+def test_what_is_left_runs_on_after_a_tray_program_that_ended_in_order() -> None:
+    """An app that computer use opened for a person was the daemon's
+    driver's child, in the tray program's job with all the daemon started,
+    and Quit, or an update of the tray program, closed it."""
+    _runs_on(_started_under_a_tray_program("in order"))
+
+
+@on_windows
+def test_a_program_that_asks_to_leave_the_tray_programs_job_is_started_and_leaves() -> None:
+    """Windows starts no program that asks for CREATE_BREAKAWAY_FROM_JOB
+    from a job that doesn't allow it. A command's job allows it, and so
+    does this one, which holds what the daemon started outside any
+    command's."""
+    _runs_on(_started_under_a_tray_program("just so", _CREATE_BREAKAWAY_FROM_JOB))
+
+
+class _Kernel32:
+    """Stands in for kernel32's job calls, and keeps what was asked."""
+
+    def __init__(self) -> None:
+        self.limits: list[tuple[int, int]] = []
+        self.held: list[tuple[int, int]] = []
+
+    def CreateJobObjectW(self, _attributes: Any, _name: Any) -> int:
+        return 71
+
+    def SetInformationJobObject(self, job: int, _kind: int, limits: Any, _size: int) -> int:
+        self.limits.append((job, limits._obj.BasicLimitInformation.LimitFlags))
+        return 1
+
+    def OpenProcess(self, _access: int, _inherit: bool, pid: int) -> int:
+        return 1000 + pid
+
+    def AssignProcessToJobObject(self, job: int, process: int) -> int:
+        self.held.append((job, process))
+        return 1
+
+    def CloseHandle(self, _handle: int) -> int:
+        return 1
+
+
+def test_the_tray_programs_job_ends_what_it_holds_and_may_be_left_or_let_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kernel32 = _Kernel32()
+    monkeypatch.setattr(windows_jobs, "_kernel32", lambda: kernel32)
+    monkeypatch.setattr(windows_jobs, "_ends_with_this_process", None)
+    ends_with_it = windows_jobs._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    may_be_left = windows_jobs._JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    assert (ends_with_it, may_be_left) == (0x2000, 0x800)  # winnt.h
+
+    # With no job yet there is nothing to let go.
+    windows_jobs.let_what_is_left_run()
+    assert kernel32.limits == []
+
+    windows_jobs.end_with_this_process(4)
+    assert kernel32.limits == [(71, ends_with_it | may_be_left)]
+    assert kernel32.held == [(71, 1004)]
+
+    windows_jobs.let_what_is_left_run()
+    assert kernel32.limits[-1] == (71, may_be_left)
+
+    # One job for all of them, which ends what it holds again from the
+    # next one it is given.
+    windows_jobs.end_with_this_process(5)
+    assert kernel32.limits[-1] == (71, ends_with_it | may_be_left)
+    assert kernel32.held == [(71, 1004), (71, 1005)]
+
+
+def test_the_windows_tray_lets_go_through_that_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    done: list[str] = []
+    monkeypatch.setattr(
+        windows_jobs, "end_with_this_process", lambda pid: done.append(f"own {pid}")
+    )
+    monkeypatch.setattr(windows_jobs, "let_what_is_left_run", lambda: done.append("let go"))
+    shell = WindowsShell([])
+
+    shell.own(7)
+    shell.leave_running()
+
+    assert done == ["own 7", "let go"]
+
+
 # ── A question with buttons of its own ───────────────────────────────────────
 
 

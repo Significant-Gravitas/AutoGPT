@@ -505,11 +505,13 @@ The menu has **Sign in** or **Sign out** (the browser opens, as for
 `autogpt-shim auth`), **Pause** or **Resume**, **Computer use** (asks
 before it is turned on, and starts the connection again with it),
 **Open logs**, **Start at login** and **Quit**. Quit stops the connection
-the tray program started, too. The shell stays a command-line setting: the
-menu has no entry for it. Where computer use is on in the config file or
-the environment, its entry is ticked and can't be turned off from the menu.
-Where Setup installed the program, the menu also has **An update is
-ready: install now** while a newer version waits to be put in place.
+the tray program started, too, and whatever a chat still had running. An
+app that was opened on this computer for you stays open. The shell stays a
+command-line setting: the menu has no entry for it. Where computer use is
+on in the config file or the environment, its entry is ticked and can't be
+turned off from the menu. Where Setup installed the program, the menu also
+has **An update is ready: install now** while a newer version waits to be
+put in place.
 
 The tray program runs `autogpt-shim start` itself, with no window, and
 starts it again when it exits to be started again. So it is the tray

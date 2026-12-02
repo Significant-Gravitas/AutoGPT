@@ -322,8 +322,22 @@ The Windows download holds `autogpt-tray.exe`, a windowed program beside
 the console `autogpt-shim.exe` ([README](../README.md#in-the-tray-windows)).
 It keeps the daemon running as a child process, with no console window,
 by the same rules as the task's supervisor: `supervise.supervise` decides
-after each exit for both. Windows ends the daemon, and what it started,
-when the tray program ends, however it ends (a job object).
+after each exit for both.
+
+Windows ends the daemon, and all it started, with a tray program that ends
+without having stopped it: one that crashed, or was ended from Task Manager
+(a job object, `windows_jobs.end_with_this_process`). A tray program that
+ends in order, by Quit or for an update, stops its daemon first, and then
+leaves running what the daemon left running on purpose: an app that
+computer use opened, a program a command started to outlive it. A daemon
+under the task leaves those running too, as Linux and macOS do. Where the
+daemon didn't stop when it was asked and had to be ended, it stopped
+nothing, and all of it ends with the tray program. The job allows a
+program to leave that asks to (`CREATE_BREAKAWAY_FROM_JOB`), as a
+command's job does. A sign-in's command is not in the job, so the browser
+it opens never is. An app that was opened by computer use still ends with
+a tray program that crashed or was ended: it is the driver's child, and
+Windows can't tell it from the rest.
 
 | Dimension | Windows | Notes |
 |---|---|---|
