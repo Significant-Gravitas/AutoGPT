@@ -150,24 +150,46 @@ class TestTheDecision:
 
 class TestWhatTheBoxRecords:
     @pytest.mark.asyncio
-    async def test_a_running_box_is_pinned_while_its_credential_is_bound(self):
-        redis = _Redis({"e2b:egress:box:sb-1": "box-a1"})
-        with patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)):
-            assert await box_pinned("sb-1") is True
-            assert await box_pinned("sb-2") is False
+    @pytest.mark.parametrize(
+        "store, expected",
+        [
+            ({"e2b:egress:pinned:sb-1": "1"}, True),
+            # Another turn's pause took the binding: still pinned.
+            ({"e2b:egress:pinned:sb-1": "1", "e2b:egress:box:sb-1": ""}, True),
+            ({"e2b:egress:pinned:sb-1": "0", "e2b:egress:box:sb-1": "b"}, False),
+            # No record: the running binding decides.
+            ({"e2b:egress:box:sb-1": "box-a1"}, True),
+            ({}, False),
+        ],
+    )
+    async def test_the_pin_record_decides_and_the_binding_only_when_unknown(
+        self, store, expected
+    ):
+        redis = _Redis({k: v for k, v in store.items() if v})
+        with (
+            _settings(_PROXY, per_user=True),
+            patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)),
+        ):
+            assert await box_pinned("sb-1") is expected
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("address, expected", [(_PROXY, True), (None, False)])
-    async def test_a_pin_that_cannot_be_read_counts_as_pinned_when_a_proxy_is_set(
-        self, address, expected
-    ):
+    async def test_without_a_proxy_no_box_is_pinned(self):
+        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+        with (
+            _settings(None, per_user=True),
+            patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)),
+        ):
+            assert await box_pinned("sb-1") is False
+
+    @pytest.mark.asyncio
+    async def test_a_pin_that_cannot_be_read_counts_as_pinned(self):
         """A placeholder in a direct box fails at the provider; a real token
         in a pinned one is what the proxy exists to prevent."""
         with (
-            _settings(address, per_user=True),
+            _settings(_PROXY, per_user=True),
             patch(f"{_M}.get_redis_async", AsyncMock(side_effect=ConnectionError)),
         ):
-            assert await box_pinned("sb-1") is expected
+            assert await box_pinned("sb-1") is True
 
 
 class TestCreate:
@@ -325,7 +347,10 @@ class TestTheFlagFlipsBetweenTurns:
 
     @staticmethod
     async def _pinned(redis: _Redis, sandbox_id: str) -> bool:
-        with patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)):
+        with (
+            _settings(_PROXY, per_user=True),
+            patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)),
+        ):
             return await box_pinned(sandbox_id)
 
 

@@ -209,17 +209,26 @@ async def egress_address(
 
 
 async def box_pinned(sandbox_id: str) -> bool:
-    """Whether the box egresses through the proxy in this running stretch,
-    as its last create or reconnect set it.  What its commands get follows
-    this: placeholders when pinned, the real tokens when not.  When it
-    cannot be told, pinned, whenever a proxy is configured: a placeholder in
-    a box that egresses directly fails at the provider, and a real token in
-    a pinned box is the one thing the proxy exists to prevent."""
+    """Whether the box egresses through the proxy, as its last create or
+    reconnect set it.  What its commands get follows this: placeholders when
+    pinned, the real tokens when not.
+
+    Read from the box's pin record, which a pause leaves alone, so another
+    turn's pause of a shared box never makes a pinned box read as direct;
+    the running binding only when the record is unknown.  When neither can
+    be read, pinned, whenever a proxy is configured: a placeholder in a box
+    that egresses directly fails at the provider, and a real token in a
+    pinned box is the one thing the proxy exists to prevent."""
+    if proxy_address() is None:
+        return False
+    state = await _pin_state(sandbox_id)
+    if state is not None:
+        return state
     try:
         return await _bound_username(sandbox_id) is not None
     except Exception:
-        logger.warning("[E2B] Could not read the pin of %.12s", sandbox_id[:12])
-        return proxy_address() is not None
+        logger.warning("[E2B] Could not read the pin of %.12s", sandbox_id)
+        return True
 
 
 def secret_digest(secret: str) -> str:
@@ -425,6 +434,9 @@ async def _connect_pinned(
                     await asyncio.wait_for(
                         sandbox.pause(), timeout=_KILL_TIMEOUT_SECONDS
                     )
+                else:
+                    # Still pinned, on its previous credential: say so again.
+                    await _record_pin(sandbox_id, True)
             raise
         await _bind(sandbox_id, credential.username, owner)
     logger.info(
