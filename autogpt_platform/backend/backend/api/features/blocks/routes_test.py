@@ -223,6 +223,37 @@ def test_execute_graph_block(
     )
 
 
+def test_execute_graph_block_refuses_a_billing_only_role(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    """Running one block is running something in the org, so it takes the same
+    role as a workflow run: billing manager alone is refused and the block
+    never runs."""
+    from autogpt_libs.auth.dependencies import get_request_context
+
+    async def _billing_only() -> RequestContext:
+        return RequestContext(
+            user_id=test_user_id,
+            org_id="test-org",
+            team_id=None,
+            is_org_owner=False,
+            is_org_admin=False,
+            is_org_billing_manager=True,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
+
+    app.dependency_overrides[get_request_context] = _billing_only
+    get_block = mocker.patch("backend.api.features.blocks.routes.get_block")
+
+    response = client.post("/blocks/test-block/execute", json={})
+
+    assert response.status_code == 403, f"got {response.status_code}"
+    get_block.assert_not_called()
+
+
 def test_execute_graph_block_forwards_execution_context(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
