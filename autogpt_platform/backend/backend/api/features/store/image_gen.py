@@ -24,6 +24,7 @@ settings = Settings()
 DAILY_LIMIT = 25
 # Replicate bills this model per output megapixel; thumbnails are 1 MP.
 THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-4b"
+THUMBNAIL_TIMEOUT_SECONDS = 120
 
 
 class ImageSize(str, Enum):
@@ -41,7 +42,10 @@ async def generate_agent_image(
 
     Each call counts against `user_id`'s daily allowance, and raises
     HTTPException 429 once it is used up, or 503 if it cannot be checked.
+    Without a Replicate key it raises before counting.
     """
+    if not settings.secrets.replicate_api_key:
+        raise ValueError("Missing Replicate API key")
     await _reserve_generation(user_id)
     if settings.config.use_agent_image_generation_v2:
         image = await _generate_agent_image_v2(graph=agent)
@@ -88,9 +92,6 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
     Returns:
         io.BytesIO: The image bytes in the provider's original format.
     """
-    if not settings.secrets.replicate_api_key:
-        raise ValueError("Missing Replicate API key")
-
     name = graph.name
     description = f"{name} ({graph.description})" if graph.description else name
 
@@ -109,21 +110,22 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
     )
 
     client = ReplicateClient(api_token=settings.secrets.replicate_api_key)
-    output = await client.async_run(
-        THUMBNAIL_MODEL,
-        input={
-            "prompt": prompt,
-            "aspect_ratio": "16:9",
-            "output_megapixels": "1",
-            "output_format": "jpg",
-            "output_quality": 90,
-        },
-    )
-    if isinstance(output, list) and output:
-        output = output[0]
-    if not isinstance(output, FileOutput):
-        raise RuntimeError(f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}")
-    return io.BytesIO(await output.aread())
+    async with asyncio.timeout(THUMBNAIL_TIMEOUT_SECONDS):
+        output = await client.async_run(
+            THUMBNAIL_MODEL,
+            input={
+                "prompt": prompt,
+                "aspect_ratio": "16:9",
+                "output_megapixels": "1",
+                "output_format": "jpg",
+                "output_quality": 90,
+            },
+        )
+        if isinstance(output, list) and output:
+            output = output[0]
+        if not isinstance(output, FileOutput):
+            raise RuntimeError(f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}")
+        return io.BytesIO(await output.aread())
 
 
 async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.BytesIO:

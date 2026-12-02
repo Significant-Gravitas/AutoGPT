@@ -1,3 +1,4 @@
+import asyncio
 import io
 from collections import Counter
 from unittest.mock import AsyncMock, Mock
@@ -134,6 +135,7 @@ async def test_generated_thumbnail_upload_and_reuse(
     model_input = generate.await_args.kwargs["input"]
     assert model_input["aspect_ratio"] == "16:9"
     assert model_input["output_megapixels"] == "1"
+    assert model_input["output_format"] == "jpg"
     assert f'"{graph.name}"' in model_input["prompt"]
     if bucket:
         uploaded, content_type = objects[expected_path]
@@ -158,7 +160,7 @@ async def test_invalid_generated_image_is_not_uploaded(
 ):
     _, objects, scanner = generated_media_io
     graph, _ = graph_and_library_update
-    generate = AsyncMock(return_value=replicate_file(payload))
+    generate = AsyncMock(return_value=[replicate_file(payload)])
     monkeypatch.setattr(
         image_gen, "ReplicateClient", Mock(return_value=Mock(async_run=generate))
     )
@@ -298,6 +300,40 @@ async def test_no_replicate_call_without_a_replicate_key(
     )
 
     assert result is None
+    with pytest.raises(ValueError):
+        await routes.generate_image(graph.id, user_id="test-user")
     generate.assert_not_awaited()
     update.assert_not_awaited()
     assert not objects
+    monkeypatch.setattr(settings.secrets, "replicate_api_key", "test-key")
+    monkeypatch.setattr(image_gen, "DAILY_LIMIT", 1)
+    await routes.generate_image(graph.id, user_id="test-user")
+    generate.assert_awaited_once()
+
+
+@pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
+async def test_a_stuck_prediction_gives_up(
+    generated_media_io,
+    graph_and_library_update,
+    klein_response,
+    monkeypatch,
+    provider_format,
+    mode,
+):
+    graph, update = graph_and_library_update
+    _, generate, _ = klein_response
+
+    async def never_finishes(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    generate.side_effect = never_finishes
+    monkeypatch.setattr(image_gen, "THUMBNAIL_TIMEOUT_SECONDS", 0.01)
+
+    result = await library_db.add_generated_agent_image(
+        graph, "test-user", "library-agent-1"
+    )
+
+    assert result is None
+    with pytest.raises(TimeoutError):
+        await routes.generate_image(graph.id, user_id="test-user")
+    update.assert_not_awaited()
