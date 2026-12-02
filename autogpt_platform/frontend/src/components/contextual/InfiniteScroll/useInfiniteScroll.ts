@@ -9,24 +9,6 @@ interface useInfiniteScrollProps {
   hasNextPage: boolean;
 }
 
-export function findScrollParent(
-  element: HTMLElement | null,
-): HTMLElement | null {
-  let current = element?.parentElement ?? null;
-  while (
-    current &&
-    current !== document.body &&
-    current !== document.documentElement
-  ) {
-    const { overflowY, overflow } = window.getComputedStyle(current);
-    if (/auto|scroll|overlay/.test(overflowY || overflow)) {
-      return current;
-    }
-    current = current.parentElement;
-  }
-  return null;
-}
-
 export const useInfiniteScroll = ({
   onLoadMore,
   hasNextPage,
@@ -57,7 +39,6 @@ export const useInfiniteScroll = ({
       return;
     }
 
-    const root = findScrollParent(endOfListRef.current);
     const observer = new IntersectionObserver(
       (entries) => {
         const [entry] = entries;
@@ -66,7 +47,6 @@ export const useInfiniteScroll = ({
         }
       },
       {
-        root,
         rootMargin: `${scrollThreshold}px`,
       },
     );

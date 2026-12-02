@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
-import { findScrollParent, useInfiniteScroll } from "../useInfiniteScroll";
+import { useInfiniteScroll } from "../useInfiniteScroll";
 
 interface ObserverInstance {
   callback: IntersectionObserverCallback;
@@ -75,11 +75,24 @@ describe("useInfiniteScroll", () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it("uses the nearest scrollable ancestor as observer root and ignores window viewport fallback", () => {
+  it("relies on default IntersectionObserver viewport clipping and ignores window viewport fallback", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      top: 700,
+      bottom: 736,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 36,
+      x: 0,
+      y: 700,
+      toJSON: () => ({}),
+    });
+
     const fetchNextPage = vi.fn();
     const { container } = render(
       <div data-testid="scroll-root" style={{ overflowY: "auto" }}>
@@ -92,25 +105,13 @@ describe("useInfiniteScroll", () => {
       </div>,
     );
 
-    const scrollRoot = container.querySelector('[data-testid="scroll-root"]');
     expect(observers).toHaveLength(1);
-    expect(observers[0].options?.root).toBe(scrollRoot);
+    expect(observers[0].options?.root).toBeUndefined();
     expect(observers[0].options?.rootMargin).toBe("20px");
 
     const sentinel = container.querySelector(
       '[data-testid="sentinel"]',
     ) as HTMLElement;
-    vi.spyOn(sentinel, "getBoundingClientRect").mockReturnValue({
-      top: 794,
-      bottom: 830,
-      left: 0,
-      right: 100,
-      width: 100,
-      height: 36,
-      x: 0,
-      y: 794,
-      toJSON: () => ({}),
-    });
 
     // Simulate sentinel below the scroll container even though rect.top < window.innerHeight.
     act(() => {
@@ -156,15 +157,5 @@ describe("useInfiniteScroll", () => {
     });
 
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns null from findScrollParent when no scrollable ancestor exists", () => {
-    const wrapper = document.createElement("div");
-    const child = document.createElement("div");
-    wrapper.appendChild(child);
-    document.body.appendChild(wrapper);
-
-    expect(findScrollParent(child)).toBeNull();
-    wrapper.remove();
   });
 });
