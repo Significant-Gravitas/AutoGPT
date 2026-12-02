@@ -141,6 +141,13 @@ async def test_errors_given_as_a_list_are_kept():
 
 
 @pytest.mark.asyncio
+async def test_a_body_too_deeply_nested_to_parse_is_kept_as_text():
+    message = await _refusal(_refusing(413, b"[" * 100_000), _write_fields)
+
+    assert "failed with 413: [[[" in message
+
+
+@pytest.mark.asyncio
 async def test_an_empty_body_leaves_the_status():
     message = await _refusal(_refusing(413, b""), _write_fields)
 
