@@ -56,13 +56,16 @@ def test_the_call_ends_on_an_agreed_first_task_and_the_end_tool() -> None:
     # first and the goodbye after it, before the runtime hangs up.
     assert (
         f"Once they agree or correct it, call {VOICE_INTERVIEW_END_TOOL}, then "
-        "say a short goodbye in their language"
+        "say a goodbye of one short sentence in their language"
     ) in VOICE_INTERVIEW_PROMPT
-    # The goodbye says what comes next, and claims no work has started.
+    # Every call ends on the profile card the person checks, so the goodbye
+    # points there, in one sentence, and claims no work has started.
     assert (
-        "their plan comes up on their screen, and they choose there what "
-        "their team starts on."
+        "say a goodbye of one short sentence in their language: that's "
+        "everything you need, and what you heard is coming up on their screen "
+        "for them to check."
     ) in VOICE_INTERVIEW_PROMPT
+    assert "their plan comes up on their screen" not in VOICE_INTERVIEW_PROMPT
     assert (
         "never say their team is working on it, has started, or will get to "
         "it right away."
@@ -71,6 +74,19 @@ def test_the_call_ends_on_an_agreed_first_task_and_the_end_tool() -> None:
     assert "sum up what you heard" not in VOICE_INTERVIEW_PROMPT
     # The goodbye is asked for in the person's language, never quoted in one.
     assert "Great, I'm putting your team together now" not in VOICE_INTERVIEW_PROMPT
+
+
+def test_a_topic_that_never_came_up_is_asked_about_once_before_the_first_task() -> None:
+    assert (
+        "Before you name the first task, if one of these five has not come up "
+        "at all, ask about it once, in one short question: their work, their "
+        "customers, who they work with, what eats their time, and their tools. "
+        "If they don't answer it, move on: never ask it again, and never hold "
+        "the ending back for it."
+    ) in VOICE_INTERVIEW_PROMPT
+    assert VOICE_INTERVIEW_PROMPT.index(
+        "if one of these five has not come up"
+    ) < VOICE_INTERVIEW_PROMPT.index("When you name the first task")
 
 
 def test_otto_waits_for_an_answer_out_loud_before_the_end_tool() -> None:
