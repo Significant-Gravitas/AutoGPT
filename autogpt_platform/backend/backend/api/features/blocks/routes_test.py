@@ -225,12 +225,18 @@ def test_execute_graph_block(
 
 
 @pytest.mark.parametrize(
-    "profile_timezone", ["America/New_York", USER_TIMEZONE_NOT_SET]
+    ("profile_timezone", "expected_timezone"),
+    [
+        ("America/New_York", "America/New_York"),
+        (USER_TIMEZONE_NOT_SET, USER_TIMEZONE_NOT_SET),
+        ("Invalid/Timezone", "UTC"),
+    ],
 )
 def test_execute_graph_block_forwards_execution_context(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
     profile_timezone: str,
+    expected_timezone: str,
 ) -> None:
     """Regression for #12648: blocks that read execution_context (e.g. time
     blocks) crashed because the direct-block-execute route didn't forward
@@ -271,7 +277,7 @@ def test_execute_graph_block_forwards_execution_context(
     assert "execution_context" in captured_kwargs
     ctx = captured_kwargs["execution_context"]
     assert ctx.user_id == test_user_id
-    assert ctx.user_timezone == profile_timezone
+    assert ctx.user_timezone == expected_timezone
 
 
 def test_execute_graph_block_charges_when_cost_positive(
