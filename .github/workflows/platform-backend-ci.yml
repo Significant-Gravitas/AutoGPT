@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/platform-backend-ci.yml"
       - ".github/workflows/scripts/get_package_version_from_lockfile.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - ".github/actions/generate-prisma-client/**"
       - ".github/scripts/docker-pull-with-retry.sh"
       - ".github/scripts/install-prisma-cli-with-retry.sh"
@@ -24,6 +25,7 @@ on:
     paths:
       - ".github/workflows/platform-backend-ci.yml"
       - ".github/workflows/scripts/get_package_version_from_lockfile.py"
+      - ".github/workflows/scripts/install_poetry.sh"
       - ".github/actions/generate-prisma-client/**"
       - ".github/scripts/docker-pull-with-retry.sh"
       - ".github/scripts/install-prisma-cli-with-retry.sh"
@@ -89,7 +91,7 @@ jobs:
         run: |
           HEAD_POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
           echo "Using Poetry version ${HEAD_POETRY_VERSION}"
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$HEAD_POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
 
       - name: Check poetry.lock
         # Re-lock with the Poetry that wrote the lock (named in its header),
@@ -157,7 +159,7 @@ jobs:
         run: |
           HEAD_POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry ../backend/poetry.lock)
           echo "Using Poetry version ${HEAD_POETRY_VERSION}"
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$HEAD_POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
 
       - name: Install Python dependencies
         run: poetry install
@@ -215,7 +217,7 @@ jobs:
         run: |
           HEAD_POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
           echo "Using Poetry version ${HEAD_POETRY_VERSION}"
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$HEAD_POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
 
       - name: Install Python dependencies
         run: poetry install
@@ -266,12 +268,14 @@ jobs:
         env:
           RABBITMQ_DEFAULT_USER: ${{ env.RABBITMQ_DEFAULT_USER }}
           RABBITMQ_DEFAULT_PASS: ${{ env.RABBITMQ_DEFAULT_PASS }}
+        # The cookie check leaves the Erlang cookie to the broker; see the
+        # rabbitmq healthcheck in autogpt_platform/docker-compose.platform.yml.
         options: >-
-          --health-cmd "rabbitmq-diagnostics -q check_running"
+          --health-cmd "test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q check_running"
           --health-interval 30s
           --health-timeout 10s
           --health-retries 5
-          --health-start-period 10s
+          --health-start-period 60s
       clamav:
         image: clamav/clamav-debian:1.5.4
         ports:
@@ -588,7 +592,7 @@ jobs:
           echo "Using Poetry version ${POETRY_VERSION}"
 
           # Install Poetry
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$POETRY_VERSION"
 
           if [ "${{ runner.os }}" = "macOS" ]; then
             PATH="$HOME/.local/bin:$PATH"
