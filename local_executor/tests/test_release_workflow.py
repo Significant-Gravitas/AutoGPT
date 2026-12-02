@@ -1519,7 +1519,13 @@ def _another_file(release: Release) -> None:
 
 
 def _an_archive_missing(release: Release) -> None:
-    (release.dist / release.names[-1]).unlink()
+    # An archive, and not the last of the names: that is the Windows app's
+    # package since the release has one.
+    (release.dist / release.archives[-1]).unlink()
+
+
+def _the_package_missing(release: Release) -> None:
+    (release.dist / release.package).unlink()
 
 
 def _an_archive_changed(release: Release) -> None:
@@ -1555,7 +1561,7 @@ def _setup_missing(release: Release) -> None:
 def _a_package_of_another_version(release: Release) -> None:
     """The package is named for the release's version: one built as
     another version is not this release's."""
-    package = release.dist / release.names[-1]
+    package = release.dist / release.package
     other = package.with_name(package.name.replace("0.12.2", "0.12.3"))
     package.rename(other)
     sums = release.dist / release.sums
@@ -1577,6 +1583,7 @@ def _a_package_of_another_version(release: Release) -> None:
         _the_feed_missing,
         _the_feed_changed,
         _setup_missing,
+        _the_package_missing,
         _a_package_of_another_version,
     ],
     ids=lambda change: change.__name__.strip("_"),
@@ -1687,6 +1694,72 @@ def test_the_windows_build_is_made_into_setup_after_it_was_run() -> None:
     # proves it alike.
     assert build.count('made_for=(--release "$RELEASE")') == 4
     assert build.count('--build-number "$BUILD_NUMBER"') == 2
+
+
+def _gives_out(script: str, folder: Path, **variables: str) -> tuple[int, str]:
+    """Run a step that gives hashes to the workflow that called, as bash
+    runs it, in `folder`: how it ended, and what it gave out."""
+    output = folder / "output"
+    output.write_text("", encoding="utf-8")
+    ran = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(output), **variables},
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return ran.returncode, output.read_text(encoding="utf-8")
+
+
+@posix
+@pytest.mark.parametrize("left_out", [None, "Setup.exe", "full.nupkg", ".json", "an empty one"])
+def test_a_hash_that_cant_be_read_stops_the_build_and_is_not_given_out_as_nothing(
+    tmp_path: Path, left_out: str | None
+) -> None:
+    """Read inside the echo that gives it out, a hash that could not be
+    read left the echo to succeed: the build went on, and the workflow
+    that called was given nothing as the hash of a file."""
+    if shutil.which("bash") is None:
+        pytest.skip("this computer has no bash")
+    build = _job(_workflow(STANDALONE), "build")
+    setup = tmp_path / "dist" / "setup"
+    setup.mkdir(parents=True)
+    held = {
+        "AutoGPTLocalPC-win-x64-Setup.exe.sha256": "a" * 64,
+        "AutoGPTLocalPC-0.12.2-win-x64-full.nupkg.sha256": "b" * 64,
+        "releases.win-x64.json.sha256": "c" * 64,
+    }
+    for name, digest in held.items():
+        if left_out is None or not name.endswith(f"{left_out}.sha256"):
+            (setup / name).write_text(
+                "" if left_out == "an empty one" else f"{digest}\n", encoding="ascii"
+            )
+    archive = tmp_path / "autogpt-shim-windows-x86_64.zip"
+    if left_out is None:
+        Path(f"{archive}.sha256").write_text(f"{'d' * 64}\n", encoding="ascii")
+    elif left_out == "an empty one":
+        Path(f"{archive}.sha256").write_text("", encoding="ascii")
+
+    setups = _gives_out(
+        _step_script(
+            build, "Give the hashes of Setup, the package and the feed to the workflow that called"
+        ),
+        tmp_path,
+    )
+    archives = _gives_out(
+        _step_script(build, "Give the archive's hash to the workflow that called"),
+        tmp_path,
+        ARCHIVE=str(archive),
+        TARGET="windows-x86_64",
+    )
+
+    if left_out is None:
+        assert setups == (0, f"setup={'a' * 64}\npackage={'b' * 64}\nfeed={'c' * 64}\n")
+        assert archives == (0, f"windows-x86_64={'d' * 64}\n")
+    else:
+        assert setups[0] != 0 and setups[1] == ""
+        assert archives[0] != 0 and archives[1] == ""
 
 
 class _Expression:

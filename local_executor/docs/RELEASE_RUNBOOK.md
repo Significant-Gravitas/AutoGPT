@@ -196,9 +196,13 @@ platform's own deploy is another workflow and is not held up.
   failed jobs again from the run's page. Attaching is safe to repeat:
   what it does goes by what the release holds
   ([A second run for a release](#a-second-run-for-a-release)).
-- **Installed Windows apps meanwhile:** the newest release has no feed,
-  so each app's look for an update gets a 404, writes one line to its
-  log, and looks again some hours later. Nobody is shown anything.
+- **Installed Windows apps meanwhile:** where the run failed before the
+  feed went up, the newest release has no feed, so each app's look for an
+  update gets a 404, writes one line to its log, and looks again some
+  hours later. Nobody is shown anything. Where it failed while attaching,
+  after the feed and before the list, the release has its feed already:
+  installed apps read it and update, while the setup card's command
+  still answers that the downloads have not arrived.
 - **A build that needs a fix:** fix it in a pull request to `dev`, whose
   `standalone` jobs run the same build. Once it is merged, attach to the
   release by hand from the fixed branch (next section: once a signing
@@ -374,8 +378,11 @@ macOS has no app yet.
   310 MB with them, from about 200 MB.
 - **A second run for a release** never replaces what an app can have
   updated to. Once the feed is on a release, Setup, the package and the
-  feed stay as they are, whether or not the list is there yet, and a
-  later run attaches only what is missing beside them
+  feed stay as they are, whether or not the list is there yet. A later
+  run attaches its own five archives beside them, in the place of any
+  that are there (so one from another branch replaces archives the
+  release already holds, which nothing took while there was no list),
+  and then the list
   ([A second run for a release](#a-second-run-for-a-release)).
 
 `scripts/check_windows_setup.py` opens Setup on the Windows build machine,
@@ -753,8 +760,9 @@ checker) becomes worth the time.
   workflow again, which builds them afresh.
 - **It fails while attaching** — some files may be on the release,
   without the list, so the install scripts take nothing from it. Run the
-  failed job again: it attaches what is missing and then the list. If the
-  feed went up, the Windows app's files are kept as they are
+  failed job again: it attaches its archives, in the place of any that
+  are there, and then the list. If the feed went up, the Windows app's
+  files are kept as they are, and nothing of them is attached again
   ([A second run for a release](#a-second-run-for-a-release)).
 - **It stops with "Nothing was attached, and nothing on the release was
   replaced"** — the release has its feed, and Setup, the package and the

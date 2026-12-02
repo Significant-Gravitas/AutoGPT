@@ -255,7 +255,16 @@ jobs:
         id: sum
         env:
           ARCHIVE: ${{ steps.archive.outputs.path }}
-        run: echo "$TARGET=$(cat "$ARCHIVE.sha256")" >> "$GITHUB_OUTPUT"
+        # Read on a line of its own: read inside the echo, a hash that could
+        # not be read left the echo to succeed, and nothing was given out as
+        # the hash.
+        run: |
+          sum="$(cat "$ARCHIVE.sha256")"
+          if [ -z "$sum" ]; then
+            echo "::error::$ARCHIVE.sha256 holds no hash."
+            exit 1
+          fi
+          echo "$TARGET=$sum" >> "$GITHUB_OUTPUT"
 
       # The package's name has the version in it, so it is found by its
       # pattern: one file, or the step stops.
@@ -269,10 +278,18 @@ jobs:
             echo "::error::dist/setup does not hold exactly one package."
             exit 1
           fi
+          # Each read on a line of its own, as the archive's is above.
+          setup="$(cat AutoGPTLocalPC-win-x64-Setup.exe.sha256)"
+          package="$(cat "${packages[0]}")"
+          feed="$(cat releases.win-x64.json.sha256)"
+          if [ -z "$setup" ] || [ -z "$package" ] || [ -z "$feed" ]; then
+            echo "::error::A file of dist/setup has no hash beside it."
+            exit 1
+          fi
           {
-            echo "setup=$(cat AutoGPTLocalPC-win-x64-Setup.exe.sha256)"
-            echo "package=$(cat "${packages[0]}")"
-            echo "feed=$(cat releases.win-x64.json.sha256)"
+            echo "setup=$setup"
+            echo "package=$package"
+            echo "feed=$feed"
           } >> "$GITHUB_OUTPUT"
 
       - name: Keep the archive

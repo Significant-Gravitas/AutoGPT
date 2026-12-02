@@ -9,18 +9,22 @@ What decides anything before that is held here, where it runs on every OS.
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import importlib
 import io
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 
@@ -215,9 +219,12 @@ def test_setup_is_packed_with_the_tray_program_as_its_main_program(
 def test_setup_puts_one_entry_in_the_start_menu_and_none_on_the_desktop(
     pack: ModuleType, tmp_path: Path
 ) -> None:
-    command = pack.pack_command(Path("vpk.exe"), tmp_path, "0.12.1", tmp_path, [])
+    # With no folder of the test's own in it: one under a "Desktop" is not
+    # a shortcut there.
+    command = pack.pack_command(Path("vpk.exe"), Path("build"), "0.12.1", Path("out"), [])
 
     assert _options(command)["--shortcuts"] == "StartMenuRoot"
+    assert command.count("--shortcuts") == 1
     assert not any("desktop" in part.lower() for part in command)
 
 
@@ -256,15 +263,44 @@ def test_no_certificate_or_key_is_kept_in_the_repository() -> None:
     """Signing is a setting of the job. A certificate committed for a test
     would be one more thing that can sign as this project."""
     kinds = {".pfx", ".p12", ".pem", ".key", ".cer", ".crt", ".snk", ".pvk", ".spc"}
-    kept = [
-        path.relative_to(ROOT).as_posix()
-        for path in ROOT.rglob("*")
-        if path.is_file()
-        and path.suffix.lower() in kinds
-        and not {"build", "dist", ".venv"} & set(path.relative_to(ROOT).parts)
-    ]
+    kept = [name for name in _the_repositorys_files() if Path(name).suffix.lower() in kinds]
 
     assert kept == []
+
+
+def _the_repositorys_files() -> list[str]:
+    """The files here that git keeps, and the new ones it would take: what
+    is in a commit, or about to be. One that git ignores was never the
+    repository's (a certificate of a developer's own, for a build they
+    sign themselves), and failed this where every file was looked at.
+    Where this is no checkout, every file outside what a build leaves."""
+    asks = ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    try:
+        listed = subprocess.run(asks, capture_output=True, check=True, timeout=120).stdout
+    except (OSError, subprocess.SubprocessError):
+        return [
+            path.relative_to(ROOT).as_posix()
+            for path in ROOT.rglob("*")
+            if path.is_file() and not {"build", "dist", ".venv"} & set(path.relative_to(ROOT).parts)
+        ]
+    return [name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name]
+
+
+def test_the_rule_reads_what_git_keeps_and_not_what_it_ignores(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("no git here")
+    for name in ("committed.txt", "new.pem", "ignored.cer"):
+        (tmp_path / name).write_bytes(b"")
+    (tmp_path / ".gitignore").write_text("ignored.cer\n", encoding="utf-8")
+    quiet = {"capture_output": True, "check": True}
+    subprocess.run(["git", "-C", str(tmp_path), "init", "--quiet"], **quiet)  # type: ignore[call-overload]
+    subprocess.run(["git", "-C", str(tmp_path), "add", "committed.txt"], **quiet)  # type: ignore[call-overload]
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(sys.modules[__name__], "ROOT", tmp_path)
+        files = _the_repositorys_files()
+
+    assert sorted(files) == [".gitignore", "committed.txt", "new.pem"]
 
 
 class _Made:
@@ -274,11 +310,13 @@ class _Made:
     def __init__(self, leave: list[str]) -> None:
         self.ran: list[list[str]] = []
         self.shown: list[list[str]] = []
+        self.env: list[dict[str, str]] = []
         self._leave = leave
 
     def __call__(self, command: list[str], *, env: dict[str, str], shown: list[str] | None = None):
         self.ran.append(command)
         self.shown.append(shown or command)
+        self.env.append(dict(env))
         if "pack" in command:
             out = Path(command[command.index("--outputDir") + 1])
             for name in self._leave:
@@ -349,6 +387,45 @@ def test_a_signing_setting_is_not_printed(
     assert made.shown[0][made.shown[0].index("--signParams") + 1] == "********"
     # Nothing else of the command is hidden.
     assert made.shown[0][: made.shown[0].index("--signParams")] == made.ran[0][:-2]
+
+
+def test_a_command_that_fails_is_said_as_it_was_shown(
+    pack: ModuleType, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Left to raise, the error named the command as it was run, and the
+    build's log had the certificate's password after all."""
+    fails = [sys.executable, "-c", "import sys; sys.exit(3)", "--signParams", "/f cert /p hunter2"]
+    shown = [*fails[:-1], "********"]
+
+    with pytest.raises(SystemExit) as ended:
+        pack.run(fails, env=dict(os.environ), shown=shown)
+
+    said = str(ended.value)
+    assert said.startswith("It ended with 3: ") and said.endswith("--signParams ********")
+    assert ended.value.__cause__ is None and ended.value.__context__ is None
+    printed = capfd.readouterr()
+    assert "hunter2" not in said + printed.out + printed.err
+
+    # One that ends well ends nothing.
+    pack.run([sys.executable, "-c", "pass"], env=dict(os.environ))
+
+
+def test_the_packer_is_told_nothing_by_the_shell_that_builds(
+    pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """vpk takes each option from a variable named for it as well. One
+    left in the shell that builds signed files this run notes as unsigned
+    (the check then compares them with the build's bytes), or put a
+    shortcut on the desktop."""
+    made = _Made([pack.SETUP, pack.package_name("0.12.1"), pack.FEED])
+    monkeypatch.setattr(pack, "run", made)
+    theirs = {"PATH": "p", "DOTNET_ROOT": "r", "VPKG": "not vpk's"}
+    stray = {"VPK_SIGN_PARAMS": "/f other", "vpk_shortcuts": "Desktop", "VPK_EXCLUDE": ".*"}
+    monkeypatch.setattr(pack, "dotnet_environment", lambda: ("dotnet", {**theirs, **stray}))
+
+    pack.pack(Path("vpk.exe"), tmp_path / "build", "0.12.1", tmp_path / "out", signing=[])
+
+    assert made.env == [theirs]
 
 
 def test_a_run_notes_which_signing_options_it_gave_the_packer(
@@ -631,11 +708,14 @@ def test_a_vpk_that_is_not_the_pinned_file_is_never_run(
     assert list((tmp_path / "vpk-package").iterdir()) == []
 
 
+@pytest.mark.parametrize("named", ["work", "R&D", "it's here"])
 def test_the_pinned_vpk_is_installed_from_its_own_folder_alone(
-    pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str
 ) -> None:
     """With the machine's own package sources left in, dotnet could take
-    the tool from one of them, whatever the file that was checked holds."""
+    the tool from one of them, whatever the file that was checked holds.
+    Whatever the folder is called: its name went into the file as it was,
+    and under `R&D` the file was no XML that dotnet could read."""
     content = b"the pinned file"
     pin = tmp_path / "vpk.txt"
     digest = pack.hashlib.sha256(content).hexdigest()
@@ -643,7 +723,7 @@ def test_the_pinned_vpk_is_installed_from_its_own_folder_alone(
     monkeypatch.setattr(pack, "VPK_PIN", pin)
     monkeypatch.setattr(pack.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(content))
     monkeypatch.setattr(pack, "dotnet_environment", lambda: ("dotnet", {}))
-    work = tmp_path / "work"
+    work = tmp_path / named
 
     def installs(command: list[str], *, env: dict[str, str], shown: list[str] | None = None):
         tool = Path(command[command.index("--tool-path") + 1])
@@ -660,9 +740,10 @@ def test_the_pinned_vpk_is_installed_from_its_own_folder_alone(
     assert program.parent == work / "vpk-tool"
     (command,) = ran
     assert command[:6] == ["dotnet", "tool", "install", "vpk", "--version", "9.9.9"]
-    config = Path(command[command.index("--configfile") + 1]).read_text(encoding="utf-8")
-    assert "<clear />" in config
-    assert re.findall(r'<add key="[^"]+" value="([^"]+)" />', config) == [str(work / "vpk-package")]
+    config = ElementTree.parse(command[command.index("--configfile") + 1]).getroot()
+    [sources] = config.findall("packageSources")
+    assert [source.tag for source in sources] == ["clear", "add"]
+    assert sources[1].get("value") == str(work / "vpk-package")
     assert [path.name for path in (work / "vpk-package").iterdir()] == ["vpk.9.9.9.nupkg"]
 
 
@@ -1588,7 +1669,12 @@ class _StandInRuns:
         return self
 
     def give(self, given: dict[str, object]) -> None:
-        (self.control / "given.json").write_text(json.dumps(given), encoding="utf-8")
+        # In one step, as the check's own stand-in is given it: read between
+        # an emptied file and its text, it said nothing, which the daemon
+        # takes for nothing under way.
+        new = self.control / "given.json.new"
+        new.write_text(json.dumps(given), encoding="utf-8")
+        os.replace(new, self.control / "given.json")
 
     def poll(self) -> int | None:
         return self.ended[0] if self.ended else None
@@ -2012,11 +2098,15 @@ def test_the_check_keeps_the_start_menus_entry_before_setup_and_puts_it_back_aft
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
 
     before = script.index("    shortcut_before = read_shortcut(start_menu_entry())\n")
+    # One that is there and can't be read stops the check before Setup.
+    assert script.index("so it could not be put back after the check. Nothing was installed.") < (
+        script.index("scratch = Path(tempfile.mkdtemp(")
+    )
     install = script.index(
         "if check_install(\n            setup, app, build, package, signing, scratch, "
     )
     whatever_happened = script.index("    finally:\n        if watch is not None:")
-    uninstalled = script.index('[str(updater), "--uninstall", "--silent"]')
+    uninstalled = script.index('uninstall = [str(updater), "--uninstall", "--silent"]')
     after = script.index("done = put_shortcut_back(start_menu_entry(), shortcut_before)")
     assert before < install < whatever_happened < uninstalled < after
     # Elsewhere only whether there was one is asked, and nothing but
@@ -2100,11 +2190,240 @@ def test_the_watch_sees_a_window_that_is_there_for_one_look(check: ModuleType) -
 
     assert watch.failed is None
     assert watch.consoles == {4: "ConsoleWindowClass"}
-    assert watch.windows == {
-        7: (4242, "#32770", "A window of the app's", "autogpt-tray.exe"),
-        8: (4343, "#32770", "The first start's dialog", "autogpt-tray.exe"),
-    }
+    assert watch.windows == [
+        (7, 4242, "#32770", "A window of the app's", "autogpt-tray.exe"),
+        (8, 4343, "#32770", "The first start's dialog", "autogpt-tray.exe"),
+    ]
     assert watch.unexpected() == ['autogpt-tray.exe: #32770 "A window of the app\'s"']
+
+
+def test_a_release_feed_is_held_to_its_packages_size_too(
+    check: ModuleType, pack: ModuleType, tmp_path: Path
+) -> None:
+    """The installed app takes no entry without a size above zero. A feed
+    that named the right file by the right SHA-256 and gave its size as 0
+    passed the check, and would have updated no computer."""
+    package = tmp_path / pack.package_name("0.12.1")
+    package.write_bytes(b"the package")
+    entry = {
+        "Version": "0.12.1",
+        "Type": "Full",
+        "FileName": package.name,
+        "SHA256": hashlib.sha256(b"the package").hexdigest().upper(),
+        "Size": len(b"the package"),
+    }
+
+    assert check.feed_lists({"Assets": [entry]}, package, "0.12.1")
+
+    for wrong in (
+        {"Size": 0},
+        {"Size": len(b"the package") + 1},
+        {"Size": str(len(b"the package"))},
+        # A number that is no whole one, which the app takes no entry with.
+        {"Size": float(len(b"the package"))},
+        {"Size": True},
+        {"SHA256": "0" * 64},
+        {"FileName": "another.nupkg"},
+        {"Version": "0.12.2"},
+        {"Type": "Delta"},
+    ):
+        assert not check.feed_lists({"Assets": [{**entry, **wrong}]}, package, "0.12.1"), wrong
+    without = {name: value for name, value in entry.items() if name != "Size"}
+    assert not check.feed_lists({"Assets": [without]}, package, "0.12.1")
+    for no_such_feed in ({"Assets": [entry, entry]}, {"Assets": []}, {}, [], {"Assets": ["x"]}):
+        assert not check.feed_lists(no_such_feed, package, "0.12.1"), no_such_feed
+    # Yes is no size either, though Python counts it as 1.
+    package.write_bytes(b"1")
+    one = {**entry, "SHA256": hashlib.sha256(b"1").hexdigest()}
+    assert check.feed_lists({"Assets": [{**one, "Size": 1}]}, package, "0.12.1")
+    assert not check.feed_lists({"Assets": [{**one, "Size": True}]}, package, "0.12.1")
+
+
+def test_the_stand_ins_build_is_asked_for_in_powershells_own_text(check: ModuleType) -> None:
+    """Under a temporary folder with an apostrophe in its name the
+    command broke off at it. And the source is written as UTF-8 with no
+    byte-order mark, which Windows PowerShell reads in the account's own
+    code page unless it is told: a path in it with a letter outside ASCII
+    was compiled in as another, and the stand-in started nothing."""
+    command = check.build_command(
+        Path("C:/Users/O'Brien/Temp/stand-in.cs"), Path("C:/Users/O'Brien/Temp/stand-in.exe")
+    )
+
+    source, program = (
+        str(Path(f"C:/Users/O''Brien/Temp/stand-in.{kind}")) for kind in ("cs", "exe")
+    )
+    assert command == (
+        f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath '{source}') "
+        f"-OutputAssembly '{program}' -OutputType WindowsApplication"
+    )
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+    assert "build_command(source, self.program)," in script
+    assert script.count("Add-Type -TypeDefinition") == 1
+
+
+def test_a_step_of_the_clean_up_that_fails_leaves_the_steps_after_it_to_be_made(
+    check: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The uninstaller not ending in its time raised out of the clean-up:
+    the Start menu's entry, what starts at login and Velopack's log were
+    then left as the check had changed them, on whoever's account it ran."""
+    made: list[str] = []
+
+    def never_ends() -> None:
+        raise subprocess.TimeoutExpired(["Update.exe", "--uninstall", "--silent"], 300)
+
+    def refused() -> None:
+        raise PermissionError(13, "Access is denied")
+
+    check.as_found("run the uninstaller to its end", never_ends)
+    check.as_found("put back what this account starts at login", refused)
+    check.as_found("do what can be done", lambda: made.append("done"))
+
+    printed = capsys.readouterr().out
+    assert made == ["done"]
+    assert "note  could not run the uninstaller to its end: " in printed
+    assert "timed out after 300 seconds" in printed
+    assert "note  could not put back what this account starts at login: " in printed
+    # By the script's own lines, which run on Windows: both go through it.
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+    cleans_up = script[script.index("    finally:\n        if watch is not None:") :]
+    assert "lambda: subprocess.run(uninstall, env=env, timeout=300, check=False)," in cleans_up
+    assert "lambda: set_starts_at_login(at_login, at_login_kind)," in cleans_up
+    assert "subprocess.run(" not in cleans_up.replace("lambda: subprocess.run(", "")
+
+
+@pytest.mark.parametrize("kind", [1, 2, None])
+def test_what_starts_at_login_is_put_back_as_the_kind_of_value_it_was(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch, kind: int | None
+) -> None:
+    """An entry with %variables% in it, which Windows fills in, came back
+    as plain text: changed by the check, though every check passed."""
+
+    class Registry:
+        HKEY_CURRENT_USER, REG_SZ, REG_EXPAND_SZ = "HKCU", 1, 2
+
+        def __init__(self) -> None:
+            self.held: dict[str, tuple[str, int]] = {}
+
+        @contextlib.contextmanager
+        def _key(self, _root: str, _path: str) -> Any:
+            yield self
+
+        CreateKey = OpenKey = _key
+
+        def QueryValueEx(self, _key: Any, name: str) -> tuple[str, int]:  # noqa: N802
+            if name not in self.held:
+                raise FileNotFoundError(name)
+            return self.held[name]
+
+        def SetValueEx(self, _key: Any, name: str, _zero: int, kind: int, value: str) -> None:  # noqa: N802
+            self.held[name] = (value, kind)
+
+        def DeleteValue(self, _key: Any, name: str) -> None:  # noqa: N802
+            if name not in self.held:
+                raise FileNotFoundError(name)
+            del self.held[name]
+
+    registry = Registry()
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    before = ("%LOCALAPPDATA%\\Other\\other.exe", kind) if kind else None
+    if before is not None:
+        registry.held[check.RUN_ENTRY] = before
+    assert check.kind_at_login() == kind
+
+    # What the app that the check installs writes there, and its removal.
+    registry.held[check.RUN_ENTRY] = ("C:\\the\\app.exe", 1)
+    check.set_starts_at_login(before[0] if before else None, kind)
+
+    assert registry.held.get(check.RUN_ENTRY) == before
+    # With none there before, and none there now, there is nothing to take away.
+    if before is None:
+        check.set_starts_at_login(None, None)
+        assert registry.held == {}
+
+
+def test_a_start_menu_entry_that_cant_be_read_is_not_taken_for_none(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    """Taken for none, Setup wrote its own over it, and the check had
+    nothing to put back: only one that is not there is none."""
+    assert check.read_shortcut(tmp_path / "none.lnk") is None
+    unreadable = tmp_path / "AutoGPT Local PC.lnk"
+    unreadable.mkdir()
+
+    with pytest.raises(OSError) as refused:
+        check.read_shortcut(unreadable)
+
+    assert not isinstance(refused.value, FileNotFoundError)
+
+
+def _looks(check: ModuleType, *looks: dict[int, tuple[int, str, str]]) -> Any:
+    """A watch that is shown `looks`, one after another: the first is what
+    is on the desktop when it begins."""
+    desktop = _Desktop()
+    shown = iter(looks)
+    watch = check.Watch(
+        lambda program: "AutoGPTLocalPC" in program,
+        # The last of them again for the look a watch makes as it stops.
+        windows=lambda: next(shown, looks[-1]),
+        consoles=dict,
+        program=desktop.program,
+        # Looked at by the test, one look at a time.
+        every=3600,
+    )
+    for _look in looks[1:]:
+        watch.look()
+    watch._stop.set()
+    watch._thread.join(15)
+    return watch
+
+
+def test_only_the_dialog_that_was_found_is_let_through_and_no_other_window_of_its_program(
+    check: ModuleType,
+) -> None:
+    """Every window of the program that shows the first start's dialog
+    was let through: a second one, there for a moment, went unseen."""
+    shell = {1: (100, "Shell_TrayWnd", "")}
+    dialog = {8: (4343, "#32770", "The first start's dialog")}
+    watch = _looks(
+        check,
+        shell,
+        {**shell, **dialog},
+        {**shell, **dialog, 10: (4343, "#32770", "A second window of its")},
+        {**shell, **dialog},
+    )
+
+    watch.expect_dialogs(4343, [8])
+
+    assert watch.unexpected() == ["autogpt-tray.exe: #32770 'A second window of its'"]
+    # By its process as well: the same handle in another program's hands is not it.
+    watch.expected = {(8, 4242)}
+    assert len(watch.unexpected()) == 2
+
+
+def test_a_window_that_is_given_the_handle_of_one_that_closed_is_looked_at(
+    check: ModuleType,
+) -> None:
+    """Windows gives a closed window's handle to a later one. Every handle
+    the watch had seen stayed known for good, so a window of the app's
+    with such a handle was never asked whose it is: of one that was there
+    before the check, or of one that came and went during it."""
+    shell = {1: (100, "Shell_TrayWnd", ""), 2: (5555, "Notepad", "There before the check")}
+    watch = _looks(
+        check,
+        shell,
+        {1: shell[1], 9: (5555, "Notepad", "Somebody else's")},
+        {1: shell[1]},
+        {1: shell[1], 9: (4242, "#32770", "With the handle of one that came and went")},
+        {1: shell[1], 9: (4242, "#32770", "With the handle of one that came and went")},
+        {1: shell[1], 2: (4242, "#32770", "With the handle of one from before")},
+    )
+
+    assert watch.failed is None
+    assert [(window, title) for window, _pid, _kind, title, _program in watch.windows] == [
+        (9, "With the handle of one that came and went"),
+        (2, "With the handle of one from before"),
+    ]
 
 
 def test_a_watch_that_could_not_look_at_the_desktop_says_so(check: ModuleType) -> None:
@@ -2120,7 +2439,7 @@ def test_a_watch_that_could_not_look_at_the_desktop_says_so(check: ModuleType) -
     )
     watch.stop()
 
-    assert isinstance(watch.failed, OSError) and watch.windows == {}
+    assert isinstance(watch.failed, OSError) and watch.windows == []
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
     assert "            watch.failed is None,\n" in script
 

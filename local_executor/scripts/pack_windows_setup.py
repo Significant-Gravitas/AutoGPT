@@ -59,6 +59,7 @@ import sys
 import urllib.request
 import zipfile
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 from build_standalone import NAME, RELEASE_TAG, ROOT, STANDALONE, TRAY
 
@@ -202,8 +203,15 @@ def sha256(path: Path) -> str:
 
 
 def run(command: list[str], *, env: dict[str, str], shown: list[str] | None = None) -> None:
-    print("+", " ".join(shown or command), flush=True)
-    subprocess.run(command, check=True, env=env, stdin=subprocess.DEVNULL)
+    """Run `command`, said in the log as `shown` where that is given: a
+    command can hold what signs a build. One that fails is said the same
+    way, and ends the script: left to raise, the error named the command
+    as it was run, password and all, in the build's log."""
+    said = " ".join(shown or command)
+    print("+", said, flush=True)
+    done = subprocess.run(command, check=False, env=env, stdin=subprocess.DEVNULL)
+    if done.returncode:
+        raise SystemExit(f"It ended with {done.returncode}: {said}")
 
 
 def dotnet_environment() -> tuple[str, dict[str, str]]:
@@ -247,9 +255,11 @@ def fetch_vpk(work: Path) -> Path:
     # Only this folder: with the machine's own sources left in, dotnet could
     # take the tool from one of them.
     config = work / "NuGet.config"
+    # The folder's name as XML takes it: one with an & or a quote in it
+    # (C:\Builds\R&D) made a file dotnet could not read.
     config.write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <packageSources>\n'
-        f'    <clear />\n    <add key="pinned" value="{feed}" />\n'
+        f'    <clear />\n    <add key="pinned" value={quoteattr(str(feed))} />\n'
         "  </packageSources>\n</configuration>\n",
         encoding="utf-8",
     )
@@ -391,6 +401,12 @@ def pack(
         raise SystemExit(f"{out} is not empty. Give --out a folder that is, or one not there.")
     out.mkdir(parents=True, exist_ok=True)
     _dotnet, env = dotnet_environment()
+    # vpk takes each of its options from a variable named for it as well
+    # (VPK_SIGN_PARAMS, VPK_SHORTCUTS, VPK_EXCLUDE): one left in the shell
+    # that builds would change what is packed, or sign files this run
+    # notes as unsigned. It is told what is on its command line and
+    # nothing else.
+    env = {name: value for name, value in env.items() if not name.upper().startswith("VPK_")}
     signing = signing_options() if signing is None else signing
     command = pack_command(vpk, folder, version, out, signing)
     # A signing setting can hold a password: not into the log.

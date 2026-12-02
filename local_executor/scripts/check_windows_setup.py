@@ -286,8 +286,24 @@ def listed() -> dict[str, str]:
     return held
 
 
-def set_starts_at_login(value: str | None) -> None:
-    """Put the account's entry back as the check found it."""
+def kind_at_login() -> int | None:
+    """Which kind of value the account's entry is in the registry (plain
+    text, or text with %variables% in it for Windows to fill in), or None
+    with no entry there: kept before the check, to put the entry back as."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, build_check.RUN_KEY) as key:
+            return int(winreg.QueryValueEx(key, RUN_ENTRY)[1])
+    except OSError:
+        return None
+
+
+def set_starts_at_login(value: str | None, kind: int | None = None) -> None:
+    """Put the account's entry back as the check found it: what it held,
+    as the kind of value it was (`kind`, from kind_at_login). Written as
+    plain text whatever it had been, an entry with %variables% in it came
+    back as one Windows no longer fills in."""
     import winreg
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, build_check.RUN_KEY) as key:
@@ -295,7 +311,19 @@ def set_starts_at_login(value: str | None) -> None:
             with contextlib.suppress(OSError):
                 winreg.DeleteValue(key, RUN_ENTRY)
         else:
-            winreg.SetValueEx(key, RUN_ENTRY, 0, winreg.REG_SZ, value)
+            winreg.SetValueEx(key, RUN_ENTRY, 0, winreg.REG_SZ if kind is None else kind, value)
+
+
+def as_found(what: str, step: Callable[[], object]) -> None:
+    """One step of leaving the account as the check found it. A step that
+    can't be made is said, and the steps after it are still made: the
+    uninstaller not ending in its time raised out of the clean-up, and
+    the Start menu's entry, what starts at login and Velopack's log were
+    then left as the check had changed them."""
+    try:
+        step()
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"note  could not {what}: {exc}", flush=True)
 
 
 def installed_version(root: Path) -> str | None:
@@ -481,6 +509,44 @@ def signatures_command(files: list[Path]) -> str:
             f'"{number}|$($s.Status)|$($s.SignerCertificate.Thumbprint)"'
         )
     return "; ".join(asks)
+
+
+def feed_lists(feed: Any, package: Path, version: str) -> bool:
+    """Whether `feed` lists one package and no more: the whole package of
+    `version`, by `package`'s name, its SHA-256 and its size in bytes.
+
+    The size as well. The installed app takes no entry without a size
+    above zero (updates.unlike_ours), and the updates this check makes
+    come from feeds it packs itself: a release's own feed that gave the
+    size as 0 passed here, and no installed app would have taken it."""
+    assets = feed.get("Assets") if isinstance(feed, dict) else None
+    if not isinstance(assets, list) or len(assets) != 1 or not isinstance(assets[0], dict):
+        return False
+    listed, size = assets[0], assets[0].get("Size")
+    return (
+        listed.get("Version") == version
+        and listed.get("Type") == "Full"
+        and listed.get("FileName") == package.name
+        and str(listed.get("SHA256", "")).lower() == sha256(package)
+        and isinstance(size, int)
+        and not isinstance(size, bool)
+        and size == package.stat().st_size > 0
+    )
+
+
+def build_command(source: Path, program: Path) -> str:
+    """The PowerShell that compiles the C# in `source` into `program`.
+    Each path is PowerShell text, with any quote doubled: under a
+    temporary folder with an apostrophe in its name the command broke off
+    at it. And the source is read as the UTF-8 it is written as: with no
+    byte-order mark, Windows PowerShell reads a file in the account's own
+    code page, and a path in it with a letter outside ASCII was compiled
+    in as another."""
+    read, made = (str(path).replace("'", "''") for path in (source, program))
+    return (
+        f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath '{read}') "
+        f"-OutputAssembly '{made}' -OutputType WindowsApplication"
+    )
 
 
 def read_signatures(printed: str, count: int) -> list[Signature]:
@@ -684,10 +750,12 @@ def left_by_setup(*, listed_now: bool, shortcut_now: bool, shortcut_before: bool
 
 def read_shortcut(entry: Path) -> bytes | None:
     """What the Start menu's entry of the app's name holds, or None with
-    none there: kept before the check installs anything."""
+    none there: kept before the check installs anything. OSError for one
+    that is there and can't be read: taken for none, Setup wrote its own
+    over it, and there was nothing to put back."""
     try:
         return entry.read_bytes()
-    except OSError:
+    except FileNotFoundError:
         return None
 
 
@@ -790,7 +858,10 @@ class Watch:
     """Looks at the desktop many times a second for as long as the check
     runs, from a thread of its own, and keeps what appeared: every console
     window, and every window of a program of the app's or of Setup's.
-    `allowed` holds the processes whose windows are meant to be there.
+    `expected` holds the windows that are meant to be there, each by its
+    handle and its process (the first start's dialog, and no other window
+    of the program that shows it), and `allowed` the processes whose every
+    window is: a helper the check starts for the window it holds open.
 
     As often as the build check's own watch looks (check_standalone's
     ConsoleWatch, LOOK_EVERY): a window that a program shows for a moment
@@ -813,8 +884,11 @@ class Watch:
         self._known = set(windows())
         self._consoles_before = set(consoles())
         self.consoles: dict[int, str] = {}
-        self.windows: dict[int, tuple[int, str, str, str]] = {}
+        # Each window of the app's as it appeared: its handle, its process,
+        # the kind of window, its title and the program's name.
+        self.windows: list[tuple[int, int, str, str, str]] = []
         self.allowed: set[int] = set()
+        self.expected: set[tuple[int, int]] = set()
         # What kept it from looking, if anything did: it then proves nothing.
         self.failed: Exception | None = None
         self._stop = threading.Event()
@@ -834,20 +908,31 @@ class Watch:
         for window, kind in self._consoles().items():
             if window not in self._consoles_before:
                 self.consoles[window] = kind
-        for window, (pid, kind, title) in self._windows().items():
+        present = self._windows()
+        # A handle whose window has gone is Windows' to give to the next
+        # window: kept as known, a window of the app's that was given the
+        # handle of one that had closed was never looked at.
+        self._known &= present.keys()
+        for window, (pid, kind, title) in present.items():
             if window in self._known:
                 continue
             self._known.add(window)
             program = self._program(pid)
             if self._ours(program):
-                self.windows[window] = (pid, kind, title, Path(program).name)
+                self.windows.append((window, pid, kind, title, Path(program).name))
+
+    def expect_dialogs(self, pid: int, dialogs: Sequence[int]) -> None:
+        """`dialogs` of process `pid` are meant to be there: those windows,
+        and no other of that process. With every window of the process let
+        through, a second one that it showed for a moment went unseen."""
+        self.expected.update((window, pid) for window in dialogs)
 
     def unexpected(self) -> list[str]:
         """The windows of the app's that nothing in the check accounts for."""
         return sorted(
             f"{program}: {kind} {title!r}"
-            for pid, kind, title, program in self.windows.values()
-            if pid not in self.allowed
+            for window, pid, kind, title, program in self.windows
+            if pid not in self.allowed and (window, pid) not in self.expected
         )
 
     def stop(self) -> None:
@@ -1301,8 +1386,7 @@ class StandIn:
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                f"Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '{source}') "
-                f"-OutputAssembly '{self.program}' -OutputType WindowsApplication",
+                build_command(source, self.program),
             ],
             env=dict(os.environ),
             cwd=self.control,
@@ -1687,7 +1771,6 @@ def check_first_start(app: App, version: str) -> None:
     """The first start, by a person, of an app a silent Setup installed."""
     where = "the first start"
     running = app.start(None)
-    app.watch.allowed.add(running.pid)
     try:
         said: dict[str, Any] = {}
 
@@ -1697,6 +1780,7 @@ def check_first_start(app: App, version: str) -> None:
             return "dialog" in said and bool(dialogs_of(running.pid))
 
         expect(until(asked, PATIENCE), f"{where} shows one dialog ({said.get('dialog')})")
+        app.watch.expect_dialogs(running.pid, dialogs_of(running.pid))
         dialog = said.get("dialog") or {}
         expect(
             dialog.get("heading") == f"{APP_SAYS} is on this computer"
@@ -2293,13 +2377,13 @@ def check_update_not_under_a_dialog(app: App, releases: Releases) -> None:
     what = "an update while the first start's dialog is up"
     app.new_log_lines()
     running = app.start(str(releases.feeds[7]))
-    app.watch.allowed.add(running.pid)
     try:
         expect(
             until(lambda: "dialog" in app.said() and bool(dialogs_of(running.pid)), PATIENCE),
             f"{what}: the start is a first start, and shows its dialog "
             f"({(app.said().get('dialog') or {}).get('heading')!r})",
         )
+        app.watch.expect_dialogs(running.pid, dialogs_of(running.pid))
         expect(
             until(lambda: UPDATE_ENTRY in app.menu(), PATIENCE),
             f"{what}: the newer version is fetched meanwhile, and the menu says so "
@@ -2569,15 +2653,11 @@ def main() -> None:
     expect(held == wanted, f"Setup's folder holds Setup, the package and the feed for {version}")
     megabytes = setup.stat().st_size / 1_000_000 if setup.is_file() else 0.0
     feed = json.loads((args.setup.resolve() / pack.FEED).read_text(encoding="utf-8-sig"))
-    assets = feed.get("Assets", [])
     package = args.setup.resolve() / pack.package_name(version)
     expect(
-        len(assets) == 1
-        and assets[0].get("Version") == version
-        and assets[0].get("Type") == "Full"
-        and assets[0].get("FileName") == package.name
-        and str(assets[0].get("SHA256", "")).lower() == sha256(package),
-        f"the feed lists the one whole package, {package.name}, by its SHA-256 ({assets})",
+        feed_lists(feed, package, version),
+        f"the feed lists the one whole package, {package.name}, by its SHA-256 and its "
+        f"size ({feed.get('Assets') if isinstance(feed, dict) else feed})",
     )
     signing = signing_of(args.work.resolve())
     signer = signer_to_expect(os.environ.get(SIGNER), signing)
@@ -2598,13 +2678,19 @@ def main() -> None:
     if not clear or failures:
         raise SystemExit(f"\n{len(failures)} check(s) failed:\n- " + "\n- ".join(failures))
 
-    at_login = starts_at_login()
+    at_login, at_login_kind = starts_at_login(), kind_at_login()
     # What is there before the check and is not the check's to take away:
     # Velopack's log of an earlier install on this account, and a Start
     # menu entry of the same name as the app's. Each is kept whole, to be
     # put back as it was.
     log_before = velopack_log().read_bytes() if velopack_log().is_file() else None
-    shortcut_before = read_shortcut(start_menu_entry())
+    try:
+        shortcut_before = read_shortcut(start_menu_entry())
+    except OSError as exc:
+        raise SystemExit(
+            f"The Start menu's entry {start_menu_entry()} is there and can't be read ({exc}), "
+            "so it could not be put back after the check. Nothing was installed."
+        ) from exc
     scratch = Path(tempfile.mkdtemp(prefix="autogpt-setup-check-")).resolve()
     watch: Watch | None = None
     # The app's own folders are the check's: the folders its logs and its
@@ -2738,8 +2824,10 @@ def main() -> None:
         # Whatever happened, the account is left as it was found.
         updater = root / "Update.exe"
         if updater.is_file():
-            subprocess.run(
-                [str(updater), "--uninstall", "--silent"], env=env, timeout=300, check=False
+            uninstall = [str(updater), "--uninstall", "--silent"]
+            as_found(
+                "run the uninstaller to its end",
+                lambda: subprocess.run(uninstall, env=env, timeout=300, check=False),
             )
             until(lambda: not root.exists(), 60)
         shutil.rmtree(root, ignore_errors=True)
@@ -2762,7 +2850,10 @@ def main() -> None:
             done = f"could not leave the Start menu's entry as it was: {exc}"
         if done is not None:
             print(f"note  {done}", flush=True)
-        set_starts_at_login(at_login)
+        as_found(
+            "put back what this account starts at login",
+            lambda: set_starts_at_login(at_login, at_login_kind),
+        )
         # Velopack's log: as it was before the check, or gone if there
         # was none.
         with contextlib.suppress(OSError):
