@@ -1881,6 +1881,25 @@ async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mock
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("is_approved", [True, False], ids=["approve", "reject"])
+async def test_a_verdict_refuses_a_submission_edited_since_its_read(
+    review_mocks, is_approved: bool
+):
+    review_mocks.slv.count = AsyncMock(return_value=0)
+
+    with pytest.raises(ConflictError, match="changed during review"):
+        await _review(is_approved=is_approved)
+
+    where = review_mocks.slv.count.await_args.kwargs["where"]
+    assert (where["id"], where["name"], where["imageUrls"]) == (
+        "version-id",
+        "Test Agent",
+        {"equals": review_mocks.version.imageUrls},
+    )
+    review_mocks.slv.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_approve_publishes_media_and_rewrites_the_rows(
     mocker, public_media_bucket, review_mocks
 ):

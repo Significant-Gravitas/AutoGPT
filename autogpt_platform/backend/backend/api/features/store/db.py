@@ -1673,6 +1673,28 @@ async def _record_submission_review(
         else:
             reactivated_id = await withdraw_store_version(tx, submission)
 
+        # With the version locked, the verdict applies only to the content the
+        # review read: an edit since then rolls the whole review back.
+        await lock_review_target(tx, submission.id)
+        if not await prisma.models.StoreListingVersion.prisma(tx).count(
+            where={
+                "id": submission.id,
+                "name": submission.name,
+                "subHeading": submission.subHeading,
+                "description": submission.description,
+                "instructions": submission.instructions,
+                "categories": {"equals": submission.categories},
+                "imageUrls": {"equals": submission.imageUrls},
+                "videoUrl": submission.videoUrl,
+                "agentOutputDemoUrl": submission.agentOutputDemoUrl,
+                "recommendedScheduleCron": submission.recommendedScheduleCron,
+            }
+        ):
+            raise ConflictError(
+                "This submission changed during review. "
+                "Refresh the listing before reviewing it."
+            )
+
         reviewed_submission = await prisma.models.StoreListingVersion.prisma(tx).update(
             where={"id": submission.id},
             data={
