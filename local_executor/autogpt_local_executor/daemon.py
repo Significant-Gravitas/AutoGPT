@@ -712,6 +712,12 @@ class ShimDaemon:
         # clock that only goes forward; None while there has been none. On
         # the machine's daemon, which its chats tell (_dispatch).
         self._last_request_ended: float | None = None
+        # Every request that has not ended, the machine's own and each
+        # chat's, on the machine's daemon (_on_frame). A session's own
+        # count forgets a request it has let go of (_drain_dispatch_tasks),
+        # and a chat that has ended is no longer among the chats, while the
+        # request may still be at work in a thread that can't be stopped.
+        self._requests_not_ended: set[asyncio.Task[None]] = set()
         # Set on the machine's daemon once it has decided to stop because
         # nothing is using this computer: from then on it and its chats
         # refuse requests (_stop_if_idle).
@@ -903,7 +909,18 @@ class ShimDaemon:
     def _quiet_for(self, seconds: float) -> bool:
         """Whether nothing is using this computer: no request is under
         way, the machine's own or a chat's, none ended within `seconds`,
-        and no chat that a pause cancelled is still ending."""
+        no chat that a pause cancelled is still ending, and no refreshed
+        sign-in waits to be stored.
+
+        A request counts until it has ended, and not only until its
+        session let go of it: one held up in a thread for longer than a
+        closing session waits (a file on a folder of the network that has
+        stopped answering) is still changing this computer. And a sign-in
+        that was refreshed and could not be stored is in this process
+        alone (_holding_unsaved_tokens): stopped now, the next start would
+        find a refresh token the platform has used up."""
+        if self._requests_not_ended or self._holding_unsaved_tokens():
+            return False
         if self._has_work() or any(
             not active.task.done() and active.daemon._has_work()
             for active in self._child_sessions.values()
@@ -1992,6 +2009,9 @@ class ShimDaemon:
         self._work_refused[task] = refused
         task.add_done_callback(self._dispatch_tasks.discard)
         task.add_done_callback(self._forget_work_refused)
+        not_ended = (self._machine_daemon or self)._requests_not_ended
+        not_ended.add(task)
+        task.add_done_callback(not_ended.discard)
 
     async def _handle_session_revoked(self, ws, msg: SessionRevokedMessage) -> None:
         """Per PROTOCOL.md → Session ownership: log, stop sending, close,

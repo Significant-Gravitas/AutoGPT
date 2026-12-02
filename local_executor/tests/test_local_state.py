@@ -21,7 +21,7 @@ import websockets
 from websockets.frames import Close
 
 import autogpt_local_executor.daemon as daemon_module
-from autogpt_local_executor import cli, local_state
+from autogpt_local_executor import cli, handlers, local_state
 from autogpt_local_executor.audit import AuditWriter
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import (
@@ -2746,6 +2746,95 @@ async def test_chats_that_a_pause_is_still_closing_hold_the_stop(
     daemon._paused_chats_ending.set_result(None)
     assert daemon._quiet_for(QUIET)
     machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whose", ["the machine's own", "a chat's"])
+async def test_a_request_its_session_let_go_of_holds_the_stop_until_it_has_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """A change held up in a thread can't be stopped. A session that
+    closes waits a while for it and then lets go of it, and a chat that has
+    ended is no longer among the chats: it is still changing this computer,
+    and the quiet time counts from its end."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    held_up, under_way = threading.Event(), asyncio.Event()
+    served: list[str] = []
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        under_way.set()
+        await handlers._read_in_a_thread(held_up.wait, 30)
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    monkeypatch.setattr(daemon_module, "DISPATCH_DRAIN_SECONDS", 0.05)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        await daemon._start_child_session(_a_chat(tmp_path))
+        serves = daemon._child_sessions["session-1"].daemon if whose == "a chat's" else daemon
+        serves._semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(serves, "_handle", handle)
+        await serves._on_frame(_Takes(), _a_request("held-up"))
+        await asyncio.wait_for(under_way.wait(), timeout=30)
+
+        # Its session closes, waits for it, and lets go of it. A chat that
+        # has ended is no longer among the machine's.
+        await serves._cancel_dispatch_tasks()
+        await daemon._stop_child_session("session-1")
+        assert not daemon._has_work() and not serves._has_work()
+        assert not daemon._child_sessions and served == []
+
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+        assert not run.cancelling() and not daemon._stopping_idle
+
+        held_up.set()
+        await _until(lambda: not daemon._requests_not_ended, "the request ended")
+        # From its end: the quiet time is counted from there, as for any other.
+        ended = daemon._last_request_ended
+        assert ended is not None and 0 <= time.monotonic() - ended < 60
+        assert not daemon._quiet_for(QUIET) and daemon._quiet_for(0.0)
+    finally:
+        held_up.set()
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        await daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_refreshed_sign_in_that_is_not_stored_yet_holds_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keychain could not take the pair a refresh returned, so it is
+    in this process alone, and the keychain's refresh token is used up: a
+    daemon that stopped now would have to be signed in again. It says no,
+    stores the pair on a later try, and can say yes to the next ask."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        monkeypatch.setattr(daemon.token_store, "unsaved_refresh", object(), raising=False)
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+        assert not run.cancelling() and not daemon._stopping_idle
+
+        # Stored.
+        monkeypatch.setattr(daemon.token_store, "unsaved_refresh", None, raising=False)
+        local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        assert run.cancelling() and daemon._stopping_idle
+    finally:
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        machine.state.close("stopped")
 
 
 # ── The command line ─────────────────────────────────────────────────────────
