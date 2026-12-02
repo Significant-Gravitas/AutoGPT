@@ -386,7 +386,9 @@ async def _connect_pinned(
     if proxy_address() is None or not apply_network:
         return sandbox
     state = await _pin_state(sandbox_id)
-    address = await egress_address(owner, pinned_now=state is True)
+    # Without PostHog's answer a box not known to be direct is kept pinned:
+    # pinning always works, and un-pinning would hand it real tokens.
+    address = await egress_address(owner, pinned_now=state is not False)
     if address is None:
         if state is False:
             return sandbox
@@ -405,6 +407,9 @@ async def _connect_pinned(
             owner = await owner_at_pin(owner)
         credential = _mint()
         await _remember(credential, owner, sandbox_id=sandbox_id)
+        # Unknown until the pin is bound: a record still reading "direct"
+        # after the route moved would stop a later un-pin.
+        await (await get_redis_async()).delete(_PINNED_KEY_PREFIX + sandbox_id)
         try:
             await sandbox.update_network(_network_update(address, credential))
         except BaseException:
@@ -455,21 +460,22 @@ async def _record_pin(sandbox_id: str, pinned: bool) -> None:
 async def _unpin(sandbox: AsyncSandbox, owner: EgressOwner) -> bool:
     """Give the box direct egress again, for a user the proxy was switched
     off for, and forget its credential.  False when that could not be done:
-    the caller then pins the box afresh.
+    the caller then pins the box afresh, which binds it again.
 
-    The binding ``box_pinned`` reads goes first, then the network: a failure
-    at either step leaves the record agreeing with the box, so a command
-    never gets placeholders in a direct box or real tokens in a pinned one."""
+    The network goes first, then the binding ``box_pinned`` reads: until the
+    binding goes, the box reads as pinned and its commands get placeholders,
+    which can only fail, never real tokens in a box that may still be
+    pinned."""
     sandbox_id = sandbox.sandbox_id
     async with _rotation_lock(sandbox_id):
         try:
+            # Omitted fields are cleared: no proxy, no rules.
+            await sandbox.update_network({})
             redis = await get_redis_async()
             username = await _bound_username(sandbox_id)
             await redis.delete(_BOX_KEY_PREFIX + sandbox_id)
             if username:
                 await redis.delete(_CREDENTIAL_KEY_PREFIX + username)
-            # Omitted fields are cleared: no proxy, no rules.
-            await sandbox.update_network({})
         except Exception:
             logger.warning(
                 "[E2B] Could not un-pin %.12s; pinning it afresh",
