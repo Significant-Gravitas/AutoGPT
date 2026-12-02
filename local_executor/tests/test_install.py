@@ -24,6 +24,9 @@ import pytest
 
 from autogpt_local_executor import install as install_mod
 
+# Before tests/conftest.py puts a stand-in in its place for every test.
+_REAL_RUN_COMMAND = install_mod.run_command
+
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
 
@@ -197,16 +200,26 @@ def test_a_windows_command_line_is_split_as_list2cmdline_wrote_it(arguments: lis
     assert install_mod.split_command_line(subprocess.list2cmdline(arguments)) == arguments
 
 
-def test_what_the_installed_task_starts_the_shim_with_is_read_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _task_scheduler(answer: install_mod.CommandResult) -> tuple[list[list[str]], object]:
+    """Stands in for schtasks: what it was asked, and one answer to give."""
+    asked: list[list[str]] = []
+
+    def run(argv, _timeout):
+        asked.append(list(argv))
+        return answer
+
+    return asked, run
+
+
+def test_what_the_registered_task_starts_the_shim_with_is_read_from_the_task(
+    tmp_path: Path,
 ) -> None:
     """Which AutoGPT a service connects this computer to is in the options
-    it starts the shim with: the tray program reads them before it takes
-    a service's place."""
-    monkeypatch.delenv("LOCALAPPDATA", raising=False)
-    read = install_mod.autostart_arguments
-    assert read(home=tmp_path, platform_name="windows") is None
-
+    it starts the shim with: the tray program reads them before it takes a
+    service's place. From the task that is registered, which the next login
+    starts. Read from the copy of its XML beside the shim, a task whose copy
+    was gone was no service at all, and the tray program removed one that
+    was registered for another address."""
     ctx = install_mod.AutostartContext(
         shim_command=(r"C:\Program Files\AutoGPT\autogpt-shim.exe",),
         config_path=r"C:\Users\alice\R&D Files\config.toml",
@@ -215,10 +228,12 @@ def test_what_the_installed_task_starts_the_shim_with_is_read_back(
         global_args=("--platform-url", "https://my-own.example.test/?a=1&b=<2>"),
         user_id="S-1-5-21-1004336348-1177238915-682003330-1001",
     )
-    target = install_mod.windows_task_xml_path(tmp_path)
-    install_mod.write_windows_task_xml(ctx, target)
+    registered = install_mod.render_template("taskscheduler.xml.template", ctx)
+    asked, run = _task_scheduler(install_mod.CommandResult(0, registered))
+    # No copy of the XML is under the shim's folder: `home` holds nothing.
+    assert not install_mod.windows_task_xml_path(tmp_path).exists()
 
-    assert read(home=tmp_path, platform_name="windows") == [
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="windows", run=run) == [
         "--config",
         r"C:\Users\alice\R&D Files\config.toml",
         "--platform-url",
@@ -226,14 +241,30 @@ def test_what_the_installed_task_starts_the_shim_with_is_read_back(
         "start",
         "--supervise",
     ]
+    assert asked == [["schtasks", "/Query", "/TN", install_mod.TASKSCHED_TASK_NAME, "/XML"]]
 
-    # A file that is not the task's as `install` writes it is not guessed at.
-    target.write_bytes("<Task/>".encode("utf-16"))
+
+def test_no_registered_task_is_no_service_and_one_that_cant_be_read_is_said(
+    tmp_path: Path,
+) -> None:
+    read = install_mod.autostart_arguments
+    # schtasks exits 1 for a task that isn't there (in the system's language).
+    _asked, none = _task_scheduler(install_mod.CommandResult(1, "ERROR: cannot find the file."))
+    assert read(home=tmp_path, platform_name="windows", run=none) is None
+    # A copy of the XML left under the shim's folder is not a service.
+    left = install_mod.windows_task_xml_path(tmp_path)
+    left.parent.mkdir(parents=True)
+    left.write_bytes("<Task><Arguments>start</Arguments></Task>".encode("utf-16"))
+    assert read(home=tmp_path, platform_name="windows", run=none) is None
+
+    _asked, another_shape = _task_scheduler(install_mod.CommandResult(0, "<Task/>"))
     with pytest.raises(ValueError):
-        read(home=tmp_path, platform_name="windows")
-    target.write_bytes(b"\xff\xfe\x00")
+        read(home=tmp_path, platform_name="windows", run=another_shape)
+    _asked, not_asked = _task_scheduler(
+        install_mod.CommandResult(None, failure="`schtasks` was not found on PATH")
+    )
     with pytest.raises(ValueError):
-        read(home=tmp_path, platform_name="windows")
+        read(home=tmp_path, platform_name="windows", run=not_asked)
 
 
 def test_an_entry_of_an_os_whose_command_is_not_read_yet_is_said_not_guessed(
@@ -246,6 +277,15 @@ def test_an_entry_of_an_os_whose_command_is_not_read_yet_is_said_not_guessed(
 
     with pytest.raises(ValueError):
         install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asks the real Task Scheduler")
+def test_the_real_task_scheduler_is_asked_and_answers() -> None:
+    """Read-only: with no task registered (a test job's account) there is
+    no service; where a developer has one, its options are a list."""
+    answer = install_mod.autostart_arguments(run=_REAL_RUN_COMMAND)
+
+    assert answer is None or isinstance(answer, list)
 
 
 def test_an_allowed_root_given_to_install_stays_one_argument_in_each_template(

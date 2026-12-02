@@ -591,11 +591,10 @@ class Tray:
 
     def _the_service_is_this_addresss(self) -> bool:
         """Whether the autostart service, if there is one, connects to the
-        AutoGPT this program is for. Also true where no entry is installed:
-        there is then nothing of another address to leave alone, and a task
-        that is registered with no file is stopped as before. False where
-        its command can't be read, or names an address that can't be
-        worked out: what can't be told to be this program's own stays."""
+        AutoGPT this program is for. Also true where there is no service:
+        nothing of another address is there to leave alone. False where its
+        command can't be read, or names an address that can't be worked
+        out: what can't be told to be this program's own stays."""
         try:
             arguments = self._service_arguments()
         except (OSError, ValueError) as exc:
