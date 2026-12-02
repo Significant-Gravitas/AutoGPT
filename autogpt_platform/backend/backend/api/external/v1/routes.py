@@ -119,7 +119,7 @@ async def execute_graph_block(
     block_id: str,
     data: BlockInput,
     auth: APIAuthorizationInfo = Security(
-        require_permission(APIKeyPermission.EXECUTE_BLOCK)
+        require_resource_permission(APIKeyPermission.EXECUTE_BLOCK)
     ),
 ) -> CompletedBlockOutput:
     # Sync block exec doesn't pass through ``add_graph_execution`` (no
@@ -178,8 +178,8 @@ async def _run_direct_block(
         ) from e
 
     # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity, the key's org/team scope and the
-    # timezone, so blocks that depend on those get correct data.
+    # carrying the caller's identity, the organization and team the credential
+    # acts in, and the timezone, so blocks reading those get correct data.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
         user_timezone=get_user_timezone_or_utc(user_timezone),

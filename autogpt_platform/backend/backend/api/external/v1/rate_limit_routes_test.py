@@ -1,5 +1,5 @@
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.routing import APIRoute
@@ -80,6 +80,13 @@ async def test_execution_cap_blocks_work_without_consuming_the_read_budget(
 
     block = MagicMock(
         id="test-block", block_type=BlockType.STANDARD, disabled=False, execute=execute
+    )
+    # These keys name no organization, so the route resolves the owner's
+    # personal one; this file has no database behind that lookup.
+    mocker.patch(
+        "backend.api.external.middleware.get_user_default_team",
+        new_callable=AsyncMock,
+        return_value=("personal-org", "personal-team"),
     )
     get_block = mocker.patch("backend.blocks.get_block", return_value=block)
     charge = mocker.patch.object(routes, "charge_for_direct_block_execution")
