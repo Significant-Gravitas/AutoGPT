@@ -136,7 +136,7 @@ WHY: dict[str, str] = {
     "outdated": "This version doesn't match AutoGPT's. Install the newest one.",
     "ended": "AutoGPT closed the connection. The logs say why.",
     "stopped": "Stopped.",
-    IDLE: "Stopped when asked to, with nothing using this computer.",
+    IDLE: "Stopped when asked to, while this computer was not in use.",
     "crashed": "Stopped unexpectedly. The logs say why.",
 }
 NOT_RUNNING = "Not running."

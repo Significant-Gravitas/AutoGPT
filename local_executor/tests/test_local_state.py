@@ -2318,7 +2318,9 @@ def test_a_yes_is_the_daemons_last_word_and_names_the_ask(tmp_path: Path) -> Non
     assert last.answered == ask.id and last.run == state.run
     assert local_state.stopped_for(tmp_path, os.getpid()) == ask.id
     assert local_state.stopped_for(tmp_path, os.getpid() + 1) is None, "another process's word"
-    assert local_state.describe(last) == "Stopped when asked to, with nothing using this computer."
+    assert (
+        local_state.describe(last) == "Stopped when asked to, while this computer was not in use."
+    )
 
 
 @pytest.mark.parametrize("why", ["stopped", "revoked", "replaced", "signed_out", "crashed"])

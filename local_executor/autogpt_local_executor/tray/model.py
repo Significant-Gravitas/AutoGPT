@@ -287,7 +287,10 @@ def _headline(facts: Facts) -> tuple[Icon, str]:
         if state is not None and state.phase == STOPPED:
             return Icon.DISCONNECTED, local_state.describe(state, facts.now)
         return Icon.DISCONNECTED, Doing.STARTING.value
-    if state is not None and state.phase == STOPPED and state.why != "stopped":
+    # Stopped because it was asked to, at once or if nothing was using this
+    # computer, needs no reason given.
+    asked_to = ("stopped", local_state.IDLE)
+    if state is not None and state.phase == STOPPED and state.why not in asked_to:
         return Icon.DISCONNECTED, local_state.describe(state, facts.now)
     return Icon.DISCONNECTED, "Not connected."
 

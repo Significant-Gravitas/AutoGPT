@@ -356,8 +356,11 @@ def test_no_word_a_person_reads_names_a_part_of_the_program() -> None:
         # Between two runs of a daemon that is started again, why the last ended.
         (_state(STOPPED, why="waiting"), True, Icon.DISCONNECTED, None),
         (_state(STOPPED, why="crashed"), False, Icon.DISCONNECTED, None),
-        # Stopped because it was asked to, which needs no reason given.
+        # Stopped because it was asked to, which needs no reason given: at
+        # once, or if nothing was using this computer.
         (_state(STOPPED, why="stopped"), False, Icon.DISCONNECTED, "Not connected."),
+        (_state(STOPPED, why="idle"), False, Icon.DISCONNECTED, "Not connected."),
+        (_state(STOPPED, why="idle"), True, Icon.DISCONNECTED, None),
         (_state(STARTING), True, Icon.DISCONNECTED, "Starting."),
         (None, False, Icon.DISCONNECTED, "Not connected."),
     ],
