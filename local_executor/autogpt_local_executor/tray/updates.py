@@ -526,9 +526,21 @@ def installed(setting: str | None = None) -> Updates | None:
         if manager.get_is_portable():
             return None
     except Exception as exc:
-        # Velopack finds no install around this program: the download
-        # unpacked by hand.
-        logger.info("Not installed by Setup, so not kept up to date (%s)", exc)
+        if _has_setups_updater():
+            # Setup did install this app, and Velopack still could not be
+            # set up for it: a call of ours that its package doesn't take,
+            # say. That is no download unpacked by hand but an app that
+            # will not be kept up to date, and is said as that.
+            logger.warning(
+                "Setup installed this app, and it is not kept up to date: Velopack could "
+                "not be set up (%s: %s)",
+                type(exc).__name__,
+                exc,
+            )
+        else:
+            # Velopack finds no install around this program: the download
+            # unpacked by hand.
+            logger.info("Not installed by Setup, so not kept up to date (%s)", exc)
         return None
     try:
         # What Velopack asks of an app at its start. It names the process
@@ -547,6 +559,12 @@ def installed(setting: str | None = None) -> Updates | None:
         looks=where is not None,
         others=_others_in(packaged.installed_in()),
     )
+
+
+def _has_setups_updater() -> bool:
+    """Whether the updater Setup puts beside the app's folder is there: the
+    sign of an install that Velopack should have found."""
+    return os.path.isfile(os.path.join(packaged.installed_in(), "Update.exe"))
 
 
 def _others_in(folder: str) -> Callable[[], Sequence[str]]:

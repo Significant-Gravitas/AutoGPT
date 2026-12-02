@@ -1016,6 +1016,30 @@ def test_the_download_unpacked_by_hand_is_not_kept_up_to_date(
     assert [record.levelname for record in caplog.records] == ["INFO"]
 
 
+def test_an_install_of_setups_that_velopack_cant_be_set_up_for_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """Every failure to set Velopack up read as "the download unpacked by
+    hand", at the level of a note. A call of ours that its package doesn't
+    take would then have switched updates off in every installed app with
+    nothing to show for it. Where Setup's updater is beside the app, it is
+    a warning that says the app is not kept up to date, and why."""
+
+    def a_call_it_doesnt_take(source: Any = None, options: Any = None) -> Any:
+        raise TypeError("UpdateManager() takes 1 positional argument but 2 were given")
+
+    package = _package(UpdateManager=a_call_it_doesnt_take)
+    _as_installed(monkeypatch, package, "autogpt-platform-beta-v0.12.1")
+    (tmp_path / "Update.exe").write_bytes(b"")
+    monkeypatch.setattr(packaged, "installed_in", lambda: str(tmp_path))
+    caplog.set_level(logging.INFO)
+
+    assert updates.installed() is None
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert "not kept up to date" in caplog.text and "TypeError" in caplog.text
+    assert "Not installed by Setup" not in caplog.text
+
+
 def test_a_copy_that_runs_without_being_installed_is_not_kept_up_to_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
