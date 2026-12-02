@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -38,10 +39,9 @@ async def test_revid_payload_names_no_openai_image_model(monkeypatch, block_clas
 
     assert outputs == [("video_url", "workspace://test_video")]
     assert render.await_args is not None
-    params = render.await_args.args[1]["creationParams"]
+    payload = render.await_args.args[1]
+    params = payload["creationParams"]
     assert "forceModelType" not in params
     assert params["imageGenerationModel"] == "ultra"
-    assert not any(
-        isinstance(value, str) and value.startswith("gpt-image")
-        for value in params.values()
-    )
+    sent = json.dumps(payload)
+    assert "gpt-image" not in sent and "dall-e" not in sent
