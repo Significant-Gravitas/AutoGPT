@@ -320,20 +320,3 @@ async def test_weighted_sampling_refuses_more_samples_than_positive_weights():
             sampling_method=SamplingMethod.WEIGHTED,
             weight_key="w",
         )
-
-
-async def test_a_weighted_sample_of_distinct_items_adds_nothing_to_the_repeat_cap(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(sampling, "WEIGHTED_SAMPLE_MAX_REPEATED_BYTES", 0)
-    data = [{"w": 1, "v": "x" * 100} for _ in range(12)]
-
-    out = await _sample(
-        data=data,
-        sample_size=12,
-        sampling_method=SamplingMethod.WEIGHTED,
-        weight_key="w",
-        random_seed=3,
-    )
-
-    assert sorted(out["sample_indices"]) == list(range(12))
