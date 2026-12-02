@@ -1,3 +1,4 @@
+import type { DetectedToolView } from "@/app/api/__generated__/models/detectedToolView";
 import type { getBrainDumpPlanResponse } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import type { PlanProgress } from "@/app/api/__generated__/models/planProgress";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
@@ -12,6 +13,7 @@ export const PLAN_POLL_MS = 1_000;
 // generous: what it costs is the plan the pipeline would have finished.
 export const PLAN_MAX_WAIT_MS = 30_000;
 export const PLAN_STEP_TASKS = 3;
+export const MAX_TASK_TOOL_BADGES = 3;
 
 // The labels RoleStep shows, and what to call someone in that role.
 const ROLE_COPY: Record<string, { label: string; noun: string }> = {
@@ -42,12 +44,23 @@ export const NOTHING_RUNS = "Nothing runs until you pick a task.";
 interface RoleHeardArgs {
   role: string;
   skippedDump: boolean;
+  usesTools?: boolean;
 }
 
 // What the "Based on your role" card says. Only a skipped dump is called a
 // skip: a dump that failed or is still being read was not skipped.
-export function roleHeard({ role, skippedDump }: RoleHeardArgs) {
+export function roleHeard({
+  role,
+  skippedDump,
+  usesTools = false,
+}: RoleHeardArgs) {
   const copy = ROLE_COPY[role];
+  if (skippedDump && usesTools) {
+    if (!copy) {
+      return `You skipped the brain dump, so this plan is built from the tools you already use. ${SHARPEN_WORK}`;
+    }
+    return `${copy.label}. You skipped the brain dump, so this plan is built from your role and the tools you already use. ${SHARPEN_BUSINESS}`;
+  }
   const skipped = skippedDump ? "You skipped the brain dump, so this" : "This";
   if (!copy) return `${skipped} is a first plan to get going. ${SHARPEN_WORK}`;
   const plan = `${skipped} is a first plan for ${withArticle(copy.noun)}.`;
@@ -85,6 +98,41 @@ export function getStepTasks(plan: PlanResponse) {
   return (plan.tasks ?? []).slice(0, PLAN_STEP_TASKS);
 }
 
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function mentionsTerm(haystack: string, term: string) {
+  const clean = term.trim().toLowerCase();
+  if (!clean) return false;
+  return new RegExp(
+    `(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`,
+    "i",
+  ).test(haystack);
+}
+
+// Only badge connectable tools that this task actually references. Never pad
+// unrelated tasks with leftover inbox tools.
+export function selectTaskTools(
+  task: SuggestedTask,
+  tools: DetectedToolView[],
+): DetectedToolView[] {
+  if (tools.length === 0) return [];
+  const haystack = `${task.title} ${task.why ?? ""} ${task.prompt ?? ""}`;
+  const matched: DetectedToolView[] = [];
+  for (const tool of tools) {
+    if (!tool.provider_id) continue;
+    if (
+      mentionsTerm(haystack, tool.display_name) ||
+      mentionsTerm(haystack, tool.slug)
+    ) {
+      matched.push(tool);
+      if (matched.length >= MAX_TASK_TOOL_BADGES) break;
+    }
+  }
+  return matched;
+}
+
 // What the server is doing while the step waits: the tasks and the team are
 // worked out side by side, then each task gets its owner.
 const PROGRESS_STEPS = [
@@ -93,7 +141,12 @@ const PROGRESS_STEPS = [
   "Choosing who takes each task",
 ] as const;
 
-export function getProgressSteps(progress: PlanProgress) {
+const SKIPPED_TASKS_STEP = "Tailoring tasks to your role and tools";
+
+export function getProgressSteps(
+  progress: PlanProgress,
+  options?: { skippedDump?: boolean },
+) {
   const written = Boolean(progress.tasks_written);
   const chosen = Boolean(progress.team_chosen);
   const states: ChecklistState[] = [
@@ -102,7 +155,7 @@ export function getProgressSteps(progress: PlanProgress) {
     written && chosen ? "active" : "pending",
   ];
   return PROGRESS_STEPS.map((label, index) => ({
-    label,
+    label: index === 0 && options?.skippedDump ? SKIPPED_TASKS_STEP : label,
     state: states[index],
   }));
 }

@@ -14,7 +14,6 @@ export function ConnectToolsStep() {
           onNext={nextStep}
           backLabel="Skip for now"
           nextLabel="Continue"
-          subtitle="Connect the tools from our conversation and your inbox so your team can get straight to work."
           surface="onboarding_step"
           closeOnEscape={false}
         />

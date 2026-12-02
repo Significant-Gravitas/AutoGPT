@@ -45,6 +45,9 @@ const POLL_INTERVAL_MS = 2_500;
 // ~1 minute of polling; a job the backend never finished (process restart
 // mid-run) must not keep this dialog requesting forever.
 const MAX_POLLS = 24;
+// ~20 seconds of polling for inbox discovery right after AccessStep connects
+// Gmail or Outlook.
+const MAX_DETECTED_TOOLS_POLLS = 8;
 
 interface SessionConnection {
   providerId: string;
@@ -103,9 +106,28 @@ export function useConnectToolsPanel({
     query: {
       staleTime: 60_000,
       retry: false,
+      refetchInterval: (q) => {
+        const response = q.state.data;
+        if (response && (response.status !== 200 || response.data.ready)) {
+          return false;
+        }
+        const attempts = q.state.dataUpdateCount + q.state.errorUpdateCount;
+        return attempts > MAX_DETECTED_TOOLS_POLLS ? false : POLL_INTERVAL_MS;
+      },
       select: (response) => (response.status === 200 ? response.data : null),
     },
   });
+
+  const detectedReady = Boolean(detectedToolsQuery.data?.ready);
+  const prevDetectedReadyRef = useRef<boolean | null>(null);
+  const refetchRecommended = recommendedQuery.refetch;
+  useEffect(() => {
+    const prev = prevDetectedReadyRef.current;
+    prevDetectedReadyRef.current = detectedReady;
+    if (prev === false && detectedReady) {
+      void refetchRecommended();
+    }
+  }, [detectedReady, refetchRecommended]);
 
   // Include native providers and hosted MCP servers (which connect in 1 click
   // via OAuth or bearer token); exclude local MCP servers that require CLI setup.

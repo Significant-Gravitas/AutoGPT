@@ -53,6 +53,25 @@ const reducedVariants = {
 
 const STEP_TRANSITION = { duration: duration.fast, ease: ease.out };
 
+function onboardingSubtitle({
+  hasConversationPicks,
+  hasInboxPicks,
+}: {
+  hasConversationPicks: boolean;
+  hasInboxPicks: boolean;
+}) {
+  if (hasConversationPicks && hasInboxPicks) {
+    return "Connect the tools from our conversation and your inbox so your team can get straight to work.";
+  }
+  if (hasConversationPicks) {
+    return "Connect the tools from our conversation so your team can get straight to work.";
+  }
+  if (hasInboxPicks) {
+    return "Connect the tools we found in your stack so your team can get straight to work.";
+  }
+  return "Connect the tools you use every day so your team can get straight to work.";
+}
+
 // The provider picker embedded in the post-paywall onboarding step and the
 // first-run walkthrough dialog: same list → detail flow as
 // ConnectServiceDialog, but connecting never closes the host — success slides
@@ -145,6 +164,14 @@ export function ConnectToolsPanel({
   const primaryOrigin = isPersonalized
     ? "conversation_pick"
     : "popular_fallback";
+  const effectiveSubtitle =
+    subtitle ??
+    (surface === "onboarding_step"
+      ? onboardingSubtitle({
+          hasConversationPicks: isPersonalized,
+          hasInboxPicks: inboxProviders.length > 0,
+        })
+      : undefined);
 
   return (
     <div className="flex flex-col gap-4 px-5 pt-4 pb-5">
@@ -153,9 +180,9 @@ export function ConnectToolsPanel({
           <Text variant="h5" tone="primary">
             Connect your tools
           </Text>
-          {subtitle && (
+          {effectiveSubtitle && (
             <Text variant="small" tone="muted">
-              {subtitle}
+              {effectiveSubtitle}
             </Text>
           )}
         </div>

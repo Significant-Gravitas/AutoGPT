@@ -300,3 +300,108 @@ async def test_a_malformed_sonnet_reply_still_gets_the_backup_s_greeting(
 
     assert greeting == GENERATION["greeting"]
     assert client.chat.completions.create.await_count == 2
+
+
+def test_detected_tools_block_renders_clean_deduped_list_or_empty():
+    assert intro.detected_tools_block(None) == ""
+    assert intro.detected_tools_block(["  ", ""]) == ""
+    block = intro.detected_tools_block(["Linear", " linear ", "Notion", "Slack"])
+    assert "- Linear\n- Notion\n- Slack" in block
+
+
+@pytest.mark.asyncio
+async def test_generate_intro_includes_detected_tools_in_user_message(
+    client: MagicMock,
+):
+    await intro.generate_intro(TRANSCRIPT, detected_tools=["Linear", "Notion"])
+
+    content = _sent(client, "user")
+    assert "Tools this user already uses" in content
+    assert "- Linear\n- Notion" in content
+
+
+@pytest.mark.asyncio
+async def test_generate_role_tools_prompts_sends_role_and_detected_tools(
+    client: MagicMock, mocker: MockerFixture
+):
+    mocker.patch(
+        "backend.api.features.onboarding_dump.intro.known_providers",
+        return_value={"linear": "Issue tracker", "notion": "Docs"},
+    )
+    payload = {
+        "prompts": [
+            {
+                "title": "Triage Linear bugs every morning",
+                "prompt": "Check Linear for untriaged issues and summarize them.",
+                "icon": "target",
+                "why": "Keeps your Linear backlog clean.",
+            },
+            {
+                "title": "Summarize Notion sprint notes",
+                "prompt": "Read the latest Notion sprint doc and list open actions.",
+                "icon": "sparkle",
+            },
+            {
+                "title": "Draft weekly release update",
+                "prompt": "Collect closed Linear tickets and draft a Friday update in Notion.",
+                "icon": "file-text",
+            },
+            {
+                "title": "Flag stale Linear epics before Monday",
+                "prompt": "Find Linear epics untouched for 10 days and list owners.",
+                "icon": "bell",
+            },
+            {
+                "title": "Turn Notion meeting notes into Linear tasks",
+                "prompt": "Scan new Notion meeting docs and draft matching Linear issues.",
+                "icon": "lightning",
+            },
+        ]
+    }
+    client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))]
+    )
+
+    prompts = await intro.generate_role_tools_prompts(
+        user_role="Founder/CEO",
+        pain_points=["Reports & data"],
+        detected_tools=["Linear", "Notion"],
+    )
+
+    assert [p.title for p in prompts] == [
+        "Triage Linear bugs every morning",
+        "Summarize Notion sprint notes",
+        "Draft weekly release update",
+        "Flag stale Linear epics before Monday",
+        "Turn Notion meeting notes into Linear tasks",
+    ]
+    user_message = _sent(client, "user")
+    assert "- Role: Founder/CEO" in user_message
+    assert "- Slows them down: Reports & data" in user_message
+    assert (
+        "- Tools they already use (connectable on this platform): Linear, Notion"
+        in user_message
+    )
+    assert "- linear: Issue tracker" in user_message
+
+
+@pytest.mark.asyncio
+async def test_generate_role_tools_prompts_returns_empty_without_tools_or_client(
+    mocker: MockerFixture,
+):
+    assert (
+        await intro.generate_role_tools_prompts(
+            user_role="Founder/CEO", pain_points=[], detected_tools=[]
+        )
+        == []
+    )
+    mocker.patch(
+        "backend.api.features.onboarding_dump.intro.get_openai_client",
+        return_value=None,
+    )
+    assert (
+        await intro.generate_role_tools_prompts(
+            user_role="Founder/CEO", pain_points=[], detected_tools=["Linear"]
+        )
+        == []
+    )

@@ -10,7 +10,8 @@ takes it (``storage.AUDIO_RETENTION``).
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any
 
 from fastapi import BackgroundTasks, HTTPException
 from prisma import Json
@@ -569,16 +570,109 @@ async def _quality_rejection(
     )
 
 
-async def finalize_skipped_dump(user_id: str, recording_id: str) -> FinalizeResponse:
+async def finalize_skipped_dump(
+    user_id: str,
+    recording_id: str,
+    background_tasks: BackgroundTasks | None = None,
+) -> FinalizeResponse:
     """Record the skip so the copilot intro can take Path B.
 
     Skipping is a first-class outcome, not an error — the row exists so
     the intro endpoint can tell "skipped" apart from "never got here".
+    When inbox discovery has already found connectable tools for the user
+    and a background runner is available, queue a lightweight role+tools
+    plan job so the plan step tailors starter tasks to their stack instead
+    of showing the generic role list.
     """
-    await db.start_dump(user_id, recording_id, BrainDumpInputMode.skipped)
+    dump = await db.start_dump(user_id, recording_id, BrainDumpInputMode.skipped)
+    if dump.recordingId != recording_id or dump.status in (
+        BrainDumpStatus.extracting,
+        BrainDumpStatus.completed,
+    ):
+        return FinalizeResponse(status=dump.status, input_mode=dump.inputMode)
+
+    if background_tasks is not None:
+        detected_tools = await _detected_plan_tools(user_id)
+        if detected_tools:
+            claimed = await db.claim_transition(
+                user_id,
+                recording_id,
+                expected=BrainDumpStatus.recording_uploaded,
+                new=BrainDumpStatus.extracting,
+            )
+            if claimed:
+                background_tasks.add_task(
+                    _run_skipped_tool_plan_jobs,
+                    user_id,
+                    recording_id,
+                    detected_tools,
+                )
+            return FinalizeResponse(
+                status=BrainDumpStatus.extracting,
+                input_mode=BrainDumpInputMode.skipped,
+            )
+
     await db.update_dump(user_id, recording_id, status=BrainDumpStatus.completed)
     return FinalizeResponse(
         status=BrainDumpStatus.completed, input_mode=BrainDumpInputMode.skipped
+    )
+
+
+async def _run_skipped_tool_plan_jobs(
+    user_id: str,
+    recording_id: str,
+    detected_tools: Sequence[str],
+) -> None:
+    """Generate role- and tool-tailored starter tasks for a skipped dump.
+
+    Always marks the take completed (or failed if completion cannot write)
+    so polling terminates cleanly. If generation returns nothing, leaves
+    ``suggestedPrompts`` empty so ``get_plan`` falls back to the static role
+    plan.
+    """
+    started = time.monotonic()
+    try:
+        user_role, pain_points = await wizard_answers(user_id)
+        team = recommend_experts.fallback_expert_recommendations(
+            user_role, pain_points, await safe_templates()
+        )
+        team_stored, generated = await asyncio.gather(
+            _store_team(user_id, recording_id, team),
+            intro.generate_role_tools_prompts(
+                user_role=user_role,
+                pain_points=pain_points,
+                detected_tools=detected_tools,
+            ),
+            return_exceptions=True,
+        )
+        prompts_stored = False
+        if isinstance(generated, list) and generated:
+            prompts_stored = await db.store_greeting(
+                user_id,
+                recording_id,
+                "",
+                [p.model_dump() for p in generated],
+            )
+        if prompts_stored and team_stored is True:
+            await plan_job.store_ranked_plan(
+                user_id,
+                recording_id,
+                "",
+                user_role,
+                pain_points,
+                detected_tools=detected_tools,
+            )
+    except Exception as e:  # background task, nowhere to raise
+        logger.warning("Skipped-dump tool plan failed for user %s: %s", user_id, e)
+    try:
+        await db.update_dump(user_id, recording_id, status=BrainDumpStatus.completed)
+    except Exception as e:  # background task, nowhere to raise
+        logger.error("Brain dump completion failed for user %s: %s", user_id, e)
+        await db.mark_failed(user_id, recording_id, "understanding_failed")
+        return
+    logger.info(
+        f"Skipped-dump tool plan ready for user {user_id} "
+        f"{time.monotonic() - started:.1f}s after skip"
     )
 
 
@@ -680,23 +774,40 @@ async def _run_plan_jobs(
     readable they plan from *transcript* alone.
     """
     started = time.monotonic()
-    context = await plan_context.read_plan_context(user_id, recording_id)
+    context, detected_tools = await asyncio.gather(
+        plan_context.read_plan_context(user_id, recording_id),
+        _detected_plan_tools(user_id),
+    )
     greeting, team = await asyncio.gather(
-        _run_greeting(user_id, recording_id, transcript, context=context),
+        _run_greeting(
+            user_id,
+            recording_id,
+            transcript,
+            context=context,
+            detected_tools=detected_tools,
+        ),
         _run_expert_recommendations(
-            user_id, recording_id, transcript, wizard_context, context=context
+            user_id,
+            recording_id,
+            transcript,
+            wizard_context,
+            context=context,
+            detected_tools=detected_tools,
         ),
         return_exceptions=True,
     )
     if greeting is True and team is True:
         user_role, pain_points = wizard_context
+        rank_kwargs: dict[str, Any] = {"context": context}
+        if detected_tools:
+            rank_kwargs["detected_tools"] = detected_tools
         await plan_job.store_ranked_plan(
             user_id,
             recording_id,
             transcript,
             user_role,
             pain_points,
-            context=context,
+            **rank_kwargs,
         )
     if greeting is not True:
         return
@@ -718,6 +829,7 @@ async def _run_greeting(
     transcript: str,
     *,
     context: plan_context.PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
 ) -> bool:
     """The greeting job: what Otto heard, and the tasks under it.
 
@@ -728,7 +840,13 @@ async def _run_greeting(
     """
     started = time.monotonic()
     try:
-        greeting, prompts = await intro.generate_intro(transcript, context=context)
+        intro_kwargs: dict[str, Any] = {"context": context}
+        if detected_tools:
+            intro_kwargs["detected_tools"] = detected_tools
+        greeting, prompts = await intro.generate_intro(
+            transcript,
+            **intro_kwargs,
+        )
         stored = await db.store_greeting(
             user_id, recording_id, greeting, [p.model_dump() for p in prompts]
         )
@@ -778,6 +896,7 @@ async def _run_understanding(
 
 INBOX_DETECTED_PROVIDER_REASON = "Detected in your connected inbox."
 MAX_INBOX_RECOMMENDATIONS = 6
+MAX_PLAN_DETECTED_TOOLS = 8
 _MAIL_PROVIDERS = frozenset({"google", "microsoft"})
 
 
@@ -805,6 +924,45 @@ def _resolve_connectable_tool(
     if mcp_entry is not None:
         return mcp_entry.name, True, mcp_oauth
     return None, False, False
+
+
+async def _detected_plan_tools(user_id: str) -> list[str]:
+    """Connectable inbox-detected tool names to inform plan generation.
+
+    Excludes the scanned mail provider(s) and unconnectable tools so Otto
+    only builds starter tasks around integrations the user can wire up right
+    after starting their trial. Never raises.
+    """
+    try:
+        cached, detected = await get_detected_tools(user_id)
+    except Exception:
+        logger.debug(
+            "Inbox-discovered tools unavailable for plan (user=%s)",
+            user_id,
+            exc_info=True,
+        )
+        return []
+    if cached is None or not detected:
+        return []
+    scanned = set(cached.scanned_providers)
+    known = recommend.known_providers()
+    hosted_mcp = _hosted_mcp_by_name()
+    names: list[str] = []
+    seen: set[str] = set()
+    for tool in detected:
+        if tool.slug in scanned or tool.native_provider in scanned:
+            continue
+        provider_id, _, _ = _resolve_connectable_tool(tool, known, hosted_mcp)
+        if not provider_id or provider_id in _MAIL_PROVIDERS:
+            continue
+        key = tool.display_name.strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        names.append(tool.display_name.strip())
+        if len(names) >= MAX_PLAN_DETECTED_TOOLS:
+            break
+    return names
 
 
 async def get_detected_tools_view(user_id: str) -> DetectedToolsResponse:
@@ -1047,6 +1205,7 @@ async def _run_expert_recommendations(
     wizard_context: tuple[str | None, list[str]],
     *,
     context: plan_context.PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
 ) -> bool:
     """The team job, run beside the greeting in ``_run_plan_jobs``.
 
@@ -1058,12 +1217,17 @@ async def _run_expert_recommendations(
     """
     started = time.monotonic()
     user_role, pain_points = wizard_context
+    team_kwargs: dict[str, Any] = {
+        "user_role": user_role,
+        "pain_points": pain_points,
+        "templates": await safe_templates(),
+        "context": context,
+    }
+    if detected_tools:
+        team_kwargs["detected_tools"] = detected_tools
     team = await recommend_experts.generate_expert_recommendations(
         transcript,
-        user_role=user_role,
-        pain_points=pain_points,
-        templates=await safe_templates(),
-        context=context,
+        **team_kwargs,
     )
     logger.info(
         f"Brain dump team for user {user_id} took {time.monotonic() - started:.1f}s"

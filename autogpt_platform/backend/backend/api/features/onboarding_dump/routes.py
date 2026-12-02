@@ -188,7 +188,9 @@ async def finalize_brain_dump(
     try:
         if request.input_mode == BrainDumpInputMode.skipped:
             await interview.refuse_a_skip_over_a_finished_take(user_id)
-            return await service.finalize_skipped_dump(user_id, request.recording_id)
+            return await service.finalize_skipped_dump(
+                user_id, request.recording_id, background_tasks
+            )
 
         if request.input_mode == BrainDumpInputMode.typed:
             text = (request.text or "").strip()

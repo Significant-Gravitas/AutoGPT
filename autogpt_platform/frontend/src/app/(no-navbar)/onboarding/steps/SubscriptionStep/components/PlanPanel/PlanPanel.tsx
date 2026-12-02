@@ -1,8 +1,6 @@
 import { useGetOnboardingDetectedTools } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
-import type { DetectedToolView } from "@/app/api/__generated__/models/detectedToolView";
 import type { PlanProgress } from "@/app/api/__generated__/models/planProgress";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
-import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
@@ -15,6 +13,7 @@ import {
   getTaskOwner,
   PLAN_STEP_TASKS,
   roleHeard,
+  selectTaskTools,
 } from "./helpers";
 import { PlanConsentLine } from "./PlanConsentLine";
 import { PlanProgressCard } from "./PlanProgressCard";
@@ -26,6 +25,8 @@ interface Props {
   plan: PlanResponse | null;
   /** How far the server has got while `plan` is still on its way. */
   progress?: PlanProgress | null;
+  /** Whether the pending plan is being built for a skipped brain dump. */
+  skippedDump?: boolean;
   moment: ConsentMoment;
   /** The whole card (no paywall). */
   standalone?: boolean;
@@ -41,6 +42,7 @@ interface Props {
 export function PlanPanel({
   plan,
   progress,
+  skippedDump = false,
   moment,
   standalone = false,
   isPageTitle = standalone,
@@ -75,33 +77,11 @@ export function PlanPanel({
       {plan ? (
         <PlanBody plan={plan} moment={moment} standalone={standalone} />
       ) : (
-        <PlanSkeleton progress={progress} />
+        <PlanSkeleton progress={progress} skippedDump={skippedDump} />
       )}
       {footer}
     </div>
   );
-}
-
-const MAX_FIRST_TASK_TOOL_BADGES = 3;
-
-function selectFirstTaskTools(
-  task: SuggestedTask | undefined,
-  tools: DetectedToolView[],
-): DetectedToolView[] {
-  if (!task || tools.length === 0) return [];
-  const haystack = `${task.title} ${task.why ?? ""}`.toLowerCase();
-  const mentioned: DetectedToolView[] = [];
-  const rest: DetectedToolView[] = [];
-  for (const tool of tools) {
-    const name = tool.display_name.toLowerCase();
-    const slug = tool.slug.toLowerCase();
-    if (haystack.includes(name) || haystack.includes(slug)) {
-      mentioned.push(tool);
-    } else {
-      rest.push(tool);
-    }
-  }
-  return [...mentioned, ...rest].slice(0, MAX_FIRST_TASK_TOOL_BADGES);
 }
 
 function PlanBody({
@@ -123,20 +103,32 @@ function PlanBody({
     },
   });
   const tasks = getStepTasks(plan);
-  const firstTaskTools = selectFirstTaskTools(
-    tasks[0],
-    detectedToolsQuery.data ?? [],
-  );
+  const detectedTools = detectedToolsQuery.data ?? [];
+  const taskTools = tasks.map((task) => selectTaskTools(task, detectedTools));
+  const firstBadgedIndex = taskTools.findIndex((tools) => tools.length > 0);
   const team = plan.team ?? [];
   const heard = plan.source === "llm" ? plan.heard : null;
+  const usesDetectedTools = plan.source === "llm" && plan.skipped_dump;
+  const heardLabel = heard
+    ? "What I heard"
+    : usesDetectedTools
+      ? "Based on your role & tools"
+      : "Based on your role";
   const connectCaption = standalone
     ? "Connects on the next step"
     : "Connects after trial starts";
   return (
     <>
       <HeardCard
-        label={heard ? "What I heard" : "Based on your role"}
-        text={heard ?? roleHeard({ role, skippedDump: plan.skipped_dump })}
+        label={heardLabel}
+        text={
+          heard ??
+          roleHeard({
+            role,
+            skippedDump: plan.skipped_dump,
+            usesTools: usesDetectedTools,
+          })
+        }
       />
       <ul aria-label="Your first tasks" className="flex flex-col gap-2">
         {tasks.map((task, index) => (
@@ -145,8 +137,10 @@ function PlanBody({
             task={task}
             owner={getTaskOwner(task, team)}
             isFirst={index === 0}
-            detectedTools={index === 0 ? firstTaskTools : undefined}
-            connectCaption={index === 0 ? connectCaption : undefined}
+            detectedTools={taskTools[index]}
+            connectCaption={
+              index === firstBadgedIndex ? connectCaption : undefined
+            }
           />
         ))}
       </ul>
@@ -171,7 +165,13 @@ function HeardCard({ label, text }: { label: string; text: string }) {
 // Sized like the plan it stands in for, so the card does not jump when the
 // plan lands: the heard card (here, what the server is doing), three task
 // cards, then the consent line.
-function PlanSkeleton({ progress }: { progress?: PlanProgress | null }) {
+function PlanSkeleton({
+  progress,
+  skippedDump,
+}: {
+  progress?: PlanProgress | null;
+  skippedDump?: boolean;
+}) {
   return (
     <div
       data-testid="plan-panel-pending"
@@ -181,7 +181,7 @@ function PlanSkeleton({ progress }: { progress?: PlanProgress | null }) {
       {/* Only what the server reports: a skip that has not landed yet
           would otherwise read as a brain dump being turned into tasks. */}
       {progress ? (
-        <PlanProgressCard progress={progress} />
+        <PlanProgressCard progress={progress} skippedDump={skippedDump} />
       ) : (
         <Skeleton className="h-[5.375rem] rounded-2xl" />
       )}

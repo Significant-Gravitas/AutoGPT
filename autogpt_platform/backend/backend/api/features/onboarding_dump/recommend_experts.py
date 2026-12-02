@@ -137,6 +137,7 @@ async def generate_expert_recommendations(
     pain_points: list[str],
     templates: list[Expert],
     context: PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
 ) -> ExpertRecommendations:
     """Return the team to propose for ``transcript``, and for an
     interview's take its *context*, sent after the transcript.
@@ -163,7 +164,7 @@ async def generate_expert_recommendations(
         max_reason=MAX_REASON_CHARS,
         raise_roles=", ".join(sorted(RAISE_ROLES)),
         roster=roster_lines(templates),
-        answers=_answer_lines(user_role, pain_points),
+        answers=_answer_lines(user_role, pain_points, detected_tools),
         transcript=text,
     ) + interview_block(context)
     data = None
@@ -226,10 +227,17 @@ def roster_lines(templates: list[Expert]) -> str:
     )
 
 
-def _answer_lines(user_role: str | None, pain_points: list[str]) -> str:
+def _answer_lines(
+    user_role: str | None,
+    pain_points: list[str],
+    detected_tools: Sequence[str] | None = None,
+) -> str:
     lines = [f"- Role: {user_role}"] if user_role else []
     if pain_points:
         lines.append(f"- Slows them down: {', '.join(pain_points)}")
+    tools = [tool.strip() for tool in (detected_tools or ()) if tool and tool.strip()]
+    if tools:
+        lines.append(f"- Tools they already use: {', '.join(tools)}")
     return "\n".join(lines) or "- (none given)"
 
 

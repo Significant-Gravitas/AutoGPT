@@ -28,7 +28,7 @@ export function PlanTaskCard({
   detectedTools,
   connectCaption,
 }: Props) {
-  const showTools = isFirst && detectedTools && detectedTools.length > 0;
+  const tools = detectedTools ?? [];
   return (
     <li
       className={cn(
@@ -62,12 +62,12 @@ export function PlanTaskCard({
           </Text>
         ) : null}
         <OwnerLine owner={owner} />
-        {showTools ? (
+        {tools.length > 0 ? (
           <div
             data-testid="plan-task-detected-tools"
             className="mt-2 flex flex-wrap items-center gap-1.5"
           >
-            {detectedTools.map((tool) => (
+            {tools.map((tool) => (
               <ReadOnlyToolBadge key={tool.slug} tool={tool} />
             ))}
             {connectCaption ? (

@@ -26,6 +26,8 @@ const CREDENTIALS_URL =
   "http://localhost:3000/api/proxy/api/integrations/credentials";
 const RECOMMENDED_URL =
   "http://localhost:3000/api/proxy/api/onboarding/brain-dump/recommended-providers";
+const DETECTED_TOOLS_URL =
+  "http://localhost:3000/api/proxy/api/onboarding/brain-dump/detected-tools";
 
 function stub(recommendations: { provider: string; reason?: string }[]) {
   server.use(
@@ -164,5 +166,80 @@ describe("useConnectToolsPanel — selection", () => {
     expect(result.current.showContinue).toBe(true);
     // An empty key form is not submittable.
     expect(result.current.isContinueDisabled).toBe(true);
+  });
+});
+
+describe("useConnectToolsPanel — inbox discovery polling", () => {
+  it("polls detected tools while not ready and refetches recommendations once ready", async () => {
+    let detectedCalls = 0;
+    let recommendedCalls = 0;
+
+    server.use(
+      http.get(PROVIDERS_URL, () =>
+        HttpResponse.json([
+          {
+            name: "notion",
+            description: "Docs and wikis",
+            supported_auth_types: ["api_key"],
+          },
+          {
+            name: "slack",
+            description: "Team chat",
+            supported_auth_types: ["oauth2"],
+          },
+        ]),
+      ),
+      http.get(CREDENTIALS_URL, () => HttpResponse.json([])),
+      http.get(DETECTED_TOOLS_URL, () => {
+        detectedCalls += 1;
+        if (detectedCalls === 1) {
+          return HttpResponse.json({
+            ready: false,
+            mail_provider: null,
+            tools: [],
+          });
+        }
+        return HttpResponse.json({
+          ready: true,
+          mail_provider: "google",
+          tools: [
+            {
+              slug: "slack",
+              display_name: "Slack",
+              provider_id: "slack",
+              confidence: "high",
+              category: "chat",
+            },
+          ],
+        });
+      }),
+      http.get(RECOMMENDED_URL, () => {
+        recommendedCalls += 1;
+        if (detectedCalls < 2) {
+          return HttpResponse.json({ ready: true, providers: [] });
+        }
+        return HttpResponse.json({
+          ready: true,
+          providers: [
+            {
+              provider: "slack",
+              reason: "Found in your connected inbox",
+              source: "inbox",
+            },
+          ],
+        });
+      }),
+    );
+
+    const { result } = setup();
+
+    await waitFor(() => expect(detectedCalls).toBeGreaterThanOrEqual(2), {
+      timeout: 5_000,
+    });
+    await waitFor(() =>
+      expect(result.current.inboxProviders.map((p) => p.id)).toEqual(["slack"]),
+    );
+    expect(recommendedCalls).toBeGreaterThanOrEqual(2);
+    expect(result.current.inboxSourceLabel).toBe("Gmail");
   });
 });
