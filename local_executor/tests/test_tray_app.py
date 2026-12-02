@@ -120,8 +120,9 @@ class _Programs:
         # What a daemon does when it is asked to stop if nothing is using
         # the computer: "stops", "says no", "says nothing" (it takes the
         # ask, and gives no word), "never looks", "is replaced" (it ends
-        # for another reason, the ask not taken) or "is revoked" (it takes
-        # the ask, and then ends for another reason).
+        # for another reason, the ask not taken), "is revoked" (it takes
+        # the ask, and then ends for another reason) or "stops for another
+        # ask" (it takes the ask, and its last word says yes to one before).
         self.if_idle = "stops"
         self.asked_if_idle: list[local_state.IdleStop] = []
         self.order: list[str] = []
@@ -150,6 +151,12 @@ class _Programs:
         elif self.if_idle == "is revoked" and daemon.returncode is None:
             self.order.append("the daemon's sign-in was taken away")
             daemon.says.close("revoked")
+            daemon.exit(0)
+        elif self.if_idle == "stops for another ask" and daemon.returncode is None:
+            self.order.append("the daemon stopped for an ask before this one")
+            earlier = local_state.IdleStop(quiet=ask.quiet, by=ask.by, id="an-earlier-ask")
+            daemon.says.accept(earlier)
+            daemon.says.close("stopped")
             daemon.exit(0)
 
     @property
@@ -1456,6 +1463,24 @@ def test_a_daemon_that_ends_for_another_reason_while_asked_has_not_said_the_comp
     # Whether it is started again is the supervisor's rule for that end: not after a stop.
     assert not desk.tray.keeper.keeping and len(desk.programs.daemons) == 1
     assert desk.view().menu[1].label == "An update is ready: install now"
+
+
+def test_a_yes_to_another_ask_is_no_yes_to_this_one(desk: _Desk) -> None:
+    """The daemon's last word names the ask it stopped for. A stop for one
+    that was asked earlier, whose asker has stopped waiting, puts nothing
+    in place: the daemon is started again, as after any such late stop."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    _daemon_says(desk)
+    desk.programs.if_idle = "stops for another ask"
+
+    desk.tray.tick()
+    second = desk.programs.daemon(2)
+    desk.settled()
+
+    assert daemon.returncode == 0 and installed.handed_over == [] and desk.shell.quits == 0
+    assert second.returncode is None and desk.tray.keeper.keeping
+    assert not (desk.where / "stop-if-idle").exists()
 
 
 @pytest.mark.parametrize("answer", ["stops", "says no", "says nothing", "never looks"])
