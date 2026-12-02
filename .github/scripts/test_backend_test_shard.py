@@ -24,6 +24,8 @@ class BackendShardTests(unittest.TestCase):
             "backend/copilot/sdk_like/sample_unit_test.py",
             "backend/util/sample_unit_test.py",
             "backend/executor/sample_unit_test.py",
+            "backend/api/sample_unit_test.py",
+            "backend/api/features/sample_unit_test.py",
             "backend/blocks/sample_unit_test.py",
             "backend/new_folder/sample_unit_test.py",
             "backend/new_unit_test.py",
@@ -112,7 +114,9 @@ class BackendShardTests(unittest.TestCase):
         flags = ("E2E_REDIS_CLUSTER_RESTART", "E2E_CLAMD_CONTAINER")
         for shard, enabled in (
             ("data", {"E2E_REDIS_CLUSTER_RESTART"}),
-            ("util-executor", {"E2E_CLAMD_CONTAINER"}),
+            ("util", {"E2E_CLAMD_CONTAINER"}),
+            ("executor", set()),
+            ("api", set()),
             ("copilot", set()),
             ("copilot-sdk", set()),
             ("remainder", set()),
