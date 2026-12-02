@@ -185,10 +185,10 @@ When you tell the Platform about yourself during onboarding, by voice or typing,
 
 ### Recordings in progress
 
-When you answer onboarding by voice, your recording uploads while you talk. You can have 5 recordings in progress at once.
+When you answer onboarding by voice, your recording uploads while you talk. You can have 3 recordings in progress at once.
 
 - **Counted per:** account. A recording stops counting as soon as you finish or discard it, and one you abandon — by closing the tab while recording — stops counting 6 hours after its last upload.
-- **What you see:** the recording ends with "Part of your recording didn't reach us." Onboarding retries the upload for about 12 seconds first, and doesn't show the reason, so finish or discard a recording you left in progress and record again. The API answers `429`, with "You have 5 recordings in progress. Finish or discard one before starting another." Recording one answer at a time, as the app does, never reaches this.
+- **What you see:** the recording ends with "Part of your recording didn't reach us." Onboarding retries the upload for about 12 seconds first, and doesn't show the reason, so finish or discard a recording you left in progress and record again. The API answers `429`, with "You have 3 recordings in progress. Finish or discard one before starting another." Recording one answer at a time, as the app does, never reaches this.
 - Not configurable.
 
 ## Connecting integrations

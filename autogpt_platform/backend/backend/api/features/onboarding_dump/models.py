@@ -39,7 +39,7 @@ OttoReplyKind = Literal[
 
 # One take at a time is the honest flow, and a finished or discarded take
 # frees its slot at once, so only abandoned takes hold one.
-MAX_OPEN_RECORDINGS = 5
+MAX_OPEN_RECORDINGS = 3
 
 # ~30 min of webm/opus voice is ~6 MB. 50 MB is the cumulative ceiling for
 # one recording — generous enough that no honest dump ever hits it.
