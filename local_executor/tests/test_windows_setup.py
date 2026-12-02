@@ -1287,19 +1287,30 @@ def test_the_apps_own_keeper_takes_the_stand_in_daemons_no_and_its_yes(
     daemon = _StandInRuns(check, tmp_path)
     keeper = app.Keeper(lambda: ["the-stand-in"], daemon.folder, tmp_path / "logs", popen=daemon)
     keeper.start()
+    told: list[bool] = []
+
+    def asked(times: int) -> bool:
+        """Ask until the daemon has taken that many asks: one it was not
+        asked (its state was being replaced as it was read) is no answer."""
+        _wait_until(
+            lambda: told.append(keeper.stop_if_idle(300.0)) or len(daemon.asked()) >= times,
+            f"the daemon was asked {times} time(s)",
+        )
+        return told[-1]
+
     try:
         _wait_until(lambda: local_state.read(daemon.folder) is not None, "it wrote its state")
 
-        assert keeper.stop_if_idle(300.0) is False, "a request is under way"
+        assert asked(1) is False, "a request is under way"
         assert daemon.poll() is None and keeper.keeping
         assert not (daemon.folder / "stop-if-idle").exists()
 
         daemon.give({"busy": False, "ended_ago": 299})
-        assert keeper.stop_if_idle(300.0) is False, "one ended a second short of the time"
+        assert asked(2) is False, "one ended a second short of the time"
         assert daemon.poll() is None and keeper.keeping
 
         daemon.give({"busy": False, "ended_ago": 300})
-        assert keeper.stop_if_idle(300.0) is True
+        assert asked(3) is True
         assert daemon.poll() == 0 and not keeper.keeping
         assert [asked["answer"] for asked in daemon.asked()] == ["no", "no", "stops"]
         assert not (daemon.folder / "stop-if-idle").exists()

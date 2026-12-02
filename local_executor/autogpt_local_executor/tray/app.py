@@ -238,7 +238,14 @@ class Keeper:
                 # None to ask. Between two runs of one that is being
                 # started again is not the moment either.
                 return not self.keeping
-            said = local_state.read(self._where)
+            said = None
+            for _unread in range(local_state.REPLACE_TRIES):
+                said = local_state.read(self._where)
+                if said is not None:
+                    break
+                # None yet, or one that is being replaced this instant
+                # (Windows): looked at again before the ask is put off.
+                time.sleep(0.02)
             if (
                 said is None
                 or said.pid != process.pid
