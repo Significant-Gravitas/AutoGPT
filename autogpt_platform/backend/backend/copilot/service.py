@@ -634,11 +634,18 @@ def _settle_prompt_fetch(
     prompt: _ManagedPrompt | None = None,
     error: BaseException | None = None,
 ) -> None:
-    """Hand the fetch's outcome to the turns waiting on it, and retire it."""
-    global _prompt_in_flight
+    """Hand the fetch's outcome to the turns waiting on it, and retire it.
+
+    A cancelled fetch says nothing about PostHog, so it gives its window back:
+    the next turn fetches instead of serving the copy in code until the TTL
+    ends.
+    """
+    global _prompt_in_flight, _last_prompt_revalidation
     with _prompt_revalidation_lock:
         if _prompt_in_flight is fetch:
             _prompt_in_flight = None
+            if error is not None and not isinstance(error, Exception):
+                _last_prompt_revalidation = 0.0
     if prompt is not None:
         fetch.set_result(prompt)
         return

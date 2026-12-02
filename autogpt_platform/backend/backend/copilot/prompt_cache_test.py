@@ -1180,6 +1180,33 @@ class TestPromptRevalidation:
         assert prompt_server.fetches == 1
 
     @pytest.mark.asyncio
+    async def test_a_cancelled_cold_fetch_lets_the_next_turn_fetch(
+        self, prompt_server, monkeypatch
+    ):
+        """A turn stopped mid-fetch is no PostHog failure: the next turn gets
+        the PostHog copy, not the copy in code for the rest of the window."""
+        monkeypatch.setattr(service, "_cached_prompt", None)
+        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        started = asyncio.Event()
+
+        async def stuck_fetch(*_args, **_kwargs) -> PromptResult:
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        real_fetch = service.fetch_prompt
+        monkeypatch.setattr(service, "fetch_prompt", stuck_fetch)
+        first = asyncio.create_task(_served())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        monkeypatch.setattr(service, "fetch_prompt", real_fetch)
+
+        assert await _served() == "v36 prompt"
+        assert prompt_server.fetches == 1
+
+    @pytest.mark.asyncio
     async def test_the_turns_after_a_revalidation_cost_nothing(
         self, prompt_server, open_window
     ):
