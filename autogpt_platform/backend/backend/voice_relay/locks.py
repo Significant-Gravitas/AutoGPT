@@ -580,6 +580,9 @@ class CallRecord(BaseModel):
     # profile card the call ends on; None for the other arms, and when it
     # could not be read.
     details: InterviewDetails | None = None
+    # The last details read live that filled any row, written as the call
+    # ends: what the read of the transcript of record starts from.
+    live_details: InterviewDetails | None = None
     # When the transcript was stored, in seconds since the epoch.
     transcribed_at: float | None = None
     # Whether the transcript was made from the call's last upload, which a
@@ -637,6 +640,7 @@ _JSON_FIELDS = frozenset(
         "turns",
         "transcript",
         "details",
+        "live_details",
         "hand_off",
         "end_tool",
         "duplex",

@@ -12,7 +12,11 @@ from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Response
 
-from backend.copilot.onboarding_interview_details import DetailsRead, InterviewDetails
+from backend.copilot.onboarding_interview_details import (
+    DetailsRead,
+    InterviewDetails,
+    ProfileRows,
+)
 from backend.copilot.onboarding_interview_scope import ScopeLabel
 from backend.voice_relay import locks, tokens
 from backend.voice_relay.config import DETAILS_MODEL, IN_RATE, Caps, Timing
@@ -398,9 +402,11 @@ class ScriptedDetails:
     def __init__(self, *, fails: bool = False) -> None:
         self.fails = fails
         self.seen: list[list[tuple[str, str]]] = []
+        self.rows: list[ProfileRows | None] = []
 
-    async def __call__(self, lines) -> DetailsRead:
+    async def __call__(self, lines, rows=None) -> DetailsRead:
         self.seen.append(list(lines))
+        self.rows.append(rows)
         if self.fails:
             raise RuntimeError("vendor down")
         said = " ".join(text for who, text in lines if who == "user")
@@ -449,6 +455,40 @@ async def test_the_details_sent_carry_the_topics_the_person_covered(redis):
     sent = await call.ws.wait_for("details")
 
     assert sent["details"]["topics"] == ["work"]
+
+
+async def test_each_details_read_starts_from_the_rows_the_last_one_filled(redis):
+    reader = ScriptedDetails()
+    call = await open_call(redis, _two_turn_vendor(), details_reader=reader)
+    await call.ws.wait_for("turn_complete", count=1)
+    await call.answer(speech(0.2))
+    await call.ws.wait_for("details")
+    await call.ws.wait_for("turn_complete", count=2)
+    await call.answer(speech(0.2))
+
+    await until(lambda: len(reader.rows) >= 2)
+
+    assert reader.rows[0] is None
+    assert reader.rows[1] is not None
+    assert reader.rows[1].work == "I run a bakery"
+
+
+async def test_the_last_rows_read_live_are_kept_on_the_record_as_the_call_ends(
+    redis,
+):
+    reader = ScriptedDetails()
+    call = await open_call(redis, _two_turn_vendor(), details_reader=reader)
+    await call.ws.wait_for("turn_complete", count=1)
+    await call.answer(speech(0.2))
+    await call.ws.wait_for("details")
+
+    call.ws.send_json({"type": "hangup"})
+    await call.ended()
+
+    record = await locks.read_call(redis, call.session.call_id)
+    assert record is not None
+    assert record.live_details is not None
+    assert record.live_details.business == "I run a bakery"
 
 
 async def test_a_details_read_that_fails_is_dropped_and_the_call_goes_on(redis):

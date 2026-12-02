@@ -58,6 +58,7 @@ from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.onboarding_dump.models import FinalizeResponse
+from backend.copilot.onboarding_interview_details import ProfileRows, rows_of
 from backend.copilot.onboarding_interview_voice import DEFAULT_CALL_LANGUAGE
 from backend.copilot.service import strip_server_injected_tags
 from backend.data.redis_client import AsyncRedisClient
@@ -681,8 +682,9 @@ class PostCall:
     async def _read_details(
         self, redis: AsyncRedisClient, record: CallRecord, transcript: str
     ) -> None:
-        """Read the person's details from the transcript and keep them on
-        the record before the call reads ``transcribed``, so the profile the
+        """Read the person's details from the transcript, starting from the
+        rows as they stand (:func:`rows_so_far`), and keep them on the
+        record before the call reads ``transcribed``, so the profile the
         call ends on finds them. A read that fails leaves none: the screen
         falls back to the plain ending."""
         reader = self.details_reader
@@ -690,7 +692,10 @@ class PostCall:
             return
         lines = [("user", line) for line in transcript.splitlines() if line.strip()]
         try:
-            read = await bounded(reader(lines), timeout=POSTCALL_DETAILS_TIMEOUT_S)
+            read = await bounded(
+                reader(lines, rows_so_far(record)),
+                timeout=POSTCALL_DETAILS_TIMEOUT_S,
+            )
         except Exception as error:
             logger.warning(
                 f"Voice call {record.call_id}: details not read: {failure_of(error)}"
@@ -843,3 +848,13 @@ def failure_of(error: BaseException) -> str:
         f" at {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
     )
     return f"{type(error).__name__}{where}"
+
+
+def rows_so_far(record: CallRecord) -> ProfileRows | None:
+    """The rows a read of *record*'s transcript starts from: those the person
+    confirmed, else the details an earlier read of it kept, else the last
+    read during the call; None with none of them."""
+    confirmed = record.confirmed_profile
+    if confirmed is not None and not confirmed.is_empty():
+        return ProfileRows.model_validate(confirmed.model_dump())
+    return rows_of(record.details or record.live_details)

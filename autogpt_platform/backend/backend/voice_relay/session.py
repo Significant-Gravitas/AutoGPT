@@ -65,6 +65,11 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.onboarding_interview import MAX_FIRST_TASK_CHARS
+from backend.copilot.onboarding_interview_details import (
+    InterviewDetails,
+    rows_of,
+    rows_text,
+)
 from backend.copilot.onboarding_interview_goals import END_SIGNAL_FIRST_TASK
 from backend.copilot.onboarding_interview_scope import ScopeLabel, scope_verdict
 from backend.copilot.onboarding_interview_voice import (
@@ -370,6 +375,8 @@ class Session:
         self.details_reader = details_reader
         self._details_task: asyncio.Task | None = None
         self._details_again = False
+        # The latest read that filled any row, which the next one starts from.
+        self.details: InterviewDetails | None = None
         # The language the call started in, and how many of Otto's turns came
         # out plainly in another one, counted for the call's log.
         self.language = language
@@ -726,6 +733,9 @@ class Session:
                 reattaches=self.reattaches,
                 vendor_reconnects=self.vendor_reconnects,
                 transcript=self.transcript(),
+                live_details=(
+                    self.details.model_dump(mode="json") if self.details else None
+                ),
             )
             if self.off_language_turns:
                 logger.info(
@@ -1769,7 +1779,7 @@ class Session:
             self._details_again = False
             try:
                 read = await bounded(
-                    reader(self.conversation()),
+                    reader(self.conversation(), rows_of(self.details)),
                     timeout=self.timing.details_timeout_s,
                 )
             except Exception as error:
@@ -1785,6 +1795,8 @@ class Session:
                 if self.meter.over_cap:
                     self.end("spend_cap")
                     return
+                if read.details is not None and rows_text(rows_of(read.details)):
+                    self.details = read.details
                 if read.details is not None and not self.ended.is_set():
                     await self.send_json(
                         {"type": "details", "details": read.details.model_dump()}

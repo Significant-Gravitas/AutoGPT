@@ -15,7 +15,11 @@ from google.genai import types
 from prisma.enums import BrainDumpInputMode
 from pytest_mock import MockerFixture
 
-from backend.copilot.onboarding_interview_details import DetailsRead, InterviewDetails
+from backend.copilot.onboarding_interview_details import (
+    DetailsRead,
+    InterviewDetails,
+    ProfileRows,
+)
 from backend.voice_relay import locks, postcall, tokens, vad
 from backend.voice_relay.config import (
     CAPS,
@@ -372,9 +376,11 @@ class ReadsDetails:
     def __init__(self, *, fails: bool = False) -> None:
         self.fails = fails
         self.seen: list[list[tuple[str, str]]] = []
+        self.rows: list[ProfileRows | None] = []
 
-    async def __call__(self, lines) -> DetailsRead:
+    async def __call__(self, lines, rows=None) -> DetailsRead:
         self.seen.append(list(lines))
+        self.rows.append(rows)
         if self.fails:
             raise RuntimeError("vendor down")
         return DetailsRead(
@@ -409,9 +415,9 @@ async def test_details_are_written_only_while_the_job_holds_its_claim(rig: Rig):
     redis = rig.redis
 
     class ClaimTakenMeanwhile(ReadsDetails):
-        async def __call__(self, lines) -> DetailsRead:
+        async def __call__(self, lines, rows=None) -> DetailsRead:
             await redis.set(locks.postcall_claim_key(call_id), "pod-b")
-            return await super().__call__(lines)
+            return await super().__call__(lines, rows)
 
     record = await rig.run(
         rig.postcall(
@@ -440,6 +446,65 @@ async def test_a_call_whose_record_names_no_ending_still_keeps_its_details(
 
     assert reader.seen == [[("user", SAID[0])]]
     assert record.details is not None
+
+
+async def test_the_read_of_record_starts_from_the_rows_read_live(rig: Rig):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, ending="02-profile-card")
+    await locks.write_call_record(
+        rig.redis,
+        call_id,
+        {"live_details": {"role": "Leads product at Acme", "tools": ["Notion"]}},
+    )
+    reader = ReadsDetails()
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID[:1]), details_reader=reader),
+        call_id,
+        pcm=pcm,
+    )
+
+    assert reader.rows == [ProfileRows(work="Leads product at Acme", tools="Notion")]
+
+
+async def test_the_read_of_record_starts_from_the_rows_the_person_confirmed(
+    rig: Rig,
+):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, ending="02-profile-card")
+    await locks.write_call_record(
+        rig.redis,
+        call_id,
+        {
+            "live_details": {"role": "Lead product"},
+            "confirmed_profile": {"work": "Head of product at Acme"},
+        },
+    )
+    reader = ReadsDetails()
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID[:1]), details_reader=reader),
+        call_id,
+        pcm=pcm,
+    )
+
+    assert reader.rows == [ProfileRows(work="Head of product at Acme")]
+
+
+async def test_a_call_with_no_rows_read_starts_its_read_of_record_from_none(
+    rig: Rig,
+):
+    pcm, marks = recording_of(answer())
+    call_id = await rig.call(pcm, marks, ending="02-profile-card")
+    reader = ReadsDetails()
+
+    await rig.run(
+        rig.postcall(ScriptedTranscriber(SAID[:1]), details_reader=reader),
+        call_id,
+        pcm=pcm,
+    )
+
+    assert reader.rows == [None]
 
 
 async def test_a_details_read_that_fails_never_holds_the_transcript_back(rig: Rig):

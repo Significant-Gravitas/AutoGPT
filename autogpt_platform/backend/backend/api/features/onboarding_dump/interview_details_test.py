@@ -10,8 +10,14 @@ from fakeredis.aioredis import FakeRedis
 from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import interview_details
+from backend.api.features.onboarding_dump.interview import CONFIRMED_PROFILE_KEY
+from backend.api.features.onboarding_dump.models import ConfirmedProfile
 from backend.copilot.model import ChatMessage, ChatSession
-from backend.copilot.onboarding_interview_details import DetailsRead, InterviewDetails
+from backend.copilot.onboarding_interview_details import (
+    DetailsRead,
+    InterviewDetails,
+    ProfileRows,
+)
 
 
 def _session(*said: str) -> ChatSession:
@@ -186,3 +192,85 @@ def test_a_page_otto_read_never_reaches_the_details_read() -> None:
 
     assert all(page not in text for _, text in lines)
     assert ("user", "I make candles.") in lines
+
+
+# ---------- the rows a read starts from ----------
+
+
+@pytest.fixture
+def redis(reads: AsyncMock) -> FakeRedis:
+    return interview_details.get_redis_async.return_value  # type: ignore[attr-defined]
+
+
+def _later(first: ChatSession, *said: str) -> ChatSession:
+    """*first*'s interview, with the person having said *said* by now."""
+    return _session(*said).model_copy(update={"session_id": first.session_id})
+
+
+@pytest.mark.asyncio
+async def test_the_first_read_starts_from_no_rows(reads: AsyncMock):
+    await interview_details.read_interview_details(_session("I run a bakery"))
+
+    assert reads.await_args.kwargs["rows"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_later_turn_s_read_starts_from_the_rows_the_last_one_filled(
+    reads: AsyncMock,
+):
+    first = _session("I lead product")
+    reads.return_value = _read(
+        InterviewDetails(role="Head of product at Acme", tools=["Notion", "Jira"])
+    )
+    await interview_details.read_interview_details(first)
+
+    await interview_details.read_interview_details(
+        _later(first, "I lead product", "We sell to retailers")
+    )
+
+    assert reads.await_args.kwargs["rows"] == ProfileRows(
+        work="Head of product at Acme", tools="Notion, Jira"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_empty_or_failed_read_leaves_the_rows_the_next_read_starts_from(
+    reads: AsyncMock,
+):
+    first = _session("I run a bakery")
+    reads.return_value = _read(InterviewDetails(role="Runs a bakery"))
+    await interview_details.read_interview_details(first)
+    reads.return_value = _read(InterviewDetails())
+    await interview_details.read_interview_details(_later(first, "I bake", "Hm"))
+    reads.side_effect = RuntimeError("vendor down")
+    await interview_details.read_interview_details(_later(first, "I bake", "Hm", "Ok"))
+    reads.side_effect = None
+
+    await interview_details.read_interview_details(
+        _later(first, "I bake", "Hm", "Ok", "Cafes buy from us")
+    )
+
+    assert reads.await_args.kwargs["rows"] == ProfileRows(work="Runs a bakery")
+
+
+@pytest.mark.asyncio
+async def test_rows_the_person_confirmed_are_what_a_read_starts_from(
+    reads: AsyncMock, redis: FakeRedis
+):
+    first = _session("I lead product")
+    reads.return_value = _read(InterviewDetails(role="Lead product"))
+    await interview_details.read_interview_details(first)
+    await redis.set(
+        CONFIRMED_PROFILE_KEY.format(session_id=first.session_id),
+        ConfirmedProfile(work="Head of product at Acme").model_dump_json(
+            exclude_none=True
+        ),
+    )
+
+    await interview_details.read_interview_details(
+        _later(first, "I lead product", "We sell to retailers")
+    )
+
+    assert reads.await_args.kwargs["rows"] == ProfileRows(
+        work="Head of product at Acme"
+    )

@@ -11,6 +11,10 @@ many times per turn of the person's, and the person's interview turn budget
 (``rate_limit.enforce_interview_turn_budget``) bounds their turns across
 every interview they hold, one started over included. Each
 call's tokens go to the platform cost log, on the platform's account.
+
+Each read starts from the profile's rows as they stand: the rows the person
+confirmed on screen when they have, else the latest read that filled any.
+A read that comes back empty or fails never takes that one's place.
 """
 
 import asyncio
@@ -19,16 +23,23 @@ import logging
 
 from google.genai import Client
 
-from backend.api.features.onboarding_dump.interview import interview_transcript
+from backend.api.features.onboarding_dump.interview import (
+    CONFIRMED_PROFILE_KEY,
+    _kept_profile,
+    interview_transcript,
+)
 from backend.copilot.expert_kickoff import is_hidden_chat_message
 from backend.copilot.model import ChatSession
 from backend.copilot.onboarding_interview_details import (
     DetailsRead,
     InterviewDetails,
+    ProfileRows,
     extract_details,
+    rows_of,
+    rows_text,
 )
 from backend.copilot.token_tracking import persist_and_record_usage
-from backend.data.redis_client import get_redis_async
+from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.data.redis_helpers import incr_with_ttl
 from backend.util.settings import Settings
 from backend.voice_relay.config import DETAILS_MODEL, price_of
@@ -38,6 +49,8 @@ settings = Settings()
 
 _CACHE_KEY = "onboarding:interview:details:{session_id}:{turns}"
 _READS_KEY = "onboarding:interview:details_reads:{session_id}:{turns}"
+# The latest read that filled any row, which the next read starts from.
+_LATEST_KEY = "onboarding:interview:details_latest:{session_id}"
 _CACHE_TTL_S = 24 * 3600
 # An empty read is kept for a while, so a turn whose read came back empty is
 # not read again on every request.
@@ -90,7 +103,8 @@ async def read_interview_details(session: ChatSession) -> InterviewDetails | Non
         return None
     if reads > MAX_READS_PER_TURN:
         return None
-    details = await _read(session, lines)
+    rows = await _rows_so_far(redis, session.session_id)
+    details = await _read(session, lines, rows)
     try:
         await redis.set(
             cache_key,
@@ -101,7 +115,42 @@ async def read_interview_details(session: ChatSession) -> InterviewDetails | Non
         )
     except Exception as exc:
         logger.warning(f"Interview details not cached: {type(exc).__name__}")
+    await _keep_latest(redis, session.session_id, details)
     return details
+
+
+async def _rows_so_far(redis: AsyncRedisClient, session_id: str) -> ProfileRows | None:
+    """The rows a read of *session_id* starts from: those the person
+    confirmed, else the latest read that filled any; None with neither, or
+    while they cannot be read."""
+    try:
+        confirmed = _kept_profile(
+            await redis.get(CONFIRMED_PROFILE_KEY.format(session_id=session_id))
+        )
+        if confirmed is not None and not confirmed.is_empty():
+            return ProfileRows.model_validate(confirmed.model_dump())
+        latest = await redis.get(_LATEST_KEY.format(session_id=session_id))
+    except Exception as exc:
+        logger.warning(f"Interview rows so far unreadable: {type(exc).__name__}")
+        return None
+    return rows_of(_kept(latest)) if latest is not None else None
+
+
+async def _keep_latest(
+    redis: AsyncRedisClient, session_id: str, details: InterviewDetails | None
+) -> None:
+    """Keep *details* as the read the next one starts from, unless it fills
+    no row."""
+    if details is None or not rows_text(rows_of(details)):
+        return
+    try:
+        await redis.set(
+            _LATEST_KEY.format(session_id=session_id),
+            details.model_dump_json(),
+            ex=_CACHE_TTL_S,
+        )
+    except Exception as exc:
+        logger.warning(f"Interview details not kept: {type(exc).__name__}")
 
 
 def _kept(cached: str | bytes) -> InterviewDetails | None:
@@ -114,12 +163,12 @@ def _kept(cached: str | bytes) -> InterviewDetails | None:
 
 
 async def _read(
-    session: ChatSession, lines: list[tuple[str, str]]
+    session: ChatSession, lines: list[tuple[str, str]], rows: ProfileRows | None
 ) -> InterviewDetails | None:
     client = Client(api_key=settings.secrets.gemini_api_key)
     try:
         read = await asyncio.wait_for(
-            extract_details(client, model=DETAILS_MODEL, lines=lines),
+            extract_details(client, model=DETAILS_MODEL, lines=lines, rows=rows),
             timeout=READ_TIMEOUT_S,
         )
     except Exception as exc:
