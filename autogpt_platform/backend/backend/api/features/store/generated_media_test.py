@@ -12,6 +12,7 @@ from replicate.helpers import FileOutput
 from backend.api.features.library import db as library_db
 from backend.api.features.store import image_gen, local_media, media, routes
 from backend.data.graph import GraphBaseMeta
+from backend.util.exceptions import MissingConfigError
 from backend.util.settings import Settings
 
 
@@ -315,7 +316,7 @@ async def test_no_replicate_call_without_a_replicate_key(
     )
 
     assert result is None
-    with pytest.raises(ValueError):
+    with pytest.raises(MissingConfigError):
         await routes.generate_image(graph.id, user_id="test-user")
     generate.assert_not_awaited()
     update.assert_not_awaited()
@@ -378,3 +379,54 @@ async def test_a_prediction_without_a_picture_uploads_nothing(
     update.assert_not_awaited()
     scanner.assert_not_awaited()
     assert not objects
+
+
+@pytest.mark.parametrize("stuck", [False, True], ids=["finishes", "stuck"])
+async def test_the_real_replicate_client_waits_downloads_and_cancels(
+    generated_media_io, graph_and_library_update, monkeypatch, stuck
+):
+    graph, _ = graph_and_library_update
+    picture = io.BytesIO()
+    Image.new("RGB", (16, 12), "red").save(picture, format="JPEG")
+    requests = []
+    polls = 0
+
+    def prediction(status, **fields):
+        return {"id": "p1", "model": "m", "version": "v", "status": status, **fields}
+
+    def replicate_api(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        requests.append((request.method, request.url.path))
+        path = request.url.path
+        if path == "/v1/models/black-forest-labs/flux-2-klein-4b/predictions":
+            return httpx.Response(201, json=prediction("starting"))
+        if path == "/v1/predictions/p1":
+            polls += 1
+            if stuck or polls < 2:
+                return httpx.Response(200, json=prediction("processing"))
+            return httpx.Response(
+                200,
+                json=prediction("succeeded", output="https://replicate.delivery/a.jpg"),
+            )
+        if path == "/v1/predictions/p1/cancel":
+            return httpx.Response(200, json=prediction("canceled"))
+        if path == "/a.jpg":
+            return httpx.Response(200, content=picture.getvalue())
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(replicate_api)
+    transport.aclose = AsyncMock()
+    monkeypatch.setattr(image_gen.httpx, "AsyncHTTPTransport", lambda: transport)
+    monkeypatch.setenv("REPLICATE_POLL_INTERVAL", "0.01")
+    monkeypatch.setattr(image_gen, "THUMBNAIL_TIMEOUT_SECONDS", 0.5)
+
+    if stuck:
+        with pytest.raises(TimeoutError):
+            await image_gen.generate_agent_image(graph, "test-user")
+        assert requests[-1] == ("POST", "/v1/predictions/p1/cancel")
+    else:
+        result = await image_gen.generate_agent_image(graph, "test-user")
+        assert result.getvalue() == picture.getvalue()
+        assert ("GET", "/a.jpg") in requests
+        assert ("POST", "/v1/predictions/p1/cancel") not in requests
+    transport.aclose.assert_awaited_once()

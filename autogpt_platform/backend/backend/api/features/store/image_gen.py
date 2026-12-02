@@ -16,6 +16,7 @@ from backend.data.graph import GraphBaseMeta
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import incr_with_ttl
 from backend.monitoring.instrumentation import record_rate_limit_hit
+from backend.util.exceptions import MissingConfigError
 from backend.util.request import Requests
 from backend.util.settings import Settings
 
@@ -48,7 +49,7 @@ async def generate_agent_image(
     Without a Replicate key it raises before counting.
     """
     if not settings.secrets.replicate_api_key:
-        raise ValueError("Missing Replicate API key")
+        raise MissingConfigError("Thumbnail generation needs a Replicate API key")
     await _reserve_generation(user_id)
     if settings.config.use_agent_image_generation_v2:
         image = await _generate_agent_image_v2(graph=agent)
@@ -113,6 +114,7 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
     )
 
     # Our own transport, so the connection pool is closed after each thumbnail.
+    # It is async only: a sync call on this client (FileOutput.read) would fail.
     transport = httpx.AsyncHTTPTransport()
     client = ReplicateClient(
         api_token=settings.secrets.replicate_api_key, transport=transport
@@ -145,9 +147,11 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
                 )
             return io.BytesIO(await output.aread())
     finally:
-        if prediction is not None and prediction.status not in _FINISHED_STATUSES:
-            await _cancel_prediction(prediction)
-        await transport.aclose()
+        try:
+            if prediction is not None and prediction.status not in _FINISHED_STATUSES:
+                await _cancel_prediction(prediction)
+        finally:
+            await transport.aclose()
 
 
 async def _cancel_prediction(prediction: Prediction) -> None:
