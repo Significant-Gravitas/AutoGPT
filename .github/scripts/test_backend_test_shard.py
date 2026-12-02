@@ -8,7 +8,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree
 
 import backend_test_shard
-from backend_test_shard import SHARDS, shard_args
+from backend_test_shard import SHARDS, STATIC, shard_args
 
 
 class BackendShardTests(unittest.TestCase):
@@ -23,6 +23,7 @@ class BackendShardTests(unittest.TestCase):
             "backend/copilot/dream/sample_unit_test.py",
             "backend/copilot/sdk_like/sample_unit_test.py",
             "backend/util/sample_unit_test.py",
+            "backend/util/architecture_sample_unit_test.py",
             "backend/executor/sample_unit_test.py",
             "backend/api/sample_unit_test.py",
             "backend/api/features/sample_unit_test.py",
@@ -47,7 +48,7 @@ class BackendShardTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f"def test_case_{index}(): pass\n")
             names = []
-            for shard in (*SHARDS, "remainder"):
+            for shard in (*SHARDS, "remainder", STATIC):
                 report = root / f"{shard}.xml"
                 result = subprocess.run(
                     [
@@ -81,11 +82,17 @@ class BackendShardTests(unittest.TestCase):
                 "pyproject.toml",
                 "backend/copilot",
                 *(f"--ignore={path}" for path in SHARDS["copilot-sdk"]),
+                "--ignore-glob=backend/util/architecture*_test.py",
             ],
         )
         self.assertEqual(
             shard_args("copilot-sdk"),
-            ["-c", "pyproject.toml", *SHARDS["copilot-sdk"]],
+            [
+                "-c",
+                "pyproject.toml",
+                *SHARDS["copilot-sdk"],
+                "--ignore-glob=backend/util/architecture*_test.py",
+            ],
         )
         # The order the copilot shard ran them in, which a graphiti test needs.
         self.assertEqual(SHARDS["copilot-sdk"], sorted(SHARDS["copilot-sdk"]))
@@ -120,6 +127,7 @@ class BackendShardTests(unittest.TestCase):
             ("copilot", set()),
             ("copilot-sdk", set()),
             ("remainder", set()),
+            (STATIC, set()),
         ):
             with (
                 self.subTest(shard=shard),

@@ -92,13 +92,17 @@ _BODY_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
 _Span = tuple[int, int]
 
 
-def hang_caps(source: str, package: str) -> list[tuple[int, float, bool]]:
+def hang_caps(
+    source: str, package: str, tree: ast.Module | None = None
+) -> list[tuple[int, float, bool]]:
     """Each cap in *source* on work its test expects to finish, whose
     seconds are known: its line, its seconds, and whether a ``# hang-cap:
-    <reason>`` comment covers it."""
+    <reason>`` comment covers it. *tree* is *source* already parsed, if the
+    caller has it."""
     if "asyncio" not in source or not _CAP_NAMES.search(source):
         return []
-    tree = ast.parse(source)
+    if tree is None:
+        tree = ast.parse(source)
     reader = _Reader(source, package)
     reader.walk(tree, scan._Scope(tree, package, None), handled=False, span=None)
     return reader.caps

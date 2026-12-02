@@ -24,6 +24,15 @@ SHARDS = {
     "api": ["backend/api"],
 }
 
+# The source checks read the code and start nothing, so they give the same
+# answer on every Python version and gain nothing from coverage. The "static"
+# job runs them once, on one Python, without coverage, and every shard leaves
+# them out.
+STATIC = "static"
+STATIC_DIR = "backend/util"
+STATIC_FILES = "architecture*_test.py"
+_SKIP_STATIC = f"--ignore-glob={STATIC_DIR}/{STATIC_FILES}"
+
 # The docker-backed e2e tests a shard turns on; elsewhere they skip unless asked.
 SHARD_E2E_FLAGS = {
     "data": "E2E_REDIS_CLUSTER_RESTART",
@@ -42,6 +51,14 @@ def _is_within(path: str, parent: str) -> bool:
 
 
 def shard_args(shard: str) -> list[str]:
+    if shard == STATIC:
+        return [
+            "-c",
+            "pyproject.toml",
+            "-o",
+            f"python_files={STATIC_FILES}",
+            STATIC_DIR,
+        ]
     if shard in SHARDS:
         nested = [
             path
@@ -55,6 +72,7 @@ def shard_args(shard: str) -> list[str]:
             "pyproject.toml",
             *SHARDS[shard],
             *(f"--ignore={path}" for path in nested),
+            _SKIP_STATIC,
         ]
     if shard != "remainder":
         raise ValueError(f"Unknown backend test shard: {shard}")
@@ -64,12 +82,13 @@ def shard_args(shard: str) -> list[str]:
         ".",
         "../../.github/scripts",
         *(f"--ignore={path}" for paths in SHARDS.values() for path in paths),
+        _SKIP_STATIC,
     ]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", choices=[*SHARDS, "remainder"])
+    parser.add_argument("shard", choices=[*SHARDS, "remainder", STATIC])
     parser.add_argument("pytest_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     pytest_args = args.pytest_args
