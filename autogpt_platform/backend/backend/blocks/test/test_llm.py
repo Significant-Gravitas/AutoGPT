@@ -2526,6 +2526,48 @@ class TestOllamaCredentials:
         assert sent == []
 
     @pytest.mark.asyncio
+    async def test_compression_leaves_room_for_the_tool_schemas(self):
+        """With compression on, as in the Orchestrator, a prompt past the
+        input limit is shortened enough that it and the tool schemas fit
+        together, and the call goes through."""
+        from backend.util.prompt import estimate_token_count_str
+
+        model = llm.LLMModel("gpt-5.6-terra")
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": f"tool_{n}",
+                    "description": "word " * 500,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for n in range(4)
+        ]
+        tool_tokens = estimate_token_count_str(tools, model=model.value)
+        assert tool_tokens > 1_000
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=1, completion_tokens=1
+        )
+        with patch(
+            "backend.util.llm.providers.call_provider",
+            new=AsyncMock(return_value=provider_response),
+        ) as call_provider:
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=model,
+                prompt=[{"role": "user", "content": _prompt_of_about(300_000)}],
+                max_tokens=100,
+                tools=tools,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_awaited_once()
+        sent = call_provider.call_args.kwargs["messages"]
+        sent_tokens = estimate_token_count(sent, model=model.value) + tool_tokens
+        assert 263_000 <= sent_tokens <= 263_840
+
+    @pytest.mark.asyncio
     async def test_models_without_a_price_step_compress_to_half_their_window(self):
         """Only models with an input price step compress below half their
         window; the others keep the target they had."""

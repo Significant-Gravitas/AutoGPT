@@ -1053,15 +1053,18 @@ async def compress_context(
         for idx in ends:
             if msgs[idx] is None:
                 continue
-            # A few passes: re-encoding the cut text can land a few tokens
-            # off the count it was cut to.
-            for _ in range(3):
-                excess = overshoot()
-                if excess <= 0 or not _shorten_message_by(
+            # Cut until it fits: re-encoding the cut text can land a few
+            # tokens off the count it was cut to, and any overshoot left here
+            # sends the cap loop below, which halves the message.
+            while (excess := overshoot()) > 0:
+                before = counts[idx]
+                if not _shorten_message_by(
                     msgs[idx], enc, math.ceil(excess / factor) + _TRIM_SLACK_TOKENS
                 ):
                     break
                 _recount(idx)
+                if counts[idx] >= before:
+                    break
     cap = start_cap
     while over_budget() and cap >= floor_cap:
         for idx in (0, -1):
