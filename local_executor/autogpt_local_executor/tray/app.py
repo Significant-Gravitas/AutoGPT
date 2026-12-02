@@ -773,8 +773,9 @@ class Tray:
         elif self._doing is None:
             question = None
             # Whether the update would stop a connection the program didn't
-            # start, which is what the person is then asked.
-            stops_other = False
+            # start, which is what the person is then asked, and whether
+            # they were asked about cutting a chat's work off at all.
+            stops_other = agreed = False
             if action is Action.COMPUTER_USE and not self._with_computer_use:
                 # Asked once, before it is turned on, and not when it is turned off.
                 question = (COMPUTER_USE_TITLE, COMPUTER_USE_TEXT)
@@ -784,14 +785,15 @@ class Tray:
                     # A connection the program didn't start would be
                     # stopped: a person says so first, whatever it is doing.
                     question = (model.UPDATE_TITLE, model.UPDATE_OTHER_TEXT)
-                    stops_other = True
+                    stops_other = agreed = True
                 elif not model.idle(facts):
                     # A chat's work would be cut off: a person says so first.
                     question = (model.UPDATE_TITLE, model.UPDATE_TEXT)
+                    agreed = True
             if question is not None and not self._confirm(*question):
                 return
             works: dict[Action, Callable[[], None]] = {
-                Action.UPDATE: functools.partial(self._update, stops_other),
+                Action.UPDATE: functools.partial(self._update, stops_other, agreed),
                 Action.SIGN_IN: self._sign_in,
                 Action.SIGN_OUT: self._sign_out,
                 Action.PAUSE: self._pause,
@@ -812,9 +814,15 @@ class Tray:
         sign-in is its dialog's thread's: each looked first and said
         afterwards, so two could start, a sign-in and an update that ends
         the program under it, and the first to finish said that nothing
-        was under way."""
+        was under way.
+
+        And nothing once the program is ending, for the updater or because
+        it was quit: its window is asked to close and is not closed yet,
+        and a pause chosen in that moment was kept for the program the
+        updater starts. A version the updater did not take leaves the
+        program as it was, and the menu with it."""
         with self._one_at_a_time:
-            if self._doing is not None:
+            if self._doing is not None or self._leaving or self._ended:
                 return False
             self._doing = doing
         self._in_a_thread(work)
@@ -900,7 +908,7 @@ class Tray:
             # dialog waits for its button.
             self._show(SETTING_NOT_SAVED)
 
-    def _update(self, stops_other: bool = False) -> None:
+    def _update(self, stops_other: bool = False, agreed: bool = False) -> None:
         """Put the version that is ready in place, as a person chose in the
         menu. The daemon is stopped as quitting stops it, the updater is
         handed the package, and the program ends: the updater waits for
@@ -908,6 +916,15 @@ class Tray:
         the options this one was started with. Signed in, paused, starting
         at login: each is kept outside the program's folder, and is as it
         was.
+
+        A person who was asked about cutting a chat's work off said yes to
+        it (`agreed`). One who was not asked chose while nothing was using
+        this computer, by what the daemon had written, which is a moment
+        old: a chat's request that began since would be cut off with
+        nobody asked. So the daemon the program keeps is then asked to
+        stop if nothing is using the computer, as for a version that goes
+        in by itself, and where it is connected and does not say yes, the
+        person is asked after all (_stops_unasked).
 
         A daemon the program didn't start is asked to stop as well, where
         the person agreed to that (`stops_other`), and waited for: the
@@ -932,6 +949,10 @@ class Tray:
                 ready.put_off_for_a_look()
                 return
             kept = self.keeper.keeping
+            if kept and not agreed and not self._stops_unasked():
+                if self._ended or not self._confirm(model.UPDATE_TITLE, model.UPDATE_TEXT):
+                    # Nothing was stopped, and the menu still offers it.
+                    return
             self.keeper.stop()
             other = None if kept else local_state.read(self.where, clock=self._clock)
             if other is not None and other.live:
@@ -945,6 +966,18 @@ class Tray:
                     return
                 kept = True
             self._hand_over(ready, kept)
+
+    def _stops_unasked(self) -> bool:
+        """Whether the daemon the program keeps may be stopped for a
+        version a person chose, with nobody asked about a chat's work:
+        it stopped because nothing was using this computer, by its own
+        word (Keeper.stop_if_idle), or it has no connection that a chat
+        could be using (it is starting, paused, or between two runs, and
+        there is none to ask)."""
+        if self.keeper.stop_if_idle(model.HELD_SECONDS):
+            return True
+        state = local_state.read(self.where, clock=self._clock)
+        return not (state is not None and state.live and state.phase == local_state.CONNECTED)
 
     def _update_if_idle(self) -> None:
         """Put the version that is ready in place if nothing is using this

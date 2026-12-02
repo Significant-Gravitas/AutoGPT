@@ -2422,6 +2422,110 @@ def test_choosing_the_update_asks_first_while_a_chat_is_using_the_computer(desk:
     says.close("stopped")
 
 
+def test_an_update_chosen_while_nothing_is_using_the_computer_asks_the_daemon_and_nobody_else(
+    desk: _Desk,
+) -> None:
+    """Nobody is asked where nothing was using the computer when the
+    update was chosen. That is by what the daemon had written, a moment
+    before: the daemon says for itself whether it is still so, and stops
+    only if it is."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+
+    desk.tray.choose(Action.UPDATE)
+    _until(lambda: installed.handed_over, "the update went in")
+
+    assert desk.shell.asked == []
+    [asked] = desk.programs.asked_if_idle
+    assert asked.quiet == model.HELD_SECONDS
+    assert desk.programs.order[-2:] == [
+        "the daemon stopped, with nothing using the computer",
+        "handed to the updater",
+    ]
+    assert not daemon.terminated and "the daemon stopped" not in desk.programs.order
+    says.close("stopped")
+
+
+def test_work_that_began_after_the_update_was_chosen_is_asked_about_first(desk: _Desk) -> None:
+    """A chat's request that began between the menu's look and the stop
+    was cut off, and nobody had been asked: the question is only put
+    where a chat was using the computer when the update was chosen. The
+    daemon says no, and the person is asked then."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+    desk.programs.if_idle = "says no"
+    desk.shell.answer = False
+
+    desk.choose(Action.UPDATE)
+
+    assert desk.shell.asked == [(model.UPDATE_TITLE, model.UPDATE_TEXT)]
+    assert len(desk.programs.asked_if_idle) == 1
+    assert installed.handed_over == [] and daemon.returncode is None
+    assert desk.tray.updates.ready is not None, "still there to choose"
+
+    # And on a yes, it goes in as any update a person agreed to.
+    desk.shell.answer = True
+    desk.tray.choose(Action.UPDATE)
+    _until(lambda: installed.handed_over, "the update went in")
+    assert len(desk.shell.asked) == 2 and daemon.returncode == 0
+    assert "the daemon stopped" in desk.programs.order
+    says.close("stopped")
+
+
+@pytest.mark.parametrize("phase", [None, local_state.CONNECTING, local_state.PAUSED])
+def test_a_daemon_with_no_connection_is_stopped_for_a_chosen_update_with_nobody_asked(
+    desk: _Desk, phase: str | None
+) -> None:
+    """No chat reaches a computer whose daemon is starting, paused or
+    between two runs: there is no work to cut off, and none to ask."""
+    installed = _with_updates(desk)
+    desk.begin()
+    says = _daemon_says(desk, phase) if phase else None
+    desk.programs.if_idle = "says no"
+
+    desk.tray.choose(Action.UPDATE)
+
+    _until(lambda: installed.handed_over, "the update went in")
+    assert desk.shell.asked == []
+    if says is not None:
+        says.close("stopped")
+
+
+def test_nothing_is_begun_once_the_program_is_handed_to_the_updater(desk: _Desk) -> None:
+    """The program's window is asked to close, and is not closed yet: a
+    pause chosen in that moment was kept, for the program the updater
+    starts to find."""
+    installed = _with_updates(desk)
+    desk.begin()
+    says = _daemon_says(desk)
+    desk.tray.choose(Action.UPDATE)
+    _until(lambda: installed.handed_over, "the update went in")
+    desk.settled()
+
+    desk.tray.choose(Action.PAUSE)
+    desk.tray.choose(Action.SIGN_OUT)
+
+    assert desk.tray._doing is None and not local_state.is_paused(desk.where)
+    assert desk.programs.ran("revoke") == []
+    says.close("stopped")
+
+
+def test_a_version_the_updater_did_not_take_leaves_the_menu_as_it_was(desk: _Desk) -> None:
+    installed = _with_updates(desk)
+    installed.refuses = True
+    desk.begin()
+    says = _daemon_says(desk)
+    desk.choose(Action.UPDATE)
+    assert installed.handed_over == [] and not desk.tray._leaving
+
+    desk.choose(Action.PAUSE)
+
+    assert local_state.is_paused(desk.where)
+    says.close("stopped")
+
+
 def test_an_update_the_updater_doesnt_take_leaves_the_computer_connected(
     desk: _Desk, caplog: pytest.LogCaptureFixture
 ) -> None:
