@@ -113,15 +113,16 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
         "prioritizing clear visual storytelling and thematic clarity above all else."
     )
 
-    # Our own transport, so the connection pool is closed after each thumbnail.
-    # It is async only: a sync call on this client (FileOutput.read) would fail.
-    transport = httpx.AsyncHTTPTransport()
+    transport = _thumbnail_transport()
     client = ReplicateClient(
         api_token=settings.secrets.replicate_api_key, transport=transport
     )
     prediction: Prediction | None = None
     try:
-        async with asyncio.timeout(THUMBNAIL_TIMEOUT_SECONDS):
+        async with _thumbnail_deadline():
+            # A timeout while this call is still in flight leaves a prediction
+            # we never learn the id of, so it can't be cancelled. That costs one
+            # thumbnail (about $0.001) at most, which we accept.
             prediction = await client.predictions.async_create(
                 model=THUMBNAIL_MODEL,
                 input={
@@ -152,6 +153,18 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
                 await _cancel_prediction(prediction)
         finally:
             await transport.aclose()
+
+
+def _thumbnail_transport() -> httpx.AsyncHTTPTransport:
+    """Our own transport, so the connection pool is closed after each thumbnail.
+
+    It is async only: a sync call on its client (FileOutput.read) would fail.
+    """
+    return httpx.AsyncHTTPTransport()
+
+
+def _thumbnail_deadline() -> asyncio.Timeout:
+    return asyncio.timeout(THUMBNAIL_TIMEOUT_SECONDS)
 
 
 async def _cancel_prediction(prediction: Prediction) -> None:

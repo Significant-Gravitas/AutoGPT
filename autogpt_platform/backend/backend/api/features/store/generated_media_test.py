@@ -100,6 +100,22 @@ def use_klein(monkeypatch, prediction):
     return generate, client
 
 
+def deadlines_that_never_pass_alone(monkeypatch) -> list[asyncio.Timeout]:
+    """Thumbnail deadlines with no real-time limit; a test passes one by hand."""
+    deadlines = []
+
+    def deadline():
+        deadlines.append(asyncio.timeout(None))
+        return deadlines[-1]
+
+    monkeypatch.setattr(image_gen, "_thumbnail_deadline", deadline)
+    return deadlines
+
+
+def pass_deadline(deadlines: list[asyncio.Timeout]) -> None:
+    deadlines[-1].reschedule(asyncio.get_running_loop().time())
+
+
 @pytest.fixture
 def klein_response(monkeypatch, provider_format, mode):
     source = io.BytesIO()
@@ -297,6 +313,7 @@ async def test_no_image_is_generated_when_the_limit_cannot_be_checked(
     update.assert_not_awaited()
 
 
+@pytest.mark.parametrize("use_v2", [True, False], ids=["v2", "v1"])
 @pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
 async def test_no_replicate_call_without_a_replicate_key(
     generated_media_io,
@@ -305,11 +322,16 @@ async def test_no_replicate_call_without_a_replicate_key(
     monkeypatch,
     provider_format,
     mode,
+    use_v2,
 ):
     settings, objects, _ = generated_media_io
+    settings.config.use_agent_image_generation_v2 = use_v2
     monkeypatch.setattr(settings.secrets, "replicate_api_key", "")
     graph, update = graph_and_library_update
-    _, generate, _ = klein_response
+    source_bytes, generate, client = klein_response
+    client.run.return_value = [
+        Mock(spec=FileOutput, read=Mock(return_value=source_bytes))
+    ]
 
     result = await library_db.add_generated_agent_image(
         graph, "test-user", "library-agent-1"
@@ -319,12 +341,15 @@ async def test_no_replicate_call_without_a_replicate_key(
     with pytest.raises(MissingConfigError):
         await routes.generate_image(graph.id, user_id="test-user")
     generate.assert_not_awaited()
+    client.run.assert_not_called()
     update.assert_not_awaited()
     assert not objects
     monkeypatch.setattr(settings.secrets, "replicate_api_key", "test-key")
     monkeypatch.setattr(image_gen, "DAILY_LIMIT", 1)
     await routes.generate_image(graph.id, user_id="test-user")
-    generate.assert_awaited_once()
+    assert (generate.await_count, client.run.call_count) == (
+        (1, 0) if use_v2 else (0, 1)
+    )
 
 
 @pytest.mark.parametrize("cancel_fails", [False, True])
@@ -334,14 +359,16 @@ async def test_a_stuck_prediction_gives_up_and_is_cancelled(
     graph, update = graph_and_library_update
     prediction = klein_prediction(None)
 
+    deadlines = deadlines_that_never_pass_alone(monkeypatch)
+
     async def never_finishes():
+        pass_deadline(deadlines)
         await asyncio.Event().wait()
 
     prediction.async_wait.side_effect = never_finishes
     if cancel_fails:
         prediction.async_cancel.side_effect = ConnectionError
     use_klein(monkeypatch, prediction)
-    monkeypatch.setattr(image_gen, "THUMBNAIL_TIMEOUT_SECONDS", 0.01)
 
     result = await library_db.add_generated_agent_image(
         graph, "test-user", "library-agent-1"
@@ -402,6 +429,8 @@ async def test_the_real_replicate_client_waits_downloads_and_cancels(
             return httpx.Response(201, json=prediction("starting"))
         if path == "/v1/predictions/p1":
             polls += 1
+            if stuck and polls == 3:
+                pass_deadline(deadlines)
             if stuck or polls < 2:
                 return httpx.Response(200, json=prediction("processing"))
             return httpx.Response(
@@ -416,9 +445,9 @@ async def test_the_real_replicate_client_waits_downloads_and_cancels(
 
     transport = httpx.MockTransport(replicate_api)
     transport.aclose = AsyncMock()
-    monkeypatch.setattr(image_gen.httpx, "AsyncHTTPTransport", lambda: transport)
+    monkeypatch.setattr(image_gen, "_thumbnail_transport", lambda: transport)
     monkeypatch.setenv("REPLICATE_POLL_INTERVAL", "0.01")
-    monkeypatch.setattr(image_gen, "THUMBNAIL_TIMEOUT_SECONDS", 0.5)
+    deadlines = deadlines_that_never_pass_alone(monkeypatch)
 
     if stuck:
         with pytest.raises(TimeoutError):
