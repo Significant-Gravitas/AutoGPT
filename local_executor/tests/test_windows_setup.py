@@ -293,8 +293,14 @@ def test_the_rule_reads_what_git_keeps_and_not_what_it_ignores(tmp_path: Path) -
         (tmp_path / name).write_bytes(b"")
     (tmp_path / ".gitignore").write_text("ignored.cer\n", encoding="utf-8")
     quiet = {"capture_output": True, "check": True}
-    subprocess.run(["git", "-C", str(tmp_path), "init", "--quiet"], **quiet)  # type: ignore[call-overload]
-    subprocess.run(["git", "-C", str(tmp_path), "add", "committed.txt"], **quiet)  # type: ignore[call-overload]
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "--quiet"], **quiet)  # type: ignore[call-overload]
+    # Whatever this account has git ignore everywhere (`*.pem`, say): this
+    # repository goes by its own .gitignore alone.
+    nothing = tmp_path.parent / f"{tmp_path.name}-ignores-nothing"
+    nothing.write_bytes(b"")
+    subprocess.run([*git, "config", "core.excludesFile", str(nothing)], **quiet)  # type: ignore[call-overload]
+    subprocess.run([*git, "add", "committed.txt"], **quiet)  # type: ignore[call-overload]
 
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(sys.modules[__name__], "ROOT", tmp_path)
@@ -1475,6 +1481,12 @@ def test_windows_is_asked_about_each_file_by_its_number(
     # long-path setting.
     longest = [Path("C:/" + "a" * 257)] * check.SIGNATURES_AT_ONCE
     assert len(check.signatures_command(longest)) < 16_000
+    # Windows PowerShell takes the curved quotes for quotes as well: each
+    # is doubled, as the plain one is.
+    curved = check.signatures_command([Path("C:/Users/O\u2019Neil/a\u2018b\u201ac\u201bd.exe")])
+    assert (
+        "O\u2019\u2019Neil" in curved and "a\u2018\u2018b\u201a\u201ac\u201b\u201bd.exe'" in curved
+    )
 
 
 def test_the_check_takes_how_setup_was_packed_from_the_run_that_packed_it(
@@ -2239,25 +2251,35 @@ def test_a_release_feed_is_held_to_its_packages_size_too(
     assert not check.feed_lists({"Assets": [{**one, "Size": True}]}, package, "0.12.1")
 
 
-def test_the_stand_ins_build_is_asked_for_in_powershells_own_text(check: ModuleType) -> None:
-    """Under a temporary folder with an apostrophe in its name the
-    command broke off at it. And the source is written as UTF-8 with no
-    byte-order mark, which Windows PowerShell reads in the account's own
-    code page unless it is told: a path in it with a letter outside ASCII
-    was compiled in as another, and the stand-in started nothing."""
-    command = check.build_command(
-        Path("C:/Users/O'Brien/Temp/stand-in.cs"), Path("C:/Users/O'Brien/Temp/stand-in.exe")
-    )
+def test_the_stand_ins_build_is_given_its_paths_and_not_written_with_them(
+    check: ModuleType,
+) -> None:
+    """Written into the command between quotes, a temporary folder with
+    an apostrophe in its name broke it off, a curved one (which Windows
+    PowerShell takes for a quote too) as much as a plain one. The paths
+    are in the command's environment, and no part of its text. And the
+    source is written as UTF-8 with no byte-order mark, which Windows
+    PowerShell reads in the account's own code page unless it is told: a
+    path in it with a letter outside ASCII was compiled in as another,
+    and the stand-in started nothing."""
+    source = Path("C:/Users/O\u2019Neil's/Temp/stand-in.cs")
+    program = Path("C:/Users/O\u2019Neil's/Temp/stand-in.exe")
 
-    source, program = (
-        str(Path(f"C:/Users/O''Brien/Temp/stand-in.{kind}")) for kind in ("cs", "exe")
+    environment = check.build_environment(source, program)
+
+    assert environment[check.STAND_IN_SOURCE] == str(source)
+    assert environment[check.STAND_IN_PROGRAM] == str(program)
+    assert {name: value for name, value in environment.items() if name in os.environ} == dict(
+        os.environ
     )
-    assert command == (
-        f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath '{source}') "
-        f"-OutputAssembly '{program}' -OutputType WindowsApplication"
+    assert check.BUILD_COMMAND == (
+        "Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 "
+        "-LiteralPath $env:AUTOGPT_CHECK_STAND_IN_SOURCE) "
+        "-OutputAssembly $env:AUTOGPT_CHECK_STAND_IN_PROGRAM -OutputType WindowsApplication"
     )
     script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
-    assert "build_command(source, self.program)," in script
+    assert "                BUILD_COMMAND,\n" in script
+    assert "env=build_environment(source, self.program)," in script
     assert script.count("Add-Type -TypeDefinition") == 1
 
 
@@ -2305,6 +2327,8 @@ def test_what_starts_at_login_is_put_back_as_the_kind_of_value_it_was(
         def __init__(self) -> None:
             self.held: dict[str, tuple[str, int]] = {}
 
+            self.refuses: OSError | None = None
+
         @contextlib.contextmanager
         def _key(self, _root: str, _path: str) -> Any:
             yield self
@@ -2312,6 +2336,8 @@ def test_what_starts_at_login_is_put_back_as_the_kind_of_value_it_was(
         CreateKey = OpenKey = _key
 
         def QueryValueEx(self, _key: Any, name: str) -> tuple[str, int]:  # noqa: N802
+            if self.refuses is not None:
+                raise self.refuses
             if name not in self.held:
                 raise FileNotFoundError(name)
             return self.held[name]
@@ -2329,7 +2355,13 @@ def test_what_starts_at_login_is_put_back_as_the_kind_of_value_it_was(
     before = ("%LOCALAPPDATA%\\Other\\other.exe", kind) if kind else None
     if before is not None:
         registry.held[check.RUN_ENTRY] = before
-    assert check.kind_at_login() == kind
+    assert check.kept_at_login() == before
+    # One that may be there and can't be read is not none: taken for none,
+    # the check deleted it at its end.
+    registry.refuses = PermissionError(5, "Access is denied")
+    with pytest.raises(PermissionError):
+        check.kept_at_login()
+    registry.refuses = None
 
     # What the app that the check installs writes there, and its removal.
     registry.held[check.RUN_ENTRY] = ("C:\\the\\app.exe", 1)
@@ -2393,12 +2425,18 @@ def test_only_the_dialog_that_was_found_is_let_through_and_no_other_window_of_it
         {**shell, **dialog},
     )
 
-    watch.expect_dialogs(4343, [8])
+    assert watch.expect_one_dialog(4343, lambda _pid: [8])
 
     assert watch.unexpected() == ["autogpt-tray.exe: #32770 'A second window of its'"]
     # By its process as well: the same handle in another program's hands is not it.
     watch.expected = {(8, 4242)}
     assert len(watch.unexpected()) == 2
+    # With two up in the look that says which is meant, neither is let
+    # through: the second could close again before anything counted them.
+    watch.expected = set()
+    assert not watch.expect_one_dialog(4343, lambda _pid: [8, 10])
+    assert not watch.expect_one_dialog(4343, lambda _pid: [])
+    assert watch.expected == set() and len(watch.unexpected()) == 2
 
 
 def test_a_window_that_is_given_the_handle_of_one_that_closed_is_looked_at(

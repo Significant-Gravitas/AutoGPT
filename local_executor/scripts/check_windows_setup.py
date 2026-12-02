@@ -286,22 +286,27 @@ def listed() -> dict[str, str]:
     return held
 
 
-def kind_at_login() -> int | None:
-    """Which kind of value the account's entry is in the registry (plain
-    text, or text with %variables% in it for Windows to fill in), or None
-    with no entry there: kept before the check, to put the entry back as."""
+def kept_at_login() -> tuple[str, int] | None:
+    """What the account's sign-in runs under the tray program's name, and
+    which kind of value that is in the registry (plain text, or text with
+    %variables% in it for Windows to fill in): kept before the check, to
+    put the entry back as. None with no entry there.
+
+    Both in one read. OSError where the entry may be there and can't be
+    read: taken for none, the check deleted it at its end."""
     import winreg
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, build_check.RUN_KEY) as key:
-            return int(winreg.QueryValueEx(key, RUN_ENTRY)[1])
-    except OSError:
+            value, kind = winreg.QueryValueEx(key, RUN_ENTRY)
+    except FileNotFoundError:
         return None
+    return str(value), int(kind)
 
 
 def set_starts_at_login(value: str | None, kind: int | None = None) -> None:
     """Put the account's entry back as the check found it: what it held,
-    as the kind of value it was (`kind`, from kind_at_login). Written as
+    as the kind of value it was (`kind`, from kept_at_login). Written as
     plain text whatever it had been, an entry with %variables% in it came
     back as one Windows no longer fills in."""
     import winreg
@@ -496,14 +501,19 @@ def unlike_the_build(
     return found
 
 
+_POWERSHELL_QUOTE = re.compile("(['\u2018\u2019\u201a\u201b])")
+
+
 def signatures_command(files: list[Path]) -> str:
     """The PowerShell that prints, for each of `files` by its number in
     the list, what Windows says of the signature it carries and the
     thumbprint of the certificate that signed it."""
     asks = []
     for number, file in enumerate(files):
-        # Single quotes: the path is PowerShell text, with any quote doubled.
-        quoted = str(file).replace("'", "''")
+        # Single quotes: the path is PowerShell text, with any quote
+        # doubled, the curved ones among them, which Windows PowerShell
+        # takes for quotes too.
+        quoted = _POWERSHELL_QUOTE.sub(r"\1\1", str(file))
         asks.append(
             f"$s = Get-AuthenticodeSignature -LiteralPath '{quoted}'; "
             f'"{number}|$($s.Status)|$($s.SignerCertificate.Thumbprint)"'
@@ -534,19 +544,28 @@ def feed_lists(feed: Any, package: Path, version: str) -> bool:
     )
 
 
-def build_command(source: Path, program: Path) -> str:
-    """The PowerShell that compiles the C# in `source` into `program`.
-    Each path is PowerShell text, with any quote doubled: under a
-    temporary folder with an apostrophe in its name the command broke off
-    at it. And the source is read as the UTF-8 it is written as: with no
-    byte-order mark, Windows PowerShell reads a file in the account's own
-    code page, and a path in it with a letter outside ASCII was compiled
-    in as another."""
-    read, made = (str(path).replace("'", "''") for path in (source, program))
-    return (
-        f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath '{read}') "
-        f"-OutputAssembly '{made}' -OutputType WindowsApplication"
-    )
+# The PowerShell that compiles the stand-in's C# into a program. The two
+# paths are given to it in its environment (build_environment), and are no
+# part of its text: written into it between quotes, a temporary folder
+# with an apostrophe in its name broke the command off, and Windows
+# PowerShell takes the curved ones (O’Neil) for quotes as well. And the
+# source is read as the UTF-8 it is written as: with no byte-order mark,
+# Windows PowerShell reads a file in the account's own code page, and a
+# path in it with a letter outside ASCII was compiled in as another.
+STAND_IN_SOURCE, STAND_IN_PROGRAM = (
+    "AUTOGPT_CHECK_STAND_IN_SOURCE",
+    "AUTOGPT_CHECK_STAND_IN_PROGRAM",
+)
+BUILD_COMMAND = (
+    f"Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath $env:{STAND_IN_SOURCE}) "
+    f"-OutputAssembly $env:{STAND_IN_PROGRAM} -OutputType WindowsApplication"
+)
+
+
+def build_environment(source: Path, program: Path) -> dict[str, str]:
+    """The environment BUILD_COMMAND is run in: this one, with the C# it
+    reads and the program it makes."""
+    return dict(os.environ, **{STAND_IN_SOURCE: str(source), STAND_IN_PROGRAM: str(program)})
 
 
 def read_signatures(printed: str, count: int) -> list[Signature]:
@@ -921,11 +940,22 @@ class Watch:
             if self._ours(program):
                 self.windows.append((window, pid, kind, title, Path(program).name))
 
-    def expect_dialogs(self, pid: int, dialogs: Sequence[int]) -> None:
-        """`dialogs` of process `pid` are meant to be there: those windows,
-        and no other of that process. With every window of the process let
-        through, a second one that it showed for a moment went unseen."""
-        self.expected.update((window, pid) for window in dialogs)
+    def expect_one_dialog(
+        self, pid: int, dialogs: Callable[[int], list[int]] | None = None
+    ) -> bool:
+        """The one dialog process `pid` is showing is meant to be there:
+        that window, and no other of that process. With every window of
+        the process let through, a second one that it showed for a moment
+        went unseen.
+
+        Whether there was exactly one. With two up in the look that says
+        which is meant, neither is: let through together, the second
+        could close again before anything counted the dialogs."""
+        found = (dialogs or dialogs_of)(pid)
+        if len(found) != 1:
+            return False
+        self.expected.add((found[0], pid))
+        return True
 
     def unexpected(self) -> list[str]:
         """The windows of the app's that nothing in the check accounts for."""
@@ -1386,9 +1416,9 @@ class StandIn:
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                build_command(source, self.program),
+                BUILD_COMMAND,
             ],
-            env=dict(os.environ),
+            env=build_environment(source, self.program),
             cwd=self.control,
             no_window=True,
         )
@@ -1780,7 +1810,7 @@ def check_first_start(app: App, version: str) -> None:
             return "dialog" in said and bool(dialogs_of(running.pid))
 
         expect(until(asked, PATIENCE), f"{where} shows one dialog ({said.get('dialog')})")
-        app.watch.expect_dialogs(running.pid, dialogs_of(running.pid))
+        expect(app.watch.expect_one_dialog(running.pid), f"{where}: and no second one with it")
         dialog = said.get("dialog") or {}
         expect(
             dialog.get("heading") == f"{APP_SAYS} is on this computer"
@@ -2383,7 +2413,7 @@ def check_update_not_under_a_dialog(app: App, releases: Releases) -> None:
             f"{what}: the start is a first start, and shows its dialog "
             f"({(app.said().get('dialog') or {}).get('heading')!r})",
         )
-        app.watch.expect_dialogs(running.pid, dialogs_of(running.pid))
+        expect(app.watch.expect_one_dialog(running.pid), f"{what}: and no second one with it")
         expect(
             until(lambda: UPDATE_ENTRY in app.menu(), PATIENCE),
             f"{what}: the newer version is fetched meanwhile, and the menu says so "
@@ -2678,7 +2708,13 @@ def main() -> None:
     if not clear or failures:
         raise SystemExit(f"\n{len(failures)} check(s) failed:\n- " + "\n- ".join(failures))
 
-    at_login, at_login_kind = starts_at_login(), kind_at_login()
+    try:
+        at_login, at_login_kind = kept_at_login() or (None, None)
+    except OSError as exc:
+        raise SystemExit(
+            f"What this account starts at login could not be read ({exc}), so it could not "
+            "be put back after the check. Nothing was installed."
+        ) from exc
     # What is there before the check and is not the check's to take away:
     # Velopack's log of an earlier install on this account, and a Start
     # menu entry of the same name as the app's. Each is kept whole, to be

@@ -378,11 +378,12 @@ macOS has no app yet.
   310 MB with them, from about 200 MB.
 - **A second run for a release** never replaces what an app can have
   updated to. Once the feed is on a release, Setup, the package and the
-  feed stay as they are, whether or not the list is there yet. A later
-  run attaches its own five archives beside them, in the place of any
-  that are there (so one from another branch replaces archives the
-  release already holds, which nothing took while there was no list),
-  and then the list
+  feed stay as they are, whether or not the list is there yet. While the
+  list is not there, a later run attaches its own five archives beside
+  them, in the place of any that are there (so one from another branch
+  replaces archives the release already holds, which nothing took while
+  there was no list), and then the list. Once the list is there, a run
+  attaches nothing and replaces nothing
   ([A second run for a release](#a-second-run-for-a-release)).
 
 `scripts/check_windows_setup.py` opens Setup on the Windows build machine,
