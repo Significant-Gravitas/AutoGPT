@@ -58,7 +58,7 @@ def test_openai_api_costs_are_model_specific():
         CodeGenerationBlock._compute_token_usd(
             CodexModel.GPT5_6_LUNA, 1_000_000, 1_000_000
         )
-        == 7.0
+        == 1.4
     )
     assert (
         CodeGenerationBlock._compute_token_usd(
@@ -70,7 +70,7 @@ def test_openai_api_costs_are_model_specific():
         CodeGenerationBlock._compute_token_usd(
             CodexModel.GPT5_6_TERRA, 1_000_000, 1_000_000
         )
-        == 17.5
+        == 14.0
     )
 
 

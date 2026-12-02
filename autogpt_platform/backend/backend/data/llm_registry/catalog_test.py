@@ -321,15 +321,49 @@ def test_deepseek_chat_display_rate_tracks_openrouter():
     sides together when OpenRouter reprices.
 
     OpenRouter moved back to $0.32/$0.89 live; these pins were moved to
-    match on 2026-10-17.
+    match on 2026-10-17. On 2026-12-02 the script's reference became the
+    median provider (DeepSeek no longer serves V3 itself): StreamLake,
+    $0.2574/$1.0287.
     """
     chat = LLMModel("deepseek/deepseek-chat")
     assert TOKEN_COST[chat].model_dump() == {
-        "input": 48.0,  # $0.32/1M x 150 cr/$
-        "output": 133.5,  # $0.89/1M x 150 cr/$
+        "input": 38.61,  # $0.2574/1M x 150 cr/$
+        "output": 154.305,  # $1.0287/1M x 150 cr/$
         "cache_read": 0.0,
         "cache_creation": 0.0,
     }
+
+
+def test_gpt5_6_terra_bills_at_authored_rates():
+    """GPT-5.6 Terra (OpenAI list price $2/$12 per 1M, read 2026-12-02).
+    Direct OpenAI models bill these credits, so they sit at the 1.5x
+    margin; the flat tier matches gpt-6-sol at the same $2 input."""
+    terra = LLMModel("gpt-5.6-terra")
+    assert MODEL_COST[terra] == 4
+    assert TOKEN_COST[terra].model_dump() == {
+        "input": 300.0,
+        "output": 1800.0,
+        "cache_read": 0.0,
+        "cache_creation": 0.0,
+    }
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-terra")
+    assert entry.price_tier == 2
+
+
+def test_gpt5_6_luna_bills_at_authored_rates():
+    """GPT-5.6 Luna (OpenAI list price $0.20/$1.20 per 1M, read
+    2026-12-02), at the 1.5x margin; the flat tier matches gpt-5.4-nano at
+    the same $0.20 input."""
+    luna = LLMModel("gpt-5.6-luna")
+    assert MODEL_COST[luna] == 1
+    assert TOKEN_COST[luna].model_dump() == {
+        "input": 30.0,
+        "output": 180.0,
+        "cache_read": 0.0,
+        "cache_creation": 0.0,
+    }
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-luna")
+    assert entry.price_tier == 1
 
 
 def test_claude_sonnet_5_bills_at_authored_rates():
@@ -584,21 +618,22 @@ def test_claude_fable_5_2_bills_at_authored_rates():
 
 
 def test_gemini_4_argon_bills_at_authored_rates():
-    """Gemini 4 Argon (OpenRouter, $2/$10 per 1M, $0.10/1M cached read,
-    $0.1875/1M cache write) — flat tier and per-1M projections must match
-    the authored catalog entry."""
+    """Gemini 4 Argon (OpenRouter, Google's own endpoint $4/$20 per 1M,
+    $0.20/1M cached read, $0.375/1M cache write, 2026-12-02; the earlier
+    $2/$10 was the Flex tier) — flat tier and per-1M projections must
+    match the authored catalog entry."""
     argon = LLMModel("google/gemini-4-argon")
     assert argon is LLMModel.GEMINI_4_ARGON
     assert MODEL_COST[argon] == 5
     assert TOKEN_COST[argon].model_dump() == {
-        "input": 300.0,
-        "output": 1500.0,
-        "cache_read": 15.0,
-        "cache_creation": 28.125,
+        "input": 600.0,
+        "output": 3000.0,
+        "cache_read": 30.0,
+        "cache_creation": 56.25,
     }
     assert MODEL_METADATA[argon].max_output_tokens == 65536
     entry = next(m for m in CATALOG.models if m.slug == "google/gemini-4-argon")
-    assert entry.price_tier == 2
+    assert entry.price_tier == 3
     assert entry.context_window == 1048576
     assert entry.supports_tools is True
     assert entry.supports_json_output is True
@@ -627,20 +662,21 @@ def test_gemini_4_hydrogen_bills_at_authored_rates():
 
 
 def test_gemini_4_carbon_bills_at_authored_rates():
-    """Gemini 4 Carbon (OpenRouter, $2/$10 per 1M, $0.10/1M cached read,
-    $0.1875/1M cache write) must match the authored catalog entry."""
+    """Gemini 4 Carbon (OpenRouter, Google's own endpoint $4/$20 per 1M,
+    $0.20/1M cached read, $0.375/1M cache write, 2026-12-02) must match
+    the authored catalog entry."""
     carbon = LLMModel("google/gemini-4-carbon")
     assert carbon is LLMModel.GEMINI_4_CARBON
     assert MODEL_COST[carbon] == 5
     assert TOKEN_COST[carbon].model_dump() == {
-        "input": 300.0,
-        "output": 1500.0,
-        "cache_read": 15.0,
-        "cache_creation": 28.125,
+        "input": 600.0,
+        "output": 3000.0,
+        "cache_read": 30.0,
+        "cache_creation": 56.25,
     }
     assert MODEL_METADATA[carbon].max_output_tokens == 65536
     entry = next(m for m in CATALOG.models if m.slug == "google/gemini-4-carbon")
-    assert entry.price_tier == 2
+    assert entry.price_tier == 3
     assert entry.context_window == 1048576
     assert entry.supports_tools is True
     assert entry.supports_json_output is True
@@ -669,14 +705,15 @@ def test_gemini_4_neon_bills_at_authored_rates():
 
 
 def test_gemini_3_8_flash_bills_at_authored_rates():
-    """Gemini 3.8 Flash (OpenRouter, live rate $0.825/$4.125
-    per 1M as of 2026-10-17) — flat tier and per-1M projections must
-    match the authored catalog entry."""
+    """Gemini 3.8 Flash (OpenRouter, Google's own endpoint $0.75/$3.75
+    per 1M on 2026-12-02; Google lists $1.50/$7.50 from 2027-01-01) —
+    flat tier and per-1M projections must match the authored catalog
+    entry."""
     flash = LLMModel("google/gemini-3.8-flash")
     assert MODEL_COST[flash] == 3
     assert TOKEN_COST[flash].model_dump() == {
-        "input": 123.75,
-        "output": 618.75,
+        "input": 112.5,
+        "output": 562.5,
         "cache_read": 0.0,
         "cache_creation": 0.0,
     }
@@ -923,16 +960,16 @@ def test_qwen3_8_flash_bills_at_authored_rates():
 
 
 def test_deepseek_v4_1_flash_bills_at_authored_rates():
-    """DeepSeek V4.1 Flash (OpenRouter live rate $0.0472/$0.12 per 1M,
-    $0.00375/1M cached input as of 2026-10-19 — this route reprices
-    continuously by design) — flat tier and per-1M projections must
-    match the authored catalog entry."""
+    """DeepSeek V4.1 Flash (OpenRouter, median of 29 providers on
+    2026-12-02: $0.2125/$0.75 per 1M, $0.075/1M cached input; DeepSeek
+    does not serve it there itself) — flat tier and per-1M projections
+    must match the authored catalog entry."""
     flash = LLMModel("deepseek/deepseek-v4.1-flash")
     assert MODEL_COST[flash] == 1
     assert TOKEN_COST[flash].model_dump() == {
-        "input": 7.08,
-        "output": 18.0,
-        "cache_read": 0.5625,
+        "input": 31.875,
+        "output": 112.5,
+        "cache_read": 11.25,
         "cache_creation": 0.0,
     }
     assert MODEL_METADATA[flash].max_output_tokens == 384000
@@ -1069,15 +1106,15 @@ def test_ling_3_0_flash_vl_bills_at_authored_rates():
 
 
 def test_gemma_4_31b_it_bills_at_authored_rates():
-    """Google Gemma 4 31B (OpenRouter live rate $0.20/$0.40 per 1M,
-    $0.05/1M cached input as of 2026-10-17) — flat tier and per-1M
-    projections must match the authored catalog entry."""
+    """Google Gemma 4 31B (OpenRouter, median of 13 providers on
+    2026-12-02: $0.14/$0.40 per 1M, no cached-input discount) — flat tier
+    and per-1M projections must match the authored catalog entry."""
     gemma = LLMModel("google/gemma-4-31b-it")
     assert MODEL_COST[gemma] == 1
     assert TOKEN_COST[gemma].model_dump() == {
-        "input": 30.0,
+        "input": 21.0,
         "output": 60.0,
-        "cache_read": 7.5,
+        "cache_read": 0.0,
         "cache_creation": 0.0,
     }
     assert MODEL_METADATA[gemma].max_output_tokens == 16384

@@ -264,8 +264,8 @@ class CodeGenerationBlock(Block):
 
     _MODEL_USD_PER_1M: ClassVar[dict[CodexModel, tuple[float, float]]] = {
         CodexModel.GPT5_6_SOL: (5.0, 30.0),
-        CodexModel.GPT5_6_TERRA: (2.5, 15.0),
-        CodexModel.GPT5_6_LUNA: (1.0, 6.0),
+        CodexModel.GPT5_6_TERRA: (2.0, 12.0),
+        CodexModel.GPT5_6_LUNA: (0.2, 1.2),
         CodexModel.GPT5_3_CODEX: (1.75, 14.0),
     }
 

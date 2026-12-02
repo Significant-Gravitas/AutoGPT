@@ -244,7 +244,7 @@ def test_open_router_bills_cost_usd_not_the_displayed_token_rate():
     # A turn OpenRouter billed at $0.10 costs ceil(0.10 * 150) = 15 credits,
     # whatever the displayed per-1M rates happen to say. The token counts
     # below are deliberately huge: had this model been token-billed they
-    # would have produced 48 + 133.5 credits instead.
+    # would have produced 38.61 + 154.305 credits instead.
     stats = NodeExecutionStats(
         provider_cost=0.10,
         provider_cost_type="cost_usd",
