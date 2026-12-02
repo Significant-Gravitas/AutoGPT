@@ -112,6 +112,7 @@ BLOCKED_IP_NETWORKS = [
 ]
 
 ALLOWED_SCHEMES = ["http", "https"]
+DEFAULT_PORTS = {"http": 80, "https": 443}
 HOSTNAME_REGEX = re.compile(r"^[A-Za-z0-9.-]+$")  # Basic DNS-safe hostname pattern
 
 # The longest name DNS allows, checked before IDNA encoding.
@@ -394,7 +395,9 @@ async def validate_url_host(
     point to a private, link-local, or otherwise blocked IP address — unless
     the hostname is explicitly trusted.
 
-    Hosts in `trusted_hostnames` are permitted without checks.
+    Hosts in `trusted_hostnames` are permitted without checks. A caller that
+    passes no list gets the operator's `TRUSTED_ENDPOINTS`, which are empty
+    unless TRUST_ENDPOINTS_FOR_REQUESTS is set.
     All other hosts are resolved and checked against `BLOCKED_IP_NETWORKS`.
 
     Params:
@@ -415,6 +418,29 @@ async def validate_url_host(
         2. Whether the host is trusted (based on the passed `trusted_hostnames`).
         3. List of resolved IP addresses for the host; empty if the host is trusted.
     """
+    parsed, ascii_hostname = _canonical_url(url)
+    if trusted_hostnames is None:
+        trusted_hostnames = list(TRUSTED_ENDPOINTS)
+
+    is_trusted = trusted_hostnames and any(
+        matches_allowed_host(parsed, allowed)
+        for allowed in (
+            # Normalize + parse allowlist entries the same way for consistent matching
+            parse_url(w)
+            for w in trusted_hostnames
+        )
+    )
+
+    if is_trusted:
+        return parsed, True, []
+
+    # If not allowlisted, go ahead with host resolution and IP target check
+    return parsed, False, await resolve_and_check_blocked(ascii_hostname)
+
+
+def _canonical_url(url: str) -> tuple[URL, str]:
+    """*url* parsed, with an allowed scheme and its hostname IDNA-encoded, and
+    that hostname; a ValueError says why the URL check refuses it."""
     parsed = parse_url(url)
 
     if parsed.scheme not in ALLOWED_SCHEMES:
@@ -447,21 +473,7 @@ async def validate_url_host(
         parsed.query,
         parsed.fragment,
     )
-
-    is_trusted = trusted_hostnames and any(
-        matches_allowed_host(parsed, allowed)
-        for allowed in (
-            # Normalize + parse allowlist entries the same way for consistent matching
-            parse_url(w)
-            for w in trusted_hostnames
-        )
-    )
-
-    if is_trusted:
-        return parsed, True, []
-
-    # If not allowlisted, go ahead with host resolution and IP target check
-    return parsed, False, await resolve_and_check_blocked(ascii_hostname)
+    return parsed, ascii_hostname
 
 
 def matches_allowed_host(url: URL, allowed: URL) -> bool:
@@ -472,7 +484,10 @@ def matches_allowed_host(url: URL, allowed: URL) -> bool:
     if allowed.port is None:
         return True
 
-    return url.port == allowed.port
+    # A URL that names no port is on its scheme's, so `mcp.internal:443`
+    # allows `https://mcp.internal/mcp`.
+    port = url.port if url.port is not None else DEFAULT_PORTS.get(url.scheme)
+    return port == allowed.port
 
 
 async def resolve_and_check_blocked(hostname: str) -> list[str]:
@@ -492,16 +507,82 @@ async def resolve_and_check_blocked(hostname: str) -> list[str]:
 
 def parse_url(url: str) -> URL:
     """Canonicalizes and parses a URL string."""
+    return urlparse(_with_scheme(url)[0])
+
+
+def _with_scheme(url: str) -> tuple[str, bool]:
+    """*url* as `parse_url` parses it, with `http://` added when it names no
+    scheme, and whether it named one."""
     url = url.lstrip("/ ").rstrip(" ").replace("\\", "/")
 
     # Ensure scheme is present for proper parsing.
     # Avoid regex to sidestep CodeQL py/polynomial-redos on user-controlled
     # input.  We only need to detect "scheme://"; urlparse() and the
     # ALLOWED_SCHEMES check downstream handle full validation.
-    if "://" not in url:
-        url = f"http://{url}"
+    if "://" in url:
+        return url, True
+    return f"http://{url}", False
 
-    return urlparse(url)
+
+def parse_trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
+    """The operator's TRUST_ENDPOINTS_FOR_REQUESTS as the host[:port] the URL
+    check compares a URL's with. An entry that names its scheme and no port
+    means that scheme's port: `https://mcp.internal` is `mcp.internal:443`.
+
+    An entry that isn't a host or host:port stops the service at startup,
+    rather than leaving the operator to find out by a refused host:
+    - one no URL could match: no host, a scheme or host the check refuses
+      (such as one with an underscore or a wildcard), or a port that isn't a
+      number;
+    - one the check would read as more than it says: an empty port, as every
+      port, or more than a host and port, as its host alone: a network such
+      as `10.0.0.0/8`, a path, a query, a fragment or a user name."""
+    trusted = []
+    for entry in entries:
+        try:
+            canonical, _ = _canonical_url(entry)
+        except ValueError as error:
+            raise ValueError(
+                f"TRUST_ENDPOINTS_FOR_REQUESTS: no URL can match {entry!r}: {error}"
+            ) from error
+        if extra := _not_host_and_port(parse_url(entry)):
+            raise ValueError(
+                f"TRUST_ENDPOINTS_FOR_REQUESTS: {entry!r} has {extra}; "
+                "list each host as host or host:port"
+            )
+        # Read as the URL check reads it, so `https:\\mcp.internal` names its
+        # scheme too.
+        if canonical.port is None and _with_scheme(entry)[1]:
+            trusted.append(f"{canonical.netloc}:{DEFAULT_PORTS[canonical.scheme]}")
+        else:
+            trusted.append(canonical.netloc)
+    return tuple(trusted)
+
+
+def _not_host_and_port(entry: URL) -> str | None:
+    """What keeps an allowlist entry from being a host or host:port, if
+    anything."""
+    if entry.netloc.endswith(":"):
+        return "an empty port"
+    if entry.username is not None:
+        return "a user name"
+    if entry.path or entry.params:
+        return "a path (a network such as 10.0.0.0/8 can't be listed)"
+    if entry.query:
+        return "a query"
+    if entry.fragment:
+        return "a fragment"
+    return None
+
+
+# Hosts the operator trusts though they resolve to private or loopback
+# addresses, such as an MCP server on their own network: each a host or
+# host:port (TRUST_ENDPOINTS_FOR_REQUESTS). A URL check, or a `Requests`, that
+# names no trusted hosts of its own trusts these. Empty unless the operator
+# sets it, so by default every host is resolved and checked.
+TRUSTED_ENDPOINTS: tuple[str, ...] = parse_trusted_endpoints(
+    Config().trust_endpoints_for_requests
+)
 
 
 def pin_url(url: URL, ip_addresses: Optional[list[str]] = None) -> URL:
@@ -830,6 +911,11 @@ class Requests:
     making requests, preventing SSRF by blocking private networks and
     other disallowed address spaces.
 
+    Hosts in ``trusted_origins`` are reached without that check. A client
+    given no list trusts the operator's ``TRUSTED_ENDPOINTS``
+    (TRUST_ENDPOINTS_FOR_REQUESTS), which are empty unless set; one given a
+    list, even an empty one, trusts that list alone.
+
     A response with a status in ``THROTTLE_RETRY_STATUS_CODES`` is retried,
     with jittered exponential backoff of at most ``retry_max_wait`` seconds
     between attempts. How many attempts a request gets, and what the caller
@@ -904,8 +990,9 @@ class Requests:
         # ``SENSITIVE_HEADERS`` nor ``is_credential_header`` knows: a
         # cross-origin redirect drops them too.
         self.sensitive_headers = frozenset(sensitive_headers)
+        # With none of its own, it trusts what the operator does.
         self.trusted_origins = []
-        for url in trusted_origins or []:
+        for url in TRUSTED_ENDPOINTS if trusted_origins is None else trusted_origins:
             hostname = parse_url(url).netloc  # {host}[:{port}]
             if not hostname:
                 raise ValueError(f"Invalid URL: Unable to determine hostname of {url}")

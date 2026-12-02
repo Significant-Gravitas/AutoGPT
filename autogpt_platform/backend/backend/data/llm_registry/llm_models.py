@@ -639,8 +639,10 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     "gpt-5-chat-latest": LLMModel.GPT6_1_SOL,
     "gpt-5.1-codex": LLMModel.GPT6_1_SOL,
     "gpt-5.3-chat-latest": LLMModel.GPT6_1_SOL,
-    "google/gemini-2.5-pro-preview-03-25": LLMModel.GEMINI_2_5_PRO,
-    "google/gemini-2.5-flash-lite-preview-06-17": LLMModel.GEMINI_2_5_FLASH,
+    # Gemini 2.5 Flash and Pro shut down on OpenRouter 2026-12-01, so these go
+    # to their catalog fallbacks.
+    "google/gemini-2.5-pro-preview-03-25": LLMModel.GEMINI_3_8_FLASH,
+    "google/gemini-2.5-flash-lite-preview-06-17": LLMModel.GEMINI_3_5_FLASH_LITE,
     "cohere/command-r-08-2024": LLMModel.COHERE_COMMAND_A_03_2025,
     "cohere/command-r-plus-08-2024": LLMModel.COHERE_COMMAND_A_03_2025,
     # nemo's prior target Small 3.2 is also retired; route to its successor.
