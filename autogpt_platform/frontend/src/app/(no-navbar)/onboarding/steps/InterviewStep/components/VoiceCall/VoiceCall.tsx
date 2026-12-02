@@ -3,9 +3,10 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
-import { CallEnd01Icon, KeyboardIcon } from "@hugeicons/core-free-icons";
+import { KeyboardIcon } from "@hugeicons/core-free-icons";
 import { PrivacyNote } from "../../../BrainDumpStep/components/PrivacyNote";
 import { CallAura } from "./components/CallAura";
+import { CallButtons } from "./components/CallButtons";
 import { CallCaptions } from "./components/CallCaptions";
 import { CallChoice } from "./components/CallChoice";
 import { CallEnded } from "./components/CallEnded";
@@ -20,6 +21,7 @@ import {
   callStatusCopy,
   finishingOf,
   isReturnedEnding,
+  isOnCallPhase,
   isSettledEnding,
   turnsLeftCopy,
 } from "./helpers";
@@ -66,10 +68,7 @@ export function VoiceCall({ call, progress }: Props) {
     );
   }
 
-  const isOnCall =
-    call.phase === "starting" ||
-    call.phase === "live" ||
-    call.phase === "reconnecting";
+  const isOnCall = isOnCallPhase(call.phase);
   const status = callStatusCopy(call);
   const finishing = finishingOf(call);
   const panel = progress.panel;
@@ -80,25 +79,32 @@ export function VoiceCall({ call, progress }: Props) {
   return (
     // The call keeps one place in the tree at every width, so crossing the
     // breakpoint never remounts it; only the panel and the row around it
-    // come and go.
+    // come and go. While the call runs it takes the height the step gives
+    // it, so its buttons stay on screen and only the captions give way.
     <div
       className={cn(
         "w-full",
+        isOnCall && "flex min-h-0 flex-1 flex-col",
         panel &&
-          "flex flex-col-reverse gap-6 lg:min-h-[34rem] lg:flex-row lg:items-stretch lg:justify-center",
+          "flex flex-col-reverse gap-6 lg:flex-row lg:items-stretch lg:justify-center",
+        panel && !isOnCall && "lg:min-h-[34rem]",
       )}
     >
       <div
         className={cn(
           "flex w-full flex-col items-center gap-5",
+          isOnCall && "min-h-0 flex-1",
           panel && "min-w-0 lg:max-w-[40rem] lg:flex-1",
         )}
       >
-        <CallAura
-          levels={call.levels}
-          isActive={call.phase === "live"}
-          isWorking={finishing !== null}
-        />
+        {/* Centred in the height the call has, until the captions fill it. */}
+        <div className={cn(isOnCall && !panel && "mt-auto")}>
+          <CallAura
+            levels={call.levels}
+            isActive={call.phase === "live"}
+            isWorking={finishing !== null}
+          />
+        </div>
 
         {finishing && call.phase !== "ended" && (
           <CallFinishing
@@ -176,40 +182,24 @@ export function VoiceCall({ call, progress }: Props) {
           <CallFinishing headline={null} stage={finishing.stage} />
         )}
 
-        <CallCaptions lines={call.captions} isLive={isOnCall} />
+        <CallCaptions
+          lines={call.captions}
+          isLive={isOnCall}
+          isFitted={isOnCall}
+        />
 
-        {progress.meter && (
-          <div className="w-full max-w-md">
-            <CoverageMeter covered={progress.meter} isOver={!isOnCall} />
-          </div>
-        )}
-
-        {isOnCall && (
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <Button
-              variant="destructive"
-              size="large"
-              leadingIcon={CallEnd01Icon}
-              disabled={
-                (call.phase !== "live" && call.phase !== "reconnecting") ||
-                call.isHangingUp
-              }
-              onClick={call.hangUp}
-            >
-              Hang up
-            </Button>
-            {/* Not while a dropped call re-attaches: its words are still on
-              their way, and the relay holds the call for the re-attach. */}
-            {call.phase !== "reconnecting" && (
-              <Button
-                variant="ghost"
-                size="large"
-                leadingIcon={KeyboardIcon}
-                onClick={() => void call.typeInstead()}
-              >
-                Type instead
-              </Button>
+        {/* The meter sits just above the call's buttons. */}
+        {(progress.meter || isOnCall) && (
+          <div
+            data-testid="call-controls"
+            className="flex w-full shrink-0 flex-col items-center gap-3"
+          >
+            {progress.meter && (
+              <div className="w-full max-w-md">
+                <CoverageMeter covered={progress.meter} isOver={!isOnCall} />
+              </div>
             )}
+            {isOnCall && <CallButtons call={call} />}
           </div>
         )}
 
@@ -227,7 +217,11 @@ export function VoiceCall({ call, progress }: Props) {
             </Button>
           )}
 
-        {isOnCall && <PrivacyNote />}
+        {isOnCall && (
+          <div className={cn("shrink-0", !panel && "mb-auto")}>
+            <PrivacyNote />
+          </div>
+        )}
       </div>
       {panel && (
         // Beside the call, out of the row's flow, so the call never moves

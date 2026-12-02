@@ -10,6 +10,7 @@ import { PanelFailure } from "./components/Endings/components/PanelFailure";
 import { SidePanel } from "./components/Endings/components/SidePanel";
 import { endsInPanel } from "./components/Endings/helpers";
 import { StartOver } from "./components/Endings/components/StartOver";
+import { isOnCallPhase } from "./components/VoiceCall/helpers";
 import { VoiceCall } from "./components/VoiceCall/VoiceCall";
 import { startFailureCopy } from "./helpers";
 import { useInterviewStep } from "./useInterviewStep";
@@ -20,6 +21,7 @@ export function InterviewStep() {
   const panel = interview.panel;
   const isCallTalking =
     interview.mode === "choose" || interview.mode === "talk";
+  const isOnCall = isCallTalking && isOnCallPhase(interview.voice.phase);
   const isPanelShowing =
     (!!panel && interview.isChatShowing) ||
     (isCallTalking && !!interview.callProgress.panel);
@@ -78,14 +80,17 @@ export function InterviewStep() {
         className={cn(
           "flex w-full max-w-2xl flex-col items-center gap-6 px-4",
           isPanelShowing && "lg:max-w-[64.5rem]",
+          // A call in progress fits the window under the page's padding, so
+          // its buttons never fall below the fold.
+          isOnCall && "h-[calc(100svh-6rem)]",
         )}
       >
         <div
           className={cn(
             "flex flex-col items-center gap-2 text-center",
-            // A phone gives the typed chat the height; screen readers keep
-            // the heading.
-            interview.isChatShowing && "max-lg:sr-only",
+            // A phone gives the typed chat, or the call, the height; screen
+            // readers keep the heading.
+            (interview.isChatShowing || isOnCall) && "max-lg:sr-only",
           )}
         >
           <Text variant="h3">Tell Otto about your work</Text>

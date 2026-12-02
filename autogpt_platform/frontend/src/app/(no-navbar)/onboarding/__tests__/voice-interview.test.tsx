@@ -4608,6 +4608,102 @@ describe("onboarding interview by voice: the call's progress", () => {
   });
 });
 
+describe("onboarding interview by voice: the call fits the window", () => {
+  // The step's column, which the page's padding and the window size.
+  function stepColumn() {
+    return screen.getByText("Tell Otto about your work").parentElement!
+      .parentElement!;
+  }
+
+  function captions() {
+    return screen.getByRole("log", { name: "Call captions" });
+  }
+
+  function controls() {
+    return screen.getByTestId("call-controls");
+  }
+
+  async function longCall() {
+    const socket = await liveCall();
+    for (let turn = 0; turn < 30; turn += 1) {
+      act(() => {
+        socket.relay({ type: "agent_text", text: `Question ${turn}?` });
+        socket.relay({ type: "turn_complete", turn, turns_left: 15 });
+        socket.relay({ type: "user_text", text: `Answer ${turn}.` });
+        socket.relay({ type: "turn_complete", turn, turns_left: 15 });
+      });
+    }
+    await screen.findByText("Answer 29.");
+    return socket;
+  }
+
+  it.each([
+    ["on a phone", PHONE_WIDTH],
+    ["on a wide screen", DESKTOP_WIDTH],
+  ])(
+    "keeps Hang up and Type instead below captions that scroll in the height left, %s",
+    async (_screen, width) => {
+      setScreenWidth(width);
+      render(<OnboardingPage />);
+      await longCall();
+
+      expect(stepColumn().className).toContain("h-[calc(100svh-6rem)]");
+      expect(captions().className).toContain("overflow-y-auto");
+      expect(captions().className).toContain("min-h-0");
+      expect(captions().className).not.toContain("max-h-64");
+      const hangUp = within(controls()).getByRole("button", {
+        name: "Hang up",
+      });
+      expect(
+        within(controls()).getByRole("button", { name: "Type instead" }),
+      ).toBeDefined();
+      expect(precedes(captions(), hangUp)).toBe(true);
+      expect(controls().className).toContain("shrink-0");
+    },
+  );
+
+  it("gives a phone's call the height by hiding the step's heading, kept for screen readers", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    render(<OnboardingPage />);
+    const heading = await screen.findByText("Tell Otto about your work");
+    expect(heading.parentElement!.className).not.toContain("sr-only");
+
+    await liveCall();
+
+    expect(heading.parentElement!.className).toContain("max-lg:sr-only");
+  });
+
+  it("puts the meter just above the call's buttons on a phone", async () => {
+    setScreenWidth(PHONE_WIDTH);
+    render(<OnboardingPage />);
+    await longCall();
+
+    const meter = within(controls()).getByRole("group", {
+      name: /topics covered$/,
+    });
+    expect(
+      precedes(
+        meter,
+        within(controls()).getByRole("button", { name: "Hang up" }),
+      ),
+    ).toBe(true);
+  });
+
+  it("lets the page take its natural height again once the call ends", async () => {
+    callStates[CALL_ID] = [callRecord({ status: "transcribing" })];
+    setScreenWidth(PHONE_WIDTH);
+    render(<OnboardingPage />);
+    const socket = await longCall();
+
+    endCall(socket, "user_hangup");
+
+    await screen.findByText(FINISHING_LINE);
+    expect(stepColumn().className).not.toContain("h-[calc(100svh-6rem)]");
+    expect(captions().className).toContain("max-h-64");
+    expect(screen.queryByRole("button", { name: "Hang up" })).toBeNull();
+  });
+});
+
 describe("onboarding interview by voice: back to a profile already confirmed", () => {
   const DETAILS: InterviewDetails = {
     business: "Fernbrook Gardens",

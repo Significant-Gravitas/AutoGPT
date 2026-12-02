@@ -274,6 +274,11 @@ export interface HeldCall {
   wentElsewhere: boolean;
 }
 
+// The call itself is on screen: starting, live, or re-attaching.
+export function isOnCallPhase(phase: CallPhase) {
+  return phase === "starting" || phase === "live" || phase === "reconnecting";
+}
+
 interface CallStatus {
   phase: CallPhase;
   isWrappingUp: boolean;
