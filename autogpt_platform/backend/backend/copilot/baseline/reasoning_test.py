@@ -395,12 +395,12 @@ class TestReasoningDeltaCoalescing:
         assert flush[0].delta == "abcd" * 5 + "efghijklmnop"
 
     def test_time_based_flush_when_chars_stay_below_threshold(self, monkeypatch):
-        # Fake ``time.monotonic`` so we can drive the time-based branch
+        # Fake the module's ``monotonic`` so we can drive the time-based branch
         # deterministically without real sleeps.
         from backend.copilot.baseline import reasoning as rmod
 
         fake_now = [0.0]
-        monkeypatch.setattr(rmod.time, "monotonic", lambda: fake_now[0])
+        monkeypatch.setattr(rmod, "monotonic", lambda: fake_now[0])
 
         emitter = BaselineReasoningEmitter(
             coalesce_min_chars=1000, coalesce_max_interval_ms=40

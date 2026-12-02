@@ -23,6 +23,7 @@ from backend.copilot.capabilities.sources import EAGER_CORE
 from backend.copilot.context import set_execution_context
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.prompting import SHARED_TOOL_NOTES
+from backend.copilot.tool_display import tool_display_context
 from backend.copilot.tools import (
     DEFERRED_TOOL_NAMES,
     TOOL_GROUPS,
@@ -579,6 +580,50 @@ async def test_describe_block_collapses_large_enums_unless_expanded():
     assert len(full.block.inputs["properties"]["model"]["enum"]) == 40
 
 
+async def test_describe_block_lists_nested_output_fields_by_name_unless_expanded():
+    """A block's nested output models were most of its schema: one RMFG quote
+    cost ~23k tokens per describe (SECRT-2682). Inputs stay whole."""
+    line = {"type": "object", "properties": {"sku": {"type": "string"}}}
+    quote = {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "lines": {"type": "array", "items": line},
+        },
+    }
+    details = BlockDetailsResponse(
+        message="Block 'X' details.",
+        block=BlockDetails(
+            id="b",
+            name="X",
+            description="",
+            inputs={"properties": {"config": quote}},
+            outputs={"properties": {"quote": quote}},
+        ),
+    )
+    with patch(
+        "backend.copilot.tools.describe_capability.RunBlockTool._execute",
+        AsyncMock(return_value=details.model_copy(deep=True)),
+    ):
+        collapsed = await DescribeCapabilityTool()._execute(
+            USER, make_session(USER), id="SendWebRequestBlock"
+        )
+    assert isinstance(collapsed, BlockDetailsResponse)
+    out = collapsed.block.outputs["properties"]["quote"]["properties"]
+    assert out["lines"]["items"] == {"type": "object", "field_names": ["sku"]}
+    assert collapsed.block.inputs == details.block.inputs
+    assert "expand=true" in collapsed.message
+    with patch(
+        "backend.copilot.tools.describe_capability.RunBlockTool._execute",
+        AsyncMock(return_value=details.model_copy(deep=True)),
+    ):
+        full = await DescribeCapabilityTool()._execute(
+            USER, make_session(USER), id="SendWebRequestBlock", expand=True
+        )
+    assert isinstance(full, BlockDetailsResponse)
+    assert full.block.outputs == details.block.outputs
+
+
 async def test_describe_block_honours_the_run_block_gate():
     """A withheld block's schema is part of what was withheld.
 
@@ -960,6 +1005,7 @@ async def test_resume_mcp_review_replays_the_approved_call():
     out = MCPToolOutputResponse(
         message="done", server_url="u", tool_name="delete_thing"
     )
+    names: list[str] = []
     with (
         patch("backend.copilot.tools.resume_capability.review_db", return_value=db),
         patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
@@ -967,6 +1013,7 @@ async def test_resume_mcp_review_replays_the_approved_call():
             "backend.copilot.tools.resume_capability.RunMCPToolTool._execute",
             AsyncMock(return_value=out),
         ) as run,
+        tool_display_context(names.append),
     ):
         result = await ResumeCapabilityTool()._execute(
             USER, session, review_id=review_id
@@ -974,6 +1021,8 @@ async def test_resume_mcp_review_replays_the_approved_call():
     assert result is out
     assert run.await_args.kwargs["tool_arguments"] == arguments
     db.delete_review_by_node_exec_id.assert_awaited_once_with(review_id, USER)
+    # The chat names the resumed call as run_capability names it.
+    assert names == ["mcp.example.com: delete_thing"]
 
 
 async def test_resume_mcp_review_reopens_when_overrides_change_a_write():
