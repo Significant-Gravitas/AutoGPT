@@ -122,6 +122,37 @@ def test_a_command_too_long_for_windows_to_run_at_login_is_refused_in_words(
     assert str(refused.value) == windows.RUN_TOO_LONG and written == []
 
 
+def test_what_the_tray_program_says_or_asks_comes_in_front_of_other_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dialog of the tray program's has no owner, and most come from a
+    thread that isn't the window's. One that only asked for the foreground
+    could open behind the browser a sign-in had just used, and the word
+    that the sign-in failed was never seen."""
+    shown: list[tuple[str, str, int]] = []
+
+    class Dialogs:
+        def MessageBoxW(self, _owner: Any, text: str, title: str, how: int) -> int:
+            shown.append((title, text, how))
+            return windows._IDYES
+
+    monkeypatch.setattr(windows, "_libraries", lambda: (Dialogs(), None))
+    shell = WindowsShell()
+
+    shell.tell("AutoGPT", "The sign-in didn't finish.")
+    assert shell.confirm("AutoGPT", "Turn computer use on?") is True
+
+    assert [(title, text) for title, text, _how in shown] == [
+        ("AutoGPT", "The sign-in didn't finish."),
+        ("AutoGPT", "Turn computer use on?"),
+    ]
+    assert windows._MB_TOPMOST == 0x40000 and windows._MB_SETFOREGROUND == 0x10000  # winuser.h
+    for _title, _text, how in shown:
+        assert how & windows._MB_TOPMOST and how & windows._MB_SETFOREGROUND
+    # A question's second button, No, is the one a stray Enter presses.
+    assert shown[1][2] & windows._MB_DEFBUTTON2 and not shown[0][2] & windows._MB_DEFBUTTON2
+
+
 class _User32:
     """Stands in for user32 where the menu is shown: it writes down the
     rows it is given, and answers with the entry a person picks."""

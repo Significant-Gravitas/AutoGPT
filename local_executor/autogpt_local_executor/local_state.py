@@ -249,6 +249,25 @@ def _in_a_thread_of_its_own(work: Callable[[], _Answer]) -> concurrent.futures.F
     return answer
 
 
+_kernel32: Any = None
+
+
+def _process_calls() -> Any:
+    """kernel32, with the calls process_runs makes of it set up. Once: the
+    tray program asks about its daemon every second."""
+    global _kernel32
+    if sys.platform == "win32" and _kernel32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, wintypes.LPDWORD]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        _kernel32 = kernel32
+    return _kernel32
+
+
 def process_runs(pid: int) -> bool:
     """Whether process `pid` exists. True when that can't be told: the
     file's age is then what a reader goes by."""
@@ -259,10 +278,7 @@ def process_runs(pid: int) -> bool:
         import ctypes
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, wintypes.LPDWORD]
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32 = _process_calls()
         query_limited, still_active, access_denied = 0x1000, 259, 5
         handle = kernel32.OpenProcess(query_limited, False, pid)
         if not handle:

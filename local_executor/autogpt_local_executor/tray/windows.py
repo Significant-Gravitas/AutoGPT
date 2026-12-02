@@ -319,7 +319,12 @@ class WindowsShell:
 
     def tell(self, title: str, text: str) -> None:
         user32, _shell32 = _libraries()
-        user32.MessageBoxW(None, text, title, _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND)
+        # In front of other windows, as a question is. It has no owner and
+        # comes from a thread that isn't the window's, so Windows may not
+        # let it take the foreground: a sign-in that failed was then said
+        # behind the browser it had opened.
+        how = _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND | _MB_TOPMOST
+        user32.MessageBoxW(None, text, title, how)
 
     def open_folder(self, folder: Path) -> None:
         """Open `folder` in Explorer, by Windows' own copy of it and not
