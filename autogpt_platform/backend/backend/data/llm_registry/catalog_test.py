@@ -150,6 +150,50 @@ def test_models_their_provider_shuts_down_are_switched_off(
     assert retired_model_fallback(slug) == LLMModel(replacement)
 
 
+# Models shut down with their provider's whole service, or for every account
+# without a contract, so their fallback is another provider's model. Read
+# 2026-12-01: Meta closed the Llama API public preview (api.llama.com) on
+# 2026-07-06, https://www.promptfoo.dev/docs/providers/llamaApi/; Groq's
+# https://console.groq.com/docs/deprecations dates its two Llama models'
+# shutdown 2026-08-16 for free and developer accounts. Each fallback is
+# Meta's current Muse Ember on OpenRouter, billed at the cost OpenRouter
+# reports. Read 2026-12-02 from OpenRouter's model API: Ember $0.10/$0.50 per
+# 1M against Llama 4 Scout's $0.10/$0.30 and Maverick's $0.35/$1.00, and an
+# Artificial Analysis Intelligence Index of 36.1 (Maverick's was 18 at its
+# release, per DataCamp). Ember always reasons, at max effort unless asked for
+# less ("minimal" is its least).
+SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
+    "Llama-4-Maverick-17B-128E-Instruct-FP8": "meta/muse-ember",
+    "Llama-4-Scout-17B-16E-Instruct-FP8": "meta/muse-ember",
+    "Llama-3.3-70B-Instruct": "meta/muse-ember",
+    "Llama-3.3-8B-Instruct": "meta/muse-ember",
+    "llama-3.3-70b-versatile": "meta/muse-ember",
+    "llama-3.1-8b-instant": "meta/muse-ember",
+}
+
+
+@pytest.mark.parametrize("slug", sorted(SHUT_DOWN_WITH_THEIR_PROVIDER))
+def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
+    """Off in the block picker and refused by the copilot, with an enabled
+    model of another provider as the retire CLI's default target. A block
+    given one still runs it as it is: the node's credentials are for the
+    provider that shut it down, so no run-time fallback can swap it."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    replacement = SHUT_DOWN_WITH_THEIR_PROVIDER[slug]
+
+    assert not by_slug[slug].is_enabled
+    assert by_slug[slug].shutdown_at is None
+    assert by_slug[slug].fallback_model_slug == replacement
+    assert by_slug[replacement].is_enabled
+    assert by_slug[replacement].provider != by_slug[slug].provider
+    # The retire CLI writes the slug as it is; the boot pass would move a value
+    # outside the enum to the platform default.
+    assert replacement in {m.value for m in LLMModel}
+    assert replacement not in SHUT_DOWN_WITH_THEIR_PROVIDER
+    assert replacement not in PROVIDER_SHUTDOWNS
+    assert retired_model_fallback(slug) is None
+
+
 def test_only_a_switched_off_model_has_a_shutdown_date():
     """A date on a model the catalog serves would mean nothing: the fallback
     only applies to a switched-off model."""
