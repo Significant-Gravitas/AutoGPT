@@ -43,7 +43,9 @@ async def _optimize_descriptions(blocks: list[dict[str, str]]) -> dict[str, str]
 
     # gpt-6-luna reasons inside its completion allowance: ask for its least
     # effort so the 150 tokens go to the description.
-    reasoning, max_tokens = small_call_openai_reasoning(_MODEL, _MAX_DESCRIPTION_TOKENS)
+    reasoning, completion_limit = small_call_openai_reasoning(
+        _MODEL, _MAX_DESCRIPTION_TOKENS
+    )
     reasoning_kwargs: dict[str, Any] = {}
     if reasoning and (effort := reasoning.get("effort")):
         reasoning_kwargs["reasoning_effort"] = effort
@@ -64,7 +66,7 @@ async def _optimize_descriptions(blocks: list[dict[str, str]]) -> dict[str, str]
                         "content": f"Block name: {block_name}\nDescription: {description}",
                     },
                 ],
-                max_completion_tokens=max_tokens,
+                max_completion_tokens=completion_limit,
                 **reasoning_kwargs,
             )
             choice = response.choices[0]

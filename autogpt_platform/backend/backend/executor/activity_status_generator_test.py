@@ -507,6 +507,69 @@ class TestGenerateActivityStatusForExecution:
             assert call_kwargs["max_tokens"] == 150
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "model_name, expected_effort",
+        [
+            ("anthropic/claude-sonnet-4-6", None),
+            ("openai/gpt-6-luna", "none"),
+        ],
+    )
+    async def test_reasoning_effort_only_for_gated_openai_models(
+        self,
+        mock_node_executions,
+        mock_execution_stats,
+        mock_blocks,
+        model_name,
+        expected_effort,
+    ):
+        """A model outside the least-effort table is sent without
+        ``reasoning_effort``; a prefixed gpt-6-luna still gets it."""
+        mock_db_client = AsyncMock()
+        mock_db_client.get_node_executions.return_value = mock_node_executions
+        mock_graph_metadata = MagicMock()
+        mock_graph_metadata.name = "Test Agent"
+        mock_graph_metadata.description = "A test agent"
+        mock_db_client.get_graph_metadata.return_value = mock_graph_metadata
+        mock_graph = MagicMock()
+        mock_graph.links = []
+        mock_db_client.get_graph.return_value = mock_graph
+
+        fake_resp = _make_completion(
+            content=json.dumps({"activity_status": "Done.", "correctness_score": 0.9}),
+            usage=_make_usage(),
+        )
+        client, create_mock = _make_client(fake_resp)
+
+        with (
+            patch(
+                "backend.executor.activity_status_generator.get_block"
+            ) as mock_get_block,
+            patch(
+                "backend.executor.activity_status_generator.get_openai_client",
+                return_value=client,
+            ),
+        ):
+            mock_get_block.side_effect = lambda block_id: mock_blocks.get(block_id)
+
+            result = await generate_activity_status_for_execution(
+                graph_exec_id="test_exec",
+                graph_id="test_graph",
+                graph_version=1,
+                execution_stats=mock_execution_stats,
+                db_client=mock_db_client,
+                user_id="test_user",
+                model_name=model_name,
+            )
+
+        assert result is not None
+        call_kwargs = create_mock.await_args.kwargs
+        assert call_kwargs["model"] == model_name
+        assert call_kwargs.get("reasoning_effort") == expected_effort
+        if expected_effort is None:
+            assert "reasoning_effort" not in call_kwargs
+        assert call_kwargs["max_tokens"] == 150
+
+    @pytest.mark.asyncio
     async def test_generate_status_persists_platform_cost(
         self, mock_node_executions, mock_execution_stats, mock_blocks
     ):
