@@ -66,8 +66,12 @@ def _redis(values: dict[str, str] | None = None) -> MagicMock:
         for key in keys:
             store.pop(key, None)
 
+    async def _exists(key):
+        return int(key in store)
+
     r.get = AsyncMock(side_effect=_get)
     r.set = AsyncMock(side_effect=_set)
+    r.exists = AsyncMock(side_effect=_exists)
     r.delete = AsyncMock(side_effect=_delete)
     r.eval = AsyncMock(side_effect=_eval)
     r.store = store
@@ -495,8 +499,12 @@ class TestPinned:
             await create_sandbox(_sdk(box), _OWNER, template="t")
             assert redis.store
             await forget_sandbox("sb-1")
-            # Only the ceiling stays, for the box's next re-pin to keep.
-            assert set(redis.store) == {"e2b:egress:ceiling:sb-1"}
+            # Only the ceiling stays, for the box's next re-pin to keep, and
+            # the pin marker, for a reconnect that un-pins it.
+            assert set(redis.store) == {
+                "e2b:egress:ceiling:sb-1",
+                "e2b:egress:pinned:sb-1",
+            }
             await forget_sandbox("sb-never-pinned")
 
     @pytest.mark.asyncio
@@ -538,7 +546,10 @@ class TestPinned:
             await pause_sandbox(box)
         box.pause.assert_awaited_once()
         box.kill.assert_not_awaited()
-        assert set(redis.store) == {"e2b:egress:ceiling:sb-1"}
+        assert set(redis.store) == {
+            "e2b:egress:ceiling:sb-1",
+            "e2b:egress:pinned:sb-1",
+        }
 
     @pytest.mark.asyncio
     async def test_a_box_that_will_not_pause_is_killed(self):
@@ -957,6 +968,7 @@ class TestProxyCA:
         lookup, trust = AsyncMock(return_value=envs), AsyncMock()
         with (
             _configured(_PROXY),
+            patch(f"{_M}.box_pinned", AsyncMock(return_value=True)),
             patch(f"{_M}.trusted_envs", lookup),
             patch(f"{_M}.trust_proxy_ca", trust),
         ):

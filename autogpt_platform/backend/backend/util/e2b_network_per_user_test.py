@@ -198,7 +198,7 @@ class TestTheFlagFlipsBetweenTurns:
         with _env(redis, on_for=set()) as trust:
             await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
         box.update_network.assert_awaited_once_with({})
-        assert redis.store == {}
+        assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
         trust.assert_not_awaited()
         assert await self._pinned(redis, "sb-1") is False
 
@@ -214,12 +214,47 @@ class TestTheFlagFlipsBetweenTurns:
         assert await self._pinned(redis, "sb-1") is True
 
     @pytest.mark.asyncio
-    async def test_a_box_that_was_never_pinned_is_left_alone(self):
-        box, redis = _box("sb-1"), _Redis()
+    async def test_a_box_known_to_be_direct_is_left_alone(self):
+        box, redis = _box("sb-1"), _Redis({"e2b:egress:pinned:sb-1": "0"})
         with _env(redis, on_for=set()):
             await connect_sandbox(_sdk(box), "sb-1", _block(_UNFLAGGED), api_key="own")
         box.update_network.assert_not_awaited()
-        assert redis.store == {}
+        assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+
+    @pytest.mark.asyncio
+    async def test_a_box_with_no_record_is_cleared_once_then_known_direct(self):
+        """A record that lapsed (an expert's box paused past it) or never
+        existed: the box may still name the proxy under a revoked credential,
+        so it is cleared, and the next reconnect costs no call."""
+        box, redis = _box("sb-1"), _Redis()
+        with _env(redis, on_for=set()):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_UNFLAGGED), api_key="own")
+            await connect_sandbox(_sdk(box), "sb-1", _block(_UNFLAGGED), api_key="own")
+        box.update_network.assert_awaited_once_with({})
+        assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+
+    @pytest.mark.asyncio
+    async def test_an_unpin_clears_the_binding_before_the_network(self):
+        """So a running box's commands never read it as pinned once its
+        network is direct."""
+        box = _box("sb-1")
+        redis = _Redis(
+            {
+                "e2b:egress:pinned:sb-1": "1",
+                "e2b:egress:box:sb-1": "box-a1",
+                "e2b:egress:cred:box-a1": "{}",
+            }
+        )
+        seen: list[set[str]] = []
+
+        async def update(network):
+            seen.append(set(redis.store))
+
+        box.update_network = AsyncMock(side_effect=update)
+        with _env(redis, on_for=set()):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        assert seen == [{"e2b:egress:pinned:sb-1"}]
+        assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
 
     @pytest.mark.asyncio
     async def test_a_box_e2b_will_not_unpin_stays_pinned_and_working(self):
@@ -268,5 +303,7 @@ async def test_a_flagged_user_gets_a_pinned_box_and_an_unflagged_one_a_direct_bo
     assert boxes[_FLAGGED].created_with["network"]["egress_proxy"]["address"] == _PROXY
     assert "network" not in boxes[_UNFLAGGED].created_with
     assert (flagged, unflagged) == (True, False)
-    assert set(redis.store) >= {"e2b:egress:pinned:sb-a", "e2b:egress:box:sb-a"}
-    assert not any(key.endswith("sb-b") for key in redis.store)
+    assert redis.store["e2b:egress:pinned:sb-a"] == "1"
+    assert "e2b:egress:box:sb-a" in redis.store
+    assert redis.store["e2b:egress:pinned:sb-b"] == "0"
+    assert "e2b:egress:box:sb-b" not in redis.store

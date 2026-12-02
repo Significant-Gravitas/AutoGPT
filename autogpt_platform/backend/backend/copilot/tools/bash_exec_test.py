@@ -1124,6 +1124,40 @@ class TestBashExecUnderAProviderCeiling:
         assert "GIT_AUTHOR_NAME" not in sandbox.commands.run.call_args[1]["envs"]
 
 
+class TestABoxPinnedWhileTheCommandIsPrepared:
+    """Another turn sharing the box can pin it while this command's real
+    tokens are fetched: the command is refused rather than run with them."""
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_real_tokens_never_reach_a_box_pinned_meanwhile(self):
+        sandbox = _make_sandbox(stdout="ok")
+        session = make_session(user_id=_USER)
+        with (
+            patch(
+                "backend.copilot.tools.bash_exec.box_pinned",
+                AsyncMock(side_effect=[False, True]),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.get_integration_env_vars",
+                new=AsyncMock(return_value={"GH_TOKEN": "ghp_the_real_value"}),
+            ),
+            patch(
+                "backend.copilot.tools.bash_exec.get_github_user_git_identity",
+                new=AsyncMock(return_value={}),
+            ),
+        ):
+            result = await _make_tool()._execute_on_e2b(
+                sandbox=sandbox,
+                command="gh repo list",
+                timeout=10,
+                session_id=session.session_id,
+                user_id=_USER,
+            )
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "egress_changed"
+        sandbox.commands.run.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # Timeouts against a box that behaves like E2B's
 # ---------------------------------------------------------------------------

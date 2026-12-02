@@ -27,7 +27,11 @@ a pause): whether its commands get placeholders or real tokens, its grants,
 and its CA paths all follow what the box is actually pinned to, never the
 flag read again.  A user switched off is un-pinned at the box's next
 reconnect, and from then on gets real tokens again; one switched on is
-pinned the same way.  A flag answer that is not PostHog's own (no client, a
+pinned the same way.  An un-pinned box's commands get the real tokens; what
+runs outside a command (the desktop's terminal and browser) keeps the
+placeholders it started with and authenticates nowhere, as a box created
+direct has no credential there at all: a real token is never put in a box's
+own environment.  A flag answer that is not PostHog's own (no client, a
 failed lookup) changes nothing: a new box is created direct, and a box
 keeps the egress it had.
 
@@ -86,9 +90,11 @@ _BOX_KEY_PREFIX = "e2b:egress:box:"
 # The box's provider ceiling, apart from its credential: a pause revokes the
 # credential, and the ceiling must outlive it (see ``recorded_providers``).
 _CEILING_KEY_PREFIX = "e2b:egress:ceiling:"
-# That the box's network names the proxy, apart from its credential: a pause
-# revokes the credential, and a reconnect that un-pins the box must still
-# know there is a pin to remove.  As long as a paused box can live.
+# What the box's network was last set to, apart from its credential: "1"
+# pinned, "0" direct.  A pause revokes the credential, and a reconnect that
+# un-pins the box must still know there is a pin to remove.  No record (one
+# lapsed, a box from before it existed, a read that failed) is unknown, never
+# direct: such a box is cleared on a direct decision, which costs one E2B call.
 _PINNED_KEY_PREFIX = "e2b:egress:pinned:"
 _PINNED_TTL = 30 * 24 * 3600
 # A credential lives as long as a paused box can (E2B's paused-sandbox
@@ -315,7 +321,12 @@ async def _create_pinned(
     """The credential is recorded before the box exists so that its very first
     connection already resolves at the proxy."""
     if address is None:
-        return await sandbox_cls.create(**kwargs)
+        sandbox = await sandbox_cls.create(**kwargs)
+        if proxy_address() is not None:
+            # Switched off for this box's user: known direct, so its next
+            # direct reconnect costs no call.
+            await _record_pin(sandbox.sandbox_id, False)
+        return sandbox
     credential = _mint()
     await _remember(credential, owner, sandbox_id=None)
     try:
@@ -374,12 +385,14 @@ async def _connect_pinned(
     sandbox = cast(S, await sandbox_cls.connect(sandbox_id, **kwargs))
     if proxy_address() is None or not apply_network:
         return sandbox
-    was_pinned = await _was_pinned(sandbox_id)
-    address = await egress_address(owner, pinned_now=was_pinned)
+    state = await _pin_state(sandbox_id)
+    address = await egress_address(owner, pinned_now=state is True)
     if address is None:
-        if was_pinned and await _unpin(sandbox, owner):
+        if state is False:
             return sandbox
-        if not was_pinned:
+        # Pinned, or not known to be direct: cleared, so a box left on the
+        # proxy under a revoked credential never resumes without egress.
+        if await _unpin(sandbox, owner):
             return sandbox
         # Could not be un-pinned: it stays pinned, under a fresh credential,
         # so it keeps an egress that works and its commands placeholders.
@@ -418,48 +431,53 @@ async def _connect_pinned(
     return sandbox
 
 
-async def _was_pinned(sandbox_id: str) -> bool:
-    """Whether the box's network names the proxy from its last pin.  When it
-    cannot be told, yes: an un-pin of a box that was direct costs one call,
-    a pin left on a box treated as direct leaves it with no egress."""
+async def _pin_state(sandbox_id: str) -> Optional[bool]:
+    """What the box's network was last set to: True pinned, False direct,
+    ``None`` when there is no record or it cannot be read."""
     try:
-        redis = await get_redis_async()
-        return bool(await redis.exists(_PINNED_KEY_PREFIX + sandbox_id))
+        raw = await (await get_redis_async()).get(_PINNED_KEY_PREFIX + sandbox_id)
     except Exception:
         logger.warning("[E2B] Could not read whether %.12s is pinned", sandbox_id)
-        return True
+        return None
+    value = raw.decode() if isinstance(raw, bytes) else raw
+    return {"1": True, "0": False}.get(value or "")
+
+
+async def _record_pin(sandbox_id: str, pinned: bool) -> None:
+    """Best effort: a record that is not written reads as unknown, which
+    costs one E2B call at the box's next direct reconnect."""
+    with contextlib.suppress(Exception):
+        await (await get_redis_async()).set(
+            _PINNED_KEY_PREFIX + sandbox_id, "1" if pinned else "0", ex=_PINNED_TTL
+        )
 
 
 async def _unpin(sandbox: AsyncSandbox, owner: EgressOwner) -> bool:
     """Give the box direct egress again, for a user the proxy was switched
-    off for, and forget its credential.  False when E2B would not take the
-    update: the box is then still pinned."""
+    off for, and forget its credential.  False when that could not be done:
+    the caller then pins the box afresh.
+
+    The binding ``box_pinned`` reads goes first, then the network: a failure
+    at either step leaves the record agreeing with the box, so a command
+    never gets placeholders in a direct box or real tokens in a pinned one."""
     sandbox_id = sandbox.sandbox_id
     async with _rotation_lock(sandbox_id):
         try:
+            redis = await get_redis_async()
+            username = await _bound_username(sandbox_id)
+            await redis.delete(_BOX_KEY_PREFIX + sandbox_id)
+            if username:
+                await redis.delete(_CREDENTIAL_KEY_PREFIX + username)
             # Omitted fields are cleared: no proxy, no rules.
             await sandbox.update_network({})
         except Exception:
             logger.warning(
-                "[E2B] Could not un-pin %.12s; keeping it pinned",
+                "[E2B] Could not un-pin %.12s; pinning it afresh",
                 sandbox_id,
                 exc_info=True,
             )
             return False
-        try:
-            redis = await get_redis_async()
-            username = await _bound_username(sandbox_id)
-            if username:
-                await redis.delete(_CREDENTIAL_KEY_PREFIX + username)
-            await redis.delete(_BOX_KEY_PREFIX + sandbox_id)
-            await redis.delete(_PINNED_KEY_PREFIX + sandbox_id)
-        except Exception:
-            # The box is direct now; a stale marker costs one more un-pin.
-            logger.warning(
-                "[E2B] Could not clear the pin record of %.12s",
-                sandbox_id,
-                exc_info=True,
-            )
+        await _record_pin(sandbox_id, False)
     logger.info(
         "[E2B] Reconnected %.12s for %s, egress direct", sandbox_id, owner.label
     )
@@ -604,10 +622,12 @@ async def kill_sandbox(sandbox: AsyncSandbox) -> None:
     since the box may still be running."""
     await sandbox.kill()
     await forget_sandbox(sandbox.sandbox_id)
-    # Nothing will re-pin a killed box; its ceiling would only wait out its TTL.
+    # Nothing will re-pin or un-pin a killed box; its ceiling and pin marker
+    # would only wait out their TTL.
     with contextlib.suppress(Exception):
         redis = await get_redis_async()
         await redis.delete(_CEILING_KEY_PREFIX + sandbox.sandbox_id)
+        await redis.delete(_PINNED_KEY_PREFIX + sandbox.sandbox_id)
 
 
 async def forget_sandbox(sandbox_id: str) -> None:
@@ -784,6 +804,6 @@ async def _bind(sandbox_id: str, username: str, owner: EgressOwner) -> None:
     await redis.set(
         _CEILING_KEY_PREFIX + sandbox_id, json.dumps(providers), ex=_CREDENTIAL_TTL
     )
-    await redis.set(_PINNED_KEY_PREFIX + sandbox_id, "1", ex=_PINNED_TTL)
+    await _record_pin(sandbox_id, True)
     if previous and previous != username:
         await redis.delete(_CREDENTIAL_KEY_PREFIX + previous)

@@ -404,7 +404,8 @@ class BashExecTool(BaseTool):
             # What this box was pinned to at its create or reconnect, never
             # the setting or the user's flag read again: a placeholder in a
             # box that egresses directly fails at the provider.
-            if await box_pinned(sandbox.sandbox_id):
+            pinned = await box_pinned(sandbox.sandbox_id)
+            if pinned:
                 grants = await placeholder_grants(
                     user_id,
                     required_scopes,
@@ -456,6 +457,19 @@ class BashExecTool(BaseTool):
             ),
             owner,
         )
+        # A reconnect from another turn sharing the box can pin it while this
+        # command's real tokens were being fetched: checked again just before
+        # it runs, so a pinned box never gets them.
+        if secret_values and await box_pinned(sandbox.sandbox_id):
+            return ErrorResponse(
+                message=(
+                    "The sandbox was switched to the credential proxy while "
+                    "this command was being prepared, so it did not run. Run it "
+                    "again."
+                ),
+                error="egress_changed",
+                session_id=session_id,
+            )
         try:
             run = await _follow_command(sandbox, command, timeout, envs)
         except TimeoutException as exc:
