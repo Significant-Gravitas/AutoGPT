@@ -1028,10 +1028,13 @@ def test_the_check_goes_by_the_apps_own_times_and_file_names(
     assert check.QUIET_SECONDS == model.HELD_SECONDS
     assert check.ASK_AGAIN_SECONDS == updates.ASK_AGAIN_SECONDS
     assert check.SIGN_INS == hooks.SIGN_INS
+    assert check.STOPPED_IDLE == local_state.IDLE
     # The files a daemon is asked through are the ones the app writes.
     local_state.ask_to_stop(tmp_path, 7)
-    local_state.ask_to_stop_if_idle(tmp_path, 7, 300)
+    local_state.ask_to_stop_if_idle(tmp_path, 7, "a-run", 300)
     assert (tmp_path / check.STOP).is_file() and (tmp_path / check.STOP_IF_IDLE).is_file()
+    # A run's name is a new one each time, as a daemon's is.
+    assert check.a_run() != check.a_run() and len(check.a_run()) == 16
 
 
 @pytest.mark.parametrize(
@@ -1053,16 +1056,16 @@ def test_the_stand_in_daemon_answers_the_app_as_a_daemon_does(
 ) -> None:
     """Asked by the app's own code, and read by it: a request under way,
     or one that ended within the time asked for, is a no, in the file the
-    app reads a no from."""
+    app reads a no from, by the ask's own name."""
     from autogpt_local_executor import local_state
 
-    ask = local_state.ask_to_stop_if_idle(tmp_path, 4321, 300)
+    ask = local_state.ask_to_stop_if_idle(tmp_path, 4321, "its-run", 300)
 
-    assert check.answer_as_a_daemon(tmp_path, 4321, given) == (answer, 300.0)
+    assert check.answer_as_a_daemon(tmp_path, 4321, "its-run", given) == (answer, 300.0, ask.id)
 
     assert local_state.declined(tmp_path, ask) is (answer == "no")
     assert not (tmp_path / "stop-if-idle").exists(), "taken, as a daemon takes it"
-    assert check.answer_as_a_daemon(tmp_path, 4321, given) is None
+    assert check.answer_as_a_daemon(tmp_path, 4321, "its-run", given) is None
 
 
 def test_the_stand_in_daemon_takes_only_what_is_asked_of_it_and_in_time(
@@ -1070,18 +1073,83 @@ def test_the_stand_in_daemon_takes_only_what_is_asked_of_it_and_in_time(
 ) -> None:
     from autogpt_local_executor import local_state
 
-    assert check.answer_as_a_daemon(tmp_path, 4321, {}) is None, "nothing asked"
-    local_state.ask_to_stop_if_idle(tmp_path, 4322, 300)
+    assert check.answer_as_a_daemon(tmp_path, 4321, "its-run", {}) is None, "nothing asked"
+    local_state.ask_to_stop_if_idle(tmp_path, 4322, "its-run", 300)
     local_state.ask_to_stop(tmp_path, 4322)
-    assert check.answer_as_a_daemon(tmp_path, 4321, {}) is None, "asked of another process"
+    assert check.answer_as_a_daemon(tmp_path, 4321, "its-run", {}) is None, "another process"
     assert (tmp_path / "stop-if-idle").exists() and (tmp_path / "stop").exists()
-
-    assert check.answer_as_a_daemon(tmp_path, 4322, {"busy": True}) == ("stop", None)
+    # An earlier run of a process that had the same number.
+    assert check.answer_as_a_daemon(tmp_path, 4322, "a-later-run", {"busy": True}) == (
+        "stop",
+        None,
+        None,
+    )
     assert not (tmp_path / "stop").exists()
+    assert check.answer_as_a_daemon(tmp_path, 4322, "a-later-run", {}) is None, "another run"
+    assert (tmp_path / "stop-if-idle").exists()
 
-    late = local_state.ask_to_stop_if_idle(tmp_path, 4321, 300)
-    assert check.answer_as_a_daemon(tmp_path, 4321, {}, clock=lambda: late.by + 1) is None
+    late = local_state.ask_to_stop_if_idle(tmp_path, 4321, "its-run", 300)
+    assert (
+        check.answer_as_a_daemon(tmp_path, 4321, "its-run", {}, clock=lambda: late.by + 1) is None
+    )
     assert not local_state.declined(tmp_path, late)
+
+
+class _StandInRuns:
+    """The stand-in daemon, run as the stand-in program runs it, as a
+    process the app's own keeper of a daemon can start and wait for."""
+
+    def __init__(self, check: ModuleType, tmp_path: Path) -> None:
+        import os
+        import threading
+
+        self.pid = os.getpid()
+        self.control, self.folder = tmp_path / "control", tmp_path / "state"
+        self.control.mkdir()
+        self.folder.mkdir()
+        (self.control / "folder.txt").write_text(str(self.folder), encoding="utf-8")
+        self.give({"busy": True})
+        # The lock a daemon holds, which on Windows the stand-in takes too.
+        (self.folder / "lock").write_bytes(b"")
+        self.ended: list[int] = []
+        self._thread = threading.Thread(
+            target=lambda: self.ended.append(check.stand_in_daemon(self.control, self.pid)),
+            daemon=True,
+        )
+
+    def __call__(self, _command: list[str], **_options: object) -> _StandInRuns:
+        self._thread.start()
+        return self
+
+    def give(self, given: dict[str, object]) -> None:
+        (self.control / "given.json").write_text(json.dumps(given), encoding="utf-8")
+
+    def poll(self) -> int | None:
+        return self.ended[0] if self.ended else None
+
+    def wait(self, timeout: float | None = None) -> int:
+        self._thread.join(timeout)
+        assert self.ended, "the stand-in daemon is still running"
+        return self.ended[0]
+
+    def terminate(self) -> None:
+        self.give({"exit": True})
+
+    def asked(self) -> list[dict[str, object]]:
+        try:
+            lines = (self.control / "asked.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        return [json.loads(line) for line in lines]
+
+
+def _wait_until(holds: Callable[[], object], what: str) -> None:
+    import time
+
+    give_up = time.monotonic() + 30
+    while not holds():
+        assert time.monotonic() < give_up, f"never happened: {what}"
+        time.sleep(0.02)
 
 
 def test_the_stand_in_daemon_says_of_itself_what_the_app_reads_of_a_daemon(
@@ -1089,31 +1157,16 @@ def test_the_stand_in_daemon_says_of_itself_what_the_app_reads_of_a_daemon(
 ) -> None:
     """Run as the stand-in program runs it, and asked as the app asks."""
     import os
-    import threading
-    import time
 
     from autogpt_local_executor import local_state
 
-    control, folder = tmp_path / "control", tmp_path / "state"
-    control.mkdir()
-    folder.mkdir()
-    (control / "folder.txt").write_text(str(folder), encoding="utf-8")
-    (control / "given.json").write_text('{"busy": true}', encoding="utf-8")
-    # The lock a daemon holds, which on Windows the stand-in takes too.
-    (folder / "lock").write_bytes(b"")
-    ended: list[int] = []
-    daemon = threading.Thread(
-        target=lambda: ended.append(check.stand_in_daemon(control, os.getpid())), daemon=True
-    )
-    daemon.start()
+    daemon = _StandInRuns(check, tmp_path)
+    folder = daemon.folder
+    # Asked of a daemon before this one, and never taken back.
+    left = local_state.ask_to_stop_if_idle(folder, os.getpid(), "an-earlier-run", 0)
+    daemon([])
 
-    def until(holds: object, what: str) -> None:
-        give_up = time.monotonic() + 30
-        while not holds():  # type: ignore[operator]
-            assert time.monotonic() < give_up, f"never happened: {what} ({ended})"
-            time.sleep(0.02)
-
-    until(lambda: (control / "up.txt").is_file(), "the stand-in came up")
+    _wait_until(lambda: (daemon.control / "up.txt").is_file(), "the stand-in came up")
     read: list[local_state.State] = []
 
     def wrote() -> bool:
@@ -1123,27 +1176,89 @@ def test_the_stand_in_daemon_says_of_itself_what_the_app_reads_of_a_daemon(
             read.append(said)
         return said is not None
 
-    until(wrote, "it wrote its state")
+    _wait_until(wrote, "it wrote its state")
     said = read[-1]
     assert said.live and said.connected and said.signed_in is True
     assert said.pid == os.getpid() and not said.busy and said.last_work_at is None
+    assert said.run and said.run != "an-earlier-run"
+    assert not (folder / "stop-if-idle").exists(), "a daemon that starts takes it away"
+    assert local_state.stopped_for(folder, os.getpid()) is None
 
-    first = local_state.ask_to_stop_if_idle(folder, os.getpid(), 300)
-    until(lambda: local_state.declined(folder, first), "it said no")
-    assert daemon.is_alive()
+    first = local_state.ask_to_stop_if_idle(folder, os.getpid(), said.run, 300)
+    _wait_until(lambda: local_state.declined(folder, first), "it said no")
+    assert daemon.poll() is None and not local_state.declined(folder, left)
 
-    (control / "given.json").write_text('{"busy": false, "ended_ago": 301}', encoding="utf-8")
-    local_state.ask_to_stop_if_idle(folder, os.getpid(), 300)
-    daemon.join(30)
+    daemon.give({"busy": False, "ended_ago": 301})
+    second = local_state.ask_to_stop_if_idle(folder, os.getpid(), said.run, 300)
 
-    assert ended == [0]
+    assert daemon.wait(30) == 0
+    # Its yes, as the app takes one: in its last word, by the ask's name.
     last = local_state.read(folder)
-    assert last is not None and (last.phase, last.why, last.live) == ("stopped", "stopped", False)
-    asked = [
-        json.loads(line)
-        for line in (control / "asked.jsonl").read_text(encoding="utf-8").splitlines()
+    assert last is not None and (last.phase, last.why, last.live) == ("stopped", "idle", False)
+    assert last.answered == second.id and last.run == said.run
+    assert local_state.stopped_for(folder, os.getpid()) == second.id
+    assert daemon.asked() == [
+        {"answer": "no", "quiet": 300.0},
+        {"answer": "stops", "quiet": 300.0},
     ]
-    assert asked == [{"answer": "no", "quiet": 300.0}, {"answer": "stops", "quiet": 300.0}]
+
+
+def test_a_stand_in_daemon_that_is_told_to_stop_has_not_said_yes(
+    check: ModuleType, tmp_path: Path
+) -> None:
+    import os
+
+    from autogpt_local_executor import local_state
+
+    daemon = _StandInRuns(check, tmp_path)
+    daemon([])
+    _wait_until(lambda: local_state.read(daemon.folder) is not None, "it wrote its state")
+
+    local_state.ask_to_stop(daemon.folder, os.getpid())
+
+    assert daemon.wait(30) == 0
+    last = local_state.read(daemon.folder)
+    assert last is not None and (last.phase, last.why, last.answered) == (
+        "stopped",
+        "stopped",
+        None,
+    )
+    assert local_state.stopped_for(daemon.folder, os.getpid()) is None
+
+
+def test_the_apps_own_keeper_takes_the_stand_in_daemons_no_and_its_yes(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole of it, with the code the installed app runs: the app's
+    keeper starts the stand-in as its daemon, asks it to stop if nothing
+    is using the computer, and goes by what it answers. So what the proof
+    on Windows shows of the app is not something its stand-in made easy."""
+    from autogpt_local_executor import local_state, supervise
+    from autogpt_local_executor.tray import app
+
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    daemon = _StandInRuns(check, tmp_path)
+    keeper = app.Keeper(lambda: ["the-stand-in"], daemon.folder, tmp_path / "logs", popen=daemon)
+    keeper.start()
+    try:
+        _wait_until(lambda: local_state.read(daemon.folder) is not None, "it wrote its state")
+
+        assert keeper.stop_if_idle(300.0) is False, "a request is under way"
+        assert daemon.poll() is None and keeper.keeping
+        assert not (daemon.folder / "stop-if-idle").exists()
+
+        daemon.give({"busy": False, "ended_ago": 299})
+        assert keeper.stop_if_idle(300.0) is False, "one ended a second short of the time"
+        assert daemon.poll() is None and keeper.keeping
+
+        daemon.give({"busy": False, "ended_ago": 300})
+        assert keeper.stop_if_idle(300.0) is True
+        assert daemon.poll() == 0 and not keeper.keeping
+        assert [asked["answer"] for asked in daemon.asked()] == ["no", "no", "stops"]
+        assert not (daemon.folder / "stop-if-idle").exists()
+    finally:
+        daemon.give({"exit": True})
+        keeper.stop(for_good=True)
 
 
 def test_the_stand_in_program_is_told_where_everything_is(check: ModuleType) -> None:

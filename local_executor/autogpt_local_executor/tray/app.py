@@ -47,12 +47,10 @@ logger = logging.getLogger(__name__)
 
 # How long the daemon gets to stop once it is asked, before it is ended.
 STOP_SECONDS = 10.0
-# How long after the program stopped waiting for a daemon it had asked to
-# stop if nothing was using the computer, a stop of that daemon is still
-# taken for the answer, and the daemon started again (Keeper.stop_if_idle).
-LATE_STOP_SECONDS = 120.0
-# What a daemon that stopped so is taken to have exited with: a code its
-# supervisor starts it again after.
+# What a daemon is taken to have exited with that stopped for an ask to
+# stop if nothing was using the computer which the program no longer waited
+# on (Keeper._stopped_for_nobody): a code its supervisor starts it again
+# after.
 START_AGAIN = 75
 # How long `--quit` waits for the tray program that runs to be gone.
 QUIT_SECONDS = 30.0
@@ -160,10 +158,17 @@ class Keeper:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._process: Any = None
-        # A daemon that was asked to stop if nothing was using the computer
-        # and neither said no nor stopped while the program waited, and
-        # until when a stop of it is still taken for its answer.
-        self._late_stop: tuple[Any, float] | None = None
+        # One ask to stop if nothing is using the computer at a time.
+        self._asking = threading.Lock()
+        # Held for the two below, by the thread that waits for the answer
+        # to such an ask and by the one that keeps the daemon.
+        self._answers = threading.Lock()
+        # The daemon that is asked, and the ask, while its answer is
+        # waited for (stop_if_idle).
+        self._waited: tuple[Any, local_state.IdleStop] | None = None
+        # The ask that daemon stopped for, by its own last word, if it did
+        # while that ask was waited for.
+        self._yes: local_state.IdleStop | None = None
 
     @property
     def keeping(self) -> bool:
@@ -193,6 +198,14 @@ class Keeper:
         with self._starting:
             self._closed = self._closed or for_good
             self._stop.set()
+            # An ask to stop if nothing is using the computer that is still
+            # waited for: nobody takes its answer now. Taken back here as
+            # well as by its asker, whose thread a program that is quitting
+            # doesn't wait for.
+            with self._answers:
+                waited = self._waited
+            if waited is not None:
+                local_state.withdraw_stop_if_idle(self._where, waited[1])
             self._end(self._process)
             if self._thread is not None:
                 self._thread.join()
@@ -207,40 +220,111 @@ class Keeper:
         (local_state.ask_to_stop_if_idle): what it writes of itself is a
         moment old, and a daemon stopped on the strength of that had a
         request cut off that began in between. One that says no, or gives
-        no answer in the time, is left running."""
-        process = self._process
-        if process is None or process.poll() is not None:
-            # None to ask. Between two runs of one that is being started
-            # again is not the moment either.
+        no answer in the time, is left running.
+
+        True only for a daemon that said yes: its last word says that it
+        stopped because nothing was using the computer, and names this ask
+        (_stopped_for_nobody reads it). One that ended for anything else
+        while it was asked (it was told to stop, its sign-in was taken
+        away, another copy took its connection) has not said so, however
+        cleanly it ended.
+
+        The ask is for the daemon that runs now, by its process and by the
+        name it gave this run of itself, and is taken back when this
+        returns, whatever the answer was."""
+        with self._asking:
+            process, stop = self._process, self._stop
+            if process is None or process.poll() is not None:
+                # None to ask. Between two runs of one that is being
+                # started again is not the moment either.
+                return not self.keeping
+            said = local_state.read(self._where)
+            if (
+                said is None
+                or said.pid != process.pid
+                or said.phase == local_state.STOPPED
+                or said.run is None
+            ):
+                # It has not said yet which run of it this is, and its
+                # process's number alone is not asked: a later process can
+                # have that.
+                return False
+            try:
+                with self._answers:
+                    ask = local_state.ask_to_stop_if_idle(self._where, process.pid, said.run, quiet)
+                    self._waited, self._yes = (process, ask), None
+            except OSError as exc:
+                logger.warning("The daemon could not be asked to stop if it is idle: %s", exc)
+                return False
+            try:
+                self._wait_for_an_answer(process, ask, stop)
+            finally:
+                # However the wait ended. From here on a stop for this ask
+                # is one nobody waits for (_stopped_for_nobody).
+                local_state.withdraw_stop_if_idle(self._where, ask)
+                with self._answers:
+                    self._waited = None
+                    yes = self._yes is ask
+            if not yes:
+                return False
+            # Whether it is started again is the supervisor's rule, which
+            # the thread that keeps it applies: not after a stop.
+            thread = self._thread
+            if thread is not None:
+                thread.join(STOP_SECONDS)
             return not self.keeping
-        try:
-            ask = local_state.ask_to_stop_if_idle(self._where, process.pid, quiet)
-        except OSError as exc:
-            logger.warning("The daemon could not be asked to stop if it is idle: %s", exc)
-            return False
+
+    def _wait_for_an_answer(
+        self, process: Any, ask: local_state.IdleStop, stop: threading.Event
+    ) -> None:
+        """Wait until the daemon has said no to `ask`, has ended, or has
+        done neither in the time it has."""
         while process.poll() is None:
+            if stop.is_set():
+                # The program stops the daemon for something else: it quits.
+                return
             if local_state.declined(self._where, ask):
-                return False
+                return
             now = time.time()
-            if now > ask.by and (self._where / "stop-if-idle").exists():
+            if now > ask.by and local_state.withdraw_stop_if_idle(self._where, ask):
                 # The daemon never came to it, and no longer takes it.
-                local_state.withdraw_stop_if_idle(self._where)
                 logger.warning("The daemon gave no answer when asked to stop if it is idle")
-                return False
+                return
             if now > ask.by + STOP_SECONDS:
                 # Taken, with no word since: a no that couldn't be written,
-                # or a stop that is taking long. If it stops yet, it stopped
-                # for this, and nothing has taken its place.
-                self._late_stop = (process, time.monotonic() + LATE_STOP_SECONDS)
+                # or a stop that is taking long. If it stops yet for this
+                # ask, nothing has taken its place, and it is started again.
                 logger.warning("The daemon neither stopped nor said that this computer is in use")
-                return False
+                return
             time.sleep(0.05)
-        # Ended. Whether it is started again is the supervisor's rule, which
-        # the thread that keeps it applies: not after a stop.
-        thread = self._thread
-        if thread is not None:
-            thread.join(STOP_SECONDS)
-        return not self.keeping
+        # Ended. Why is its last word's to say, which the thread that keeps
+        # it reads before it lets go of the process.
+        give_up = time.monotonic() + STOP_SECONDS
+        while self._process is process and time.monotonic() < give_up:
+            time.sleep(0.005)
+        if not stop.is_set() and local_state.stopped_for(self._where, process.pid) != ask.id:
+            logger.warning(
+                "The daemon ended while it was asked to stop if it is idle, and not for that"
+            )
+
+    def _stopped_for_nobody(self, process: Any, stop: threading.Event) -> bool:
+        """Whether the daemon that just ended stopped for an ask to stop if
+        nothing is using the computer that the program no longer waits on:
+        no update took its place, and it is started again.
+
+        By its own last word, which names the ask. Where that ask is the
+        one stop_if_idle is waiting on, the daemon has said yes to it,
+        which is noted here, under the lock stop_if_idle gives up under:
+        a yes is either taken there, or the daemon is started again."""
+        answered = local_state.stopped_for(self._where, process.pid)
+        if answered is None:
+            return False
+        with self._answers:
+            waited = self._waited
+            if waited is not None and waited[0] is process and waited[1].id == answered:
+                self._yes = waited[1]
+                return False
+        return not stop.is_set()
 
     def _run(self, stop: threading.Event) -> int:
         """One run of the daemon, to its exit code. What it prints goes to
@@ -267,16 +351,7 @@ class Keeper:
                     # Asked while the process was being made.
                     self._end(process)
                 code = int(process.wait())
-                late, self._late_stop = self._late_stop, None
-                if (
-                    code == 0
-                    and late is not None
-                    and late[0] is process
-                    and time.monotonic() < late[1]
-                    and not stop.is_set()
-                ):
-                    # It stopped for an ask the program had stopped waiting
-                    # on (stop_if_idle), so no update took its place.
+                if code == 0 and self._stopped_for_nobody(process, stop):
                     logger.info("The daemon stopped late for an update that waits: starting it")
                     return START_AGAIN
                 return code

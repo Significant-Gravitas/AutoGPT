@@ -452,7 +452,9 @@ async def _cmd_start(config) -> int:
         return 77
     except (KeyboardInterrupt, asyncio.CancelledError):
         # On Ctrl+C, asyncio.run cancels this task; KeyboardInterrupt only
-        # reaches code that runs outside the event loop.
+        # reaches code that runs outside the event loop. (Where the stop was
+        # the daemon's yes to an ask to stop if nothing is using this
+        # computer, its last word says that instead: DaemonState.close.)
         why = "stopped"
         if daemon is not None:
             await daemon.stop()

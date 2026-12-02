@@ -151,8 +151,11 @@ PATIENCE = 120.0
 # each other).
 QUIET_SECONDS = 300.0
 ASK_AGAIN_SECONDS = 60.0
-# The files a daemon is asked through, and answers in (local_state.py).
+# The files a daemon is asked through, and answers in (local_state.py), and
+# the reason its last word gives when it stopped for an ask to stop if
+# nothing is using the computer (local_state.IDLE).
 STOP, STOP_IF_IDLE, NOT_IDLE = "stop", "stop-if-idle", "not-idle"
+STOPPED_IDLE = "idle"
 # Where the app writes down the sign-ins that its removal ends (tray/hooks.py).
 SIGN_INS = "sign-ins.json"
 # The option that runs this script as the stand-in for the app's own daemon.
@@ -754,14 +757,23 @@ class App:
 
 
 def state_of(
-    pid: int, *, busy: bool = False, phase: str = "connected", why: str | None = None
+    pid: int,
+    run: str,
+    *,
+    busy: bool = False,
+    phase: str = "connected",
+    why: str | None = None,
+    answered: str | None = None,
 ) -> dict[str, Any]:
-    """What a daemon that is process `pid` writes of itself: signed in,
-    and connected unless `phase` says otherwise."""
+    """What a daemon that is process `pid` writes of itself, in the run of
+    it that calls itself `run`: signed in, and connected unless `phase`
+    says otherwise. `answered` is for its last word: the ask it stopped
+    for."""
     now = time.time()
-    return {
+    held = {
         "v": 1,
         "pid": pid,
+        "run": run,
         "written_at": now,
         "busy": busy,
         "phase": phase,
@@ -771,6 +783,9 @@ def state_of(
         "computer_use": False,
         "last_work_at": None,
     }
+    if answered is not None:
+        held["answered"] = answered
+    return held
 
 
 def write_state(folder: Path, held: dict[str, Any]) -> None:
@@ -784,6 +799,12 @@ def write_state(folder: Path, held: dict[str, Any]) -> None:
         except PermissionError:
             # The tray program is reading it this instant.
             time.sleep(0.02)
+
+
+def a_run() -> str:
+    """A name for one run of a daemon, as a daemon makes one up for itself
+    when it starts: no other run has it."""
+    return os.urandom(8).hex()
 
 
 def take_the_daemons_lock(folder: Path) -> Any:
@@ -815,6 +836,7 @@ class InUse:
     def __init__(self, folder: Path, *, busy: bool = True) -> None:
         self.folder = folder
         self._busy = busy
+        self._run_name = a_run()
         self._lock = take_the_daemons_lock(folder)
         self._stop = threading.Event()
         self._write()
@@ -826,7 +848,7 @@ class InUse:
             self._write()
 
     def _write(self) -> None:
-        write_state(self.folder, state_of(os.getpid(), busy=self._busy))
+        write_state(self.folder, state_of(os.getpid(), self._run_name, busy=self._busy))
 
     def free(self) -> None:
         self._busy = False
@@ -850,41 +872,48 @@ class InUse:
 
 
 def answer_as_a_daemon(
-    folder: Path, pid: int, given: dict[str, Any], *, clock: Callable[[], float] = time.time
-) -> tuple[str, float | None] | None:
-    """Do, once, what the daemon that is process `pid` does about what is
-    asked of it in `folder` (local_state.py), by the state the check gives
-    it: `busy`, and `ended_ago`, how long ago its last request ended (None
-    for none yet).
+    folder: Path,
+    pid: int,
+    run: str,
+    given: dict[str, Any],
+    *,
+    clock: Callable[[], float] = time.time,
+) -> tuple[str, float | None, str | None] | None:
+    """Do, once, what the daemon that is process `pid`, in its run `run`,
+    does about what is asked of it in `folder` (local_state.py), by the
+    state the check gives it: `busy`, and `ended_ago`, how long ago its
+    last request ended (None for none yet).
 
-    Asked to stop: ("stop", None). Asked to stop if nothing has been using
-    the computer for so many seconds: ("stops", seconds) where that is so,
-    by the rule the daemon has, and ("no", seconds) where it isn't, which
-    it says in the file the app reads its no from. None with nothing
-    asked, or with an ask whose asker has stopped waiting."""
+    The answer, the seconds asked for and the ask's own name. Asked to
+    stop: ("stop", None, None). Asked to stop if nothing has been using
+    the computer for so many seconds: "stops" where that is so, by the
+    rule the daemon has, and "no" where it isn't, which it says in the
+    file the app reads its no from, by the ask's name. None with nothing
+    asked, with an ask for another process or another run of this one, or
+    with an ask whose asker has stopped waiting."""
     try:
         if int((folder / STOP).read_bytes()) == pid:
             (folder / STOP).unlink()
-            return "stop", None
+            return "stop", None, None
     except (OSError, ValueError):
         pass
     try:
         asked = json.loads((folder / STOP_IF_IDLE).read_bytes())
-        if int(asked["pid"]) != pid:
+        if int(asked["pid"]) != pid or asked["run"] != run:
             return None
         (folder / STOP_IF_IDLE).unlink()
-        quiet, by = float(asked["quiet"]), float(asked["by"])
+        quiet, by, name = float(asked["quiet"]), float(asked["by"]), str(asked["id"])
     except (OSError, ValueError, TypeError, KeyError):
         return None
     if clock() > by:
         return None
     ended = given.get("ended_ago")
     if not given.get("busy") and (ended is None or float(ended) >= quiet):
-        return "stops", quiet
+        return "stops", quiet, name
     temp = folder / f"{NOT_IDLE}.check-{os.getpid()}"
-    temp.write_bytes(repr(by).encode("ascii"))
+    temp.write_bytes(name.encode("ascii"))
     os.replace(temp, folder / NOT_IDLE)
-    return "no", quiet
+    return "no", quiet, name
 
 
 def stand_in_daemon(control: Path, pid: int) -> int:
@@ -892,27 +921,39 @@ def stand_in_daemon(control: Path, pid: int) -> int:
     the app started (process `pid`, StandIn) runs, until it is asked to
     stop. It holds the daemon's lock, writes the state a connected daemon
     writes, and answers what the app asks of it by the state the check
-    keeps in `control`. Each ask it took is written down there."""
+    keeps in `control`. Each ask it took is written down there. Its last
+    word says why it stopped, as a daemon's does: for an ask to stop if
+    nothing is using the computer, by that ask's name, which is the yes
+    the app goes by."""
     lock = None
     try:
         folder = Path((control / "folder.txt").read_text(encoding="utf-8").strip())
         if sys.platform == "win32":
             lock = take_the_daemons_lock(folder)
+        run = a_run()
+        # A daemon that starts takes away what was asked of one before it.
+        for name in (STOP, STOP_IF_IDLE, NOT_IDLE):
+            with contextlib.suppress(OSError):
+                (folder / name).unlink()
         (control / "up.txt").write_text(str(pid), encoding="ascii")
+        last_word = state_of(pid, run, phase="stopped", why="stopped")
         while True:
             given = read_json(control / "given.json")
             if given.get("exit"):
                 break
-            write_state(folder, state_of(pid))
-            answered = answer_as_a_daemon(folder, pid, given)
+            write_state(folder, state_of(pid, run))
+            answered = answer_as_a_daemon(folder, pid, run, given)
             if answered is not None:
                 with (control / "asked.jsonl").open("a", encoding="utf-8") as log:
                     log.write(json.dumps({"answer": answered[0], "quiet": answered[1]}) + "\n")
+                if answered[0] == "stops":
+                    last_word = state_of(
+                        pid, run, phase="stopped", why=STOPPED_IDLE, answered=answered[2]
+                    )
                 if answered[0] != "no":
                     break
             time.sleep(0.2)
-        # A daemon's last word.
-        write_state(folder, state_of(pid, phase="stopped", why="stopped"))
+        write_state(folder, last_word)
     except Exception as exc:
         (control / "error.txt").write_text(repr(exc), encoding="utf-8", errors="backslashreplace")
         return 1

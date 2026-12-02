@@ -876,7 +876,11 @@ class ShimDaemon:
         a request that had begun in between. With nothing awaited between
         the look at what is under way and the refusal of whatever comes
         next: a request that arrives from here on is refused unserved
-        (_on_frame), and not started only for the stop to cut it off."""
+        (_on_frame), and not started only for the stop to cut it off.
+
+        Either answer names the ask: a no at once (DaemonState.decline),
+        and a yes in the daemon's last word, when it has stopped
+        (DaemonState.accept)."""
         if not state.stands(ask):
             # Its asker waits no longer, and would take a stop for none of
             # its asking.
@@ -891,6 +895,9 @@ class ShimDaemon:
         logger.info("Stopping, as was asked if nothing is using this computer")
         self._stopping_idle = True
         self._ending = True
+        # Its yes, which its last word gives once it has stopped: the asker
+        # takes no other end of this daemon for one.
+        state.accept(ask)
         run.cancel()
 
     def _quiet_for(self, seconds: float) -> bool:

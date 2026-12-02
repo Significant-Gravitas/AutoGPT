@@ -44,13 +44,16 @@ class _Process:
     """A program the tray program started. A daemon runs until it is told
     to exit, or until it finds a stop asked of it, as the real one does.
     Asked to stop if nothing is using the computer, it does what
-    `_Programs.if_idle` says."""
+    `_Programs.if_idle` says, once it says of itself what a daemon says
+    (`says`, which _daemon_says gives it)."""
 
     def __init__(self, programs: _Programs, command: list[str], options: dict[str, Any]) -> None:
         self.command, self.options = command, options
         self.pid = next(_pids)
         self.returncode: int | None = None
         self.terminated = False
+        # What this daemon says of itself, and answers an ask through.
+        self.says: DaemonState | None = None
         self._programs = programs
         self._exited = threading.Event()
 
@@ -76,8 +79,26 @@ class _Process:
                     if self.returncode is None:
                         self._programs.order.append("the daemon stopped")
                         self.exit(0)
-            elif self._programs.if_idle != "never looks" and (
-                ask := local_state.stop_if_idle_asked(self._programs.where, self.pid)
+            elif (
+                self.says is not None
+                and self._programs.if_idle == "is replaced"
+                and (self._programs.where / "stop-if-idle").exists()
+            ):
+                # Ended for something else while it was asked, without ever
+                # coming to the ask: as cleanly as for a stop.
+                with self._programs.stopping:
+                    if self.returncode is None:
+                        self._programs.order.append("the daemon's connection was taken")
+                        self.says.close("replaced")
+                        self.exit(0)
+            elif (
+                self.says is not None
+                and self._programs.if_idle not in ("never looks", "is replaced")
+                and (
+                    ask := local_state.stop_if_idle_asked(
+                        self._programs.where, self.pid, self.says.run
+                    )
+                )
             ):
                 with self._programs.stopping:
                     self._programs.answer(self, ask)
@@ -98,7 +119,9 @@ class _Programs:
         self.daemons_obey = True
         # What a daemon does when it is asked to stop if nothing is using
         # the computer: "stops", "says no", "says nothing" (it takes the
-        # ask, and gives no word) or "never looks".
+        # ask, and gives no word), "never looks", "is replaced" (it ends
+        # for another reason, the ask not taken) or "is revoked" (it takes
+        # the ask, and then ends for another reason).
         self.if_idle = "stops"
         self.asked_if_idle: list[local_state.IdleStop] = []
         self.order: list[str] = []
@@ -114,12 +137,20 @@ class _Programs:
 
     def answer(self, daemon: _Process, ask: local_state.IdleStop) -> None:
         self.asked_if_idle.append(ask)
+        assert daemon.says is not None
         if self.if_idle == "stops" and daemon.returncode is None:
             self.order.append("the daemon stopped, with nothing using the computer")
+            # As the real one says yes: in its last word, by the ask's name.
+            daemon.says.accept(ask)
+            daemon.says.close("stopped")
             daemon.exit(0)
         elif self.if_idle == "says no":
             self.order.append("the daemon said the computer is in use")
-            local_state.write_file(self.where / "not-idle", repr(ask.by).encode("ascii"))
+            daemon.says.decline(ask)
+        elif self.if_idle == "is revoked" and daemon.returncode is None:
+            self.order.append("the daemon's sign-in was taken away")
+            daemon.says.close("revoked")
+            daemon.exit(0)
 
     @property
     def daemons(self) -> list[_Process]:
@@ -257,11 +288,26 @@ class _Desk:
         return self.view().menu[0].label
 
 
+def _the_stand_ins_run(desk: _Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the programs the desk started count as running for as long as
+    they haven't exited: a reader of a daemon's state asks whether the
+    process that wrote it still runs, and theirs are made-up numbers, which
+    this computer may or may not have given a process."""
+    really_runs = local_state.process_runs
+
+    def runs(pid: int) -> bool:
+        ours = [process for process in desk.programs.started if process.pid == pid]
+        return any(process.returncode is None for process in ours) if ours else really_runs(pid)
+
+    monkeypatch.setattr(local_state, "process_runs", runs)
+
+
 @pytest.fixture
 def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     # No waits between two runs of a daemon that is started again.
     monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
     made = _Desk(tmp_path)
+    _the_stand_ins_run(made, monkeypatch)
     yield made
     made.tray.end()
 
@@ -1092,9 +1138,16 @@ def _with_updates(desk: _Desk, *, ready: str | None = "0.12.2", **more: Any) -> 
     return install_
 
 
-def _daemon_says(desk: _Desk, **fields: Any) -> DaemonState:
+def _daemon_says(desk: _Desk, phase: str = CONNECTED, **fields: Any) -> DaemonState:
+    """What a daemon says of itself: the one the tray program keeps, where
+    it keeps one that runs, and otherwise one that something else started
+    (this process)."""
     says = DaemonState(desk.where)
-    says.set(CONNECTED, signed_in=True)
+    running = [daemon for daemon in desk.programs.daemons if daemon.returncode is None]
+    if desk.tray.keeper.keeping and running:
+        says._pid = running[-1].pid
+        running[-1].says = says
+    says.set(phase, signed_in=True)
     for name, value in fields.items():
         if name == "busy" and value:
             says.work_started()
@@ -1171,9 +1224,7 @@ def test_a_paused_computer_is_updated_and_is_still_paused(desk: _Desk) -> None:
     installed = _with_updates(desk)
     desk.begin()
     desk.choose(Action.PAUSE)
-    says = DaemonState(desk.where)
-    says.set(local_state.PAUSED)
-    says._put(says._payload())
+    _daemon_says(desk, local_state.PAUSED)
 
     desk.tray.tick()
     _until(lambda: installed.handed_over, "the update went in")
@@ -1314,8 +1365,9 @@ def test_a_daemon_that_stops_after_the_program_stopped_waiting_is_started_again(
     desk: _Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It took the ask and gave no word in the time: a no that couldn't be
-    written, or a stop that takes long. If it then stops, it stopped for
-    an update that didn't go in, and nothing has taken its place."""
+    written, or a stop that takes long. If it then stops for that ask, by
+    its own last word, it stopped for an update that didn't go in, and
+    nothing has taken its place."""
     monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
     monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
     installed = _with_updates(desk)
@@ -1326,16 +1378,198 @@ def test_a_daemon_that_stops_after_the_program_stopped_waiting_is_started_again(
     desk.tray.tick()
     desk.settled()
     assert installed.handed_over == [] and daemon.returncode is None
+    [ask] = desk.programs.asked_if_idle
 
+    says.accept(ask)
+    says.close("stopped")
     daemon.exit(0)
 
     assert desk.programs.daemon(2).command == daemon.command
     assert desk.tray.keeper.keeping
+    assert installed.handed_over == [], "a yes nobody waited for puts nothing in place"
     # A stop of the one started in its place is a stop: it stays stopped.
     desk.programs.daemon(2).exit(0)
     _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
     assert len(desk.programs.daemons) == 2
+
+
+def test_a_daemon_that_ends_for_another_reason_after_the_wait_is_not_started_again(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any clean end within two minutes of such an ask was taken for a
+    late stop for it, and the daemon started again: one whose connection
+    another copy had taken connected again, and took it back. Whether a
+    daemon is started again after it ended for another reason is the
+    supervisor's rule, as at any other time."""
+    monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+    desk.programs.if_idle = "says nothing"
+
+    desk.tray.tick()
+    desk.settled()
+    assert len(desk.programs.asked_if_idle) == 1 and daemon.returncode is None
+
+    says.close("replaced")
+    daemon.exit(0)
+
+    _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
+    assert len(desk.programs.daemons) == 1 and installed.handed_over == []
+
+
+@pytest.mark.parametrize("how", ["is replaced", "is revoked", "is told to stop", "says nothing"])
+def test_a_daemon_that_ends_for_another_reason_while_asked_has_not_said_the_computer_is_idle(
+    desk: _Desk, how: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The daemon ended, cleanly, while it was asked to stop if nothing is
+    using the computer: another copy took its connection, its sign-in was
+    taken away, it was told to stop, or it ended with no last word at all.
+    None of these is the daemon saying that nothing is using the computer.
+    (Any clean end used to be taken for a yes, and the version handed
+    over.) The update waits, and the ask does not stay behind."""
+    caplog.set_level("INFO")
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+    desk.programs.if_idle = how if how.startswith("is re") else "never looks"
+
+    desk.tray.tick()
+    if how == "is told to stop":
+        _until(lambda: (desk.where / "stop-if-idle").exists(), "the daemon was asked")
+        local_state.ask_to_stop(desk.where, daemon.pid)
+        _until(lambda: daemon.returncode == 0, "the daemon stopped as it was told")
+        says.close("stopped")
+    elif how == "says nothing":
+        # Ended as cleanly, and its last word was never written.
+        _until(lambda: (desk.where / "stop-if-idle").exists(), "the daemon was asked")
+        daemon.exit(0)
+    desk.settled()
+
+    assert daemon.returncode == 0 and not daemon.terminated
+    assert installed.handed_over == [] and desk.shell.quits == 0
+    assert "handed to the updater" not in desk.programs.order
+    assert not (desk.where / "stop-if-idle").exists(), "the ask outlived the wait for it"
+    assert "ended while it was asked to stop if it is idle, and not for that" in caplog.text
+    assert "Version 0.12.2 waits" in caplog.text
+    # Whether it is started again is the supervisor's rule for that end: not after a stop.
+    assert not desk.tray.keeper.keeping and len(desk.programs.daemons) == 1
+    assert desk.view().menu[1].label == "An update is ready: install now"
+
+
+@pytest.mark.parametrize("answer", ["stops", "says no", "says nothing", "never looks"])
+def test_an_ask_is_gone_from_the_folder_however_the_wait_for_it_ended(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """Yes, no, taken with no word, never come to: the program takes its
+    ask back when it stops waiting, if it is still there."""
+    monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    installed = _with_updates(desk)
+    desk.begin()
+    says = _daemon_says(desk)
+    desk.programs.if_idle = answer
+
+    desk.tray.tick()
+    desk.settled()
+
+    assert not (desk.where / "stop-if-idle").exists()
+    assert bool(installed.handed_over) is (answer == "stops")
+    assert desk.tray.keeper._waited is None
     says.close("stopped")
+
+
+def test_an_ask_another_asker_put_in_its_place_is_not_taken_back(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own, and no other: the file is one for the folder."""
+    monkeypatch.setattr(local_state, "ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
+    _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+    desk.programs.if_idle = "never looks"
+    wrote = local_state.ask_to_stop_if_idle
+    others: list[local_state.IdleStop] = []
+
+    def and_then_another(*given: Any, **more: Any) -> local_state.IdleStop:
+        mine = wrote(*given, **more)
+        others.append(wrote(desk.where, daemon.pid, says.run, 0.0))
+        return mine
+
+    monkeypatch.setattr(local_state, "ask_to_stop_if_idle", and_then_another)
+
+    desk.tray.tick()
+    desk.settled()
+
+    [other] = others
+    assert json.loads((desk.where / "stop-if-idle").read_bytes())["id"] == other.id
+    says.close("stopped")
+
+
+def test_a_program_that_quits_while_it_waits_for_an_answer_takes_its_ask_with_it(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread that waits is not waited for when the program ends, so
+    the stop itself takes the ask back: a daemon that came to it later
+    would stop for a program that is gone."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    says = _daemon_says(desk)
+    desk.programs.if_idle = "never looks"
+    held = threading.Event()
+    waits = app.Keeper._wait_for_an_answer
+
+    def never_returns_in_time(keeper: app.Keeper, *given: Any) -> None:
+        # As a thread the program's end overtakes: it gets no further.
+        held.wait(30)
+        waits(keeper, *given)
+
+    monkeypatch.setattr(app.Keeper, "_wait_for_an_answer", never_returns_in_time)
+    desk.tray.tick()
+    _until(lambda: (desk.where / "stop-if-idle").exists(), "the daemon was asked")
+
+    try:
+        desk.tray.end()
+
+        assert not (desk.where / "stop-if-idle").exists(), "the ask outlived the program"
+        assert daemon.returncode == 0 and installed.handed_over == []
+    finally:
+        held.set()
+    desk.settled()
+    assert installed.handed_over == [] and desk.shell.quits == 0
+    says.close("stopped")
+
+
+def test_only_a_daemon_that_has_said_which_run_it_is_is_asked(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ask names the daemon's process and the name it gave this run of
+    itself. Before the daemon has said that, or with a state in the folder
+    that another process wrote, there is nobody to name: nothing is
+    written, and the update waits."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    asked: list[Any] = []
+    wrote = local_state.ask_to_stop_if_idle
+    monkeypatch.setattr(
+        local_state,
+        "ask_to_stop_if_idle",
+        lambda *given, **more: asked.append(given) or wrote(*given, **more),
+    )
+
+    assert desk.tray.keeper.stop_if_idle(300.0) is False, "no state yet"
+    another = DaemonState(desk.where)
+    another.set(CONNECTED, signed_in=True)
+    another._put(another._payload())
+    assert desk.tray.keeper.stop_if_idle(300.0) is False, "another process's state"
+    assert asked == [] and not (desk.where / "stop-if-idle").exists()
+    assert daemon.returncode is None and installed.handed_over == []
+
+    says = _daemon_says(desk)
+    assert desk.tray.keeper.stop_if_idle(300.0) is True
+    assert asked == [(desk.where, daemon.pid, says.run, 300.0)]
 
 
 def _the_other_stops_when_asked(
