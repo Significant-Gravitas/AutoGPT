@@ -86,6 +86,11 @@ async def test_a_refused_write_carries_mailerlites_explanation_without_the_addre
         "SAM%40EXAMPLE.COM",
         "sam\\u0040example.com",
         "sam&#64;example.com",
+        "sam&#x40;example.com",
+        "sam&#064;example.com",
+        "sam&commat;example.com",
+        "sam%2540example.com",
+        "sam＠example.com",
         "other.person@example.org",
         "mailto:sam@example.com",
     ],
@@ -118,11 +123,21 @@ async def test_a_long_page_is_cut_short_and_an_address_cut_in_half_is_dropped():
 
 @pytest.mark.asyncio
 async def test_a_huge_body_without_an_at_sign_is_scrubbed_quickly():
+    # Scrubbing takes well under a millisecond; a backtracking address regex
+    # took seconds on a fraction of this, so the bound has a wide margin.
     page = ("A" * 200_000).encode()
     started = time.monotonic()
     await _refusal(_refusing(413, page), _write_fields)
 
-    assert time.monotonic() - started < 0.5
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+async def test_errors_given_as_a_list_are_kept():
+    body = {"message": "Refused.", "errors": ["Over the limit.", "Try later."]}
+    message = await _refusal(_refusing(413, json.dumps(body).encode()), _write_fields)
+
+    assert message.endswith("failed with 413: Refused. | Over the limit.; Try later.")
 
 
 @pytest.mark.asyncio

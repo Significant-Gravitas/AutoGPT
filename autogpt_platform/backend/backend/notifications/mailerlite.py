@@ -39,6 +39,7 @@ removals, so nothing in this module touches the tour → changelog handoff.
 """
 
 import hashlib
+import html
 import json
 import logging
 import re
@@ -147,9 +148,10 @@ _MAX_SCANNED_CHARS = 2000
 # Splitting on these and checking each piece is linear in the text; a regex
 # for an address around an `@` backtracks on long pieces without one.
 _DELIMITERS = re.compile(r"([\s\"'<>(),\[\]{}|]+)")
-# An `@` as it may reach us: plain, URL-encoded (a lookup puts the address in
-# the URL path), JSON-escaped, or as an HTML entity.
-_AT_SIGNS = ("@", "%40", "\\u0040", "&#64;")
+# An `@` as it may reach us once HTML entities are decoded: plain, URL-encoded
+# once or twice (a lookup puts the address in the URL path), JSON-escaped, or
+# fullwidth.
+_AT_SIGNS = ("@", "%40", "%2540", "\\u0040", "＠")
 
 
 def _failure(
@@ -191,12 +193,15 @@ def _reason(parsed: object) -> str:
         for field, problems in errors.items():
             listed = problems if isinstance(problems, list) else [problems]
             parts.append(f"{field}: {'; '.join(str(p) for p in listed)}")
+    elif isinstance(errors, list):
+        parts.append("; ".join(str(p) for p in errors))
     return " | ".join(parts)
 
 
 def _scrubbed(text: str, email: str | None) -> str:
     cut = len(text) > _MAX_SCANNED_CHARS
-    text = text[:_MAX_SCANNED_CHARS]
+    # Entities decoded, so `&#x40;`, `&#064;` and `&commat;` are a plain `@`.
+    text = html.unescape(text[:_MAX_SCANNED_CHARS])
     if email and email.strip():
         known = email.strip()
         for form in (known, quote(known, safe=""), json.dumps(known)[1:-1]):
