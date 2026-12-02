@@ -22,23 +22,30 @@ sign-ins and the app's state with it.
   nothing: the note is what makes the first start a person makes the first.
 - Before the app is removed (`remove`), what it set up on the account goes
   with it: its entry among what starts at login, the sign-in, and its own
-  state. The folder with the logs, the config file a person wrote and the
-  audit log are left, on purpose (README.md, "Removing it").
+  state, which is the tray program's folder and the state folder of each
+  address it was started for. A state folder for any other address is
+  another program's (a daemon that `autogpt-shim start` runs from
+  somewhere else), and stays, with that daemon's pause in it. The folder
+  with the logs, the config file a person wrote and the audit log are
+  left, on purpose (README.md, "Removing it").
 - Around an update there is nothing to do: the tray program stopped the
   daemon before it handed over (app.Tray._update).
 
 The tray program also writes down here, each time it starts, where the
-sign-in for the address it was started for is kept and where AutoGPT is
-asked to end it (`remember`), so that removing the app can end each of
-them with no configuration to load: the config file a start named may be
-gone by then, or name another address.
+sign-in for the address it was started for is kept, where AutoGPT is
+asked to end it and which folder that address's daemon keeps its state in
+(`remember`), so that removing the app can end each sign-in and take each
+of those folders away with no configuration to load: the config file a
+start named may be gone by then, or name another address.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -78,6 +85,12 @@ RESTARTED_VARIABLE = "VELOPACK_RESTART"
 # was started for is kept and revoked.
 FIRST_START = "first-start"
 SIGN_INS = "sign-ins.json"
+# In each entry of that list, beside where the sign-in is: the name of the
+# folder the daemon for that address keeps its state in (local_state.folder).
+# A name of that folder's own kind and nothing else, since removal deletes
+# the folder it names: never a path.
+STATE = "state"
+_STATE_NAME = re.compile(r"[0-9a-f]{16}")
 
 
 def answer(arguments: Sequence[str], *, remove: Callable[[], None] | None = None) -> int | None:
@@ -173,9 +186,13 @@ def take_restarted(environ: Any = None) -> bool:
 # ── Which sign-ins the app was used with ─────────────────────────────────────
 
 
-def remembered(own: Path) -> list[KeptSignIn]:
-    """Where the sign-in of each address the tray program was started for
-    is kept and revoked, in the order they were first written down."""
+def _written_down(own: Path) -> list[dict[str, str]]:
+    """The list as it is kept, in the order it was written: for each start
+    the tray program made for an address, where that address's sign-in is
+    kept and revoked (the names of auth.KeptSignIn) and, under STATE, the
+    name of its state folder. Only entries that are whole. An entry from
+    before the folder was written down has none, and neither has one whose
+    name for it is not a state folder's."""
     from ..auth import KeptSignIn
 
     try:
@@ -185,19 +202,46 @@ def remembered(own: Path) -> list[KeptSignIn]:
     if not isinstance(held, list):
         return []
     names = [field.name for field in fields(KeptSignIn)]
-    return [
-        KeptSignIn(**{name: one[name] for name in names})
-        for one in held
-        if isinstance(one, dict) and all(isinstance(one.get(name), str) for name in names)
-    ]
+    entries: list[dict[str, str]] = []
+    for one in held:
+        if not isinstance(one, dict) or not all(isinstance(one.get(name), str) for name in names):
+            continue
+        entry = {name: one[name] for name in names}
+        state = one.get(STATE)
+        if isinstance(state, str) and _STATE_NAME.fullmatch(state):
+            entry[STATE] = state
+        entries.append(entry)
+    return entries
+
+
+def remembered(own: Path) -> list[KeptSignIn]:
+    """Where the sign-in of each address the tray program was started for
+    is kept and revoked, in the order they were first written down."""
+    from ..auth import KeptSignIn
+
+    names = [field.name for field in fields(KeptSignIn)]
+    return list(
+        dict.fromkeys(
+            KeptSignIn(**{name: one[name] for name in names}) for one in _written_down(own)
+        )
+    )
+
+
+def state_folders(own: Path) -> list[str]:
+    """The names of the state folders of the addresses the tray program
+    was started for: the app's own state, which its removal takes away.
+    No other folder beside them is the app's."""
+    return list(dict.fromkeys(one[STATE] for one in _written_down(own) if STATE in one))
 
 
 def remember(own: Path, config: ShimConfig) -> None:
     """Write down where the sign-in for the address this start was made
-    for is kept, and where AutoGPT is asked to end it: what removing the
-    app needs to end that sign-in, with no configuration to load. Both are
-    the token store's own word (auth.KeychainTokenStore.kept), so that what
-    is written is what a sign-in is stored under.
+    for is kept, where AutoGPT is asked to end it, and which folder the
+    daemon for that address keeps its state in: what removing the app
+    needs to end that sign-in and to take that state away, with no
+    configuration to load. The first two are the token store's own word
+    (auth.KeychainTokenStore.kept), so that what is written is what a
+    sign-in is stored under, and the folder is local_state's.
 
     Every address, however many: one left out is a sign-in that removal
     leaves in the keychain. A list that can't be written is said in the
@@ -205,11 +249,11 @@ def remember(own: Path, config: ShimConfig) -> None:
     from .. import local_state
     from ..auth import KeychainTokenStore
 
-    kept = KeychainTokenStore(config).kept()
-    held = remembered(own)
-    if kept in held:
+    entry = {**asdict(KeychainTokenStore(config).kept()), STATE: local_state.folder(config).name}
+    held = _written_down(own)
+    if entry in held:
         return
-    wanted = [asdict(one) for one in (*held, kept)]
+    wanted = [*held, entry]
     try:
         local_state.write_file(own / SIGN_INS, json.dumps(wanted).encode("utf-8"))
     except OSError as exc:
@@ -233,7 +277,7 @@ def remove_from_this_account() -> None:
     for step in (
         _stop_starting_at_login,
         lambda: sign_out(remembered(own)),
-        lambda: _forget_state(local_state.own_folder()),
+        lambda: _forget_state(local_state.own_folder(), state_folders(own)),
     ):
         try:
             step()
@@ -344,13 +388,23 @@ def sign_out(
             )
 
 
-def _forget_state(own_folder: Path) -> None:
-    """What the app kept for itself: whether it was paused, whether
-    computer use was on, what the tray last showed. An app installed again
-    starts as a new one does. The logs, the config file and the audit log
-    are elsewhere in the folder, and stay."""
-    for name in ("tray", "state"):
-        shutil.rmtree(own_folder / name, ignore_errors=True)
+def _forget_state(own_folder: Path, states: Sequence[str]) -> None:
+    """What the app kept for itself: what the tray last showed and, for
+    each address it was started for (`states`, the names of their state
+    folders), whether it was paused and whether computer use was on. An
+    app installed again starts as a new one does. The logs, the config
+    file and the audit log are elsewhere in the folder, and stay.
+
+    Only those state folders. `state` holds one for every address of this
+    account, whichever program made it: a daemon that `autogpt-shim start`
+    runs from somewhere else, for another address, keeps its pause in its
+    own, and would connect again at its next look if the pause went. The
+    folder they are all in goes only where that leaves it empty."""
+    shutil.rmtree(own_folder / "tray", ignore_errors=True)
+    for name in states:
+        shutil.rmtree(own_folder / "state" / name, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        (own_folder / "state").rmdir()
 
 
 __all__ = [
@@ -371,6 +425,7 @@ __all__ = [
     "remembered",
     "remove_from_this_account",
     "sign_out",
+    "state_folders",
     "take_first_start",
     "take_restarted",
 ]

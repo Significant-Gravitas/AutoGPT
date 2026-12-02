@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 import sys
 import threading
@@ -276,6 +277,89 @@ def test_each_start_writes_down_where_its_sign_in_is_kept_and_revoked(own: Path)
     assert preview.revoke_url == auth.CredentialScope.from_config(_config(PREVIEW)).revoke_url
     assert preview.revoke_url == f"{PREVIEW}/api/oauth/revoke"
     assert preview.client_id == _config(PREVIEW).oauth_client_id
+
+
+def test_each_start_writes_down_which_state_folder_is_its_address(own: Path) -> None:
+    """Removal takes those folders away, and no other: `state` holds one
+    for every address of the account, whichever program made it."""
+    another = "https://another.autogpt.example.test"
+    hooks.remember(own, _config())
+    hooks.remember(own, _config(PREVIEW))
+    hooks.remember(own, _config())
+
+    assert hooks.state_folders(own) == [
+        local_state.folder(_config()).name,
+        local_state.folder(_config(PREVIEW)).name,
+    ]
+    assert local_state.folder(_config(another)).name not in hooks.state_folders(own)
+    written = json.loads((own / hooks.SIGN_INS).read_bytes())
+    assert written == [
+        {**asdict(_kept()), "state": local_state.folder(_config()).name},
+        {**asdict(_kept(PREVIEW)), "state": local_state.folder(_config(PREVIEW)).name},
+    ]
+    # The folder's name alone, as local_state makes one.
+    assert all(re.fullmatch(r"[0-9a-f]{16}", name) for name in hooks.state_folders(own))
+
+
+def test_a_list_from_before_the_state_folder_was_written_down_is_added_to(own: Path) -> None:
+    """Its sign-in is ended at a removal as before, once. The folder is
+    known from the next start for that address on."""
+    own.mkdir(parents=True)
+    (own / hooks.SIGN_INS).write_bytes(json.dumps([asdict(_kept(PREVIEW))]).encode())
+    assert hooks.remembered(own) == [_kept(PREVIEW)] and hooks.state_folders(own) == []
+
+    hooks.remember(own, _config(PREVIEW))
+
+    assert hooks.remembered(own) == [_kept(PREVIEW)]
+    assert hooks.state_folders(own) == [local_state.folder(_config(PREVIEW)).name]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "..",
+        ".",
+        "",
+        "../../logs",
+        "..\\..\\logs",
+        "0123456789abcdef/..",
+        "0123456789abcdef/../../logs",
+        "/",
+        "C:\\Users",
+        "0123456789ABCDEF",
+        "0123456789abcde",
+        "0123456789abcdef0",
+        "0123456789abcdeg",
+        " 0123456789abcdef",
+        "0123456789abcdef\n",
+        7,
+        None,
+        ["0123456789abcdef"],
+    ],
+)
+def test_a_state_folder_is_taken_by_its_own_kind_of_name_and_never_as_a_path(
+    own: Path, tmp_path: Path, named: Any
+) -> None:
+    """Removal deletes the folder the list names: a name that is not a
+    state folder's is not followed, wherever it would lead."""
+    folder = tmp_path / "own"
+    kept = [folder / "logs" / "audit.log", folder / "state" / "0123456789abcdef" / "paused"]
+    for file in kept:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("another program's", encoding="utf-8")
+    own.mkdir(parents=True, exist_ok=True)
+    (own / hooks.SIGN_INS).write_bytes(
+        json.dumps([{**asdict(_kept(PREVIEW)), "state": named}]).encode()
+    )
+
+    assert hooks.state_folders(own) == []
+    # The sign-in it is written beside is ended all the same.
+    assert hooks.remembered(own) == [_kept(PREVIEW)]
+
+    hooks._forget_state(folder, hooks.state_folders(own))
+
+    assert not own.exists()
+    assert [file.read_text(encoding="utf-8") for file in kept] == ["another program's"] * 2
 
 
 def test_every_address_is_kept_however_many(own: Path) -> None:
@@ -789,7 +873,8 @@ def test_removal_takes_what_the_app_set_up_and_leaves_what_a_person_keeps(
 ) -> None:
     folder = tmp_path / "own"
     hooks.remember(own, _config(PREVIEW))
-    state = folder / "state" / "0123456789abcdef"
+    state = local_state.folder(_config(PREVIEW))
+    assert state.parent == folder / "state"
     local_state.pause(state)
     local_state.write_file(state / "tray.json", b'{"computer_use": true}')
     kept = [folder / "audit.log", folder / "cua-driver" / "config.json", folder / "config.toml"]
@@ -804,8 +889,36 @@ def test_removal_takes_what_the_app_set_up_and_leaves_what_a_person_keeps(
 
     # Each address the app was started for, and no other.
     assert done == ["login", [_kept(PREVIEW)]]
+    # With no other address's state there, the folder they are in goes too.
     assert not own.exists() and not (folder / "state").exists()
     assert [file.read_text(encoding="utf-8") for file in kept] == ["a person's"] * 3
+
+
+def test_removal_leaves_the_state_of_an_address_the_app_was_never_started_for(
+    own: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`state` holds a folder for every address of the account. One for
+    another address is a daemon's that `autogpt-shim start` runs from
+    somewhere else, which removing the app does not stop: with its pause
+    deleted, it connected again at its next look."""
+    hooks.remember(own, _config())
+    hooks.remember(own, _config(PREVIEW))
+    another = _config("https://another.autogpt.example.test")
+    for config in (_config(), _config(PREVIEW), another):
+        local_state.pause(local_state.folder(config))
+        local_state.write_file(local_state.folder(config) / "status.json", b"{}")
+    monkeypatch.setattr(hooks, "_stop_starting_at_login", lambda: None)
+    monkeypatch.setattr(hooks, "sign_out", lambda signed_in: None)
+
+    hooks.remove_from_this_account()
+
+    assert not own.exists()
+    assert not local_state.folder(_config()).exists()
+    assert not local_state.folder(_config(PREVIEW)).exists()
+    theirs = local_state.folder(another)
+    assert local_state.is_paused(theirs), "the other daemon is still paused"
+    assert sorted(file.name for file in theirs.iterdir()) == ["paused", "status.json"]
+    assert [folder.name for folder in (tmp_path / "own" / "state").iterdir()] == [theirs.name]
 
 
 def test_one_part_of_the_removal_failing_doesnt_stop_the_others(
@@ -870,7 +983,9 @@ def test_the_note_and_the_list_are_written_for_their_owner_alone(own: Path) -> N
     hooks.note_first_start(own)
     hooks.remember(own, _config(PREVIEW))
 
-    assert json.loads((own / hooks.SIGN_INS).read_bytes()) == [asdict(_kept(PREVIEW))]
+    assert json.loads((own / hooks.SIGN_INS).read_bytes()) == [
+        {**asdict(_kept(PREVIEW)), "state": local_state.folder(_config(PREVIEW)).name}
+    ]
     # Where it is kept and where it is ended, and nothing of the sign-in.
     assert set(asdict(_kept(PREVIEW))) == {"service", "entry", "revoke_url", "client_id"}
     if sys.platform != "win32":
