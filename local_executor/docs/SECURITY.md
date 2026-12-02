@@ -230,9 +230,10 @@ and what gives a computer a new one.
 For `autogpt-shim status` and the tray program, the daemon keeps a file in
 its own folder
 ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-daemons-state-on-this-computer)).
-It holds the daemon's process ID, whether the computer is signed in,
-connected or paused, since when and why not, whether computer use is on,
-and whether a chat's request is being handled. It holds no token, no
+It holds the daemon's process ID and a random name the daemon makes up
+for each run of itself, whether the computer is signed in, connected or
+paused, since when and why not, whether computer use is on, and whether
+a chat's request is being handled. It holds no token, no
 folder or file name, nothing a chat said or did, and no ID the platform
 knows the computer or the account by. The file and its folder are made
 readable by their owner only (on Windows they take the profile folder's
@@ -318,6 +319,16 @@ released and unchanged. What that means for trust:
   names another gets the entry deleted and nothing sent. The sign-in is
   the account's one for that address on this computer, so an install the
   command made, for the same account, is signed out of it too.
+
+  Removal ends the app's own programs, and not a shim that runs from
+  another folder. Such a one can be in the middle of a refresh, with the
+  stored sign-in's turn, when the entry is deleted, and write its new
+  pair afterwards. So where removal ended a sign-in without having its
+  turn, it waits for the turn with what is left of the 25 seconds and
+  reads the keychain again: what is there is revoked and deleted as well.
+  Where the turn stays the other program's for all of that time, a
+  sign-in may be left in the keychain, and `tray.log` says so and how to
+  end it (`autogpt-shim revoke`, once that program is stopped).
 
 ## Token Security
 

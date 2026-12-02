@@ -336,6 +336,12 @@ macOS has no app yet.
   install by it (the folder, the entry in the list of installed apps), and
   an app built under another ID would install beside the old one, which
   would never be offered an update again. A test fails if it changes.
+- **Windows lists it as "AutoGPT Local PC"**: in the Start menu, in the
+  list of installed apps and among what starts at login. The first two
+  are the packer's title (`TITLE` in `scripts/pack_windows_setup.py`), the
+  third the app's own entry, and a test holds them to one name. Not
+  "AutoGPT" alone, which the app's own dialogs say: AutoGPT's desktop app
+  has that name for its shortcut and its entry in the list.
 - **Its version is the release's.** `autogpt-platform-beta-v0.12.1` gives
   `0.12.1`, and an installed app takes a release for newer by that number
   alone, so the weekly tag must move forward. A build that is for no
@@ -387,7 +393,9 @@ releases are:
 It gives the removal's start by its name alone, which removes nothing,
 and then removes the app through Windows' own command, with the config
 file that named its address deleted first: the sign-in is still revoked
-and deleted from the keychain. No console window may appear at any point.
+and deleted from the keychain. No console window may appear at any point,
+and no window of the app's or of Velopack's but the first start's dialog:
+the check looks at the desktop twenty times a second, all the while.
 
 The check stands in for three things, and its top says how: the app's
 own daemon, where it has to say no and then yes (a real daemon's answer
@@ -397,8 +405,9 @@ the account's Credential Manager is neither read nor written; and the
 address AutoGPT is asked at to end a sign-in.
 
 It leaves the account as it found it: a log of Velopack's that was there
-before is put back, and what a Setup that stopped part way left in the
-list of installed apps and in the Start menu is taken away. Whether
+before is put back, a Start menu entry of the app's name that was there
+before is put back byte for byte, and what a Setup that stopped part way
+left in the list of installed apps and in the Start menu is taken away. Whether
 Setup's own window, the dialog and the icon look right is for a person at
 a Windows desktop to see.
 
@@ -413,8 +422,8 @@ into a folder, and name the folder in the app's config file
 update_source = 'C:\Users\<you>\Downloads\try-an-update'
 ```
 
-Quit the app from its menu and start it from the Start menu. Within a
-minute the menu has **An update is ready: install now**, or, with nothing
+Quit the app from its menu and start it from the Start menu (**AutoGPT
+Local PC**). Within a minute the menu has **An update is ready: install now**, or, with nothing
 using the computer, the app has already started again as the later
 version. `tray.log` (the menu's **Open logs**) says which.
 

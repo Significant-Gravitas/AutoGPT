@@ -126,9 +126,11 @@ That address answers 404 while the newest release has no Windows files:
 one from before the app came with releases, or one whose build failed.
 
 Open Setup. It installs the app for your account alone, with no
-administrator, in `%LOCALAPPDATA%\AutoGPTLocalPC`, puts **AutoGPT** in the
-Start menu and in Windows' list of installed apps, and starts it. Nothing
-goes on the desktop.
+administrator, in `%LOCALAPPDATA%\AutoGPTLocalPC`, puts **AutoGPT Local
+PC** in the Start menu and in Windows' list of installed apps, and starts
+it. Nothing goes on the desktop. (The app's own dialogs and its icon say
+AutoGPT. Windows lists it under the longer name, which AutoGPT's desktop
+app doesn't have.)
 
 **Setup is not signed.** A browser marks the files it downloads, and
 Windows stops an unsigned one that carries the mark with "Windows protected
@@ -138,9 +140,10 @@ to hold a download to (`Get-FileHash AutoGPTLocalPC-win-x64-Setup.exe`).
 
 The app is the [tray program](#in-the-tray-windows): an icon by the clock,
 which Windows may keep behind the arrow there. The first time it starts,
-one dialog says so, **Start at login** is turned on (the dialog says where
-to turn it off), and **Sign in** opens the browser, as the menu's entry
-does. Later starts show nothing. `autogpt-shim.exe` is in the same folder
+one dialog says so, and what the Start menu calls the app, **Start at
+login** is turned on (the dialog says where to turn it off), and **Sign
+in** opens the browser, as the menu's entry does. Later starts show
+nothing. `autogpt-shim.exe` is in the same folder
 as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
 the two share one sign-in and one connection: use one or the other.
@@ -215,8 +218,8 @@ setting says where, so that a release never replaces a build somebody is
 trying.
 
 **To remove it**, use Windows' own list: Settings, Apps, Installed apps,
-**AutoGPT**, Uninstall. That stops the app and takes away its folder, its
-Start menu entry and its start-at-login entry. It ends this computer's
+**AutoGPT Local PC**, Uninstall. That stops the app and takes away its
+folder, its Start menu entry and its start-at-login entry. It ends this computer's
 sign-in for each AutoGPT address the app was started for: it asks that
 address to end the sign-in, and deletes what this computer keeps of it
 whether or not an answer came. That is your account's one sign-in for
@@ -228,6 +231,13 @@ comes, and AutoGPT goes on accepting that sign-in until it runs out:
 choose **Sign out** in the menu first to be sure.) It also clears what
 the app kept for itself, such as whether it was paused and whether
 computer use was on.
+
+Removing the app doesn't stop an `autogpt-shim` that runs from somewhere
+else (one the command or pipx installed). If such a one is refreshing its
+sign-in at that moment, what it stores a moment later is ended as well:
+the removal waits for it, for up to 25 seconds in all. Where that is not
+long enough, a sign-in may be left on this computer, and `tray.log` says
+so, with what ends it: stop that program, then run `autogpt-shim revoke`.
 
 It leaves these on purpose:
 
@@ -467,8 +477,8 @@ On Windows the download holds a second program, `autogpt-tray.exe`, beside
 whether this computer is connected, and when a chat is using it, and it
 runs the connection from a menu: no terminal stays open. [The Windows
 app](#the-windows-app) is this program, installed by Setup and started
-from the Start menu. From the download the command unpacked, start it by
-its path:
+from the Start menu, where it is **AutoGPT Local PC**. From the download
+the command unpacked, start it by its path:
 
 ```powershell
 & "$env:LOCALAPPDATA\autogpt-local-executor\autogpt-shim\autogpt-tray.exe"
