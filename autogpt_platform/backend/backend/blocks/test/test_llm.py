@@ -2342,6 +2342,139 @@ class TestOllamaCredentials:
         call_provider.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("estimate", [272_000, 300_000])
+    async def test_a_prompt_that_fills_the_window_is_never_sent(self, estimate):
+        """GPT-5.6 Terra's window stops at 272K, where OpenAI's long-context
+        rate starts; with compression off, a longer prompt must not reach
+        OpenAI and bill above the catalog rate."""
+        from backend.util.llm.request_too_large import RequestTooLargeError
+
+        model = llm.LLMModel("gpt-5.6-terra")
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=estimate),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(RequestTooLargeError) as raised,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=model,
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                compress_prompt_to_fit=False,
+            )
+
+        call_provider.assert_not_awaited()
+        assert str(raised.value) == (
+            "This prompt is longer than GPT-5.6 Terra takes in one call. It was "
+            f"about {estimate:,} tokens; the limit is 272,000. Turn on prompt "
+            "compression, shorten the input, or choose a model with a higher "
+            "limit."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_prompt_still_over_the_window_after_compression_is_never_sent(
+        self,
+    ):
+        """With compression already on, the error must not tell the user to
+        turn it on."""
+        from backend.util.llm.request_too_large import PromptOverWindowError
+
+        compressed = MagicMock()
+        compressed.error = "could not reach target"
+        compressed.messages = [{"role": "user", "content": "Hello"}]
+        with (
+            patch(
+                "backend.blocks.llm.compress_context",
+                new=AsyncMock(return_value=compressed),
+            ),
+            patch("backend.blocks.llm.estimate_token_count", return_value=300_000),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(PromptOverWindowError) as raised,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                compress_prompt_to_fit=True,
+            )
+
+        call_provider.assert_not_awaited()
+        assert str(raised.value) == (
+            "This prompt is longer than GPT-5.6 Terra takes in one call, even "
+            "after compression. It was still about 300,000 tokens; the limit is "
+            "272,000. Shorten the input, or choose a model with a higher limit."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_prompt_one_token_under_the_window_is_sent(self):
+        provider_response = ProviderResponse(
+            content="ok", prompt_tokens=271_999, completion_tokens=1
+        )
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=271_999),
+            patch(
+                "backend.util.llm.providers.call_provider",
+                new=AsyncMock(return_value=provider_response),
+            ) as call_provider,
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                compress_prompt_to_fit=False,
+            )
+
+        call_provider.assert_awaited_once()
+        assert call_provider.call_args.kwargs["max_tokens"] == 1
+
+    @pytest.mark.asyncio
+    async def test_tool_schemas_count_toward_the_window(self):
+        """An orchestrator call sends its tool schemas as input too, so
+        messages just under 272K plus the tools must not reach OpenAI."""
+        from backend.util.llm.request_too_large import PromptOverWindowError
+
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_the_web",
+                    "description": "Search the web and return the top results.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                },
+            }
+        ]
+        sent: list[int] = []
+        with (
+            patch("backend.blocks.llm.estimate_token_count", return_value=271_990),
+            patch(
+                "backend.util.llm.providers.call_provider", new_callable=AsyncMock
+            ) as call_provider,
+            pytest.raises(PromptOverWindowError),
+        ):
+            await llm._llm_call(
+                credentials=llm.TEST_CREDENTIALS,
+                llm_model=llm.LLMModel("gpt-5.6-terra"),
+                prompt=[{"role": "user", "content": "Hello"}],
+                max_tokens=100,
+                tools=tools,
+                compress_prompt_to_fit=False,
+                on_request_sent=sent.append,
+            )
+
+        call_provider.assert_not_awaited()
+        assert sent == []
+
+    @pytest.mark.asyncio
     async def test_text_block_runs_ollama_without_credentials_kwarg(self):
         block = llm.AITextGeneratorBlock()
         input_data = block.Input(

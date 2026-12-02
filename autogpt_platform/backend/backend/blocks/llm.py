@@ -64,12 +64,17 @@ from backend.util.llm.provider_billing import (
 )
 from backend.util.llm.providers import timeout_error
 from backend.util.llm.request_too_large import (
+    PromptOverWindowError,
     RequestTooLargeError,
     is_request_too_large,
 )
 from backend.util.llm.saturation import track_llm_call
 from backend.util.logging import TruncatedLogger
-from backend.util.prompt import compress_context, estimate_token_count
+from backend.util.prompt import (
+    compress_context,
+    estimate_token_count,
+    estimate_token_count_str,
+)
 from backend.util.settings import Settings
 from backend.util.text import TextFormatter
 
@@ -513,6 +518,19 @@ async def _llm_call(
 
     # Calculate available tokens based on context window and input length
     estimated_input_tokens = estimate_token_count(prompt, model=llm_model.value)
+    if tools:
+        # Tool schemas are billed as input too.
+        estimated_input_tokens += estimate_token_count_str(tools, model=llm_model.value)
+    if estimated_input_tokens >= context_window:
+        # Nothing is left for the reply. Some windows sit below the
+        # provider's own, where a longer prompt bills at a higher rate
+        # than the catalog's (OpenAI above 272K), so it is never sent.
+        raise PromptOverWindowError(
+            llm_model.metadata.display_name,
+            estimated_input_tokens,
+            context_window,
+            compressed=compress_prompt_to_fit,
+        )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output
     available_tokens = max(context_window - estimated_input_tokens, 0)
