@@ -44,6 +44,21 @@ class RequestTooLargeError(ValueError):
         )
 
 
+class PromptOverWindowError(RequestTooLargeError):
+    """A prompt that fills the model's context window in the catalog, so it
+    is never sent. That window can sit below the provider's own, so the
+    sentence names the model rather than blaming the provider."""
+
+    def __init__(self, model_name: str, prompt_tokens: int, window: int) -> None:
+        ValueError.__init__(
+            self,
+            f"This prompt is longer than {model_name} takes in one call. It "
+            f"was about {prompt_tokens:,} tokens; the limit is {window:,}. "
+            "Turn on prompt compression, shorten the input, or choose a "
+            "model with a higher limit.",
+        )
+
+
 def is_request_too_large(error: BaseException) -> bool:
     """True when the provider refused the request for its size."""
     if not isinstance(

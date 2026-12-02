@@ -64,6 +64,7 @@ from backend.util.llm.provider_billing import (
 )
 from backend.util.llm.providers import timeout_error
 from backend.util.llm.request_too_large import (
+    PromptOverWindowError,
     RequestTooLargeError,
     is_request_too_large,
 )
@@ -517,9 +518,8 @@ async def _llm_call(
         # Nothing is left for the reply. Some windows sit below the
         # provider's own, where a longer prompt bills at a higher rate
         # than the catalog's (OpenAI above 272K), so it is never sent.
-        raise RequestTooLargeError(
-            llm_model.metadata.provider_name,
-            f"Limit {context_window}, Requested {estimated_input_tokens}",
+        raise PromptOverWindowError(
+            llm_model.metadata.display_name, estimated_input_tokens, context_window
         )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output
