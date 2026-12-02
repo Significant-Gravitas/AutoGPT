@@ -1760,6 +1760,8 @@ def test_an_update_chosen_in_the_menu_stops_nothing_while_a_look_is_under_way(
     assert installed.handed_over == [] and desk.shell.quits == 0
     assert "Version 0.12.2 waits: the app is looking for a newer one right now" in caplog.text
     assert desk.view().menu[1].label == "An update is ready: install now"
+    # A person chose it: they are told why nothing came of it.
+    assert desk.shell.told == [(model.NAME, app.UPDATE_AFTER_A_LOOK)]
 
     # With the look over, choosing it puts it in place.
     _the_look_ends(desk, over)
@@ -2346,6 +2348,7 @@ def test_a_daemon_something_else_started_that_doesnt_stop_holds_the_update(
     assert desk.programs.order[-1] == "the other daemon was asked to stop"
     assert installed.handed_over == [] and desk.shell.quits == 0
     assert "version 0.12.2 is not put in place" in caplog.text
+    assert desk.shell.told == [(model.NAME, app.UPDATE_OTHER_STAYS)]
     says.close("stopped")
 
 
@@ -2519,11 +2522,53 @@ def test_a_version_the_updater_did_not_take_leaves_the_menu_as_it_was(desk: _Des
     says = _daemon_says(desk)
     desk.choose(Action.UPDATE)
     assert installed.handed_over == [] and not desk.tray._leaving
+    # And the person, who chose it, is told that it did not go in: the
+    # menu would only go back to offering it.
+    assert desk.shell.told == [(model.NAME, app.UPDATE_NOT_INSTALLED)]
 
     desk.choose(Action.PAUSE)
 
     assert local_state.is_paused(desk.where)
     says.close("stopped")
+
+
+def test_what_is_said_of_an_update_that_did_not_go_in_is_in_a_persons_words() -> None:
+    """This computer, AutoGPT, the connection: and none of the names the
+    program has for its own parts."""
+    parts = ("shim", "daemon", "executor", "cua-driver", "websocket", "token", "velopack", "setup")
+    for said in (app.UPDATE_AFTER_A_LOOK, app.UPDATE_OTHER_STAYS, app.UPDATE_NOT_INSTALLED):
+        assert not [part for part in parts if part in said.lower()], said
+        assert "update" in said and said.endswith(".")
+    # What the last one points to is what the menu calls it.
+    assert "Open logs" in app.UPDATE_NOT_INSTALLED
+    assert "Open logs" in [entry.label for entry in _a_menu()]
+
+
+def _a_menu() -> list[Any]:
+    from autogpt_local_executor.tray.model import Facts
+
+    facts = Facts(
+        state=None,
+        now=0.0,
+        keeping=False,
+        paused=False,
+        signed_in=None,
+        computer_use=False,
+        start_at_login=None,
+        doing=None,
+        update=None,
+        computer_use_required=False,
+        dialog_up=False,
+    )
+    return list(model.view(facts).menu)
+
+
+def test_the_code_that_starts_the_daemon_again_is_none_that_stops_it() -> None:
+    """The keeper answers a daemon that stopped for an update nobody
+    waits with by this code, and the supervisor starts a daemon again
+    for any code that is not one of its stop codes."""
+    assert app.START_AGAIN not in supervise.STOP_CODES
+    assert supervise.IDLE_STOP not in supervise.STOP_CODES
 
 
 def test_an_update_the_updater_doesnt_take_leaves_the_computer_connected(

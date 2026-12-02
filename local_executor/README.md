@@ -157,7 +157,8 @@ the app asks: it stops only if nothing is using the computer, and from
 that moment takes no new request. Otherwise it goes on as it was, and the
 app asks again a minute later. Until then the menu has **An update is
 ready: install now**, which puts it in place at once, after asking if a
-chat is using the computer. Putting it in place stops the connection,
+chat is using the computer. Where it can't go in just then, the app says
+why. Putting it in place stops the connection,
 swaps the app's folder and starts the app again, in a few seconds: this
 computer is still signed in, still paused if it was, and still starts at
 login. A version that was fetched when the app quit goes in at the next

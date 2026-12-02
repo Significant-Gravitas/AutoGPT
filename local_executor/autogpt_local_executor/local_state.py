@@ -828,6 +828,7 @@ class DaemonState:
 
 
 __all__ = [
+    "ANSWER_SECONDS",
     "CONNECTED",
     "CONNECTING",
     "HEARTBEAT_SECONDS",
@@ -841,7 +842,6 @@ __all__ = [
     "STOPPED",
     "TICK_SECONDS",
     "WHY",
-    "ANSWER_SECONDS",
     "AlreadyRunning",
     "Asked",
     "DaemonState",

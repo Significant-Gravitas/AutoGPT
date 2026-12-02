@@ -1073,10 +1073,10 @@ def test_another_programs_refresh_is_waited_for_before_the_entry_is_deleted(
     with _file_lock(_lock_file(kept)):
         removing.start()
         give_up = time.monotonic() + 30
+        # Said once the pass without the turn is over: what it did is done.
         while "AutoGPT ended this computer's sign-in" not in caplog.text:
             assert time.monotonic() < give_up, "removal waited for the other program"
             time.sleep(0.005)
-        time.sleep(0.2)
         assert keychain.held == was and keychain.deleted == [], "written to outside its turn"
         # The other program's write, and then its turn's end.
         keychain.held[name] = _refreshed(config)
@@ -1127,10 +1127,10 @@ def test_a_pair_another_program_stores_while_autogpt_is_asked_is_not_deleted_unr
         assert keychain.deleted == []
         keychain.held[name] = _refreshed(config)
         autogpt.holds.set()
+        # Said once the pass without the turn is over: what it did is done.
         while "AutoGPT ended this computer's sign-in" not in caplog.text:
             assert time.monotonic() < give_up, "AutoGPT's answers were not taken"
             time.sleep(0.005)
-        time.sleep(0.2)
         assert keychain.held == {name: _refreshed(config)}, "the new pair was deleted unread"
         assert keychain.deleted == []
     removing.join(30)

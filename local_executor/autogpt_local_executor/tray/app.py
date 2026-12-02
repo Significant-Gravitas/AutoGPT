@@ -78,6 +78,21 @@ SETTING_NOT_SAVED = (
     "was before the next time AutoGPT starts."
 )
 SIGN_OUT_FAILED = "Couldn't sign out. Check the connection to AutoGPT, then try again."
+# Said where an update a person chose in the menu did not go in: the menu
+# goes back to offering it, and would say nothing of why.
+UPDATE_AFTER_A_LOOK = (
+    "AutoGPT is looking for a newer version right now, so the update was not installed. "
+    "Choose it again in a moment."
+)
+UPDATE_OTHER_STAYS = (
+    "This computer's connection to AutoGPT, which was started outside this app, did not "
+    "stop, so the update was not installed. Stop it where it was started, then choose "
+    "the update again."
+)
+UPDATE_NOT_INSTALLED = (
+    "The update could not be installed just now. AutoGPT goes on as it was, and tries "
+    "again later. Open logs, in the menu, has what kept it."
+)
 START_AT_LOGIN_FAILED = "Couldn't change whether AutoGPT starts at login."
 
 _DOING = {
@@ -934,7 +949,10 @@ class Tray:
         waits.
 
         Where the updater doesn't take it, the daemon is started again and
-        the program goes on as the version it is.
+        the program goes on as the version it is. A person chose this, so
+        each way it can come to nothing is said in a dialog: the menu
+        would only go back to offering the update. (A version that goes in
+        by itself says nothing: nobody asked for it.)
 
         Not while the program is looking for a newer version, which can
         take as long as a download: asked first, without waiting, and with
@@ -947,6 +965,7 @@ class Tray:
         with ready.no_look_meanwhile() as free:
             if not free:
                 ready.put_off_for_a_look()
+                self._show(UPDATE_AFTER_A_LOOK)
                 return
             kept = self.keeper.keeping
             if kept and not agreed and not self._stops_unasked():
@@ -963,9 +982,15 @@ class Tray:
                         ready.ready.version,
                     )
                     ready.put_off(updates.ASK_AGAIN_SECONDS)
+                    if not self._ended:
+                        # Asked to stop, it did not; or it came up since the
+                        # update was chosen, and nobody was asked about it.
+                        self._show(UPDATE_OTHER_STAYS if stops_other else UPDATE_NOT_INSTALLED)
                     return
                 kept = True
-            self._hand_over(ready, kept)
+            if not self._hand_over(ready, kept) and not self._ended:
+                # The connection is back by now, where there was one.
+                self._show(UPDATE_NOT_INSTALLED)
 
     def _stops_unasked(self) -> bool:
         """Whether the daemon the program keeps may be stopped for a
@@ -1015,20 +1040,24 @@ class Tray:
             if not kept and model.other_connection(self.facts()):
                 # One that something else started came up meanwhile.
                 return
-            self._doing = Doing.UPDATING
+            with self._one_at_a_time:
+                self._doing = Doing.UPDATING
             self._hand_over(ready, kept)
 
-    def _hand_over(self, ready: Updates, kept: bool) -> None:
+    def _hand_over(self, ready: Updates, kept: bool) -> bool:
         """Hand the version to the updater and end, with the daemon
-        stopped. `kept` when there was a connection before: it is started
-        again where nothing was handed over."""
+        stopped: whether the updater took it. `kept` when there was a
+        connection before: it is started again where nothing was handed
+        over."""
         if self._ended:
-            return
+            return False
         if ready.put_in_place(self._arguments):
             self._leaving = True
             self.shell.quit()
-        elif kept:
+            return True
+        if kept:
             self.keeper.start()
+        return False
 
     def _stop_the_other(self, pid: int) -> bool:
         """Ask a daemon the program didn't start to stop, as its service
