@@ -25,7 +25,8 @@ OpenRouter lists one, otherwise the median endpoint across providers. The
 discounted or quantized provider, so it is only used offline
 (``--models-json``), when no endpoint list is fetched.
 
-Exits 1 when any listed model's display rate differs from the live price.
+Exits 1 when any model's display rate differs from the live price, or its
+endpoint list could not be fetched.
 """
 
 from __future__ import annotations
@@ -103,7 +104,7 @@ def catalog_models(path: Path) -> list[dict[str, Any]]:
 
 def _price(endpoint: dict[str, Any]) -> tuple[float, float]:
     pricing = endpoint.get("pricing") or {}
-    return float(pricing.get("prompt", 0)), float(pricing.get("completion", 0))
+    return float(pricing.get("prompt") or 0), float(pricing.get("completion") or 0)
 
 
 def reference_endpoint(
@@ -126,7 +127,7 @@ def reference_endpoint(
     if not standard:
         return None
     creator = slug.split("/", 1)[0]
-    own_tags = _FIRST_PARTY_TAGS.get(creator, (creator,))
+    own_tags = (creator, *_FIRST_PARTY_TAGS.get(creator, ()))
     first_party = [
         e for e in standard if (e.get("tag") or "").split("/", 1)[0] in own_tags
     ]
@@ -211,9 +212,6 @@ def compare(
                 if listed is None:
                     aliased = True
                     row["alias_of"] = data.get("id")
-            elif probe == "PROBE_ERROR" and listed is not None:
-                pricing = listed.get("pricing", {})
-                row["basis"] = "headline"
             else:
                 row["status"] = probe
         if pricing is None:
@@ -221,8 +219,8 @@ def compare(
             rows.append(row)
             continue
 
-        row["api_input_usd"] = float(pricing.get("prompt", 0)) * 1e6
-        row["api_output_usd"] = float(pricing.get("completion", 0)) * 1e6
+        row["api_input_usd"] = float(pricing.get("prompt") or 0) * 1e6
+        row["api_output_usd"] = float(pricing.get("completion") or 0) * 1e6
         row["want_input_credits"] = round(row["api_input_usd"] * CREDITS_PER_USD, 4)
         row["want_output_credits"] = round(row["api_output_usd"] * CREDITS_PER_USD, 4)
         if model["input_credits_per_1m"] is None:
@@ -257,6 +255,11 @@ def main() -> int:
     if args.models_json is not None:
         live_models = json.loads(args.models_json.read_text(encoding="utf-8"))["data"]
         rows = compare(args.catalog, live_models, fetch_endpoints=None)
+        print(
+            "Offline: comparing against /api/v1/models headline prices, not the "
+            "first-party or median endpoint the catalog rates track.\n",
+            file=sys.stderr,
+        )
     else:
         rows = compare(args.catalog, fetch_live_models())
     rows.sort(key=lambda r: (r["status"], r["slug"]))
@@ -290,13 +293,18 @@ def main() -> int:
         args.json_out.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
 
     drifted = [r for r in rows if r["status"].startswith("DRIFT")]
+    failed = [r for r in rows if r["status"] == "PROBE_ERROR"]
     if drifted:
         print(
             f"\n{len(drifted)} model(s) drifted from OpenRouter's live price.",
             file=sys.stderr,
         )
-        return 1
-    return 0
+    if failed:
+        print(
+            f"\n{len(failed)} model(s) could not be checked (endpoint fetch failed).",
+            file=sys.stderr,
+        )
+    return 1 if drifted or failed else 0
 
 
 if __name__ == "__main__":

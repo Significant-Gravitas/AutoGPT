@@ -58,6 +58,19 @@ def test_first_party_skips_flex_and_priority_tiers():
     assert _usd(chosen) == (4.0, 20.0)
 
 
+def test_a_tag_equal_to_the_slug_prefix_is_first_party_for_a_mapped_creator():
+    endpoints = [
+        _endpoint("deepinfra", 0.10, 0.30),
+        _endpoint("qwen", 0.40, 1.20),
+        _endpoint("together", 0.20, 0.60),
+    ]
+
+    basis, chosen = _reference("qwen/qwen-next", endpoints)
+
+    assert basis == "first-party"
+    assert _usd(chosen) == (0.4, 1.2)
+
+
 def test_without_first_party_the_median_provider_is_used():
     endpoints = [
         _endpoint("groq", 0.17, 0.36),
@@ -130,3 +143,22 @@ def test_offline_compare_uses_the_headline_price(tmp_path: Path):
 
     assert row["basis"] == "headline"
     assert row["status"] == "MATCH"
+
+
+def test_a_failed_endpoint_fetch_is_reported_not_priced(tmp_path: Path):
+    catalog = tmp_path / "catalog.py"
+    catalog.write_text(
+        "CatalogModel(slug='z-ai/glm-5', provider='open_router',\n"
+        "    cost=CatalogModelCost(input_credits_per_1m=150.0,\n"
+        "                          output_credits_per_1m=480.0))\n"
+    )
+    live_models = [
+        {"id": "z-ai/glm-5", "pricing": {"prompt": "5e-07", "completion": "2e-06"}},
+    ]
+
+    (row,) = compare(
+        catalog, live_models, fetch_endpoints=lambda slug: ("PROBE_ERROR", None)
+    )
+
+    assert row["status"] == "PROBE_ERROR"
+    assert row["want_input_credits"] is None
