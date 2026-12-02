@@ -1,5 +1,5 @@
 ---
-description: Create, read, update and delete Exa Websets webhooks that send events to any URL.
+description: Create, read, update and delete Exa Websets webhooks that send events to an HTTPS URL.
 layout:
   description:
     visible: false
@@ -7,7 +7,7 @@ layout:
 
 # Exa Websets Webhooks
 <!-- MANUAL: file_description -->
-Blocks for creating, reading, updating and deleting Exa Websets webhooks that send events to any URL.
+Blocks for creating, reading, updating and deleting Exa Websets webhooks that send events to an HTTPS URL.
 <!-- END MANUAL -->
 
 [Exa on AutoGPT](https://agpt.co/integrations/exa/)

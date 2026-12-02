@@ -1,5 +1,5 @@
 ---
-description: Pay an RMFG cart with the saved card to place a real production order, after a person approves it.
+description: Pay an RMFG cart with the saved card, which charges it and places a real production order.
 layout:
   description:
     visible: false
@@ -7,7 +7,7 @@ layout:
 
 # Rmfg Pay Cart
 <!-- MANUAL: file_description -->
-Block that pays an RMFG cart through the API. This charges a real card and starts production, so the platform marks it as a sensitive action that a person approves before it runs.
+Block that pays an RMFG cart through the API. This charges a real card and starts production, so the platform marks it as a sensitive action. When the run has sensitive-action safe mode on, a person approves it before it runs.
 <!-- END MANUAL -->
 
 [RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
