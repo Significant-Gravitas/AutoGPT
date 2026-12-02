@@ -26,17 +26,19 @@ export class FakeWebSocket {
     this.onopen?.();
   }
   pong() {
+    this.receive({ method: "heartbeat", data: "pong" });
+  }
+  /** A message from the server. */
+  receive(message: unknown) {
     this.onmessage?.(
-      new MessageEvent("message", {
-        data: JSON.stringify({ method: "heartbeat", data: "pong" }),
-      }),
+      new MessageEvent("message", { data: JSON.stringify(message) }),
     );
   }
   beginClose() {
     this.readyState = FakeWebSocket.CLOSING;
   }
-  serverClose(code: number) {
+  serverClose(code: number, reason = "") {
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code, reason: "", wasClean: code !== 1006 });
+    this.onclose?.({ code, reason, wasClean: code !== 1006 });
   }
 }

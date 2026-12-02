@@ -1,3 +1,5 @@
+import { track } from "@/lib/analytics/client";
+import { EVENTS } from "@/lib/analytics/rules";
 import {
   type Expert,
   type ExpertTemplate,
@@ -10,22 +12,27 @@ import { hireErrorMessage, withHiredExpert } from "./helpers";
 import {
   claimHire,
   hireStateFor,
+  hiresSince,
+  readHireState,
   recordHire,
   releaseHire,
   useHireStore,
 } from "./hireStore";
 
 interface Args {
+  /** Where the hire button was, for analytics. */
+  surface: "expert_page" | "marketplace_list";
   onHired: (expert: Expert, template: ExpertTemplate) => void;
   onError: (message: string, template: ExpertTemplate) => void;
 }
 
-export function useHireExpert({ onHired, onError }: Args) {
+export function useHireExpert({ surface, onHired, onError }: Args) {
   const store = hireStateFor(useHireStore(), sessionGeneration());
 
   async function hire(template: ExpertTemplate) {
     const generation = sessionGeneration();
     if (!claimHire(template.id, generation)) return;
+    track(EVENTS.hireStarted, { template_id: template.id, surface });
     try {
       const { expert } = await hireExpert(template.id);
       // Signed out meanwhile: the old account's expert stays out of the cache.
@@ -36,7 +43,12 @@ export function useHireExpert({ onHired, onError }: Args) {
       queryClient.setQueryData<Expert[]>(expertKeys.list, (old) =>
         old ? withHiredExpert(old, expert) : old,
       );
-      void queryClient.invalidateQueries({ queryKey: expertKeys.list });
+      // A list request that started before the hire mustn't be the load that
+      // decides it (`hiresSince`). Invalidating alone reuses a first load still
+      // in flight, so cancel whatever is running, then load afresh.
+      void queryClient
+        .cancelQueries({ queryKey: expertKeys.list })
+        .then(() => queryClient.invalidateQueries({ queryKey: expertKeys.list }));
       onHired(expert, template);
     } catch (caught) {
       // A refusal for an account already signed out must not end the next one.
@@ -55,10 +67,18 @@ export function useHireExpert({ onHired, onError }: Args) {
     return store.inFlight.has(templateID);
   }
 
-  /** The expert this sign-in just hired from the template, if any. */
+  /**
+   * The expert this sign-in just hired from the template, if any. Read when
+   * called, so the hire toast's Chat button sees the hire it announces.
+   */
   function justHired(templateID: string) {
-    return store.hired.get(templateID) ?? null;
+    return hireStateFor(readHireState(), sessionGeneration()).hired.get(templateID) ?? null;
   }
 
-  return { hire, isHiring, justHired };
+  /** Hires the team list, last loaded at `listUpdatedAt`, can't have yet. */
+  function newerHires(listUpdatedAt: number) {
+    return hiresSince(store, listUpdatedAt);
+  }
+
+  return { hire, isHiring, justHired, newerHires };
 }

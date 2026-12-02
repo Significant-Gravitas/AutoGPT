@@ -91,7 +91,7 @@ poetry run pytest path/to/test.py --snapshot-update
 - Use `AsyncMock` for async functions (`from unittest.mock import AsyncMock`)
 - Parametrize near-identical tests — five tests asserting the same fact with different inputs are one `@pytest.mark.parametrize` test; a copy-pasted stack of near-identical tests is a fixture
 - An absence test must be able to fail — before keeping a test that asserts something does *not* happen, make the mutation it's meant to catch and confirm the test goes red first; a test that can't fail has no power to catch a regression
-- Run `backend/util/architecture*_test.py` and `backend/blocks/test/test_block.py` for every backend change, whatever you touched — each architecture file sweeps whole packages and `test_block.py` is parametrized over every block, so no diff points at them. `architecture_test.py` rejects a new file outside a `lib`/`libs` directory that imports from `dataclasses` (this repo requires pydantic for structured data); `test_block.py` is the only suite that runs every block's `test_mock` lambdas (bar those in `SKIP_BLOCK_TESTS`), which live in the block definitions rather than in test files
+- Run `backend/util/architecture*_test.py` and `backend/blocks/test/test_block.py` for every backend change, whatever you touched — each architecture file sweeps whole packages and `test_block.py` is parametrized over every block, so no diff points at them. `architecture_test.py` rejects a new file outside a `lib`/`libs` directory that imports from `dataclasses` (this repo requires pydantic for structured data); `test_block.py` is the only suite that runs every block's `test_mock` lambdas (bar those in `SKIP_BLOCK_TESTS`), which live in the block definitions rather than in test files. A new rule that reads every file goes through `_iter_backend_py_files()` and `_parsed()` in `architecture_test.py`, which read and parse each file once per session for every rule, and never changes the tree it gets
 
 ### Tests That Don't Flake
 
@@ -182,7 +182,7 @@ When blocks need to work with files (images, videos, documents), use `store_medi
 
 | Format | Use When | Returns |
 |--------|----------|---------|
-| `"for_local_processing"` | Processing with local tools (ffmpeg, MoviePy, PIL) | Local file path (e.g., `"image.png"`) |
+| `"for_local_processing"` | Processing with local tools (ffmpeg, MoviePy, PIL) | Local file path, in a folder of its own (e.g., `"3f2a…/image.png"`) |
 | `"for_external_api"` | Sending content to external APIs (Replicate, OpenAI) | Data URI (e.g., `"data:image/png;base64,..."`) |
 | `"for_block_output"` | Returning output from your block | Smart: `workspace://` in CoPilot, data URI in graphs |
 
@@ -195,7 +195,7 @@ local_path = await store_media_file(
     execution_context=execution_context,
     return_format="for_local_processing",
 )
-# local_path = "video.mp4" - use with Path/ffmpeg/etc
+# local_path = "3f2a…/video.mp4" - resolve it with get_exec_file_path; the file keeps its own name
 
 # INPUT: Need to send to external API like Replicate
 image_b64 = await store_media_file(
