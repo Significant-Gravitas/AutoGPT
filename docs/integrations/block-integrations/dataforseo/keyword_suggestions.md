@@ -1,7 +1,13 @@
+---
+description: Get keyword suggestions with search volume and competition metrics from DataForSEO.
+---
+
 # Dataforseo Keyword Suggestions
 <!-- MANUAL: file_description -->
 Blocks for getting keyword suggestions with search volume and competition metrics from DataForSEO.
 <!-- END MANUAL -->
+
+[DataForSEO on AutoGPT](https://agpt.co/integrations/dataforseo/)
 
 ## Data For Seo Keyword Suggestions
 

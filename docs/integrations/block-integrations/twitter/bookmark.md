@@ -1,7 +1,13 @@
+---
+description: Bookmark tweets, remove bookmarks and retrieve your bookmarked tweets on Twitter/X.
+---
+
 # Twitter Bookmark
 <!-- MANUAL: file_description -->
 Blocks for managing Twitter/X bookmarks.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Bookmark Tweet
 

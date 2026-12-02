@@ -1,7 +1,13 @@
+---
+description: Send emails and track engagement metrics with HubSpot engagements.
+---
+
 # HubSpot Engagement
 <!-- MANUAL: file_description -->
 Blocks for managing HubSpot engagements like emails and tracking metrics.
 <!-- END MANUAL -->
+
+[HubSpot on AutoGPT](https://agpt.co/integrations/hubspot/)
 
 ## Hub Spot Engagement
 

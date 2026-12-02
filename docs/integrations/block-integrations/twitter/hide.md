@@ -1,7 +1,13 @@
+---
+description: Hide and unhide replies to tweets on Twitter/X.
+---
+
 # Twitter Hide
 <!-- MANUAL: file_description -->
 Blocks for hiding and unhiding tweet replies on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Hide Reply
 

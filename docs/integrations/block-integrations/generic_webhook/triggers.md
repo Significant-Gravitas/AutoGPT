@@ -1,7 +1,13 @@
+---
+description: Receive generic webhook payloads from external services and start a workflow with their contents.
+---
+
 # Generic Webhook Triggers
 <!-- MANUAL: file_description -->
 Blocks for receiving and processing generic webhook payloads from external services.
 <!-- END MANUAL -->
+
+[Webhooks on AutoGPT](https://agpt.co/integrations/webhooks/)
 
 ## Generic Webhook Trigger
 

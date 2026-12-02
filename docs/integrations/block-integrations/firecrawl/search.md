@@ -1,7 +1,13 @@
+---
+description: Search the web and extract content with Firecrawl.
+---
+
 # Firecrawl Search
 <!-- MANUAL: file_description -->
 Blocks for searching the web and extracting content using Firecrawl.
 <!-- END MANUAL -->
+
+[Firecrawl on AutoGPT](https://agpt.co/integrations/firecrawl/)
 
 ## Firecrawl Search
 

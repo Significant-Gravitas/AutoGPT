@@ -1,7 +1,13 @@
+---
+description: Ask several typed questions about one shared state in a single call with TypeSafe Jev.
+---
+
 # Typesafe Ask Many
 <!-- MANUAL: file_description -->
 Ask several typed questions about one shared state with TypeSafe Jev.
 <!-- END MANUAL -->
+
+[TypeSafe on AutoGPT](https://agpt.co/integrations/typesafe/)
 
 ## Jev Ask Many
 

@@ -1,7 +1,13 @@
+---
+description: Create, read, list, comment on, label and assign GitHub issues.
+---
+
 # GitHub Issues
 <!-- MANUAL: file_description -->
 Blocks for managing GitHub issues including creating, reading, listing, commenting, labeling, and assigning issues programmatically.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Add Label
 

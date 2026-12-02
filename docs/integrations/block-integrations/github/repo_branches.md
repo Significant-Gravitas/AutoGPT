@@ -1,7 +1,13 @@
+---
+description: Create, list, delete and compare branches in GitHub repositories.
+---
+
 # GitHub Repo Branches
 <!-- MANUAL: file_description -->
 Blocks for creating, listing, deleting, and comparing branches in GitHub repositories.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Compare Branches
 

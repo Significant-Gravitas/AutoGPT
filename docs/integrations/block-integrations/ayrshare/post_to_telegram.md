@@ -1,3 +1,7 @@
+---
+description: Post messages to Telegram channels through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To Telegram
 <!-- MANUAL: file_description -->
 Blocks for posting messages to Telegram channels using the Ayrshare social media management API.

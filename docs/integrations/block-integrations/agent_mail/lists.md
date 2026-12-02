@@ -1,7 +1,13 @@
+---
+description: Manage AgentMail allow and block lists, which control the email addresses and domains your agents can send to or receive from.
+---
+
 # Agent Mail Lists
 <!-- MANUAL: file_description -->
 Blocks for managing allow/block lists in AgentMail. Lists let you control which email addresses and domains your agents can send to or receive from, based on direction (send/receive) and type (allow/block).
 <!-- END MANUAL -->
+
+[AgentMail on AutoGPT](https://agpt.co/integrations/agentmail/)
 
 ## Agent Mail Create List Entry
 

@@ -1,7 +1,13 @@
+---
+description: Create and list Exa research tasks, which now run on Exa Agent because Exa retired its Research API.
+---
+
 # Exa Research
 <!-- MANUAL: file_description -->
 Blocks for creating and listing Exa research tasks, which now run on Exa Agent because Exa retired its Research API.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Create Research
 

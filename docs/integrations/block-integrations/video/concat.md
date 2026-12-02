@@ -1,3 +1,7 @@
+---
+description: Merge multiple video clips into one continuous video, with optional transitions between clips.
+---
+
 # Video Concat
 <!-- MANUAL: file_description -->
 This block merges multiple video clips into a single continuous video, with optional transitions between clips.

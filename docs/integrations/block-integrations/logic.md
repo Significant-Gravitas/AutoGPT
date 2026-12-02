@@ -1,3 +1,7 @@
+---
+description: AutoGPT blocks for conditional logic, comparisons, calculations, data sampling and control flow in workflows.
+---
+
 # Logic
 <!-- MANUAL: file_description -->
 Blocks for conditional logic, comparisons, calculations, data sampling, and control flow operations in workflows.

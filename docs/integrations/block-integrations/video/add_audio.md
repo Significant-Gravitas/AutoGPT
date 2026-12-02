@@ -1,3 +1,7 @@
+---
+description: Attach a separate audio track to a video file, replacing or combining it with the original audio.
+---
+
 # Video Add Audio
 <!-- MANUAL: file_description -->
 This block allows you to attach a separate audio track to a video file, replacing or combining with the original audio.

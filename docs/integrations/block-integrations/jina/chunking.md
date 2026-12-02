@@ -1,7 +1,13 @@
+---
+description: Split text into semantic chunks with Jina AI's segmentation service.
+---
+
 # Jina Chunking
 <!-- MANUAL: file_description -->
 Blocks for splitting text into semantic chunks using Jina AI.
 <!-- END MANUAL -->
+
+[Jina AI on AutoGPT](https://agpt.co/integrations/jina/)
 
 ## Jina Chunking
 

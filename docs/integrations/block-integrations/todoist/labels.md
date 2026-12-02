@@ -1,7 +1,13 @@
+---
+description: Create, list, update and delete Todoist personal labels, and list, rename or remove shared labels.
+---
+
 # Todoist Labels
 <!-- MANUAL: file_description -->
 Blocks for creating and managing labels in Todoist.
 <!-- END MANUAL -->
+
+[Todoist on AutoGPT](https://agpt.co/integrations/todoist/)
 
 ## Todoist Create Label
 

@@ -1,7 +1,13 @@
+---
+description: Create, update and retrieve company records in the HubSpot CRM.
+---
+
 # HubSpot Company
 <!-- MANUAL: file_description -->
 Blocks for managing HubSpot company records in the CRM.
 <!-- END MANUAL -->
+
+[HubSpot on AutoGPT](https://agpt.co/integrations/hubspot/)
 
 ## Hub Spot Company
 

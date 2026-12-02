@@ -1,7 +1,13 @@
+---
+description: Fetch LinkedIn profile data and pictures, and look up LinkedIn profiles by person or by company role, with the Enrichlayer API.
+---
+
 # Enrichlayer LinkedIn
 <!-- MANUAL: file_description -->
 Blocks for enriching LinkedIn profile data and looking up profiles using the Enrichlayer API.
 <!-- END MANUAL -->
+
+[Enrich Layer on AutoGPT](https://agpt.co/integrations/enrich-layer/)
 
 ## Get Linkedin Profile
 

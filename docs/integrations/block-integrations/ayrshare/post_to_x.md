@@ -1,7 +1,13 @@
+---
+description: Post tweets and threads to X (Twitter) through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To X
 <!-- MANUAL: file_description -->
 Blocks for posting tweets and threads to X (Twitter) using the Ayrshare social media management API.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Post To X
 

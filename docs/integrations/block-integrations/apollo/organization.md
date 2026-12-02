@@ -1,7 +1,13 @@
+---
+description: Search Apollo's B2B database for organizations and retrieve their data.
+---
+
 # Apollo Organization
 <!-- MANUAL: file_description -->
 Blocks for searching and retrieving organization data from Apollo's B2B database.
 <!-- END MANUAL -->
+
+[Apollo.io on AutoGPT](https://agpt.co/integrations/apollo/)
 
 ## Search Organizations
 

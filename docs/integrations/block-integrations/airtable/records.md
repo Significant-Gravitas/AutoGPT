@@ -1,7 +1,13 @@
+---
+description: Create, read, update and delete records in Airtable tables.
+---
+
 # Airtable Records
 <!-- MANUAL: file_description -->
 Blocks for creating, reading, updating, and deleting records in Airtable tables.
 <!-- END MANUAL -->
+
+[Airtable on AutoGPT](https://agpt.co/integrations/airtable/)
 
 ## Airtable Create Records
 

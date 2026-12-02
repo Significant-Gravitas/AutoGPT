@@ -1,7 +1,13 @@
+---
+description: Create Linear issues, search for issues, and get a project's issues filtered by status and assignee.
+---
+
 # Linear Issues
 <!-- MANUAL: file_description -->
 Blocks for creating and managing Linear issues.
 <!-- END MANUAL -->
+
+[Linear on AutoGPT](https://agpt.co/integrations/linear/)
 
 ## Linear Create Issue
 

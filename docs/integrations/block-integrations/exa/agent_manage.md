@@ -1,7 +1,13 @@
+---
+description: List, cancel, stop and delete Exa Agent runs, and read their stored events.
+---
+
 # Exa Agent Manage
 <!-- MANUAL: file_description -->
 Blocks for listing, cancelling, stopping and deleting Exa Agent runs and reading their stored events.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Cancel Agent Run
 

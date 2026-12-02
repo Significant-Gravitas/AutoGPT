@@ -1,7 +1,13 @@
+---
+description: List commit history and create multi-file commits in GitHub repositories.
+---
+
 # GitHub Commits
 <!-- MANUAL: file_description -->
 Blocks for listing commit history and creating multi-file commits in GitHub repositories.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github List Commits
 

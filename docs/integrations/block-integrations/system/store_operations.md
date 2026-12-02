@@ -1,3 +1,7 @@
+---
+description: Search the AutoGPT store for agents and get an agent's details.
+---
+
 # System Store Operations
 <!-- MANUAL: file_description -->
 Blocks for browsing and retrieving agent details from the AutoGPT store.

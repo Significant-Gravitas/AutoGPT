@@ -1,7 +1,13 @@
+---
+description: Start a workflow on Stripe subscription events, such as a new, upgraded or cancelled subscription, delivered by Stripe webhooks.
+---
+
 # Stripe Triggers
 <!-- MANUAL: file_description -->
 Blocks that trigger on subscription lifecycle events delivered by Stripe webhooks.
 <!-- END MANUAL -->
+
+[Stripe on AutoGPT](https://agpt.co/integrations/stripe/)
 
 ## Stripe Subscription Trigger
 

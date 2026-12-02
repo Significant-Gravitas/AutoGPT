@@ -1,7 +1,13 @@
+---
+description: Map a website's structure and discover all of its links with Firecrawl.
+---
+
 # Firecrawl Map
 <!-- MANUAL: file_description -->
 Blocks for mapping website structure and discovering all links using Firecrawl.
 <!-- END MANUAL -->
+
+[Firecrawl on AutoGPT](https://agpt.co/integrations/firecrawl/)
 
 ## Firecrawl Map Website
 

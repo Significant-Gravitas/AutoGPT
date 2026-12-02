@@ -1,7 +1,13 @@
+---
+description: Post to an Instagram Business or Creator account through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To Instagram
 <!-- MANUAL: file_description -->
 Blocks for posting content to Instagram using the Ayrshare social media management API.
 <!-- END MANUAL -->
+
+[Instagram on AutoGPT](https://agpt.co/integrations/instagram/)
 
 ## Post To Instagram
 

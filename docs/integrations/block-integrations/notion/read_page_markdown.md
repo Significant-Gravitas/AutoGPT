@@ -1,7 +1,13 @@
+---
+description: Read a Notion page and convert it to Markdown, keeping its headings, lists, links and rich text formatting.
+---
+
 # Notion Read Page Markdown
 <!-- MANUAL: file_description -->
 Blocks for reading Notion pages and converting them to Markdown format.
 <!-- END MANUAL -->
+
+[Notion on AutoGPT](https://agpt.co/integrations/notion/)
 
 ## Notion Read Page Markdown
 

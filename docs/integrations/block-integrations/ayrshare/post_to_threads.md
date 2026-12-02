@@ -1,3 +1,7 @@
+---
+description: Post content to Threads through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To Threads
 <!-- MANUAL: file_description -->
 Blocks for posting content to Threads using the Ayrshare social media management API.

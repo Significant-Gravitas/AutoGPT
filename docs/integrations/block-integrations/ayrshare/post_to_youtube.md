@@ -1,7 +1,13 @@
+---
+description: Upload videos to YouTube through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To YouTube
 <!-- MANUAL: file_description -->
 Blocks for uploading videos to YouTube using the Ayrshare social media management API.
 <!-- END MANUAL -->
+
+[YouTube on AutoGPT](https://agpt.co/integrations/youtube/)
 
 ## Post To YouTube
 

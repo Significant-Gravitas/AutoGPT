@@ -1,7 +1,13 @@
+---
+description: Upload a STEP file to RMFG for analysis, which splits an assembly into unique parts and detects bends, holes and the suggested process.
+---
+
 # Rmfg Designs
 <!-- MANUAL: file_description -->
 Blocks that upload a STEP file to RMFG for analysis and read the resulting design. Analysis is the first step of every quote: it splits an assembly into unique parts and detects bends, holes and the suggested manufacturing process.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Analyze Design
 

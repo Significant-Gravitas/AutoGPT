@@ -1,7 +1,13 @@
+---
+description: Generate AI videos with FAL.ai models.
+---
+
 # Fal AI Video Generator
 <!-- MANUAL: file_description -->
 Blocks for generating AI videos using FAL.ai models.
 <!-- END MANUAL -->
+
+[fal on AutoGPT](https://agpt.co/integrations/fal/)
 
 ## AI Video Generator
 

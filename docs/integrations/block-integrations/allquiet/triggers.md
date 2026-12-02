@@ -1,7 +1,13 @@
+---
+description: Start a workflow whenever All Quiet posts an incident to its webhook.
+---
+
 # All Quiet Triggers
 <!-- MANUAL: file_description -->
 A webhook trigger that starts a graph when All Quiet posts an incident to it, so agents can react to incidents rather than only create them.
 <!-- END MANUAL -->
+
+[All Quiet on AutoGPT](https://agpt.co/integrations/allquiet/)
 
 ## AllQuiet Incident Trigger
 

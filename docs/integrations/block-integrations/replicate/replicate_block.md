@@ -1,7 +1,13 @@
+---
+description: Run any AI model hosted on the Replicate platform.
+---
+
 # Replicate Replicate Block
 <!-- MANUAL: file_description -->
 Blocks for running any AI model hosted on the Replicate platform.
 <!-- END MANUAL -->
+
+[Replicate on AutoGPT](https://agpt.co/integrations/replicate/)
 
 ## Replicate Model
 

@@ -1,3 +1,7 @@
+---
+description: Send yourself an email from the AutoGPT platform, with no email account of your own to connect.
+---
+
 # Communication
 <!-- MANUAL: file_description -->
 Blocks that send messages from the platform itself, with no account of your own to connect.

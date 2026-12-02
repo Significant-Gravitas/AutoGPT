@@ -1,7 +1,13 @@
+---
+description: Post videos and image slideshows to TikTok through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To TikTok
 <!-- MANUAL: file_description -->
 Blocks for posting videos and image slideshows to TikTok using the Ayrshare social media management API.
 <!-- END MANUAL -->
+
+[TikTok on AutoGPT](https://agpt.co/integrations/tiktok/)
 
 ## Post To TikTok
 

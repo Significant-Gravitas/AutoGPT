@@ -1,7 +1,13 @@
+---
+description: Choose among explicitly described options with TypeSafe Jev, describing what qualifies for each option in plain language.
+---
+
 # Typesafe Choice
 <!-- MANUAL: file_description -->
 Choose among explicitly described options using TypeSafe Jev.
 <!-- END MANUAL -->
+
+[TypeSafe on AutoGPT](https://agpt.co/integrations/typesafe/)
 
 ## Jev Choice
 

@@ -1,7 +1,13 @@
+---
+description: List All Quiet teams and their IDs, which the incident and on-call blocks take as inputs.
+---
+
 # All Quiet Teams
 <!-- MANUAL: file_description -->
 A block for listing All Quiet teams. Mainly used to resolve the team IDs that the incident and on-call blocks accept as inputs.
 <!-- END MANUAL -->
+
+[All Quiet on AutoGPT](https://agpt.co/integrations/allquiet/)
 
 ## AllQuiet List Teams
 

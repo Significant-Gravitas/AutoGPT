@@ -1,7 +1,13 @@
+---
+description: Pick the best of several candidates and rank the alternatives by TypeSafe Jev's returned probabilities.
+---
+
 # Typesafe Pick Best
 <!-- MANUAL: file_description -->
 Select an original candidate and rank alternatives using Jev's returned probabilities.
 <!-- END MANUAL -->
+
+[TypeSafe on AutoGPT](https://agpt.co/integrations/typesafe/)
 
 ## Jev Pick Best
 

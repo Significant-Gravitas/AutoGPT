@@ -1,7 +1,13 @@
+---
+description: Retrieve tweets from a Twitter/X list.
+---
+
 # Twitter List Tweets Lookup
 <!-- MANUAL: file_description -->
 Blocks for retrieving tweets from Twitter/X lists.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get List Tweets
 

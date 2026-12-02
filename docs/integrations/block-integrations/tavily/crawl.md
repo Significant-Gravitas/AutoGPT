@@ -1,7 +1,13 @@
+---
+description: Crawl a website with Tavily, following links from the root URL and extracting page content.
+---
+
 # Tavily Crawl
 <!-- MANUAL: file_description -->
 Blocks for crawling a website and extracting page content with Tavily.
 <!-- END MANUAL -->
+
+[Tavily on AutoGPT](https://agpt.co/integrations/tavily/)
 
 ## Tavily Crawl
 

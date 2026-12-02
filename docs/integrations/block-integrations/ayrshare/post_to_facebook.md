@@ -1,3 +1,7 @@
+---
+description: Post content to Facebook Pages through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To Facebook
 <!-- MANUAL: file_description -->
 Blocks for posting content to Facebook Pages using the Ayrshare social media management API.

@@ -1,7 +1,13 @@
+---
+description: Check whether a statement is factual with Jina AI's Grounding API.
+---
+
 # Jina Fact Checker
 <!-- MANUAL: file_description -->
 Blocks for verifying statement factuality using Jina AI's Grounding API.
 <!-- END MANUAL -->
+
+[Jina AI on AutoGPT](https://agpt.co/integrations/jina/)
 
 ## Fact Checker
 

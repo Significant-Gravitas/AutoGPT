@@ -1,3 +1,7 @@
+---
+description: Post video content to Snapchat through the Ayrshare social media management API.
+---
+
 # Ayrshare Post To Snapchat
 <!-- MANUAL: file_description -->
 Blocks for posting video content to Snapchat using the Ayrshare social media management API.

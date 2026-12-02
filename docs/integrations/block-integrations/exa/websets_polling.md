@@ -1,7 +1,13 @@
+---
+description: Wait for an Exa Webset, webset search or enrichment to complete, with progress tracking.
+---
+
 # Exa Websets Polling
 <!-- MANUAL: file_description -->
 Blocks for polling and waiting on Exa webset operations to complete.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Wait For Enrichment
 

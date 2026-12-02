@@ -1,7 +1,13 @@
+---
+description: Get, list, summarize and delete the items in an Exa Webset, including only the items added since a cursor.
+---
+
 # Exa Websets Items
 <!-- MANUAL: file_description -->
 Blocks for retrieving and managing items within Exa websets.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Bulk Webset Items
 

@@ -1,7 +1,13 @@
+---
+description: Create GitHub commit statuses for CI/CD integration.
+---
+
 # GitHub Statuses
 <!-- MANUAL: file_description -->
 Blocks for creating and managing GitHub commit statuses for CI/CD integration.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Create Status
 

@@ -1,7 +1,13 @@
+---
+description: Start a workflow from a Compass AI transcription event and get the contents of the transcription.
+---
+
 # Compass Triggers
 <!-- MANUAL: file_description -->
 Blocks for triggering workflows from Compass AI transcription events.
 <!-- END MANUAL -->
+
+[Compass on AutoGPT](https://agpt.co/integrations/compass/)
 
 ## Compass AI Trigger
 

@@ -1,7 +1,13 @@
+---
+description: Get information about the currently signed-in Discord user with Discord OAuth2 credentials.
+---
+
 # Discord OAuth Blocks
 <!-- MANUAL: file_description -->
 Blocks for Discord OAuth2 authentication and retrieving user information.
 <!-- END MANUAL -->
+
+[Discord on AutoGPT](https://agpt.co/integrations/discord/)
 
 ## Discord Get Current User
 

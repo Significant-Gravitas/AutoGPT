@@ -1,7 +1,13 @@
+---
+description: Track paid RMFG orders through production and shipping.
+---
+
 # Rmfg Orders
 <!-- MANUAL: file_description -->
 Blocks that track paid RMFG orders through production and shipping.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Get Order
 

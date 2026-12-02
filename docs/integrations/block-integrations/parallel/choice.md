@@ -1,7 +1,13 @@
+---
+description: Pick one of several options using current web evidence from Parallel's Decisions API, with a probability for each option.
+---
+
 # Parallel Choice
 <!-- MANUAL: file_description -->
 Answers typed questions about anything on the web using Parallel's Decisions API, with the web sources it used. Needs a Parallel API key from platform.parallel.ai (`PARALLEL_API_KEY`). Parallel charges $0.001 per request, however many questions it carries.
 <!-- END MANUAL -->
+
+[Parallel on AutoGPT](https://agpt.co/integrations/parallel/)
 
 ## Parallel Choice Decision
 

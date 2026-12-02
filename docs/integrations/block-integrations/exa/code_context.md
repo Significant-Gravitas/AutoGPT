@@ -1,7 +1,13 @@
+---
+description: Search code repositories and documentation with Exa's code context API, which Exa no longer documents.
+---
+
 # Exa Code Context
 <!-- MANUAL: file_description -->
 Blocks for searching code repositories and documentation using Exa's code context API.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Code Context
 

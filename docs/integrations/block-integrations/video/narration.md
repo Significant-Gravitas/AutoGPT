@@ -1,7 +1,13 @@
+---
+description: Generate AI voiceover narration with ElevenLabs and add it to a video, with audio mixing options.
+---
+
 # Video Narration
 <!-- MANUAL: file_description -->
 This block generates AI voiceover narration using ElevenLabs and adds it to a video, with flexible audio mixing options.
 <!-- END MANUAL -->
+
+[ElevenLabs on AutoGPT](https://agpt.co/integrations/elevenlabs/)
 
 ## Video Narration
 

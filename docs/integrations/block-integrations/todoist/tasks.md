@@ -1,7 +1,13 @@
+---
+description: Create, get, update, close, reopen and delete tasks in Todoist.
+---
+
 # Todoist Tasks
 <!-- MANUAL: file_description -->
 Blocks for creating, updating, and managing tasks in Todoist.
 <!-- END MANUAL -->
+
+[Todoist on AutoGPT](https://agpt.co/integrations/todoist/)
 
 ## Todoist Close Task
 

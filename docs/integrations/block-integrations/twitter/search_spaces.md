@@ -1,7 +1,13 @@
+---
+description: Search Twitter/X Spaces, live audio conversations, by search terms.
+---
+
 # Twitter Search Spaces
 <!-- MANUAL: file_description -->
 Blocks for searching Twitter/X Spaces live audio conversations.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Search Spaces
 

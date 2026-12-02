@@ -1,7 +1,13 @@
+---
+description: Start a workflow when Exa reports a Websets event, such as a new item, a finished search or a completed export.
+---
+
 # Exa Webhook Blocks
 <!-- MANUAL: file_description -->
 Blocks for receiving webhook notifications from Exa webset events.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Webset Webhook
 

@@ -1,7 +1,13 @@
+---
+description: Get information about a Twitter/X list, or all the lists a user owns.
+---
+
 # Twitter List Lookup
 <!-- MANUAL: file_description -->
 Blocks for retrieving information about Twitter/X lists.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get List
 

@@ -1,7 +1,13 @@
+---
+description: Check your team's Exa Websets concurrency usage and limits before launching large websets.
+---
+
 # Exa Websets Team
 <!-- MANUAL: file_description -->
 Blocks for checking your team's Exa Websets capacity.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Get Websets Team Info
 

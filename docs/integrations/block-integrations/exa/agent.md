@@ -1,7 +1,13 @@
+---
+description: Run Exa Agent, Exa's asynchronous research agent, to research questions, build lists and enrich records with cited answers.
+---
+
 # Exa Agent
 <!-- MANUAL: file_description -->
 Blocks for running Exa Agent, Exa's asynchronous research agent, to research questions, build lists and enrich records with cited answers.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Agent Run
 

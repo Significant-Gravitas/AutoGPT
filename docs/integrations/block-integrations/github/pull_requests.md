@@ -1,7 +1,13 @@
+---
+description: Create, read, list and merge GitHub pull requests, and assign or unassign their reviewers.
+---
+
 # GitHub Pull Requests
 <!-- MANUAL: file_description -->
 Blocks for managing GitHub pull requests including creating, reading, listing PRs, and assigning or unassigning reviewers.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Assign PR Reviewer
 

@@ -1,7 +1,13 @@
+---
+description: Read, send and manage emails in Gmail, including drafts, replies, forwards, threads and labels.
+---
+
 # Google Gmail
 <!-- MANUAL: file_description -->
 Blocks for reading, sending, and managing emails in Gmail.
 <!-- END MANUAL -->
+
+[Gmail on AutoGPT](https://agpt.co/integrations/gmail/)
 
 ## Gmail Add Label
 

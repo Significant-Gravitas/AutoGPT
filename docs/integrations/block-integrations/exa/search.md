@@ -1,7 +1,13 @@
+---
+description: Search the web with Exa's search API, from quick lookups to deep research with structured answers.
+---
+
 # Exa Search
 <!-- MANUAL: file_description -->
 Blocks for searching the web with Exa's search API, from quick lookups to deep research with structured answers.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Search
 

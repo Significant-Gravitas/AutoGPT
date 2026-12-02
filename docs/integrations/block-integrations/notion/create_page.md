@@ -1,7 +1,13 @@
+---
+description: Create a new Notion page under a parent page or database, with Markdown content.
+---
+
 # Notion Create Page
 <!-- MANUAL: file_description -->
 Blocks for creating new pages in Notion workspaces and databases.
 <!-- END MANUAL -->
+
+[Notion on AutoGPT](https://agpt.co/integrations/notion/)
 
 ## Notion Create Page
 

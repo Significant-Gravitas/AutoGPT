@@ -1,7 +1,13 @@
+---
+description: Create SmartLead email outreach campaigns, save their sequences and add leads to them.
+---
+
 # Smartlead Campaign
 <!-- MANUAL: file_description -->
 Blocks for managing email outreach campaigns in SmartLead.
 <!-- END MANUAL -->
+
+[Smartlead on AutoGPT](https://agpt.co/integrations/smartlead/)
 
 ## Add Lead To Campaign
 

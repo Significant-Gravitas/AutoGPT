@@ -1,7 +1,13 @@
+---
+description: List your Exa Websets webhooks and their delivery attempts, with status codes and responses, to debug failed deliveries.
+---
+
 # Exa Websets Webhook Attempts
 <!-- MANUAL: file_description -->
 Blocks for listing Exa Websets webhooks and their delivery attempts.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa List Webset Webhook Attempts
 

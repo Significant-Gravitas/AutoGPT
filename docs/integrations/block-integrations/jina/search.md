@@ -1,7 +1,13 @@
+---
+description: Search the web and extract the content of a web page with Jina AI.
+---
+
 # Jina Search
 <!-- MANUAL: file_description -->
 Blocks for extracting website content and performing web searches using Jina AI.
 <!-- END MANUAL -->
+
+[Jina AI on AutoGPT](https://agpt.co/integrations/jina/)
 
 ## Extract Website Content
 

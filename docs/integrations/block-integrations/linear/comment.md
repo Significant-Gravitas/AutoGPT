@@ -1,7 +1,13 @@
+---
+description: Create comments on Linear issues.
+---
+
 # Linear Comment
 <!-- MANUAL: file_description -->
 Blocks for creating and managing comments on Linear issues.
 <!-- END MANUAL -->
+
+[Linear on AutoGPT](https://agpt.co/integrations/linear/)
 
 ## Linear Create Comment
 

@@ -1,7 +1,13 @@
+---
+description: Get Hacker News's live story lists, including the front page, new, best, Ask HN, Show HN and jobs.
+---
+
 # Hacker News Stories
 <!-- MANUAL: file_description -->
 Get Hacker News's live story lists: the front page, new, best, Ask HN, Show HN and jobs. The block calls Hacker News's official API (hacker-news.firebaseio.com), which needs no account or API key and publishes no rate limit.
 <!-- END MANUAL -->
+
+[Hacker News on AutoGPT](https://agpt.co/integrations/hacker-news/)
 
 ## Hacker News Get Stories
 

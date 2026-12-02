@@ -1,7 +1,13 @@
+---
+description: Search your Notion workspace for pages and databases by text query.
+---
+
 # Notion Search
 <!-- MANUAL: file_description -->
 Blocks for searching pages and databases in a Notion workspace.
 <!-- END MANUAL -->
+
+[Notion on AutoGPT](https://agpt.co/integrations/notion/)
 
 ## Notion Search
 

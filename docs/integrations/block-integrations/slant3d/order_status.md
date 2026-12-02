@@ -1,7 +1,13 @@
+---
+description: Process, list, track and cancel Slant3D 3D-printing orders.
+---
+
 # Slant3D Order Status
 <!-- MANUAL: file_description -->
 Blocks for processing, listing, tracking, and cancelling Slant3D orders.
 <!-- END MANUAL -->
+
+[Slant 3D on AutoGPT](https://agpt.co/integrations/slant3d/)
 
 ## Slant3D Cancel Order
 

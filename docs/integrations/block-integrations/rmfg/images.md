@@ -1,7 +1,13 @@
+---
+description: Download RMFG's rendered pictures of a design or part, with holes and bends labelled, as a platform media file.
+---
+
 # Rmfg Images
 <!-- MANUAL: file_description -->
 Block that downloads RMFG's rendered pictures. The API's image links need the account's credentials, so a bare URL is useless downstream; this block fetches the PNG and hands it on as a platform media file.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Get Image
 

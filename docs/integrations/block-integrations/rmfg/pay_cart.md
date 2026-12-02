@@ -1,7 +1,13 @@
+---
+description: Pay an RMFG cart with the saved card to place a real production order, after a person approves it.
+---
+
 # Rmfg Pay Cart
 <!-- MANUAL: file_description -->
 Block that pays an RMFG cart through the API. This charges a real card and starts production, so the platform marks it as a sensitive action that a person approves before it runs.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Pay Cart
 

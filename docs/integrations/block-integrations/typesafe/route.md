@@ -1,7 +1,13 @@
+---
+description: Route unchanged data to one of five fixed output pins using a TypeSafe Jev choice.
+---
+
 # Typesafe Route
 <!-- MANUAL: file_description -->
 Route unchanged data to one of five fixed output pins using a Jev choice.
 <!-- END MANUAL -->
+
+[TypeSafe on AutoGPT](https://agpt.co/integrations/typesafe/)
 
 ## Jev Route
 
