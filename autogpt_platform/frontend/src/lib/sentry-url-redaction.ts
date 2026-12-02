@@ -25,7 +25,8 @@ export function redactURLsInText(text: string): string {
 /**
  * An event carries its page as `request.url`, the page before it as Referer,
  * and earlier pages and calls in breadcrumbs and spans. A server error also
- * names the request's path and query in its `nextjs` context.
+ * names the request's path and query in its `nextjs` context, and any context
+ * can hold a URL or path in one of its values.
  */
 export function redactEventURLs<T extends Event>(event: T): T {
   redactRequestURLs(event.request);
@@ -38,8 +39,29 @@ export function redactEventURLs<T extends Event>(event: T): T {
   if (typeof nextjs?.request_path === "string") {
     nextjs.request_path = redactURL(nextjs.request_path);
   }
+  // Any other context can name a page or a call too: the request logger's
+  // `request_failure.path`, an error's own fields.
+  for (const context of Object.values(event.contexts ?? {})) {
+    if (context) redactURLsInValues(context);
+  }
   event.spans?.forEach(redactSpanURLs);
   return event;
+}
+
+const MAX_CONTEXT_DEPTH = 8;
+
+function redactURLsInValues(values: Record<string, unknown>, depth = 0) {
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value === "string") {
+      values[name] = redactURLsInText(value);
+    } else if (
+      typeof value === "object" &&
+      value !== null &&
+      depth < MAX_CONTEXT_DEPTH
+    ) {
+      redactURLsInValues(value as Record<string, unknown>, depth + 1);
+    }
+  }
 }
 
 export function redactSpanURLs<T extends SentrySpan>(span: T): T {

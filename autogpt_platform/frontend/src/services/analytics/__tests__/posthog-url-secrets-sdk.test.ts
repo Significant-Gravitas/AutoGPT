@@ -211,3 +211,70 @@ test("posthog-js sends the landing a visitor's earlier visit kept masked, before
   );
   expect(pathsHolding(sent, TOKEN)).toEqual([]);
 });
+
+const SHARE_TOKEN = "5a7e0c1d-9b2f-4e8a-a6d3-0f1e2d3c4b5a";
+
+// posthog-js sends a page leave with sendBeacon as the page unloads.
+function recordBeacons(sent: Sent[]) {
+  vi.spyOn(navigator, "sendBeacon").mockImplementation((target, data) => {
+    const url = new URL(String(target));
+    const body = data instanceof Blob ? data.arrayBuffer() : null;
+    void body?.then((bytes) =>
+      sent.push({
+        path: url.pathname,
+        body: decode(url, new Uint8Array(bytes)),
+      }),
+    );
+    return true;
+  });
+}
+
+test.each([
+  ["a shared chat", "/share/chat/"],
+  ["a shared run", "/share/"],
+  ["a setup link", "/link/"],
+])(
+  "posthog-js sends %s's token in no page view, page leave or flag request",
+  async (_, route) => {
+    const sent = recordRequestsTo(HOST);
+    recordBeacons(sent);
+    const origin = window.location.origin;
+    visit(`${route}${SHARE_TOKEN}`, `${origin}${route}${SHARE_TOKEN}`);
+    // Not "memory": posthog-js shares that store between its clients, so it
+    // would still hold the referrer an earlier test stored.
+    const client = startPostHog({
+      persistence: "localStorage",
+      capture_pageleave: true,
+    });
+
+    // As the app's page view tracker sends it.
+    client.capture("$pageview", { $current_url: window.location.href });
+    // An earlier test's client still answers the unload below.
+    const ownEvents = () =>
+      eventsIn(sent).filter(
+        (event) => event.properties.distinct_id === client.get_distinct_id(),
+      );
+    const sentEvents = () => ownEvents().map((event) => event.event);
+    await vi.waitFor(
+      () => {
+        expect(sentEvents()).toContain("$pageview");
+        expect(flagRequestsIn(sent)).not.toEqual([]);
+      },
+      { timeout: 10_000 },
+    );
+    window.dispatchEvent(new Event("unload"));
+    await vi.waitFor(() => expect(sentEvents()).toContain("$pageleave"), {
+      timeout: 10_000,
+    });
+
+    const masked = `${origin}${route}${REDACTED}`;
+    for (const event of ownEvents()) {
+      expect(event.properties).toMatchObject({
+        $current_url: masked,
+        $pathname: `${route}${REDACTED}`,
+        $referrer: masked,
+      });
+    }
+    expect(pathsHolding(sent, SHARE_TOKEN)).toEqual([]);
+  },
+);
