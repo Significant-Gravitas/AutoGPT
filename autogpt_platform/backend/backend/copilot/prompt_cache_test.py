@@ -1197,14 +1197,18 @@ class TestPromptRevalidation:
         real_fetch = service.fetch_prompt
         monkeypatch.setattr(service, "fetch_prompt", stuck_fetch)
         first = asyncio.create_task(_served())
-        await asyncio.wait_for(started.wait(), timeout=5)
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        monkeypatch.setattr(service, "fetch_prompt", real_fetch)
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            monkeypatch.setattr(service, "fetch_prompt", real_fetch)
 
-        assert await _served() == "v36 prompt"
-        assert prompt_server.fetches == 1
+            assert await _served() == "v36 prompt"
+            assert prompt_server.fetches == 1
+        finally:
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
 
     @pytest.mark.asyncio
     async def test_the_turns_after_a_revalidation_cost_nothing(
