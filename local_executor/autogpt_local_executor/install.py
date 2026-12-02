@@ -38,6 +38,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
+from xml.sax.saxutils import unescape as _xml_unescape
 
 from . import packaged, platform_info
 from .fsops import temporary_sibling
@@ -358,6 +359,74 @@ def write_windows_task_xml(
     return _write_atomic(
         target, render_template("taskscheduler.xml.template", ctx), encoding="utf-16"
     )
+
+
+# ── What an installed entry starts ───────────────────────────────────────────
+
+
+def split_command_line(line: str) -> list[str]:
+    """The arguments in a Windows command line, by the rules
+    `subprocess.list2cmdline` writes them with (the C runtime's): a quote
+    opens and closes an argument that has spaces, 2n backslashes before a
+    quote are n backslashes, and 2n+1 are n and the quote itself."""
+    arguments: list[str] = []
+    current: list[str] = []
+    quoted = started = False
+    backslashes = 0
+    for character in line:
+        if character == "\\":
+            backslashes += 1
+            started = True
+            continue
+        if character == '"':
+            current.append("\\" * (backslashes // 2))
+            if backslashes % 2:
+                current.append('"')
+            else:
+                quoted = not quoted
+            backslashes = 0
+            started = True
+            continue
+        current.append("\\" * backslashes)
+        backslashes = 0
+        if character in " \t" and not quoted:
+            if started:
+                arguments.append("".join(current))
+            current, started = [], False
+            continue
+        current.append(character)
+        started = True
+    current.append("\\" * backslashes)
+    if started:
+        arguments.append("".join(current))
+    return arguments
+
+
+def autostart_arguments(
+    *, home: Path | None = None, platform_name: str | None = None
+) -> list[str] | None:
+    """What the installed autostart entry starts the shim with, after the
+    program itself: the options `install` was given, then `start`. They
+    say which AutoGPT the service connects this computer to. None where no
+    entry is installed.
+
+    ValueError where the entry's command can't be read: a file changed by
+    hand, or an OS whose entry is not read here yet (only Windows has a
+    program that asks)."""
+    plat = platform_name or _current_platform_for_install()
+    target = target_path_for(plat, home)
+    if not target.is_file():
+        return None
+    if plat != "windows":
+        raise ValueError(f"the autostart entry's command is not read on {plat}")
+    try:
+        entry = target.read_bytes().decode("utf-16")
+    except UnicodeError as exc:
+        raise ValueError(f"{target} is not the task's file as `install` writes it") from exc
+    found = re.findall(r"<Arguments>(.*?)</Arguments>", entry, flags=re.DOTALL)
+    if len(found) != 1:
+        raise ValueError(f"{target} names no command, or more than one")
+    return split_command_line(_xml_unescape(found[0]))
 
 
 # ── Status / uninstall helpers ───────────────────────────────────────────────

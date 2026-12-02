@@ -236,6 +236,7 @@ class Tray:
         logs: Path,
         popen: Callable[..., Any] = subprocess.Popen,
         remove_service: Callable[[], install.Uninstalled] = install.uninstall_autostart,
+        service_arguments: Callable[[], Sequence[str] | None] = install.autostart_arguments,
         clock: Callable[[], float] = time.time,
         computer_use_required: bool = False,
     ) -> None:
@@ -245,6 +246,7 @@ class Tray:
         self._arguments = list(arguments)
         self._popen = popen
         self._remove_service = remove_service
+        self._service_arguments = service_arguments
         self._clock = clock
         # The program's own setting, kept beside the daemon's state: the
         # daemon is started with computer use when it is on.
@@ -297,6 +299,14 @@ class Tray:
         if cant is not None:
             logger.warning("Any autostart service is left in place: %s", cant)
             return cant if at_login else None
+        if not self._the_service_is_this_addresss():
+            # It connects this computer to another AutoGPT (someone's own
+            # platform, say), and each address has a state and a lock of
+            # its own: it is no second daemon for this program's
+            # connection, and it is not this program's to remove. Taken
+            # away, that computer lost its connection to its own platform,
+            # and was connected to this program's at every login instead.
+            return self._set_start_at_login(True) if at_login else None
         try:
             done = self._remove_service()
         except (OSError, ValueError) as exc:
@@ -309,6 +319,30 @@ class Tray:
         if at_login or (done is not None and done.service.found):
             return self._set_start_at_login(True)
         return None
+
+    def _the_service_is_this_addresss(self) -> bool:
+        """Whether the autostart service, if there is one, connects to the
+        AutoGPT this program is for. Also true where no entry is installed:
+        there is then nothing of another address to leave alone, and a task
+        that is registered with no file is stopped as before. False where
+        its command can't be read, or names an address that can't be
+        worked out: what can't be told to be this program's own stays."""
+        try:
+            arguments = self._service_arguments()
+        except (OSError, ValueError) as exc:
+            logger.warning("The autostart service's command could not be read: %s", exc)
+            return False
+        if arguments is None:
+            return True
+        theirs = where_of(arguments)
+        if theirs != self.where:
+            logger.info(
+                "The autostart service is for another AutoGPT address, and is left in place"
+                if theirs is not None
+                else "The autostart service's address could not be worked out; it is left in place"
+            )
+            return False
+        return True
 
     def end(self) -> None:
         """Quit: nothing the program started outlives it, and what was
@@ -512,6 +546,21 @@ class Tray:
             # What starts at login is the tray program, which runs the
             # daemon, and no longer the daemon alone.
             self._tell(self._take_the_services_place(at_login=True))
+
+
+def where_of(arguments: Sequence[str]) -> Path | None:
+    """The state folder of the AutoGPT address that `autogpt-shim` connects
+    to when it is started with `arguments` (its options, then its command):
+    by the command line's own reading of them, so that it is the folder a
+    daemon started so would use. None where they can't be read."""
+    from .. import cli
+
+    try:
+        return local_state.folder(cli._build_config(cli._build_parser().parse_args(arguments)))
+    except (SystemExit, Exception) as exc:
+        # argparse ends the program for options it can't read.
+        logger.warning("A command's address could not be worked out: %s", type(exc).__name__)
+        return None
 
 
 def _saved(where: Path) -> dict[str, Any]:
