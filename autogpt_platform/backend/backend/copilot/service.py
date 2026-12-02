@@ -674,6 +674,8 @@ async def _revalidate_prompt() -> _ManagedPrompt:
     if result.source != "api" or result.version is None:
         raise RuntimeError(f"PostHog prompt fetch failed (SDK served {result.source})")
     compiled = compile_prompt(result.prompt, {"users_information": ""})
+    if not compiled.strip():
+        raise RuntimeError("PostHog prompt is empty")
     # Guard the caching contract: if the PostHog template is ever updated
     # to re-embed the {users_information} placeholder in a form the compile
     # leaves in place (single braces, with or without spaces), the compiled

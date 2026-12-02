@@ -1229,6 +1229,25 @@ class TestPromptRevalidation:
         assert prompt_server.fetches == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("empty", ["", "  \n"], ids=["empty", "whitespace"])
+    async def test_an_empty_posthog_prompt_serves_the_cached_copy(
+        self, prompt_server, open_window, empty: str
+    ):
+        prompt_server.live = empty
+
+        assert await _served() == "v35 prompt"
+
+    @pytest.mark.asyncio
+    async def test_an_empty_cold_posthog_prompt_serves_the_copy_in_code(
+        self, prompt_server, monkeypatch
+    ):
+        monkeypatch.setattr(service, "_cached_prompt", None)
+        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        prompt_server.live = ""
+
+        assert await _served() is None
+
+    @pytest.mark.asyncio
     async def test_an_outage_costs_one_fetch_per_window_not_per_turn(
         self, prompt_server, open_window
     ):
