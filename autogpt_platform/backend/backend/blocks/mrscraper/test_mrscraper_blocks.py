@@ -1,6 +1,7 @@
 """The MrScraper blocks' inputs, and how they raise MrScraper's refusals."""
 
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import SecretStr
@@ -150,4 +151,33 @@ async def test_block_reports_a_failed_call_as_its_execution_error(
     with pytest.raises(BlockExecutionError, match="HTTP 401: Unauthorized") as error:
         await block._send(CREDENTIALS, status_request())
 
+    assert (error.value.block_name, error.value.block_id) == (block.name, block.id)
+
+
+async def test_scrape_html_reports_a_missing_requested_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def without_screenshot(
+        credentials: APIKeyCredentials, request: MrScraperRequest
+    ):
+        return {"html": "<html></html>", "screenshot": ""}
+
+    block = MrScraperScrapeHTMLBlock()
+    monkeypatch.setattr(block, "_send", without_screenshot)
+    input_data = block.Input.model_validate(
+        {
+            "credentials": mrscraper.get_test_credentials().model_dump(),
+            "url": "https://example.com",
+            "screenshot": True,
+        }
+    )
+    outputs: list[tuple[str, Any]] = []
+
+    with pytest.raises(BlockExecutionError, match="no screenshot") as error:
+        async for output in block.run(
+            input_data, credentials=CREDENTIALS, execution_context=MagicMock()
+        ):
+            outputs.append(output)
+
+    assert outputs == [("html", "<html></html>")]
     assert (error.value.block_name, error.value.block_id) == (block.name, block.id)

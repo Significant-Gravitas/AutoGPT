@@ -41,7 +41,7 @@ class MrScraperScrapeBrandBlock(MrScraperBlockBase):
             categories={BlockCategory.SEARCH},
             input_schema=self.Input,
             output_schema=self.Output,
-            effect=BlockEffect.READ,
+            effect=BlockEffect.EXTERNAL_JUDGED,
             test_input={
                 "credentials": mrscraper.get_test_credentials().model_dump(),
                 "url": "https://example.com",

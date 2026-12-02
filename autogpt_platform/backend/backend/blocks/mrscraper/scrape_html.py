@@ -118,10 +118,9 @@ class MrScraperScrapeHTMLBlock(MrScraperBlockBase):
         if not input_data.screenshot:
             return
         screenshot = self._json(body).get("screenshot")
-        if isinstance(screenshot, str) and screenshot:
-            yield "screenshot", await self._store_screenshot(
-                screenshot, execution_context
-            )
+        if not isinstance(screenshot, str) or not screenshot:
+            raise self._failure("MrScraper returned no screenshot for this page.")
+        yield "screenshot", await self._store_screenshot(screenshot, execution_context)
 
 
 def _mock_answer(request: MrScraperRequest) -> str | dict[str, str]:
