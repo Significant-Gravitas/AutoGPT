@@ -144,8 +144,34 @@ calls to go quiet and the browser to go idle. That is a heuristic for
   for exists there and is served (the crawl answers a missing one itself, so
   the server logs no error for it);
 - none of its API requests stays open longer than 15 s;
+- its tab has its title once the load has settled (below);
 - the guard sees no failed API call, page error or `console.error`;
 - at phone width, it fits the screen (below).
+
+**The tab's title** (`tab-title.ts`). A page names its tab in Next's
+metadata, or with a `<title>` it renders when only the browser knows the name
+(a workflow's). Either way React puts the title in place after it hydrates,
+and until then the title can still change: on a full load, React put Next's
+metadata title back over one a page had set in an effect (#17588). So the
+crawl waits, up to 5 s, for React to have put the document's title in place,
+then checks it:
+
+- it must be the page's title in `PAGE_TITLES` (`route-table.ts`), or the
+  app's own, "AutoGPT Platform", for a page that isn't listed. A visit that
+  sends the user on is checked against the page it lands on. A dynamic
+  route's entry is a pattern; its sample can give the exact title;
+- the page must not have named itself through `document.title`, on the page
+  it lands on, unless the title it set is still there after React put
+  Next's in place. That fails a page that names itself in an effect, listed
+  or not: name it in its metadata instead (a `layout.tsx` beside a client
+  page), or with a `<title>` on a route whose metadata has no title
+  (`title: null`), as the workflow page does.
+
+React puts Next's metadata in place at its lowest priority, after the rest
+of the page has hydrated, which on a busy page can take longer than the
+wait. A page whose title is right and that set none itself then passes, as
+the title is the server's and React keeps it, with a "tab title not put in
+place" note.
 
 **At phone width.** A page that passed the checks above is checked again in
 the same tab, resized to 390 × 844 (`phone-layout.ts`). It settles the same
@@ -192,6 +218,9 @@ page it opened and found broken still fails.
 - **A page that sends the user on, needs query parameters, or is public**
   gets an entry in `ROUTE_RULES` (`route-table.ts`), with the reason. Say
   where it lands, what it shows, or which error response it gets by design.
+- **A page that names its tab** lists its title in `PAGE_TITLES`
+  (`route-table.ts`): its visit fails otherwise, as its tab no longer says
+  "AutoGPT Platform".
 - **A page slow by design** sets its own time in its entry, with the reason:
   `landingTimeoutMs` to land and `visitTimeoutMs` for its whole visit, its
   phone check included. Every other page keeps the defaults, 20 s and 30 s.

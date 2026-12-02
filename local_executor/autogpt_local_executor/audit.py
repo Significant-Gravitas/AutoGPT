@@ -43,6 +43,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import IO, Any
 
+from . import packaged
+
 logger = logging.getLogger(__name__)
 
 
@@ -1044,12 +1046,15 @@ def _keychain_key_meanwhile(keyring: Any) -> bytes | None:
     return _stored_audit_key(stored) if stored is not None else None
 
 
-# Run by a new interpreter, on this process's import path, so that keyring
-# picks its backend afresh, as a start does. It prints `up` when a keychain
+# Run in a new process (packaged.script_command), so that keyring picks its
+# backend afresh, as a start does. On a Python it is given this process's
+# import path, which `-I` would otherwise leave it without; a packaged shim
+# imports from itself, and is given none. It prints `up` when a keychain
 # answered and `none` when there is none; nothing it reads is printed.
 _FRESH_KEYCHAIN_LOOK = """\
 import sys
-sys.path[:] = sys.argv[3:]
+if sys.argv[3:]:
+    sys.path[:] = sys.argv[3:]
 import keyring
 import keyring.errors
 try:
@@ -1076,6 +1081,25 @@ def _kept_no_keychain(keyring: Any) -> bool:
         return True
 
 
+def _fresh_keychain_look() -> subprocess.CompletedProcess[bytes]:
+    """Run _FRESH_KEYCHAIN_LOOK in a new process and return what it gave."""
+    argv = [
+        *packaged.script_command("keychain-look"),
+        KEYCHAIN_SERVICE,
+        KEYCHAIN_AUDIT_KEY_USERNAME,
+    ]
+    if not packaged.is_packaged():
+        argv += [entry for entry in sys.path if isinstance(entry, str) and entry]
+    return subprocess.run(
+        argv,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=_FRESH_KEYCHAIN_LOOK_TIMEOUT_SECONDS,
+        # No console window of its own on Windows.
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
 def _look_for_a_keychain_afresh() -> None:
     """Raise AuditKeyUnavailableError unless a new process finds no keychain
     either, with the lock held, before the file fallback makes a key.
@@ -1088,27 +1112,11 @@ def _look_for_a_keychain_afresh() -> None:
     have had one to tell of, so the start waits for that too."""
     if not sys.executable:
         raise AuditKeyUnavailableError(
-            "No OS keychain was found, and with no Python interpreter to run, no new "
+            "No OS keychain was found, and with no path to this program to run, no new "
             "process can look for one again"
         )
-    argv = [
-        sys.executable,
-        "-I",
-        "-c",
-        _FRESH_KEYCHAIN_LOOK,
-        KEYCHAIN_SERVICE,
-        KEYCHAIN_AUDIT_KEY_USERNAME,
-        *(entry for entry in sys.path if isinstance(entry, str) and entry),
-    ]
     try:
-        looked = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=_FRESH_KEYCHAIN_LOOK_TIMEOUT_SECONDS,
-            # No console window of its own on Windows.
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        looked = _fresh_keychain_look()
     except subprocess.TimeoutExpired as exc:
         raise AuditKeyUnavailableError(
             "No OS keychain was found, and a new process looking for one again didn't "
@@ -1195,10 +1203,12 @@ def _store_fallback_key(path: Path, blob: bytes) -> None:
 
 
 def _fallback_path() -> Path:
-    base = os.environ.get(
-        "AUTOGPT_SHIM_FALLBACK_DIR",
-        str(Path.home() / ".autogpt-local-executor"),
-    )
+    # The folder that is set is used as it is. The home folder is looked up
+    # only where none is set: the look-up raises for an account that has
+    # none, and such an account can still be given a folder by the setting.
+    base = os.environ.get("AUTOGPT_SHIM_FALLBACK_DIR")
+    if base is None:
+        base = str(Path.home() / ".autogpt-local-executor")
     return Path(base) / "audit-key.enc"
 
 

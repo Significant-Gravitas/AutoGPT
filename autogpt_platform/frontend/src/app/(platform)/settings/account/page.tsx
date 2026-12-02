@@ -1,7 +1,5 @@
 "use client";
 
-import { useEffect } from "react";
-
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { useCanDeleteAccount } from "@/components/organisms/DeleteAccountFlow/useCanDeleteAccount";
 import { isConsentManagerConfigured } from "@/services/consent/consent";
@@ -19,10 +17,6 @@ import { TimezoneCard } from "./components/TimezoneCard/TimezoneCard";
 import { usePreferencesPage } from "./usePreferencesPage";
 
 export default function SettingsPreferencesPage() {
-  useEffect(() => {
-    document.title = "Account – AutoGPT Platform";
-  }, []);
-
   const {
     user,
     isLoading,

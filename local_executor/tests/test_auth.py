@@ -620,6 +620,38 @@ class _TokenStore:
 
 
 @pytest.mark.asyncio
+async def test_revoke_with_no_sign_in_kept_sends_nothing_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no sign-in kept for the deployment, there is nothing to send:
+    the answer says so, and the command doesn't call it a revocation."""
+    posted: list[str] = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_error: object) -> None:
+            return None
+
+        async def post(self, url, *, json):
+            posted.append(url)
+
+    class _NoSignIn(_TokenStore):
+        async def get_access_token(self) -> None:  # type: ignore[override]
+            return None
+
+        async def get_refresh_token(self) -> None:  # type: ignore[override]
+            return None
+
+    monkeypatch.setattr("autogpt_local_executor.auth.httpx.AsyncClient", Client)
+    flow = OAuthFlow(_config(tmp_path), token_store=_NoSignIn())  # type: ignore[arg-type]
+
+    assert await flow.revoke_tokens() is False
+    assert posted == []
+
+
+@pytest.mark.asyncio
 async def test_revoke_posts_access_and_refresh_before_clearing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -644,7 +676,8 @@ async def test_revoke_posts_access_and_refresh_before_clearing(
     store = _TokenStore()
     flow = OAuthFlow(_config(tmp_path), token_store=store)  # type: ignore[arg-type]
 
-    await flow.revoke_tokens()
+    # And says that there was a sign-in to revoke.
+    assert await flow.revoke_tokens() is True
 
     assert store.cleared is True
     assert [body["token_type_hint"] for _, body in captured] == [
