@@ -242,7 +242,7 @@ jobs:
       contents: read
       # The time-limit warning reads when this job started.
       actions: read
-    # Each Python leg preserves the complete suite while its five disjoint path
+    # Each Python leg preserves the complete suite while its seven disjoint path
     # groups run on separate standard runners. The cap is a hang guard, not a
     # performance budget: on merge_group a cancelled job reads as a failed
     # check and ejects the PR from the queue, so keep it well above p99.
@@ -251,7 +251,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
-        test-shard: [data, copilot, copilot-sdk, util-executor, remainder]
+        test-shard: [data, copilot, copilot-sdk, util, executor, api, remainder]
     runs-on: ubuntu-latest
 
     services:
@@ -398,10 +398,7 @@ jobs:
             data)
               database_name="postgres"
               ;;
-            copilot|remainder)
-              database_name="ci_${MATRIX_TEST_SHARD}"
-              ;;
-            util-executor|copilot-sdk)
+            copilot|copilot-sdk|util|executor|api|remainder)
               database_name="ci_${MATRIX_TEST_SHARD//-/_}"
               ;;
             *)

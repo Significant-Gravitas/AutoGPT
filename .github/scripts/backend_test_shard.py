@@ -19,13 +19,15 @@ SHARDS = {
         "backend/copilot/graphiti",
         "backend/copilot/sdk",
     ],
-    "util-executor": ["backend/util", "backend/executor"],
+    "util": ["backend/util"],
+    "executor": ["backend/executor"],
+    "api": ["backend/api"],
 }
 
 # The docker-backed e2e tests a shard turns on; elsewhere they skip unless asked.
 SHARD_E2E_FLAGS = {
     "data": "E2E_REDIS_CLUSTER_RESTART",
-    "util-executor": "E2E_CLAMD_CONTAINER",
+    "util": "E2E_CLAMD_CONTAINER",
 }
 
 # No test in "copilot-sdk" starts the database manager. Its conftests answer
