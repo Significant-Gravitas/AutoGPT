@@ -1023,9 +1023,7 @@ class TestOrgRoutes:
             "https://storage.googleapis.com:443/a.png",
         ],
     )
-    def test_update_org_accepts_avatar_url_scheme_and_port_variants(
-        self, avatar_url
-    ):
+    def test_update_org_accepts_avatar_url_scheme_and_port_variants(self, avatar_url):
         """Accepted http(s) forms must match what next/image is configured for."""
         self._mock_update_org()
 
@@ -1046,9 +1044,7 @@ class TestOrgRoutes:
         )
 
         next_config = (
-            Path(__file__).resolve().parents[5]
-            / "frontend"
-            / "next.config.mjs"
+            Path(__file__).resolve().parents[5] / "frontend" / "next.config.mjs"
         )
         config = next_config.read_text(encoding="utf-8")
 
