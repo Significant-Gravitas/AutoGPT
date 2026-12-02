@@ -28,6 +28,7 @@ from backend.blocks._base import AnyBlockSchema
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.block import BlockInput, CompletedBlockOutput
 from backend.data.execution import ExecutionContext
+from backend.data.model import USER_TIMEZONE_NOT_SET
 from backend.data.user import get_user_by_id
 from backend.executor import utils as execution_utils
 from backend.executor.direct_block_execution import (
@@ -44,6 +45,7 @@ from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.json import dumps
 from backend.util.settings import Settings
+from backend.util.timezone_utils import get_user_timezone_or_utc
 from backend.util.virus_scanner import scan_content_safe
 
 settings = Settings()
@@ -171,14 +173,15 @@ async def _run_direct_block(
     except InsufficientBalanceError as e:
         raise HTTPException(status_code=HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
 
-    # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity + timezone so blocks that depend on
-    # those (e.g. time blocks) get correct data. The raw value flows through:
-    # a "not-set" profile must stay distinguishable from UTC so blocks that
-    # opt into the user's timezone can fall back to their own.
+    # Preserve the unset sentinel for time blocks, while keeping the existing
+    # normalization of other profile values in this graph-free context.
     execution_context = ExecutionContext(
         user_id=user_id,
-        user_timezone=user_timezone,
+        user_timezone=(
+            user_timezone
+            if user_timezone == USER_TIMEZONE_NOT_SET
+            else get_user_timezone_or_utc(user_timezone)
+        ),
     )
 
     start_time = time.time()
