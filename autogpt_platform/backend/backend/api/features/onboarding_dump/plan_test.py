@@ -565,3 +565,26 @@ def test_a_short_transcript_is_sent_whole_without_its_outer_whitespace():
     assert plan.clip_transcript("  I sell stickers on Etsy. 日本\n") == (
         "I sell stickers on Etsy. 日本"
     )
+
+
+async def test_detected_tools_are_sent_to_jev_when_present_and_omitted_when_empty(
+    jev: AsyncMock,
+):
+    jev.return_value = _result(_answers([1.0] * 4, [OTTO_SURE] * 4))
+
+    await _judge()
+    _, no_tools_state, _ = jev.await_args_list[0].args
+    assert "detected_tools" not in no_tools_state
+    assert plan.DETECTED_TOOLS_RUBRIC not in no_tools_state["rubric"]
+
+    await plan.judge_plan(
+        "I sell stickers on Etsy.",
+        "Founder/CEO",
+        ["Orders"],
+        PROMPTS,
+        TEAM,
+        detected_tools=["Linear", "Notion"],
+    )
+    _, state, _ = jev.await_args_list[1].args
+    assert state["detected_tools"] == ["Linear", "Notion"]
+    assert plan.DETECTED_TOOLS_RUBRIC in state["rubric"]

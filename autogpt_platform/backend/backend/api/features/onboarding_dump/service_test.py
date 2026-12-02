@@ -1963,6 +1963,213 @@ async def test_team_uses_signup_snapshot_and_stays_pending_until_its_job_finishe
 
 
 @pytest.mark.asyncio
+async def test_plan_jobs_pass_connectable_detected_tools_excluding_mail_providers(
+    dumps: DumpStore,
+    templates: AsyncMock,
+    generate_team: AsyncMock,
+    inbox_detected_tools: AsyncMock,
+    mocker: MockerFixture,
+):
+    from types import SimpleNamespace
+
+    from backend.api.features.onboarding_dump import plan_job, recommend
+    from backend.integrations.inbox_discovery.models import DetectedTool
+
+    mocker.patch.object(
+        recommend,
+        "known_providers",
+        return_value={"linear": "Issues", "slack": "Chat", "google": "Google"},
+    )
+    inbox_detected_tools.return_value = (
+        SimpleNamespace(scanned_providers=["google"]),
+        [
+            DetectedTool(
+                slug="google",
+                display_name="Google",
+                category="email",
+                confidence="high",
+                native_provider="google",
+                sources=["google"],
+            ),
+            DetectedTool(
+                slug="linear",
+                display_name="Linear",
+                category="pm",
+                confidence="high",
+                native_provider="linear",
+                sources=["google"],
+            ),
+            DetectedTool(
+                slug="unconnectable_tool",
+                display_name="Unconnectable",
+                category="other",
+                confidence="high",
+                native_provider=None,
+                sources=["google"],
+            ),
+            DetectedTool(
+                slug="slack",
+                display_name="Slack",
+                category="chat",
+                confidence="medium",
+                native_provider="slack",
+                sources=["google"],
+            ),
+        ],
+    )
+    gen_intro = mocker.patch.object(
+        intro,
+        "generate_intro",
+        new=AsyncMock(
+            return_value=(
+                "Heard.",
+                [
+                    SuggestedPrompt(
+                        title="Triage Linear bugs",
+                        prompt="Check Linear.",
+                        icon="target",
+                    )
+                ],
+            )
+        ),
+    )
+    rank = mocker.patch.object(plan_job, "store_ranked_plan", new=AsyncMock())
+    mocker.patch.object(
+        recommend, "generate_recommendations", new=AsyncMock(return_value=[])
+    )
+    await start_voice_take(dumps)
+
+    await finalize_voice()
+
+    assert gen_intro.await_args.kwargs["detected_tools"] == ["Linear", "Slack"]
+    assert generate_team.await_args.kwargs["detected_tools"] == ["Linear", "Slack"]
+    assert rank.await_args.kwargs["detected_tools"] == ["Linear", "Slack"]
+
+
+@pytest.mark.asyncio
+async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
+    dumps: DumpStore,
+    templates: AsyncMock,
+    inbox_detected_tools: AsyncMock,
+    extraction: dict[str, AsyncMock],
+    mocker: MockerFixture,
+):
+    from types import SimpleNamespace
+
+    from backend.api.features.onboarding_dump import plan_service, recommend
+    from backend.integrations.inbox_discovery.models import DetectedTool
+
+    extraction["get_business_understanding"].return_value = (
+        BusinessUnderstanding.model_construct(
+            user_role="Engineering", pain_points=["Reports & data"]
+        )
+    )
+    mocker.patch.object(
+        recommend,
+        "known_providers",
+        return_value={"linear": "Issues", "notion": "Docs"},
+    )
+    inbox_detected_tools.return_value = (
+        SimpleNamespace(scanned_providers=["google"]),
+        [
+            DetectedTool(
+                slug="linear",
+                display_name="Linear",
+                category="pm",
+                confidence="high",
+                native_provider="linear",
+                sources=["google"],
+            ),
+            DetectedTool(
+                slug="notion",
+                display_name="Notion",
+                category="docs",
+                confidence="high",
+                native_provider="notion",
+                sources=["google"],
+            ),
+        ],
+    )
+    tool_prompts = [
+        SuggestedPrompt(
+            title="Triage new Linear issues",
+            prompt="Review new Linear bugs and summarize blockers.",
+            icon="target",
+            why="Keeps your Linear triage queue clean.",
+        ),
+        SuggestedPrompt(
+            title="Summarize weekly Notion updates",
+            prompt="Pull the latest Notion updates into a brief.",
+            icon="sparkle",
+            why="Saves time reading Notion pages.",
+        ),
+    ]
+    gen_role_tools = mocker.patch.object(
+        intro,
+        "generate_role_tools_prompts",
+        new=AsyncMock(return_value=tool_prompts),
+    )
+
+    mocker.patch.object(plan_service, "_roster", new=AsyncMock(return_value=TEMPLATES))
+    mocker.patch.object(
+        service.plan_job,
+        "store_ranked_plan",
+        new=AsyncMock(return_value=False),
+    )
+
+    bg = BackgroundTasks()
+    res = await service.finalize_skipped_dump(
+        USER_ID, RECORDING_ID, background_tasks=bg
+    )
+    assert res.status == BrainDumpStatus.extracting
+    assert len(bg.tasks) == 1
+
+    # While background work is in flight, /plan reports pending with skipped_dump=True.
+    pending = await plan_service.get_plan(USER_ID)
+    assert pending.ready is False
+    assert pending.skipped_dump is True
+
+    # Run queued background task to completion.
+    await bg()
+
+    gen_role_tools.assert_awaited_once_with(
+        user_role="Engineering",
+        pain_points=["Reports & data"],
+        detected_tools=["Linear", "Notion"],
+    )
+    assert dumps.row is not None
+    assert dumps.row.status == BrainDumpStatus.completed
+
+    # /plan serves the LLM-generated tool-aware tasks with skipped_dump=True and heard=None.
+    ready = await plan_service.get_plan(USER_ID)
+    assert ready.ready is True
+    assert ready.source == "llm"
+    assert ready.skipped_dump is True
+    assert ready.heard is None
+    assert [t.title for t in ready.tasks] == [
+        "Triage new Linear issues",
+        "Summarize weekly Notion updates",
+    ]
+
+    # /intro still stays on Path B (does not pretend Otto heard a voice take).
+    card = await service.get_intro_card(USER_ID)
+    assert card.path == "B"
+
+
+@pytest.mark.asyncio
+async def test_skipped_dump_without_detected_tools_completes_synchronously(
+    dumps: DumpStore,
+    templates: AsyncMock,
+):
+    bg = BackgroundTasks()
+    res = await service.finalize_skipped_dump(
+        USER_ID, RECORDING_ID, background_tasks=bg
+    )
+    assert res.status == BrainDumpStatus.completed
+    assert bg.tasks == []
+
+
+@pytest.mark.asyncio
 async def test_failed_final_status_write_does_not_leave_the_dump_pending(
     dumps: DumpStore, mocker: MockerFixture
 ):

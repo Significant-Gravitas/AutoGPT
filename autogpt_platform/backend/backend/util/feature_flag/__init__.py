@@ -118,6 +118,13 @@ class Flag(str, Enum):
     # under way can still be read, ended and finished. Fail-closed.
     ONBOARDING_INTERVIEW_VOICE = "onboarding-interview-voice"
 
+    # Background inbox scan (Gmail and Microsoft Graph) after a user connects
+    # Google or Microsoft with mail-read scope. Detects supported tools to
+    # seed Otto's onboarding interview and tool recommendations, and records
+    # allowlisted unsupported SaaS slugs for roadmap prioritization. Default-on
+    # rollout control — flip off in PostHog to disable without a redeploy.
+    ONBOARDING_INBOX_TOOL_DISCOVERY = "onboarding-inbox-tool-discovery"
+
     # Offers Otto the render_ui tool. The chat draws stored cards either way,
     # so turning this off never breaks an old conversation.
     COPILOT_VISUAL_ANSWERS = "copilot-visual-answers"

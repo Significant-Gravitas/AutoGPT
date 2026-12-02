@@ -1,6 +1,8 @@
+import { getGetOnboardingDetectedToolsMockHandler200 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
+import { server } from "@/mocks/mock-server";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test } from "vitest";
@@ -334,6 +336,117 @@ describe("PlanPanel task cards", () => {
     await user.tab();
     expect(document.activeElement).toBe(document.body);
   });
+
+  test("shows read-only detected-tool badges only on tasks that reference those tools", async () => {
+    server.use(
+      getGetOnboardingDetectedToolsMockHandler200({
+        ready: true,
+        mail_provider: "google",
+        tools: [
+          {
+            slug: "linear",
+            display_name: "Linear",
+            provider_id: "linear",
+            confidence: "high",
+            category: "pm",
+          },
+          {
+            slug: "notion",
+            display_name: "Notion",
+            provider_id: "mcp_notion",
+            confidence: "high",
+            category: "docs",
+          },
+          {
+            slug: "slack",
+            display_name: "Slack",
+            provider_id: "slack",
+            confidence: "medium",
+            category: "chat",
+          },
+          {
+            slug: "unconnectable",
+            display_name: "Stripe",
+            provider_id: null,
+            confidence: "high",
+            category: "billing",
+          },
+        ],
+      }),
+    );
+
+    const linearTask: SuggestedTask = {
+      id: "t1",
+      title: "Draft this week's Stripe newsletter",
+      prompt: "Draft a newsletter covering Stripe payouts.",
+      why: "No connectable tools mentioned here.",
+      expert_template_id: "tpl-maria",
+    };
+    const slackNotionTask: SuggestedTask = {
+      id: "t2",
+      title: "Summarize Slack updates into Notion",
+      prompt: "Pull key Slack threads and post a summary in Notion.",
+      why: "Keeps your Notion wiki current.",
+      expert_template_id: "tpl-max",
+    };
+    const triageTask: SuggestedTask = {
+      id: "t3",
+      title: "Triage new Linear bugs",
+      prompt: "Check Linear for untriaged issues.",
+      why: null,
+      expert_template_id: "tpl-mina",
+    };
+
+    render(
+      <PlanPanel
+        plan={makePlan({ tasks: [linearTask, slackNotionTask, triageTask] })}
+        moment="trial"
+      />,
+    );
+
+    const cards = getTaskCards();
+    // Second card matches Slack + Notion and gets the single connect caption.
+    expect(await within(cards[1]).findByText("Notion")).toBeDefined();
+    expect(within(cards[1]).getByText("Slack")).toBeDefined();
+    expect(
+      within(cards[1]).getByText("· Connects after trial starts"),
+    ).toBeDefined();
+
+    // First card mentions only unconnectable Stripe — no unrelated badges padded.
+    expect(within(cards[0]).queryByText("Linear")).toBeNull();
+    expect(within(cards[0]).queryByText("Notion")).toBeNull();
+    expect(within(cards[0]).queryByText("Slack")).toBeNull();
+    expect(within(cards[0]).queryByText("Stripe")).toBeNull();
+    expect(
+      within(cards[0]).queryByText("· Connects after trial starts"),
+    ).toBeNull();
+
+    // Third card matches Linear without repeating the connect caption.
+    expect(within(cards[2]).getByText("Linear")).toBeDefined();
+    expect(
+      within(cards[2]).queryByText("· Connects after trial starts"),
+    ).toBeNull();
+
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
+  });
+
+  test("labels a skipped tool-aware plan as based on role and tools", () => {
+    useOnboardingWizardStore.setState({ role: "Founder/CEO" });
+    render(
+      <PlanPanel
+        plan={makePlan({ source: "llm", skipped_dump: true, heard: null })}
+        moment="trial"
+      />,
+    );
+
+    expect(screen.getByText("Based on your role & tools")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Founder / CEO. You skipped the brain dump, so this plan is built from your role and the tools you already use. Tell me about your business once you're in and I'll sharpen it.",
+      ),
+    ).toBeDefined();
+  });
 });
 
 describe("PlanPanel consent line", () => {
@@ -470,6 +583,23 @@ describe("PlanPanel while the plan is being written", () => {
       ["Turning your brain dump into tasks", "Completed"],
       ["Finding experts who fit your work", "Completed"],
       ["Choosing who takes each task", "In progress"],
+    ]);
+  });
+
+  test("uses role-and-tools progress wording when waiting on a skipped dump plan", () => {
+    render(
+      <PlanPanel
+        plan={null}
+        skippedDump
+        progress={{ tasks_written: false, team_chosen: true }}
+        moment="trial"
+      />,
+    );
+
+    expect(progressSteps()).toEqual([
+      ["Tailoring tasks to your role and tools", "In progress"],
+      ["Finding experts who fit your work", "Completed"],
+      ["Choosing who takes each task", "Pending"],
     ]);
   });
 });

@@ -138,6 +138,8 @@ def _session(
     reaper=None,
     spool_dir: Path | None = None,
     read_first_name=None,
+    detected_tools: list[str] | None = None,
+    read_detected_tools=None,
     clock: Callable[[], float] = time.monotonic,
 ) -> Session:
     """A call's session; with *spool_dir*, one that records the person."""
@@ -166,6 +168,8 @@ def _session(
         edge=edge or livekit_edge(FakeMedia()),
         first_name=first_name,
         read_first_name=read_first_name,
+        detected_tools=detected_tools,
+        read_detected_tools=read_detected_tools,
         caps=caps,
         timing=timing,
         on_end=on_end,
@@ -1447,3 +1451,40 @@ async def test_a_call_with_every_turn_in_its_language_logs_no_count(redis, caplo
     await call.ended()
     assert call.session.off_language_turns == 0
     assert not [r for r in caplog.records if "call's language" in r.getMessage()]
+
+
+async def test_a_call_passes_inbox_detected_tools_into_opening_and_reseed(redis):
+    vendor = FakeVendor(
+        [Reply(text="Hi, I'm Otto, an AI. What do you do?", audio_s=0.2)]
+    )
+
+    async def read_tools() -> list[str]:
+        return ["Linear", "Slack", "HubSpot"]
+
+    call = await open_call(
+        redis, vendor, first_name="Dana", read_detected_tools=read_tools
+    )
+    await until(lambda: bool(vendor.sessions[0].opening))
+    assert "Tools detected from their connected inbox" in vendor.openings[0]
+    assert "Linear, Slack, HubSpot" in vendor.openings[0]
+    assert "Linear, Slack, HubSpot" in call.session.reseed_text()
+    call.session.end("user_hangup")
+    await call.ended()
+
+
+async def test_a_failing_detected_tools_lookup_never_blocks_the_call(redis):
+    vendor = FakeVendor(
+        [Reply(text="Hi, I'm Otto, an AI. What do you do?", audio_s=0.2)]
+    )
+
+    async def boom() -> list[str]:
+        raise RuntimeError("db unavailable")
+
+    call = await open_call(redis, vendor, first_name="Dana", read_detected_tools=boom)
+    await until(lambda: bool(vendor.sessions[0].opening))
+    assert vendor.openings == [
+        "(The user just opened the voice onboarding call. The call is in "
+        "English. Their first name is Dana.)"
+    ]
+    call.session.end("user_hangup")
+    await call.ended()

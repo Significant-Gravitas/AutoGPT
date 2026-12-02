@@ -10,7 +10,8 @@ takes it (``storage.AUDIO_RETENTION``).
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any
 
 from fastapi import BackgroundTasks, HTTPException
 from prisma import Json
@@ -37,6 +38,9 @@ from backend.api.features.onboarding_dump.models import (
     AUDIO_FILE_EXTENSIONS,
     INTERVIEW_RECORDING_PREFIX,
     RECORDING_FILENAME_PREFIX,
+    DetectedToolsResponse,
+    DetectedToolView,
+    DismissDetectedToolResponse,
     ExpertRecommendations,
     FinalizeResponse,
     IntroCardResponse,
@@ -64,6 +68,15 @@ from backend.data.understanding import (
     get_business_understanding,
     upsert_business_understanding,
 )
+from backend.integrations.inbox_discovery.catalog import SUPPORTED_TOOL_CATALOG
+from backend.integrations.inbox_discovery.models import DetectedTool
+from backend.integrations.inbox_discovery.service import (
+    dismiss_detected_tool,
+    get_detected_tools,
+    get_dismissed_tool_slugs,
+)
+from backend.integrations.mcp_catalog import MCPCatalogEntry, get_mcp_catalog
+from backend.integrations.oauth import HANDLERS_BY_NAME
 from backend.util.virus_scanner import scan_content_safe
 
 logger = logging.getLogger(__name__)
@@ -557,16 +570,109 @@ async def _quality_rejection(
     )
 
 
-async def finalize_skipped_dump(user_id: str, recording_id: str) -> FinalizeResponse:
+async def finalize_skipped_dump(
+    user_id: str,
+    recording_id: str,
+    background_tasks: BackgroundTasks | None = None,
+) -> FinalizeResponse:
     """Record the skip so the copilot intro can take Path B.
 
     Skipping is a first-class outcome, not an error — the row exists so
     the intro endpoint can tell "skipped" apart from "never got here".
+    When inbox discovery has already found connectable tools for the user
+    and a background runner is available, queue a lightweight role+tools
+    plan job so the plan step tailors starter tasks to their stack instead
+    of showing the generic role list.
     """
-    await db.start_dump(user_id, recording_id, BrainDumpInputMode.skipped)
+    dump = await db.start_dump(user_id, recording_id, BrainDumpInputMode.skipped)
+    if dump.recordingId != recording_id or dump.status in (
+        BrainDumpStatus.extracting,
+        BrainDumpStatus.completed,
+    ):
+        return FinalizeResponse(status=dump.status, input_mode=dump.inputMode)
+
+    if background_tasks is not None:
+        detected_tools = await _detected_plan_tools(user_id)
+        if detected_tools:
+            claimed = await db.claim_transition(
+                user_id,
+                recording_id,
+                expected=BrainDumpStatus.recording_uploaded,
+                new=BrainDumpStatus.extracting,
+            )
+            if claimed:
+                background_tasks.add_task(
+                    _run_skipped_tool_plan_jobs,
+                    user_id,
+                    recording_id,
+                    detected_tools,
+                )
+            return FinalizeResponse(
+                status=BrainDumpStatus.extracting,
+                input_mode=BrainDumpInputMode.skipped,
+            )
+
     await db.update_dump(user_id, recording_id, status=BrainDumpStatus.completed)
     return FinalizeResponse(
         status=BrainDumpStatus.completed, input_mode=BrainDumpInputMode.skipped
+    )
+
+
+async def _run_skipped_tool_plan_jobs(
+    user_id: str,
+    recording_id: str,
+    detected_tools: Sequence[str],
+) -> None:
+    """Generate role- and tool-tailored starter tasks for a skipped dump.
+
+    Always marks the take completed (or failed if completion cannot write)
+    so polling terminates cleanly. If generation returns nothing, leaves
+    ``suggestedPrompts`` empty so ``get_plan`` falls back to the static role
+    plan.
+    """
+    started = time.monotonic()
+    try:
+        user_role, pain_points = await wizard_answers(user_id)
+        team = recommend_experts.fallback_expert_recommendations(
+            user_role, pain_points, await safe_templates()
+        )
+        team_stored, generated = await asyncio.gather(
+            _store_team(user_id, recording_id, team),
+            intro.generate_role_tools_prompts(
+                user_role=user_role,
+                pain_points=pain_points,
+                detected_tools=detected_tools,
+            ),
+            return_exceptions=True,
+        )
+        prompts_stored = False
+        if isinstance(generated, list) and generated:
+            prompts_stored = await db.store_greeting(
+                user_id,
+                recording_id,
+                "",
+                [p.model_dump() for p in generated],
+            )
+        if prompts_stored and team_stored is True:
+            await plan_job.store_ranked_plan(
+                user_id,
+                recording_id,
+                "",
+                user_role,
+                pain_points,
+                detected_tools=detected_tools,
+            )
+    except Exception as e:  # background task, nowhere to raise
+        logger.warning("Skipped-dump tool plan failed for user %s: %s", user_id, e)
+    try:
+        await db.update_dump(user_id, recording_id, status=BrainDumpStatus.completed)
+    except Exception as e:  # background task, nowhere to raise
+        logger.error("Brain dump completion failed for user %s: %s", user_id, e)
+        await db.mark_failed(user_id, recording_id, "understanding_failed")
+        return
+    logger.info(
+        f"Skipped-dump tool plan ready for user {user_id} "
+        f"{time.monotonic() - started:.1f}s after skip"
     )
 
 
@@ -668,23 +774,40 @@ async def _run_plan_jobs(
     readable they plan from *transcript* alone.
     """
     started = time.monotonic()
-    context = await plan_context.read_plan_context(user_id, recording_id)
+    context, detected_tools = await asyncio.gather(
+        plan_context.read_plan_context(user_id, recording_id),
+        _detected_plan_tools(user_id),
+    )
     greeting, team = await asyncio.gather(
-        _run_greeting(user_id, recording_id, transcript, context=context),
+        _run_greeting(
+            user_id,
+            recording_id,
+            transcript,
+            context=context,
+            detected_tools=detected_tools,
+        ),
         _run_expert_recommendations(
-            user_id, recording_id, transcript, wizard_context, context=context
+            user_id,
+            recording_id,
+            transcript,
+            wizard_context,
+            context=context,
+            detected_tools=detected_tools,
         ),
         return_exceptions=True,
     )
     if greeting is True and team is True:
         user_role, pain_points = wizard_context
+        rank_kwargs: dict[str, Any] = {"context": context}
+        if detected_tools:
+            rank_kwargs["detected_tools"] = detected_tools
         await plan_job.store_ranked_plan(
             user_id,
             recording_id,
             transcript,
             user_role,
             pain_points,
-            context=context,
+            **rank_kwargs,
         )
     if greeting is not True:
         return
@@ -706,6 +829,7 @@ async def _run_greeting(
     transcript: str,
     *,
     context: plan_context.PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
 ) -> bool:
     """The greeting job: what Otto heard, and the tasks under it.
 
@@ -716,7 +840,13 @@ async def _run_greeting(
     """
     started = time.monotonic()
     try:
-        greeting, prompts = await intro.generate_intro(transcript, context=context)
+        intro_kwargs: dict[str, Any] = {"context": context}
+        if detected_tools:
+            intro_kwargs["detected_tools"] = detected_tools
+        greeting, prompts = await intro.generate_intro(
+            transcript,
+            **intro_kwargs,
+        )
         stored = await db.store_greeting(
             user_id, recording_id, greeting, [p.model_dump() for p in prompts]
         )
@@ -764,6 +894,199 @@ async def _run_understanding(
         logger.error("Brain dump understanding not stored for user %s: %s", user_id, e)
 
 
+INBOX_DETECTED_PROVIDER_REASON = "Detected in your connected inbox."
+MAX_INBOX_RECOMMENDATIONS = 6
+MAX_PLAN_DETECTED_TOOLS = 8
+_MAIL_PROVIDERS = frozenset({"google", "microsoft"})
+
+
+def _hosted_mcp_by_name() -> dict[str, MCPCatalogEntry]:
+    return {
+        entry.name: entry
+        for entry in get_mcp_catalog()
+        if entry.mcp_server.connection_mode == "hosted"
+    }
+
+
+def _resolve_connectable_tool(
+    tool: DetectedTool,
+    known_native: Mapping[str, object],
+    hosted_mcp: Mapping[str, MCPCatalogEntry],
+) -> tuple[str | None, bool, bool]:
+    """Resolve *tool* to ``(provider_id, is_mcp, oauth_ready)``."""
+    native = tool.native_provider
+    mcp_entry = hosted_mcp.get(tool.mcp_name) if tool.mcp_name else None
+    mcp_oauth = bool(mcp_entry and "oauth" in mcp_entry.mcp_server.auth_methods)
+
+    if native and native in known_native:
+        native_oauth = native in HANDLERS_BY_NAME
+        return native, False, native_oauth or mcp_oauth
+    if mcp_entry is not None:
+        return mcp_entry.name, True, mcp_oauth
+    return None, False, False
+
+
+async def _detected_plan_tools(user_id: str) -> list[str]:
+    """Connectable inbox-detected tool names to inform plan generation.
+
+    Excludes the scanned mail provider(s) and unconnectable tools so Otto
+    only builds starter tasks around integrations the user can wire up right
+    after starting their trial. Never raises.
+    """
+    try:
+        cached, detected = await get_detected_tools(user_id)
+    except Exception:
+        logger.debug(
+            "Inbox-discovered tools unavailable for plan (user=%s)",
+            user_id,
+            exc_info=True,
+        )
+        return []
+    if cached is None or not detected:
+        return []
+    scanned = set(cached.scanned_providers)
+    known = recommend.known_providers()
+    hosted_mcp = _hosted_mcp_by_name()
+    names: list[str] = []
+    seen: set[str] = set()
+    for tool in detected:
+        if tool.slug in scanned or tool.native_provider in scanned:
+            continue
+        provider_id, _, _ = _resolve_connectable_tool(tool, known, hosted_mcp)
+        if not provider_id or provider_id in _MAIL_PROVIDERS:
+            continue
+        key = tool.display_name.strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        names.append(tool.display_name.strip())
+        if len(names) >= MAX_PLAN_DETECTED_TOOLS:
+            break
+    return names
+
+
+async def get_detected_tools_view(user_id: str) -> DetectedToolsResponse:
+    """Return PII-free inbox-detected tools for onboarding profile/plan UI."""
+    try:
+        cached, tools = await get_detected_tools(user_id)
+    except Exception:
+        logger.debug(
+            "Inbox-discovered tools unavailable for user %s",
+            user_id,
+            exc_info=True,
+        )
+        return DetectedToolsResponse(ready=False, tools=[])
+
+    if cached is None:
+        return DetectedToolsResponse(ready=False, tools=[])
+
+    if len(cached.scanned_providers) >= 2:
+        mail_provider = "both"
+    elif cached.scanned_providers:
+        mail_provider = cached.scanned_providers[0]
+    else:
+        mail_provider = None
+
+    scanned = set(cached.scanned_providers)
+    known = recommend.known_providers()
+    hosted_mcp = _hosted_mcp_by_name()
+    views: list[DetectedToolView] = []
+    for tool in tools:
+        if tool.slug in scanned or tool.native_provider in scanned:
+            continue
+        provider_id, is_mcp, oauth_ready = _resolve_connectable_tool(
+            tool, known, hosted_mcp
+        )
+        views.append(
+            DetectedToolView(
+                slug=tool.slug,
+                display_name=tool.display_name,
+                provider_id=provider_id,
+                is_mcp=is_mcp,
+                oauth_ready=oauth_ready,
+                category=tool.category,
+                confidence=tool.confidence,
+            )
+        )
+    return DetectedToolsResponse(
+        ready=True,
+        mail_provider=mail_provider,
+        tools=views,
+    )
+
+
+async def dismiss_detected_tool_for_user(
+    user_id: str, slug: str
+) -> DismissDetectedToolResponse:
+    normalized = slug.strip().lower()
+    ok = await dismiss_detected_tool(user_id, normalized)
+    return DismissDetectedToolResponse(dismissed=ok, slug=normalized)
+
+
+async def _inbox_recommended_providers(user_id: str) -> list[RecommendedProvider]:
+    """Native and hosted-MCP providers discovered from the user's connected
+    inbox, filtered to connectable providers and excluding dismissed tools."""
+    try:
+        _, detected = await get_detected_tools(user_id)
+    except Exception:
+        logger.debug(
+            "Inbox-discovered providers unavailable for user %s",
+            user_id,
+            exc_info=True,
+        )
+        return []
+    if not detected:
+        return []
+    known = recommend.known_providers()
+    hosted_mcp = _hosted_mcp_by_name()
+    picks: list[RecommendedProvider] = []
+    seen: set[str] = set()
+    for tool in detected:
+        if tool.slug in _MAIL_PROVIDERS or tool.native_provider in _MAIL_PROVIDERS:
+            continue
+        provider_id, _, _ = _resolve_connectable_tool(tool, known, hosted_mcp)
+        if not provider_id or provider_id in _MAIL_PROVIDERS or provider_id in seen:
+            continue
+        seen.add(provider_id)
+        picks.append(
+            RecommendedProvider(
+                provider=provider_id,
+                reason=INBOX_DETECTED_PROVIDER_REASON,
+                source="inbox",
+            )
+        )
+        if len(picks) >= MAX_INBOX_RECOMMENDATIONS:
+            break
+    return picks
+
+
+def _merge_recommended_providers(
+    primary: list[RecommendedProvider],
+    secondary: list[RecommendedProvider],
+) -> list[RecommendedProvider]:
+    merged: list[RecommendedProvider] = []
+    seen: set[str] = set()
+    primary_count = 0
+    for item in primary:
+        if item.provider in seen:
+            continue
+        if primary_count >= recommend.MAX_RECOMMENDATIONS:
+            break
+        seen.add(item.provider)
+        merged.append(item)
+        primary_count += 1
+    secondary_count = 0
+    for item in secondary:
+        if item.provider in seen:
+            continue
+        if secondary_count >= MAX_INBOX_RECOMMENDATIONS:
+            break
+        seen.add(item.provider)
+        merged.append(item)
+        secondary_count += 1
+    return merged
+
+
 async def _run_provider_recommendations(
     user_id: str, recording_id: str, transcript: str
 ) -> None:
@@ -777,6 +1100,10 @@ async def _run_provider_recommendations(
     words: a take corrected since gets the corrected words' picks.
     """
     recommendations = await recommend.generate_recommendations(transcript)
+    inbox_recommendations = await _inbox_recommended_providers(user_id)
+    recommendations = _merge_recommended_providers(
+        recommendations, inbox_recommendations
+    )
     try:
         await db.update_take_words(
             user_id,
@@ -792,8 +1119,19 @@ async def _run_provider_recommendations(
         )
 
 
+def _dismissed_provider_ids(dismissed_slugs: set[str]) -> set[str]:
+    ids = set(dismissed_slugs)
+    for entry in SUPPORTED_TOOL_CATALOG:
+        if entry.slug in dismissed_slugs:
+            if entry.native_provider:
+                ids.add(entry.native_provider.lower())
+            if entry.mcp_name:
+                ids.add(entry.mcp_name.lower())
+    return ids
+
+
 async def get_recommended_providers(user_id: str) -> RecommendedProvidersResponse:
-    """Stored recommendations for the welcome dialog's connect panel.
+    """Stored recommendations for the "Connect your tools" experience.
 
     ``ready`` is true once the job has written its result (a null column
     means it is still running), or immediately when there is no transcript
@@ -804,22 +1142,60 @@ async def get_recommended_providers(user_id: str) -> RecommendedProvidersRespons
     """
     dump = await db.get_dump(user_id)
     if dump is None or not (dump.transcript or "").strip():
-        return RecommendedProvidersResponse(ready=True)
+        return RecommendedProvidersResponse(
+            ready=True,
+            providers=await _inbox_recommended_providers(user_id),
+        )
     if dump.recommendedProviders is None:
         return RecommendedProvidersResponse(ready=False)
+    stored = _stored_recommendations(dump.recommendedProviders)
+    if any(item.source == "inbox" for item in stored):
+        dismissed_slugs = await get_dismissed_tool_slugs(user_id)
+        if dismissed_slugs:
+            dismissed_ids = _dismissed_provider_ids(dismissed_slugs)
+            stored = [
+                item
+                for item in stored
+                if item.source != "inbox"
+                or (
+                    item.provider.lower() not in dismissed_ids
+                    and item.provider.lower().removeprefix("mcp_") not in dismissed_ids
+                )
+            ]
+    inbox_recommendations = await _inbox_recommended_providers(user_id)
+    stored_primary = [item for item in stored if item.source != "inbox"]
+    stored_inbox = [item for item in stored if item.source == "inbox"]
     return RecommendedProvidersResponse(
-        ready=True, providers=_stored_recommendations(dump.recommendedProviders)
+        ready=True,
+        providers=_merge_recommended_providers(
+            stored_primary, [*stored_inbox, *inbox_recommendations]
+        ),
     )
 
 
 def _stored_recommendations(raw: object) -> list[RecommendedProvider]:
     if not isinstance(raw, list):
         return []
-    return [
-        RecommendedProvider(provider=item["provider"], reason=item.get("reason", ""))
-        for item in raw
-        if isinstance(item, dict) and isinstance(item.get("provider"), str)
-    ]
+    out: list[RecommendedProvider] = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("provider"), str):
+            continue
+        reason = item.get("reason", "")
+        raw_source = item.get("source")
+        if raw_source in ("conversation", "inbox"):
+            source = raw_source
+        elif reason == INBOX_DETECTED_PROVIDER_REASON:
+            source = "inbox"
+        else:
+            source = "conversation"
+        out.append(
+            RecommendedProvider(
+                provider=item["provider"],
+                reason=reason if isinstance(reason, str) else "",
+                source=source,
+            )
+        )
+    return out
 
 
 async def _run_expert_recommendations(
@@ -829,6 +1205,7 @@ async def _run_expert_recommendations(
     wizard_context: tuple[str | None, list[str]],
     *,
     context: plan_context.PlanContext | None = None,
+    detected_tools: Sequence[str] | None = None,
 ) -> bool:
     """The team job, run beside the greeting in ``_run_plan_jobs``.
 
@@ -840,12 +1217,17 @@ async def _run_expert_recommendations(
     """
     started = time.monotonic()
     user_role, pain_points = wizard_context
+    team_kwargs: dict[str, Any] = {
+        "user_role": user_role,
+        "pain_points": pain_points,
+        "templates": await safe_templates(),
+        "context": context,
+    }
+    if detected_tools:
+        team_kwargs["detected_tools"] = detected_tools
     team = await recommend_experts.generate_expert_recommendations(
         transcript,
-        user_role=user_role,
-        pain_points=pain_points,
-        templates=await safe_templates(),
-        context=context,
+        **team_kwargs,
     )
     logger.info(
         f"Brain dump team for user {user_id} took {time.monotonic() - started:.1f}s"

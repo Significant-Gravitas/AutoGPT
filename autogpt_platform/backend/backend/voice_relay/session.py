@@ -340,6 +340,8 @@ class Session:
         language: str = DEFAULT_CALL_LANGUAGE,
         first_name: str | None = None,
         read_first_name: Callable[[], Awaitable[str | None]] | None = None,
+        detected_tools: list[str] | None = None,
+        read_detected_tools: Callable[[], Awaitable[list[str]]] | None = None,
         caps: Caps = CAPS,
         timing: Timing = TIMING,
         started: float | None = None,
@@ -378,6 +380,10 @@ class Session:
         # the call's opening.
         self.first_name = first_name
         self.read_first_name = read_first_name
+        # Tools detected from the person's connected inbox, read beside the
+        # call's opening.
+        self.detected_tools: list[str] = list(detected_tools or ())
+        self.read_detected_tools = read_detected_tools
         self.caps = caps
         self.timing = timing
         # The person's audio, and where each of Otto's turns ended in it.
@@ -563,6 +569,10 @@ class Session:
         self.tasks.add(joining)
         naming = asyncio.create_task(self._read_first_name(), name="first_name")
         self.tasks.add(naming)
+        detecting = asyncio.create_task(
+            self._read_detected_tools(), name="detected_tools"
+        )
+        self.tasks.add(detecting)
         connecting = self.clock()
         try:
             live = await bounded(
@@ -578,6 +588,7 @@ class Session:
         try:
             room_s = await joining
             await naming
+            await detecting
         except Exception as error:
             await live.close()
             logger.warning(
@@ -597,6 +608,16 @@ class Session:
     async def _read_first_name(self) -> None:
         if self.read_first_name is not None:
             self.first_name = await self.read_first_name()
+
+    async def _read_detected_tools(self) -> None:
+        if self.read_detected_tools is None:
+            return
+        try:
+            self.detected_tools = list(await self.read_detected_tools())
+        except Exception:
+            logger.info(
+                f"Voice call {self.call_id}: detected inbox tools could not be read"
+            )
 
     async def _until_ready(self) -> None:
         """Wait until the call can be heard both ways: the person's microphone
@@ -680,7 +701,9 @@ class Session:
         take it is dropped, and its replacement opens the call."""
         if live is not self.live or self.reconnecting:
             return
-        opening = voice_interview_kickoff(self.first_name, self.language)
+        opening = voice_interview_kickoff(
+            self.first_name, self.language, detected_tools=self.detected_tools
+        )
         try:
             await bounded(
                 live.send_note(opening, turn_complete=True),
@@ -1338,13 +1361,21 @@ class Session:
             for line in self.transcript()
         ]
         if not lines:
-            return voice_interview_kickoff(self.first_name, self.language)
+            return voice_interview_kickoff(
+                self.first_name, self.language, detected_tools=self.detected_tools
+            )
         name = f" Their first name is {self.first_name}." if self.first_name else ""
+        tools = (
+            f" Tools detected from their connected inbox: {', '.join(self.detected_tools)}."
+            if self.detected_tools
+            else ""
+        )
         return (
             SERVER_NOTE
             + "The call's connection dropped for a moment and is back."
             + f" The call started in {language_name(self.language)}."
             + name
+            + tools
             + " The conversation so far:\n"
             + "\n".join(lines)
             + "\nDo not greet again. Say in a few words that you're back, then "

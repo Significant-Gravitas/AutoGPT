@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { useGetV1ListCredentialsByProvider } from "@/app/api/__generated__/endpoints/integrations/integrations";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { useOAuthConnect } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useOAuthConnect";
 import {
   GOOGLE_ACCESS_SCOPES,
@@ -10,8 +12,12 @@ import {
 
 export function useGoogleAccess() {
   const saved = useGetV1ListCredentialsByProvider(GOOGLE_PROVIDER);
-  const credentials = saved.data?.status === 200 ? saved.data.data : [];
-  const credential = pickGoogleCredential(credentials);
+  const allCredentials = saved.data?.status === 200 ? saved.data.data : [];
+  const credentials = allCredentials.filter((item) => item.type === "oauth2");
+  const [selectedID, setSelectedID] = useState("");
+  const credential =
+    credentials.find((item) => item.id === selectedID) ??
+    pickGoogleCredential(credentials);
 
   const oauth = useOAuthConnect({
     provider: GOOGLE_PROVIDER,
@@ -19,8 +25,11 @@ export function useGoogleAccess() {
     onSuccess: handleConnected,
   });
 
-  async function handleConnected() {
+  async function handleConnected(value?: CredentialsMetaResponse) {
     await saved.refetch();
+    if (value?.type === "oauth2") {
+      setSelectedID(value.id);
+    }
   }
 
   function connect() {
@@ -44,9 +53,11 @@ export function useGoogleAccess() {
     lookupFailed: saved.isError,
     lookupError: saved.error,
     retry: () => void saved.refetch(),
+    credentials,
     credential,
     missing: credential ? missingServices(credential) : [],
     isPending: oauth.isPending,
+    select: setSelectedID,
     connect,
     allow,
   };

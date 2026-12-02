@@ -70,6 +70,9 @@ from backend.integrations.creds_manager import (
     IntegrationCredentialsManager,
     create_mcp_oauth_handler,
 )
+from backend.integrations.inbox_discovery.service import (
+    trigger_inbox_discovery_in_background,
+)
 from backend.integrations.managed_credentials import ensure_managed_credentials
 from backend.integrations.managed_providers.ayrshare import (
     AyrshareNotConfiguredError,
@@ -500,6 +503,12 @@ async def callback(
     )
     # Reconnecting is the fix for a scheduled chat paused on this provider.
     resume_after_reconnect_in_background(user_id, provider.value)
+    trigger_inbox_discovery_in_background(
+        user_id,
+        provider.value,
+        scopes=credentials.scopes,
+        trigger="connect",
+    )
 
     return to_meta_response(credentials)
 
@@ -980,6 +989,12 @@ async def device_auth_poll(
             method="device_code",
         )
         resume_after_reconnect_in_background(user_id, provider.value)
+        trigger_inbox_discovery_in_background(
+            user_id,
+            provider.value,
+            scopes=credentials.scopes,
+            trigger="connect",
+        )
         return DeviceAuthPollResponse(
             status="approved",
             credentials=to_meta_response(credentials),

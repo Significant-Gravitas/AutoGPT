@@ -82,6 +82,9 @@ export function useOnboardingLayout({
     // already paid for was seen on the way to Stripe, so it is not repeated.
     hasPlan: !hasPayment,
     hasConnect: isSelfHostConnectEnabled,
+    // Tool connection runs strictly after paywall confirmation (or after the
+    // standalone plan when no paywall is configured).
+    hasConnectTools: !isPaymentEnabled,
     hasAccess: !!placement?.hasAccess,
     hasInterview: !!interviewLayout?.hasInterview,
     order,

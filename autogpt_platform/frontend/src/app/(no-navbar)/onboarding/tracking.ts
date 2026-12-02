@@ -15,6 +15,7 @@ export type OnboardingStepKey =
   | "interview"
   | "subscription"
   | "connect"
+  | "connect_tools"
   | "preparing";
 
 const POSTHOG_SENT_KEY_PREFIX = "posthog_onboarding_step_viewed_";
@@ -39,6 +40,7 @@ export function onboardingStepKey(
   if (step === steps.interview) return "interview";
   if (step === steps.subscription) return "subscription";
   if (step === steps.connect) return "connect";
+  if (step === steps.connectTools) return "connect_tools";
   if (step === steps.preparing) return "preparing";
   return null;
 }

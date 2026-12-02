@@ -12,6 +12,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from threading import Event
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from pydantic import SecretStr
@@ -41,6 +42,20 @@ def _creds() -> OAuth2Credentials:
         refresh_token_expires_at=None,
         scopes=["https://www.googleapis.com/auth/userinfo.email"],
     )
+
+
+def test_login_url_prompts_for_account_selection_and_consent():
+    """Google skips the account chooser when prompt is only 'consent',
+    preventing users from switching Google accounts during OAuth connect."""
+    url = _handler().get_login_url(
+        ["https://www.googleapis.com/auth/gmail.readonly"],
+        "state-token",
+        code_challenge=None,
+    )
+    query = parse_qs(urlparse(url).query)
+
+    assert query["prompt"] == ["select_account consent"]
+    assert query["access_type"] == ["offline"]
 
 
 @pytest.mark.asyncio

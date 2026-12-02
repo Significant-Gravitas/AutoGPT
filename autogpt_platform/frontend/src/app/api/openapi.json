@@ -14092,6 +14092,74 @@
         }
       }
     },
+    "/api/onboarding/brain-dump/detected-tools": {
+      "get": {
+        "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
+        "summary": "Get Onboarding Detected Tools",
+        "description": "PII-free tools discovered from the user's connected inbox for onboarding.",
+        "operationId": "get_onboarding_detected_tools",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectedToolsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/onboarding/brain-dump/detected-tools/{slug}/dismiss": {
+      "post": {
+        "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
+        "summary": "Dismiss Onboarding Detected Tool",
+        "description": "Dismiss a detected tool so it is excluded from Otto and recommendations.",
+        "operationId": "dismiss_onboarding_detected_tool",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DismissDetectedToolResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/onboarding/brain-dump/finalize": {
       "post": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
@@ -14648,7 +14716,7 @@
       "get": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
         "summary": "Get Brain Dump Recommended Providers",
-        "description": "Provider picks for the welcome dialog's \"Connect your tools\" panel.\n\nWritten by a background job that runs beside the greeting one; a plain\nrow read here. ``ready=false`` means keep polling.",
+        "description": "Provider picks for the \"Connect your tools\" experience.\n\nWritten by a background job that runs beside the greeting one; a plain\nrow read here merged with any non-dismissed inbox-detected tools.\n``ready=false`` means keep polling.",
         "operationId": "get_brain_dump_recommended_providers",
         "responses": {
           "200": {
@@ -26027,6 +26095,54 @@
         "required": ["url", "sandbox_id"],
         "title": "DesktopStream"
       },
+      "DetectedToolView": {
+        "properties": {
+          "slug": { "type": "string", "title": "Slug" },
+          "display_name": { "type": "string", "title": "Display Name" },
+          "provider_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Provider Id"
+          },
+          "is_mcp": { "type": "boolean", "title": "Is Mcp", "default": false },
+          "oauth_ready": {
+            "type": "boolean",
+            "title": "Oauth Ready",
+            "default": false
+          },
+          "category": { "type": "string", "title": "Category" },
+          "confidence": {
+            "type": "string",
+            "enum": ["high", "medium"],
+            "title": "Confidence"
+          }
+        },
+        "type": "object",
+        "required": ["slug", "display_name", "category", "confidence"],
+        "title": "DetectedToolView",
+        "description": "One inbox-detected tool surfaced in onboarding UI (PII-free)."
+      },
+      "DetectedToolsResponse": {
+        "properties": {
+          "ready": { "type": "boolean", "title": "Ready" },
+          "mail_provider": {
+            "anyOf": [
+              { "type": "string", "enum": ["google", "microsoft", "both"] },
+              { "type": "null" }
+            ],
+            "title": "Mail Provider"
+          },
+          "tools": {
+            "items": { "$ref": "#/components/schemas/DetectedToolView" },
+            "type": "array",
+            "title": "Tools",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": ["ready"],
+        "title": "DetectedToolsResponse",
+        "description": "Current non-dismissed inbox-detected tools for onboarding UI."
+      },
       "DeviceAuthInitiateResponse": {
         "properties": {
           "state_token": { "type": "string", "title": "State Token" },
@@ -26225,6 +26341,15 @@
         "required": ["tools"],
         "title": "DiscoverToolsResponse",
         "description": "Response containing the list of tools available on an MCP server."
+      },
+      "DismissDetectedToolResponse": {
+        "properties": {
+          "dismissed": { "type": "boolean", "title": "Dismissed" },
+          "slug": { "type": "string", "title": "Slug" }
+        },
+        "type": "object",
+        "required": ["dismissed", "slug"],
+        "title": "DismissDetectedToolResponse"
       },
       "DocPageResponse": {
         "properties": {
@@ -33988,6 +34113,7 @@
               "hire",
               "subscription",
               "connect",
+              "connectTools",
               "preparing"
             ],
             "title": "Currentstep"
@@ -34005,11 +34131,12 @@
                 "hire",
                 "subscription",
                 "connect",
+                "connectTools",
                 "preparing"
               ]
             },
             "type": "array",
-            "maxItems": 8,
+            "maxItems": 9,
             "title": "Completedsteps"
           },
           "role": {
@@ -36359,12 +36486,18 @@
       "RecommendedProvider": {
         "properties": {
           "provider": { "type": "string", "title": "Provider" },
-          "reason": { "type": "string", "title": "Reason", "default": "" }
+          "reason": { "type": "string", "title": "Reason", "default": "" },
+          "source": {
+            "type": "string",
+            "enum": ["conversation", "inbox"],
+            "title": "Source",
+            "default": "conversation"
+          }
         },
         "type": "object",
         "required": ["provider"],
         "title": "RecommendedProvider",
-        "description": "One provider Claude picked from the transcript.\n\n``provider`` is a registry id (validated against the live provider\nlist before storage); ``reason`` is the one-liner shown under it in\nthe welcome dialog's Recommended section."
+        "description": "One provider recommended for the \"Connect your tools\" experience.\n\n``provider`` is either a native registry id or a hosted MCP catalog entry\nname (e.g. ``mcp_sentry``); ``reason`` is the one-liner shown under it;\n``source`` distinguishes interview/transcript picks from inbox-detected\ntools so the UI can rank conversation picks first and show additional\ninbox tools as compact secondary chips."
       },
       "RecommendedProvidersResponse": {
         "properties": {

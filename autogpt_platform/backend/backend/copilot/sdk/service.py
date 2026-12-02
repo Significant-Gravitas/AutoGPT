@@ -158,6 +158,7 @@ from ..model import (
 )
 from ..onboarding_interview import (
     build_interview_state_block,
+    get_interview_detected_tools,
     get_onboarding_interview_supplement,
     interview_is_over,
     is_onboarding_interview,
@@ -4915,7 +4916,9 @@ async def _maybe_prepend_builder_context(
     return block + query_message if block else query_message
 
 
-def _maybe_prepend_interview_state(session: ChatSession, query_message: str) -> str:
+async def _maybe_prepend_interview_state(
+    session: ChatSession, user_id: str | None, query_message: str
+) -> str:
     """Prepend an onboarding interview's per-turn ``<interview_state>`` block.
 
     Same query-only contract as ``<builder_context>``: re-derived on every
@@ -4923,7 +4926,13 @@ def _maybe_prepend_interview_state(session: ChatSession, query_message: str) -> 
     an interview runs, user turn or not, so none reaches the model without
     its place in the interview; a no-op for every other kind of session.
     """
-    return build_interview_state_block(session) + query_message
+    if not is_onboarding_interview(session):
+        return query_message
+    detected_tools = await get_interview_detected_tools(user_id)
+    return (
+        build_interview_state_block(session, detected_tools=detected_tools)
+        + query_message
+    )
 
 
 # What a Local PC chat says when its computer refuses the chat's folder grant.
@@ -6574,7 +6583,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         )
         # An onboarding interview's reply count, wrap-up and goodbye — same
         # contract.
-        query_message = _maybe_prepend_interview_state(session, query_message)
+        query_message = await _maybe_prepend_interview_state(
+            session, user_id, query_message
+        )
         # Skill-drift notice — same query-only contract as builder
         # context: never persisted, re-diffed every turn.
         query_message = await _maybe_prepend_skills_update(
@@ -6810,8 +6821,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 state.query_message = await _maybe_prepend_builder_context(
                     session, user_id, is_user_message, state.query_message
                 )
-                state.query_message = _maybe_prepend_interview_state(
-                    session, state.query_message
+                state.query_message = await _maybe_prepend_interview_state(
+                    session, user_id, state.query_message
                 )
                 state.query_message = await _maybe_prepend_skills_update(
                     session, user_id, is_user_message, state.query_message

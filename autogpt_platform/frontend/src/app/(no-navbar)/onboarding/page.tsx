@@ -12,6 +12,7 @@ import { orderedSteps } from "./progress";
 import { AccessStep } from "./steps/AccessStep/AccessStep";
 import { BrainDumpStep } from "./steps/BrainDumpStep/BrainDumpStep";
 import { ConnectStep } from "./steps/ConnectStep/ConnectStep";
+import { ConnectToolsStep } from "./steps/ConnectToolsStep/ConnectToolsStep";
 import { InterviewStep } from "./steps/InterviewStep/InterviewStep";
 import { IntroStep } from "./steps/IntroStep/IntroStep";
 import { PreparingStep } from "./steps/PreparingStep";
@@ -89,7 +90,10 @@ export default function OnboardingPage() {
   // buildStepLayout rather than a hardcoded position.
   const firstContentStep = steps[orderedSteps(steps)[0]]!;
   const showBack =
-    currentStep > firstContentStep && currentStep <= totalSteps && !isStepBusy;
+    currentStep > firstContentStep &&
+    currentStep <= totalSteps &&
+    currentStep !== steps.connectTools &&
+    !isStepBusy;
   const showProgressBar = currentStep <= totalSteps;
   const showLogout = currentStep <= totalSteps;
 
@@ -153,6 +157,9 @@ export default function OnboardingPage() {
         )}
         {currentStep === steps.subscription && (
           <PlanTrialStep hasPaywall={isPaymentEnabled} />
+        )}
+        {!isPaymentEnabled && currentStep === steps.connectTools && (
+          <ConnectToolsStep />
         )}
         {currentStep === preparingStep && (
           <PreparingStep

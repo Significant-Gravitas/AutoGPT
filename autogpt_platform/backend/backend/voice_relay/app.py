@@ -95,6 +95,8 @@ class RelayDeps(BaseModel):
     redis: Callable[[], Awaitable[AsyncRedisClient]]
     # The display name on a user's account, or None.
     account_name: Callable[[str], Awaitable[str | None]]
+    # Tool display names detected from a user's connected inbox, or None.
+    detected_tools: Callable[[str], Awaitable[list[str]]] | None = None
     # Records a started call on the user's onboarding row: (user id, call id).
     # Returns the call it replaced there, or None.
     record_call: Callable[[str, str], Awaitable[str | None]]
@@ -429,6 +431,7 @@ async def _start_call(
             edge=deps.edge,
             # Read beside the call's opening, not before it.
             read_first_name=lambda: _first_name(deps, claims.user_id),
+            read_detected_tools=lambda: _detected_tools(deps, claims.user_id),
             caps=deps.caps,
             timing=deps.timing,
             started=started,
@@ -576,6 +579,19 @@ async def _first_name(deps: RelayDeps, user_id: str) -> str | None:
         logger.info("Voice call: the account's name could not be read", exc_info=True)
         return None
     return first_name_of(name)
+
+
+async def _detected_tools(deps: RelayDeps, user_id: str) -> list[str]:
+    if deps.detected_tools is None:
+        return []
+    try:
+        tools = await bounded(
+            deps.detected_tools(user_id), timeout=FIRST_NAME_TIMEOUT_S
+        )
+    except Exception:
+        logger.info("Voice call: detected inbox tools could not be read", exc_info=True)
+        return []
+    return [tool for tool in tools if isinstance(tool, str) and tool.strip()]
 
 
 def first_name_of(name: str | None) -> str | None:

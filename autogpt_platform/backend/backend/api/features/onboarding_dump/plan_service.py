@@ -15,7 +15,7 @@ import logging
 import re
 from typing import Literal
 
-from prisma.enums import BrainDumpStatus
+from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump
 
 from backend.api.features.experts.experts_db import list_templates
@@ -71,16 +71,21 @@ async def get_plan(user_id: str) -> PlanResponse:
             team,
             ready=False,
             source="fallback",
-            skipped_dump=False,
+            skipped_dump=dump.inputMode == BrainDumpInputMode.skipped,
         )
         response.progress = PlanProgress(
-            tasks_written=bool((dump.greeting or "").strip()),
+            tasks_written=bool((dump.greeting or "").strip())
+            or bool(suggested_tasks.stored_tasks(dump.suggestedPrompts)),
             team_chosen=dump.recommendedExperts is not None,
         )
         return response
     # A take settled while still being transcribed has no transcript yet,
     # but it was recorded, not skipped.
-    skipped = dump is None or (service.nothing_to_reflect(dump) and not early)
+    skipped = (
+        dump is None
+        or dump.inputMode == BrainDumpInputMode.skipped
+        or (service.nothing_to_reflect(dump) and not early)
+    )
     stored = suggested_tasks.stored_tasks(dump.suggestedPrompts if dump else None)
     if (
         dump is not None
@@ -100,6 +105,21 @@ async def get_plan(user_id: str) -> PlanResponse:
             source="llm" if wrote_tasks else "fallback",
             skipped_dump=False,
             heard=heard_from(dump.greeting or "") if wrote_tasks else None,
+        )
+    if (
+        dump is not None
+        and skipped
+        and stored
+        and not role_tasks.is_default_set(stored)
+    ):
+        return await _response(
+            user_id,
+            stored,
+            (await _pipeline_team(user_id, dump)).experts,
+            ready=True,
+            source="llm",
+            skipped_dump=True,
+            heard=None,
         )
     prompts, team = await _role_plan(user_id)
     tasks = stored or await suggested_tasks.store_if_empty(user_id, prompts)
@@ -240,9 +260,16 @@ def _pending(dump: OnboardingBrainDump) -> bool:
     """Whether the pipeline is still working on ``dump``.
 
     A voice take still being transcribed has no transcript yet, so it would
-    read as skipped; it is pending like any take the pipeline has.
+    read as skipped; it is pending like any take the pipeline has. A skipped
+    take whose tool-aware plan is still generating (``extracting``) is also
+    pending until that job marks it completed.
     """
     if dump.status == BrainDumpStatus.transcribing:
+        return True
+    if (
+        dump.inputMode == BrainDumpInputMode.skipped
+        and dump.status == BrainDumpStatus.extracting
+    ):
         return True
     return not service.nothing_to_reflect(dump) and dump.status not in _TERMINAL
 

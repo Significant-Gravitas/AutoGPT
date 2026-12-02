@@ -23,6 +23,7 @@ interface Props {
   onConfirm: (edits: ProfileEdits | null) => void;
   // A failed finish, and the way on without the edits, by the button.
   footer?: ReactNode;
+  detectedTools?: ReactNode;
 }
 
 // The same panel once the interview is over: each slot can be put right or
@@ -33,6 +34,7 @@ export function ProfilePanelConfirm({
   isLeaving,
   onConfirm,
   footer,
+  detectedTools,
 }: Props) {
   const { edited, editing, change, edit, handleKeyDown, stopEditing } =
     useEditableRows(slots);
@@ -61,6 +63,7 @@ export function ProfilePanelConfirm({
         <SlotRow
           key={slot.key}
           slot={slot}
+          extra={slot.key === "tools" ? detectedTools : null}
           field={
             editing === index ? (
               <div className="flex w-full flex-col gap-1">
