@@ -818,6 +818,32 @@ class ChatConfig(BaseSettings):
         default="pause",
         description="E2B lifecycle action on timeout: 'pause' (default, free) or 'kill'.",
     )
+    e2b_desktop_usd_per_hour: float = Field(
+        default=0.08,
+        ge=0,
+        allow_inf_nan=False,
+        description="What a box's running time costs, charged to the user's usage "
+        "allowance when they open its desktop from the Computer tab or side panel. "
+        "The default is E2B's price for the default template; 0 charges nothing.",
+    )
+
+    # --- Local PC executor ---
+    local_pc_executor_oauth_client_id: str = Field(
+        default="autogpt-local-executor",
+        min_length=1,
+        description="Only OAuth access tokens issued to this client may bind a local executor.",
+    )
+    local_llm_policy: Literal["never", "prefer_for_fast", "always"] = Field(
+        default="never",
+        description=(
+            "When the local PC shim advertises local_llm + a non-empty "
+            "local_llm_models list AND the LD flag LOCAL_LLM_ROUTING is on "
+            "for the user, this field sets routing aggression: 'never' "
+            "disables, 'prefer_for_fast' routes fast-mode only, 'always' "
+            "routes any mode that has a tier-matched model. See "
+            "autogpt-local-executor/docs/LOCAL_LLM.md."
+        ),
+    )
 
     @property
     def openrouter_active(self) -> bool:
