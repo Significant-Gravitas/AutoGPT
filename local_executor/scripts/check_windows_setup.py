@@ -2603,14 +2603,16 @@ def check_removal(app: App, keychain: Keychain, scratch: Path) -> None:
         )
         what = "removing the app, with the config file that named its address gone"
         expect(not config.exists(), f"{what}: the file is gone")
-        sent = [
-            (path, body.get("token"), body.get("token_type_hint")) for path, body in autogpt.asked
-        ]
+        # The two are sent at the same time, and arrive in either order.
+        sent = sorted(
+            (path, str(body.get("token")), str(body.get("token_type_hint")))
+            for path, body in autogpt.asked
+        )
         expect(
             sent
             == [
-                ("/api/oauth/revoke", "the-check's-access", "access_token"),
                 ("/api/oauth/revoke", "its-refresh", "refresh_token"),
+                ("/api/oauth/revoke", "the-check's-access", "access_token"),
             ],
             f"{what}: AutoGPT is asked at that address to end the sign-in ({sent})",
         )

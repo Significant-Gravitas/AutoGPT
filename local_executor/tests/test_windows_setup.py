@@ -2016,9 +2016,11 @@ def test_the_checks_keychain_is_one_keyring_loads_and_the_removal_empties(
     finally:
         autogpt.stop()
 
-    assert [(path, body["token"], body["token_type_hint"]) for path, body in autogpt.asked] == [
-        ("/api/oauth/revoke", "an-access", "access_token"),
+    # The two are sent at the same time, and arrive in either order.
+    asked = sorted((path, body["token"], body["token_type_hint"]) for path, body in autogpt.asked)
+    assert asked == [
         ("/api/oauth/revoke", "a-refresh", "refresh_token"),
+        ("/api/oauth/revoke", "an-access", "access_token"),
     ]
     assert [kept.service, kept.entry] in keychain.deleted()
     assert keychain.kept() == {"a-service": {"kept": "one"}, kept.service: {}}
