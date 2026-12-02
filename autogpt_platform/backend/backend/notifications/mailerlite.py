@@ -43,6 +43,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from urllib.parse import quote
 
 from backend.data.notifications import SubscriberField
 from backend.notifications.audience_enrichment import merge_with_held
@@ -139,23 +140,35 @@ class MailerLiteError(RuntimeError):
 # undocumented 413 for a month). Addresses are scrubbed out of it: the message
 # reaches the logs and the dead-letter log line, and a validation error can
 # repeat the submitted address.
-_EMAIL_LIKE = re.compile(r"[^\s@\"'<>(),;:]+@[^\s@\"'<>(),;:]+")
 _MAX_EXPLANATION_CHARS = 300
+# Only this much of a body is looked at, so scrubbing a large error page stays
+# cheap on the consumer's event loop.
+_MAX_SCANNED_CHARS = 2000
+# Splitting on these and checking each piece is linear in the text; a regex
+# for an address around an `@` backtracks on long pieces without one.
+_DELIMITERS = re.compile(r"([\s\"'<>(),\[\]{}|]+)")
+# An `@` as it may reach us: plain, URL-encoded (a lookup puts the address in
+# the URL path), JSON-escaped, or as an HTML entity.
+_AT_SIGNS = ("@", "%40", "\\u0040", "&#64;")
 
 
-def _failure(response: Response, action: str) -> MailerLiteError:
+def _failure(
+    response: Response, action: str, email: str | None = None
+) -> MailerLiteError:
     """The error for a call MailerLite refused: `action` (which must name a
-    subscriber only by `pseudonym`), the status, and what MailerLite said."""
-    explanation = _explanation(response)
+    subscriber only by `pseudonym`), the status, and what MailerLite said,
+    without `email` or anything else address-shaped."""
+    explanation = _explanation(response, email)
     return MailerLiteError(
         f"{action} failed with {response.status}"
         + (f": {explanation}" if explanation else "")
     )
 
 
-def _explanation(response: Response) -> str:
+def _explanation(response: Response, email: str | None) -> str:
     """MailerLite's `message` and `errors`, or the start of a body that isn't
-    its JSON (a proxy's error page), with anything address-shaped replaced."""
+    JSON (a proxy's error page). JSON without either key says nothing, since
+    it can only be a record holding what someone typed."""
     body = response.content
     if not isinstance(body, bytes) or not body:
         return ""
@@ -164,12 +177,40 @@ def _explanation(response: Response) -> str:
         parsed = json.loads(text)
     except ValueError:
         parsed = None
-    if isinstance(parsed, dict):
-        kept = {key: parsed[key] for key in ("message", "errors") if key in parsed}
-        if kept:
-            text = json.dumps(kept, ensure_ascii=False)
-    text = " ".join(_EMAIL_LIKE.sub("<email>", text).split())
-    if len(text) > _MAX_EXPLANATION_CHARS:
+    else:
+        text = _reason(parsed)
+    return _scrubbed(text, email)
+
+
+def _reason(parsed: object) -> str:
+    if not isinstance(parsed, dict):
+        return ""
+    parts = [str(parsed["message"])] if parsed.get("message") else []
+    errors = parsed.get("errors")
+    if isinstance(errors, dict):
+        for field, problems in errors.items():
+            listed = problems if isinstance(problems, list) else [problems]
+            parts.append(f"{field}: {'; '.join(str(p) for p in listed)}")
+    return " | ".join(parts)
+
+
+def _scrubbed(text: str, email: str | None) -> str:
+    cut = len(text) > _MAX_SCANNED_CHARS
+    text = text[:_MAX_SCANNED_CHARS]
+    if email and email.strip():
+        known = email.strip()
+        for form in (known, quote(known, safe=""), json.dumps(known)[1:-1]):
+            text = re.sub(re.escape(form), "<email>", text, flags=re.I)
+    pieces = _DELIMITERS.split(text)
+    if cut:
+        # The last piece may be the start of an address cut before its `@`.
+        pieces = pieces[:-1]
+    text = "".join(
+        "<email>" if any(at in piece.lower() for at in _AT_SIGNS) else piece
+        for piece in pieces
+    )
+    text = " ".join(text.split())
+    if cut or len(text) > _MAX_EXPLANATION_CHARS:
         text = text[:_MAX_EXPLANATION_CHARS] + "…"
     return text
 
@@ -345,7 +386,7 @@ async def unsubscribe(email: str, fields: Fields | None = None) -> None:
     # 404 means the subscriber was deleted since the lookup: nobody to mail.
     if response.status not in _OK_STATUSES and response.status != 404:
         raise _failure(
-            response, f"Unsubscribing MailerLite subscriber {pseudonym(email)}"
+            response, f"Unsubscribing MailerLite subscriber {pseudonym(email)}", email
         )
     logger.info(f"Unsubscribed {pseudonym(email)} in MailerLite")
 
@@ -371,7 +412,9 @@ async def forget_subscriber(email: str) -> bool:
     )
     # 404: removed since the lookup, which is the state we want.
     if response.status not in _OK_STATUSES and response.status != 404:
-        raise _failure(response, f"Forgetting MailerLite subscriber {pseudonym(email)}")
+        raise _failure(
+            response, f"Forgetting MailerLite subscriber {pseudonym(email)}", email
+        )
     logger.info(f"Asked MailerLite to forget {pseudonym(email)}")
     return response.status != 404
 
@@ -455,6 +498,7 @@ async def _remove_from_group(
         raise _failure(
             response,
             f"Removing subscriber {pseudonym(email)} from the {description} group",
+            email,
         )
     logger.info(f"Removed {pseudonym(email)} from the MailerLite {description} group")
 
@@ -485,6 +529,7 @@ async def _upsert(email: str, body: dict, description: str) -> None:
             response,
             f"MailerLite {description} for subscriber {pseudonym(email)} "
             f"({len(json.dumps(payload).encode())}-byte request)",
+            email,
         )
 
 
@@ -503,7 +548,9 @@ async def _find_subscriber(email: str, client: Requests | None = None) -> dict |
     if response.status == 404:
         return None
     if response.status not in _OK_STATUSES:
-        raise _failure(response, f"Looking up MailerLite subscriber {pseudonym(email)}")
+        raise _failure(
+            response, f"Looking up MailerLite subscriber {pseudonym(email)}", email
+        )
     return (response.json() or {}).get("data") or {}
 
 
