@@ -1,0 +1,272 @@
+"""The swap proxy switched on user by user: which boxes are pinned, what is
+recorded with them, and what happens when a user's flag flips between turns."""
+
+import contextlib
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from backend.util.e2b_network import (
+    EgressOwner,
+    box_pinned,
+    connect_sandbox,
+    create_sandbox,
+    egress_address,
+)
+
+_M = "backend.util.e2b_network"
+_PROXY = "proxy.agpt.internal:1080"
+_FLAGGED = "user-flagged"
+_UNFLAGGED = "user-unflagged"
+
+
+class _Redis:
+    def __init__(self, values: dict[str, str] | None = None):
+        self.store: dict[str, str] = dict(values or {})
+
+    async def get(self, key):
+        value = self.store.get(key)
+        return value.encode() if value is not None else None
+
+    async def set(self, key, value, ex=None, nx=False):
+        if nx and key in self.store:
+            return None
+        self.store[key] = value
+        return True
+
+    async def delete(self, *keys):
+        for key in keys:
+            self.store.pop(key, None)
+
+    async def exists(self, key):
+        return int(key in self.store)
+
+
+def _settings(address: str | None, per_user: bool):
+    settings = MagicMock()
+    settings.config.e2b_egress_proxy_address = address or ""
+    settings.config.e2b_egress_proxy_per_user = per_user
+    return patch(f"{_M}.Settings", return_value=settings)
+
+
+def _flag(on_for: set[str], authoritative: bool = True):
+    async def evaluate(flag, user_id, default=False):
+        return (user_id in on_for, authoritative)
+
+    return patch(
+        "backend.util.feature_flag.evaluate_feature_flag",
+        AsyncMock(side_effect=evaluate),
+    )
+
+
+@contextlib.asynccontextmanager
+async def _no_lock(*_):
+    yield
+
+
+def _box(sandbox_id: str) -> MagicMock:
+    box = MagicMock()
+    box.sandbox_id = sandbox_id
+    box.update_network = AsyncMock()
+    return box
+
+
+def _sdk(box: MagicMock) -> MagicMock:
+    cls = MagicMock()
+    cls.create = AsyncMock(return_value=box)
+    cls.connect = AsyncMock(return_value=box)
+    return cls
+
+
+def _block(user_id: str | None) -> EgressOwner:
+    # A block's box on its own key: outside the running-box limits.
+    return EgressOwner(kind="block", id=user_id or "anon", user_id=user_id)
+
+
+@contextlib.contextmanager
+def _env(redis: _Redis, *, per_user=True, on_for=frozenset({_FLAGGED}), **flag):
+    with (
+        _settings(_PROXY, per_user),
+        _flag(set(on_for), **flag),
+        patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)),
+        patch(f"{_M}._rotation_lock", _no_lock),
+        patch(f"{_M}.trust_proxy_ca", AsyncMock(return_value={})) as trust,
+    ):
+        yield trust
+
+
+class TestTheDecision:
+    @pytest.mark.asyncio
+    async def test_no_address_is_direct_for_everyone(self):
+        with _settings(None, per_user=True), _flag({_FLAGGED}):
+            assert await egress_address(_block(_FLAGGED)) is None
+
+    @pytest.mark.asyncio
+    async def test_not_per_user_pins_everyone_without_asking_the_flag(self):
+        flag = AsyncMock()
+        with (
+            _settings(_PROXY, per_user=False),
+            patch("backend.util.feature_flag.evaluate_feature_flag", flag),
+        ):
+            assert await egress_address(_block(_UNFLAGGED)) == _PROXY
+        flag.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "user_id, address", [(_FLAGGED, _PROXY), (_UNFLAGGED, None)]
+    )
+    async def test_per_user_follows_the_flag(self, user_id, address):
+        with _settings(_PROXY, per_user=True), _flag({_FLAGGED}):
+            assert await egress_address(_block(user_id)) == address
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pinned_now", [True, False])
+    async def test_an_answer_posthog_did_not_give_leaves_the_box_as_it_was(
+        self, pinned_now
+    ):
+        with _settings(_PROXY, per_user=True), _flag(set(), authoritative=False):
+            got = await egress_address(_block(_FLAGGED), pinned_now=pinned_now)
+        assert got == (_PROXY if pinned_now else None)
+
+    @pytest.mark.asyncio
+    async def test_a_flag_read_that_fails_leaves_the_box_as_it_was(self):
+        with (
+            _settings(_PROXY, per_user=True),
+            patch(
+                "backend.util.feature_flag.evaluate_feature_flag",
+                AsyncMock(side_effect=RuntimeError("posthog down")),
+            ),
+        ):
+            assert await egress_address(_block(_FLAGGED), pinned_now=True) == _PROXY
+            assert await egress_address(_block(_FLAGGED)) is None
+
+    @pytest.mark.asyncio
+    async def test_a_box_with_no_user_to_judge_by_is_pinned(self):
+        """Reconnected by someone it was not made for: it keeps an egress
+        that names no one's credentials, never the real tokens."""
+        with _settings(_PROXY, per_user=True), _flag(set()):
+            assert await egress_address(_block(None)) == _PROXY
+
+
+class TestWhatTheBoxRecords:
+    @pytest.mark.asyncio
+    async def test_a_running_box_is_pinned_while_its_credential_is_bound(self):
+        redis = _Redis({"e2b:egress:box:sb-1": "box-a1"})
+        with patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)):
+            assert await box_pinned("sb-1") is True
+            assert await box_pinned("sb-2") is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("address, expected", [(_PROXY, True), (None, False)])
+    async def test_a_pin_that_cannot_be_read_counts_as_pinned_when_a_proxy_is_set(
+        self, address, expected
+    ):
+        """A placeholder in a direct box fails at the provider; a real token
+        in a pinned one is what the proxy exists to prevent."""
+        with (
+            _settings(address, per_user=True),
+            patch(f"{_M}.get_redis_async", AsyncMock(side_effect=ConnectionError)),
+        ):
+            assert await box_pinned("sb-1") is expected
+
+
+class TestCreate:
+    @pytest.mark.asyncio
+    async def test_a_decided_address_is_pinned_to_exactly_and_the_flag_not_read(self):
+        box, redis = _box("sb-1"), _Redis()
+        cls = _sdk(box)
+        flag = AsyncMock()
+        with (
+            _env(redis),
+            patch("backend.util.feature_flag.evaluate_feature_flag", flag),
+        ):
+            await create_sandbox(cls, _block(_UNFLAGGED), egress=_PROXY, api_key="own")
+            await create_sandbox(cls, _block(_FLAGGED), egress=None, api_key="own")
+        first, second = cls.create.await_args_list
+        assert first.kwargs["network"]["egress_proxy"]["address"] == _PROXY
+        assert "network" not in second.kwargs
+        flag.assert_not_awaited()
+
+
+class TestTheFlagFlipsBetweenTurns:
+    @pytest.mark.asyncio
+    async def test_switched_off_the_box_is_unpinned_at_its_next_reconnect(self):
+        """Paused while pinned (the credential and the bound record went with
+        the pause; the pinned marker outlives it)."""
+        box = _box("sb-1")
+        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+        with _env(redis, on_for=set()) as trust:
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        box.update_network.assert_awaited_once_with({})
+        assert redis.store == {}
+        trust.assert_not_awaited()
+        assert await self._pinned(redis, "sb-1") is False
+
+    @pytest.mark.asyncio
+    async def test_switched_on_the_box_is_pinned_at_its_next_reconnect(self):
+        box, redis = _box("sb-1"), _Redis()
+        with _env(redis) as trust:
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        (update,) = box.update_network.await_args_list
+        assert update.args[0]["egress_proxy"]["address"] == _PROXY
+        assert redis.store["e2b:egress:pinned:sb-1"] == "1"
+        trust.assert_awaited_once()
+        assert await self._pinned(redis, "sb-1") is True
+
+    @pytest.mark.asyncio
+    async def test_a_box_that_was_never_pinned_is_left_alone(self):
+        box, redis = _box("sb-1"), _Redis()
+        with _env(redis, on_for=set()):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_UNFLAGGED), api_key="own")
+        box.update_network.assert_not_awaited()
+        assert redis.store == {}
+
+    @pytest.mark.asyncio
+    async def test_a_box_e2b_will_not_unpin_stays_pinned_and_working(self):
+        """A pin left on a box treated as direct would leave it no egress:
+        it keeps the proxy, under a fresh credential, and placeholders."""
+        box = _box("sb-1")
+        box.update_network = AsyncMock(side_effect=[RuntimeError("e2b"), None])
+        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+        with _env(redis, on_for=set()):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        unpin, repin = box.update_network.await_args_list
+        assert unpin.args[0] == {}
+        assert repin.args[0]["egress_proxy"]["address"] == _PROXY
+        assert await self._pinned(redis, "sb-1") is True
+
+    @pytest.mark.asyncio
+    async def test_posthog_down_keeps_a_pinned_box_pinned(self):
+        box = _box("sb-1")
+        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+        with _env(redis, on_for=set(), authoritative=False):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        (update,) = box.update_network.await_args_list
+        assert update.args[0]["egress_proxy"]["address"] == _PROXY
+
+    @staticmethod
+    async def _pinned(redis: _Redis, sandbox_id: str) -> bool:
+        with patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)):
+            return await box_pinned(sandbox_id)
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_user_gets_a_pinned_box_and_an_unflagged_one_a_direct_box():
+    """The rollout end to end at the egress door: with the proxy per user,
+    the flagged user's box is created pinned and reads as pinned for its
+    commands (placeholders), the other user's is created direct and reads as
+    direct (real tokens)."""
+    redis = _Redis()
+    boxes = {_FLAGGED: _box("sb-a"), _UNFLAGGED: _box("sb-b")}
+    with _env(redis):
+        for user_id, box in boxes.items():
+            cls = _sdk(box)
+            await create_sandbox(cls, _block(user_id), api_key="own")
+            box.created_with = cls.create.await_args.kwargs
+        flagged = await box_pinned("sb-a")
+        unflagged = await box_pinned("sb-b")
+    assert boxes[_FLAGGED].created_with["network"]["egress_proxy"]["address"] == _PROXY
+    assert "network" not in boxes[_UNFLAGGED].created_with
+    assert (flagged, unflagged) == (True, False)
+    assert set(redis.store) >= {"e2b:egress:pinned:sb-a", "e2b:egress:box:sb-a"}
+    assert not any(key.endswith("sb-b") for key in redis.store)

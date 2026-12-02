@@ -18,6 +18,19 @@ because every reconnect says so again.  Do not set the address before the
 proxy exists: E2B's proxy option fails closed, so a box pointed at nothing
 has no egress at all, pip, npm and gh included.
 
+With ``E2B_EGRESS_PROXY_PER_USER`` on as well, the address applies only to
+the boxes of users the ``e2b-egress-proxy`` feature flag is on for, so a
+deployment can switch the proxy on user by user.  The decision is made per
+box, from its owner's user, at create and at every reconnect, and recorded
+with the box (``box_pinned`` for its running stretch, a marker that outlives
+a pause): whether its commands get placeholders or real tokens, its grants,
+and its CA paths all follow what the box is actually pinned to, never the
+flag read again.  A user switched off is un-pinned at the box's next
+reconnect, and from then on gets real tokens again; one switched on is
+pinned the same way.  A flag answer that is not PostHog's own (no client, a
+failed lookup) changes nothing: a new box is created direct, and a box
+keeps the egress it had.
+
 A pinned box is also made to trust the proxy's signing CA
 (``e2b_proxy_trust``), on create and on a reconnect whose box lacks it: the
 proxy terminates TLS to bound hosts, and without the CA every such
@@ -73,6 +86,11 @@ _BOX_KEY_PREFIX = "e2b:egress:box:"
 # The box's provider ceiling, apart from its credential: a pause revokes the
 # credential, and the ceiling must outlive it (see ``recorded_providers``).
 _CEILING_KEY_PREFIX = "e2b:egress:ceiling:"
+# That the box's network names the proxy, apart from its credential: a pause
+# revokes the credential, and a reconnect that un-pins the box must still
+# know there is a pin to remove.  As long as a paused box can live.
+_PINNED_KEY_PREFIX = "e2b:egress:pinned:"
+_PINNED_TTL = 30 * 24 * 3600
 # A credential lives as long as a paused box can (E2B's paused-sandbox
 # lifetime); every reconnect replaces it anyway.
 _CREDENTIAL_TTL = 48 * 3600
@@ -154,16 +172,77 @@ def proxy_address() -> Optional[str]:
     return Settings().config.e2b_egress_proxy_address.strip() or None
 
 
+async def egress_address(
+    owner: EgressOwner, *, pinned_now: bool = False
+) -> Optional[str]:
+    """The proxy address *owner*'s box egresses through, or ``None`` for
+    direct egress.  Without ``E2B_EGRESS_PROXY_PER_USER`` every box gets the
+    address; with it, only a box whose user the flag is on for, and one
+    with no user to judge by (a box reconnected by someone it was not made
+    for, which gets nothing swapped in either way).  *pinned_now* is what
+    the box has: a flag answer PostHog did not give leaves it so."""
+    address = proxy_address()
+    if address is None or not Settings().config.e2b_egress_proxy_per_user:
+        return address
+    if owner.user_id is None:
+        return address
+    # Imported here: the flag module reaches the data layer, which reaches
+    # the blocks, which import this module.
+    from backend.util.feature_flag import Flag, evaluate_feature_flag
+
+    try:
+        enabled, authoritative = await evaluate_feature_flag(
+            Flag.E2B_EGRESS_PROXY, owner.user_id, default=False
+        )
+    except Exception:
+        logger.warning("[E2B] Could not read the egress proxy flag", exc_info=True)
+        enabled, authoritative = False, False
+    if not authoritative:
+        enabled = pinned_now
+    return address if enabled else None
+
+
+async def box_pinned(sandbox_id: str) -> bool:
+    """Whether the box egresses through the proxy in this running stretch,
+    as its last create or reconnect set it.  What its commands get follows
+    this: placeholders when pinned, the real tokens when not.  When it
+    cannot be told, pinned, whenever a proxy is configured: a placeholder in
+    a box that egresses directly fails at the provider, and a real token in
+    a pinned box is the one thing the proxy exists to prevent."""
+    try:
+        return await _bound_username(sandbox_id) is not None
+    except Exception:
+        logger.warning("[E2B] Could not read the pin of %.12s", sandbox_id[:12])
+        return proxy_address() is not None
+
+
 def secret_digest(secret: str) -> str:
     """What the record stores instead of the secret; the proxy compares to it."""
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-async def create_sandbox(sandbox_cls: type[S], owner: EgressOwner, **kwargs: Any) -> S:
-    """Create a box the way the caller asked, pinned to the proxy if one is set.
+class _Decide:
+    """``create_sandbox``'s *egress* when the caller has not decided it."""
+
+
+_DECIDE = _Decide()
+
+
+async def create_sandbox(
+    sandbox_cls: type[S],
+    owner: EgressOwner,
+    *,
+    egress: "Optional[str] | _Decide" = _DECIDE,
+    **kwargs: Any,
+) -> S:
+    """Create a box the way the caller asked, pinned to the proxy if its
+    owner's box goes through one (``egress_address``).
 
     *sandbox_cls* is the SDK class the caller uses (``e2b.AsyncSandbox`` or
     ``e2b_code_interpreter``'s); every other keyword goes to its ``create``.
+    *egress* is the address the caller already decided on, when what it
+    puts in the box (placeholders, say) depends on it: the box is pinned to
+    exactly that, so the two cannot disagree.
     The box is stamped with its deployment and account, and on the platform's
     key the create waits for a place under ``backend.util.sandbox_limits``,
     raising ``SandboxLimitError`` when there is none.
@@ -174,12 +253,13 @@ async def create_sandbox(sandbox_cls: type[S], owner: EgressOwner, **kwargs: Any
     # keep asking for the internet access every box has had so far.
     kwargs.setdefault("allow_internet_access", True)
     kwargs["metadata"] = tagged(kwargs.get("metadata"), owner.user_id)
+    address = await egress_address(owner) if isinstance(egress, _Decide) else egress
     if not _on_platform_key(owner, kwargs.get("api_key")):
-        return await _create_pinned(sandbox_cls, owner, **kwargs)
+        return await _create_pinned(sandbox_cls, owner, address, **kwargs)
     async with start_slot(
         kwargs.get("api_key"), kwargs["metadata"].get(USER_KEY)
     ) as slot:
-        sandbox = await _create_pinned(sandbox_cls, owner, **kwargs)
+        sandbox = await _create_pinned(sandbox_cls, owner, address, **kwargs)
         await slot.started(sandbox.sandbox_id)
     return sandbox
 
@@ -229,10 +309,11 @@ def _on_platform_key(owner: EgressOwner, api_key: Optional[str]) -> bool:
     return owner.kind != "block" or not api_key or api_key == Secrets().e2b_api_key
 
 
-async def _create_pinned(sandbox_cls: type[S], owner: EgressOwner, **kwargs: Any) -> S:
+async def _create_pinned(
+    sandbox_cls: type[S], owner: EgressOwner, address: Optional[str], **kwargs: Any
+) -> S:
     """The credential is recorded before the box exists so that its very first
     connection already resolves at the proxy."""
-    address = proxy_address()
     if address is None:
         return await sandbox_cls.create(**kwargs)
     credential = _mint()
@@ -291,9 +372,19 @@ async def _connect_pinned(
     """
     # The SDK types ``connect`` as the base class; it returns *sandbox_cls*.
     sandbox = cast(S, await sandbox_cls.connect(sandbox_id, **kwargs))
-    address = proxy_address()
-    if address is None or not apply_network:
+    if proxy_address() is None or not apply_network:
         return sandbox
+    was_pinned = await _was_pinned(sandbox_id)
+    address = await egress_address(owner, pinned_now=was_pinned)
+    if address is None:
+        if was_pinned and await _unpin(sandbox, owner):
+            return sandbox
+        if not was_pinned:
+            return sandbox
+        # Could not be un-pinned: it stays pinned, under a fresh credential,
+        # so it keeps an egress that works and its commands placeholders.
+        address = proxy_address()
+        assert address is not None
     async with _rotation_lock(sandbox_id):
         if owner_at_pin is not None:
             # Decided under the lock, so concurrent pins of one box apply in
@@ -327,12 +418,61 @@ async def _connect_pinned(
     return sandbox
 
 
+async def _was_pinned(sandbox_id: str) -> bool:
+    """Whether the box's network names the proxy from its last pin.  When it
+    cannot be told, yes: an un-pin of a box that was direct costs one call,
+    a pin left on a box treated as direct leaves it with no egress."""
+    try:
+        redis = await get_redis_async()
+        return bool(await redis.exists(_PINNED_KEY_PREFIX + sandbox_id))
+    except Exception:
+        logger.warning("[E2B] Could not read whether %.12s is pinned", sandbox_id)
+        return True
+
+
+async def _unpin(sandbox: AsyncSandbox, owner: EgressOwner) -> bool:
+    """Give the box direct egress again, for a user the proxy was switched
+    off for, and forget its credential.  False when E2B would not take the
+    update: the box is then still pinned."""
+    sandbox_id = sandbox.sandbox_id
+    async with _rotation_lock(sandbox_id):
+        try:
+            # Omitted fields are cleared: no proxy, no rules.
+            await sandbox.update_network({})
+        except Exception:
+            logger.warning(
+                "[E2B] Could not un-pin %.12s; keeping it pinned",
+                sandbox_id,
+                exc_info=True,
+            )
+            return False
+        try:
+            redis = await get_redis_async()
+            username = await _bound_username(sandbox_id)
+            if username:
+                await redis.delete(_CREDENTIAL_KEY_PREFIX + username)
+            await redis.delete(_BOX_KEY_PREFIX + sandbox_id)
+            await redis.delete(_PINNED_KEY_PREFIX + sandbox_id)
+        except Exception:
+            # The box is direct now; a stale marker costs one more un-pin.
+            logger.warning(
+                "[E2B] Could not clear the pin record of %.12s",
+                sandbox_id,
+                exc_info=True,
+            )
+    logger.info(
+        "[E2B] Reconnected %.12s for %s, egress direct", sandbox_id, owner.label
+    )
+    _audit_pin("unpinned", sandbox_id, owner)
+    return True
+
+
 async def proxy_trust_envs(sandbox: AsyncSandbox) -> dict[str, str]:
     """Environment for a process in *sandbox* that does not read
     ``/etc/profile.d`` (a code interpreter's kernel) to trust the proxy's CA,
-    as the box's create or reconnect installed it.  Empty with no proxy
-    configured, or when that install did not reach the box."""
-    if proxy_address() is None:
+    as the box's create or reconnect installed it.  Empty for a box that is
+    not pinned, or when that install did not reach the box."""
+    if proxy_address() is None or not await box_pinned(sandbox.sandbox_id):
         return {}
     return await trusted_envs(sandbox.sandbox_id)
 
@@ -644,5 +784,6 @@ async def _bind(sandbox_id: str, username: str, owner: EgressOwner) -> None:
     await redis.set(
         _CEILING_KEY_PREFIX + sandbox_id, json.dumps(providers), ex=_CREDENTIAL_TTL
     )
+    await redis.set(_PINNED_KEY_PREFIX + sandbox_id, "1", ex=_PINNED_TTL)
     if previous and previous != username:
         await redis.delete(_CREDENTIAL_KEY_PREFIX + previous)

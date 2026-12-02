@@ -91,6 +91,8 @@ def _sdk(box: MagicMock) -> MagicMock:
 def _configured(address: str | None):
     settings = MagicMock()
     settings.config.e2b_egress_proxy_address = address or ""
+    # Every box behind the address: the per-user rollout has its own tests.
+    settings.config.e2b_egress_proxy_per_user = False
     return patch(f"{_M}.Settings", return_value=settings)
 
 

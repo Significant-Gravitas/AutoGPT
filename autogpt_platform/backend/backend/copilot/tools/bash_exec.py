@@ -58,7 +58,7 @@ from backend.copilot.integration_creds import (
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import allowed_providers
 from backend.copilot.sdk.env import config as chat_config
-from backend.util.e2b_network import proxy_address, reattach_command
+from backend.util.e2b_network import box_pinned, reattach_command
 from backend.util.sandbox_login import (
     changed_login_files,
     judged_text,
@@ -401,7 +401,10 @@ class BashExecTool(BaseTool):
             # empty variables); the ceiling recorded when the box's egress was
             # pinned, enforced by the swap service, is what holds.
             providers = allowed_providers(get_current_permissions())
-            if proxy_address() is not None:
+            # What this box was pinned to at its create or reconnect, never
+            # the setting or the user's flag read again: a placeholder in a
+            # box that egresses directly fails at the provider.
+            if await box_pinned(sandbox.sandbox_id):
                 grants = await placeholder_grants(
                     user_id,
                     required_scopes,

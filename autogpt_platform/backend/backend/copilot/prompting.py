@@ -280,7 +280,10 @@ def _placeholder_notes() -> str:
     """What a sandbox behind the credential swap proxy holds instead of the
     user's tokens, and where they work.  The same for every user and session
     (it follows the deployment's proxy setting and the provider table), so the
-    system prompt stays cacheable."""
+    system prompt stays cacheable.  Worded for either kind of box: with the
+    proxy switched on per user, a box whose user it is off for holds the real
+    tokens, and the note is about the variable the model sees, not the
+    user."""
     from backend.util.e2b_network import proxy_address
 
     if proxy_address() is None:
@@ -292,7 +295,7 @@ def _placeholder_notes() -> str:
         if entry["swap_hosts"]
     ]
     return (
-        "\n### Connected accounts are placeholders\nA connected account's variables hold a placeholder (`hsurr:...`), never the token. The real token is put in outside the sandbox, only in the `Authorization` header of HTTPS requests to that provider's hosts, so `gh`, `git` over HTTPS and API clients work as usual:\n"
+        "\n### Connected accounts may be placeholders\nWhen a connected account's variable holds a placeholder (`hsurr:...`), the real token is put in outside the sandbox, only in the `Authorization` header of HTTPS requests to that provider's hosts, so `gh`, `git` over HTTPS and API clients work as usual:\n"
         + "\n".join(lines)
         + "\nSeeing the placeholder when printing the variable is expected. It does nothing in a URL, a request body or on any other host.\n"
     )
