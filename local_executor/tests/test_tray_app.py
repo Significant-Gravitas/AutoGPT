@@ -493,21 +493,28 @@ def test_quitting_leaves_nothing_running(desk: _Desk) -> None:
     assert desk.tray._command("revoke") == 1 and desk.programs.ran("revoke") == []
 
 
-def test_quitting_while_a_sign_out_waits_for_the_daemon_revokes_nothing(
-    desk: _Desk, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_quitting_while_a_sign_out_waits_for_the_daemon_revokes_nothing(desk: _Desk) -> None:
     """The sign-out waited for the daemon to stop, and went on to revoke the
-    sign-in after the program had quit, in a process nothing ended."""
-    monkeypatch.setattr(app, "STOP_SECONDS", 0.2)
+    sign-in after the program had quit, in a process nothing ended.
+
+    The daemon here stops only once the program has begun to quit, so the
+    order is the one the test is named for, however slow the machine: no
+    wait of the program's is cut short to get there."""
     desk.programs.daemons_obey = False
-    desk.begin()
+    daemon = desk.begin()
 
     desk.tray.choose(Action.SIGN_OUT)
-    # Quit while the sign-out waits, and not before it has come that far.
     _until(lambda: (desk.where / "stop").exists(), "the sign-out asked the daemon to stop")
-    desk.tray.end()
+    quitting = threading.Thread(target=desk.tray.end)
+    quitting.start()
+    _until(lambda: desk.tray._ended, "the program began to quit")
+    # Only now does the daemon stop, and the sign-out that waited for it go on.
+    desk.programs.daemons_obey = True
+    quitting.join(30)
     desk.settled()
 
+    assert not quitting.is_alive()
+    assert daemon.returncode == 0 and not daemon.terminated
     assert desk.programs.ran("revoke") == [] and desk.shell.told == []
     assert not desk.tray.keeper.keeping and len(desk.programs.daemons) == 1
 
