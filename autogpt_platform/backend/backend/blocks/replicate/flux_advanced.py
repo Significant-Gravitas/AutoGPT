@@ -16,11 +16,7 @@ from backend.blocks.replicate._auth import (
     TEST_CREDENTIALS_INPUT,
     ReplicateCredentialsInput,
 )
-from backend.blocks.replicate._helper import (
-    as_file_outputs,
-    extract_result,
-    run_prediction,
-)
+from backend.blocks.replicate._helper import extract_result, run_prediction
 from backend.data.model import APIKeyCredentials, CredentialsField, SchemaField
 
 
@@ -204,4 +200,8 @@ class ReplicateFluxAdvancedModelBlock(Block):
                 "safety_tolerance": safety_tolerance,
             },
         )
-        return extract_result(as_file_outputs(prediction.output, api_key))
+        output = prediction.output
+        # Flux Schnell answers a list of image URLs; give the first.
+        if isinstance(output, list) and output:
+            output = output[0]
+        return extract_result(output)

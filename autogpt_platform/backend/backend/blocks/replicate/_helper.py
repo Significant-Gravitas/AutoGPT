@@ -1,15 +1,12 @@
 import asyncio
 import logging
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
+from pydantic import BaseModel, Field, SecretStr
 from replicate.client import RetryTransport
-from replicate.helpers import FileOutput, transform_output
+from replicate.helpers import FileOutput
 
 logger = logging.getLogger(__name__)
 
@@ -55,12 +52,11 @@ class ReplicatePredictionError(RuntimeError):
         super().__init__(message)
 
 
-@dataclass(frozen=True)
-class FinishedPrediction:
+class FinishedPrediction(BaseModel):
     id: str
     # The output as Replicate sent it (URLs are plain strings).
-    output: Any
-    metrics: Mapping[str, Any] = field(default_factory=dict)
+    output: Any = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 async def run_prediction(
@@ -83,18 +79,17 @@ async def run_prediction(
 
     If we stop waiting before the prediction finishes (an error, a timeout or
     a cancelled task), the prediction is cancelled so it is not billed on.
+    A cancel that lands while the create request is still in flight can't
+    stop the prediction: we never learn its id.
     """
-    if not _MODEL_NAME.fullmatch(model_name):
-        raise ReplicateModelNotRunnableError(
-            f"Replicate model '{model_name}' is not a model name. Use "
-            "'owner/model-name', as shown on the model's page on Replicate."
-        )
     headers = {"Authorization": f"Bearer {api_key.get_secret_value()}"}
     async with _client(headers) as http:
         prediction = await _create(http, model_name, model_inputs, version)
         prediction_id = prediction.get("id")
         if not isinstance(prediction_id, str) or not prediction_id:
-            raise RuntimeError(f"Replicate sent no prediction id: {prediction!r}")
+            raise RuntimeError(
+                f"Replicate sent no prediction id: {_shorten(repr(prediction))}"
+            )
         try:
             while prediction.get("status") in _RUNNING_STATUSES:
                 await asyncio.sleep(_POLL_SECONDS)
@@ -114,22 +109,21 @@ async def run_prediction(
                 await _cancel_in_background(headers, prediction_id)
 
 
-def as_file_outputs(output: Any, api_key: SecretStr) -> Any:
-    """Turn URLs in ``output`` into ``FileOutput``s, as the SDK's runs return."""
-    return transform_output(
-        output, ReplicateClient(api_token=api_key.get_secret_value())
-    )
-
-
 async def _create(
     http: httpx.AsyncClient, model_name: str, model_inputs: dict, version: str | None
 ) -> dict:
     if version:
+        # The name isn't sent: the version hash alone picks the model.
         return await _request_json(
             http,
             "POST",
             "/predictions",
             json={"version": version, "input": model_inputs},
+        )
+    if not _MODEL_NAME.fullmatch(model_name):
+        raise ReplicateModelNotRunnableError(
+            f"Replicate model '{model_name}' is not a model name. Use "
+            "'owner/model-name', as shown on the model's page on Replicate."
         )
     try:
         return await _request_json(
@@ -179,7 +173,7 @@ async def _request_json(
     except ValueError as e:
         raise RuntimeError(f"Replicate sent no JSON ({response.status_code})") from e
     if not isinstance(body, dict):
-        raise RuntimeError(f"Unexpected answer from Replicate: {body!r}")
+        raise RuntimeError(f"Unexpected answer from Replicate: {_shorten(repr(body))}")
     return body
 
 
@@ -187,10 +181,17 @@ def _error_detail(response: httpx.Response) -> str:
     try:
         body = response.json()
     except ValueError:
-        return response.text or response.reason_phrase
+        return _shorten(response.text or response.reason_phrase)
     if isinstance(body, dict):
-        return str(body.get("detail") or body.get("title") or body)
-    return str(body)
+        return _shorten(str(body.get("detail") or body.get("title") or body))
+    return _shorten(str(body))
+
+
+def _shorten(text: str) -> str:
+    """Keep error messages short: Replicate echoes inputs, which can hold
+    uploaded files as data URIs of several MB."""
+    limit = 500
+    return text if len(text) <= limit else f"{text[:limit]}…"
 
 
 class _RetryTransport(RetryTransport):

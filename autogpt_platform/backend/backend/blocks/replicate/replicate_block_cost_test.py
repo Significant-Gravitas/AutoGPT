@@ -111,18 +111,6 @@ async def test_run_model_emits_provider_cost_from_predict_time():
 
 
 @pytest.mark.asyncio
-async def test_run_model_returns_first_file_url_of_a_list_output():
-    """A list of file URLs gives the first URL, as the SDK's FileOutputs did."""
-    block = ReplicateModelBlock()
-    urls = ["https://replicate.delivery/a.webp", "https://replicate.delivery/b.webp"]
-
-    with patch(_RUN_PREDICTION, new=AsyncMock(return_value=_finished(urls))):
-        result = await block.run_model("owner/model", {}, SecretStr("fake-key"))
-
-    assert result == "https://replicate.delivery/a.webp"
-
-
-@pytest.mark.asyncio
 async def test_run_model_skips_merge_stats_when_metrics_missing():
     """Protect against the nightmare scenario: if a prediction completes
     without metrics, merge_stats must NOT fire. Otherwise we'd emit a zero

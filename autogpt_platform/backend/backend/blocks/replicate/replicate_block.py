@@ -18,7 +18,6 @@ from backend.blocks.replicate._auth import (
 )
 from backend.blocks.replicate._helper import (
     ReplicateModelNotRunnableError,
-    as_file_outputs,
     extract_result,
     run_prediction,
 )
@@ -269,4 +268,4 @@ class ReplicateModelBlock(Block):
 
         if prediction.output is None:
             raise RuntimeError("Replicate prediction returned no output")
-        return extract_result(as_file_outputs(prediction.output, api_key))
+        return extract_result(prediction.output)

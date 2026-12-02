@@ -193,6 +193,57 @@ async def test_timeout_while_waiting_cancels_the_prediction(fake_api):
 
 
 @pytest.mark.asyncio
+async def test_cancel_is_sent_even_if_the_caller_is_cancelled_again(
+    fake_api, monkeypatch
+):
+    fake = fake_api(statuses=("starting", "processing"))
+    cancel_started = asyncio.Event()
+    release_cancel = asyncio.Event()
+    send_cancel = _helper._cancel
+
+    async def slow_cancel(headers, prediction_id):
+        cancel_started.set()
+        await release_cancel.wait()
+        await send_cancel(headers, prediction_id)
+
+    monkeypatch.setattr(_helper, "_cancel", slow_cancel)
+    task = asyncio.create_task(
+        run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
+    )
+    while fake.polls == 0:
+        await asyncio.sleep(0)
+    task.cancel()
+    await cancel_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release_cancel.set()
+    while _helper._pending_cancels:
+        await asyncio.sleep(0)
+    assert fake.cancels == 1
+
+
+@pytest.mark.asyncio
+async def test_pinned_version_does_not_check_the_model_name(fake_api):
+    fake = fake_api(statuses=("succeeded",))
+
+    await run_prediction(API_KEY, "not a name", {}, version="abc123")
+
+    assert fake.requests == [("POST", "/v1/predictions")]
+
+
+@pytest.mark.asyncio
+async def test_long_error_bodies_are_shortened(fake_api):
+    fake_api(create_error=httpx.Response(422, json={"detail": "x" * 5000}))
+
+    with pytest.raises(ReplicateAPIError) as exc_info:
+        await run_prediction(API_KEY, "black-forest-labs/flux-schnell", {})
+
+    assert len(str(exc_info.value)) < 600
+
+
+@pytest.mark.asyncio
 async def test_rate_limited_poll_is_retried_after_retry_after(fake_api):
     fake = fake_api(
         poll_errors=(
