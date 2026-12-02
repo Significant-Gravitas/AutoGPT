@@ -197,8 +197,8 @@ function scheduleWidthPersist(key: Key, value: number) {
   }, 200);
 }
 
-// Retired: which chats had finished was kept per browser until the server
-// kept it (SECRT-3542). Cleaned so the old list doesn't linger.
+// A legacy key from browsers that kept their finished chats locally; the
+// server keeps them now, so it is removed on load.
 if (isClient) storage.clean(Key.COPILOT_COMPLETED_SESSIONS);
 
 interface CopilotUIState {

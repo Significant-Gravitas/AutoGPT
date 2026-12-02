@@ -18,6 +18,7 @@ from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import Expert, PendingHumanReview
 from prisma.types import ChatSessionCreateInput
 
+from backend.copilot.constants import COPILOT_SESSION_PREFIX
 from backend.copilot.db import (
     get_chats_awaiting_review,
     get_user_chat_session_groups,
@@ -281,6 +282,7 @@ async def _run_markers_scenario(user_id: str, maria: str) -> None:
     campaign = await _chat(user_id, maria, minutes_ago=10)
     launch = await _chat(user_id, maria, minutes_ago=20)
     newsletter = await _chat(user_id, maria, minutes_ago=25)
+    legacy = await _chat(user_id, None, minutes_ago=50)
 
     # Every chat here predates the markers: nothing is flagged.
     assert set((await _markers(user_id)).values()) == {None}
@@ -297,16 +299,27 @@ async def _run_markers_scenario(user_id: str, maria: str) -> None:
             "payload": SafeJson({"action": "send"}),
         }
     )
+    # An approval an older deploy wrote names its chat in a synthetic graph
+    # execution id instead.
+    await PendingHumanReview.prisma().create(
+        data={
+            "nodeExecId": f"review-{uuid4()}",
+            "userId": user_id,
+            "graphExecId": f"{COPILOT_SESSION_PREFIX}{legacy}",
+            "payload": SafeJson({"action": "send"}),
+        }
+    )
 
     assert await _markers(user_id) == {
         summary: "unread",
         draft: "needs_you",
+        legacy: "needs_you",
         campaign: "needs_you",
         launch: "error",
         newsletter: "unread",
     }
     # (total, attention, unread) per group.
-    assert await _counts(user_id) == {None: (2, 2, 1), maria: (3, 3, 2)}
+    assert await _counts(user_id) == {None: (3, 3, 1), maria: (3, 3, 2)}
     # Ending a turn moves a chat up the sidebar; reading one must not.
     order_before_reads = await _order(user_id)
 
@@ -316,11 +329,12 @@ async def _run_markers_scenario(user_id: str, maria: str) -> None:
     assert await _markers(user_id) == {
         summary: "unread",
         draft: "needs_you",
+        legacy: "needs_you",
         campaign: "needs_you",
         launch: None,
         newsletter: None,
     }
-    assert await _counts(user_id) == {None: (2, 2, 1), maria: (3, 1, 0)}
+    assert await _counts(user_id) == {None: (3, 3, 1), maria: (3, 1, 0)}
 
     # Opening one chat clears it on every device; a second visit changes
     # nothing.

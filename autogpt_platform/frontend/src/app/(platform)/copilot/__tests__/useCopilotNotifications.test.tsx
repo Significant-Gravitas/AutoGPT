@@ -337,12 +337,49 @@ describe("useCopilotNotifications — a read that fails", () => {
     );
     setVisibility("visible");
     setFocused(true);
+    // Drives the retry's back-off instead of waiting it out.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      renderHook(() => useCopilotNotifications("sess-1"), {
+        wrapper: makeWrapper(),
+      });
 
-    renderHook(() => useCopilotNotifications("sess-1"), {
-      wrapper: makeWrapper(),
+      for (let step = 0; step < 20 && attempts < 2; step++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(attempts).toBe(2);
+  });
+});
+
+describe("useCopilotNotifications — opening a chat already read", () => {
+  it("sends nothing when a list holds the chat as read", async () => {
+    setVisibility("visible");
+    setFocused(true);
+    const wrapper = makeWrapper();
+    lastQueryClient.setQueryData([...SESSION_GROUPS_QUERY_KEY, {}], {
+      status: 200,
+      data: {
+        groups: [
+          {
+            expert_id: null,
+            total: 1,
+            sessions: [{ id: "sess-1", attention: null, is_unread: false }],
+          },
+        ],
+        pinned: [],
+      },
     });
 
-    await waitFor(() => expect(attempts).toBe(2), { timeout: 4_000 });
+    renderHook(() => useCopilotNotifications("sess-1"), { wrapper });
+    await act(async () => {});
+
+    expect(markedRead).toEqual([]);
   });
 });
 

@@ -1218,7 +1218,9 @@ async def mark_session_read(
 async def _chats_awaiting_review(user_id: str) -> set[str]:
     """The user's chats with an approval waiting. A failed read only costs
     those chats their `needs_you` marker until the next poll; it must not
-    take the chat list down with it."""
+    take the chat list down with it. This covers the rows' markers only:
+    the grouped read's counts look the approvals up inside their own query,
+    so a database that can't read them fails that query too."""
     try:
         return await chat_db().get_chats_awaiting_review(user_id)
     except Exception:

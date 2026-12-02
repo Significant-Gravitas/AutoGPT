@@ -318,13 +318,10 @@ function SessionCount({ id, count }: { id: string; count: number }) {
 
 function AttentionCount({ id, count }: { id: string; count: number }) {
   return (
-    <span
-      id={id}
-      className="flex shrink-0 items-center gap-1 rounded-full bg-brand/10 px-1.5 text-caption-sm leading-4.5 font-semibold text-brand tabular-nums"
-    >
+    <span className="flex shrink-0 items-center gap-1 rounded-full bg-brand/10 px-1.5 text-caption-sm leading-4.5 font-semibold text-brand tabular-nums">
       <span aria-hidden className="size-1.5 rounded-full bg-brand" />
-      <span className="sr-only">Needs attention:</span>
-      {count}
+      <span aria-hidden>{count}</span>
+      <span id={id} className="sr-only">{`${count} need attention`}</span>
     </span>
   );
 }

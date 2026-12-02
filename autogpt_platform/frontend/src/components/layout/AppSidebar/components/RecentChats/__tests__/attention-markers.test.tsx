@@ -89,7 +89,9 @@ function readBodies() {
 }
 
 function row(title: string) {
-  return screen.getByRole("link", { name: new RegExp(title) });
+  const link = screen.getByText(title, { exact: true }).closest("a");
+  if (!link) throw new Error(`No chat row titled "${title}"`);
+  return link;
 }
 
 describe("RecentChats — what each chat wants from the user", () => {
@@ -139,14 +141,12 @@ describe("RecentChats — what each chat wants from the user", () => {
     await screen.findByText("Q4 campaign ideas");
 
     const maria = screen.getByRole("button", { name: "Maria chats" });
-    expect(
-      within(maria).getByText("Needs attention:").parentElement?.textContent,
-    ).toBe("Needs attention:3");
+    expect(within(maria).getByText("3 need attention")).toBeDefined();
     const description = (maria.getAttribute("aria-describedby") ?? "")
       .split(" ")
       .map((id) => document.getElementById(id)?.textContent)
       .join(" ");
-    expect(description).toBe("3 Needs attention:3");
+    expect(description).toBe("3 3 need attention");
   });
 });
 

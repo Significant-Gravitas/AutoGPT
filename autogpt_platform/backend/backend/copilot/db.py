@@ -857,6 +857,9 @@ _REPORTS_TO_OWNER_SQL = (
     "(\"metadata\" ->> 'delegated_by_session_id' IS NULL "
     "OR \"metadata\" ->> 'handed_off_from_expert_id' IS NOT NULL)"
 )
+# Both stamps are the database's, to the millisecond (TIMESTAMP(3)); a read in
+# the same millisecond as a turn's end counts as read, which can only happen
+# while the owner has that chat open.
 _UNREAD_SQL = (
     '("lastTurnEndedAt" IS NOT NULL AND '
     '("lastReadAt" IS NULL OR "lastReadAt" < "lastTurnEndedAt") AND '

@@ -82,12 +82,20 @@ export function useCopilotNotifications(activeSessionID: string | null) {
   const readInFlightRef = useRef(false);
   // The open chat while it has a finished turn the user hasn't seen here yet:
   // opening it, a turn ending in it, or a list showing it unread puts it here
-  // until they are present.
-  const [unseenSessionID, setUnseenSessionID] = useState(activeSessionID);
+  // until they are present. Opening a chat a list holds as read sends nothing.
+  function mayBeUnread(sessionID: string | null) {
+    if (!sessionID) return null;
+    return newestCachedSession(queryClient, sessionID)?.is_unread === false
+      ? null
+      : sessionID;
+  }
+  const [unseenSessionID, setUnseenSessionID] = useState(() =>
+    mayBeUnread(activeSessionID),
+  );
   const [openedSessionID, setOpenedSessionID] = useState(activeSessionID);
   if (openedSessionID !== activeSessionID) {
     setOpenedSessionID(activeSessionID);
-    setUnseenSessionID(activeSessionID);
+    setUnseenSessionID(mayBeUnread(activeSessionID));
   }
 
   const { mutate: markRead } = usePostV2MarkSessionRead({
@@ -103,10 +111,9 @@ export function useCopilotNotifications(activeSessionID: string | null) {
           count: failed.sessionID === sessionId ? failed.count + 1 : 1,
         };
       },
-      // A read that still failed shows the chat unread again, which re-arms
-      // it below while the user is here.
       // Held until the lists have re-read the chat, so their stale copy
-      // doesn't send the read again.
+      // doesn't send the read again; a read that still failed then shows the
+      // chat unread, which re-arms it below while the user is here.
       onSettled: async () => {
         await queryClient.invalidateQueries({
           queryKey: SESSION_LIST_QUERY_KEY,
@@ -136,7 +143,13 @@ export function useCopilotNotifications(activeSessionID: string | null) {
     }
     armIfUnread();
     return queryClient.getQueryCache().subscribe((event) => {
-      if (event.type === "updated" && event.action.type === "success") {
+      if (
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        SESSION_LIST_QUERY_KEY.every(
+          (part, index) => event.query.queryKey[index] === part,
+        )
+      ) {
         armIfUnread();
       }
     });
@@ -185,13 +198,16 @@ export function useCopilotNotifications(activeSessionID: string | null) {
       const sessionID = (notification as Record<string, unknown>).session_id;
       if (typeof sessionID !== "string") return;
 
-      // The server has already marked the chat unread; refetch so the
-      // sidebar shows it now rather than at its next poll.
-      queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_KEY });
-
       const isActiveSession = sessionID === activeSessionRef.current;
       const userAway = isUserAway();
       if (isActiveSession) setUnseenSessionID(sessionID);
+
+      // The server has already marked the chat unread; refetch so the
+      // sidebar shows it now rather than at its next poll. The watched chat
+      // is read at once, and that read refetches the lists itself.
+      if (!isActiveSession || userAway) {
+        queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_KEY });
+      }
 
       // Recorded even when it doesn't sound, so a later replay of it doesn't.
       if (isRepeatedCompletion(sessionID, notification)) return;
