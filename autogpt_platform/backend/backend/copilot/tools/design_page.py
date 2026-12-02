@@ -240,7 +240,7 @@ def catalogue() -> dict[str, Any]:
             "section on the page.",
             "'cards' holds fixed content you write; everything else is read live.",
             "collection_table, _board, _cards, _numbers and _chart show one of "
-            "the user's collections (the collections tool lists them): source "
+            "the user's collections (the collection tool lists them): source "
             "{type: 'collection', id}, naming its fields exactly. A board groups "
             "by a select field. A row button runs a workflow on this page with "
             "the row's fields as its inputs.",

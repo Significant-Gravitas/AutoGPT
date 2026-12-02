@@ -1,4 +1,4 @@
-"""The collections tool against a real Postgres: what Otto or an expert writes
+"""The collection tool against a real Postgres: what Otto or an expert writes
 over a person's edit is held, and every change it makes, with the chat it came from."""
 
 import uuid
@@ -77,7 +77,7 @@ async def test_a_value_the_tool_holds_names_the_chat_that_wrote_it(
         user_id, guide_read=False, library_check=False, expert_id=expert_id
     )
 
-    await collections_tool.CollectionsTool()._execute(
+    await collections_tool.CollectionTool()._execute(
         user_id, session, collection="Invoices", **args
     )
 
@@ -99,7 +99,7 @@ async def test_a_row_the_tool_deletes_records_the_chat(user_id: str, ledger: str
     row = await db.get_row(user_id, ledger, key="INV-7")
     assert row is not None
 
-    await collections_tool.CollectionsTool()._execute(
+    await collections_tool.CollectionTool()._execute(
         user_id,
         session,
         action="delete_rows",

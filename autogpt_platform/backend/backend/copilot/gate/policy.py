@@ -120,7 +120,7 @@ _PLATFORM = frozenset(
         # A save; a preview is a no-op subject (``gate_subject``).
         "design_page",
         # Deletes and shape changes; reads and row writes say so (``gate_subject``).
-        "collections",
+        "collection",
         "fix_agent_graph",
         "create_folder",
         "delete_folder",
@@ -155,7 +155,7 @@ _PLATFORM = frozenset(
 # there; Ask First still asks, as that chat runs in Auto.
 _TEAM = frozenset({"delegate_to_expert", "handoff_to_expert"})
 
-_EXTERNAL = frozenset({"browser_act"})
+_EXTERNAL = frozenset({"browser_act", "desktop_browser"})
 
 # A bot post in a chat platform the user linked: the supervisor judges it.
 _EXTERNAL_JUDGED = frozenset({"edit_chat_platform_message", "post_to_chat_platform"})
@@ -246,7 +246,7 @@ _IRREVERSIBLE = frozenset({"delete_schedule", "delete_skill", "delete_workspace_
 
 
 def is_irreversible(tool_name: str, args: dict[str, Any]) -> bool:
-    if tool_name == "collections":
+    if tool_name == "collection":
         return args.get("action") in ("delete_rows", "delete_collection")
     if tool_name == "memory_forget_confirm":
         # The default retracts the memory; only a hard delete destroys it.

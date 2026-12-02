@@ -1,4 +1,4 @@
-"""CollectionsTool - Otto and experts read and write the user's collections."""
+"""CollectionTool - Otto and experts read and write the user's collections."""
 
 from typing import Any
 
@@ -52,7 +52,7 @@ from .base import BaseTool
 from .collection_rule_prep import rule_workflow
 from .models import ErrorResponse, ResponseType, ToolResponseBase
 
-COLLECTIONS_TOOL = "collections"
+COLLECTION_TOOL = "collection"
 MAX_ROWS_PER_CALL = 50
 _READS = frozenset(
     {None, "list", "describe", "find", "summarize", "describe_row", "rules"}
@@ -92,12 +92,12 @@ class _Find(BaseModel):
     limit: int = Field(default=20, ge=1, le=MAX_ROWS_PER_CALL)
 
 
-class CollectionsTool(BaseTool):
+class CollectionTool(BaseTool):
     has_gate_subject = True
 
     @property
     def name(self) -> str:
-        return COLLECTIONS_TOOL
+        return COLLECTION_TOOL
 
     @property
     def description(self) -> str:
@@ -190,9 +190,9 @@ class CollectionsTool(BaseTool):
         action = args.get("action")
         name = str(args.get("collection") or "collections")
         if action in _READS:
-            return Subject(key=COLLECTIONS_TOOL, name=name, effect=Effect.READ)
+            return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.READ)
         if action in _ROW_WRITES:
-            return Subject(key=COLLECTIONS_TOOL, name=name, effect=Effect.WORKSPACE)
+            return Subject(key=COLLECTION_TOOL, name=name, effect=Effect.WORKSPACE)
         return None
 
     async def _execute(
@@ -585,8 +585,8 @@ def catalogue() -> dict[str, Any]:
     }
 
 
-async def collections_disabled_tools(session: ChatSession) -> frozenset[str]:
-    hidden = frozenset({COLLECTIONS_TOOL})
+async def collection_disabled_tools(session: ChatSession) -> frozenset[str]:
+    hidden = frozenset({COLLECTION_TOOL})
     if not session.user_id:
         return hidden
     enabled = await is_feature_enabled(Flag.COLLECTIONS, session.user_id)
