@@ -197,6 +197,13 @@ class Keeper:
     def keeping(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    @property
+    def runs(self) -> bool:
+        """Whether a daemon runs this instant: not between two runs of one
+        that is being started again."""
+        process = self._process
+        return process is not None and process.poll() is None
+
     def start(self) -> None:
         with self._starting:
             if self.keeping or self._closed:
@@ -996,13 +1003,17 @@ class Tray:
         """Whether the daemon the program keeps may be stopped for a
         version a person chose, with nobody asked about a chat's work:
         it stopped because nothing was using this computer, by its own
-        word (Keeper.stop_if_idle), or it has no connection that a chat
-        could be using (it is starting, paused, or between two runs, and
-        there is none to ask)."""
-        if self.keeper.stop_if_idle(model.HELD_SECONDS):
+        word (Keeper.stop_if_idle), or none runs (between two runs), or
+        the one that runs says, in a word that stands, that it has no
+        connection a chat could be using (it is paused, or connecting).
+
+        One that runs and says nothing that stands is not known to be
+        without a connection: its state could not be read, or has gone
+        stale under a daemon that is still at work. The person is asked."""
+        if self.keeper.stop_if_idle(model.HELD_SECONDS) or not self.keeper.runs:
             return True
         state = local_state.read(self.where, clock=self._clock)
-        return not (state is not None and state.live and state.phase == local_state.CONNECTED)
+        return state is not None and state.live and state.phase != local_state.CONNECTED
 
     def _update_if_idle(self) -> None:
         """Put the version that is ready in place if nothing is using this

@@ -2400,6 +2400,9 @@ def test_choosing_the_update_puts_it_in_place_at_once(desk: _Desk) -> None:
     _no_sign_in(desk)
     desk.tray.begin()
     desk.settled()
+    # As a daemon with no sign-in ends: with a code that is not started again.
+    desk.programs.daemon(1).exit(78)
+    _until(lambda: not desk.tray.keeper.keeping, "no daemon is kept")
 
     desk.tray.choose(Action.UPDATE)
 
@@ -2477,23 +2480,59 @@ def test_work_that_began_after_the_update_was_chosen_is_asked_about_first(desk: 
     says.close("stopped")
 
 
-@pytest.mark.parametrize("phase", [None, local_state.CONNECTING, local_state.PAUSED])
-def test_a_daemon_with_no_connection_is_stopped_for_a_chosen_update_with_nobody_asked(
-    desk: _Desk, phase: str | None
+@pytest.mark.parametrize("phase", [local_state.CONNECTING, local_state.PAUSED])
+def test_a_daemon_that_says_it_has_no_connection_is_stopped_for_a_chosen_update_with_nobody_asked(
+    desk: _Desk, phase: str
 ) -> None:
-    """No chat reaches a computer whose daemon is starting, paused or
-    between two runs: there is no work to cut off, and none to ask."""
+    """No chat reaches a computer whose daemon is connecting or paused,
+    by its own word, which stands: there is no work to cut off."""
     installed = _with_updates(desk)
     desk.begin()
-    says = _daemon_says(desk, phase) if phase else None
+    says = _daemon_says(desk, phase)
     desk.programs.if_idle = "says no"
 
     desk.tray.choose(Action.UPDATE)
 
     _until(lambda: installed.handed_over, "the update went in")
     assert desk.shell.asked == []
-    if says is not None:
-        says.close("stopped")
+    says.close("stopped")
+
+
+@pytest.mark.parametrize("word", ["none", "one that has gone stale"])
+def test_a_daemon_that_runs_and_says_nothing_that_stands_is_not_stopped_with_nobody_asked(
+    desk: _Desk, word: str
+) -> None:
+    """Its state could not be read, or stopped being written under a
+    daemon that is still at work (a home folder that stalls): it was taken
+    for one with no connection, and stopped under a chat's request."""
+    installed = _with_updates(desk)
+    daemon = desk.begin()
+    if word != "none":
+        says = _daemon_says(desk)
+        written = json.loads(says._payload())
+        says._put(json.dumps({**written, "written_at": time.time() - 3600}).encode("utf-8"))
+        stale = local_state.read(desk.where)
+        assert stale is not None and not stale.live
+    # It does not say that nothing is using the computer.
+    desk.programs.if_idle = "says no"
+    desk.shell.answer = False
+
+    desk.choose(Action.UPDATE)
+
+    assert desk.shell.asked == [(model.UPDATE_TITLE, model.UPDATE_TEXT)]
+    assert installed.handed_over == [] and daemon.returncode is None
+
+
+def test_between_two_runs_of_its_daemon_there_is_none_to_ask_and_nothing_to_cut_off(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.begin()
+    monkeypatch.setattr(desk.tray.keeper, "stop_if_idle", lambda _quiet: False)
+    assert desk.tray.keeper.runs and not desk.tray._stops_unasked()
+
+    monkeypatch.setattr(app.Keeper, "runs", property(lambda _keeper: False))
+
+    assert desk.tray._stops_unasked()
 
 
 def test_nothing_is_begun_once_the_program_is_handed_to_the_updater(desk: _Desk) -> None:
