@@ -587,7 +587,7 @@ class Tray:
         if cant is not None:
             logger.warning("Any autostart service is left in place: %s", cant)
             return cant if at_login else None
-        if not self._the_service_is_this_addresss():
+        if not self._the_service_is_for_this_address():
             # It connects this computer to another AutoGPT (someone's own
             # platform, say), and each address has a state and a lock of
             # its own: it is no second daemon for this program's
@@ -608,7 +608,7 @@ class Tray:
             return self._set_start_at_login(True)
         return None
 
-    def _the_service_is_this_addresss(self) -> bool:
+    def _the_service_is_for_this_address(self) -> bool:
         """Whether the autostart service, if there is one, connects to the
         AutoGPT this program is for. Also true where there is no service:
         nothing of another address is there to leave alone. False where its

@@ -582,6 +582,8 @@ def test_quitting_while_a_sign_out_waits_for_the_daemon_revokes_nothing(
     desk.begin()
 
     desk.tray.choose(Action.SIGN_OUT)
+    # Quit while the sign-out waits, and not before it has come that far.
+    _until(lambda: (desk.where / "stop").exists(), "the sign-out asked the daemon to stop")
     desk.tray.end()
     desk.settled()
 
