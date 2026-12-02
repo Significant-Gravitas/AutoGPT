@@ -109,13 +109,16 @@ def _tally_moved_back_to_gpt_4o_mini(monkeypatch: pytest.MonkeyPatch) -> list[st
 def test_the_guard_fails_a_caller_moved_back_to_a_model_being_shut_down(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """With gpt-4o-mini's shutdown date in the catalog, as #17667 records it."""
+    """With gpt-4o-mini still enabled but dated, as the catalog phases a
+    model out ahead of its shutdown."""
     payload = catalog.get_catalog()
     dated = payload.model_copy(
         update={
             "models": [
                 (
-                    model.model_copy(update={"shutdown_at": GPT_4O_MINI_SHUTDOWN})
+                    model.model_copy(
+                        update={"is_enabled": True, "shutdown_at": GPT_4O_MINI_SHUTDOWN}
+                    )
                     if model.slug == "gpt-4o-mini"
                     else model
                 )
