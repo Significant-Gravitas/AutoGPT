@@ -88,11 +88,14 @@ class GoogleOAuthHandler(BaseOAuthHandler):
             if code_challenge
             else {}
         )
+        # Ask Google to show the account chooser before consent so users can
+        # switch accounts when connecting (e.g. work vs. personal) while still
+        # receiving a refresh token.
         authorization_url, _ = flow.authorization_url(
             access_type="offline",
             include_granted_scopes="true",
             state=state,
-            prompt="consent",
+            prompt="select_account consent",
             **pkce_params,
         )
         return authorization_url

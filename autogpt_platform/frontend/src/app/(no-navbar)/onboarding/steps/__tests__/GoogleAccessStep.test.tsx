@@ -196,6 +196,71 @@ describe("Google access step", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeDefined();
   });
 
+  it("lets the user switch between connected Google accounts", async () => {
+    const work = { ...googleAccount(scopes(...GMAIL, ...DRIVE, ...CALENDAR)) };
+    saved = [
+      {
+        ...googleAccount(scopes(...GMAIL)),
+        id: "google-0",
+        username: "pat@old.example",
+      },
+      { ...work, username: "pat@company.example" },
+    ];
+    render(<AccessStep />);
+
+    const trigger = await screen.findByRole("combobox", {
+      name: "Google account",
+    });
+    expect(trigger.textContent).toContain("pat@company.example");
+    expect(serviceRow("Google Calendar").getByText("Ready")).toBeDefined();
+
+    fireEvent.click(trigger);
+    fireEvent.click(
+      await screen.findByRole("option", { name: "pat@old.example" }),
+    );
+
+    expect(
+      serviceRow("Google Calendar").getByText("Needs your permission"),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Allow Google Calendar" }),
+    );
+
+    await waitFor(() => expect(logins).toHaveLength(1));
+    expect(logins[0].searchParams.get("credential_id")).toBe("google-0");
+  });
+
+  it("lets the user connect another Google account and switches to it", async () => {
+    saved = [googleAccount(scopes(...GMAIL))];
+    server.use(
+      http.post("*/api/integrations/google/callback", () => {
+        const work = {
+          ...googleAccount(scopes(...GMAIL, ...DRIVE, ...CALENDAR)),
+          id: "google-2",
+          username: "pat@company.example",
+        };
+        saved = [...saved, work];
+        return HttpResponse.json(work);
+      }),
+    );
+    render(<AccessStep />);
+
+    expect(await screen.findByText("pat@gmail.com")).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Connect another account" }),
+    );
+
+    await waitFor(() => expect(logins).toHaveLength(1));
+    // Fresh account connection, not an upgrade on the existing credential.
+    expect(logins[0].searchParams.get("credential_id")).toBeNull();
+    expect(requested(logins[0])).toEqual(
+      scopes(...GMAIL, ...DRIVE, ...CALENDAR).sort(),
+    );
+
+    expect(await screen.findByText("pat@company.example")).toBeDefined();
+    expect(serviceRow("Google Calendar").getByText("Ready")).toBeDefined();
+  });
+
   it("asks for every service left in one go", async () => {
     // Connected without allowing anything, e.g. everything unticked.
     saved = [googleAccount([])];
