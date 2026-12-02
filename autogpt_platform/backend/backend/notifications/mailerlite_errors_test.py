@@ -113,12 +113,12 @@ async def test_json_without_a_message_or_errors_says_nothing_of_its_contents():
 
 @pytest.mark.asyncio
 async def test_a_long_page_is_cut_short_and_an_address_cut_in_half_is_dropped():
-    page = "x " * 999 + "sam" + "@example.com is over the limit"
+    # The scan stops after "sam"; the spaces collapse, so a kept "sam" shows.
+    page = " " * 1997 + "sam@example.com is over the limit"
     message = await _refusal(_refusing(413, page.encode()), _write_fields)
 
     assert "sam" not in message
-    assert message.endswith("…")
-    assert len(message.split("failed with 413: ")[1]) <= 301
+    assert message.endswith("failed with 413: …")
 
 
 @pytest.mark.asyncio
