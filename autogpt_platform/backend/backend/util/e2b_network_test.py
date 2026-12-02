@@ -92,6 +92,9 @@ def _sdk(box: MagicMock) -> MagicMock:
     return cls
 
 
+_EVER_PINNED = "e2b:egress:ever-pinned"
+
+
 def _configured(address: str | None):
     settings = MagicMock()
     settings.config.e2b_egress_proxy_address = address or ""
@@ -504,6 +507,7 @@ class TestPinned:
             assert set(redis.store) == {
                 "e2b:egress:ceiling:sb-1",
                 "e2b:egress:pinned:sb-1",
+                _EVER_PINNED,
             }
             await forget_sandbox("sb-never-pinned")
 
@@ -517,7 +521,8 @@ class TestPinned:
             await create_sandbox(_sdk(box), _OWNER, template="t")
             await kill_sandbox(box)
         box.kill.assert_awaited_once()
-        assert redis.store == {}
+        # Only the deployment's note that it has pinned boxes.
+        assert set(redis.store) == {_EVER_PINNED}
 
     @pytest.mark.asyncio
     async def test_a_kill_that_fails_keeps_the_credential_of_a_box_still_running(self):
@@ -549,6 +554,7 @@ class TestPinned:
         assert set(redis.store) == {
             "e2b:egress:ceiling:sb-1",
             "e2b:egress:pinned:sb-1",
+            _EVER_PINNED,
         }
 
     @pytest.mark.asyncio
@@ -562,7 +568,7 @@ class TestPinned:
             await create_sandbox(_sdk(box), _OWNER, template="t")
             await pause_sandbox(box)
         box.kill.assert_awaited_once()
-        assert redis.store == {}
+        assert set(redis.store) == {_EVER_PINNED}
 
     @pytest.mark.asyncio
     async def test_a_revocation_that_fails_does_not_fail_the_kill_it_follows(self):

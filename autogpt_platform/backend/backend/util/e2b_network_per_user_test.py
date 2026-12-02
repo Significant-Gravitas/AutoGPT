@@ -173,13 +173,24 @@ class TestWhatTheBoxRecords:
             assert await box_pinned("sb-1") is expected
 
     @pytest.mark.asyncio
-    async def test_without_a_proxy_no_box_is_pinned(self):
-        redis = _Redis({"e2b:egress:pinned:sb-1": "1"})
+    @pytest.mark.parametrize(
+        "store, expected",
+        [
+            ({}, False),
+            ({"e2b:egress:box:sb-1": "box-a1"}, False),
+            # Pinned before the rollback and not un-pinned yet: placeholders.
+            ({"e2b:egress:pinned:sb-1": "1"}, True),
+        ],
+    )
+    async def test_without_a_proxy_only_a_box_still_recorded_pinned_is(
+        self, store, expected
+    ):
+        redis = _Redis(store)
         with (
             _settings(None, per_user=True),
             patch(f"{_M}.get_redis_async", AsyncMock(return_value=redis)),
         ):
-            assert await box_pinned("sb-1") is False
+            assert await box_pinned("sb-1") is expected
 
     @pytest.mark.asyncio
     async def test_a_pin_that_cannot_be_read_counts_as_pinned(self):
@@ -395,8 +406,12 @@ class TestTheProxyRolledBack:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "store",
-        [{}, {"e2b:egress:pinned:sb-1": "0"}],
-        ids=["never pinned", "known direct"],
+        [
+            {},
+            {"e2b:egress:pinned:sb-1": "0"},
+            {"e2b:egress:pinned:sb-1": "0", "e2b:egress:ever-pinned": "1"},
+        ],
+        ids=["the proxy never on", "known direct", "known direct, proxy was on"],
     )
     async def test_a_box_that_is_not_pinned_costs_no_call(self, store):
         box, redis = _box("sb-1"), _Redis(store)
@@ -417,9 +432,26 @@ class TestTheProxyRolledBack:
         with _rolled_back(redis):
             await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
             assert redis.store == {"e2b:egress:pinned:sb-1": "1"}
+            # Still pinned meanwhile: its commands keep placeholders.
+            assert await box_pinned("sb-1") is True
             await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
         assert [c.args[0] for c in box.update_network.await_args_list] == [{}, {}]
         assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+
+    @pytest.mark.asyncio
+    async def test_a_box_whose_record_lapsed_is_cleared_once_then_known_direct(
+        self,
+    ):
+        """Paused while pinned for longer than its record lasts: neither
+        record nor binding is left, but the proxy was on here, so the box
+        may still name it.  Cleared once; the next reconnect costs nothing."""
+        box = _box("sb-1")
+        redis = _Redis({"e2b:egress:ever-pinned": "1"})
+        with _rolled_back(redis):
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+            await connect_sandbox(_sdk(box), "sb-1", _block(_FLAGGED), api_key="own")
+        box.update_network.assert_awaited_once_with({})
+        assert redis.store["e2b:egress:pinned:sb-1"] == "0"
 
     @pytest.mark.asyncio
     async def test_a_connect_that_only_pauses_or_kills_changes_nothing(self):
@@ -442,8 +474,11 @@ async def test_a_box_pinned_with_the_proxy_on_is_direct_again_after_the_rollback
     with _env(redis, per_user=False):
         await create_sandbox(cls, _block(_FLAGGED), api_key="own")
     assert cls.create.await_args.kwargs["network"]["egress_proxy"]["address"] == _PROXY
+    assert redis.store["e2b:egress:ever-pinned"] == "1"
     # Paused: the binding and credential go, as forget_sandbox does.
-    for key in [k for k in redis.store if not k.startswith("e2b:egress:pinned:")]:
+    for key in [
+        k for k in redis.store if k.startswith(("e2b:egress:box:", "e2b:egress:cred:"))
+    ]:
         await redis.delete(key)
     with _rolled_back(redis):
         await connect_sandbox(cls, "sb-1", _block(_FLAGGED), api_key="own")
@@ -451,7 +486,10 @@ async def test_a_box_pinned_with_the_proxy_on_is_direct_again_after_the_rollback
         pinned = await box_pinned("sb-1")
     box.update_network.assert_awaited_once_with({})
     assert pinned is False
-    assert redis.store == {"e2b:egress:pinned:sb-1": "0"}
+    assert redis.store["e2b:egress:pinned:sb-1"] == "0"
+    assert not [
+        k for k in redis.store if k.startswith(("e2b:egress:box:", "e2b:egress:cred:"))
+    ]
 
 
 @pytest.mark.asyncio

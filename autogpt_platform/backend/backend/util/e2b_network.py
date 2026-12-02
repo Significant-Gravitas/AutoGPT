@@ -12,7 +12,8 @@ Off by default.  With ``E2B_EGRESS_PROXY_ADDRESS`` empty, boxes are created
 and reconnected exactly as before, egress direct, but for a box pinned while
 an address was set: emptying it rolls the proxy back, and such a box is
 un-pinned at its next reconnect rather than left naming a proxy that may be
-the reason for the rollback.  With an address set,
+the reason for the rollback.  Until then it reads as pinned, so its
+commands keep placeholders.  With an address set,
 every create pins the box's outbound TCP to that SOCKS5 proxy and every
 reconnect re-applies it: ``update_network`` replaces the whole
 configuration, so a box created before the address was set is pinned on
@@ -100,6 +101,11 @@ _CEILING_KEY_PREFIX = "e2b:egress:ceiling:"
 # direct: such a box is cleared on a direct decision, which costs one E2B call.
 _PINNED_KEY_PREFIX = "e2b:egress:pinned:"
 _PINNED_TTL = 30 * 24 * 3600
+# Set, with no expiry, the first time a box is pinned: after a rollback, a
+# box with no pin record may have been pinned then (its record lapsed), so
+# it is cleared once.  A deployment that never had the proxy has no marker
+# and its boxes cost no E2B call.
+_EVER_PINNED_KEY = "e2b:egress:ever-pinned"
 # A credential lives as long as a paused box can (E2B's paused-sandbox
 # lifetime); every reconnect replaces it anyway.
 _CREDENTIAL_TTL = 48 * 3600
@@ -222,11 +228,13 @@ async def box_pinned(sandbox_id: str) -> bool:
     be read, pinned, whenever a proxy is configured: a placeholder in a box
     that egresses directly fails at the provider, and a real token in a
     pinned box is the one thing the proxy exists to prevent."""
-    if proxy_address() is None:
-        return False
     state = await _pin_state(sandbox_id)
     if state is not None:
+        # Read even with no address configured: a box the rollback could
+        # not un-pin yet is still pinned, and its commands keep placeholders.
         return state
+    if proxy_address() is None:
+        return False
     try:
         return await _bound_username(sandbox_id) is not None
     except Exception:
@@ -459,16 +467,21 @@ async def _unpin_after_rollback(sandbox: AsyncSandbox, owner: EgressOwner) -> No
     direct egress back.  Its network still names the proxy, which may be the
     reason for the rollback: left so, it would have no egress until killed,
     and an expert's box is never killed.  A box recorded or bound as pinned
-    is un-pinned; one known to be direct, or with neither (it never was
-    pinned), costs no E2B call.  One E2B will not un-pin keeps its record and
-    is tried again at its next reconnect."""
+    is un-pinned, and so is one with neither in a deployment that has pinned
+    boxes before (its record may have lapsed while it was paused); un-pinned,
+    it is recorded direct.  One known to be direct, or in a deployment that
+    never had the proxy, costs no E2B call.  One E2B will not un-pin keeps
+    its record and is tried again at its next reconnect."""
     sandbox_id = sandbox.sandbox_id
     state = await _pin_state(sandbox_id)
     if state is False:
         return
     if state is None:
         try:
-            if await _bound_username(sandbox_id) is None:
+            redis = await get_redis_async()
+            if await _bound_username(sandbox_id) is None and not await redis.exists(
+                _EVER_PINNED_KEY
+            ):
                 return
         except Exception:
             logger.warning("[E2B] Could not read the pin of %.12s", sandbox_id)
@@ -492,9 +505,12 @@ async def _record_pin(sandbox_id: str, pinned: bool) -> None:
     """Best effort: a record that is not written reads as unknown, which
     costs one E2B call at the box's next direct reconnect."""
     with contextlib.suppress(Exception):
-        await (await get_redis_async()).set(
+        redis = await get_redis_async()
+        await redis.set(
             _PINNED_KEY_PREFIX + sandbox_id, "1" if pinned else "0", ex=_PINNED_TTL
         )
+        if pinned:
+            await redis.set(_EVER_PINNED_KEY, "1")
 
 
 async def _unpin(sandbox: AsyncSandbox, owner: EgressOwner) -> bool:
