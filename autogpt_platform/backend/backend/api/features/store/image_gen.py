@@ -11,10 +11,8 @@ from replicate.exceptions import ReplicateError
 from replicate.helpers import FileOutput
 
 from backend.data.graph import GraphBaseMeta
-from backend.data.model import CredentialsMetaInput, ProviderName
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import incr_with_ttl
-from backend.integrations.credentials_store import ideogram_credentials
 from backend.monitoring.instrumentation import record_rate_limit_hit
 from backend.util.request import Requests
 from backend.util.settings import Settings
@@ -24,6 +22,8 @@ settings = Settings()
 # Per-user cap on agent thumbnails generated with the platform's provider key.
 # Documented in docs/platform/rate-limits.md: update it with any change here.
 DAILY_LIMIT = 25
+# Replicate bills this model per output megapixel; thumbnails are 1 MP.
+THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-4b"
 
 
 class ImageSize(str, Enum):
@@ -84,22 +84,12 @@ def _as_jpeg(image: io.BytesIO) -> io.BytesIO:
 
 async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.BytesIO:
     """
-    Generate an image for an agent using Ideogram model.
+    Generate an image for an agent with FLUX.2 Klein on Replicate.
     Returns:
         io.BytesIO: The image bytes in the provider's original format.
     """
-    if not ideogram_credentials.api_key:
-        raise ValueError("Missing Ideogram API key")
-
-    from backend.blocks.ideogram import (
-        AspectRatio,
-        ColorPalettePreset,
-        IdeogramModelBlock,
-        IdeogramModelName,
-        MagicPromptOption,
-        StyleType,
-        UpscaleOption,
-    )
+    if not settings.secrets.replicate_api_key:
+        raise ValueError("Missing Replicate API key")
 
     name = graph.name
     description = f"{name} ({graph.description})" if graph.description else name
@@ -118,39 +108,22 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
         "prioritizing clear visual storytelling and thematic clarity above all else."
     )
 
-    custom_colors = [
-        "#000030",
-        "#1C0C47",
-        "#9900FF",
-        "#4285F4",
-        "#FFFFFF",
-    ]
-
-    # Run the Ideogram model block with the specified parameters
-    url = await IdeogramModelBlock().run_once(
-        IdeogramModelBlock.Input(
-            credentials=CredentialsMetaInput(
-                id=ideogram_credentials.id,
-                provider=ProviderName.IDEOGRAM,
-                title=ideogram_credentials.title,
-                type=ideogram_credentials.type,
-            ),
-            prompt=prompt,
-            ideogram_model_name=IdeogramModelName.V3,
-            aspect_ratio=AspectRatio.ASPECT_16_9,
-            magic_prompt_option=MagicPromptOption.OFF,
-            style_type=StyleType.AUTO,
-            upscale=UpscaleOption.NO_UPSCALE,
-            color_palette_name=ColorPalettePreset.NONE,
-            custom_color_palette=custom_colors,
-            seed=None,
-            negative_prompt=None,
-        ),
-        "result",
-        credentials=ideogram_credentials,
+    client = ReplicateClient(api_token=settings.secrets.replicate_api_key)
+    output = await client.async_run(
+        THUMBNAIL_MODEL,
+        input={
+            "prompt": prompt,
+            "aspect_ratio": "16:9",
+            "output_megapixels": "1",
+            "output_format": "jpg",
+            "output_quality": 90,
+        },
     )
-    response = await Requests().get(url)
-    return io.BytesIO(response.content)
+    if isinstance(output, list) and output:
+        output = output[0]
+    if not isinstance(output, FileOutput):
+        raise RuntimeError(f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}")
+    return io.BytesIO(await output.aread())
 
 
 async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.BytesIO:

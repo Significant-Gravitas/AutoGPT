@@ -6,10 +6,10 @@ import httpx
 import pytest
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
+from replicate.helpers import FileOutput
 
 from backend.api.features.library import db as library_db
 from backend.api.features.store import image_gen, local_media, media, routes
-from backend.blocks.ideogram import TEST_CREDENTIALS, IdeogramModelBlock
 from backend.data.graph import GraphBaseMeta
 from backend.util.settings import Settings
 
@@ -26,7 +26,7 @@ def generated_media_io(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(settings.config, "platform_base_url", "")
     monkeypatch.setattr(image_gen, "settings", settings)
-    monkeypatch.setattr(image_gen, "ideogram_credentials", TEST_CREDENTIALS)
+    monkeypatch.setattr(settings.secrets, "replicate_api_key", "test-key")
     monkeypatch.setattr(media, "Settings", lambda: settings)
     monkeypatch.setattr(local_media, "Settings", lambda: settings)
 
@@ -75,17 +75,20 @@ def graph_and_library_update(monkeypatch):
     return graph, update
 
 
+def replicate_file(content: bytes) -> FileOutput:
+    return Mock(spec=FileOutput, aread=AsyncMock(return_value=content))
+
+
 @pytest.fixture
-def ideogram_response(monkeypatch, provider_format, mode):
+def klein_response(monkeypatch, provider_format, mode):
     source = io.BytesIO()
     color = (255, 0, 0, 0) if mode == "RGBA" else "red"
     Image.new(mode, (16, 12), color).save(source, format=provider_format)
     source_bytes = source.getvalue()
-    generate = AsyncMock(return_value="https://ideogram.example/generated.png")
-    monkeypatch.setattr(IdeogramModelBlock, "run_once", generate)
-    download = AsyncMock(return_value=httpx.Response(200, content=source_bytes))
-    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=Mock(get=download)))
-    return source_bytes, generate, download
+    generate = AsyncMock(return_value=[replicate_file(source_bytes)])
+    client = Mock(async_run=generate)
+    monkeypatch.setattr(image_gen, "ReplicateClient", Mock(return_value=client))
+    return source_bytes, generate, client
 
 
 @pytest.mark.parametrize("caller", ["marketplace", "library"])
@@ -96,7 +99,7 @@ def ideogram_response(monkeypatch, provider_format, mode):
 async def test_generated_thumbnail_upload_and_reuse(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     caller,
     bucket,
     provider_format,
@@ -105,7 +108,7 @@ async def test_generated_thumbnail_upload_and_reuse(
     settings, objects, scanner = generated_media_io
     settings.config.media_gcs_bucket_name = bucket
     graph, update = graph_and_library_update
-    source_bytes, generate, download = ideogram_response
+    source_bytes, generate, _ = klein_response
     expected_path = "users/test-user/images/agent_graph-1.jpeg"
     expected_url = (
         f"https://storage.googleapis.com/{bucket}/{expected_path}"
@@ -126,7 +129,12 @@ async def test_generated_thumbnail_upload_and_reuse(
             )
 
     generate.assert_awaited_once()
-    download.assert_awaited_once()
+    (model,) = generate.await_args.args
+    assert model == "black-forest-labs/flux-2-klein-4b"
+    model_input = generate.await_args.kwargs["input"]
+    assert model_input["aspect_ratio"] == "16:9"
+    assert model_input["output_megapixels"] == "1"
+    assert f'"{graph.name}"' in model_input["prompt"]
     if bucket:
         uploaded, content_type = objects[expected_path]
         assert content_type == "image/jpeg"
@@ -150,13 +158,10 @@ async def test_invalid_generated_image_is_not_uploaded(
 ):
     _, objects, scanner = generated_media_io
     graph, _ = graph_and_library_update
+    generate = AsyncMock(return_value=replicate_file(payload))
     monkeypatch.setattr(
-        IdeogramModelBlock,
-        "run_once",
-        AsyncMock(return_value="https://ideogram.example/image.png"),
+        image_gen, "ReplicateClient", Mock(return_value=Mock(async_run=generate))
     )
-    download = AsyncMock(return_value=httpx.Response(200, content=payload))
-    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=Mock(get=download)))
 
     with pytest.raises(UnidentifiedImageError):
         await routes.generate_image(graph.id, user_id="test-user")
@@ -188,7 +193,7 @@ async def test_flux_still_requests_and_preserves_jpeg(
 async def test_generate_image_regenerates_when_the_existence_check_fails(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     monkeypatch,
     provider_format,
     mode,
@@ -196,7 +201,7 @@ async def test_generate_image_regenerates_when_the_existence_check_fails(
     settings, _, _ = generated_media_io
     settings.config.media_gcs_bucket_name = "test-bucket"
     graph, _ = graph_and_library_update
-    _, generate, _ = ideogram_response
+    _, generate, _ = klein_response
     monkeypatch.setattr(
         media, "check_media_exists", AsyncMock(side_effect=RuntimeError("GCS is down"))
     )
@@ -207,12 +212,12 @@ async def test_generate_image_regenerates_when_the_existence_check_fails(
     assert result.image_url.endswith("users/test-user/images/agent_graph-1.jpeg")
 
 
-@pytest.mark.parametrize("use_v2", [True, False], ids=["ideogram", "replicate"])
+@pytest.mark.parametrize("use_v2", [True, False], ids=["klein", "flux-1.1-pro"])
 @pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
 async def test_generated_images_stop_at_each_users_daily_limit(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     monkeypatch,
     provider_format,
     mode,
@@ -221,13 +226,11 @@ async def test_generated_images_stop_at_each_users_daily_limit(
     settings, _, _ = generated_media_io
     settings.config.use_agent_image_generation_v2 = use_v2
     _, update = graph_and_library_update
-    _, ideogram, _ = ideogram_response
-    replicate = Mock(return_value="https://replicate.example/image.png")
-    monkeypatch.setattr(image_gen.settings.secrets, "replicate_api_key", "test-key")
-    monkeypatch.setattr(
-        image_gen, "ReplicateClient", Mock(return_value=Mock(run=replicate))
-    )
-    generate = ideogram if use_v2 else replicate
+    source_bytes, klein, client = klein_response
+    client.run = Mock(return_value="https://replicate.example/image.png")
+    download = AsyncMock(return_value=httpx.Response(200, content=source_bytes))
+    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=Mock(get=download)))
+    generate = klein if use_v2 else client.run
     monkeypatch.setattr(image_gen, "DAILY_LIMIT", 3)
 
     results = [
@@ -253,13 +256,13 @@ async def test_generated_images_stop_at_each_users_daily_limit(
 async def test_no_image_is_generated_when_the_limit_cannot_be_checked(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     monkeypatch,
     provider_format,
     mode,
 ):
     graph, update = graph_and_library_update
-    _, generate, _ = ideogram_response
+    _, generate, _ = klein_response
     monkeypatch.setattr(
         image_gen, "get_redis_async", AsyncMock(side_effect=ConnectionError)
     )
@@ -274,3 +277,27 @@ async def test_no_image_is_generated_when_the_limit_cannot_be_checked(
     assert exc_info.value.status_code == 503
     generate.assert_not_awaited()
     update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
+async def test_no_replicate_call_without_a_replicate_key(
+    generated_media_io,
+    graph_and_library_update,
+    klein_response,
+    monkeypatch,
+    provider_format,
+    mode,
+):
+    settings, objects, _ = generated_media_io
+    monkeypatch.setattr(settings.secrets, "replicate_api_key", "")
+    graph, update = graph_and_library_update
+    _, generate, _ = klein_response
+
+    result = await library_db.add_generated_agent_image(
+        graph, "test-user", "library-agent-1"
+    )
+
+    assert result is None
+    generate.assert_not_awaited()
+    update.assert_not_awaited()
+    assert not objects
