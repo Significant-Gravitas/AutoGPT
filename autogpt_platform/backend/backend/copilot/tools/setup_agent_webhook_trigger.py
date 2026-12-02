@@ -48,6 +48,7 @@ from .utils import (
     get_or_create_library_agent,
     get_user_credentials,
     match_user_credentials_to_graph,
+    own_workflow_outside_tenant,
     workflow_in_another_organization,
 )
 
@@ -318,18 +319,14 @@ class SetupAgentWebhookTriggerTool(BaseTool):
             graph_version = library_agent.graph_version
 
         org_id, _ = await chat_tenancy(user_id, session)
+        # Keyed on the caller's own id, never on the org: a bare graph_id names
+        # any workflow, and an org read would resolve a co-member's shared one.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
-            graph_id,
-            graph_version,
-            user_id=user_id,
-            include_subgraphs=True,
-            organization_id=org_id,
+            graph_id, graph_version, user_id=user_id, include_subgraphs=True
         )
         # A trigger takes its workflow's org, so one in another org is refused.
-        if not graph and await graph_db().get_graph(
-            graph_id, graph_version, user_id=user_id
-        ):
+        if own_workflow_outside_tenant(graph, user_id, org_id):
             return None, workflow_in_another_organization(session_id)
         if not graph:
             return None, ErrorResponse(

@@ -41,6 +41,7 @@ class World(BaseModel):
     orgs: dict[str, tuple[str, str]]
     calls: dict[str, dict[str, str]]
     trigger_calls: dict[str, dict[str, str]]
+    shared_graph_id: str
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -86,6 +87,50 @@ async def world(mocker) -> AsyncIterator[World]:
             'WHERE "id" = $1',
             untagged_preset.id,
         )
+        # A workflow a co-member shares with the whole organization. Every
+        # chat read is keyed on the caller's own id, so none may resolve it.
+        await prisma.orgmember.create(
+            data={"orgId": work.id, "userId": creator.id, "status": "ACTIVE"}
+        )
+        shared, _ = await _workflow(creator.id, work.id, None)
+        shared_row = await prisma.agentgraph.find_first(where={"id": shared.id})
+        assert shared_row is not None
+        assert (shared_row.organizationId, shared_row.teamId) == (work.id, None)
+        shared_entry = (
+            await library_db.create_library_agent(
+                shared,
+                user.id,
+                create_library_agents_for_sub_graphs=False,
+                organization_id=work.id,
+                team_id=work_team.id,
+            )
+        )[0]
+        # The same, with a preset: made while a marketplace submission put the
+        # workflow in the library, which the user has since dropped.
+        withdrawn, _ = await _workflow(creator.id, work.id, None)
+        await _publish_to_store(
+            creator.id,
+            withdrawn,
+            slug_prefix="withdrawn",
+            name="Withdrawn",
+            description="",
+            sub_heading="",
+            categories=["testing"],
+        )
+        withdrawn_entry = (
+            await library_db.create_library_agent(
+                withdrawn,
+                user.id,
+                create_library_agents_for_sub_graphs=False,
+                organization_id=work.id,
+                team_id=work_team.id,
+            )
+        )[0]
+        shared_preset = await _preset(user.id, withdrawn)
+        assert shared_preset.organization_id == work.id
+        await prisma.libraryagent.update_many(
+            where={"id": withdrawn_entry.id}, data={"isDeleted": True}
+        )
         calls = {
             "library agent": {"library_agent_id": library_agent.id},
             "graph id": {"library_agent_id": graph.id},
@@ -96,6 +141,10 @@ async def world(mocker) -> AsyncIterator[World]:
             "someone else's marketplace listing": {"username_agent_slug": others_slug},
             "preset on a marketplace workflow": {"preset_id": marketplace_preset.id},
             "untagged preset": {"preset_id": untagged_preset.id},
+            "a co-member's shared workflow": {"library_agent_id": shared_entry.id},
+            "a preset on a co-member's shared workflow": {
+                "preset_id": shared_preset.id
+            },
         }
         yield World(
             user=user.id,
@@ -105,6 +154,7 @@ async def world(mocker) -> AsyncIterator[World]:
                 "library agent": {"library_agent_id": library_agent.id},
                 "graph id": {"graph_id": graph.id},
             },
+            shared_graph_id=shared.id,
         )
     finally:
         await prisma.storelisting.delete_many(where={"owningUserId": users})
@@ -221,6 +271,58 @@ async def test_otto_sets_up_a_trigger_only_from_its_workflows_organization(
 
     assert isinstance(response.output, str)
     assert orjson.loads(response.output).get("error") == error
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "a co-member's shared workflow",
+        "a preset on a co-member's shared workflow",
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_otto_does_not_run_a_workflow_a_co_member_shares_with_the_org(
+    world: World, queue: AsyncMock, call: str
+):
+    """The organization sees it; the user does not own it. A chat carries no
+    role check, so its lookups stay on the caller's own workflows."""
+    session = make_session(user_id=world.user)
+    session.organization_id, session.team_id = world.orgs["work"]
+
+    response = await RunAgentTool().execute(
+        user_id=world.user,
+        session_id=session.session_id,
+        tool_call_id=str(uuid.uuid4()),
+        session=session,
+        **world.calls[call],
+    )
+
+    assert isinstance(response.output, str)
+    result = orjson.loads(response.output)
+    assert "execution_id" not in result, result
+    queue.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_otto_does_not_trigger_a_workflow_a_co_member_shares_with_the_org(
+    world: World,
+):
+    """A bare graph_id names any workflow, with no library entry in front of
+    it, so this lookup is the only thing deciding what the chat may reach."""
+    session = make_session(user_id=world.user)
+    session.organization_id, session.team_id = world.orgs["work"]
+
+    response = await SetupAgentWebhookTriggerTool().execute(
+        user_id=world.user,
+        session_id=session.session_id,
+        tool_call_id=str(uuid.uuid4()),
+        session=session,
+        name="On push",
+        graph_id=world.shared_graph_id,
+    )
+
+    assert isinstance(response.output, str)
+    assert orjson.loads(response.output).get("error") == "graph_not_found"
 
 
 async def _workflow(

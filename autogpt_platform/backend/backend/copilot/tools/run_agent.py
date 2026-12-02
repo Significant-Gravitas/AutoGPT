@@ -105,6 +105,7 @@ from .utils import (
     fetch_graph_from_store_slug,
     get_or_create_library_agent,
     match_user_credentials_to_graph,
+    own_workflow_outside_tenant,
     workflow_in_another_organization,
 )
 
@@ -1626,25 +1627,24 @@ async def _agent_graph(
         )
         if library_agent is None:
             return None, None
+        # Keyed on the caller's own id, never on the org: a chat has no role
+        # check, and an org read would admit a co-member's shared workflow.
         # Sub-graphs are needed to aggregate the full set of required credentials.
         graph = await graph_db().get_graph(
             library_agent.graph_id,
             library_agent.graph_version,
             user_id=user_id,
             include_subgraphs=True,
-            organization_id=org_id,
         )
+        if own_workflow_outside_tenant(graph, user_id, org_id):
+            raise InAnotherOrganizationError()
         if graph is None and not in_tenant(library_agent.organization_id, org_id):
             raise InAnotherOrganizationError()
         return graph, library_agent
     username, agent_name = params.username_agent_slug.split("/", 1)
     graph, _ = await fetch_graph_from_store_slug(username, agent_name)
     # A listing is public, but the user's own workflow runs only in its org.
-    if (
-        graph is not None
-        and graph.user_id == user_id
-        and not in_tenant(graph.organization_id, org_id)
-    ):
+    if own_workflow_outside_tenant(graph, user_id, org_id):
         raise InAnotherOrganizationError()
     return graph, None
 
@@ -1663,12 +1663,9 @@ async def _preset_graph(
         preset.graph_version,
         user_id=user_id,
         include_subgraphs=True,  # needed for full credentials aggregation
-        organization_id=org_id,
     )
     # An untagged preset on the user's own workflow in another org.
-    if graph is None and await graph_db().get_graph(
-        preset.graph_id, preset.graph_version, user_id=user_id
-    ):
+    if own_workflow_outside_tenant(graph, user_id, org_id):
         raise InAnotherOrganizationError()
     return preset, graph
 
