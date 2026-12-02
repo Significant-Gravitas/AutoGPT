@@ -2400,7 +2400,7 @@ class TestOllamaCredentials:
     async def test_tool_schemas_count_toward_the_window(self):
         """An orchestrator call sends its tool schemas as input too, so
         messages just under 272K plus the tools must not reach OpenAI."""
-        from backend.util.llm.request_too_large import RequestTooLargeError
+        from backend.util.llm.request_too_large import PromptOverWindowError
 
         tools = [
             {
@@ -2422,7 +2422,7 @@ class TestOllamaCredentials:
             patch(
                 "backend.util.llm.providers.call_provider", new_callable=AsyncMock
             ) as call_provider,
-            pytest.raises(RequestTooLargeError),
+            pytest.raises(PromptOverWindowError),
         ):
             await llm._llm_call(
                 credentials=llm.TEST_CREDENTIALS,
