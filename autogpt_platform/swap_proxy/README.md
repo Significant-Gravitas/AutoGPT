@@ -201,6 +201,12 @@ poetry run swap-proxy
 | `SWAP_PROXY_QUOTA_WINDOW_SECONDS` | `3600` | the quota's fixed window |
 | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_CLUSTER_HOST`, `REDIS_CLUSTER_PORT`, `REDIS_USE_ANNOUNCED_ADDRESS` | | same meaning as in the backend. The quota runs one script, under the proxy's own Redis user: besides what the credential lookup needs, that user needs `+eval +get +incr +expire ~swap:quota:*`. Without them every count fails and every credentialed request gets a `503` |
 
+The image runs as uid and gid `10001` (the `swap-proxy` user, home
+`/var/lib/swap-proxy`, which holds the default `SWAP_PROXY_CONFDIR`). The
+`USER` is numeric so Kubernetes' `runAsNonRoot` can check it; set
+`runAsUser`, `runAsGroup` and `fsGroup` to `10001` so the mounted CA is
+readable.
+
 ### The signing CA
 
 Every box trusts one CA certificate, and the proxy signs the certificate of
