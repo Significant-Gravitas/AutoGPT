@@ -45,8 +45,10 @@ from .updates import Updates
 
 logger = logging.getLogger(__name__)
 
-# How long the daemon gets to stop once it is asked, before it is ended.
+# How long the daemon gets to stop once it is asked, before it is ended,
+# and how often it is asked meanwhile.
 STOP_SECONDS = 10.0
+STOP_AGAIN_SECONDS = 1.0
 # What a daemon is taken to have exited with that stopped for an ask to
 # stop if nothing was using the computer which the program no longer waited
 # on (Keeper._stopped_for_nobody): a code its supervisor starts it again
@@ -370,12 +372,22 @@ class Keeper:
         (Windows has none), and end it if it hasn't by STOP_SECONDS."""
         if process is None or process.poll() is not None:
             return
-        with contextlib.suppress(OSError):
-            local_state.ask_to_stop(self._where, process.pid)
-        try:
-            process.wait(STOP_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.terminate()
+        give_up = time.monotonic() + STOP_SECONDS
+        while True:
+            # Asked again each second. A daemon that is only starting takes
+            # away a stop it finds in its folder, for an earlier daemon's:
+            # one asked for in that moment was lost, and the daemon was
+            # ended the hard way ten seconds later. One that has taken a
+            # stop takes no second one (ShimDaemon._do_as_asked).
+            with contextlib.suppress(OSError):
+                local_state.ask_to_stop(self._where, process.pid)
+            try:
+                process.wait(min(STOP_AGAIN_SECONDS, max(give_up - time.monotonic(), 0.0)))
+                return
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= give_up:
+                    process.terminate()
+                    return
 
 
 @contextlib.contextmanager

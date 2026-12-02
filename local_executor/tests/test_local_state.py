@@ -1756,10 +1756,18 @@ async def test_a_stop_that_lands_while_a_session_closes_is_not_taken_for_its_tas
             raise
 
     monkeypatch.setattr(machine.daemon, its_task, a_task_that_takes_a_moment_to_end)
+    records: list[str] = []
+    assert machine.daemon.audit is not None
+
+    async def a_record(reason: str) -> None:
+        records.append(reason)
+
+    monkeypatch.setattr(machine.daemon.audit, "ws_disconnected", a_record)
     socket = _Socket()
     session = asyncio.ensure_future(machine.daemon._run_session(socket))
     try:
         await _until(lambda: machine.daemon._child_reaper_task is not None, "the session is up")
+        its_own = [machine.daemon._status_task, machine.daemon._child_reaper_task]
         socket.drop()
         await asyncio.wait_for(ending.wait(), timeout=30)
 
@@ -1768,6 +1776,14 @@ async def test_a_stop_that_lands_while_a_session_closes_is_not_taken_for_its_tas
         await asyncio.gather(session, return_exceptions=True)
 
         assert session.cancelled()
+        # The stop is the daemon's, and it leaves the session ended all the
+        # same: none of its tasks running, no connection, and its record.
+        await asyncio.gather(
+            *(task for task in its_own if task is not None), return_exceptions=True
+        )
+        assert all(task is not None and task.done() for task in its_own)
+        assert machine.daemon._ws is None and machine.daemon._session_started_at is None
+        assert records == ["clean_exit"]
     finally:
         let_end.set()
         await asyncio.gather(session, return_exceptions=True)
