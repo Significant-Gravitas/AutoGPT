@@ -4,6 +4,8 @@ catalog rate is compared against."""
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from scripts.check_openrouter_prices import compare, reference_endpoint
 
 
@@ -69,6 +71,42 @@ def test_a_tag_equal_to_the_slug_prefix_is_first_party_for_a_mapped_creator():
 
     assert basis == "first-party"
     assert _usd(chosen) == (0.4, 1.2)
+
+
+@pytest.mark.parametrize(
+    "slug, own_tag",
+    [
+        ("x-ai/grok-4.7", "xai"),
+        ("qwen/qwen4-max", "alibaba"),
+        ("google/gemini-4-neon", "google-vertex/global"),
+        ("mistralai/mistral-large-2512", "mistral"),
+    ],
+)
+def test_a_creator_s_own_tag_is_first_party_when_it_differs_from_the_slug(
+    slug: str, own_tag: str
+):
+    endpoints = [
+        _endpoint("deepinfra", 0.10, 0.30),
+        _endpoint(own_tag, 2.0, 6.0),
+        _endpoint("together", 0.20, 0.60),
+    ]
+
+    basis, chosen = _reference(slug, endpoints)
+
+    assert basis == "first-party"
+    assert _usd(chosen) == (2.0, 6.0)
+
+
+def test_when_every_endpoint_is_down_they_are_all_still_compared():
+    endpoints = [
+        _endpoint("groq", 0.17, 0.36, status=-1),
+        _endpoint("parasail", 0.03, 0.15, status=-2),
+    ]
+
+    basis, chosen = _reference("openai/gpt-oss-20b", endpoints)
+
+    assert basis == "median of 2"
+    assert _usd(chosen) == (0.03, 0.15)
 
 
 def test_without_first_party_the_median_provider_is_used():
@@ -162,3 +200,43 @@ def test_a_failed_endpoint_fetch_is_reported_not_priced(tmp_path: Path):
 
     assert row["status"] == "PROBE_ERROR"
     assert row["want_input_credits"] is None
+
+
+_GLM_5_CATALOG = (
+    "CatalogModel(slug='z-ai/glm-5', provider='open_router',\n"
+    "    cost=CatalogModelCost(input_credits_per_1m=150.0,\n"
+    "                          output_credits_per_1m=480.0))\n"
+)
+
+
+@pytest.mark.parametrize("probe", ["REMOVED", "NO_ENDPOINTS"])
+def test_a_slug_nothing_serves_is_reported_with_its_probe_status(
+    tmp_path: Path, probe: str
+):
+    catalog = tmp_path / "catalog.py"
+    catalog.write_text(_GLM_5_CATALOG)
+
+    (row,) = compare(
+        catalog,
+        [],
+        fetch_endpoints=lambda slug: (probe, {"id": slug, "endpoints": []}),
+    )
+
+    assert row["status"] == probe
+    assert row["want_input_credits"] is None
+
+
+def test_a_slug_served_only_under_another_id_is_an_alias(tmp_path: Path):
+    catalog = tmp_path / "catalog.py"
+    catalog.write_text(_GLM_5_CATALOG)
+
+    def fetch(slug: str):
+        return "OK", {
+            "id": "z-ai/glm-5-0901",
+            "endpoints": [_endpoint("z-ai", 1.0, 3.2)],
+        }
+
+    (row,) = compare(catalog, [], fetch_endpoints=fetch)
+
+    assert row["status"] == "MATCH-ALIAS"
+    assert row["alias_of"] == "z-ai/glm-5-0901"

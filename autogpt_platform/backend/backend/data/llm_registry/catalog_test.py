@@ -259,6 +259,8 @@ def test_metadata_matches_pre_catalog_snapshot():
     provider_name "V0" → "v0 by Vercel" and creator_name "V0" →
     "v0 by Vercel" (v0-1.0-md, v0-1.5-md, v0-1.5-lg), plus provider_name
     "AI/ML" → "AI/ML API" (meta-llama/Llama-3.3-70B-Instruct-Turbo).
+    Later deliberate change: qwen/qwen3-coder price_tier 3 → 1
+    (2026-12-02, its $0.30/$1.00 rate sits with the tier-1 models).
     Every other cell is the deleted literal, byte-for-byte.
     """
     snapshot = json.loads(_SNAPSHOT_PATH.read_text())
@@ -348,6 +350,9 @@ def test_gpt5_6_terra_bills_at_authored_rates():
     }
     entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-terra")
     assert entry.price_tier == 2
+    # OpenAI bills prompts over 272K input tokens at a higher rate the
+    # catalog can't express, so the window stops there.
+    assert entry.context_window == 272000
 
 
 def test_gpt5_6_luna_bills_at_authored_rates():
@@ -364,6 +369,18 @@ def test_gpt5_6_luna_bills_at_authored_rates():
     }
     entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-luna")
     assert entry.price_tier == 1
+    # OpenAI bills prompts over 272K input tokens at a higher rate the
+    # catalog can't express, so the window stops there.
+    assert entry.context_window == 272000
+
+
+def test_gpt5_6_sol_is_capped_at_the_272k_base_price_tier():
+    """GPT-5.6 Sol bills $5/$30 up to 272K input tokens and $10/$45 above
+    (OpenAI pricing page, read 2026-12-02); the catalog has one rate, so
+    its window stops at 272K rather than under-bill longer prompts."""
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-sol")
+    assert entry.context_window == 272000
+    assert LLMModel("gpt-5.6-sol").context_window == 272000
 
 
 def test_claude_sonnet_5_bills_at_authored_rates():
