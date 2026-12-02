@@ -1351,6 +1351,11 @@ _ORG_LEDGER_CALL_SITES: dict[str, tuple[int, str]] = {
         1,
         _PINNED,
     ),
+    "executor/scheduler.py _schedule_credit_balance get_org_credits": (1, _GATES),
+    "executor/scheduler.py _schedule_credit_balance get_personal_org_owner": (
+        1,
+        _GATES,
+    ),
     "executor/utils.py _bills_own_wallet get_personal_org_owner": (1, _ADMITS),
 }
 

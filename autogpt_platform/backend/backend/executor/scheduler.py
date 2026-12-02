@@ -157,6 +157,7 @@ from backend.executor.jobstore import (
     write_job_if_unchanged,
 )
 from backend.executor.schedule_index import ScheduleIndex, ScheduleIndexEntry
+from backend.executor import billing
 from backend.executor.schedule_skip_notice import (
     NoticeState,
     RunsSkipped,
@@ -196,6 +197,7 @@ from backend.util.exceptions import (
     GraphValidationError,
     NotAuthorizedError,
     NotFoundError,
+    InsufficientBalanceError,
     ScheduleLimitError,
     UserBannedError,
     UserPaywalledError,
@@ -392,11 +394,44 @@ def execute_graph(**kwargs):
     run_async(_execute_graph(**kwargs))
 
 
+async def _schedule_credit_balance(
+    db: Any, args: "GraphExecutionJobArgs"
+) -> int | None:
+    """Return remaining credits for a scheduled run, or None when billing is off."""
+    if not config.enable_credit:
+        return None
+    if args.organization_id:
+        personal_owner = await db.get_personal_org_owner(args.organization_id)
+        if not personal_owner:
+            return await db.get_org_credits(args.organization_id)
+        return await db.get_credits(personal_owner)
+    return await db.get_credits(args.user_id)
+
+
 async def _execute_graph(**kwargs):
     args = GraphExecutionJobArgs(**kwargs)
     start_time = asyncio.get_event_loop().time()
     db = get_database_manager_async_client()
     try:
+        balance = await _schedule_credit_balance(db, args)
+        if balance is not None and balance < 1:
+            logger.info(
+                f"Skipping scheduled job for graph #{args.graph_id} "
+                f"(user {args.user_id} out of credits: balance={balance})"
+            )
+            await billing.try_send_insufficient_funds_notif_async(
+                db_client=db,
+                user_id=args.user_id,
+                graph_id=args.graph_id,
+                e=InsufficientBalanceError(
+                    message="Insufficient balance for scheduled execution",
+                    user_id=args.user_id,
+                    balance=balance,
+                    amount=-1,
+                ),
+            )
+            return
+
         logger.info(f"Executing recurring job for graph #{args.graph_id}")
         graph_exec: GraphExecutionWithNodes = await execution_utils.add_graph_execution(
             user_id=args.user_id,

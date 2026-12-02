@@ -22,6 +22,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from prisma.enums import AlertCause
 
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
@@ -43,6 +44,7 @@ from backend.copilot.tools.schedule_followup import (
     ScheduleFollowupTool,
 )
 from backend.executor import scheduler as scheduler_module
+from backend.executor.billing import INSUFFICIENT_FUNDS_NOTIFIED_PREFIX
 from backend.executor.scheduler import (
     _MAX_CAP_RETRIES,
     _MAX_EXPERT_LOOKUP_RETRIES,
@@ -1633,6 +1635,155 @@ async def test_execute_graph_retries_missing_workspace_on_next_tick(caplog):
 
 
 @pytest.mark.asyncio
+def _credit_test_db(
+    *,
+    credits_value: int | list[int] = 100,
+    org_credits: int = 100,
+    personal_org_owner: str | None = None,
+) -> MagicMock:
+    db = MagicMock()
+    if isinstance(credits_value, list):
+        db.get_credits = AsyncMock(side_effect=credits_value)
+    else:
+        db.get_credits = AsyncMock(return_value=credits_value)
+    db.get_org_credits = AsyncMock(return_value=org_credits)
+    db.get_personal_org_owner = AsyncMock(return_value=personal_org_owner)
+    graph_meta = MagicMock()
+    graph_meta.name = "Daily Digest"
+    db.get_graph_metadata = AsyncMock(return_value=graph_meta)
+    db.raise_alert_condition = AsyncMock(return_value=MagicMock())
+    return db
+
+
+@pytest.mark.asyncio
+async def test_execute_graph_skips_when_owner_out_of_credits_notifies_once_and_resumes_after_topup(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(scheduler_module.config, "enable_credit", True)
+    db = _credit_test_db(credits_value=[0, 0, 500])
+    seen_keys: set[str] = set()
+
+    async def fake_redis_set(
+        key: str, value: str, nx: bool = False, ex: int | None = None
+    ):
+        if nx and key in seen_keys:
+            return False
+        seen_keys.add(key)
+        return True
+
+    fake_redis = MagicMock()
+    fake_redis.set = AsyncMock(side_effect=fake_redis_set)
+    fake_notif = MagicMock()
+    fake_notif.discord_system_alert = MagicMock()
+    fake_settings = MagicMock()
+    fake_settings.config.frontend_base_url = "https://app.agpt.co"
+    add_exec = AsyncMock()
+    kwargs = {
+        "schedule_id": "sched-1",
+        "user_id": "user-1",
+        "graph_id": "graph-1",
+        "graph_version": 1,
+        "cron": "*/5 * * * *",
+        "input_data": {},
+    }
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.get_database_manager_async_client", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution", add_exec),
+        patch(
+            "backend.executor.billing.redis.get_redis_async",
+            AsyncMock(return_value=fake_redis),
+        ),
+        patch(
+            "backend.executor.billing.get_notification_manager_client",
+            return_value=fake_notif,
+        ),
+        patch("backend.executor.billing.settings", fake_settings),
+    ):
+        await _execute_graph(**kwargs)
+        await _execute_graph(**kwargs)
+        add_exec.assert_not_awaited()
+        db.raise_alert_condition.assert_awaited_once()
+        raised = db.raise_alert_condition.await_args.kwargs
+        assert raised["user_id"] == "user-1"
+        assert raised["cause"] == AlertCause.ZERO_BALANCE
+        assert raised["cause_key"] == "zero_balance:graph-1"
+        assert raised["data"]["agent"] == "Daily Digest"
+        assert f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:user-1:graph-1" in seen_keys
+
+        # Once credits are topped up, the existing schedule resumes automatically.
+        await _execute_graph(**kwargs)
+        add_exec.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_graph_skips_when_shared_org_out_of_credits(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(scheduler_module.config, "enable_credit", True)
+    db = _credit_test_db(org_credits=0, personal_org_owner=None)
+    fake_redis = MagicMock()
+    fake_redis.set = AsyncMock(return_value=False)
+    add_exec = AsyncMock()
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.get_database_manager_async_client", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution", add_exec),
+        patch(
+            "backend.executor.billing.redis.get_redis_async",
+            AsyncMock(return_value=fake_redis),
+        ),
+    ):
+        await _execute_graph(
+            schedule_id="sched-org",
+            user_id="user-1",
+            graph_id="graph-1",
+            graph_version=1,
+            cron="*/5 * * * *",
+            input_data={},
+            organization_id="org-1",
+        )
+
+    db.get_personal_org_owner.assert_awaited_once_with("org-1")
+    db.get_org_credits.assert_awaited_once_with("org-1")
+    db.get_credits.assert_not_awaited()
+    add_exec.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_execute_graph_skips_when_personal_org_owner_out_of_credits(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(scheduler_module.config, "enable_credit", True)
+    db = _credit_test_db(credits_value=0, personal_org_owner="user-1")
+    fake_redis = MagicMock()
+    fake_redis.set = AsyncMock(return_value=False)
+    add_exec = AsyncMock()
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.get_database_manager_async_client", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.execution_utils.add_graph_execution", add_exec),
+        patch(
+            "backend.executor.billing.redis.get_redis_async",
+            AsyncMock(return_value=fake_redis),
+        ),
+    ):
+        await _execute_graph(
+            schedule_id="sched-personal-org",
+            user_id="user-1",
+            graph_id="graph-1",
+            graph_version=1,
+            cron="*/5 * * * *",
+            input_data={},
+            organization_id="org-personal",
+        )
+
+    db.get_personal_org_owner.assert_awaited_once_with("org-personal")
+    db.get_credits.assert_awaited_once_with("user-1")
+    db.get_org_credits.assert_not_awaited()
+    add_exec.assert_not_awaited()
+
+
 async def test_expert_scope_status_active_for_accessible_expert():
     store = MagicMock()
     store.get_expert = AsyncMock(

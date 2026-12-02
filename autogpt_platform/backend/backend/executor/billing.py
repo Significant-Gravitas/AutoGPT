@@ -585,6 +585,44 @@ async def try_send_insufficient_funds_notif(
         )
 
 
+def _zero_balance_redis_key(user_id: str, graph_id: str) -> str:
+    return f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:{graph_id}"
+
+
+def _build_zero_balance_alert_payload(
+    user_id: str,
+    graph_id: str,
+    agent_name: str,
+    e: InsufficientBalanceError,
+) -> tuple[dict[str, Any], str]:
+    shortfall = abs(e.amount) - e.balance
+    base_url = settings.config.frontend_base_url or settings.config.platform_base_url
+    cause_data = ZeroBalanceCause(
+        cta_path="/settings/billing",
+        agent=agent_name,
+        shortfall_display=f"${shortfall / 100:,.2f}",
+    ).model_dump(mode="json")
+    alert_message = (
+        f"❌ **Insufficient Funds Alert**\n"
+        f"User: `{user_id}`\n"
+        f"Agent: {agent_name}\n"
+        f"Current balance: ${e.balance / 100:.2f}\n"
+        f"Attempted cost: ${abs(e.amount) / 100:.2f}\n"
+        f"Shortfall: ${abs(shortfall) / 100:.2f}\n"
+        f"[View User Details]({base_url}/admin/spending?search={quote(user_id, safe='')})"
+    )
+    return cause_data, alert_message
+
+
+def _send_insufficient_funds_discord_alert(alert_message: str) -> None:
+    try:
+        get_notification_manager_client().discord_system_alert(
+            alert_message, DiscordChannel.PRODUCT
+        )
+    except Exception as alert_error:
+        logger.error(f"Failed to send insufficient funds Discord alert: {alert_error}")
+
+
 def handle_insufficient_funds_notif(
     db_client: "DatabaseManagerClient",
     user_id: str,
@@ -593,7 +631,7 @@ def handle_insufficient_funds_notif(
 ) -> None:
     # Check if we've already sent a notification for this user+agent combo.
     # We only send one notification per user per agent until they top up credits.
-    redis_key = f"{INSUFFICIENT_FUNDS_NOTIFIED_PREFIX}:{user_id}:{graph_id}"
+    redis_key = _zero_balance_redis_key(user_id, graph_id)
     try:
         redis_client = redis.get_redis()
         # SET NX returns True only if the key was newly set (didn't exist)
@@ -618,42 +656,78 @@ def handle_insufficient_funds_notif(
             f"{redis_error}"
         )
 
-    shortfall = abs(e.amount) - e.balance
     metadata = db_client.get_graph_metadata(graph_id)
-    base_url = settings.config.frontend_base_url or settings.config.platform_base_url
+    agent_name = metadata.name if metadata else "Unknown Agent"
+    cause_data, alert_message = _build_zero_balance_alert_payload(
+        user_id=user_id,
+        graph_id=graph_id,
+        agent_name=agent_name,
+        e=e,
+    )
 
     # Raise the alert condition rather than sending: the alert engine owns
     # debouncing, coalescing and the daily cap, and folds anything it can't
     # send into the next Briefing.
-    agent_name = metadata.name if metadata else "Unknown Agent"
     db_client.raise_alert_condition(
         user_id=user_id,
         cause=AlertCause.ZERO_BALANCE,
         cause_key=f"zero_balance:{graph_id}",
-        data=ZeroBalanceCause(
-            cta_path="/settings/billing",
-            agent=agent_name,
-            shortfall_display=f"${shortfall / 100:,.2f}",
-        ).model_dump(mode="json"),
+        data=cause_data,
     )
+    _send_insufficient_funds_discord_alert(alert_message)
 
-    # Send Discord system alert
+
+async def try_send_insufficient_funds_notif_async(
+    db_client: Any,
+    user_id: str,
+    graph_id: str,
+    e: InsufficientBalanceError,
+) -> None:
+    """Async counterpart to ``handle_insufficient_funds_notif`` for scheduler skips."""
+    redis_key = _zero_balance_redis_key(user_id, graph_id)
     try:
-        alert_message = (
-            f"❌ **Insufficient Funds Alert**\n"
-            f"User: `{user_id}`\n"
-            f"Agent: {metadata.name if metadata else 'Unknown Agent'}\n"
-            f"Current balance: ${e.balance / 100:.2f}\n"
-            f"Attempted cost: ${abs(e.amount) / 100:.2f}\n"
-            f"Shortfall: ${abs(shortfall) / 100:.2f}\n"
-            f"[View User Details]({base_url}/admin/spending?search={quote(user_id, safe='')})"
+        redis_client = await redis.get_redis_async()
+        is_new_notification = await redis_client.set(
+            redis_key,
+            "1",
+            nx=True,
+            ex=INSUFFICIENT_FUNDS_NOTIFIED_TTL_SECONDS,
+        )
+        if not is_new_notification:
+            logger.debug(
+                f"Skipping duplicate insufficient funds notification for "
+                f"user={user_id}, graph={graph_id}"
+            )
+            return
+    except Exception as redis_error:
+        logger.warning(
+            f"Failed to check/set insufficient funds notification flag in Redis: "
+            f"{redis_error}"
         )
 
-        get_notification_manager_client().discord_system_alert(
-            alert_message, DiscordChannel.PRODUCT
+    try:
+        metadata = await db_client.get_graph_metadata(graph_id)
+        agent_name = metadata.name if metadata else "Unknown Agent"
+        cause_data, alert_message = _build_zero_balance_alert_payload(
+            user_id=user_id,
+            graph_id=graph_id,
+            agent_name=agent_name,
+            e=e,
         )
-    except Exception as alert_error:
-        logger.error(f"Failed to send insufficient funds Discord alert: {alert_error}")
+        await db_client.raise_alert_condition(
+            user_id=user_id,
+            cause=AlertCause.ZERO_BALANCE,
+            cause_key=f"zero_balance:{graph_id}",
+            data=cause_data,
+        )
+    except Exception as notif_error:
+        logger.warning(
+            f"Failed to raise zero-balance alert condition for "
+            f"user={user_id}, graph={graph_id}: {notif_error}"
+        )
+        return
+
+    _send_insufficient_funds_discord_alert(alert_message)
 
 
 def handle_low_balance(
