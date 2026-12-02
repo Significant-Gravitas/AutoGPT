@@ -538,6 +538,8 @@ async def _llm_call(
         )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output
+    # The margin guards the input price step only; the reply may use the
+    # rest of the window.
     available_tokens = max(context_window - estimated_input_tokens, 0)
     max_tokens = max(min(available_tokens, model_max_output, user_max), 1)
 

@@ -2472,11 +2472,13 @@ class TestOllamaCredentials:
         assert sent == []
 
     @pytest.mark.asyncio
-    async def test_replayed_reasoning_items_count_toward_the_window(self):
+    @pytest.mark.parametrize("compress", [False, True])
+    async def test_replayed_reasoning_items_count_toward_the_window(self, compress):
         """An orchestrator loop on GPT-5.x sends every reasoning item back,
         and OpenAI bills the reasoning in each encrypted blob as input. A
         loop whose blobs carry about 265K tokens must not reach OpenAI,
-        even though its text alone is a few hundred tokens."""
+        even though its text alone is a few hundred tokens. Compaction
+        can't shrink reasoning items, so it doesn't save the call."""
         from backend.util.llm.request_too_large import PromptOverWindowError
 
         sent: list[int] = []
@@ -2491,7 +2493,7 @@ class TestOllamaCredentials:
                 llm_model=llm.LLMModel("gpt-5.6-terra"),
                 prompt=_reasoning_loop(turns=10, blob_chars=106_000),
                 max_tokens=100,
-                compress_prompt_to_fit=False,
+                compress_prompt_to_fit=compress,
                 on_request_sent=sent.append,
             )
 
@@ -2501,9 +2503,10 @@ class TestOllamaCredentials:
     @pytest.mark.asyncio
     async def test_compaction_keeps_reasoning_items_and_fits_the_loop(self):
         """With compaction on (the orchestrator's default), a loop whose tool
-        outputs push it past 272K is cut down by truncating those outputs.
-        Every reasoning item is still sent, since OpenAI refuses a
-        function_call without the reasoning item that produced it."""
+        outputs push it past 272K is cut down by truncating those outputs to
+        half the window, besides the reasoning items. Every reasoning item is
+        still sent, since OpenAI refuses a function_call without the
+        reasoning item that produced it."""
         provider_response = ProviderResponse(
             content="ok", prompt_tokens=100_000, completion_tokens=1
         )
@@ -2525,7 +2528,10 @@ class TestOllamaCredentials:
         assert [m for m in sent_prompt if m.get("type") == "reasoning"] == [
             m for m in prompt if m.get("type") == "reasoning"
         ]
-        assert estimate_token_count(sent_prompt, model="gpt-5.6-terra") < 136_000
+        reasoning = [m for m in sent_prompt if m.get("type") == "reasoning"]
+        total = estimate_token_count(sent_prompt, model="gpt-5.6-terra")
+        assert total - estimate_token_count(reasoning) < 136_000
+        assert total < 263_840
 
     @pytest.mark.asyncio
     async def test_text_block_runs_ollama_without_credentials_kwarg(self):

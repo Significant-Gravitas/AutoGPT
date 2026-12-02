@@ -138,6 +138,10 @@ def _content_tokens(content: Any, enc) -> int:
     return tokens
 
 
+def _is_reasoning_item(msg: dict) -> bool:
+    return msg.get("type") == "reasoning"
+
+
 def _is_tool_message(msg: dict) -> bool:
     """Check if a message contains tool calls or results that should be protected."""
     # Responses API: standalone function_call / function_call_output items,
@@ -807,7 +811,8 @@ async def compress_context(
     Parameters
     ----------
     messages        Complete chat history (will be deep-copied).
-    target_tokens   Hard ceiling for prompt size.
+    target_tokens   Hard ceiling for prompt size, not counting Responses API
+                    reasoning items, which compaction keeps whole.
     model           Model name for tokenization and summarization.
     client          AsyncOpenAI client. If provided, enables LLM summarization
                     as the first strategy. If None, skips to truncation strategies.
@@ -849,10 +854,17 @@ async def compress_context(
     def total_tokens() -> int:
         return sum(_scaled_msg_tokens(m) for m in msgs)
 
+    # Replayed reasoning items can't shrink, so only the rest is measured
+    # against the target; the LLM block's window guard still counts them.
+    # Otherwise a long GPT-5.x loop whose reasoning alone passes the target
+    # would cut every other message to the floor and still miss it.
+    def reasoning_tokens(items: list[dict]) -> int:
+        return sum(_scaled_msg_tokens(m) for m in items if _is_reasoning_item(m))
+
     original_count = total_tokens()
 
     # Already under limit
-    if original_count + reserve <= target_tokens:
+    if original_count - reasoning_tokens(msgs) + reserve <= target_tokens:
         return CompressResult(
             messages=msgs,
             token_count=original_count,
@@ -935,6 +947,7 @@ async def compress_context(
     # history on each iteration, which is quadratic on long transcripts.
     counts = [_scaled_msg_tokens(m) for m in msgs]
     total = sum(counts)
+    fixed = reasoning_tokens(msgs)
 
     def _recount(i: int) -> None:
         nonlocal total
@@ -946,7 +959,7 @@ async def compress_context(
     # Progressively halve per-message cap and truncate bloated content.
     # This preserves all messages but shortens their content.
     cap = start_cap
-    while total + reserve > target_tokens and cap >= floor_cap:
+    while total - fixed + reserve > target_tokens and cap >= floor_cap:
         for i in range(1, len(msgs) - 1):
             m = msgs[i]
             if _is_tool_message(m):
@@ -964,7 +977,7 @@ async def compress_context(
     # ---- STEP 4: Middle-out deletion --------------------------------------
     # Delete messages one at a time from the center outward.
     # This is more granular than dropping all old messages at once.
-    while total + reserve > target_tokens and len(msgs) > 2:
+    while total - fixed + reserve > target_tokens and len(msgs) > 2:
         deletable: list[int] = []
         for i in range(1, len(msgs) - 1):
             msg = msgs[i]
@@ -981,10 +994,22 @@ async def compress_context(
         del msgs[to_delete]
         total -= counts.pop(to_delete)
         messages_dropped += 1
+        # OpenAI refuses a reasoning item sent without the item it produced,
+        # so one left with no function_call or message after it goes too.
+        before = to_delete - 1
+        after = msgs[to_delete] if to_delete < len(msgs) else {}
+        if _is_reasoning_item(msgs[before]) and after.get("type") not in (
+            "function_call",
+            "message",
+        ):
+            del msgs[before]
+            fixed -= counts[before]
+            total -= counts.pop(before)
+            messages_dropped += 1
 
     # ---- STEP 5: Final trim on first/last ---------------------------------
     cap = start_cap
-    while total + reserve > target_tokens and cap >= floor_cap:
+    while total - fixed + reserve > target_tokens and cap >= floor_cap:
         for idx in (0, -1):
             msg = msgs[idx]
             if msg is None:
@@ -1009,9 +1034,10 @@ async def compress_context(
     final_msgs = validate_and_remove_orphan_tool_responses(final_msgs)
 
     final_count = sum(_scaled_msg_tokens(m) for m in final_msgs)
+    final_shrinkable = final_count - reasoning_tokens(final_msgs)
     error = None
-    if final_count + reserve > target_tokens:
-        error = f"Could not compress below target ({final_count + reserve} > {target_tokens})"
+    if final_shrinkable + reserve > target_tokens:
+        error = f"Could not compress below target ({final_shrinkable + reserve} > {target_tokens})"
         logger.warning(error)
 
     return CompressResult(
