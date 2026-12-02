@@ -14,7 +14,9 @@ import pytest_mock
 from httpx import ASGITransport, AsyncClient
 
 from backend.api.features.blocks.routes import router
+from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks._base import Block
+from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.executor import direct_block_run_parent
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
@@ -24,6 +26,7 @@ from backend.executor.direct_block_execution import (
 
 app = fastapi.FastAPI()
 app.include_router(router)
+add_exception_handlers(app, server_error_detail=False)
 
 
 @app.get("/health")
@@ -75,14 +78,19 @@ class _TakesLongerThanTheDefault(_Block):
         yield "slept", input_data["seconds"]
 
 
+_GET_CURRENT_DATE = GetCurrentDateBlock().id
+
 _BLOCKS = {
-    block.id: block
-    for block in (
-        _ReportsItsProcess,
-        _Computes,
-        _ComputesForLonger,
-        _TakesLongerThanTheDefault,
-    )
+    **{
+        block.id: block
+        for block in (
+            _ReportsItsProcess,
+            _Computes,
+            _ComputesForLonger,
+            _TakesLongerThanTheDefault,
+        )
+    },
+    _GET_CURRENT_DATE: GetCurrentDateBlock,
 }
 
 
@@ -136,6 +144,23 @@ async def test_the_block_runs_in_a_process_of_its_own(
     assert response.status_code == 200
     (pid,) = response.json()["pid"]
     assert pid != os.getpid()
+
+
+@pytest.mark.asyncio
+async def test_a_blocks_input_error_comes_back_from_its_process_as_a_400(
+    run_parent, mocker: pytest_mock.MockFixture
+):
+    _serve_blocks(mocker)
+    path = f"/blocks/{_GET_CURRENT_DATE}/execute"
+
+    async with _client() as client:
+        refused = await client.post(path, json={"trigger": "x", "offset": 1000000})
+        ran = await client.post(path, json={"trigger": "x", "offset": 7})
+
+    assert refused.status_code == 400
+    assert refused.json()["detail"] == "Days Offset is out of range"
+    assert ran.status_code == 200, ran.text
+    assert list(ran.json()) == ["date"]
 
 
 @pytest.mark.asyncio
