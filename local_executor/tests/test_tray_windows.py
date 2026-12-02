@@ -719,6 +719,7 @@ def test_the_plain_dialog_says_which_button_is_which(monkeypatch: pytest.MonkeyP
     assert title == "AutoGPT" and text.startswith("AutoGPT is on this computer\n\n")
     assert text.endswith("Yes: Sign in. No: Not now.")
     assert how & 0x4, "Yes and No"
+    assert how & windows._MB_TOPMOST and how & windows._MB_SETFOREGROUND, "in front of the rest"
 
 
 def test_the_task_dialogs_call_is_described_as_it_is_made(
@@ -746,9 +747,35 @@ def test_the_task_dialogs_call_is_described_as_it_is_made(
                 "Sign in",
                 "Not now",
             ]
+            # Windows tells the dialog's callback when its window is made,
+            # and of much else, which changes nothing.
+            assert config.pfCallback, "the dialog is given no callback"
+            told = ctypes.cast(config.pfCallback, in_front_kind)
+            assert told(7, windows._TDN_CREATED + 3, 0, 0, 0) == 0 and put_in_front == []
+            assert told(7, windows._TDN_CREATED, 0, 0, 0) == 0
             given[1]._obj.value = 101
             return 0
 
+    put_in_front: list[tuple[Any, ...]] = []
+
+    class User32:
+        def SetWindowPos(self, *given: Any) -> int:  # noqa: N802
+            put_in_front.append(("placed", *given))
+            return 1
+
+        def SetForegroundWindow(self, window: Any) -> int:  # noqa: N802
+            put_in_front.append(("to the front", window))
+            return 1
+
+    in_front_kind = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+        ctypes.c_long,
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_size_t,
+        ctypes.c_ssize_t,
+        ctypes.c_ssize_t,
+    )
+    monkeypatch.setattr(windows, "_libraries", lambda: (User32(), None))
     show = Show()
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(
@@ -760,6 +787,8 @@ def test_the_task_dialogs_call_is_described_as_it_is_made(
 
     assert WindowsShell()._task_dialog(_asked()) == 101
     assert show.restype is ctypes.c_long
+    # Above the other windows, where it is, at the size it has; and in front.
+    assert put_in_front == [("placed", 7, -1, 0, 0, 0, 0, 0x1 | 0x2), ("to the front", 7)]
 
 
 @on_windows
@@ -785,15 +814,20 @@ def test_the_task_dialog_is_called_with_the_arguments_it_takes(
     give_up = time.monotonic() + 60
     # Pressed until the dialog has closed: a press that arrives while the
     # dialog is still being put together is not taken.
+    user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    topmost: list[bool] = []
     while thread.is_alive() and time.monotonic() < give_up:
         window = user32.FindWindowW("#32770", asked.title)
         if window is not None:
+            # GWL_EXSTYLE, and WS_EX_TOPMOST in it: above the other windows.
+            topmost.append(bool(user32.GetWindowLongW(ctypes.c_void_p(window), -20) & 0x8))
             # TDM_CLICK_BUTTON, with the second button's number.
             user32.PostMessageW(ctypes.c_void_p(window), 0x0400 + 102, 101, 0)
         thread.join(0.2)
 
     assert not thread.is_alive()
     assert answer == ["Not now"]
+    assert topmost and all(topmost), "the dialog was not above the other windows"
 
 
 # ── Which programs run from the app's folder ─────────────────────────────────

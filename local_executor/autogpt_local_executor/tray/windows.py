@@ -75,6 +75,10 @@ _TICK_MILLISECONDS = 1000
 # second of which a dialog closed by its corner or by Esc answers with.
 FIRST_BUTTON_ID = 100
 _TDF_ALLOW_DIALOG_CANCELLATION, _TDF_SIZE_TO_CONTENT = 0x8, 0x1000000
+# What a task dialog tells its callback once its window is made, and how a
+# window is put in front of the others without being moved or sized.
+_TDN_CREATED = 0
+_HWND_TOPMOST, _SWP_NOSIZE, _SWP_NOMOVE = -1, 0x0001, 0x0002
 # The blue "i" of Windows' own, as MAKEINTRESOURCE(-3).
 _TD_INFORMATION_ICON = 0xFFFD
 
@@ -507,6 +511,21 @@ class WindowsShell:
         config.cButtons = len(asked.buttons)
         config.pButtons = buttons
         config.nDefaultButton = FIRST_BUTTON_ID
+        # In front of other windows, as what the program says and asks in a
+        # plain dialog is (tell, confirm): this one has no owner either,
+        # and the first start's, behind a browser's window, would offer
+        # the sign-in to nobody. Kept in a name until the call is over:
+        # Windows calls it while the dialog is up.
+        callback = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+            ctypes.c_long,
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            ctypes.c_ssize_t,
+        )
+        in_front = callback(_in_front)
+        config.pfCallback = ctypes.cast(in_front, ctypes.c_void_p)
         chosen = ctypes.c_int()
         failed = show(ctypes.byref(config), ctypes.byref(chosen), None, None)
         if failed:
@@ -518,12 +537,11 @@ class WindowsShell:
         for the first of two, and OK for an only one."""
         user32, _shell32 = _libraries()
         text = f"{asked.heading}\n\n{asked.text}"
+        in_front = _MB_INFORMATION | _MB_SETFOREGROUND | _MB_TOPMOST
         if len(asked.buttons) < 2:
-            user32.MessageBoxW(
-                None, text, asked.title, _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND
-            )
+            user32.MessageBoxW(None, text, asked.title, _MB_OK | in_front)
             return asked.buttons[0] if asked.buttons else None
-        how = _MB_YESNO | _MB_INFORMATION | _MB_SETFOREGROUND
+        how = _MB_YESNO | in_front
         text = f"{text}\n\nYes: {asked.buttons[0]}. No: {asked.buttons[1]}."
         return asked.buttons[0 if user32.MessageBoxW(None, text, asked.title, how) == _IDYES else 1]
 
@@ -583,6 +601,21 @@ _user32_lib: Any = None
 _shell32_lib: Any = None
 
 
+def _in_front(window: Any, message: int, _wparam: Any, _lparam: Any, _data: Any) -> int:
+    """A task dialog's callback: once the dialog's window is made, it is
+    put in front of the other windows and stays there. Always S_OK: the
+    dialog goes on whatever this could do."""
+    if message == _TDN_CREATED:
+        try:
+            user32, _shell32 = _libraries()
+            user32.SetWindowPos(window, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
+            user32.SetForegroundWindow(window)
+        except Exception:
+            # Nothing raised may cross back into Windows.
+            logger.warning("A dialog could not be put in front", exc_info=True)
+    return 0
+
+
 def _libraries() -> tuple[Any, Any]:
     """user32 and shell32, with the signatures of the calls used here: a
     handle or an LPARAM is wider than the int ctypes assumes."""
@@ -617,6 +650,10 @@ def _libraries() -> tuple[Any, Any]:
             "DestroyMenu": ([handle], wintypes.BOOL),
             "GetCursorPos": ([ctypes.c_void_p], wintypes.BOOL),
             "SetForegroundWindow": ([handle], wintypes.BOOL),
+            "SetWindowPos": (
+                [handle, handle, integer, integer, integer, integer, uint],
+                wintypes.BOOL,
+            ),
             "GetForegroundWindow": ([], handle),
             "TrackPopupMenu": (
                 [handle, uint, integer, integer, integer, handle, ctypes.c_void_p],
