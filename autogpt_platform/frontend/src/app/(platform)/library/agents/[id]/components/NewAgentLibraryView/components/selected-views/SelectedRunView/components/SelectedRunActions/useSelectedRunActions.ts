@@ -5,7 +5,6 @@ import {
   usePostV1ExecuteGraphAgent,
   usePostV1StopGraphExecution,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import { getV1ListCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import {
   getGetV2ListPresetsQueryKey,
   usePostV2CreateANewPreset,
@@ -22,13 +21,19 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useRef, useState } from "react";
 import { formatValidationError } from "../../../../modals/RunAgentModal/errorHelpers";
 import {
-  describeDeletedKeys,
+  checkDeletedKeys,
   getDeletedKeys,
+  getSavedKeys,
+  readSavedKeys,
+} from "../../../shared/deleted-keys";
+import { useVersionAgent } from "../../../shared/useVersionAgent";
+import {
+  describeDeletedKeys,
   getRefusedKeys,
   getRerunForm,
   RerunForm,
+  refusesRunKeys,
 } from "./helpers";
-import { useRunVersionAgent } from "./useRunVersionAgent";
 
 interface Params {
   agentGraphId: string;
@@ -55,19 +60,26 @@ export function useSelectedRunActions({
   });
 
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [isCreateTemplateModalOpen, setIsCreateTemplateModalOpen] =
-    useState(false);
+  // The run Create Template was opened for
+  const [templateRunId, setTemplateRunId] = useState<string | null>(null);
   // The run form a rerun opens to replace the run's deleted keys
   const [rerunForm, setRerunForm] = useState<RerunForm | null>(null);
   // The user's keys are being read again, to confirm one is gone
   const [isConfirmingDeletedKeys, setIsConfirmingDeletedKeys] = useState(false);
   // A refusal can come back after the user moved to another run. Its form is
-  // dropped: it would hold one run's inputs on the other's version.
+  // dropped: it would hold one run's inputs on the other's version. A
+  // template being saved from one run closes too.
   if (rerunForm && rerunForm.runId !== run?.id) setRerunForm(null);
+  if (templateRunId && templateRunId !== run?.id) setTemplateRunId(null);
+  const isCreateTemplateModalOpen = templateRunId !== null;
+
+  function setIsCreateTemplateModalOpen(open: boolean) {
+    setTemplateRunId(open && run ? run.id : null);
+  }
   // It reruns the workflow version the run ran, read when it isn't the current one
-  const runVersion = useRunVersionAgent({
+  const runVersion = useVersionAgent({
     agent,
-    run,
+    source: run,
     enabled: rerunForm !== null,
   });
 
@@ -146,7 +158,7 @@ export function useSelectedRunActions({
 
       if (newRunId && onSelectRun) onSelectRun(newRunId);
     } catch (error: unknown) {
-      handleRunAgainError(run, error);
+      await handleRunAgainError(run, error);
     }
   }
 
@@ -156,34 +168,49 @@ export function useSelectedRunActions({
   async function confirmDeletedKeys(checkedRun: GraphExecution) {
     const missing = getDeletedKeys(checkedRun.credential_inputs, allProviders);
     if (missing.length === 0) return missing;
+    const saved = await readKeysAgain();
+    if (!saved) return [];
+    const deleted = checkDeletedKeys(
+      missing,
+      checkedRun.credential_inputs,
+      saved,
+    );
+    // The page's own list catches up with what the read found, keys saved
+    // since included, so the form's pickers offer them
+    credentialsActions?.reload();
+    return deleted;
+  }
+
+  // The run's keys the server refused as unknown. The user's saved keys tell
+  // which are the platform's; a refusal can come back before the page has
+  // loaded them, and then they are read here, as the check before a rerun does.
+  async function findRefusedKeys(failedRun: GraphExecution, error: unknown) {
+    const credentials = failedRun.credential_inputs;
+    const savedKeys = getSavedKeys(latestProviders.current);
+    if (savedKeys) return getRefusedKeys(error, credentials, savedKeys);
+    if (!refusesRunKeys(error, credentials)) return [];
+    return getRefusedKeys(error, credentials, await readKeysAgain());
+  }
+
+  // The user's keys as the server has them now, with Rerun busy meanwhile;
+  // none when the read fails
+  async function readKeysAgain() {
     setIsConfirmingDeletedKeys(true);
     try {
-      const saved = okData(await getV1ListCredentials());
-      if (!saved) return [];
-      const savedIDs = new Set(saved.map(({ id }) => id));
-      const deleted = missing.filter(({ field }) => {
-        const id = checkedRun.credential_inputs?.[field]?.id;
-        return id === undefined || !savedIDs.has(id);
-      });
-      // The page's own list catches up with what the read found, keys saved
-      // since included, so the form's pickers offer them
-      credentialsActions?.reload();
-      return deleted;
-    } catch {
-      return [];
+      return await readSavedKeys();
     } finally {
       setIsConfirmingDeletedKeys(false);
     }
   }
 
-  function handleRunAgainError(failedRun: GraphExecution, error: unknown) {
-    // Deleted since the page read the user's keys, e.g. in another tab: they
-    // are read again, and the run form opens to pick another
-    const refusedKeys = getRefusedKeys(
-      error,
-      failedRun.credential_inputs,
-      latestProviders.current,
-    );
+  async function handleRunAgainError(
+    failedRun: GraphExecution,
+    error: unknown,
+  ) {
+    // The server refused one of the run's keys as unknown: it was deleted,
+    // e.g. in another tab. The page's keys are reloaded, and the run form
+    // opens to pick another.
+    const refusedKeys = await findRefusedKeys(failedRun, error);
     if (refusedKeys.length > 0) {
       credentialsActions?.reload();
       setRerunForm(getRerunForm(failedRun, refusedKeys));
@@ -277,7 +304,7 @@ export function useSelectedRunActions({
     handleRunAgain,
     rerunForm,
     // The workflow at the run's version, once it's known
-    rerunAgent: rerunForm ? runVersion.runAgent : undefined,
+    rerunAgent: rerunForm ? runVersion.versionAgent : undefined,
     isOpeningRerunForm:
       isConfirmingDeletedKeys || (rerunForm !== null && runVersion.isLoading),
     hasRerunVersionError: rerunForm !== null && runVersion.hasError,

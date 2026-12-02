@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -5,9 +6,43 @@ import pytest
 from pydantic import ValidationError
 
 from backend.blocks.basic import StoreValueBlock
-from backend.blocks.time_blocks import CountdownTimerBlock, _get_timezone
+from backend.blocks.time_blocks import (
+    CountdownTimerBlock,
+    GetCurrentDateBlock,
+    _get_timezone,
+)
+from backend.data.execution import ExecutionContext
 from backend.data.graph import GraphModel, Link, Node
 from backend.data.model import USER_TIMEZONE_NOT_SET
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "offset", [9007199254740993, "12345678901234567890", 1000000, -3000000]
+)
+async def test_get_current_date_rejects_out_of_range_offset(offset):
+    block = GetCurrentDateBlock()
+    inputs = block.Input(trigger="test", offset=offset)
+    with pytest.raises(ValueError, match="Days Offset is out of range"):
+        async for _ in block.run(inputs, execution_context=ExecutionContext()):
+            pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("offset", "expected"), [(7, "2026-11-24"), ("abc", "2026-12-01")]
+)
+async def test_get_current_date_applies_offset(offset, expected, mocker):
+    mocker.patch("backend.blocks.time_blocks.datetime").now.return_value = datetime(
+        2026, 12, 1, tzinfo=timezone.utc
+    )
+    block = GetCurrentDateBlock()
+    inputs = block.Input(trigger="test", offset=offset)
+    outputs = [
+        output
+        async for output in block.run(inputs, execution_context=ExecutionContext())
+    ]
+    assert outputs == [("date", expected)]
 
 
 async def _run(block: CountdownTimerBlock, **input_kwargs):
@@ -71,7 +106,7 @@ async def test_countdown_timer_run_rejects_repeat_over_max_defense_in_depth():
 @pytest.mark.asyncio
 async def test_countdown_timer_allows_duration_at_cap(mocker):
     sleep_mock = mocker.patch(
-        "backend.blocks.time_blocks.asyncio.sleep", new_callable=AsyncMock
+        "backend.blocks.time_blocks.sleep", new_callable=AsyncMock
     )
     block = CountdownTimerBlock()
     outputs = await _run(block, days=7, repeat=1)
@@ -108,7 +143,7 @@ async def test_countdown_timer_rejects_non_numeric_string_duration():
 @pytest.mark.asyncio
 async def test_countdown_timer_emits_one_message_per_repeat(mocker):
     sleep_mock = mocker.patch(
-        "backend.blocks.time_blocks.asyncio.sleep", new_callable=AsyncMock
+        "backend.blocks.time_blocks.sleep", new_callable=AsyncMock
     )
     block = CountdownTimerBlock()
     outputs = await _run(block, seconds=1, repeat=3)

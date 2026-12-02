@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from autogpt_local_executor import install
@@ -38,9 +40,15 @@ def _away_from_the_shells_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     rest). A config a test builds reads them, so a test that expects a
     default, or a setting to be off, failed in that person's shell and
     passed everywhere else. A test that means one to be read sets it.
-    tests/test_shell_settings.py holds this to every field."""
-    for field in ShimConfig.model_fields:
-        monkeypatch.delenv(environment_variable(field), raising=False)
+
+    In whatever letter case it was exported: pydantic-settings reads a
+    variable's name in any, and Linux and macOS keep
+    `autogpt_shim_enable_shell` as a variable of its own, which clearing
+    AUTOGPT_SHIM_ENABLE_SHELL left in place. tests/test_shell_settings.py
+    holds this to every field."""
+    settings = {environment_variable(field).upper() for field in ShimConfig.model_fields}
+    for name in [name for name in os.environ if name.upper() in settings]:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
