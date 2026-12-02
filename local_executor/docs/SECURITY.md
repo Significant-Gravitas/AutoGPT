@@ -315,9 +315,15 @@ released and unchanged. What that means for trust:
 - **Removing the app** ends the sign-in for each AutoGPT address the app
   was started for: it reads what the keychain holds for that address,
   asks the address to revoke it, within 25 seconds for all of them, and
-  deletes the keychain's entry whether or not an answer came. Each of the
-  two tokens is sent by itself, so that one request that fails or gets no
-  answer does not keep the other from being sent. It goes by
+  deletes the keychain's entry whether or not an answer came. So removal
+  tries to end the sign-in at AutoGPT, and can't promise it: with no
+  network, or an address that does not answer, only this computer's copy
+  is gone, AutoGPT goes on accepting that sign-in until it runs out, and
+  `tray.log` says which it was. Each address has an equal share of the
+  time, so that one that does not answer takes none of the others', and a
+  sign-in is always asked about for a few seconds before its entry goes.
+  Each of the two tokens is sent by itself, so that one request that
+  fails or gets no answer does not keep the other from being sent. It goes by
   a list the tray program adds to each time it starts
   (`~/.autogpt-local-executor/tray/sign-ins.json`: the entry's name, the
   address that revokes and the client ID, and no token), so a config file

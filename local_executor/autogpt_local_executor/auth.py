@@ -681,6 +681,11 @@ def _revocation(token: str, token_type_hint: str, client_id: str) -> dict[str, s
 # once either way, and removal doesn't put that off for another process's
 # refresh.
 _END_TURN_SECONDS = 3.0
+# The least time AutoGPT is given to answer before a sign-in's entry is
+# deleted, in its turn, whatever is left of the time for all of them: with
+# none left, the entry was deleted with AutoGPT never asked, and nothing
+# was left on this computer to ask it with.
+_ASK_SECONDS_AT_LEAST = 3.0
 
 
 @dataclass(frozen=True)
@@ -776,7 +781,12 @@ def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str
     Without the turn (`in_turn` false) the entry is left where it is:
     "revoked" where AutoGPT took the revocations, and "kept" where it did
     not. It is deleted by the look that follows, in the turn
-    (end_kept_sign_in says why)."""
+    (end_kept_sign_in says why).
+
+    In the turn, AutoGPT is asked before the entry goes, for
+    _ASK_SECONDS_AT_LEAST where `give_up` is sooner than that."""
+    if in_turn:
+        give_up = max(give_up, time.monotonic() + _ASK_SECONDS_AT_LEAST)
     try:
         stored = keyring.get_password(kept.service, kept.entry)
     except Exception as exc:

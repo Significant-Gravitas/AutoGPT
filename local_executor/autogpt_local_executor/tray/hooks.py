@@ -459,6 +459,10 @@ def sign_out(
     or changed since changes nothing. One that can't be ended doesn't keep
     the next from it.
 
+    Each has an equal share of the time that is left when its turn comes
+    (_share), so that an address that does not answer takes none of the
+    others' time.
+
     AutoGPT is asked to end each at once, whoever has its turn. Where
     another program had it (a copy of the command-line program that is
     not in the app's folder, which Velopack therefore did not end, in the
@@ -477,9 +481,10 @@ def sign_out(
 
     give_up = clock() + seconds
     not_in_turn: list[KeptSignIn] = []
-    for one in dict.fromkeys(kept):
+    each = list(dict.fromkeys(kept))
+    for number, one in enumerate(each):
         try:
-            ended = (end or end_kept_sign_in)(one, seconds=max(give_up - clock(), 0.0))
+            ended = (end or end_kept_sign_in)(one, seconds=_share(give_up - clock(), each[number:]))
         except Exception as exc:
             # Its kind and not its text, which can hold what the keychain held.
             logger.warning(
@@ -504,9 +509,11 @@ def sign_out(
                 "or gave no answer about",
                 one.revoke_url,
             )
-    for one in not_in_turn:
+    for number, one in enumerate(not_in_turn):
         try:
-            said = (again or end_what_was_stored_since)(one, seconds=max(give_up - clock(), 0.0))
+            said = (again or end_what_was_stored_since)(
+                one, seconds=_share(give_up - clock(), not_in_turn[number:])
+            )
         except Exception as exc:
             logger.warning(
                 "A sign-in could not be deleted from this computer: %s", type(exc).__name__
@@ -526,6 +533,15 @@ def sign_out(
                 "was done, which AutoGPT was not asked to end or gave no answer about",
                 one.revoke_url,
             )
+
+
+def _share(left: float, still_to_do: Sequence[object]) -> float:
+    """What one sign-in gets of the time that is `left`, with those
+    `still_to_do`, itself among them: an equal part. Given all of it, an
+    address that did not answer (a deployment that is gone) used it up,
+    and the sign-ins after it were deleted from this computer with their
+    address never asked. What one does not use is the next one's."""
+    return max(left, 0.0) / max(len(still_to_do), 1)
 
 
 def _forget_state(own_folder: Path, states: Sequence[str]) -> None:

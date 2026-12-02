@@ -736,7 +736,6 @@ def test_ending_a_kept_sign_in_asks_autogpt_and_then_deletes_it(
         ("refuses", "AutoGPT was not asked to end a sign-in: HTTPStatusError"),
         ("is not reached", "AutoGPT was not asked to end a sign-in: ConnectError"),
         ("gives no answer", "AutoGPT gave no answer in time"),
-        ("has no time left", "No time left to ask AutoGPT to end a sign-in"),
     ],
 )
 def test_a_kept_sign_in_is_deleted_whether_or_not_autogpt_answered(
@@ -758,8 +757,6 @@ def test_a_kept_sign_in_is_deleted_whether_or_not_autogpt_answered(
     elif how == "gives no answer":
         autogpt.holds.clear()
         _the_wait_is_given_up_once(autogpt.asked, monkeypatch)
-    else:
-        seconds = 0.0
 
     try:
         assert auth.end_kept_sign_in(_kept(PREVIEW), seconds=seconds) == Ended(
@@ -771,9 +768,35 @@ def test_a_kept_sign_in_is_deleted_whether_or_not_autogpt_answered(
     assert keychain.deleted == [(auth.KEYCHAIN_SERVICE, _kept(PREVIEW).entry)]
     assert keychain.held == {}
     assert logged in caplog.text
-    assert bool(autogpt.posted) is (how != "has no time left")
+    assert autogpt.posted
     # Nothing of the sign-in itself is written to the log.
     assert "the-access-token" not in caplog.text and "the-refresh-token" not in caplog.text
+
+
+def test_autogpt_is_asked_before_an_entry_goes_however_little_time_is_left(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, no_lock_files: None
+) -> None:
+    """With none of removal's time left, the entry was deleted with
+    AutoGPT never asked: the sign-in went on being accepted, and nothing
+    was left on this computer to end it with. In its turn, a sign-in is
+    given a few seconds of its own. Without the turn nothing is deleted,
+    so nothing needs asking first."""
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    kept = _kept(PREVIEW)
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    was = dict(keychain.held)
+
+    with _file_lock(_lock_file(kept)):
+        assert auth.end_kept_sign_in(kept, seconds=0.0) == Ended("kept", in_turn=False)
+    assert autogpt.posted == [] and keychain.held == was
+    assert "No time left to ask AutoGPT to end a sign-in" in caplog.text
+
+    assert auth.end_kept_sign_in(kept, seconds=0.0) == Ended("revoked", in_turn=True)
+    assert len(autogpt.posted) == 2 and keychain.held == {}
+    # And the look that follows a pass without the turn, the same.
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    assert auth.end_what_was_stored_since(kept, seconds=0.0) == "revoked"
+    assert len(autogpt.posted) == 4 and keychain.held == {}
 
 
 @pytest.mark.parametrize("fails", ["access_token", "refresh_token"])
@@ -806,21 +829,28 @@ def test_a_request_that_gets_no_answer_doesnt_keep_the_other_from_being_sent(
     was never sent: and that is the one whose end ends the sign-in."""
     keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
     keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
-    waits, asked = threading.Event(), threading.Event()
+    waits, asked, the_other_sent = threading.Event(), threading.Event(), threading.Event()
     post = auth.httpx.Client.post
 
     def held_up(client: Any, url: str, *, json: dict[str, str]) -> httpx.Response:
         if json["token_type_hint"] == "access_token":
             asked.set()
             waits.wait(30)
-        return post(client, url, json=json)
+        answer = post(client, url, json=json)
+        if json["token_type_hint"] == "refresh_token":
+            the_other_sent.set()
+        return answer
 
     monkeypatch.setattr(auth.httpx.Client, "post", held_up)
     sent_by_then: list[str] = []
     _the_wait_is_given_up_once(
         asked,
         monkeypatch,
+        # Once the refresh token's request has been made, for which there
+        # is time enough where the two are under way together, and which
+        # never comes where the second waits for the first.
         then=lambda: sent_by_then.extend(body["token"] for _url, body in autogpt.posted),
+        before_it_is_given_up=the_other_sent,
     )
 
     try:
@@ -838,6 +868,7 @@ def _the_wait_is_given_up_once(
     asked: threading.Event,
     monkeypatch: pytest.MonkeyPatch,
     then: Callable[[], object] = lambda: None,
+    before_it_is_given_up: threading.Event | None = None,
 ) -> None:
     """Have removal's wait for AutoGPT's answers end a moment after
     `asked` is set, however much time removal was given: the request that
@@ -851,6 +882,9 @@ def _the_wait_is_given_up_once(
         def join(self, timeout: float | None = None) -> None:
             if self.name == "ends-a-sign-in":
                 asked.wait(30)
+                if before_it_is_given_up is not None:
+                    # For this too, where it comes at all.
+                    before_it_is_given_up.wait(5)
                 timeout = 0.2
             super().join(timeout)
             if self.name == "ends-a-sign-in" and not given_up:
@@ -1011,7 +1045,8 @@ def test_the_sign_outs_share_the_time_velopack_allows() -> None:
         clock=lambda: now[0],
     )
 
-    assert given == [25.0, 5.0, 0.0]
+    # Each an equal share of what is left when its turn comes.
+    assert given == [pytest.approx(25.0 / 3), 2.5, 0.0]
 
 
 def test_a_sign_in_that_cant_be_deleted_doesnt_keep_the_next_from_it(
@@ -1247,6 +1282,43 @@ def test_in_its_turn_the_entry_is_deleted_whatever_it_holds_by_then(
     assert keychain.held == {} and keychain.deleted == [name]
 
 
+def test_an_address_that_never_answers_takes_none_of_the_other_sign_ins_time(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The first of two is a deployment that is gone. Given all the time
+    there was, it used it up, and the second sign-in was deleted from this
+    computer with its address, which answers at once, never asked."""
+    caplog.set_level(logging.INFO)
+    # The share alone: no time of its own for a sign-in that is left none.
+    monkeypatch.setattr(auth, "_ASK_SECONDS_AT_LEAST", 0.0)
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    gone, there = "https://gone.example.test", PREVIEW
+    for address in (gone, there):
+        keychain.sign_in(_config(address), "an-access-token", "a-refresh-token")
+    post, over = auth.httpx.Client.post, threading.Event()
+
+    def no_answer_from_the_first(client: Any, url: str, *, json: dict[str, str]) -> httpx.Response:
+        if url.startswith(gone):
+            over.wait(30)
+        return post(client, url, json=json)
+
+    monkeypatch.setattr(auth.httpx.Client, "post", no_answer_from_the_first)
+
+    try:
+        hooks.sign_out([_kept(gone), _kept(there)], seconds=4.0)
+    finally:
+        over.set()
+
+    assert f"Ended this computer's sign-in at {there}/api/oauth/revoke" in caplog.text
+    assert f"Deleted this computer's sign-in for {gone}/api/oauth/revoke" in caplog.text
+    assert keychain.held == {}
+    # Both of the second's tokens reached its address.
+    assert sorted(body["token_type_hint"] for url, body in autogpt.posted if there in url) == [
+        "access_token",
+        "refresh_token",
+    ]
+
+
 def test_one_programs_long_refresh_takes_no_time_from_the_other_sign_ins(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1273,10 +1345,10 @@ def test_one_programs_long_refresh_takes_no_time_from_the_other_sign_ins(
     )
 
     assert did == [
-        ("end", busy, 25.0),
-        ("end", held_for_good, 22.0),
+        ("end", busy, pytest.approx(25.0 / 3)),
+        ("end", held_for_good, 11.0),
         ("end", free, 19.0),
-        ("again", busy, 16.0),
+        ("again", busy, 8.0),
         ("again", held_for_good, 6.0),
     ]
     assert f"Deleted this computer's sign-in for {busy.revoke_url}, once the program" in caplog.text
