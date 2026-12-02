@@ -27,7 +27,7 @@
 
 <p align="center">
   <a href="https://discord.gg/autogpt">
-    <img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2Fautogpt%3Fwith_counts%3Dtrue&amp;query=%24.approximate_member_count&amp;label=Discord&amp;suffix=%20members&amp;logo=discord&amp;logoColor=white&amp;color=5865F2" alt="Join the AutoGPT Discord community — member count" />
+    <img <img src="https://shields.io" alt="Join the AutoGPT Discord community" /> alt="Join the AutoGPT Discord community" />
   </a>
   <a href="https://hub.docker.com/r/significantgravitas/autogpt">
     <img src="https://img.shields.io/docker/v/significantgravitas/autogpt?sort=semver&label=Docker%20Hub&color=2496ED&logo=docker&logoColor=white" alt="AutoGPT image on Docker Hub" />
