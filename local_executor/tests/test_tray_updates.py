@@ -405,6 +405,43 @@ def test_no_look_starts_while_a_version_is_being_put_in_place() -> None:
     assert source.looked == 1
 
 
+def test_a_look_that_lost_its_turn_to_a_version_going_in_is_made_once_that_is_over() -> None:
+    """A look is a thread of its own, and the next one is put about six
+    hours off when it is started. A version that began to be put in place
+    before that thread ran (the same tick starts both, and so can the
+    menu) had the lock first: the look returned, having looked at nothing,
+    and where the daemon then said no, the next was six hours away."""
+    source, clock = _Source("0.12.1"), _Clock()
+    handed: list[Callable[[], None]] = []
+    looking = _updates(source, clock, in_a_thread=handed.append)
+    looking.ready = Fetched("0.12.2")
+    clock.now += FIRST_LOOK_SECONDS
+
+    looking.tick()
+    assert len(handed) == 1
+    with looking.no_look_meanwhile() as free:
+        assert free is True
+        handed[0]()
+        assert source.looked == 0
+        # None is started while the version is being put in place.
+        looking.tick()
+        assert len(handed) == 1
+
+    # Nothing was handed over: the daemon said that this computer is in use.
+    clock.now += 1
+    looking.tick()
+    assert len(handed) == 2
+    handed[1]()
+    assert source.looked == 1
+    # And from that one on, a few times a day as before.
+    clock.now += LOOK_SECONDS - 1
+    looking.tick()
+    assert len(handed) == 2
+    clock.now += 1
+    looking.tick()
+    assert len(handed) == 3
+
+
 def test_what_is_handed_over_is_what_is_fetched_at_that_moment(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

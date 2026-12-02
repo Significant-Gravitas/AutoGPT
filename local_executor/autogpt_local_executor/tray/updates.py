@@ -289,6 +289,12 @@ class Updates:
         """Look for a newer version and fetch it. One look at a time: a
         fetch over a slow line can outlast the wait for the next."""
         if not self._looking.acquire(blocking=False):
+            # A version began to be put in place between `tick`'s look at
+            # the lock and this thread's start. `tick` had put the next
+            # look about six hours off before it started this one, which
+            # is not made: it is due still, and `tick` starts it once the
+            # lock is free.
+            self._next_look = self._clock()
             return
         try:
             found = self._accepted(self._safely(self._source.look, "look for an update"))
