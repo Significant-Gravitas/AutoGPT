@@ -1,12 +1,6 @@
 import { ADMIN_PAGES, PROTECTED_PAGES } from "@/lib/auth/helpers";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import robots from "../robots";
-
-beforeEach(() => {
-  vi.stubEnv("NEXT_PUBLIC_APP_ENV", "prod");
-  vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "CLOUD");
-  vi.stubEnv("NEXT_PUBLIC_VERCEL_ENV", "production");
-});
 
 afterEach(() => {
   vi.unstubAllEnvs();

@@ -1,6 +1,5 @@
 import { ADMIN_PAGES, PROTECTED_PAGES } from "@/lib/auth/helpers";
 import { getSiteUrl } from "@/lib/metadata";
-import { environment } from "@/services/environment";
 import type { MetadataRoute } from "next";
 
 const PRIVATE_PREFIXES = ["/api", "/auth"];
@@ -28,12 +27,6 @@ const PUBLIC_API_PREFIXES = [
 const PRIVATE_API_PREFIXES = ["/api/proxy/api/store/skills/submissions"];
 
 export default function robots(): MetadataRoute.Robots {
-  // Only production may be crawled; next.config.mjs sends noindex everywhere
-  // else. Vercel branch previews build with production's app env.
-  if (!environment.isProd() || environment.isVercelPreview()) {
-    return { rules: { userAgent: "*", disallow: "/" } };
-  }
-
   const siteUrl = getSiteUrl();
   const allow = ["/", ...PUBLIC_API_PREFIXES];
   const disallow = Array.from(

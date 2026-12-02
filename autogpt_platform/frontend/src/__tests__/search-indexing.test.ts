@@ -112,7 +112,10 @@ describe("search indexing", () => {
     async (deployment) => {
       stubDeployment(deployment);
 
-      expect(robots()).toEqual({ rules: { userAgent: "*", disallow: "/" } });
+      expect(robots().rules).toMatchObject({
+        userAgent: "*",
+        allow: expect.arrayContaining(["/"]),
+      });
       expect(await xRobotsTags(PATHS)).toEqual([
         "noindex",
         "noindex",

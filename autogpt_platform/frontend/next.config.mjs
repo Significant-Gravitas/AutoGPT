@@ -9,9 +9,10 @@ const enableSourceMaps = process.env.NEXT_PUBLIC_SOURCEMAPS !== "false";
 // `pnpm types` as their own jobs.
 const skipBuildChecks = process.env.NEXT_SKIP_BUILD_CHECKS === "true";
 
-// Only production may be indexed: every other deployment sends noindex here
-// and src/app/robots.ts disallows it. This mirrors environment.isProd() and
-// isVercelPreview(), since branch previews build with production's app env.
+// Only production may be indexed: every other deployment sends noindex here.
+// robots.txt must keep allowing crawls there, or search engines never see it.
+// This mirrors environment.isProd() and isVercelPreview(), since branch
+// previews build with production's app env.
 const vercelTargetEnv = process.env.VERCEL_TARGET_ENV;
 const isVercelBranchPreview =
   process.env.VERCEL_ENV === "preview" &&
