@@ -819,6 +819,136 @@ def test_a_sign_in_another_program_stores_after_removal_deleted_it_is_ended_too(
     assert "the-new-access-token" not in caplog.text
 
 
+def test_a_sign_in_another_program_stores_while_autogpt_is_asked_is_ended_and_not_lost(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The same refresh, whose write lands sooner: while removal, which
+    didn't have the turn, is asking AutoGPT to end the pair it read, which
+    can take most of its time. The other program still finds the old pair
+    in the keychain, so it stores its new one. Removal then deleted the
+    entry, the new pair with it: nobody asked AutoGPT to end that one, the
+    look afterwards found nothing, and the log said nothing, while the
+    other program went on using it."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(auth, "_END_TURN_SECONDS", 0.05)
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    config, kept = _config(PREVIEW), _kept(PREVIEW)
+    keychain.sign_in(config, "the-access-token", "the-refresh-token")
+    name = (kept.service, kept.entry)
+    removing = threading.Thread(target=lambda: hooks.sign_out([kept], seconds=60.0))
+    autogpt.holds.clear()
+
+    with _file_lock(_lock_file(kept)):
+        removing.start()
+        give_up = time.monotonic() + 30
+        while not autogpt.posted:
+            assert time.monotonic() < give_up, "removal waited for the other program"
+            time.sleep(0.005)
+        # The other program's write, while AutoGPT has not answered yet,
+        # and then AutoGPT's answer, still in that program's turn.
+        assert keychain.deleted == []
+        keychain.held[name] = _refreshed(config)
+        autogpt.holds.set()
+        while len(autogpt.posted) < 2:
+            assert time.monotonic() < give_up, "AutoGPT was not asked about both tokens"
+            time.sleep(0.005)
+        time.sleep(0.2)
+        assert keychain.held == {name: _refreshed(config)}, "the new pair was deleted unread"
+        assert keychain.deleted == []
+    removing.join(30)
+
+    assert not removing.is_alive()
+    assert keychain.held == {}, "the pair the other program stored was left in the keychain"
+    assert keychain.deleted == [name]
+    address = f"{PREVIEW}/api/oauth/revoke"
+    assert [(url, body["token"]) for url, body in autogpt.posted] == [
+        (address, "the-access-token"),
+        (address, "the-refresh-token"),
+        (address, "the-new-access-token"),
+        (address, "the-new-refresh-token"),
+    ]
+    assert f"Ended a sign-in at {address} that another program stored" in caplog.text
+    assert "may be left" not in caplog.text
+    assert "the-new-access-token" not in caplog.text
+
+
+def test_a_sign_in_stored_while_autogpt_is_asked_in_a_turn_never_had_is_said_in_the_log(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """And where that program keeps the turn for all the time removal has:
+    its new pair stays, unread, and the log says that a sign-in may be
+    left. It said nothing, having deleted the pair it never read."""
+    monkeypatch.setattr(auth, "_END_TURN_SECONDS", 0.05)
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    config, kept = _config(PREVIEW), _kept(PREVIEW)
+    keychain.sign_in(config, "the-access-token", "the-refresh-token")
+    name = (kept.service, kept.entry)
+    removing = threading.Thread(target=lambda: hooks.sign_out([kept], seconds=1.0))
+    autogpt.holds.clear()
+
+    with _file_lock(_lock_file(kept)):
+        removing.start()
+        give_up = time.monotonic() + 30
+        while not autogpt.posted:
+            assert time.monotonic() < give_up, "removal waited for the other program"
+            time.sleep(0.005)
+        keychain.held[name] = _refreshed(config)
+        autogpt.holds.set()
+        removing.join(30)
+
+    assert not removing.is_alive()
+    assert keychain.held == {name: _refreshed(config)} and keychain.deleted == []
+    assert len(autogpt.posted) == 2, "only the pair that was read was sent"
+    assert hooks.MAY_BE_LEFT % kept.revoke_url in caplog.text
+
+
+def test_without_its_turn_an_entry_that_cant_be_read_again_is_still_deleted(
+    monkeypatch: pytest.MonkeyPatch, no_lock_files: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only an entry that is seen to hold something else is left."""
+    monkeypatch.setattr(auth, "_END_TURN_SECONDS", 0.05)
+    keychain, _autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    kept = _kept(PREVIEW)
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    reads: list[str] = []
+
+    def once(service: str, name: str) -> str | None:
+        reads.append(name)
+        if len(reads) > 1:
+            raise RuntimeError("the keychain is locked, with the-access-token")
+        return keychain._get(service, name)
+
+    monkeypatch.setattr(auth.keyring, "get_password", once)
+
+    with _file_lock(_lock_file(kept)):
+        assert auth.end_kept_sign_in(kept, seconds=5) == Ended("revoked", in_turn=False)
+
+    assert len(reads) == 2 and keychain.held == {}
+    assert "could not be read again: RuntimeError" in caplog.text
+    assert "the-access-token" not in caplog.text
+
+
+def test_in_its_turn_the_entry_is_deleted_whatever_it_holds_by_then(
+    monkeypatch: pytest.MonkeyPatch, no_lock_files: None
+) -> None:
+    """No look follows a pass that had the turn, so nothing is left for
+    one: the entry goes, as it did, also where the turn kept nobody out
+    (a folder whose lock file can't be used)."""
+    keychain, _autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    config, kept = _config(PREVIEW), _kept(PREVIEW)
+    keychain.sign_in(config, "the-access-token", "the-refresh-token")
+    name = (kept.service, kept.entry)
+
+    def asked(_kept: KeptSignIn, _stored: str, _give_up: float) -> bool:
+        keychain.held[name] = _refreshed(config)
+        return True
+
+    monkeypatch.setattr(auth, "_ask_to_revoke", asked)
+
+    assert auth.end_kept_sign_in(kept, seconds=5) == Ended("revoked", in_turn=True)
+    assert keychain.held == {} and keychain.deleted == [name]
+
+
 def test_a_turn_another_program_keeps_for_all_of_removals_time_is_said_in_the_log(
     own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -710,7 +710,10 @@ def end_kept_sign_in(kept: KeptSignIn, *, seconds: float) -> Ended:
     install the command made, for the same account) ends first, and the
     pair revoked is the one it stored. Where it is not had, what is kept
     is ended all the same, at once, and the answer says so (Ended.in_turn):
-    the process that has the turn can still store a pair after this.
+    the process that has the turn can still store a pair after this, or
+    while AutoGPT is being asked. One stored meanwhile is not deleted
+    unread here: it is left for the look that follows in its turn
+    (end_what_was_stored_since).
 
     The tokens are sent to `kept.revoke_url` only where the stored sign-in
     itself names that address and that client. The entry binds a sign-in to
@@ -721,7 +724,7 @@ def end_kept_sign_in(kept: KeptSignIn, *, seconds: float) -> Ended:
     turn = _Turn(kept.entry)
     try:
         in_turn = _took(turn, min(max(seconds, 0.0), _END_TURN_SECONDS))
-        return Ended(_end_what_is_kept(kept, give_up), in_turn)
+        return Ended(_end_what_is_kept(kept, give_up, in_turn=in_turn), in_turn)
     finally:
         turn.release()
 
@@ -744,7 +747,7 @@ def end_what_was_stored_since(kept: KeptSignIn, *, seconds: float) -> str | None
     try:
         if not _took(turn, max(seconds, 0.0)):
             return None
-        return _end_what_is_kept(kept, give_up)
+        return _end_what_is_kept(kept, give_up, in_turn=True)
     finally:
         turn.release()
 
@@ -758,10 +761,20 @@ def _took(turn: _Turn, wait: float) -> bool:
     return True
 
 
-def _end_what_is_kept(kept: KeptSignIn, give_up: float) -> str:
+def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str:
     """Read what the keychain holds for `kept`, ask AutoGPT to revoke it
     until `give_up` (time.monotonic), and delete the entry whether or not
-    AutoGPT answered: "none", "revoked" or "deleted" (Ended.said)."""
+    AutoGPT answered: "none", "revoked" or "deleted" (Ended.said).
+
+    Without the stored sign-in's turn (`in_turn`), the entry is deleted
+    only while it still holds what was read. Asking AutoGPT can take most
+    of the time there is, and the process that has the turn, a refresh
+    under way, stores its new pair meanwhile where it still finds the old
+    one (KeychainTokenStore.store_refreshed). That pair was then deleted
+    here unread: nobody asked AutoGPT to end it, the look that follows
+    found nothing, and the log said nothing of a sign-in the other program
+    went on using. It is left where it is, for that look to end
+    (end_what_was_stored_since)."""
     try:
         stored = keyring.get_password(kept.service, kept.entry)
     except Exception as exc:
@@ -774,11 +787,26 @@ def _end_what_is_kept(kept: KeptSignIn, give_up: float) -> str:
     try:
         revoked = _ask_to_revoke(kept, stored, give_up)
     finally:
-        try:
-            keyring.delete_password(kept.service, kept.entry)
-        except keyring.errors.PasswordDeleteError:
-            pass
+        if in_turn or _still_holds(kept, stored):
+            try:
+                keyring.delete_password(kept.service, kept.entry)
+            except keyring.errors.PasswordDeleteError:
+                pass
     return "revoked" if revoked else "deleted"
+
+
+def _still_holds(kept: KeptSignIn, stored: str) -> bool:
+    """Whether the keychain holds for `kept` what was read of it before
+    AutoGPT was asked (`stored`), or nothing, or can't be read: only an
+    entry that is seen to hold something else is another process's new
+    one. The keychain can't compare and delete in one step, so one stored
+    between this look and the delete that follows it is still deleted."""
+    try:
+        now = keyring.get_password(kept.service, kept.entry)
+    except Exception as exc:
+        logger.warning("A kept sign-in could not be read again: %s", type(exc).__name__)
+        return True
+    return now is None or now == stored
 
 
 def _ask_to_revoke(kept: KeptSignIn, stored: str, give_up: float) -> bool:
