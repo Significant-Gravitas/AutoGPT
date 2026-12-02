@@ -208,12 +208,8 @@ class TestIncrementalOAuthCallback:
         existing = _make_google_oauth2_cred(scopes=[_GMAIL])
         new_cred = _make_google_oauth2_cred(scopes=[_GMAIL, _CALENDAR])
         state = _state([_CALENDAR], credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock()
             mock_mgr.create = AsyncMock()
@@ -230,12 +226,8 @@ class TestIncrementalOAuthCallback:
         existing = _make_google_oauth2_cred(scopes=[_GMAIL])
         new_cred = _make_google_oauth2_cred(scopes=[_GMAIL, _CALENDAR])
         state = _state([_CALENDAR], credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock()
 
@@ -252,12 +244,8 @@ class TestIncrementalOAuthCallback:
         )
         new_cred = _make_google_oauth2_cred(cred_id="new-id-from-exchange")
         state = _state([_CALENDAR], credential_id="original-id")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock()
 
@@ -273,12 +261,8 @@ class TestIncrementalOAuthCallback:
         existing = _make_google_oauth2_cred(username="alice@gmail.com")
         new_cred = _make_google_oauth2_cred(username="bob@gmail.com")
         state = _state([_CALENDAR], credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
 
             resp = _post_callback()
@@ -296,12 +280,8 @@ class TestIncrementalOAuthCallback:
         )
         # State WITHOUT credential_id
         state = _state([_CALENDAR])
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_provider = AsyncMock(return_value=[existing])
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock()
@@ -325,12 +305,8 @@ class TestIncrementalOAuthCallback:
             username="bob@gmail.com",
         )
         state = _state([_GMAIL])
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_provider = AsyncMock(return_value=[existing])
             mock_mgr.create = AsyncMock()
             mock_mgr.update = AsyncMock()
@@ -347,12 +323,8 @@ class TestIncrementalOAuthCallback:
         """Without credential_id and no matching credential, creates new."""
         new_cred = _make_google_oauth2_cred()
         state = _state([_GMAIL])
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_provider = AsyncMock(return_value=[])
             mock_mgr.create = AsyncMock()
             mock_mgr.update = AsyncMock()
@@ -390,12 +362,8 @@ class TestManagedCredentialProtection:
         managed.is_managed = True
         new_cred = _make_google_oauth2_cred()
         state = _state([_CALENDAR], credential_id="managed-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=managed)
 
             resp = _post_callback()
@@ -413,27 +381,14 @@ class TestMetadataNoneGuard:
         new_cred = _make_google_oauth2_cred(scopes=[_GMAIL, _CALENDAR])
         new_cred.metadata = None  # type: ignore[assignment]
         state = _state([_CALENDAR], credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock()
 
             resp = _post_callback()
 
         assert resp.status_code == 200
-
-
-class TestStateHelperScopesPattern:
-    """Test helper should handle empty scopes correctly."""
-
-    def test_make_state_preserves_empty_scopes(self):
-        """_state([]) should keep empty list."""
-        state = _state([], credential_id="cred-1")
-        assert state.scopes == []
 
 
 class TestSystemCredentialProtection:
@@ -460,14 +415,10 @@ class TestSystemCredentialProtection:
         existing = _make_google_oauth2_cred(cred_id="sys-cred-id")
         new_cred = _make_google_oauth2_cred(scopes=[_GMAIL, _CALENDAR])
         state = _state([_CALENDAR], credential_id="sys-cred-id")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(
-            handler, is_system_credential=MagicMock(side_effect=_is_system_cred_id)
+        with _patched_callback(
+            state, new_cred, MagicMock(side_effect=_is_system_cred_id)
         ) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock()
 
@@ -490,14 +441,10 @@ class TestSystemCredentialProtection:
             username="alice@gmail.com",
         )
         state = _state(system_match.scopes)
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(
-            handler, is_system_credential=MagicMock(side_effect=_is_system_cred_id)
+        with _patched_callback(
+            state, new_cred, MagicMock(side_effect=_is_system_cred_id)
         ) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
             mock_mgr.store.get_creds_by_provider = AsyncMock(
                 return_value=[system_match]
             )
@@ -521,12 +468,8 @@ class TestSystemCredentialProtection:
         # different provider than what's stored on disk.
         new_cred = _make_github_oauth2_cred(cred_id="mixed-up-cred")
         state = _state([_GMAIL], credential_id="mixed-up-cred")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock()
 
@@ -549,17 +492,13 @@ class TestPreserveRefreshTokenAndUsername:
         new_cred.refresh_token = None  # type: ignore[assignment]
 
         state = _state([_CALENDAR], credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
         captured: dict[str, OAuth2Credentials] = {}
 
         async def _capture_update(_user_id, creds):
             captured["creds"] = creds
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock(side_effect=_capture_update)
 
@@ -577,17 +516,13 @@ class TestPreserveRefreshTokenAndUsername:
         new_cred.username = None
 
         state = _state(existing.scopes, credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
         captured: dict[str, OAuth2Credentials] = {}
 
         async def _capture_update(_user_id, creds):
             captured["creds"] = creds
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.update = AsyncMock(side_effect=_capture_update)
 
@@ -608,12 +543,8 @@ class TestImplicitMergeScopeGuard:
         # New login only requested gmail — narrower than existing.
         new_cred = _make_google_oauth2_cred(cred_id="new-cred-id", scopes=[_GMAIL])
         state = _state([_GMAIL])
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_provider = AsyncMock(return_value=[existing])
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.create = AsyncMock()
@@ -633,12 +564,8 @@ class TestImplicitMergeScopeGuard:
             cred_id="new-cred-id", scopes=[_GMAIL, _CALENDAR]
         )
         state = _state([_GMAIL, _CALENDAR])
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_provider = AsyncMock(return_value=[existing])
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.create = AsyncMock()
@@ -742,12 +669,8 @@ class TestExplicitUpgradeScopeGuard:
         # than the existing record's claimed Gmail + Calendar.
         new_cred = _make_google_oauth2_cred(cred_id="new-cred-id", scopes=[_GMAIL])
         state = _state([_GMAIL], credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.create = AsyncMock()
             mock_mgr.update = AsyncMock()
@@ -771,12 +694,8 @@ class TestExplicitUpgradeScopeGuard:
             cred_id="new-cred-id", scopes=[_GMAIL, _CALENDAR]
         )
         state = _state([_GMAIL, _CALENDAR], credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.create = AsyncMock()
             mock_mgr.update = AsyncMock()
@@ -796,12 +715,8 @@ class TestExplicitUpgradeScopeGuard:
         existing = _make_google_oauth2_cred(scopes=scopes)
         new_cred = _make_google_oauth2_cred(cred_id="new-cred-id", scopes=scopes)
         state = _state(scopes, credential_id="google-cred-1")
-        handler = MagicMock()
-        handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
-        handler.handle_default_scopes.return_value = state.scopes
 
-        with _patched_router(handler) as mock_mgr:
-            mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        with _patched_callback(state, new_cred) as mock_mgr:
             mock_mgr.store.get_creds_by_id = AsyncMock(return_value=existing)
             mock_mgr.create = AsyncMock()
             mock_mgr.update = AsyncMock()
@@ -832,6 +747,22 @@ def _patched_router(
                 patch(f"{_ROUTER}.is_system_credential", is_system_credential)
             )
         yield stack.enter_context(patch(f"{_ROUTER}.creds_manager"))
+
+
+@contextmanager
+def _patched_callback(
+    state: OAuthState,
+    new_cred: OAuth2Credentials,
+    is_system_credential: MagicMock | None = None,
+) -> Iterator[MagicMock]:
+    """`_patched_router` for a callback whose state token verifies to ``state``
+    and whose code exchange returns ``new_cred``."""
+    handler = MagicMock()
+    handler.exchange_code_for_tokens = AsyncMock(return_value=new_cred)
+    handler.handle_default_scopes.return_value = state.scopes
+    with _patched_router(handler, is_system_credential) as mock_mgr:
+        mock_mgr.store.verify_state_token = AsyncMock(return_value=state)
+        yield mock_mgr
 
 
 def _state(scopes: list[str], credential_id: str | None = None) -> OAuthState:
