@@ -166,6 +166,53 @@ def test_the_four_moments_are_the_ones_velopack_names() -> None:
     assert hooks.SIGN_OUT_SECONDS < hooks.HOOK_SECONDS[hooks.BEFORE_REMOVAL] / 2
 
 
+@pytest.mark.parametrize(
+    "why",
+    [
+        PermissionError(13, "The process cannot access the file"),
+        OSError(28, "No space left on device"),
+        RuntimeError("the log's folder is not where it should be"),
+    ],
+)
+def test_a_log_that_cant_be_had_keeps_nothing_from_being_done(
+    own: Path, monkeypatch: pytest.MonkeyPatch, why: Exception
+) -> None:
+    """The log is set up by itself. Where it can't be, a removal that ended
+    with 0 having done nothing left the entry that starts the app at
+    login, the sign-ins and the state on the computer, after the app."""
+
+    def no_log() -> None:
+        raise why
+
+    monkeypatch.setattr(hooks, "_log_to_the_trays_file", no_log)
+    removed: list[bool] = []
+
+    assert hooks.answer([hooks.BEFORE_REMOVAL, "0.12.1"], remove=lambda: removed.append(True)) == 0
+    assert removed == [True]
+    # And an install still leaves its note that the next start is the first.
+    assert hooks.answer([hooks.AFTER_INSTALL, "0.12.1"]) == 0
+    assert (own / hooks.FIRST_START).is_file()
+
+
+def test_a_folder_for_the_log_that_cant_be_made_doesnt_stop_a_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the program's own way of setting its log up, and a file where
+    the folder of the logs would be."""
+    in_the_way = tmp_path / "in-the-way"
+    in_the_way.write_text("a file", encoding="utf-8")
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    monkeypatch.setattr(install, "default_stdout_log", lambda: in_the_way / "logs" / "out.log")
+    with pytest.raises(OSError):
+        hooks._log_to_the_trays_file()
+    removed: list[bool] = []
+    monkeypatch.setattr(hooks, "remove_from_this_account", lambda: removed.append(True))
+
+    assert app.main([hooks.BEFORE_REMOVAL, "0.12.1"]) == 0
+
+    assert removed == [True]
+
+
 def test_a_part_that_fails_still_ends_with_0(own: Path, caplog: pytest.LogCaptureFixture) -> None:
     def fails() -> None:
         raise OSError("the registry said no")

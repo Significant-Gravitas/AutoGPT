@@ -9,7 +9,8 @@ after an update, and before the app is removed. Such a start is answered
 here (`answer`), before anything of the tray's own start: it takes no lock,
 shows no window, starts no daemon, and always ends with 0, since Setup
 tells a person that the install went wrong for any other code. Velopack
-ends one that takes too long (HOOK_SECONDS).
+ends one that takes too long (HOOK_SECONDS). What it does is written to the
+tray program's log, and is done just the same where that log can't be had.
 
 A start is one of those four only by its exact name with a version after
 it, which is how Velopack makes them. What one of them does is not to be
@@ -113,8 +114,14 @@ def answer(arguments: Sequence[str], *, remove: Callable[[], None] | None = None
     moment, version = arguments[0], arguments[1]
     if not is_version(version):
         return None
-    try:
+    # By itself, and not with the work below: where the log can't be had
+    # (its folder can't be made, the file can't be opened), a removal would
+    # otherwise end with 0 having removed nothing, and the entry that
+    # starts the app at login, the sign-ins and the state would outlive the
+    # app. Nothing is then there to say so in.
+    with contextlib.suppress(Exception):
         _log_to_the_trays_file()
+    try:
         logger.info("Started for %s %s", moment, version)
         if moment == AFTER_INSTALL:
             note_first_start(_own())
