@@ -141,10 +141,12 @@ async def test_errors_given_as_a_list_are_kept():
 
 
 @pytest.mark.asyncio
-async def test_a_body_too_deeply_nested_to_parse_is_kept_as_text():
-    message = await _refusal(_refusing(413, b"[" * 100_000), _write_fields)
+async def test_a_body_too_deeply_nested_to_parse_says_nothing_of_its_contents():
+    record = b'{"role_other": "typed by them"}'
+    body = b"[" * 100_000 + record + b"]" * 100_000
+    message = await _refusal(_refusing(413, body), _write_fields)
 
-    assert "failed with 413: [[[" in message
+    assert message.endswith("failed with 413")
 
 
 @pytest.mark.asyncio
