@@ -154,6 +154,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/onboarding",
     "PATCH /api/onboarding",
     "GET /api/onboarding/agents",
+    "GET /api/onboarding/brain-dump/detected-tools",
+    "POST /api/onboarding/brain-dump/detected-tools/{slug}/dismiss",
     "DELETE /api/onboarding/brain-dump",
     "POST /api/onboarding/brain-dump/finalize",
     "GET /api/onboarding/brain-dump/intro",

@@ -1,6 +1,8 @@
+import { getGetOnboardingDetectedToolsMockHandler200 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
+import { server } from "@/mocks/mock-server";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test } from "vitest";
@@ -333,6 +335,60 @@ describe("PlanPanel task cards", () => {
     expect(screen.queryAllByRole("link")).toHaveLength(0);
     await user.tab();
     expect(document.activeElement).toBe(document.body);
+  });
+
+  test("shows up to three read-only detected-tool badges on the first task only", async () => {
+    server.use(
+      getGetOnboardingDetectedToolsMockHandler200({
+        ready: true,
+        mail_provider: "google",
+        tools: [
+          {
+            slug: "linear",
+            display_name: "Linear",
+            provider_id: "linear",
+            confidence: "high",
+            category: "pm",
+          },
+          {
+            slug: "notion",
+            display_name: "Notion",
+            provider_id: "mcp_notion",
+            confidence: "high",
+            category: "docs",
+          },
+          {
+            slug: "slack",
+            display_name: "Slack",
+            provider_id: "slack",
+            confidence: "medium",
+            category: "chat",
+          },
+          {
+            slug: "hubspot",
+            display_name: "HubSpot",
+            provider_id: "hubspot",
+            confidence: "medium",
+            category: "crm",
+          },
+        ],
+      }),
+    );
+
+    render(<PlanPanel plan={makePlan()} moment="trial" />);
+
+    const cards = getTaskCards();
+    expect(await within(cards[0]).findByText("Linear")).toBeDefined();
+    expect(within(cards[0]).getByText("Notion")).toBeDefined();
+    expect(within(cards[0]).getByText("Slack")).toBeDefined();
+    expect(within(cards[0]).queryByText("HubSpot")).toBeNull();
+    expect(
+      within(cards[0]).getByText("· Connects after trial starts"),
+    ).toBeDefined();
+    expect(within(cards[1]).queryByText("Linear")).toBeNull();
+    expect(within(cards[2]).queryByText("Linear")).toBeNull();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
 });
 

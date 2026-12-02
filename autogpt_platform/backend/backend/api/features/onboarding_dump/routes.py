@@ -25,10 +25,13 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.models import (
     ALLOWED_AUDIO_MIME_TYPES,
+    DETECTED_TOOL_SLUG_PATTERN,
     MAX_PART_BYTES,
     MAX_RECORDING_BYTES,
     RECORDING_ID_PATTERN,
     VOICE_CALL_ID_PATTERN,
+    DetectedToolsResponse,
+    DismissDetectedToolResponse,
     DumpStatusResponse,
     FinalizeRequest,
     FinalizeResponse,
@@ -607,12 +610,33 @@ async def get_brain_dump_intro(
 async def get_brain_dump_recommended_providers(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> RecommendedProvidersResponse:
-    """Provider picks for the welcome dialog's "Connect your tools" panel.
+    """Provider picks for the "Connect your tools" experience.
 
     Written by a background job that runs beside the greeting one; a plain
-    row read here. ``ready=false`` means keep polling.
+    row read here merged with any non-dismissed inbox-detected tools.
+    ``ready=false`` means keep polling.
     """
     return await service.get_recommended_providers(user_id)
+
+
+@router.get("/detected-tools", operation_id="get_onboarding_detected_tools")
+async def get_onboarding_detected_tools(
+    user_id: Annotated[str, Security(get_user_id)],
+) -> DetectedToolsResponse:
+    """PII-free tools discovered from the user's connected inbox for onboarding."""
+    return await service.get_detected_tools_view(user_id)
+
+
+@router.post(
+    "/detected-tools/{slug}/dismiss",
+    operation_id="dismiss_onboarding_detected_tool",
+)
+async def dismiss_onboarding_detected_tool(
+    slug: Annotated[str, Path(pattern=DETECTED_TOOL_SLUG_PATTERN)],
+    user_id: Annotated[str, Security(get_user_id)],
+) -> DismissDetectedToolResponse:
+    """Dismiss a detected tool so it is excluded from Otto and recommendations."""
+    return await service.dismiss_detected_tool_for_user(user_id, slug)
 
 
 @router.get("/recommended-experts", operation_id="get_brain_dump_recommended_experts")

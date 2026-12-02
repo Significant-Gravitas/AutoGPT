@@ -11,9 +11,12 @@ from backend.integrations.inbox_discovery.models import (
 from backend.integrations.inbox_discovery.service import (
     credential_has_mail_read_scope,
     discover_inbox_tools,
+    dismiss_detected_tool,
     get_cached_inbox_discovery,
     get_detected_native_tools,
     get_detected_tool_display_names,
+    get_detected_tools,
+    get_dismissed_tool_slugs,
     trigger_inbox_discovery_in_background,
 )
 
@@ -28,8 +31,11 @@ __all__ = [
     "UnsupportedToolDemand",
     "credential_has_mail_read_scope",
     "discover_inbox_tools",
+    "dismiss_detected_tool",
     "get_cached_inbox_discovery",
     "get_detected_native_tools",
     "get_detected_tool_display_names",
+    "get_detected_tools",
+    "get_dismissed_tool_slugs",
     "trigger_inbox_discovery_in_background",
 ]

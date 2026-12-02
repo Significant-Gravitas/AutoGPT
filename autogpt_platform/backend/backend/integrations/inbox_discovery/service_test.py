@@ -298,3 +298,52 @@ async def test_trigger_inbox_discovery_in_background_filters_provider_and_scopes
         assert task2 is not None
         await task2
         assert mock_discover.await_args_list[-1].kwargs["credentials"] is google_cred
+
+
+@pytest.mark.asyncio
+async def test_dismiss_detected_tool_excludes_it_from_all_lookups():
+    redis = _FakeRedis()
+    google_cred = _make_oauth_cred(
+        ProviderName.GOOGLE, ["https://www.googleapis.com/auth/gmail.readonly"]
+    )
+    mgr = _make_creds_manager({ProviderName.GOOGLE: [google_cred]})
+    gmail_headers = [
+        InboxMessageHeader(
+            from_email="GitHub <notifications@github.com>",
+            subject="Pull request #1",
+        ),
+        InboxMessageHeader(
+            from_email="Linear <notifications@linear.app>",
+            subject="Issue assigned",
+        ),
+    ]
+
+    with (
+        patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
+        patch.object(
+            service,
+            "scan_gmail_inbox",
+            AsyncMock(
+                return_value=(
+                    gmail_headers,
+                    InboxScanStats(queries_run=5, messages_inspected=2, duration_ms=50),
+                )
+            ),
+        ),
+        patch.object(service.product_analytics, "track"),
+    ):
+        await service.discover_inbox_tools(
+            "user-dismiss", provider="google", creds_manager=mgr, redis=redis
+        )
+
+    assert await service.dismiss_detected_tool("user-dismiss", "Linear", redis=redis)
+    assert await service.get_dismissed_tool_slugs("user-dismiss", redis=redis) == {
+        "linear"
+    }
+    assert await service.get_detected_tool_display_names(
+        "user-dismiss", redis=redis
+    ) == ["GitHub"]
+    native = await service.get_detected_native_tools("user-dismiss", redis=redis)
+    assert [t.slug for t in native] == ["github"]
+    _, remaining = await service.get_detected_tools("user-dismiss", redis=redis)
+    assert [t.slug for t in remaining] == ["github"]

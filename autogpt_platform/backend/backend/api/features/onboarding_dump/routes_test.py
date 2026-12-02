@@ -1041,7 +1041,11 @@ def test_recommended_providers_returns_the_stored_picks(dumps: DumpStore):
     assert response.json() == {
         "ready": True,
         "providers": [
-            {"provider": "github", "reason": "You mentioned chasing issues."}
+            {
+                "provider": "github",
+                "reason": "You mentioned chasing issues.",
+                "source": "conversation",
+            }
         ],
     }
 

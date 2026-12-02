@@ -50,13 +50,25 @@ def test_wizard_progress_saves_on_the_sign_in_access_step():
     assert update.model_dump()["wizardProgress"] == payload
 
 
+def test_wizard_progress_saves_on_the_connect_tools_step():
+    payload = wizard_progress(
+        currentStep="connectTools",
+        completedSteps=["team", "autopilot", "role", "interview", "subscription"],
+    )
+    update = UserOnboardingUpdate.model_validate(
+        {"wizardProgress": payload, "wizardRevision": 0, "wizardUserId": "user-one"}
+    )
+
+    assert update.model_dump()["wizardProgress"] == payload
+
+
 @pytest.mark.parametrize(
     "changes",
     [
         {"version": 2},
         {"currentStep": "ONBOARDING_COMPLETE"},
         {"completedSteps": ["ONBOARDING_COMPLETE"]},
-        {"completedSteps": ["role"] * 9},
+        {"completedSteps": ["role"] * 10},
         {"role": "a" * 101},
         {"otherRole": "a" * 101},
         {"painPoints": ["a" * 201]},

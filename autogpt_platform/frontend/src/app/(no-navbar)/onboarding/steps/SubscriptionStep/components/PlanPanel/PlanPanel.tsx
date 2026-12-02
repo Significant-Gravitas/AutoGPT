@@ -1,5 +1,8 @@
+import { useGetOnboardingDetectedTools } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import type { DetectedToolView } from "@/app/api/__generated__/models/detectedToolView";
 import type { PlanProgress } from "@/app/api/__generated__/models/planProgress";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
+import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
@@ -70,7 +73,7 @@ export function PlanPanel({
         {plan ? "Your plan is ready" : "Otto is writing your plan"}
       </span>
       {plan ? (
-        <PlanBody plan={plan} moment={moment} />
+        <PlanBody plan={plan} moment={moment} standalone={standalone} />
       ) : (
         <PlanSkeleton progress={progress} />
       )}
@@ -79,16 +82,56 @@ export function PlanPanel({
   );
 }
 
+const MAX_FIRST_TASK_TOOL_BADGES = 3;
+
+function selectFirstTaskTools(
+  task: SuggestedTask | undefined,
+  tools: DetectedToolView[],
+): DetectedToolView[] {
+  if (!task || tools.length === 0) return [];
+  const haystack = `${task.title} ${task.why ?? ""}`.toLowerCase();
+  const mentioned: DetectedToolView[] = [];
+  const rest: DetectedToolView[] = [];
+  for (const tool of tools) {
+    const name = tool.display_name.toLowerCase();
+    const slug = tool.slug.toLowerCase();
+    if (haystack.includes(name) || haystack.includes(slug)) {
+      mentioned.push(tool);
+    } else {
+      rest.push(tool);
+    }
+  }
+  return [...mentioned, ...rest].slice(0, MAX_FIRST_TASK_TOOL_BADGES);
+}
+
 function PlanBody({
   plan,
   moment,
+  standalone,
 }: {
   plan: PlanResponse;
   moment: ConsentMoment;
+  standalone: boolean;
 }) {
   const role = useOnboardingWizardStore((s) => s.role);
+  const detectedToolsQuery = useGetOnboardingDetectedTools({
+    query: {
+      staleTime: 60_000,
+      retry: false,
+      select: (response) =>
+        response.status === 200 ? response.data.tools : [],
+    },
+  });
+  const tasks = getStepTasks(plan);
+  const firstTaskTools = selectFirstTaskTools(
+    tasks[0],
+    detectedToolsQuery.data ?? [],
+  );
   const team = plan.team ?? [];
   const heard = plan.source === "llm" ? plan.heard : null;
+  const connectCaption = standalone
+    ? "Connects on the next step"
+    : "Connects after trial starts";
   return (
     <>
       <HeardCard
@@ -96,12 +139,14 @@ function PlanBody({
         text={heard ?? roleHeard({ role, skippedDump: plan.skipped_dump })}
       />
       <ul aria-label="Your first tasks" className="flex flex-col gap-2">
-        {getStepTasks(plan).map((task, index) => (
+        {tasks.map((task, index) => (
           <PlanTaskCard
             key={task.id}
             task={task}
             owner={getTaskOwner(task, team)}
             isFirst={index === 0}
+            detectedTools={index === 0 ? firstTaskTools : undefined}
+            connectCaption={index === 0 ? connectCaption : undefined}
           />
         ))}
       </ul>

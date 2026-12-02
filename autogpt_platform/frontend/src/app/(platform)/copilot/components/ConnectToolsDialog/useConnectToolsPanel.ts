@@ -1,34 +1,73 @@
 "use client";
 
-import { useGetBrainDumpRecommendedProviders } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import {
+  useGetBrainDumpRecommendedProviders,
+  useGetOnboardingDetectedTools,
+} from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import {
   useGetV1ListCredentials,
   useGetV1ListProviders,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import { useApiKeyConnectForm } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useApiKeyConnectForm";
 import { useOAuthConnect } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useOAuthConnect";
 import {
   AuthType,
   filterConnectableProviders,
+  opensOnNativeMethods,
   toConnectableProviders,
   type AuthMethod,
   type ConnectableProvider,
 } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/helpers";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
-import { useState } from "react";
-import { fallbackProviders, firstMentionOfEachProvider } from "./helpers";
+import { useEffect, useRef, useState } from "react";
+import {
+  resolveConnectAuthMethod,
+  trackConnectToolsCompleted,
+  trackConnectToolsConnected,
+  trackConnectToolsProviderSelected,
+  trackConnectToolsShown,
+  type ConnectToolsAuthMethod,
+  type ConnectToolsCompletionAction,
+  type ConnectToolsOrigin,
+  type ConnectToolsSurface,
+} from "./connectToolsTracking";
+import {
+  fallbackProviders,
+  findConnectableProvider,
+  firstMentionOfEachProvider,
+  isProviderConnected,
+  mailProviderLabel,
+  shouldPreferMcp,
+} from "./helpers";
 
 const POLL_INTERVAL_MS = 2_500;
 // ~1 minute of polling; a job the backend never finished (process restart
 // mid-run) must not keep this dialog requesting forever.
 const MAX_POLLS = 24;
 
-export function useConnectToolsPanel() {
+interface SessionConnection {
+  providerId: string;
+  origin: ConnectToolsOrigin;
+}
+
+export function useConnectToolsPanel({
+  surface = "tour_dialog",
+}: {
+  surface?: ConnectToolsSurface;
+} = {}) {
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebouncedValue(query, 250);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showNative, setShowNative] = useState(true);
   const [direction, setDirection] = useState<1 | -1>(1);
   const [selectedMethod, setSelectedMethod] = useState<AuthMethod | null>(null);
+  const [connectedInSessionCount, setConnectedInSessionCount] = useState(0);
+
+  const selectedOriginRef = useRef<ConnectToolsOrigin>("search");
+  const sessionConnectionsRef = useRef<SessionConnection[]>([]);
+  const hasFiredShownRef = useRef(false);
+  const hasFiredCompletedRef = useRef(false);
 
   const providersQuery = useGetV1ListProviders({
     query: {
@@ -43,9 +82,6 @@ export function useConnectToolsPanel() {
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });
-  const connectedProviders = new Set(
-    (credentialsQuery.data ?? []).map((credential) => credential.provider),
-  );
 
   const recommendedQuery = useGetBrainDumpRecommendedProviders({
     query: {
@@ -63,35 +99,71 @@ export function useConnectToolsPanel() {
     },
   });
 
+  const detectedToolsQuery = useGetOnboardingDetectedTools({
+    query: {
+      staleTime: 60_000,
+      retry: false,
+      select: (response) => (response.status === 200 ? response.data : null),
+    },
+  });
+
+  // Include native providers and hosted MCP servers (which connect in 1 click
+  // via OAuth or bearer token); exclude local MCP servers that require CLI setup.
   const allProviders = toConnectableProviders(
-    (providersQuery.data ?? []).filter((provider) => !provider.mcp_server),
+    (providersQuery.data ?? []).filter(
+      (provider) =>
+        !provider.mcp_server ||
+        provider.mcp_server.connection_mode === "hosted",
+    ),
+  );
+  const credentials = credentialsQuery.data ?? [];
+  const connectedProviders = new Set(
+    allProviders
+      .filter((provider) => isProviderConnected(provider, credentials))
+      .map((provider) => provider.id),
   );
   const providers = filterConnectableProviders(allProviders, debouncedQuery);
   const selectedProvider: ConnectableProvider | null = selectedId
     ? (allProviders.find((provider) => provider.id === selectedId) ?? null)
     : null;
+  const isShowingMcpPanel = Boolean(selectedProvider?.mcpServer && !showNative);
 
   const recommendations =
     recommendedQuery.data?.status === 200
       ? (recommendedQuery.data.data.providers ?? [])
       : [];
-  // The model's reason replaces the generic provider description — that
-  // line is what makes the section feel picked for this user. Unknown ids
-  // (provider renamed or removed since the job ran) are dropped, and an id
-  // the model named twice keeps its first reason rather than rendering two
-  // cards under the same React key.
-  const personalizedProviders = firstMentionOfEachProvider(recommendations)
-    .map((recommendation): ConnectableProvider | null => {
-      const provider = allProviders.find(
-        (p) => p.id === recommendation.provider,
-      );
-      if (!provider) return null;
-      return {
-        ...provider,
-        description: recommendation.reason || provider.description,
-      };
-    })
-    .filter((provider) => provider !== null);
+  const dedupedRecommendations = firstMentionOfEachProvider(recommendations);
+  const seenPrimaryIds = new Set<string>();
+  const conversationProviders: ConnectableProvider[] = [];
+  const inboxProviders: ConnectableProvider[] = [];
+
+  for (const recommendation of dedupedRecommendations) {
+    const provider = findConnectableProvider(
+      allProviders,
+      recommendation.provider,
+    );
+    if (!provider) continue;
+    const withReason: ConnectableProvider = {
+      ...provider,
+      description: recommendation.reason || provider.description,
+    };
+    if (recommendation.source === "inbox") {
+      if (
+        !seenPrimaryIds.has(provider.id) &&
+        !inboxProviders.some((item) => item.id === provider.id)
+      ) {
+        inboxProviders.push(withReason);
+      }
+      continue;
+    }
+    if (!seenPrimaryIds.has(provider.id)) {
+      seenPrimaryIds.add(provider.id);
+      conversationProviders.push(withReason);
+    }
+  }
+  const filteredInboxProviders = inboxProviders.filter(
+    (provider) => !seenPrimaryIds.has(provider.id),
+  );
 
   // Only fall back once the job has actually answered — `ready`, a status
   // it will not recover from. Filling the section
@@ -102,18 +174,67 @@ export function useConnectToolsPanel() {
     (recommendedQuery.data !== undefined &&
       (recommendedQuery.data.status !== 200 ||
         recommendedQuery.data.data.ready));
-  const isPersonalized = personalizedProviders.length > 0;
+  const isPersonalized = conversationProviders.length > 0;
   const recommendedProviders = isPersonalized
-    ? personalizedProviders
-    : isJobDone
-      ? fallbackProviders(allProviders)
-      : [];
+    ? conversationProviders
+    : filteredInboxProviders.length > 0
+      ? []
+      : isJobDone
+        ? fallbackProviders(allProviders)
+        : [];
+  const mailProvider = detectedToolsQuery.data?.mail_provider ?? null;
+  const inboxSourceLabel = mailProviderLabel(mailProvider);
 
-  function handleSelect(providerId: string) {
+  useEffect(() => {
+    if (hasFiredShownRef.current) return;
+    if (providersQuery.isLoading || !isJobDone) return;
+    hasFiredShownRef.current = true;
+    trackConnectToolsShown({
+      surface,
+      conversationPickCount: conversationProviders.length,
+      inboxPickCount: filteredInboxProviders.length,
+      alreadyConnectedCount: connectedProviders.size,
+      mailProvider,
+    });
+  }, [
+    providersQuery.isLoading,
+    isJobDone,
+    surface,
+    conversationProviders.length,
+    filteredInboxProviders.length,
+    connectedProviders.size,
+    mailProvider,
+  ]);
+
+  function handleSelect(
+    providerId: string,
+    origin: ConnectToolsOrigin = "search",
+  ) {
+    const provider = allProviders.find((item) => item.id === providerId);
+    selectedOriginRef.current = origin;
     setDirection(1);
     setSelectedId(providerId);
     setSelectedMethod(null);
+    setShowNative(
+      provider
+        ? opensOnNativeMethods(
+            shouldPreferMcp(provider),
+            provider.supportedAuthTypes.length,
+          )
+        : true,
+    );
     apiKey.form.reset();
+
+    if (provider) {
+      trackConnectToolsProviderSelected({
+        surface,
+        providerId: provider.id,
+        serviceId: provider.serviceId,
+        origin,
+        isMcp: Boolean(provider.mcpServer && shouldPreferMcp(provider)),
+        alreadyConnected: connectedProviders.has(provider.id),
+      });
+    }
   }
 
   function handleBackToList() {
@@ -122,15 +243,87 @@ export function useConnectToolsPanel() {
     setSelectedMethod(null);
   }
 
+  function recordConnection(
+    authMethod: ConnectToolsAuthMethod,
+    isMcp: boolean,
+  ) {
+    if (!selectedProvider) return;
+    const origin = selectedOriginRef.current;
+    const nextConnections = [
+      ...sessionConnectionsRef.current,
+      { providerId: selectedProvider.id, origin },
+    ];
+    sessionConnectionsRef.current = nextConnections;
+    setConnectedInSessionCount(nextConnections.length);
+    trackConnectToolsConnected({
+      surface,
+      providerId: selectedProvider.id,
+      serviceId: selectedProvider.serviceId,
+      origin,
+      authMethod,
+      isMcp,
+      connectedCountInSession: nextConnections.length,
+    });
+  }
+
+  function handleInlineConnectSuccess(credential?: CredentialsMetaResponse) {
+    const authMethod = resolveConnectAuthMethod({
+      isMcpPanel: isShowingMcpPanel,
+      credential,
+      selectedMethod,
+      mcpAuthMethods: selectedProvider?.mcpServer?.auth_methods,
+    });
+    recordConnection(authMethod, isShowingMcpPanel);
+    handleBackToList();
+  }
+
+  function trackCompletion(action: ConnectToolsCompletionAction) {
+    if (hasFiredCompletedRef.current) return;
+    hasFiredCompletedRef.current = true;
+    const connections = sessionConnectionsRef.current;
+    trackConnectToolsCompleted({
+      surface,
+      action,
+      connectedCountInSession: connections.length,
+      connectedFromInboxCount: connections.filter(
+        (item) => item.origin === "inbox_chip",
+      ).length,
+      connectedFromConversationCount: connections.filter(
+        (item) => item.origin === "conversation_pick",
+      ).length,
+      connectedFromSearchCount: connections.filter(
+        (item) =>
+          item.origin === "search" || item.origin === "popular_fallback",
+      ).length,
+      connectedProviders: Array.from(
+        new Set(connections.map((item) => item.providerId)),
+      ),
+      inboxPickCount: filteredInboxProviders.length,
+      conversationPickCount: conversationProviders.length,
+    });
+  }
+
   // Completing a connection (OAuth or the API-key form) lands back on the
   // list so more tools can be wired up without leaving the dialog.
   const oauth = useOAuthConnect({
-    provider: selectedProvider?.id ?? "",
-    onSuccess: handleBackToList,
+    provider:
+      selectedProvider?.authProviderByType?.[AuthType.oauth2] ??
+      selectedProvider?.id ??
+      "",
+    onSuccess: () => {
+      recordConnection("oauth2", false);
+      handleBackToList();
+    },
   });
   const apiKey = useApiKeyConnectForm({
-    provider: selectedProvider?.id ?? "",
-    onSuccess: handleBackToList,
+    provider:
+      selectedProvider?.authProviderByType?.[AuthType.api_key] ??
+      selectedProvider?.id ??
+      "",
+    onSuccess: () => {
+      recordConnection("api_key", false);
+      handleBackToList();
+    },
   });
 
   function handleContinue() {
@@ -148,6 +341,8 @@ export function useConnectToolsPanel() {
     setQuery,
     providers,
     recommendedProviders,
+    inboxProviders: filteredInboxProviders,
+    inboxSourceLabel,
     isPersonalized,
     isLoading: providersQuery.isLoading,
     isError: providersQuery.isError,
@@ -156,22 +351,34 @@ export function useConnectToolsPanel() {
     selectedProvider,
     direction,
     connectedProviders,
+    connectedInSessionCount,
     selectedMethod,
     setSelectedMethod,
     apiKeyForm: apiKey.form,
     handleApiKeySubmit: apiKey.handleSubmit,
+    mcpSignIn: selectedProvider?.mcpServer
+      ? {
+          showNative,
+          onShowNativeChange: setShowNative,
+          onBack: handleBackToList,
+        }
+      : undefined,
+    isShowingMcpPanel,
     // The footer's Continue drives OAuth and the API-key form; the
     // remaining methods only show an unsupported notice.
     showContinue:
-      !selectedMethod ||
-      selectedMethod === AuthType.oauth2 ||
-      selectedMethod === AuthType.api_key,
+      !isShowingMcpPanel &&
+      (!selectedMethod ||
+        selectedMethod === AuthType.oauth2 ||
+        selectedMethod === AuthType.api_key),
     isContinueDisabled:
       !selectedMethod ||
       (selectedMethod === AuthType.api_key && !apiKey.form.formState.isValid),
     isConnecting: oauth.isPending || apiKey.isPending,
     handleSelect,
     handleBackToList,
+    handleInlineConnectSuccess,
     handleContinue,
+    trackCompletion,
   };
 }

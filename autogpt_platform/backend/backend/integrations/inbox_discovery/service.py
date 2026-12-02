@@ -1,6 +1,7 @@
 """Orchestration, Redis caching, and PII-free PostHog analytics for inbox discovery."""
 
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -45,6 +46,7 @@ class AsyncKVClient(Protocol):
 
 CACHE_KEY_PREFIX = "inbox-tool-discovery:"
 LOCK_KEY_PREFIX = "inbox-tool-discovery:lock:"
+DISMISSED_KEY_PREFIX = "inbox-tool-discovery:dismissed:"
 CACHE_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 LOCK_TTL_SECONDS = 60
 REDIS_READ_TIMEOUT_S = 1.0
@@ -61,6 +63,88 @@ def _cache_key(user_id: str) -> str:
 
 def _lock_key(user_id: str, provider: MailProvider) -> str:
     return f"{LOCK_KEY_PREFIX}{user_id}:{provider}"
+
+
+def _dismissed_key(user_id: str) -> str:
+    return f"{DISMISSED_KEY_PREFIX}{user_id}"
+
+
+async def get_dismissed_tool_slugs(
+    user_id: str,
+    *,
+    redis: AsyncKVClient | redis_client.AsyncRedisClient | None = None,
+    timeout_s: float = REDIS_READ_TIMEOUT_S,
+) -> set[str]:
+    """Read tool slugs the user dismissed during onboarding. Never raises."""
+    if not user_id:
+        return set()
+    try:
+        client = redis or await asyncio.wait_for(
+            redis_client.get_redis_async(), timeout=timeout_s
+        )
+        raw = await asyncio.wait_for(
+            client.get(_dismissed_key(user_id)), timeout=timeout_s
+        )
+    except Exception:
+        logger.debug(
+            "Inbox discovery dismissed slugs read failed for user %s",
+            user_id,
+            exc_info=True,
+        )
+        return set()
+    if not raw:
+        return set()
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return {
+                item.strip().lower()
+                for item in parsed
+                if isinstance(item, str) and item.strip()
+            }
+    except Exception:
+        logger.warning(
+            "Corrupt inbox discovery dismissed slugs entry for user %s", user_id
+        )
+    return set()
+
+
+async def dismiss_detected_tool(
+    user_id: str,
+    slug: str,
+    *,
+    redis: AsyncKVClient | None = None,
+    timeout_s: float = REDIS_READ_TIMEOUT_S,
+) -> bool:
+    """Persist dismissal of a detected tool slug for this user. Never raises."""
+    normalized = slug.strip().lower()
+    if not user_id or not normalized:
+        return False
+    try:
+        client = redis or await asyncio.wait_for(
+            redis_client.get_redis_async(), timeout=timeout_s
+        )
+        dismissed = await get_dismissed_tool_slugs(
+            user_id, redis=client, timeout_s=timeout_s
+        )
+        dismissed.add(normalized)
+        await asyncio.wait_for(
+            client.set(
+                _dismissed_key(user_id),
+                json.dumps(sorted(dismissed)),
+                ex=CACHE_TTL_SECONDS,
+            ),
+            timeout=timeout_s,
+        )
+        return True
+    except Exception:
+        logger.warning(
+            "Failed to persist dismissed tool slug for user %s",
+            user_id,
+            exc_info=True,
+        )
+        return False
 
 
 def credential_has_mail_read_scope(provider: str, scopes: Sequence[str]) -> bool:
@@ -345,6 +429,33 @@ async def discover_inbox_tools(
     return merged
 
 
+async def get_detected_tools(
+    user_id: str,
+    *,
+    min_confidence: Confidence = "medium",
+    redis: AsyncKVClient | None = None,
+    timeout_s: float = REDIS_READ_TIMEOUT_S,
+) -> tuple[InboxDiscoveryResult | None, list[DetectedTool]]:
+    """Fast cached lookup of non-dismissed detected supported tools."""
+    result = await get_cached_inbox_discovery(user_id, redis=redis, timeout_s=timeout_s)
+    if result is None:
+        return None, []
+    dismissed = await get_dismissed_tool_slugs(
+        user_id, redis=redis, timeout_s=timeout_s
+    )
+    min_rank = 2 if min_confidence == "high" else 1
+    out: list[DetectedTool] = []
+    seen: set[str] = set()
+    for tool in result.detected_tools:
+        rank = 2 if tool.confidence == "high" else 1
+        slug = tool.slug.strip().lower()
+        if rank < min_rank or slug in dismissed or slug in seen:
+            continue
+        seen.add(slug)
+        out.append(tool)
+    return result, out
+
+
 async def get_detected_tool_display_names(
     user_id: str,
     *,
@@ -354,10 +465,19 @@ async def get_detected_tool_display_names(
     timeout_s: float = REDIS_READ_TIMEOUT_S,
 ) -> list[str]:
     """Fast cached lookup of detected tool names for Otto's interview context."""
-    result = await get_cached_inbox_discovery(user_id, redis=redis, timeout_s=timeout_s)
-    if result is None:
-        return []
-    return result.tool_display_names(limit=limit, min_confidence=min_confidence)
+    _, tools = await get_detected_tools(
+        user_id, min_confidence=min_confidence, redis=redis, timeout_s=timeout_s
+    )
+    seen: set[str] = set()
+    out: list[str] = []
+    for tool in tools:
+        if tool.display_name in seen:
+            continue
+        seen.add(tool.display_name)
+        out.append(tool.display_name)
+        if len(out) >= limit:
+            break
+    return out
 
 
 async def get_detected_native_tools(
@@ -368,15 +488,13 @@ async def get_detected_native_tools(
     timeout_s: float = REDIS_READ_TIMEOUT_S,
 ) -> list[DetectedTool]:
     """Fast cached lookup of detected natively-connectable tools."""
-    result = await get_cached_inbox_discovery(user_id, redis=redis, timeout_s=timeout_s)
-    if result is None:
-        return []
-    min_rank = 2 if min_confidence == "high" else 1
+    _, tools = await get_detected_tools(
+        user_id, min_confidence=min_confidence, redis=redis, timeout_s=timeout_s
+    )
     out: list[DetectedTool] = []
     seen: set[str] = set()
-    for tool in result.detected_tools:
-        rank = 2 if tool.confidence == "high" else 1
-        if rank < min_rank or not tool.native_provider:
+    for tool in tools:
+        if not tool.native_provider:
             continue
         if (
             tool.native_provider in ("google", "microsoft")

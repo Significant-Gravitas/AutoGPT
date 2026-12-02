@@ -10,7 +10,7 @@ takes it (``storage.AUDIO_RETENTION``).
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 
 from fastapi import BackgroundTasks, HTTPException
 from prisma import Json
@@ -37,6 +37,9 @@ from backend.api.features.onboarding_dump.models import (
     AUDIO_FILE_EXTENSIONS,
     INTERVIEW_RECORDING_PREFIX,
     RECORDING_FILENAME_PREFIX,
+    DetectedToolsResponse,
+    DetectedToolView,
+    DismissDetectedToolResponse,
     ExpertRecommendations,
     FinalizeResponse,
     IntroCardResponse,
@@ -64,7 +67,15 @@ from backend.data.understanding import (
     get_business_understanding,
     upsert_business_understanding,
 )
-from backend.integrations.inbox_discovery.service import get_detected_native_tools
+from backend.integrations.inbox_discovery.catalog import SUPPORTED_TOOL_CATALOG
+from backend.integrations.inbox_discovery.models import DetectedTool
+from backend.integrations.inbox_discovery.service import (
+    dismiss_detected_tool,
+    get_detected_tools,
+    get_dismissed_tool_slugs,
+)
+from backend.integrations.mcp_catalog import MCPCatalogEntry, get_mcp_catalog
+from backend.integrations.oauth import HANDLERS_BY_NAME
 from backend.util.virus_scanner import scan_content_safe
 
 logger = logging.getLogger(__name__)
@@ -766,13 +777,99 @@ async def _run_understanding(
 
 
 INBOX_DETECTED_PROVIDER_REASON = "Detected in your connected inbox."
+MAX_INBOX_RECOMMENDATIONS = 6
+_MAIL_PROVIDERS = frozenset({"google", "microsoft"})
+
+
+def _hosted_mcp_by_name() -> dict[str, MCPCatalogEntry]:
+    return {
+        entry.name: entry
+        for entry in get_mcp_catalog()
+        if entry.mcp_server.connection_mode == "hosted"
+    }
+
+
+def _resolve_connectable_tool(
+    tool: DetectedTool,
+    known_native: Mapping[str, object],
+    hosted_mcp: Mapping[str, MCPCatalogEntry],
+) -> tuple[str | None, bool, bool]:
+    """Resolve *tool* to ``(provider_id, is_mcp, oauth_ready)``."""
+    native = tool.native_provider
+    mcp_entry = hosted_mcp.get(tool.mcp_name) if tool.mcp_name else None
+    mcp_oauth = bool(mcp_entry and "oauth" in mcp_entry.mcp_server.auth_methods)
+
+    if native and native in known_native:
+        native_oauth = native in HANDLERS_BY_NAME
+        return native, False, native_oauth or mcp_oauth
+    if mcp_entry is not None:
+        return mcp_entry.name, True, mcp_oauth
+    return None, False, False
+
+
+async def get_detected_tools_view(user_id: str) -> DetectedToolsResponse:
+    """Return PII-free inbox-detected tools for onboarding profile/plan UI."""
+    try:
+        cached, tools = await get_detected_tools(user_id)
+    except Exception:
+        logger.debug(
+            "Inbox-discovered tools unavailable for user %s",
+            user_id,
+            exc_info=True,
+        )
+        return DetectedToolsResponse(ready=False, tools=[])
+
+    if cached is None:
+        return DetectedToolsResponse(ready=False, tools=[])
+
+    if len(cached.scanned_providers) >= 2:
+        mail_provider = "both"
+    elif cached.scanned_providers:
+        mail_provider = cached.scanned_providers[0]
+    else:
+        mail_provider = None
+
+    scanned = set(cached.scanned_providers)
+    known = recommend.known_providers()
+    hosted_mcp = _hosted_mcp_by_name()
+    views: list[DetectedToolView] = []
+    for tool in tools:
+        if tool.slug in scanned or tool.native_provider in scanned:
+            continue
+        provider_id, is_mcp, oauth_ready = _resolve_connectable_tool(
+            tool, known, hosted_mcp
+        )
+        views.append(
+            DetectedToolView(
+                slug=tool.slug,
+                display_name=tool.display_name,
+                provider_id=provider_id,
+                is_mcp=is_mcp,
+                oauth_ready=oauth_ready,
+                category=tool.category,
+                confidence=tool.confidence,
+            )
+        )
+    return DetectedToolsResponse(
+        ready=True,
+        mail_provider=mail_provider,
+        tools=views,
+    )
+
+
+async def dismiss_detected_tool_for_user(
+    user_id: str, slug: str
+) -> DismissDetectedToolResponse:
+    normalized = slug.strip().lower()
+    ok = await dismiss_detected_tool(user_id, normalized)
+    return DismissDetectedToolResponse(dismissed=ok, slug=normalized)
 
 
 async def _inbox_recommended_providers(user_id: str) -> list[RecommendedProvider]:
-    """Native providers discovered from the user's connected inbox, filtered
-    to providers currently known to the recommendation catalog."""
+    """Native and hosted-MCP providers discovered from the user's connected
+    inbox, filtered to connectable providers and excluding dismissed tools."""
     try:
-        detected = await get_detected_native_tools(user_id)
+        _, detected = await get_detected_tools(user_id)
     except Exception:
         logger.debug(
             "Inbox-discovered providers unavailable for user %s",
@@ -783,20 +880,24 @@ async def _inbox_recommended_providers(user_id: str) -> list[RecommendedProvider
     if not detected:
         return []
     known = recommend.known_providers()
+    hosted_mcp = _hosted_mcp_by_name()
     picks: list[RecommendedProvider] = []
     seen: set[str] = set()
     for tool in detected:
-        provider = tool.native_provider
-        if not provider or provider not in known or provider in seen:
+        if tool.slug in _MAIL_PROVIDERS or tool.native_provider in _MAIL_PROVIDERS:
             continue
-        seen.add(provider)
+        provider_id, _, _ = _resolve_connectable_tool(tool, known, hosted_mcp)
+        if not provider_id or provider_id in _MAIL_PROVIDERS or provider_id in seen:
+            continue
+        seen.add(provider_id)
         picks.append(
             RecommendedProvider(
-                provider=provider,
+                provider=provider_id,
                 reason=INBOX_DETECTED_PROVIDER_REASON,
+                source="inbox",
             )
         )
-        if len(picks) >= recommend.MAX_RECOMMENDATIONS:
+        if len(picks) >= MAX_INBOX_RECOMMENDATIONS:
             break
     return picks
 
@@ -807,13 +908,24 @@ def _merge_recommended_providers(
 ) -> list[RecommendedProvider]:
     merged: list[RecommendedProvider] = []
     seen: set[str] = set()
-    for item in (*primary, *secondary):
+    primary_count = 0
+    for item in primary:
         if item.provider in seen:
             continue
+        if primary_count >= recommend.MAX_RECOMMENDATIONS:
+            break
         seen.add(item.provider)
         merged.append(item)
-        if len(merged) >= recommend.MAX_RECOMMENDATIONS:
+        primary_count += 1
+    secondary_count = 0
+    for item in secondary:
+        if item.provider in seen:
+            continue
+        if secondary_count >= MAX_INBOX_RECOMMENDATIONS:
             break
+        seen.add(item.provider)
+        merged.append(item)
+        secondary_count += 1
     return merged
 
 
@@ -849,8 +961,19 @@ async def _run_provider_recommendations(
         )
 
 
+def _dismissed_provider_ids(dismissed_slugs: set[str]) -> set[str]:
+    ids = set(dismissed_slugs)
+    for entry in SUPPORTED_TOOL_CATALOG:
+        if entry.slug in dismissed_slugs:
+            if entry.native_provider:
+                ids.add(entry.native_provider.lower())
+            if entry.mcp_name:
+                ids.add(entry.mcp_name.lower())
+    return ids
+
+
 async def get_recommended_providers(user_id: str) -> RecommendedProvidersResponse:
-    """Stored recommendations for the welcome dialog's connect panel.
+    """Stored recommendations for the "Connect your tools" experience.
 
     ``ready`` is true once the job has written its result (a null column
     means it is still running), or immediately when there is no transcript
@@ -868,21 +991,53 @@ async def get_recommended_providers(user_id: str) -> RecommendedProvidersRespons
     if dump.recommendedProviders is None:
         return RecommendedProvidersResponse(ready=False)
     stored = _stored_recommendations(dump.recommendedProviders)
+    if any(item.source == "inbox" for item in stored):
+        dismissed_slugs = await get_dismissed_tool_slugs(user_id)
+        if dismissed_slugs:
+            dismissed_ids = _dismissed_provider_ids(dismissed_slugs)
+            stored = [
+                item
+                for item in stored
+                if item.source != "inbox"
+                or (
+                    item.provider.lower() not in dismissed_ids
+                    and item.provider.lower().removeprefix("mcp_") not in dismissed_ids
+                )
+            ]
     inbox_recommendations = await _inbox_recommended_providers(user_id)
+    stored_primary = [item for item in stored if item.source != "inbox"]
+    stored_inbox = [item for item in stored if item.source == "inbox"]
     return RecommendedProvidersResponse(
         ready=True,
-        providers=_merge_recommended_providers(stored, inbox_recommendations),
+        providers=_merge_recommended_providers(
+            stored_primary, [*stored_inbox, *inbox_recommendations]
+        ),
     )
 
 
 def _stored_recommendations(raw: object) -> list[RecommendedProvider]:
     if not isinstance(raw, list):
         return []
-    return [
-        RecommendedProvider(provider=item["provider"], reason=item.get("reason", ""))
-        for item in raw
-        if isinstance(item, dict) and isinstance(item.get("provider"), str)
-    ]
+    out: list[RecommendedProvider] = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("provider"), str):
+            continue
+        reason = item.get("reason", "")
+        raw_source = item.get("source")
+        if raw_source in ("conversation", "inbox"):
+            source = raw_source
+        elif reason == INBOX_DETECTED_PROVIDER_REASON:
+            source = "inbox"
+        else:
+            source = "conversation"
+        out.append(
+            RecommendedProvider(
+                provider=item["provider"],
+                reason=reason if isinstance(reason, str) else "",
+                source=source,
+            )
+        )
+    return out
 
 
 async def _run_expert_recommendations(
