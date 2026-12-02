@@ -80,15 +80,33 @@ def replicate_file(content: bytes) -> FileOutput:
     return Mock(spec=FileOutput, aread=AsyncMock(return_value=content))
 
 
+def klein_prediction(output, status="succeeded"):
+    prediction = Mock(id="prediction-1", status="starting", output=None, error=None)
+
+    async def finish():
+        prediction.status = status
+        prediction.output = output
+
+    prediction.async_wait = AsyncMock(side_effect=finish)
+    prediction.async_cancel = AsyncMock()
+    return prediction
+
+
+def use_klein(monkeypatch, prediction):
+    generate = AsyncMock(return_value=prediction)
+    client = Mock(predictions=Mock(async_create=generate))
+    monkeypatch.setattr(image_gen, "ReplicateClient", Mock(return_value=client))
+    return generate, client
+
+
 @pytest.fixture
 def klein_response(monkeypatch, provider_format, mode):
     source = io.BytesIO()
     color = (255, 0, 0, 0) if mode == "RGBA" else "red"
     Image.new(mode, (16, 12), color).save(source, format=provider_format)
     source_bytes = source.getvalue()
-    generate = AsyncMock(return_value=[replicate_file(source_bytes)])
-    client = Mock(async_run=generate)
-    monkeypatch.setattr(image_gen, "ReplicateClient", Mock(return_value=client))
+    prediction = klein_prediction([replicate_file(source_bytes)])
+    generate, client = use_klein(monkeypatch, prediction)
     return source_bytes, generate, client
 
 
@@ -130,8 +148,8 @@ async def test_generated_thumbnail_upload_and_reuse(
             )
 
     generate.assert_awaited_once()
-    (model,) = generate.await_args.args
-    assert model == "black-forest-labs/flux-2-klein-4b"
+    assert generate.await_args.kwargs["model"] == "black-forest-labs/flux-2-klein-4b"
+    generate.return_value.async_cancel.assert_not_awaited()
     model_input = generate.await_args.kwargs["input"]
     assert model_input["aspect_ratio"] == "16:9"
     assert model_input["output_megapixels"] == "1"
@@ -160,10 +178,7 @@ async def test_invalid_generated_image_is_not_uploaded(
 ):
     _, objects, scanner = generated_media_io
     graph, _ = graph_and_library_update
-    generate = AsyncMock(return_value=[replicate_file(payload)])
-    monkeypatch.setattr(
-        image_gen, "ReplicateClient", Mock(return_value=Mock(async_run=generate))
-    )
+    use_klein(monkeypatch, klein_prediction([replicate_file(payload)]))
 
     with pytest.raises(UnidentifiedImageError):
         await routes.generate_image(graph.id, user_id="test-user")
@@ -311,22 +326,20 @@ async def test_no_replicate_call_without_a_replicate_key(
     generate.assert_awaited_once()
 
 
-@pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
-async def test_a_stuck_prediction_gives_up(
-    generated_media_io,
-    graph_and_library_update,
-    klein_response,
-    monkeypatch,
-    provider_format,
-    mode,
+@pytest.mark.parametrize("cancel_fails", [False, True])
+async def test_a_stuck_prediction_gives_up_and_is_cancelled(
+    generated_media_io, graph_and_library_update, monkeypatch, cancel_fails
 ):
     graph, update = graph_and_library_update
-    _, generate, _ = klein_response
+    prediction = klein_prediction(None)
 
-    async def never_finishes(*args, **kwargs):
+    async def never_finishes():
         await asyncio.Event().wait()
 
-    generate.side_effect = never_finishes
+    prediction.async_wait.side_effect = never_finishes
+    if cancel_fails:
+        prediction.async_cancel.side_effect = ConnectionError
+    use_klein(monkeypatch, prediction)
     monkeypatch.setattr(image_gen, "THUMBNAIL_TIMEOUT_SECONDS", 0.01)
 
     result = await library_db.add_generated_agent_image(
@@ -334,6 +347,34 @@ async def test_a_stuck_prediction_gives_up(
     )
 
     assert result is None
+    assert prediction.async_cancel.await_count == 1
     with pytest.raises(TimeoutError):
         await routes.generate_image(graph.id, user_id="test-user")
+    assert prediction.async_cancel.await_count == 2
     update.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "status,output",
+    [("succeeded", "not a file"), ("succeeded", []), ("failed", None)],
+    ids=["not-a-file", "no-output", "failed"],
+)
+async def test_a_prediction_without_a_picture_uploads_nothing(
+    generated_media_io, graph_and_library_update, monkeypatch, status, output
+):
+    _, objects, scanner = generated_media_io
+    graph, update = graph_and_library_update
+    prediction = klein_prediction(output, status=status)
+    use_klein(monkeypatch, prediction)
+
+    result = await library_db.add_generated_agent_image(
+        graph, "test-user", "library-agent-1"
+    )
+
+    assert result is None
+    with pytest.raises(RuntimeError):
+        await routes.generate_image(graph.id, user_id="test-user")
+    prediction.async_cancel.assert_not_awaited()
+    update.assert_not_awaited()
+    scanner.assert_not_awaited()
+    assert not objects

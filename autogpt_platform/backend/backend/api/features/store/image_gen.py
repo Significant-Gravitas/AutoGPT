@@ -3,12 +3,14 @@ import io
 import logging
 from enum import Enum
 
+import httpx
 from fastapi import HTTPException
 from PIL import Image
 from prisma.models import AgentGraph
 from replicate.client import Client as ReplicateClient
 from replicate.exceptions import ReplicateError
-from replicate.helpers import FileOutput
+from replicate.helpers import FileOutput, transform_output
+from replicate.prediction import Prediction
 
 from backend.data.graph import GraphBaseMeta
 from backend.data.redis_client import get_redis_async
@@ -25,6 +27,7 @@ DAILY_LIMIT = 25
 # Replicate bills this model per output megapixel; thumbnails are 1 MP.
 THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-4b"
 THUMBNAIL_TIMEOUT_SECONDS = 120
+_FINISHED_STATUSES = ("succeeded", "failed", "canceled")
 
 
 class ImageSize(str, Enum):
@@ -109,23 +112,53 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
         "prioritizing clear visual storytelling and thematic clarity above all else."
     )
 
-    client = ReplicateClient(api_token=settings.secrets.replicate_api_key)
-    async with asyncio.timeout(THUMBNAIL_TIMEOUT_SECONDS):
-        output = await client.async_run(
-            THUMBNAIL_MODEL,
-            input={
-                "prompt": prompt,
-                "aspect_ratio": "16:9",
-                "output_megapixels": "1",
-                "output_format": "jpg",
-                "output_quality": 90,
-            },
+    # Our own transport, so the connection pool is closed after each thumbnail.
+    transport = httpx.AsyncHTTPTransport()
+    client = ReplicateClient(
+        api_token=settings.secrets.replicate_api_key, transport=transport
+    )
+    prediction: Prediction | None = None
+    try:
+        async with asyncio.timeout(THUMBNAIL_TIMEOUT_SECONDS):
+            prediction = await client.predictions.async_create(
+                model=THUMBNAIL_MODEL,
+                input={
+                    "prompt": prompt,
+                    "aspect_ratio": "16:9",
+                    "output_megapixels": "1",
+                    "output_format": "jpg",
+                    "output_quality": 90,
+                },
+            )
+            await prediction.async_wait()
+            if prediction.status != "succeeded":
+                raise RuntimeError(
+                    f"{THUMBNAIL_MODEL} prediction {prediction.status}: "
+                    f"{prediction.error}"
+                )
+            output = transform_output(prediction.output, client)
+            if isinstance(output, list) and output:
+                output = output[0]
+            if not isinstance(output, FileOutput):
+                raise RuntimeError(
+                    f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}"
+                )
+            return io.BytesIO(await output.aread())
+    finally:
+        if prediction is not None and prediction.status not in _FINISHED_STATUSES:
+            await _cancel_prediction(prediction)
+        await transport.aclose()
+
+
+async def _cancel_prediction(prediction: Prediction) -> None:
+    """Stop a prediction nobody waits for any more, so it is not billed."""
+    try:
+        async with asyncio.timeout(10):
+            await prediction.async_cancel()
+    except Exception:
+        logger.warning(
+            "Could not cancel thumbnail prediction %s", prediction.id, exc_info=True
         )
-        if isinstance(output, list) and output:
-            output = output[0]
-        if not isinstance(output, FileOutput):
-            raise RuntimeError(f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}")
-        return io.BytesIO(await output.aread())
 
 
 async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.BytesIO:
@@ -139,9 +172,6 @@ async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.Byte
         io.BytesIO: The generated image as bytes
     """
     try:
-        if not settings.secrets.replicate_api_key:
-            raise ValueError("Missing Replicate API key in settings")
-
         # Construct prompt from agent details
         prompt = (
             "Create a visually engaging app store thumbnail for the AI agent "
