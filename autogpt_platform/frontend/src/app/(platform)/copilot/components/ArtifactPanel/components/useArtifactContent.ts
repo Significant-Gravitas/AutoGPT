@@ -119,7 +119,7 @@ async function fetchArtifactResponse(url: string): Promise<Response> {
   throw new Error("Failed to fetch artifact");
 }
 
-async function readArtifactText(response: Response): Promise<string> {
+export async function readArtifactText(response: Response): Promise<string> {
   if (typeof response.arrayBuffer === "function") {
     return decodeArtifactText(await response.arrayBuffer());
   }

@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ArtifactRef } from "../../../../store";
+import type { ArtifactClassification } from "../../helpers";
 import { decodeArtifactText } from "../decodeArtifactText";
+import { clearContentCache, useArtifactContent } from "../useArtifactContent";
 
 function fromHex(hex: string): ArrayBuffer {
   const pairs = hex.match(/../g) ?? [];
@@ -57,5 +61,32 @@ describe("decodeArtifactText", () => {
     const decoded = decodeArtifactText(new Uint8Array(bytes).buffer);
     expect(decoded).toBe(text);
     expect(decoded).not.toContain("\ufffd");
+  });
+});
+
+describe("useArtifactContent", () => {
+  afterEach(() => {
+    clearContentCache();
+    vi.unstubAllGlobals();
+  });
+
+  it("previews a Windows-1252 CSV with its accents, not U+FFFD", async () => {
+    // "Zoë,€21.50" in Windows-1252
+    const body = fromHex("5a6feb2c8032312e3530");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+    const artifact = {
+      id: "cp1252-csv",
+      title: "export.csv",
+      mimeType: "text/csv",
+      sourceUrl: "/api/proxy/api/workspace/files/cp1252-csv/download",
+      origin: "agent",
+    } as ArtifactRef;
+    const classification = { type: "csv" } as ArtifactClassification;
+
+    const { result } = renderHook(() =>
+      useArtifactContent(artifact, classification),
+    );
+
+    await waitFor(() => expect(result.current.content).toBe("Zoë,€21.50"));
   });
 });

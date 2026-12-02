@@ -28,10 +28,6 @@ export function decodeArtifactText(buffer: ArrayBuffer): string {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    try {
-      return new TextDecoder("windows-1252").decode(bytes);
-    } catch {
-      return new TextDecoder("utf-8").decode(bytes);
-    }
+    return new TextDecoder("windows-1252").decode(bytes);
   }
 }
