@@ -31,7 +31,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -417,6 +417,11 @@ class Tray:
         self._first_start = first_start
         # The question a dialog is showing, for a check without a mouse.
         self._asking: Asked | None = None
+        # How many dialogs of the program's are up, the first start's
+        # counted from the start that will show it (_a_dialog): while there
+        # is one, no version is put in place unasked.
+        self._dialogs_up = 0
+        self._counting = threading.Lock()
         # Handed over to the updater: nothing more is started or drawn.
         self._leaving = False
         # The daemon's state folder, and the tray program's own.
@@ -459,7 +464,18 @@ class Tray:
             # The first start's dialog says whether the program now starts
             # at login. In a thread of its own, and not as something under
             # way: the menu is there to be used while the dialog stands.
-            threading.Thread(target=self._welcome, name="first-start", daemon=True).start()
+            #
+            # Counted as up from here, though it waits a moment for the
+            # daemon's first word: a version that was fetched meanwhile
+            # would go in between that word and the dialog, and the program
+            # that the updater starts is at no first start.
+            welcome = threading.Thread(target=self._welcome, name="first-start", daemon=True)
+            self._count_dialogs(1)
+            try:
+                welcome.start()
+            except BaseException:
+                self._count_dialogs(-1)
+                raise
         else:
             # Said once the daemon is starting: a dialog waits for its button.
             self._tell(not_at_login)
@@ -483,6 +499,34 @@ class Tray:
                 self.choose(Action.SIGN_IN)
         except Exception:
             logger.exception("The first start's dialog could not be shown")
+        finally:
+            # Counted since the start (_start).
+            self._count_dialogs(-1)
+
+    def _count_dialogs(self, change: int) -> None:
+        with self._counting:
+            self._dialogs_up += change
+
+    @contextlib.contextmanager
+    def _a_dialog(self) -> Iterator[None]:
+        """For as long as a dialog of the program's is up: a person is at
+        this computer, and the program does not end under their hands for
+        a version it would put in place unasked (model.by_itself). Every
+        dialog the program shows once it runs is shown inside this, or is
+        counted as the first start's is."""
+        self._count_dialogs(1)
+        try:
+            yield
+        finally:
+            self._count_dialogs(-1)
+
+    def _confirm(self, title: str, text: str) -> bool:
+        with self._a_dialog():
+            return self.shell.confirm(title, text)
+
+    def _show(self, text: str) -> None:
+        with self._a_dialog():
+            self.shell.tell(model.NAME, text)
 
     def _wait(self, holds: Callable[[], bool]) -> bool:
         """Wait for `holds`, for FIRST_WORD_SECONDS at most, and say
@@ -560,6 +604,7 @@ class Tray:
             doing=self._doing,
             update=ready.version if updates is not None and (ready := updates.ready) else None,
             computer_use_required=self._computer_use_required,
+            dialog_up=self._dialogs_up > 0,
         )
 
     def tick(self) -> None:
@@ -642,7 +687,7 @@ class Tray:
                 elif not model.idle(facts):
                     # A chat's work would be cut off: a person says so first.
                     question = (model.UPDATE_TITLE, model.UPDATE_TEXT)
-            if question is not None and not self.shell.confirm(*question):
+            if question is not None and not self._confirm(*question):
                 return
             if self._doing is not None:
                 # Something else was chosen while the question stood.
@@ -697,8 +742,8 @@ class Tray:
         """As `autogpt-shim auth` does it: the browser opens on the
         platform's sign-in page, and the command waits for its answer."""
         failed = self._command("auth") != 0
-        if failed and not self._ended:
-            self.shell.tell(model.NAME, SIGN_IN_FAILED)
+        if failed:
+            self._tell(SIGN_IN_FAILED)
         if not failed:
             self._signed_out = False
             self.keeper.start()
@@ -708,7 +753,7 @@ class Tray:
         if self._command("revoke") == 0:
             self._signed_out = True
         elif not self._ended:
-            self.shell.tell(model.NAME, SIGN_OUT_FAILED)
+            self._show(SIGN_OUT_FAILED)
             self.keeper.start()
 
     def _pause(self) -> None:
@@ -736,7 +781,7 @@ class Tray:
             # Said once the daemon runs as chosen, and not before: turned
             # off, computer use must be off now, whatever was kept, and a
             # dialog waits for its button.
-            self.shell.tell(model.NAME, SETTING_NOT_SAVED)
+            self._show(SETTING_NOT_SAVED)
 
     def _update(self, stops_other: bool = False) -> None:
         """Put the version that is ready in place, as a person chose in the
@@ -866,7 +911,7 @@ class Tray:
 
     def _tell(self, text: str | None) -> None:
         if text is not None and not self._ended:
-            self.shell.tell(model.NAME, text)
+            self._show(text)
 
     def _switch_start_at_login(self) -> None:
         if self.shell.start_at_login():

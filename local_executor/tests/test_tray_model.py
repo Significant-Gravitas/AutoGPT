@@ -650,6 +650,34 @@ def test_an_update_is_never_the_apps_own_to_start_while_a_daemon_it_didnt_start_
     assert by_itself(facts) is unasked, why
 
 
+@pytest.mark.parametrize(
+    ("facts", "why"),
+    [
+        (
+            _facts(_state(STOPPED, why="signed_out"), keeping=False, signed_in=False),
+            "not signed in yet: no daemon runs, and nothing else would hold it",
+        ),
+        (_facts(None, keeping=False), "no daemon has said anything"),
+        (_facts(_state(PAUSED), paused=True), "its own daemon, paused"),
+        (_facts(_state(CONNECTED)), "its own daemon, connected, with nothing using it"),
+    ],
+)
+def test_nothing_goes_in_by_itself_while_a_dialog_of_the_programs_is_up(
+    facts: Facts, why: str
+) -> None:
+    """A person is at it. The program would end under their hands, and the
+    first start's dialog, with its Sign in, would not come again."""
+    assert by_itself(facts) is True, why
+
+    with_a_dialog = Facts(**{**facts.__dict__, "dialog_up": True})
+
+    assert by_itself(with_a_dialog) is False, why
+    # What a person chooses in the menu is not asked about for it: nothing
+    # is using the computer, and the question's words say that a chat is.
+    assert idle(with_a_dialog) is idle(facts) is True
+    assert view(with_a_dialog) == view(facts)
+
+
 # ── The first start after Setup ──────────────────────────────────────────────
 
 

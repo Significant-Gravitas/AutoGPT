@@ -107,6 +107,9 @@ class Facts:
     # A newer version that is fetched and waits to be put in place, where
     # the app keeps itself up to date (updates.py): its number.
     update: str | None = None
+    # A dialog of the program's is up, or the first start's is about to be:
+    # a person is at this computer, reading it or about to.
+    dialog_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -163,8 +166,17 @@ def by_itself(facts: Facts) -> bool:
 
     Not while the program's own daemon is kept and has no word that
     stands: one that is still starting, or between two runs, is not there
-    to be asked yet."""
+    to be asked yet.
+
+    And not while a dialog of the program's is up, whichever it is. A
+    person is at it, and the program would end under their hands, with
+    the dialog: the first start's, with its Sign in, would not come again,
+    since a first start is one only once. With no sign-in yet no daemon
+    runs, so nothing else would hold the version back. (An update a person
+    chooses in the menu is theirs to choose, dialog or not.)"""
     state = facts.state
+    if facts.dialog_up:
+        return False
     if facts.keeping and not (state is not None and state.live):
         return False
     return not other_connection(facts) and idle(facts)

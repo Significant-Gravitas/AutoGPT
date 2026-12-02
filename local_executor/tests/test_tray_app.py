@@ -5,6 +5,7 @@ account."""
 
 from __future__ import annotations
 
+import inspect
 import itertools
 import json
 import os
@@ -194,6 +195,9 @@ class _Shell:
         self.presses: str | None = None
         self.held = threading.Event()
         self.held.set()
+        # And the plain dialogs, a question or a word, while this is set.
+        self.plain_held = threading.Event()
+        self.plain_held.set()
 
     def show(self, view: View) -> bool:
         self.shown.append(view)
@@ -201,10 +205,12 @@ class _Shell:
 
     def confirm(self, title: str, text: str) -> bool:
         self.asked.append((title, text))
+        self.plain_held.wait(30)
         return self.answer
 
     def tell(self, title: str, text: str) -> None:
         self.told.append((title, text))
+        self.plain_held.wait(30)
 
     def ask(self, asked: Asked) -> str | None:
         self.dialogs.append(asked)
@@ -1103,6 +1109,154 @@ def test_a_start_at_login_that_cant_be_set_is_not_claimed_and_stops_nothing(
     # One dialog, not two: a person who just opened Setup didn't ask for
     # start at login, and is not told that it couldn't be had.
     assert desk.shell.told == []
+
+
+def _ready_at_a_first_start(desk: _Desk) -> tuple[Any, Updates]:
+    """The program as Setup installed it, with a newer version fetched
+    already: Setup is from before the newest release."""
+    installed = _with_updates(desk)
+    keeps = desk.tray.updates
+    assert keeps is not None
+    return installed, keeps
+
+
+def _no_daemon_is_kept(desk: _Desk) -> None:
+    """Not signed in: the daemon ended for want of a sign-in, and none
+    runs. Nothing is using this computer."""
+    desk.programs.daemon(1).exit(77)
+    _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
+    desk.settled()
+
+
+def test_an_update_waits_while_the_first_starts_dialog_is_up(desk: _Desk) -> None:
+    """Somebody opened a Setup from before the newest release. Not signed
+    in, so no daemon runs and nothing is using the computer: the newer
+    version went in a moment after it was fetched, and the program ended
+    with the dialog open. The program the updater starts is at no first
+    start, so the dialog, with its Sign in, never came again."""
+    installed, keeps = _ready_at_a_first_start(desk)
+    desk.shell.held.clear()
+    desk.shell.presses = model.NOT_NOW
+
+    _first_start(desk, updates=keeps)
+    _no_daemon_is_kept(desk)
+
+    try:
+        for _second in range(3):
+            desk.tray.tick()
+            desk.settled()
+        assert installed.handed_over == [] and desk.shell.quits == 0
+        facts = desk.tray.facts()
+        assert facts.dialog_up and model.idle(facts) and not model.by_itself(facts)
+        assert desk.view().menu[1].label == "An update is ready: install now"
+    finally:
+        desk.shell.held.set()
+
+    # Answered, the version goes in as with nothing in the way.
+    _until(lambda: not desk.tray.facts().dialog_up, "the dialog closed")
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+    assert desk.shell.dialogs == [model.welcome(signed_in=False, starts_at_login=True)]
+
+
+def test_an_update_waits_from_a_first_start_on_until_its_dialog_was_answered(
+    desk: _Desk,
+) -> None:
+    """The dialog waits a moment for the daemon's first word, to say
+    whether this computer is signed in. A version that went in during
+    that moment took the first start with it just the same."""
+    installed, keeps = _ready_at_a_first_start(desk)
+    desk.shell.presses = model.NOT_NOW
+    desk.tray.end()
+    desk.tray = desk.again(first_start=True, updates=keeps)
+
+    desk.tray.begin()
+    # Ended, having said nothing yet.
+    _no_daemon_is_kept(desk)
+    for _second in range(3):
+        desk.tray.tick()
+        desk.settled()
+
+    assert desk.shell.dialogs == [], "the dialog is not up yet"
+    assert installed.handed_over == [] and desk.shell.quits == 0
+    assert model.idle(desk.tray.facts())
+
+    _no_sign_in(desk)
+    _until(lambda: desk.shell.dialogs, "the first start's dialog is up")
+    _until(lambda: not desk.tray.facts().dialog_up, "the dialog closed")
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+
+
+def test_an_update_waits_while_a_question_of_the_programs_is_up(desk: _Desk) -> None:
+    """Windows goes on ticking the program while its question stands, and
+    nothing is under way yet: the answer has not been given."""
+    installed, _keeps = _ready_at_a_first_start(desk)
+    _no_sign_in(desk)
+    desk.tray.begin()
+    _no_daemon_is_kept(desk)
+    desk.shell.plain_held.clear()
+    desk.shell.answer = False
+
+    asking = threading.Thread(target=desk.tray.choose, args=(Action.COMPUTER_USE,), daemon=True)
+    asking.start()
+    _until(lambda: desk.shell.asked, "the question is up")
+    try:
+        for _second in range(3):
+            desk.tray.tick()
+        assert desk.tray._doing is None
+        assert installed.handed_over == [] and desk.shell.quits == 0
+    finally:
+        desk.shell.plain_held.set()
+    asking.join(30)
+
+    desk.tray.tick()
+    _until(lambda: installed.handed_over, "the update went in")
+
+
+@pytest.mark.parametrize("dialog", ["the first start's", "a question", "a word"])
+def test_every_dialog_of_the_programs_counts_as_a_person_at_this_computer(
+    desk: _Desk, dialog: str
+) -> None:
+    """Whichever it is, for as long as it is up, and no longer."""
+    if dialog == "the first start's":
+        desk.shell.held.clear()
+        _first_start(desk)
+    else:
+        _signed_out(desk)
+        desk.shell.plain_held.clear()
+        desk.programs.status["auth"] = 1
+        chosen = Action.COMPUTER_USE if dialog == "a question" else Action.SIGN_IN
+        threading.Thread(target=desk.tray.choose, args=(chosen,), daemon=True).start()
+        shown = desk.shell.asked if dialog == "a question" else desk.shell.told
+        _until(lambda: shown, f"{dialog} is up")
+
+    assert desk.tray.facts().dialog_up is True
+
+    desk.shell.answer = False
+    desk.shell.held.set()
+    desk.shell.plain_held.set()
+    _until(lambda: not desk.tray.facts().dialog_up, "the dialog closed")
+    desk.settled()
+    assert desk.tray._dialogs_up == 0
+
+
+def test_each_kind_of_dialog_is_shown_in_one_place_which_counts_it() -> None:
+    """A dialog shown from anywhere else would be one the program can end
+    under: every kind goes through the one place that counts it."""
+    tray = inspect.getsource(Tray)
+
+    for kind in ("ask", "confirm", "tell"):
+        assert tray.count(f"self.shell.{kind}(") == 1, kind
+    for counted in ("_confirm", "_show"):
+        shown = tray[tray.index(f"    def {counted}(") :]
+        shown = shown[: shown.index("\n\n")]
+        assert "with self._a_dialog():\n            " in shown, counted
+    # The first start's is counted from the start that will show it.
+    start = tray[tray.index("    def _start(") : tray.index("    def _welcome(")]
+    assert start.index("self._count_dialogs(1)") < start.index("welcome.start()")
+    welcome = tray[tray.index("    def _welcome(") : tray.index("    def _count_dialogs(")]
+    assert "        finally:\n" in welcome and welcome.count("self._count_dialogs(-1)") == 1
 
 
 # ── Updates ──────────────────────────────────────────────────────────────────
