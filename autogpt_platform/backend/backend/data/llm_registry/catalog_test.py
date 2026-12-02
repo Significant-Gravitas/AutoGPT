@@ -155,15 +155,16 @@ def test_models_their_provider_shuts_down_are_switched_off(
 # 2026-12-01: Meta closed the Llama API public preview (api.llama.com) on
 # 2026-07-06, https://www.promptfoo.dev/docs/providers/llamaApi/; Groq's
 # https://console.groq.com/docs/deprecations dates its two Llama models'
-# shutdown 2026-08-16 for free and developer accounts. Each fallback is a
-# Llama 4 model on OpenRouter, billed at the cost OpenRouter reports.
+# shutdown 2026-08-16 for free and developer accounts. Each fallback is
+# Meta's current Muse Ember on OpenRouter, billed at the cost OpenRouter
+# reports.
 SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
-    "Llama-4-Maverick-17B-128E-Instruct-FP8": "meta-llama/llama-4-maverick",
-    "Llama-4-Scout-17B-16E-Instruct-FP8": "meta-llama/llama-4-scout",
-    "Llama-3.3-70B-Instruct": "meta-llama/llama-4-maverick",
-    "Llama-3.3-8B-Instruct": "meta-llama/llama-4-scout",
-    "llama-3.3-70b-versatile": "meta-llama/llama-4-maverick",
-    "llama-3.1-8b-instant": "meta-llama/llama-4-scout",
+    "Llama-4-Maverick-17B-128E-Instruct-FP8": "meta/muse-ember",
+    "Llama-4-Scout-17B-16E-Instruct-FP8": "meta/muse-ember",
+    "Llama-3.3-70B-Instruct": "meta/muse-ember",
+    "Llama-3.3-8B-Instruct": "meta/muse-ember",
+    "llama-3.3-70b-versatile": "meta/muse-ember",
+    "llama-3.1-8b-instant": "meta/muse-ember",
 }
 
 
