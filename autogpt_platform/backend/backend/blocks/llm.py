@@ -108,6 +108,13 @@ def strip_prompt_value_keys(values: dict[str, str]) -> dict[str, str]:
 # HTTP status codes for user-caused errors that should not be reported to Sentry.
 USER_ERROR_STATUS_CODES = (401, 403, 429)
 
+# Share of a model's context window a prompt never fills (8,160 tokens at
+# 272K). Our count is an estimate: tiktoken can drift from the provider's
+# tokenizer, and the provider adds framing per Responses item and formats
+# tool schemas its own way. Above OpenAI's 272K, that drift would bill a
+# call at the long-context rate while we charge the catalog rate.
+PROMPT_WINDOW_MARGIN = 0.03
+
 # Non-streaming calls emit no bytes until the completion is done, so this
 # budget has to span the entire generation, not time-to-first-byte.
 LLM_REQUEST_TIMEOUT_SECONDS: int = settings.config.llm_request_timeout_seconds
@@ -521,12 +528,13 @@ async def _llm_call(
     if tools:
         # Tool schemas are billed as input too.
         estimated_input_tokens += estimate_token_count_str(tools, model=llm_model.value)
-    if estimated_input_tokens >= context_window:
-        # Nothing is left for the reply. Some windows sit below the
-        # provider's own, where a longer prompt bills at a higher rate
-        # than the catalog's (OpenAI above 272K), so it is never sent.
+    prompt_limit = context_window - int(context_window * PROMPT_WINDOW_MARGIN)
+    if estimated_input_tokens >= prompt_limit:
+        # Some windows sit below the provider's own, where a longer prompt
+        # bills at a higher rate than the catalog's (OpenAI above 272K), so
+        # a prompt this close to the window is never sent.
         raise PromptOverWindowError(
-            llm_model.metadata.display_name, estimated_input_tokens, context_window
+            llm_model.metadata.display_name, estimated_input_tokens, prompt_limit
         )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output

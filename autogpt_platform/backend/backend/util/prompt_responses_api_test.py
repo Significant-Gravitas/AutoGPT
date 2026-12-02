@@ -50,6 +50,13 @@ FUNCTION_CALL_OUTPUT_ITEM = {
     "output": '{"results": ["result1", "result2", "result3"]}',
 }
 
+REASONING_ITEM = {
+    "type": "reasoning",
+    "id": "rs_abc",
+    "summary": [{"type": "summary_text", "text": "Searching for tutorials."}],
+    "encrypted_content": "gAAAAAB" + "x" * 3_993,
+}
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # _msg_tokens
@@ -117,6 +124,25 @@ class TestMsgTokensResponsesApi:
         output_tokens = len(enc.encode(FUNCTION_CALL_OUTPUT_ITEM["output"]))
         assert tokens >= output_tokens
 
+    def test_reasoning_item_counts_its_encrypted_blob_and_summary(self, enc):
+        """A replayed reasoning item is billed for the reasoning in its
+        encrypted blob, which tiktoken can't read: 4,000 chars count as
+        1,000 tokens, plus the summary and the item wrapper."""
+        summary_tokens = len(enc.encode("Searching for tutorials."))
+        assert _msg_tokens(REASONING_ITEM, enc) == 3 + 1_000 + summary_tokens
+
+    def test_reasoning_item_with_text_summary_and_content(self, enc):
+        msg = {
+            "type": "reasoning",
+            "summary": ["thinking"],
+            "content": [{"type": "reasoning_text", "text": "step one"}],
+        }
+        expected = 3 + len(enc.encode("thinking")) + len(enc.encode("step one"))
+        assert _msg_tokens(msg, enc) == expected
+
+    def test_reasoning_item_minimal_fields(self, enc):
+        assert _msg_tokens({"type": "reasoning", "content": None}, enc) == 3
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # _is_tool_message
@@ -167,6 +193,11 @@ class TestIsToolMessageResponsesApi:
     def test_function_call_output_detected(self):
         """type=function_call_output should be recognised as a tool message."""
         assert _is_tool_message(FUNCTION_CALL_OUTPUT_ITEM) is True
+
+    def test_reasoning_item_detected(self):
+        """A reasoning item must never be dropped: OpenAI refuses the
+        function_call that follows it when it is missing."""
+        assert _is_tool_message(REASONING_ITEM) is True
 
     def test_regular_user_message_not_tool(self):
         """Plain user message → not a tool message."""
@@ -601,3 +632,43 @@ class TestCompressContextResponsesApi:
         # conversation was short enough to keep them
         assert len(fc_items) >= 1, "function_call was deleted during compaction"
         assert len(fco_items) >= 1, "function_call_output was deleted during compaction"
+
+    @pytest.mark.asyncio
+    async def test_reasoning_items_survive_compaction_intact(self):
+        """Middle-out deletion and content normalisation must leave every
+        reasoning item as it came, since each one belongs to the
+        function_call after it."""
+        messages: list[dict] = [{"role": "system", "content": "You are helpful."}]
+        reasoning_items = []
+        for i in range(10):
+            messages.append({"role": "user", "content": f"Question {i} " * 200})
+            reasoning = {
+                "type": "reasoning",
+                "id": f"rs_{i}",
+                "summary": [{"type": "summary_text", "text": f"Plan {i}"}],
+                "content": [{"type": "reasoning_text", "text": f"Step {i}"}],
+                "encrypted_content": "gAAAAAB" + "x" * 400,
+            }
+            reasoning_items.append(reasoning)
+            messages += [
+                reasoning,
+                {
+                    "type": "function_call",
+                    "id": f"fc_{i}",
+                    "call_id": f"call_{i}",
+                    "name": "search_tool",
+                    "arguments": '{"q": "test"}',
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": f"call_{i}",
+                    "output": "result " * 50,
+                },
+            ]
+        messages.append({"role": "user", "content": "Thanks!"})
+
+        result = await compress_context(messages, target_tokens=2_500, client=None)
+
+        assert result.messages_dropped > 0
+        kept = [m for m in result.messages if m.get("type") == "reasoning"]
+        assert kept == reasoning_items

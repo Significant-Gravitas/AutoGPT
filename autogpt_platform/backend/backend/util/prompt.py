@@ -26,6 +26,15 @@ logger = logging.getLogger(__name__)
 MAIN_OBJECTIVE_PREFIX = "[Main Objective Prompt]: "
 _IMAGE_TOKEN_ESTIMATE = 4096
 
+# Characters of a Responses API reasoning item's ``encrypted_content`` per
+# token OpenAI bills when the item is sent back as input. The blob is an
+# opaque encrypted envelope, so tiktoken can't count it. Measured once on
+# gpt-5.6-luna (Dec 2026): 266 reasoning tokens came back as a 5,196-char
+# blob, about 19.5 chars per token, most of it a fixed envelope. Readable
+# text inside base64 runs above 5 chars per token, so 4 stays on the safe
+# side: it overcounts short items and should not undercount long ones.
+_REASONING_BLOB_CHARS_PER_TOKEN = 4
+
 # ---------------------------------------------------------------------------#
 #  INTERNAL UTILITIES                                                         #
 # ---------------------------------------------------------------------------#
@@ -67,6 +76,11 @@ def _msg_tokens(msg: dict, enc) -> int:
             + _tok_len(msg.get("call_id", ""), enc)
         )
 
+    # Responses API: a reasoning item an orchestrator loop sends back. OpenAI
+    # bills the reasoning inside the encrypted blob as input.
+    if msg.get("type") == "reasoning":
+        return WRAPPER + _reasoning_tokens(msg, enc)
+
     # Count content tokens
     content_tokens = _content_tokens(msg.get("content") or "", enc)
 
@@ -86,6 +100,17 @@ def _msg_tokens(msg: dict, enc) -> int:
                 )
 
     return WRAPPER + content_tokens + tool_call_tokens
+
+
+def _reasoning_tokens(msg: dict, enc) -> int:
+    blob = msg.get("encrypted_content") or ""
+    tokens = -(-len(blob) // _REASONING_BLOB_CHARS_PER_TOKEN)
+    for field in ("summary", "content"):
+        parts = msg.get(field) or []
+        for part in parts if isinstance(parts, list) else [parts]:
+            text = part.get("text", "") if isinstance(part, dict) else part
+            tokens += _tok_len(text, enc)
+    return tokens
 
 
 def _content_tokens(content: Any, enc) -> int:
@@ -115,8 +140,10 @@ def _content_tokens(content: Any, enc) -> int:
 
 def _is_tool_message(msg: dict) -> bool:
     """Check if a message contains tool calls or results that should be protected."""
-    # Responses API: standalone function_call / function_call_output items
-    if msg.get("type") in ("function_call", "function_call_output"):
+    # Responses API: standalone function_call / function_call_output items,
+    # and the reasoning item before a function_call (OpenAI refuses a
+    # function_call sent without the reasoning item that produced it).
+    if msg.get("type") in ("function_call", "function_call_output", "reasoning"):
         return True
 
     content = msg.get("content")
