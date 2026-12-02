@@ -38,6 +38,11 @@ folder it worked in (SIGNING_NOTE), their names alone:
 scripts/check_windows_setup.py reads it, to know which files of the
 package are still the build's byte for byte.
 
+A build for a release that would not be signed, where the job says that
+the repository is set up to sign (SIGNING_SET_UP), is not made: this
+script stops before it runs anything, and says where to start the run
+instead (unsigned_release).
+
 Windows only: Linux keeps the command, and macOS has no app yet.
 """
 
@@ -127,6 +132,15 @@ SIGNING = {
 # Where a run writes down which of those options it gave vpk, in the folder
 # it worked in: a list of their names, and never what a setting held.
 SIGNING_NOTE = "signing-options.json"
+# Whether the repository is set up to sign at all, as the job says it: the
+# word `true` where one of its signing variables is set, and nothing of what
+# any of them holds. Every build may be told this much. The settings
+# themselves go only to a build that may sign, and a build for a release
+# that is told `true` here and handed none of them must not be made.
+SIGNING_SET_UP = "AUTOGPT_SHIM_WINDOWS_SIGNING_SET_UP"
+# The repository's default branch, as the job names it: where a run by hand
+# is started to be handed the signing settings.
+DEFAULT_BRANCH = "AUTOGPT_SHIM_DEFAULT_BRANCH"
 
 
 def version_of_release(tag: str) -> str:
@@ -274,6 +288,47 @@ def signing_options(environ: dict[str, str] | None = None) -> list[str]:
     return options
 
 
+def unsigned_release(
+    release: str | None, signing: list[str], environ: dict[str, str] | None = None
+) -> str | None:
+    """Why this build is not to be made, or None for one that is: it is
+    for the platform release `release`, it was given nothing to sign with
+    (`signing`, from signing_options), and the job says that the
+    repository is set up to sign (SIGNING_SET_UP).
+
+    The build workflow hands the signing settings to a run that a
+    published release started, or that was started by hand on the default
+    branch, and to no other. A run started by hand on another branch, for
+    a release, is handed none: its Setup, package and feed would be
+    attached to the release unsigned, and once the feed is on a release
+    every later run keeps the three that are there
+    (scripts/attach_release_downloads.py). So it stops here, at the step
+    that would make them.
+
+    A build that is for no release is never signed, and one in a
+    repository with nothing set up to sign with is made unsigned, as
+    before."""
+    environ = dict(os.environ) if environ is None else environ
+    set_up = environ.get(SIGNING_SET_UP, "").strip().lower() == "true"
+    if release is None or signing or not set_up:
+        return None
+    branch = environ.get(DEFAULT_BRANCH, "").strip()
+    named = f"the default branch ({branch})" if branch else "the default branch"
+    return (
+        f"The Windows app for the release {release} would not be signed, and this "
+        "repository is set up to sign it.\n\n"
+        "The signing settings are handed only to a run that the release's publication "
+        f"started, or that was started by hand on {named}. This run was handed none. "
+        "Its Setup, package and feed would be attached to the release unsigned, and every "
+        "later run for that release keeps the three it finds there.\n\n"
+        f"Nothing was made. Start the run again on {named}:\n\n"
+        f"    gh workflow run local-executor-release.yml --ref {branch or '<default branch>'} "
+        f"-f tag={release}\n\n"
+        "(A run that was started there and still stops here has a signing variable that is "
+        "set and holds nothing but spaces.)"
+    )
+
+
 def note_signing(work: Path, signing: list[str]) -> None:
     """Write down, in `work`, which signing options vpk is given: the
     names in `signing` (signing_options), without what follows each."""
@@ -386,6 +441,11 @@ def main() -> None:
         if args.release is not None
         else version_of_no_release(args.build_number)
     )
+    signing = signing_options()
+    # Before anything is fetched, unpacked or run.
+    refused = unsigned_release(args.release, signing)
+    if refused is not None:
+        raise SystemExit(refused)
     work: Path = args.work.resolve()
     marker = work / ".autogpt-windows-setup"
     if work.exists():
@@ -399,7 +459,6 @@ def main() -> None:
     marker.write_text("scripts/pack_windows_setup.py made this folder.\n", encoding="utf-8")
 
     folder = unpack(args.archive.resolve(), work / "unpacked")
-    signing = signing_options()
     note_signing(work, signing)
     made = pack(fetch_vpk(work), folder, version, args.out.resolve(), signing)
     signed = f"signed as {', '.join(signing[::2])} says" if signing else "not signed"

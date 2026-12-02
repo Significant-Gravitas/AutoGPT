@@ -195,6 +195,14 @@ jobs:
       # and only in a build that may sign (SIGNS, above): any other runs a
       # pull request's code, which must not get to sign as this project.
       # No certificate is kept in the repository.
+      #
+      # Every build is told whether the repository is set up to sign at
+      # all: true or false, and nothing of what a variable holds. A build
+      # for a release that is told true and handed no settings (a run
+      # started by hand on a branch that is not the default one) stops
+      # here and says where to start it instead. Its unsigned Setup,
+      # package and feed would otherwise be attached to the release, and
+      # kept there by every later run.
       - name: Make the Windows Setup
         if: runner.os == 'Windows'
         env:
@@ -204,6 +212,8 @@ jobs:
           AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS || '' }}
           AUTOGPT_SHIM_WINDOWS_SIGN_TEMPLATE: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE || '' }}
           AUTOGPT_SHIM_WINDOWS_TRUSTED_SIGNING_FILE: ${{ env.SIGNS == 'true' && vars.LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE || '' }}
+          AUTOGPT_SHIM_WINDOWS_SIGNING_SET_UP: ${{ vars.LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS != '' || vars.LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE != '' || vars.LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE != '' }}
+          AUTOGPT_SHIM_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           made_for=(--build-number "$BUILD_NUMBER")
           if [ -n "$RELEASE" ]; then
@@ -218,14 +228,18 @@ jobs:
       #
       # It is given none of the signing settings. Whether the step above
       # was told to sign it reads from the folder that step worked in, and
-      # then holds the files the packer signs to a valid signature, where
-      # otherwise it holds them to the build's bytes.
+      # then holds the files the packer signed to a valid signature by the
+      # signer of Setup, where otherwise it holds them to the build's
+      # bytes. Where the repository names the signer to expect, by the
+      # thumbprint of its certificate (a plain value, which anyone can read
+      # off a signed file), Setup and those files are held to that one.
       - name: Install, update and remove the app with Setup (Windows)
         if: runner.os == 'Windows'
         env:
           ARCHIVE: ${{ steps.archive.outputs.path }}
           RELEASE: ${{ inputs.release }}
           BUILD_NUMBER: ${{ github.run_number }}
+          AUTOGPT_SHIM_WINDOWS_SIGNER_THUMBPRINT: ${{ vars.LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT }}
         run: |
           made_for=(--build-number "$BUILD_NUMBER" --keep-next dist/try-an-update)
           if [ -n "$RELEASE" ]; then

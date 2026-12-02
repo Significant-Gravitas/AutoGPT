@@ -1805,22 +1805,28 @@ def _a_run(event: str, *, ref: str = "refs/heads/master", release: str = "") -> 
     }
 
 
-def _handed_to_the_build(run: dict[str, object]) -> dict[str, object]:
-    """The signing settings the step that makes Setup is handed in `run`,
-    by the workflow's own expressions."""
+def _the_steps_environment(run: dict[str, object], names: list[str]) -> dict[str, object]:
+    """What the step that makes Setup is handed under each of `names` in
+    `run`, by the workflow's own expressions."""
     standalone = _workflow(STANDALONE)
     build = _job(standalone, "build")
     (signs,) = re.findall(r"^      SIGNS: \$\{\{ (.+) \}\}$", build, re.MULTILINE)
     # A job's `env` is text by the time a step reads it.
     said = _Expression._text(_Expression.value(signs, run))
     step = dict(run, env={"SIGNS": said})
+    made = standalone[standalone.index("      - name: Make the Windows Setup\n") :]
+    made = made[: made.index("\n\n")]
     handed = {}
-    for setting in _pack_script().SIGNING:
-        (expression,) = re.findall(
-            rf"^\s+{setting}: \$\{{\{{ (.+) \}}\}}$", standalone, re.MULTILINE
-        )
-        handed[setting] = _Expression.value(expression, step)
+    for name in names:
+        (expression,) = re.findall(rf"^\s+{name}: \$\{{\{{ (.+) \}}\}}$", made, re.MULTILINE)
+        handed[name] = _Expression.value(expression, step)
     return handed
+
+
+def _handed_to_the_build(run: dict[str, object]) -> dict[str, object]:
+    """The signing settings the step that makes Setup is handed in `run`,
+    by the workflow's own expressions."""
+    return _the_steps_environment(run, list(_pack_script().SIGNING))
 
 
 _A_RELEASE = "autogpt-platform-beta-v0.12.1"
@@ -1900,21 +1906,153 @@ def test_the_signing_settings_are_variables_and_reach_one_step() -> None:
     standalone = _workflow(STANDALONE)
     pack = _pack_script()
 
-    assert standalone.count("vars.") == len(pack.SIGNING)
     assert "secrets." not in standalone
     for setting in pack.SIGNING:
         assert standalone.count(f"{setting}:") == 1
     made = standalone[standalone.index("      - name: Make the Windows Setup\n") :]
     made = made[: made.index("\n\n")]
     assert all(f"{setting}:" in made for setting in pack.SIGNING)
-    # The step that proves Setup packs later versions of its own, unsigned.
+    # What a signing variable holds is read in one place each: where it is
+    # handed over, to a build that may sign. Anywhere else it is only asked
+    # whether it is set (the next test), and that in the same step.
+    variables = [
+        f"LOCAL_EXECUTOR{setting.removeprefix('AUTOGPT_SHIM')}" for setting in pack.SIGNING
+    ]
+    for setting, variable in zip(pack.SIGNING, variables):
+        assert (
+            f"          {setting}: ${{{{ env.SIGNS == 'true' && vars.{variable} || '' }}}}\n"
+            in made
+        )
+        assert standalone.count(f"vars.{variable}") == made.count(f"vars.{variable}") == 2
+        assert made.count(f"vars.{variable} != ''") == 1
+    # The step that proves Setup packs later versions of its own, unsigned:
+    # it is handed none of that, and not whether signing is set up. The one
+    # variable it reads names the signer to expect, which is no secret and
+    # signs nothing.
     proves = standalone[standalone.index("Install, update and remove the app with Setup") :]
     proves = proves[: proves.index("\n\n")]
-    assert "SIGN" not in proves
+    assert not [setting for setting in (*pack.SIGNING, pack.SIGNING_SET_UP) if setting in proves]
+    assert not [variable for variable in variables if variable in proves]
+    assert re.findall(r"vars\.(\w+)", proves) == ["LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT"]
+    assert standalone.count("vars.") == 2 * len(pack.SIGNING) + 1
     # Neither workflow that calls this one passes anything but the release.
     for caller in (CI, RELEASE):
         called = _workflow(caller)
         assert "SIGN" not in called and "vars." not in called
+
+
+def _told_to_the_build(run: dict[str, object]) -> dict[str, str]:
+    """What the step that makes Setup is told in `run` besides the signing
+    settings: whether signing is set up, and the default branch's name. As
+    text, which is what a step's environment holds."""
+    pack = _pack_script()
+    told = _the_steps_environment(run, [pack.SIGNING_SET_UP, pack.DEFAULT_BRANCH])
+    return {name: _Expression._text(value) for name, value in told.items()}
+
+
+@pytest.mark.parametrize(
+    ("variables", "set_up"),
+    [
+        ({}, "false"),
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS": ""}, "false"),
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGN_PARAMS": "/a /fd SHA256"}, "true"),
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGN_TEMPLATE": "sign {{file}}"}, "true"),
+        ({"LOCAL_EXECUTOR_WINDOWS_TRUSTED_SIGNING_FILE": "metadata.json"}, "true"),
+        # Not a signing setting: it names who is expected to have signed.
+        ({"LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT": "A1" * 20}, "false"),
+    ],
+)
+def test_every_build_is_told_whether_signing_is_set_up_and_never_how(
+    variables: dict[str, str], set_up: str
+) -> None:
+    """True or false, whichever kind of run it is: a pull request's build
+    is told as much as a release's, and from that word alone nothing can
+    be signed."""
+    pack = _pack_script()
+    for event, ref, release in (
+        ("release", f"refs/tags/{_A_RELEASE}", _A_RELEASE),
+        ("workflow_dispatch", "refs/heads/dev", _A_RELEASE),
+        ("pull_request", "refs/pull/17659/merge", ""),
+    ):
+        run = _a_run(event, ref=ref, release=release)
+        run["vars"] = variables
+
+        told = _told_to_the_build(run)
+
+        assert told == {pack.SIGNING_SET_UP: set_up, pack.DEFAULT_BRANCH: "master"}, event
+        assert not [held for held in variables.values() if held and held in told.values()]
+
+
+@pytest.mark.parametrize(
+    ("run", "made", "why"),
+    [
+        (_a_run("release", ref=f"refs/tags/{_A_RELEASE}", release=_A_RELEASE), True, "a release"),
+        (
+            _a_run("workflow_dispatch", release=_A_RELEASE),
+            True,
+            "started by hand on the default branch, for a release that exists",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/heads/dev", release=_A_RELEASE),
+            False,
+            "started by hand on dev, as the runbook's recovery once said to",
+        ),
+        (
+            _a_run("workflow_dispatch", ref="refs/heads/a-fix", release=_A_RELEASE),
+            False,
+            "started by hand on a branch with a fix",
+        ),
+        (
+            _a_run("pull_request", ref="refs/pull/17659/merge", release=_A_RELEASE),
+            False,
+            "a pull request that changed its caller to pass a release",
+        ),
+        (_a_run("pull_request", ref="refs/pull/17659/merge"), True, "a pull request"),
+        (_a_run("push", ref="refs/heads/dev"), True, "a push to a branch"),
+        (_a_run("workflow_dispatch", ref="refs/heads/dev"), True, "CI started by hand"),
+    ],
+)
+def test_a_build_for_a_release_that_is_handed_no_signing_settings_stops_at_the_pack_step(
+    run: dict[str, object], made: bool, why: str
+) -> None:
+    """With the repository set up to sign. The step's environment is worked
+    out from the workflow's own expressions for each kind of run, and the
+    pack script is asked what it does with it: a build that would attach
+    an unsigned Setup, package and feed to a release is not made, and is
+    told to start on the default branch."""
+    pack = _pack_script()
+    environ = {
+        name: _Expression._text(value)
+        for name, value in {**_handed_to_the_build(run), **_told_to_the_build(run)}.items()
+    }
+    inputs = run["inputs"]
+    assert isinstance(inputs, dict)
+    release = inputs["release"] or None
+
+    refused = pack.unsigned_release(release, pack.signing_options(environ), environ)
+
+    assert (refused is None) is made, why
+    if refused is not None:
+        assert f"--ref master -f tag={release}" in refused
+    # The step runs the script, which asks before it does anything else.
+    script = (ROOT / "scripts" / "pack_windows_setup.py").read_text(encoding="utf-8")
+    main = script[script.index("def main() -> None:") :]
+    asks = main.index("    refused = unsigned_release(args.release, signing)\n")
+    assert asks < main.index("shutil.rmtree(work)") < main.index("fetch_vpk(work)")
+    assert "        raise SystemExit(refused)\n" in main[asks:]
+
+
+def test_with_nothing_set_up_to_sign_with_a_run_by_hand_on_any_branch_is_built() -> None:
+    """As every build is so far: unsigned, and attached."""
+    pack = _pack_script()
+    run = _a_run("workflow_dispatch", ref="refs/heads/dev", release=_A_RELEASE)
+    run["vars"] = {}
+    environ = {
+        name: _Expression._text(value)
+        for name, value in {**_handed_to_the_build(run), **_told_to_the_build(run)}.items()
+    }
+
+    assert pack.unsigned_release(_A_RELEASE, pack.signing_options(environ), environ) is None
 
 
 def test_the_expressions_are_read_as_github_reads_them() -> None:

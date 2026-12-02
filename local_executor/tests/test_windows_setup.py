@@ -416,6 +416,107 @@ def test_the_run_that_makes_setup_notes_what_it_gave_the_packer(
         assert command[command.index("--signParams") + 1] == setting
 
 
+_NOT_SIGNED = {"AUTOGPT_SHIM_WINDOWS_SIGNING_SET_UP": "true"}
+_RELEASE = "autogpt-platform-beta-v0.12.1"
+
+
+@pytest.mark.parametrize(
+    ("release", "signing", "environ", "made"),
+    [
+        (_RELEASE, [], _NOT_SIGNED, False),
+        (_RELEASE, [], {"AUTOGPT_SHIM_WINDOWS_SIGNING_SET_UP": " True\n"}, False),
+        # Handed what it signs with: a release's own run, or one by hand on
+        # the default branch.
+        (_RELEASE, ["--signParams", "/a /fd SHA256"], _NOT_SIGNED, True),
+        # Nothing set up to sign with: unsigned, as every build is so far.
+        (_RELEASE, [], {"AUTOGPT_SHIM_WINDOWS_SIGNING_SET_UP": "false"}, True),
+        (_RELEASE, [], {"AUTOGPT_SHIM_WINDOWS_SIGNING_SET_UP": ""}, True),
+        (_RELEASE, [], {}, True),
+        # For no release: a pull request's build is never signed.
+        (None, [], _NOT_SIGNED, True),
+    ],
+)
+def test_a_release_that_would_go_out_unsigned_from_a_repository_that_signs_is_not_built(
+    pack: ModuleType,
+    release: str | None,
+    signing: list[str],
+    environ: dict[str, str],
+    made: bool,
+) -> None:
+    """A run by hand on a branch that is not the default one is handed no
+    signing settings. Its unsigned Setup, package and feed were attached
+    to the release all the same, and every later run kept them."""
+    refused = pack.unsigned_release(release, signing, environ)
+
+    assert (refused is None) is made
+    if refused is not None:
+        assert refused.startswith(
+            f"The Windows app for the release {_RELEASE} would not be signed, and this "
+            "repository is set up to sign it."
+        )
+        assert "Start the run again on the default branch:" in refused
+        assert f"--ref <default branch> -f tag={_RELEASE}" in refused
+
+
+def test_the_refusal_names_the_default_branch_and_the_command_to_run(pack: ModuleType) -> None:
+    environ = {**_NOT_SIGNED, "AUTOGPT_SHIM_DEFAULT_BRANCH": "master"}
+
+    refused = pack.unsigned_release(_RELEASE, [], environ)
+
+    assert refused is not None
+    assert "or that was started by hand on the default branch (master)." in refused
+    assert (
+        "    gh workflow run local-executor-release.yml --ref master " f"-f tag={_RELEASE}\n"
+    ) in refused
+    assert "Nothing was made." in refused
+    # In the words of a build's log: what happened, and what to do.
+    assert not {"vulnerab", "attack", "exploit"} & set(re.findall(r"[a-z]+", refused.lower()))
+
+
+def test_the_run_stops_before_it_fetches_unpacks_or_runs_anything(
+    pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the step that would make the three files, and with none of them
+    made: the job fails there, and nothing is attached."""
+    archive = tmp_path / "autogpt-shim-windows-x86_64.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for program in ("autogpt-tray.exe", "autogpt-shim.exe"):
+            bundle.writestr(f"autogpt-shim/{program}", program)
+    made = _Made([pack.SETUP, pack.package_name("0.12.1"), pack.FEED])
+    fetched: list[Path] = []
+    monkeypatch.setattr(pack, "run", made)
+    monkeypatch.setattr(pack, "dotnet_environment", lambda: ("dotnet", {}))
+    monkeypatch.setattr(pack, "fetch_vpk", lambda work: fetched.append(work) or work / "vpk.exe")
+    for name in pack.SIGNING:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setenv(pack.SIGNING_SET_UP, "true")
+    monkeypatch.setenv(pack.DEFAULT_BRANCH, "master")
+    work, out = tmp_path / "work", tmp_path / "out"
+    arguments = ["pack_windows_setup.py", str(archive), "--out", str(out), "--work", str(work)]
+    monkeypatch.setattr(sys, "argv", [*arguments, "--release", _RELEASE])
+
+    with pytest.raises(SystemExit) as stopped:
+        pack.main()
+
+    assert str(stopped.value).startswith(f"The Windows app for the release {_RELEASE} would not")
+    assert "--ref master" in str(stopped.value)
+    assert made.ran == [] and fetched == []
+    assert not work.exists() and not out.exists()
+
+    # The same run, handed what it signs with, is made and signed.
+    monkeypatch.setenv("AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS", "/a /fd SHA256")
+    pack.main()
+    assert "--signParams" in made.ran[0] and pack.signing_noted(work) == ["--signParams"]
+    # And one for no release is made unsigned, whatever is set up.
+    for_none = _Made([pack.SETUP, pack.package_name("0.0.1-dev.0"), pack.FEED])
+    monkeypatch.setattr(pack, "run", for_none)
+    monkeypatch.delenv("AUTOGPT_SHIM_WINDOWS_SIGN_PARAMS")
+    monkeypatch.setattr(sys, "argv", [*arguments[:3], str(tmp_path / "out-2"), *arguments[4:]])
+    pack.main()
+    assert "--signParams" not in for_none.ran[0] and pack.signing_noted(work) == []
+
+
 def test_pack_signs_as_it_is_told_whatever_the_settings_say(
     pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -844,6 +945,26 @@ def test_a_signer_to_expect_that_is_no_thumbprint_stops_the_check(
     assert "is not a certificate's thumbprint: 40 hex digits" in str(stopped.value)
     assert check.SIGNER == "AUTOGPT_SHIM_WINDOWS_SIGNER_THUMBPRINT" in str(stopped.value)
     assert given not in str(stopped.value)
+
+
+def test_the_check_is_given_the_signer_to_expect_by_its_own_setting() -> None:
+    """A setting of the check's, which is none of the signing settings: by
+    the script's own lines, which run on Windows, and the workflow's."""
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+
+    assert "    signer = signer_to_expect(os.environ.get(SIGNER))\n" in script
+    assert "setup, app, build, package, signing, scratch, version, target, at_login, signer\n" in (
+        script
+    )
+    workflow = ROOT.parent / ".github" / "workflows" / "local-executor-standalone.yml"
+    if workflow.is_file():
+        text = workflow.read_text(encoding="utf-8")
+        proves = text[text.index("Install, update and remove the app with Setup") :]
+        proves = proves[: proves.index("\n\n")]
+        assert (
+            "          AUTOGPT_SHIM_WINDOWS_SIGNER_THUMBPRINT: "
+            "${{ vars.LOCAL_EXECUTOR_WINDOWS_SIGNER_THUMBPRINT }}\n"
+        ) in proves
 
 
 def _a_program_left_unsigned(packed: _Packed) -> str:
