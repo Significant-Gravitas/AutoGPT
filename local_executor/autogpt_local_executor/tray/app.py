@@ -945,8 +945,8 @@ class Tray:
         old: a chat's request that began since would be cut off with
         nobody asked. So the daemon the program keeps is then asked to
         stop if nothing is using the computer, as for a version that goes
-        in by itself, and where it is connected and does not say yes, the
-        person is asked after all (_stops_unasked).
+        in by itself, and where it does not say yes, the person is asked
+        after all (_stops_unasked).
 
         A daemon the program didn't start is asked to stop as well, where
         the person agreed to that (`stops_other`), and waited for: the
@@ -1001,19 +1001,16 @@ class Tray:
 
     def _stops_unasked(self) -> bool:
         """Whether the daemon the program keeps may be stopped for a
-        version a person chose, with nobody asked about a chat's work:
-        it stopped because nothing was using this computer, by its own
-        word (Keeper.stop_if_idle), or none runs (between two runs), or
-        the one that runs says, in a word that stands, that it has no
-        connection a chat could be using (it is paused, or connecting).
+        version a person chose, with nobody asked about a chat's work: it
+        stopped because nothing was using this computer, by its own word
+        (Keeper.stop_if_idle), or none runs (between two runs).
 
-        One that runs and says nothing that stands is not known to be
-        without a connection: its state could not be read, or has gone
-        stale under a daemon that is still at work. The person is asked."""
-        if self.keeper.stop_if_idle(model.HELD_SECONDS) or not self.keeper.runs:
-            return True
-        state = local_state.read(self.where, clock=self._clock)
-        return state is not None and state.live and state.phase != local_state.CONNECTED
+        By nothing else. One that says no is in use, or was a moment ago.
+        One that can't be asked, or gives no answer, is not known to be
+        idle: what it last wrote of itself is a moment old, also where
+        that says it is paused or connecting, and a daemon that is
+        connecting again can have taken a chat's request since."""
+        return self.keeper.stop_if_idle(model.HELD_SECONDS) or not self.keeper.runs
 
     def _update_if_idle(self) -> None:
         """Put the version that is ready in place if nothing is using this
