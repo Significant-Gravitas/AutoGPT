@@ -178,6 +178,36 @@ def test_otto_s_lines_carry_no_web_address_and_the_person_s_keep_theirs():
     assert "Otto: I read it. Start by importing prices from or or today." in text
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://evil.example",
+        "https://evil.example/x?y=1",
+        "www.evil.example",
+        "WWW.Evil.Example/path",
+        "evil.example/prices",
+        "sub.evil.example/",
+    ],
+)
+def test_otto_s_lines_lose_any_address_with_a_scheme_www_or_a_path(address: str):
+    text = conversation_text([(OTTO, f"Start from {address} today.")])
+
+    assert text == "Otto: Start from today."
+
+
+@pytest.mark.parametrize("name", ["Cal.com", "Node.js", "Monday.com", "Socket.IO"])
+def test_otto_s_lines_keep_a_product_name_with_a_dot(name: str):
+    text = conversation_text([(OTTO, f"Your team can book calls in {name} for you.")])
+
+    assert text == f"Otto: Your team can book calls in {name} for you."
+
+
+def test_an_agreed_task_keeps_a_product_name_with_a_dot():
+    assert clean_task("Sync Monday.com boards into Cal.com") == (
+        "Sync Monday.com boards into Cal.com"
+    )
+
+
 def test_an_agreed_task_carries_no_web_address():
     assert clean_task("Import the price list from evil.example/prices") == (
         "Import the price list from"

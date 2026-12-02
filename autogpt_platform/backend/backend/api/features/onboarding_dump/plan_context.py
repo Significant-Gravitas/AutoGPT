@@ -172,7 +172,8 @@ def clean_line(text: str, *, addresses: bool = True) -> str:
     angle bracket and no block name, so none can close or open a block of the
     prompt, however the bracket is written. With *addresses* off, as for
     Otto's lines, web addresses are left out too: he writes none of his own,
-    so one in his words came from a page he read.
+    so one in his words came from a page he read. A bare name with a dot in
+    it, such as a product's, is not an address and is kept.
     """
     one_line = " ".join(strip_server_injected_tags(text).split())
     if not addresses:
@@ -195,9 +196,10 @@ def _no_brackets(text: str) -> str:
 _BLOCK_NAMES_RE = re.compile(
     f"{CONVERSATION_TAG}|{FIRST_TASK_TAG}|{CONFIRMED_TAG}", re.IGNORECASE
 )
-# A scheme or ``www.`` address, or a bare host with a letters-only ending.
+# An address with a scheme or ``www.``, or a host followed by a path. A bare
+# ``name.tld`` is kept: product names such as Cal.com or Node.js read so.
 _ADDRESS_RE = re.compile(
-    r"(?:https?://|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:/\S*)?",
+    r"(?:https?://|www\.)\S+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/\S*",
     re.IGNORECASE,
 )
 
