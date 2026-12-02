@@ -110,6 +110,7 @@ def test_checking_many_headers_stays_linear():
     # land inside the check and take over a second, depending on which tests
     # ran before; it isn't the check's own time.
     gc.collect()
+    was_enabled = gc.isenabled()
     gc.disable()
     try:
         started = time.thread_time()
@@ -117,7 +118,8 @@ def test_checking_many_headers_stays_linear():
         # CPU time on this thread, so a runner that pauses the test doesn't count.
         elapsed = time.thread_time() - started
     finally:
-        gc.enable()
+        if was_enabled:
+            gc.enable()
 
     assert elapsed < 1
     assert len(submitted.headers) == 20_000
