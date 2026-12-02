@@ -720,6 +720,13 @@ def console_windows(user32: Any = None) -> dict[int, str]:
     return found
 
 
+# How often a watch of the desktop looks, in seconds: many times a second,
+# since a window a program shows for a moment is gone again by a look that
+# comes a fifth of a second later. For the watch here and the Setup check's
+# (scripts/check_windows_setup.py, Watch).
+LOOK_EVERY = 0.05
+
+
 class ConsoleWatch:
     """Looks for console windows that were not there `before`, many times
     a second and from a thread of its own, for as long as it is open: one
@@ -731,7 +738,7 @@ class ConsoleWatch:
         before: set[int],
         *,
         look: Callable[[], dict[int, str]] = console_windows,
-        every: float = 0.05,
+        every: float = LOOK_EVERY,
     ) -> None:
         self.appeared: dict[int, str] = {}
         # What kept it from looking, if anything did: it then proves nothing.

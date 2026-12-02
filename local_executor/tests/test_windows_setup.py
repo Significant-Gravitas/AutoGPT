@@ -1404,6 +1404,180 @@ def test_the_check_takes_away_what_setup_left_and_nothing_that_was_there_before(
     )
 
 
+@pytest.mark.parametrize(
+    ("before", "now", "done"),
+    [
+        # None before, none now: nothing to do.
+        (None, None, None),
+        # Setup's own, which the uninstaller took away.
+        (None, None, None),
+        # Setup's own, which a Setup that stopped part way left.
+        (None, b"setup's", "took away the Start menu's entry, which the uninstaller left"),
+        # Somebody else's of the same name, as it was.
+        (b"\x4c\x00another program's\r\n\x00", b"\x4c\x00another program's\r\n\x00", None),
+        # Which Setup wrote its own over, and an uninstaller that failed left.
+        (
+            b"\x4c\x00another program's\r\n\x00",
+            b"setup's",
+            "put back the Start menu's entry that was there before the check, which Setup "
+            "wrote over",
+        ),
+        # Which Setup wrote over, and the uninstaller then removed.
+        (
+            b"\x4c\x00another program's\r\n\x00",
+            None,
+            "put back the Start menu's entry that was there before the check, which Setup "
+            "and the uninstaller took away",
+        ),
+    ],
+)
+def test_a_start_menu_entry_that_was_there_before_the_check_is_put_back_byte_for_byte(
+    check: ModuleType, tmp_path: Path, before: bytes | None, now: bytes | None, done: str | None
+) -> None:
+    """The check took an entry of the app's name that was there before it
+    for one to leave alone, and remembered only that there was one. Setup
+    writes its own over such an entry and the uninstaller removes that:
+    the account was left without the entry it had, or with Setup's in its
+    place. It is kept whole before anything is installed, and put back."""
+    entry = tmp_path / "Programs" / "AutoGPT Local PC.lnk"
+    entry.parent.mkdir()
+    if before is not None:
+        entry.write_bytes(before)
+    assert check.read_shortcut(entry) == before
+    # What Setup and the uninstaller did to it since.
+    if now is None:
+        entry.unlink(missing_ok=True)
+    else:
+        entry.write_bytes(now)
+
+    assert check.put_shortcut_back(entry, before) == done
+
+    assert check.read_shortcut(entry) == before
+    assert sorted(path.name for path in entry.parent.iterdir()) == (
+        [] if before is None else [entry.name]
+    ), "nothing of the check's is left beside it"
+    # And a second time there is nothing left to do.
+    assert check.put_shortcut_back(entry, before) is None
+
+
+def test_the_check_keeps_the_start_menus_entry_before_setup_and_puts_it_back_after() -> None:
+    """By the script's own lines, which run on Windows: what is there is
+    read before Setup is opened, and put back once the uninstaller has
+    run, whatever happened in between."""
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+
+    before = script.index("    shortcut_before = read_shortcut(start_menu_entry())\n")
+    install = script.index("if check_install(setup, app, build, package, signing, scratch, ")
+    whatever_happened = script.index("    finally:\n        if watch is not None:")
+    uninstalled = script.index('[str(updater), "--uninstall", "--silent"]')
+    after = script.index("done = put_shortcut_back(start_menu_entry(), shortcut_before)")
+    assert before < install < whatever_happened < uninstalled < after
+    # Elsewhere only whether there was one is asked, and nothing but
+    # put_shortcut_back removes or writes the entry.
+    assert "shortcut_before=shortcut_before is not None," in script
+    assert "start_menu_entry().unlink()" not in script
+
+
+# ── The check's watch of the desktop ─────────────────────────────────────────
+
+
+def test_the_setup_check_looks_at_the_desktop_as_often_as_the_build_check(
+    check: ModuleType,
+) -> None:
+    """Every 200 ms, it missed a window that was there for less: the
+    build check's own watch looks twenty times a second for that reason.
+    Both go by one number."""
+    import inspect
+
+    build_check = importlib.import_module("check_standalone")
+    every = inspect.signature(check.Watch.__init__).parameters["every"].default
+
+    assert every == build_check.LOOK_EVERY == 0.05
+    assert inspect.signature(build_check.ConsoleWatch.__init__).parameters["every"].default == every
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+    assert "self._stop.wait(self._every)" in script and "wait(0.2)" not in script
+
+
+class _Desktop:
+    """Stands in for the desktop: what a look finds there, look by look."""
+
+    def __init__(self) -> None:
+        self.looks = 0
+        self.fails: Exception | None = None
+
+    def windows(self) -> dict[int, tuple[int, str, str]]:
+        self.looks += 1
+        if self.fails is not None and self.looks > 1:
+            raise self.fails
+        found = {1: (100, "Shell_TrayWnd", "")}
+        if self.looks == 4:
+            # There for one look, and gone by the next.
+            found[7] = (4242, "#32770", "A window of the app's")
+            found[8] = (4343, "#32770", "The first start's dialog")
+            found[9] = (5555, "Notepad", "Somebody else's")
+        return found
+
+    def consoles(self) -> dict[int, str]:
+        return {3: "ConsoleWindowClass"} if self.looks in (0, 5) else {}
+
+    def program(self, pid: int) -> str:
+        # With "/", which names a file on Windows too: the test runs anywhere.
+        ours = {4242: "autogpt-tray.exe", 4343: "autogpt-tray.exe"}
+        folder = "C:/Users/Ada/AppData/Local/AutoGPTLocalPC/current"
+        return f"{folder}/{ours[pid]}" if pid in ours else ""
+
+
+def test_the_watch_sees_a_window_that_is_there_for_one_look(check: ModuleType) -> None:
+    import time
+
+    desktop = _Desktop()
+    # A console that was there before the watch began is not the app's.
+    desktop_before = desktop.consoles()
+    assert desktop_before == {3: "ConsoleWindowClass"}
+    desktop.consoles = lambda: (  # type: ignore[method-assign]
+        {3: "ConsoleWindowClass", **({4: "ConsoleWindowClass"} if desktop.looks == 5 else {})}
+    )
+    watch = check.Watch(
+        lambda program: "AutoGPTLocalPC" in program,
+        windows=desktop.windows,
+        consoles=desktop.consoles,
+        program=desktop.program,
+        every=0.001,
+    )
+    watch.allowed.add(4343)
+    give_up = time.monotonic() + 30
+    while desktop.looks < 8:
+        assert time.monotonic() < give_up, "the watch never looked"
+        time.sleep(0.001)
+    watch.stop()
+
+    assert watch.failed is None
+    assert watch.consoles == {4: "ConsoleWindowClass"}
+    assert watch.windows == {
+        7: (4242, "#32770", "A window of the app's", "autogpt-tray.exe"),
+        8: (4343, "#32770", "The first start's dialog", "autogpt-tray.exe"),
+    }
+    assert watch.unexpected() == ['autogpt-tray.exe: #32770 "A window of the app\'s"']
+
+
+def test_a_watch_that_could_not_look_at_the_desktop_says_so(check: ModuleType) -> None:
+    """Seeing nothing proves nothing then, and the check fails on it."""
+    desktop = _Desktop()
+    desktop.fails = OSError("no desktop to look at")
+    watch = check.Watch(
+        lambda _program: True,
+        windows=desktop.windows,
+        consoles=desktop.consoles,
+        program=desktop.program,
+        every=0.001,
+    )
+    watch.stop()
+
+    assert isinstance(watch.failed, OSError) and watch.windows == {}
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+    assert "            watch.failed is None,\n" in script
+
+
 def test_the_check_leaves_velopacks_log_as_it_found_it() -> None:
     """One that was there before the check is put back, and one the check
     made is deleted: by the script's own lines, which run on Windows."""

@@ -507,6 +507,40 @@ def left_by_setup(*, listed_now: bool, shortcut_now: bool, shortcut_before: bool
     return left
 
 
+def read_shortcut(entry: Path) -> bytes | None:
+    """What the Start menu's entry of the app's name holds, or None with
+    none there: kept before the check installs anything."""
+    try:
+        return entry.read_bytes()
+    except OSError:
+        return None
+
+
+def put_shortcut_back(entry: Path, before: bytes | None) -> str | None:
+    """Leave the Start menu's entry of the app's name as it was before the
+    check: `before` is what it held then, or None for none. What was done
+    about it, or None where it is as it was.
+
+    One that was there before is somebody else's, of the same name. Setup
+    writes its own over it, and the uninstaller then removes that: either
+    way it is put back as it was, byte for byte, whatever is there now. One
+    that was not there before is Setup's, and is taken away where the
+    uninstaller left it."""
+    now = read_shortcut(entry)
+    if now == before:
+        return None
+    if before is None:
+        entry.unlink()
+        return "took away the Start menu's entry, which the uninstaller left"
+    # In one step, so that a check that is stopped here leaves the whole
+    # of it or what was there.
+    temp = entry.with_name(f"{entry.name}.check-{os.getpid()}")
+    temp.write_bytes(before)
+    os.replace(temp, entry)
+    was = "which Setup and the uninstaller took away" if now is None else "which Setup wrote over"
+    return f"put back the Start menu's entry that was there before the check, {was}"
+
+
 # ── The windows on this desktop ──────────────────────────────────────────────
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True) if sys.platform == "win32" else None
@@ -572,15 +606,31 @@ def press(window: int, button: int) -> None:
 
 
 class Watch:
-    """Looks at the desktop several times a second for as long as the check
-    runs, and keeps what appeared: every console window, and every window
-    of a program of the app's or of Setup's. `allowed` holds the processes
-    whose windows are meant to be there."""
+    """Looks at the desktop many times a second for as long as the check
+    runs, from a thread of its own, and keeps what appeared: every console
+    window, and every window of a program of the app's or of Setup's.
+    `allowed` holds the processes whose windows are meant to be there.
 
-    def __init__(self, ours: Callable[[str], bool]) -> None:
+    As often as the build check's own watch looks (check_standalone's
+    ConsoleWatch, LOOK_EVERY): a window that a program shows for a moment
+    (a console that an update's helper is given, say) is closed again
+    before a look that comes a fifth of a second later. And it says where
+    it could not look (`failed`): it then proves nothing."""
+
+    def __init__(
+        self,
+        ours: Callable[[str], bool],
+        *,
+        windows: Callable[[], dict[int, tuple[int, str, str]]] = visible_windows,
+        consoles: Callable[[], dict[int, str]] = console_windows,
+        program: Callable[[int], str] = program_of,
+        every: float = build_check.LOOK_EVERY,
+    ) -> None:
         self._ours = ours
-        self._known = set(visible_windows())
-        self._consoles_before = set(console_windows())
+        self._windows, self._consoles, self._program = windows, consoles, program
+        self._every = every
+        self._known = set(windows())
+        self._consoles_before = set(consoles())
         self.consoles: dict[int, str] = {}
         self.windows: dict[int, tuple[int, str, str, str]] = {}
         self.allowed: set[int] = set()
@@ -592,7 +642,7 @@ class Watch:
 
     def _run(self) -> None:
         try:
-            while not self._stop.wait(0.2):
+            while not self._stop.wait(self._every):
                 self.look()
             # Once more, for what came between the last look and the end.
             self.look()
@@ -600,14 +650,14 @@ class Watch:
             self.failed = exc
 
     def look(self) -> None:
-        for window, kind in console_windows().items():
+        for window, kind in self._consoles().items():
             if window not in self._consoles_before:
                 self.consoles[window] = kind
-        for window, (pid, kind, title) in visible_windows().items():
+        for window, (pid, kind, title) in self._windows().items():
             if window in self._known:
                 continue
             self._known.add(window)
-            program = program_of(pid)
+            program = self._program(pid)
             if self._ours(program):
                 self.windows[window] = (pid, kind, title, Path(program).name)
 
@@ -2054,9 +2104,10 @@ def main() -> None:
     at_login = starts_at_login()
     # What is there before the check and is not the check's to take away:
     # Velopack's log of an earlier install on this account, and a Start
-    # menu entry of the same name as the app's.
+    # menu entry of the same name as the app's. Each is kept whole, to be
+    # put back as it was.
     log_before = velopack_log().read_bytes() if velopack_log().is_file() else None
-    shortcut_before = start_menu_entry().exists()
+    shortcut_before = read_shortcut(start_menu_entry())
     scratch = Path(tempfile.mkdtemp(prefix="autogpt-setup-check-")).resolve()
     watch: Watch | None = None
     # The app's own folders are the check's: the folders its logs and its
@@ -2197,14 +2248,19 @@ def main() -> None:
         for left in left_by_setup(
             listed_now=bool(listed()),
             shortcut_now=start_menu_entry().exists(),
-            shortcut_before=shortcut_before,
+            shortcut_before=shortcut_before is not None,
         ):
             print(f"note  taking away what the uninstaller left: {left}", flush=True)
         if listed():
             remove_installed_entry()
-        if start_menu_entry().exists() and not shortcut_before:
-            with contextlib.suppress(OSError):
-                start_menu_entry().unlink()
+        # The Start menu's entry of the app's name: as it was before the
+        # check, byte for byte, or gone if there was none.
+        try:
+            done = put_shortcut_back(start_menu_entry(), shortcut_before)
+        except OSError as exc:
+            done = f"could not leave the Start menu's entry as it was: {exc}"
+        if done is not None:
+            print(f"note  {done}", flush=True)
         set_starts_at_login(at_login)
         # Velopack's log: as it was before the check, or gone if there
         # was none.
