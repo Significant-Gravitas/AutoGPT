@@ -634,7 +634,7 @@ class TestCompressContextResponsesApi:
         assert len(fco_items) >= 1, "function_call_output was deleted during compaction"
 
     @pytest.mark.asyncio
-    async def test_reasoning_items_survive_compaction_intact(self):
+    async def test_reasoning_items_survive_compaction_intact(self, caplog):
         """Middle-out deletion and content normalisation must leave every
         reasoning item as it came, since each one belongs to the
         function_call after it."""
@@ -672,6 +672,7 @@ class TestCompressContextResponsesApi:
         assert result.messages_dropped > 0
         kept = [m for m in result.messages if m.get("type") == "reasoning"]
         assert kept == reasoning_items
+        assert result.error and result.error in caplog.text
 
     @pytest.mark.asyncio
     async def test_reasoning_items_alone_over_the_target_leave_the_rest_whole(

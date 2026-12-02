@@ -1055,6 +1055,7 @@ async def compress_context(
         error = f"Could not compress below target ({final_shrinkable + reserve} > {target_tokens})"
     elif hard_limit_tokens is not None and final_count + reserve > hard_limit_tokens:
         error = f"Could not compress below limit ({final_count + reserve} > {hard_limit_tokens})"
+    if error:
         logger.warning(error)
 
     return CompressResult(
