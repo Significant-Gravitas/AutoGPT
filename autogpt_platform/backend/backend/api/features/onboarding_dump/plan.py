@@ -84,9 +84,9 @@ CONVERSATION_RUBRIC = (
 # Said when the rows the person confirmed on screen follow the transcript.
 CONFIRMED_RUBRIC = (
     " The profile rows the person checked and corrected on screen "
-    "(confirmed_profile) are right wherever the conversation, the transcript "
-    "or anything else says otherwise, such as a name misheard on a call: use "
-    "their wording, never the other."
+    "(confirmed_profile) are right wherever the conversation, the transcript, "
+    "the agreed first task or anything else says otherwise, such as a name "
+    "misheard on a call: use their wording, never the other."
 )
 RANK_LEVELS = [
     "nothing they said points at it",

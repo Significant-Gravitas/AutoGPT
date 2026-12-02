@@ -138,6 +138,12 @@ def test_the_prompt_sets_how_every_row_is_written():
     assert "Their own company or product is not one of their tools" in prompt
 
 
+def test_the_prompt_fills_the_team_row_for_someone_who_works_alone():
+    prompt = prompt_of(LINES)
+
+    assert 'If they said they work alone, say so, such as "Works alone".' in prompt
+
+
 def test_a_read_with_rows_so_far_carries_them_as_data_with_the_keep_rule():
     rows = ProfileRows(work="Leads product at Acme", tools="Notion, Jira")
 

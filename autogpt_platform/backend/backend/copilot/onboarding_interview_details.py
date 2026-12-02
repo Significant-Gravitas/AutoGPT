@@ -81,7 +81,7 @@ You read an onboarding interview between Otto, an AI, and a USER who is telling 
 Return JSON:
 - "role": the "Your work" row: what they do and where, as one phrase, such as "Leads product at Acme" or "Runs a flower shop". Omit if not said.
 - "business": leave out; "role" holds the whole row.
-- "team": the people they work with, such as colleagues, partners or contractors, in a few words. Not their customers. Omit if not said.
+- "team": the people they work with, such as colleagues, partners or contractors, in a few words. Not their customers. If they said they work alone, say so, such as "Works alone". Omit if not said.
 - "customers": who their work is for, such as customers, clients or an audience, in a few words. Omit if not said.
 - "time_sinks": up to six things that take up their week, a few words each.
 - "tools": up to six tools, apps or services they named, as they named them.

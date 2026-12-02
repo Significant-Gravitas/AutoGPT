@@ -566,6 +566,14 @@ def test_confirmed_rows_come_with_the_rule_that_they_are_right():
     assert f"<{CONFIRMED_TAG}>\n{ROW_LINES}\n</{CONFIRMED_TAG}>" in block
 
 
+def test_confirmed_rows_also_put_the_agreed_first_task_right():
+    block = plan_context.prompt_block(CONFIRMED_CONTEXT)
+
+    assert "the transcript, the agreed first task or anything else" in block
+    assert "also when you word that first task" in block
+    assert "the agreed first task" in plan.CONFIRMED_RUBRIC
+
+
 def test_a_first_task_without_a_conversation_names_no_conversation():
     block = plan_context.prompt_block(PlanContext(first_task=FIRST_TASK))
 

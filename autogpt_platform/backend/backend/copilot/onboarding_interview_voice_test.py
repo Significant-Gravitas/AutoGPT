@@ -62,8 +62,8 @@ def test_the_call_ends_on_an_agreed_first_task_and_the_end_tool() -> None:
     # points there, in one sentence, and claims no work has started.
     assert (
         "say a goodbye of one short sentence in their language: that's "
-        "everything you need, and what you heard is coming up on their screen "
-        "for them to check."
+        "everything you need, and a summary of this call is coming up on their "
+        "screen for them to check."
     ) in VOICE_INTERVIEW_PROMPT
     assert "their plan comes up on their screen" not in VOICE_INTERVIEW_PROMPT
     assert (
