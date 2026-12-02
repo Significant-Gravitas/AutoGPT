@@ -84,7 +84,7 @@ function triggerDownload(blob: Blob, filename: string): void {
 export async function downloadFilesAsZip(
   entries: ZipEntry[],
   deps: DownloadZipDeps = {},
-): Promise<void> {
+): Promise<string[]> {
   const fetchImpl = deps.fetchImpl ?? ((url: string) => fetch(url));
   const save = deps.save ?? triggerDownload;
   if (entries.length === 0) {
@@ -92,16 +92,29 @@ export async function downloadFilesAsZip(
   }
   const zip = new JSZip();
   const used = new Set<string>();
+  const failed: string[] = [];
   for (const entry of entries) {
-    const res = await fetchImpl(fileDownloadUrl(entry.id));
-    if (!res.ok) {
-      throw new Error("A file could not be downloaded.");
-    }
     let name = entry.name || entry.id;
+    let content: Blob;
+    try {
+      const res = await fetchImpl(fileDownloadUrl(entry.id));
+      if (!res.ok) {
+        failed.push(name);
+        continue;
+      }
+      content = await res.blob();
+    } catch {
+      failed.push(name);
+      continue;
+    }
     while (used.has(name)) name = `${entry.id.slice(0, 8)}-${name}`;
     used.add(name);
-    zip.file(name, await res.blob());
+    zip.file(name, content);
+  }
+  if (used.size === 0) {
+    throw new Error("No files could be downloaded.");
   }
   const blob = await zip.generateAsync({ type: "blob" });
   save(blob, "workspace-files.zip");
+  return failed;
 }
