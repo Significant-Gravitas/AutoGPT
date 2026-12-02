@@ -296,7 +296,7 @@ def _print_launchagent_stopped(fix: str) -> None:
     )
 
 
-def _build_config(args):
+def _build_config(args, *, environment: bool = True):
     from .config import load_config
 
     overrides = {}
@@ -320,7 +320,7 @@ def _build_config(args):
         overrides["enable_clipboard_read_foreign"] = True
     if getattr(args, "enable_recording", False):
         overrides["enable_recording"] = True
-    return load_config(config_path=args.config, overrides=overrides)
+    return load_config(config_path=args.config, overrides=overrides, environment=environment)
 
 
 def _cmd_auth(config) -> int:

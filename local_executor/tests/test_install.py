@@ -183,6 +183,71 @@ def test_task_xml_is_utf16_as_declared_and_quotes_the_command_line(tmp_path: Pat
     )
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--config", r"C:\Users\alice\R&D Files\config.toml", "start", "--supervise"],
+        ["--platform-url", "https://my-own.example.test", "start"],
+        ["a folder\\", 'say "hello"', "", r"ends\\\"with", "plain", "tab\there"],
+        [r"C:\path with spaces\ending in a backslash" + "\\"],
+        [],
+    ],
+)
+def test_a_windows_command_line_is_split_as_list2cmdline_wrote_it(arguments: list[str]) -> None:
+    assert install_mod.split_command_line(subprocess.list2cmdline(arguments)) == arguments
+
+
+def test_what_the_installed_task_starts_the_shim_with_is_read_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which AutoGPT a service connects this computer to is in the options
+    it starts the shim with: the tray program reads them before it takes
+    a service's place."""
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    read = install_mod.autostart_arguments
+    assert read(home=tmp_path, platform_name="windows") is None
+
+    ctx = install_mod.AutostartContext(
+        shim_command=(r"C:\Program Files\AutoGPT\autogpt-shim.exe",),
+        config_path=r"C:\Users\alice\R&D Files\config.toml",
+        stdout_log=r"C:\logs\out.log",
+        stderr_log=r"C:\logs\err.log",
+        global_args=("--platform-url", "https://my-own.example.test/?a=1&b=<2>"),
+        user_id="S-1-5-21-1004336348-1177238915-682003330-1001",
+    )
+    target = install_mod.windows_task_xml_path(tmp_path)
+    install_mod.write_windows_task_xml(ctx, target)
+
+    assert read(home=tmp_path, platform_name="windows") == [
+        "--config",
+        r"C:\Users\alice\R&D Files\config.toml",
+        "--platform-url",
+        "https://my-own.example.test/?a=1&b=<2>",
+        "start",
+        "--supervise",
+    ]
+
+    # A file that is not the task's as `install` writes it is not guessed at.
+    target.write_bytes("<Task/>".encode("utf-16"))
+    with pytest.raises(ValueError):
+        read(home=tmp_path, platform_name="windows")
+    target.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ValueError):
+        read(home=tmp_path, platform_name="windows")
+
+
+def test_an_entry_of_an_os_whose_command_is_not_read_yet_is_said_not_guessed(
+    tmp_path: Path,
+) -> None:
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") is None
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=autogpt-shim start\n", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+
 def test_an_allowed_root_given_to_install_stays_one_argument_in_each_template(
     tmp_path: Path,
 ) -> None:

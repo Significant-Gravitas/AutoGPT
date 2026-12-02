@@ -260,6 +260,9 @@ class _Desk:
         self.programs = _Programs(self.where)
         self.service_found = service_found
         self.services_removed = 0
+        # What the installed service starts the shim with: None for no
+        # entry, or what reading it raises.
+        self.service_starts_with: list[str] | Exception | None = None
         self.tray = self.again()
 
     def again(self, **more: Any) -> Tray:
@@ -272,12 +275,18 @@ class _Desk:
             logs=self.logs,
             popen=self.programs,
             remove_service=self._remove_service,
+            service_arguments=self._service_arguments,
             **more,
         )
 
     def _remove_service(self) -> install.Uninstalled:
         self.services_removed += 1
         return _no_service(self.service_found)
+
+    def _service_arguments(self) -> list[str] | None:
+        if isinstance(self.service_starts_with, Exception):
+            raise self.service_starts_with
+        return self.service_starts_with
 
     def begin(self) -> _Process:
         """Start it, to where its daemon runs and nothing is under way."""
@@ -488,6 +497,109 @@ def test_the_tray_program_takes_the_place_of_the_autostart_service(
         assert desk.shell.at_login is found
     finally:
         desk.tray.end()
+
+
+def _a_desk_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: Any) -> _Desk:
+    """A tray program for ARGUMENTS' address, on an account whose installed
+    service starts the shim with `service`."""
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    desk = _Desk(tmp_path, service_found=True)
+    where = app.where_of([*ARGUMENTS, "start"])
+    assert where is not None
+    desk.where = desk.programs.where = where
+    desk.service_starts_with = service
+    desk.tray = desk.again()
+    return desk
+
+
+def test_a_service_for_this_address_is_the_one_whose_place_the_tray_program_takes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk = _a_desk_for(tmp_path, monkeypatch, [*ARGUMENTS, "start", "--supervise"])
+    try:
+        desk.begin()
+
+        assert desk.services_removed == 1 and desk.shell.at_login is True
+    finally:
+        desk.tray.end()
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        ["--platform-url", "https://my-own.example.test", "start", "--supervise"],
+        ["--config", "no-such-folder/config.toml", "start", "--supervise"],
+        ["--no-such-option", "start"],
+        ValueError("not the task's file as `install` writes it"),
+    ],
+    ids=["another address", "a config file that is gone", "options nobody reads", "unreadable"],
+)
+def test_a_service_for_another_address_is_left_where_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: Any
+) -> None:
+    """The account's one autostart task was removed whatever it was
+    installed for. Someone who had installed it for a platform of their own
+    and then started the tray program lost that computer's connection to
+    it, and from the next login the computer connected to the tray
+    program's address instead. Each address has a state and a lock of its
+    own, so such a service is no second daemon for this connection: it
+    stays, and so does one whose address can't be told."""
+    desk = _a_desk_for(tmp_path, monkeypatch, service)
+    try:
+        desk.begin()
+
+        assert desk.services_removed == 0 and desk.shell.at_login is False
+        assert desk.shell.told == [] and len(desk.programs.daemons) == 1
+
+        # Asked for in the menu, the tray program starts at login as well:
+        # for its own address, beside the service for the other.
+        desk.choose(Action.START_AT_LOGIN)
+
+        assert desk.services_removed == 0 and desk.shell.at_login is True
+    finally:
+        desk.tray.end()
+
+
+def test_a_service_is_not_taken_for_this_address_on_the_word_of_this_programs_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service installed with no options is for the hosted platform. The
+    tray program started from a shell that has a preview's address in its
+    environment read the service's options with that environment, took the
+    service for one of its own address, and removed it. The service's own
+    start, at the account's login, has no such variable."""
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_URL", "https://preview.example.test")
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    desk = _Desk(tmp_path, service_found=True)
+    where = app.where_of(["--platform-url", "https://preview.example.test", "start"])
+    assert where is not None
+    desk.where = desk.programs.where = where
+    desk.service_starts_with = ["start", "--supervise"]
+    desk.tray = desk.again()
+    try:
+        assert app.where_of(["start", "--supervise"]) is None
+
+        desk.begin()
+
+        assert desk.services_removed == 0
+    finally:
+        desk.tray.end()
+
+
+def test_a_commands_address_is_the_command_lines_own_reading_of_its_options(
+    tmp_path: Path,
+) -> None:
+    from autogpt_local_executor.config import load_config
+
+    hosted = local_state.folder(load_config(config_path=None, overrides={}))
+    own = local_state.folder(
+        load_config(config_path=None, overrides={"platform_url": "https://autogpt.example.test"})
+    )
+
+    assert app.where_of(["start", "--supervise"]) == hosted
+    assert app.where_of([*ARGUMENTS, "start", "--supervise"]) == own != hosted
+    assert app.where_of(["--no-such-option", "start"]) is None
+    assert app.where_of(["--config", str(tmp_path / "gone.toml"), "start"]) is None
 
 
 def test_a_service_manager_that_cant_be_asked_doesnt_stop_the_tray_program(
@@ -2099,7 +2211,11 @@ def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
     def tray(*given: Any, **options: Any) -> Tray:
         desk.programs.where = given[2]
         desk.tray = Tray(
-            *given, popen=desk.programs, remove_service=desk._remove_service, **options
+            *given,
+            popen=desk.programs,
+            remove_service=desk._remove_service,
+            service_arguments=desk._service_arguments,
+            **options,
         )
         return desk.tray
 

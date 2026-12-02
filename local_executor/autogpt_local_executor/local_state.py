@@ -480,23 +480,6 @@ def _forget_asks_of_earlier_daemons(where: Path) -> None:
             (where / name).unlink(missing_ok=True)
 
 
-def _make_private(folder: Path) -> None:
-    """Make `folder`, and each folder above it that isn't there yet, for
-    its owner alone. `mkdir(parents=True)` gives its mode to the last one
-    only and the account's default to those above it: under a loose umask
-    another account could write in one of them, and rename the daemon's
-    folder, with its lock and its pause, out from under it."""
-    missing: list[Path] = []
-    at = folder
-    while not at.exists():
-        missing.append(at)
-        if at.parent == at:
-            break
-        at = at.parent
-    for one in reversed(missing):
-        one.mkdir(mode=0o700, exist_ok=True)
-
-
 def take_lock(path: Path) -> tuple[IO[bytes] | None, bool]:
     """Take the lock file at `path` without waiting, and say whether it was
     free. The handle holds the lock until it is closed; there is none when
@@ -539,6 +522,23 @@ def write_file(path: Path, data: bytes) -> None:
         with contextlib.suppress(OSError):
             os.unlink(temp)
         raise
+
+
+def _make_private(folder: Path) -> None:
+    """Make `folder`, and each folder above it that isn't there yet, for
+    its owner alone. `mkdir(parents=True)` gives its mode to the last one
+    only and the account's default to those above it: under a loose umask
+    another account could write in one of them, and rename the daemon's
+    folder, with its lock and its pause, out from under it."""
+    missing: list[Path] = []
+    at = folder
+    while not at.exists():
+        missing.append(at)
+        if at.parent == at:
+            break
+        at = at.parent
+    for one in reversed(missing):
+        one.mkdir(mode=0o700, exist_ok=True)
 
 
 class AlreadyRunning(Exception):

@@ -519,7 +519,9 @@ program or the autostart service, never both:
   `autogpt-shim install` set up, and turns its own **Start at login** on
   in the task's place. Start at login is an entry of your account's own
   (Task Manager lists it under Startup apps), which starts the tray
-  program, and with it the connection.
+  program, and with it the connection. A task that was installed for
+  another AutoGPT address (`install` with `--platform-url` or `--config`,
+  for a platform of your own) is not this program's to replace, and stays.
 - While a daemon you started another way has the connection (a terminal's
   `autogpt-shim start`), the tray program starts none: it shows that
   daemon's state, and its Pause works on it. Computer use shows what that
