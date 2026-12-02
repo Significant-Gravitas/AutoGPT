@@ -1,0 +1,109 @@
+import * as AppleAuthentication from "expo-apple-authentication";
+import Constants, { ExecutionEnvironment } from "expo-constants";
+import * as Crypto from "expo-crypto";
+import { Platform } from "react-native";
+
+import { GOOGLE_IOS_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from "@/lib/env";
+
+import { signInWithIdToken } from "./nativeSession";
+import {
+  appleIdTokenSignIn,
+  PROVIDER_ERROR_CODE,
+  type SignInFailure,
+} from "./sessionHelpers";
+
+/** Signed in (null), refused (why), or closed by the person ("cancelled"). */
+export type SocialSignInResult = SignInFailure | null | "cancelled";
+
+const PROVIDER_ERROR: SignInFailure = { status: 0, code: PROVIDER_ERROR_CODE };
+
+// Expo Go has no Google module, and Apple issues its tokens to Expo Go
+// rather than to this app, so the server would refuse them.
+const isExpoGo =
+  Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+
+export const canSignInWithApple = Platform.OS === "ios" && !isExpoGo;
+
+// iOS needs a Google client of its own.
+export const canSignInWithGoogle =
+  !!GOOGLE_WEB_CLIENT_ID &&
+  !isExpoGo &&
+  (Platform.OS === "android" ||
+    (Platform.OS === "ios" && !!GOOGLE_IOS_CLIENT_ID));
+
+/**
+ * Apple's sheet, then the auth service. Apple signs a hash of the nonce into
+ * its token, and the server checks the nonce against it, so a stolen token
+ * can't be replayed.
+ */
+export async function signInWithApple(): Promise<SocialSignInResult> {
+  const nonce = Crypto.randomUUID();
+  let credential: AppleAuthentication.AppleAuthenticationCredential;
+  try {
+    credential = await AppleAuthentication.signInAsync({
+      requestedScopes: [
+        AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
+        AppleAuthentication.AppleAuthenticationScope.EMAIL,
+      ],
+      nonce: await Crypto.digestStringAsync(
+        Crypto.CryptoDigestAlgorithm.SHA256,
+        nonce,
+      ),
+    });
+  } catch (error) {
+    if (codeOf(error) === "ERR_REQUEST_CANCELED") return "cancelled";
+    return PROVIDER_ERROR;
+  }
+  if (!credential.identityToken) return PROVIDER_ERROR;
+  return signInWithIdToken(
+    "apple",
+    appleIdTokenSignIn(credential.identityToken, nonce, credential.fullName),
+  );
+}
+
+/**
+ * Google's account picker, then the auth service. The token is issued to the
+ * web client, so the server verifies it as it does the web's own sign-ins.
+ */
+export async function signInWithGoogle(): Promise<SocialSignInResult> {
+  // Loaded on first use: importing it needs native code Expo Go doesn't have.
+  let google: typeof import("@react-native-google-signin/google-signin");
+  try {
+    google = await import("@react-native-google-signin/google-signin");
+    google.GoogleSignin.configure({
+      webClientId: GOOGLE_WEB_CLIENT_ID,
+      iosClientId: GOOGLE_IOS_CLIENT_ID || undefined,
+    });
+  } catch {
+    return PROVIDER_ERROR;
+  }
+  const { GoogleSignin, isErrorWithCode, statusCodes } = google;
+  let idToken: string | null;
+  try {
+    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+    const response = await GoogleSignin.signIn();
+    if (response.type === "cancelled") return "cancelled";
+    idToken = response.data.idToken;
+  } catch (error) {
+    if (
+      isErrorWithCode(error) &&
+      (error.code === statusCodes.SIGN_IN_CANCELLED ||
+        error.code === statusCodes.IN_PROGRESS)
+    ) {
+      return "cancelled";
+    }
+    return PROVIDER_ERROR;
+  } finally {
+    // The app keeps no Google session, so the next sign-in asks for an
+    // account again.
+    GoogleSignin.signOut().catch(() => undefined);
+  }
+  if (!idToken) return PROVIDER_ERROR;
+  return signInWithIdToken("google", { token: idToken });
+}
+
+function codeOf(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error
+    ? error.code
+    : undefined;
+}

@@ -4,7 +4,7 @@ An Expo Router app for iOS and Android that talks to the same web app and backen
 
 ## What it does
 
-- **Login:** email and password, existing accounts only. There is no sign-up in the app.
+- **Login:** email and password, Continue with Apple (iOS) and Continue with Google. The app has no sign-up form, though a first Google or Apple sign-in makes an account on the server, which then meets the plan check below.
 - **Plan check:** after sign-in and at every launch the app asks the server whether the account has a plan. On a server that sells plans, an account with none sees a screen it can't get past: "Get a subscription" opens the web's sign-up page in the browser, and the app checks again when you come back. Nothing in the app takes payment.
 - **Home:** laid out like the ChatGPT app. A pill at the top picks who you are talking to (Otto or one of your experts); the page stays empty, with a short list just above the composer: what needs you and what is running or next, then starters. The composer's main button dictates until there is something to send.
 - **Chats:** as in the ChatGPT app, the menu slides in over most of the screen and pushes the page aside, rounded and faded; tap what is left of the page to close it. It has search, your team, the Marketplace and "All chats" (every chat grouped by expert), then one row per expert with their latest chat, with a floating "New chat" pill and your avatar (settings, sign out) at its foot. In a chat you can send, stream, stop, load earlier messages, and pick up a reply that is still running or was dropped. Long-press a chat in "All chats", the drawer or search to rename, pin, unpin or delete it; pinned chats sit at the top.
@@ -24,7 +24,7 @@ An Expo Router app for iOS and Android that talks to the same web app and backen
 
 ## What it does not do
 
-Sign-up, onboarding, buying or changing a plan, adding credits, social login, push notifications, choosing a model, pausing a single routine, uploading or generating an expert's picture, and deleting or uploading files from the Files page.
+Sign-up, onboarding, buying or changing a plan, adding credits, Apple sign-in on Android, push notifications, choosing a model, pausing a single routine, uploading or generating an expert's picture, and deleting or uploading files from the Files page.
 
 ## Run it
 
@@ -51,6 +51,15 @@ The app follows the auth service's contract for installed apps in [`docs/enginee
 
 A web app from before that contract answers a sign-in with a cookie only, and the app then says the server can't sign it in yet.
 
+### Google and Apple sign-in
+
+Apple's or Google's own sheet runs on the phone and hands the app an identity token. The app sends it to `/api/auth/sign-in/social` with the same marker as an email sign-in and keeps the session it gets back the same way ([`apple-sign-in.md`](../../docs/engineering/native-mobile/apple-sign-in.md)). The app keeps no Google or Apple session of its own.
+
+- **Apple** shows on iOS only. The auth service needs `AUTH_APPLE_APP_BUNDLE_IDENTIFIER=co.agpt.autogpt.app`, and the App ID needs Sign in with Apple turned on (EAS turns it on when it manages the build's credentials).
+- **Google** asks Google for a token issued to the web app's own client (`EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, the auth service's `AUTH_GOOGLE_CLIENT_ID`), so the auth service checks it as it checks the web's. In that client's Google Cloud project, add an iOS client for `co.agpt.autogpt.app` (`EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID`; the build registers its reversed ID, see `app.config.ts`) and an Android client for the package with each signing key's SHA-1 (the EAS keys and the Play app-signing key). Without the web client the app shows no Google button, and on iOS it also needs the iOS client.
+- Both need a development or store build; Expo Go shows neither.
+- A Google sign-in that would join an existing account for the first time, with an address Google doesn't host (not Gmail), needs a code the web emails, and the app has no page for one: the server refuses it, and the app says to sign in with the password.
+
 ### Connecting services
 
 Sign-ins open in the phone's own browser sheet (never a WebView, which Google refuses) and come back to `autogpt-app://integrations/oauth`. That needs a web app whose `/auth/integrations/oauth_callback` and `/auth/integrations/mcp_callback` routes send sign-ins started from the app back to it; with an older web app the sheet stays on its own page until you close it. Keys, logins and MCP tokens need no web change.
@@ -70,6 +79,8 @@ Set these in `.env.local` (see `.env.example`). Trailing slashes are dropped.
 | `EXPO_PUBLIC_APP_STORE_ID` | none | The app's numeric App Store ID, for the update screen's button on iOS. Without it, iOS shows the screen with no button. |
 | `EXPO_PUBLIC_POSTHOG_KEY` | none | The PostHog project key for usage analytics. Without it, the app never asks and sends nothing; while developing, it asks but sends nothing. |
 | `EXPO_PUBLIC_POSTHOG_HOST` | `https://eu.i.posthog.com` | Where usage analytics go. |
+| `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` | none | The web app's Google client, which Google issues the sign-in token to. Without it, no Google button. |
+| `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` | none | The iOS Google client in the same Google Cloud project. Without it, no Google button on iOS. |
 
 ## Builds
 
@@ -96,6 +107,8 @@ Builds read the profile's `env` in `eas.json`, then the EAS environment named by
 | `EXPO_PUBLIC_APP_STORE_ID` | production | Plain text | Once the App Store record exists. |
 | `EXPO_PUBLIC_POSTHOG_KEY` | preview, production | Plain text | Turns usage analytics on, for people who allow it. The project key ships in the app, so it isn't a secret. |
 | `EXPO_PUBLIC_POSTHOG_HOST` | preview, production | Plain text | Where usage analytics go. Without it, the EU host. |
+| `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` | preview, production | Plain text | Turns Google sign-in on. The same value as that server's `AUTH_GOOGLE_CLIENT_ID`: dev's for preview, prod's for production. |
+| `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` | preview, production | Plain text | Google sign-in on iOS. Changing it needs a new build, not just an update. |
 
 ### Over-the-air updates
 
