@@ -552,11 +552,22 @@ def where_of(arguments: Sequence[str]) -> Path | None:
     """The state folder of the AutoGPT address that `autogpt-shim` connects
     to when it is started with `arguments` (its options, then its command):
     by the command line's own reading of them, so that it is the folder a
-    daemon started so would use. None where they can't be read."""
+    daemon started so would use. None where they can't be read.
+
+    None as well where the answer hangs on this process's environment. A
+    service is started by the account's login, not from here: a variable
+    set only in the shell this program was started from (the address of a
+    preview, say) is not in the service's environment, and read with it a
+    service for the hosted platform looked like one for that preview."""
     from .. import cli
 
     try:
-        return local_state.folder(cli._build_config(cli._build_parser().parse_args(arguments)))
+        options = cli._build_parser().parse_args(arguments)
+        where = local_state.folder(cli._build_config(options))
+        if where != local_state.folder(cli._build_config(options, environment=False)):
+            logger.warning("A command's address hangs on this program's own environment")
+            return None
+        return where
     except (SystemExit, Exception) as exc:
         # argparse ends the program for options it can't read.
         logger.warning("A command's address could not be worked out: %s", type(exc).__name__)

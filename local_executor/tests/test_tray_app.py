@@ -465,6 +465,32 @@ def test_a_service_for_another_address_is_left_where_it_is(
         desk.tray.end()
 
 
+def test_a_service_is_not_taken_for_this_address_on_the_word_of_this_programs_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service installed with no options is for the hosted platform. The
+    tray program started from a shell that has a preview's address in its
+    environment read the service's options with that environment, took the
+    service for one of its own address, and removed it. The service's own
+    start, at the account's login, has no such variable."""
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_URL", "https://preview.example.test")
+    monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
+    desk = _Desk(tmp_path, service_found=True)
+    where = app.where_of(["--platform-url", "https://preview.example.test", "start"])
+    assert where is not None
+    desk.where = desk.programs.where = where
+    desk.service_starts_with = ["start", "--supervise"]
+    desk.tray = desk.again()
+    try:
+        assert app.where_of(["start", "--supervise"]) is None
+
+        desk.begin()
+
+        assert desk.services_removed == 0
+    finally:
+        desk.tray.end()
+
+
 def test_a_commands_address_is_the_command_lines_own_reading_of_its_options(
     tmp_path: Path,
 ) -> None:
