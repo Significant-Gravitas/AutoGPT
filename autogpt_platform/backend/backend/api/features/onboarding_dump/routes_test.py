@@ -69,6 +69,9 @@ PLAN_SETTLE_URL = "/onboarding/brain-dump/plan/settle"
 SUGGESTED_TASKS_URL = "/onboarding/brain-dump/suggested-tasks"
 
 RECORDING_ID = "rec-1"
+# One part per 3-second timeslice (`TIMESLICE_MS`), stopping at 30 minutes
+# (`HARD_STOP_SECONDS`): 600 parts, so an honest take's last index is 599.
+HONEST_MAX_PART_INDEX = (30 * 60) // 3 - 1
 TRANSCRIPT = "I run a small bakery and I want the weekly order emails handled."
 JUDGED_UNUSABLE = quality.QualityRejection(
     error_code=quality.INSUFFICIENT_CONTENT, reason="judge_unusable"
@@ -563,6 +566,17 @@ def test_a_part_index_past_the_cap_never_reaches_the_buffer(
 
     assert response.status_code == status
     assert storage_mocks["append_part"].await_count == writes
+
+
+def test_the_ceiling_accepts_the_last_part_an_honest_take_sends(
+    storage_mocks: dict[str, AsyncMock],
+):
+    """A ceiling at or below what the recorder produces loses real takes:
+    `useUploadQueue` retries 408 and 429 only, so a 422 ends the upload."""
+    response = upload_part(part_index=HONEST_MAX_PART_INDEX)
+
+    assert response.status_code == 200
+    storage_mocks["append_part"].assert_awaited_once()
 
 
 def test_part_pushing_the_recording_over_the_total_limit_is_rejected(
