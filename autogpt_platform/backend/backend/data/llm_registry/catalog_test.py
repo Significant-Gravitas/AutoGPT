@@ -157,7 +157,11 @@ def test_models_their_provider_shuts_down_are_switched_off(
 # https://console.groq.com/docs/deprecations dates its two Llama models'
 # shutdown 2026-08-16 for free and developer accounts. Each fallback is
 # Meta's current Muse Ember on OpenRouter, billed at the cost OpenRouter
-# reports.
+# reports. Read 2026-12-02 from OpenRouter's model API: Ember $0.10/$0.50 per
+# 1M against Llama 4 Scout's $0.10/$0.30 and Maverick's $0.35/$1.00, and an
+# Artificial Analysis Intelligence Index of 36.1 (Maverick's was 18 at its
+# release, per DataCamp). Ember always reasons, at max effort unless asked for
+# less ("minimal" is its least).
 SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
     "Llama-4-Maverick-17B-128E-Instruct-FP8": "meta/muse-ember",
     "Llama-4-Scout-17B-16E-Instruct-FP8": "meta/muse-ember",
