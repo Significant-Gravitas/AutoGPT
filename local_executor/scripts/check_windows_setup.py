@@ -135,6 +135,10 @@ CLICK_BUTTON = 0x0400 + 102
 SIGN_IN_BUTTON, NOT_NOW_BUTTON = 100, 101
 # What the tray program's menu holds, as its own folder says it.
 UPDATE_ENTRY = "An update is ready: install now"
+# What the app calls itself in its own dialogs (NAME in
+# autogpt_local_executor/tray/model.py). In the Start menu and in the list
+# of installed apps it is listed by Setup's title (pack.TITLE).
+APP_SAYS = "AutoGPT"
 # A release that this repository will never have: its files answer 404, as
 # a release's do whose Windows build failed.
 NO_SUCH_RELEASE = (
@@ -1381,10 +1385,16 @@ def check_first_start(app: App, version: str) -> None:
         expect(until(asked, PATIENCE), f"{where} shows one dialog ({said.get('dialog')})")
         dialog = said.get("dialog") or {}
         expect(
-            dialog.get("heading") == f"{pack.TITLE} is on this computer"
+            dialog.get("heading") == f"{APP_SAYS} is on this computer"
             and "by the clock" in str(dialog.get("text"))
             and "Sign in to connect this computer" in str(dialog.get("text")),
             f"which says the app is here, where its icon is, and to sign in ({dialog})",
+        )
+        expect(
+            f"In the Start menu it is {pack.TITLE}." in str(dialog.get("text"))
+            and start_menu_entry().stem == pack.TITLE,
+            f"and what the Start menu calls it, which is what the Start menu has "
+            f"({start_menu_entry().name})",
         )
         expect(
             dialog.get("buttons") == ["Sign in", "Not now"],

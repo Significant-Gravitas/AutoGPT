@@ -65,9 +65,18 @@ from build_standalone import NAME, RELEASE_TAG, ROOT, STANDALONE, TRAY
 # AutoGPT alone, which the desktop app may take
 # (tests/test_windows_setup.py holds it).
 PACK_ID = "AutoGPTLocalPC"
-# What a person reads: in the Start menu, in the list of installed apps and
-# on Setup's window. The name the tray program shows (tray/model.py, NAME).
-TITLE = "AutoGPT"
+# What a person reads in the Start menu, in the list of installed apps and
+# on Setup's own windows: vpk makes all three, and the small starter
+# program beside the app's folder, from this one title. The name Windows
+# lists the app by wherever it stands among other programs, which the entry
+# that starts it at login has too (LISTED_AS in tray/model.py, RUN_NAME in
+# tray/windows.py; tests/test_windows_setup.py holds the three to each
+# other). Not AutoGPT alone, which the app's own dialogs and its tooltip
+# say: AutoGPT's desktop app is another program of this project, on some of
+# the same computers, with that name for its own shortcut. Setup would
+# write over that shortcut, and the list of installed apps would show two
+# things with one name.
+TITLE = "AutoGPT Local PC"
 # The publisher the list of installed apps shows.
 AUTHORS = "Significant Gravitas"
 # The processor the build is for, as Velopack names it, and the channel: an

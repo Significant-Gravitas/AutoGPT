@@ -34,7 +34,7 @@ from typing import Any
 
 from .. import packaged, windows_jobs
 from .app import CantStartAtLogin
-from .model import NAME, Action, Asked, Icon, View
+from .model import LISTED_AS, NAME, Action, Asked, Icon, View
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,10 @@ ICONS = Path(__file__).parent / "icons"
 # Manager and Settings list under Startup apps.
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 # The entry's own name there, which no other AutoGPT program takes: the
-# desktop app would write over one named for AutoGPT alone.
-RUN_NAME = "AutoGPT Local PC"
+# desktop app would write over one named for AutoGPT alone. The one name
+# Windows lists the app by, as in the Start menu and among the installed
+# apps (model.LISTED_AS).
+RUN_NAME = LISTED_AS
 # The longest command line Windows runs from an entry there, by its
 # documentation of the Run keys.
 RUN_CHARACTERS = 260

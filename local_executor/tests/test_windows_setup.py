@@ -51,8 +51,49 @@ def test_the_apps_id_is_the_one_every_install_is_found_by(pack: ModuleType) -> N
     assert pack.PACK_ID != model.NAME
 
 
-def test_a_person_reads_the_name_the_tray_shows(pack: ModuleType) -> None:
-    assert pack.TITLE == model.NAME
+def test_windows_lists_the_app_by_one_name_in_its_three_places(
+    pack: ModuleType, check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the Start menu, in the list of installed apps and among what
+    starts at login: "AutoGPT Local PC" in each, from one name. Not
+    "AutoGPT" alone, which the desktop app (another program of this
+    project, on some of the same computers) has for its own shortcut:
+    Setup wrote over a shortcut of that name, and the list of installed
+    apps showed two things called AutoGPT."""
+    from autogpt_local_executor.tray import windows
+
+    # The start-at-login entry is the package's own, by its one name.
+    assert windows.RUN_NAME == model.LISTED_AS == "AutoGPT Local PC"
+    # The other two are made by the packer, from its one title, which is
+    # written out there (the packer runs without this package).
+    assert pack.TITLE == model.LISTED_AS
+    command = pack.pack_command(Path("vpk.exe"), tmp_path, "0.12.1", tmp_path, [])
+    assert command.count(pack.TITLE) == 1
+    assert command[command.index("--packTitle") + 1] == pack.TITLE
+    # And the Windows proof looks for each under that name: the Start
+    # menu's entry, the entry in the list of installed apps, and the entry
+    # among what starts at login.
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert check.start_menu_entry().name == "AutoGPT Local PC.lnk"
+    assert check.RUN_ENTRY == windows.RUN_NAME
+    script = (ROOT / "scripts" / "check_windows_setup.py").read_text(encoding="utf-8")
+    assert 'entry.get("DisplayName") == pack.TITLE' in script
+    # The app's own windows go on saying AutoGPT, and so does its tooltip.
+    assert model.NAME == check.APP_SAYS == "AutoGPT" != model.LISTED_AS
+    assert model.welcome(signed_in=False, starts_at_login=True).title == "AutoGPT"
+    assert model.WELCOME_HEADING == "AutoGPT is on this computer"
+
+
+def test_the_first_starts_dialog_says_what_the_start_menu_calls_the_app() -> None:
+    """Where to find it again, once it has been quit: by the name the
+    Start menu has, which is not the name on the dialog."""
+    for signed_in in (False, True):
+        text = model.welcome(signed_in=signed_in, starts_at_login=True).text
+        assert "In the Start menu it is AutoGPT Local PC." in text
+    assert model.LISTED_AS in model.WELCOME_START_MENU
+
+
+def test_the_main_program_is_the_tray_program_with_its_own_icon(pack: ModuleType) -> None:
     assert pack.MAIN_PROGRAM == f"{packaged.TRAY_NAME}.exe"
     assert pack.ICON.is_file()
 
@@ -164,7 +205,7 @@ def test_setup_is_packed_with_the_tray_program_as_its_main_program(
     # A windowed program: Velopack starts the main program again after an
     # update, and a console one would come back in a terminal window.
     assert options["--mainExe"] == "autogpt-tray.exe"
-    assert options["--packTitle"] == "AutoGPT"
+    assert options["--packTitle"] == "AutoGPT Local PC"
     assert options["--runtime"] == options["--channel"] == "win-x64"
     assert options["--icon"].endswith("connected.ico")
 
@@ -605,7 +646,10 @@ class _Packed:
 
     def __init__(self, check: ModuleType, folder: Path, *, signs: bool) -> None:
         self.build = _written(folder / "unpacked" / "autogpt-shim", _BUILD)
-        added = {"Squirrel.exe": b"the updater", "AutoGPT_ExecutionStub.exe": b"the starter"}
+        added = {
+            "Squirrel.exe": b"the updater",
+            "AutoGPT Local PC_ExecutionStub.exe": b"the starter",
+        }
         self.in_package = {**_BUILD, **added, "sq.version": b"<version>0.12.1</version>"}
         if signs:
             # Every program and library that carries no signature yet.
@@ -631,7 +675,10 @@ class _Packed:
     def install(self) -> None:
         """As Setup does: the updater and the starter beside the app's
         folder, and every other file of the package in it."""
-        beside = {"Squirrel.exe": "Update.exe", "AutoGPT_ExecutionStub.exe": "AutoGPT.exe"}
+        beside = {
+            "Squirrel.exe": "Update.exe",
+            "AutoGPT Local PC_ExecutionStub.exe": "AutoGPT Local PC.exe",
+        }
         shutil.rmtree(self.root, ignore_errors=True)
         _written(
             self.root,
@@ -783,13 +830,13 @@ def test_what_setup_installs_is_held_to_the_package_either_way(
     (packed.root / "current" / "licenses" / "LICENSE.txt").unlink()
     (packed.root / "current" / "_internal" / "extra.pyd").write_bytes(b"a module")
     (packed.root / "Update.exe").write_bytes(b"another updater" + _SIGNED)
-    (packed.root / "AutoGPT.exe").unlink()
+    (packed.root / "AutoGPT Local PC.exe").unlink()
 
     failed = packed.checked(monkeypatch)
 
     assert failed[0].startswith("every file Setup installed is the package's byte for byte")
     assert _named(failed[0]) == [
-        "AutoGPT.exe is missing",
+        "AutoGPT Local PC.exe is missing",
         "current/licenses/LICENSE.txt is missing",
         "Update.exe is not the package's",
         "current/autogpt-tray.exe is not the package's",
@@ -847,21 +894,21 @@ def test_an_install_is_laid_out_as_setup_lays_it_out(check: ModuleType) -> None:
         "_internal/python312.dll": "b",
         "sq.version": "c",
         "Squirrel.exe": "d",
-        "AutoGPT_ExecutionStub.exe": "e",
+        "AutoGPT Local PC_ExecutionStub.exe": "e",
     }
     installed = {
         "current/autogpt-tray.exe": "a",
         "current/_internal/python312.dll": "b",
         "current/sq.version": "c",
         "Update.exe": "d",
-        "AutoGPT.exe": "e",
+        "AutoGPT Local PC.exe": "e",
     }
 
     assert check.as_installed(package) == installed
     assert check.unlike_the_package(package, installed) == []
-    # The names are the packer's and the app's own.
-    assert check.STARTER_IN_PACKAGE == "AutoGPT_ExecutionStub.exe"
-    assert check.STARTER == f"{model.NAME}.exe" == "AutoGPT.exe"
+    # The names are the packer's, made from the title Setup was packed with.
+    assert check.STARTER_IN_PACKAGE == "AutoGPT Local PC_ExecutionStub.exe"
+    assert check.STARTER == f"{model.LISTED_AS}.exe" == "AutoGPT Local PC.exe"
 
 
 @pytest.mark.parametrize(

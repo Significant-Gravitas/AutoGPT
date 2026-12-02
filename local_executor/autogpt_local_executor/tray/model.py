@@ -18,6 +18,15 @@ from .. import local_state
 from ..local_state import CONNECTED, STOPPED, State
 
 NAME = "AutoGPT"
+# What Windows lists the app as, where it stands among other programs and
+# not in a window of its own: in the Start menu, in the list of installed
+# apps and among what starts at login (windows.RUN_NAME, and TITLE in
+# scripts/pack_windows_setup.py, which a test holds to this). Not NAME
+# alone there. AutoGPT's desktop app is another program of this project,
+# installed on some of the same computers, and takes that name for its own
+# shortcut and its own entries: Setup would write over its shortcut, and
+# the list of installed apps would show two things with one name.
+LISTED_AS = "AutoGPT Local PC"
 # How long after the last request this computer still counts as in use, for
 # an update: a chat's work is many requests with the model's thinking
 # between them, and an update that went in between two of them would take
@@ -204,6 +213,10 @@ WELCOME_ICON = (
     "Its icon is in the notification area, by the clock. Windows may keep a new icon out "
     "of sight: choose the arrow there to see it."
 )
+# Where to find it again once it has been quit: under the name Windows
+# lists it by, which is not the name on this dialog. Said with where the
+# icon is, as one paragraph.
+WELCOME_START_MENU = f"In the Start menu it is {LISTED_AS}."
 WELCOME_AT_LOGIN = (
     f"{NAME} now starts when you sign in to Windows. To turn that off, choose its icon, "
     "then Start at login."
@@ -228,10 +241,11 @@ UPDATE_OTHER_TEXT = (
 
 
 def welcome(*, signed_in: bool, starts_at_login: bool) -> Asked:
-    """The first start's dialog: that the app is here and where its icon
-    is, that it now starts at login (when that was turned on) and where to
-    turn it off, and the sign-in, which the first button starts."""
-    said = [WELCOME_ICON]
+    """The first start's dialog: that the app is here, where its icon is
+    and what it is called in the Start menu, that it now starts at login
+    (when that was turned on) and where to turn it off, and the sign-in,
+    which the first button starts."""
+    said = [f"{WELCOME_ICON} {WELCOME_START_MENU}"]
     if starts_at_login:
         said.append(WELCOME_AT_LOGIN)
     said.append(WELCOME_SIGNED_IN if signed_in else WELCOME_SIGN_IN)
@@ -323,6 +337,7 @@ def _pause_or_resume(facts: Facts, free: bool) -> Entry:
 
 __all__ = [
     "HELD_SECONDS",
+    "LISTED_AS",
     "NAME",
     "Action",
     "Asked",

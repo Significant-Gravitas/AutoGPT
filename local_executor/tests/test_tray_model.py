@@ -333,12 +333,14 @@ def test_no_word_a_person_reads_names_a_part_of_the_program() -> None:
 
     assert not [text for text in words for part in PARTS if part in text.lower()]
     # Sentence case: each sentence starts with a capital and has no other,
-    # but for a name: AutoGPT's own, Windows', and the menu entry a sentence
-    # tells a person to choose.
+    # but for a name: AutoGPT's own and the one Windows lists the app by,
+    # Windows' and its Start menu's, and the menu entry a sentence tells a
+    # person to choose.
     for text in words:
         for sentence in text.replace("\n", ". ").split(". "):
             rest = sentence
-            for name in ("AutoGPT", "Windows", "Start at login", "OK"):
+            names = ("AutoGPT Local PC", "AutoGPT", "Windows", "Start menu", "Start at login", "OK")
+            for name in names:
                 rest = rest.replace(name, "")
             rest = rest[1:] if rest[:1] == sentence[:1] else rest
             assert not sentence or (sentence[0].isupper() and rest == rest.lower()), text
@@ -655,7 +657,7 @@ def test_the_first_starts_dialog_says_where_the_icon_is_and_offers_the_sign_in()
     assert said.heading == "AutoGPT is on this computer"
     assert said.text.split("\n\n") == [
         "Its icon is in the notification area, by the clock. Windows may keep a new icon out "
-        "of sight: choose the arrow there to see it.",
+        "of sight: choose the arrow there to see it. In the Start menu it is AutoGPT Local PC.",
         "AutoGPT now starts when you sign in to Windows. To turn that off, choose its icon, "
         "then Start at login.",
         "Sign in to connect this computer to your AutoGPT account.",
