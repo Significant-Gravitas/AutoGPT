@@ -168,6 +168,8 @@ export function getAskedQuestions(row: ChainRow): ClarifyingQuestion[] {
 }
 
 function getProviderIconSrc(tool: ToolUIPart): string | undefined {
+  // A question names no service: its card never carries a provider's icon.
+  if (extractToolName(tool) === "ask_question") return undefined;
   for (const source of [tool.input, tool.output]) {
     if (source && typeof source === "object" && "provider" in source) {
       const provider = (source as { provider: unknown }).provider;

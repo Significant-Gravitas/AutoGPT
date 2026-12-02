@@ -2622,6 +2622,15 @@ class TestBudgetExhaustedNoticeText:
         assert "tool-call budget" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
         assert "follow-up" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
 
+    def test_an_interview_gets_ottos_own_line(self):
+        from backend.copilot.onboarding_interview import INTERVIEW_LOST_PLACE_REPLY
+
+        assert (
+            _budget_exhausted_notice_text("", interview=True)
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+        assert _budget_exhausted_notice_text("Got it.", interview=True) is None
+
 
 class TestBuildBudgetExhaustedFallbackEvents:
     """Tests for the helper that produces the stream events + text mutation

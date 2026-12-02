@@ -60,7 +60,11 @@ export interface SessionOverride {
  * deterministic baseline. Random faker fields are replaced with stable values.
  */
 export function sessionHandler(opts: SessionOverride = {}) {
-  return getGetV2GetSessionMockHandler200({
+  return getGetV2GetSessionMockHandler200(sessionDetail(opts));
+}
+
+export function sessionDetail(opts: SessionOverride = {}) {
+  return {
     id: TEST_SESSION_ID,
     created_at: "2026-05-13T00:00:00Z",
     updated_at: "2026-05-13T00:00:00Z",
@@ -73,7 +77,7 @@ export function sessionHandler(opts: SessionOverride = {}) {
     metadata: opts.metadata ?? { dry_run: false, builder_graph_id: null },
     expert_id: opts.expert_id ?? null,
     background_pending: opts.background_pending ?? false,
-  });
+  } satisfies SessionDetailResponse;
 }
 
 /**

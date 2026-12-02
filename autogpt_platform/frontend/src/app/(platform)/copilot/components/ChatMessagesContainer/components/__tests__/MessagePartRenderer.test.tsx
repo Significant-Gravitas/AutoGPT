@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
+import { InterviewSurfaceContext } from "../../InterviewSurfaceContext";
 import { MessagePartRenderer } from "../MessagePartRenderer";
 
 type Part = UIMessage<unknown, UIDataTypes, UITools>["parts"][number];
@@ -226,6 +227,18 @@ describe("MessagePartRenderer text branch", () => {
     expect(img?.getAttribute("alt")).toBe("Pic");
     // empty src -> render nothing extra (only the one video + one img above)
     expect(container.querySelectorAll("img")).toHaveLength(1);
+  });
+
+  it("shows an onboarding interview's words without the markdown renderer", () => {
+    const part = { type: "text", text: "![logo](/p.png)" } as unknown as Part;
+    const { container } = render(
+      <InterviewSurfaceContext value={true}>
+        <MessagePartRenderer part={part} messageID="m1" partIndex={0} />
+      </InterviewSurfaceContext>,
+    );
+    expect(screen.queryByTestId("message-response")).toBeNull();
+    expect(container.textContent).toBe("![logo](/p.png)");
+    expect(container.querySelector("img, video")).toBeNull();
   });
 
   it("renders inline ArtifactCards without a feature flag", () => {

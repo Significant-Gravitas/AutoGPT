@@ -1,0 +1,858 @@
+import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
+import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
+import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
+import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
+import {
+  finishOnboardingInterview,
+  getGetOnboardingInterviewDetailsQueryKey,
+  getOnboardingInterview,
+  startOnboardingInterview,
+} from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import {
+  getV2GetSession,
+  useGetV2GetSession,
+} from "@/app/api/__generated__/endpoints/chat/chat";
+import { useIsMobile } from "@/app/(platform)/copilot/useIsMobile";
+import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
+import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { useQueryClient } from "@tanstack/react-query";
+import type { UIDataTypes, UIMessage, UITools } from "ai";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useOnboardingWizardStore } from "../../store";
+import { trackInterview } from "../../tracking";
+import { recordSkippedTake } from "../BrainDumpStep/useBrainDumpStep";
+import { useMicrophonePermission } from "../BrainDumpStep/useMicrophonePermission";
+import { forgetShownPlan } from "../SubscriptionStep/components/PlanPanel/helpers";
+import {
+  callProgressOf,
+  type MicrophoneRefusal,
+  microphoneRefusalOf,
+  OPENING_READ_TIMEOUT_MS,
+} from "./components/VoiceCall/helpers";
+import { rememberInterviewSession } from "@/app/(platform)/copilot/components/ChatMessagesContainer/InterviewSurfaceContext";
+import { prepareCallRoom } from "./components/VoiceCall/callRoom";
+import { useVoiceCall } from "./components/VoiceCall/useVoiceCall";
+import {
+  answeredTurns,
+  useInterviewDetails,
+} from "./components/Endings/useInterviewDetails";
+import {
+  type EndingArm,
+  endingArmOf,
+  keptEndingOf,
+  panelStateOf,
+  type ProfileEdits,
+  screenEndingOf,
+  typedStartBody,
+} from "./components/Endings/helpers";
+import {
+  FINISH_RETRY_MS,
+  FINISH_WAIT_MS,
+  finishFailureOf,
+  finishPathOf,
+  forgetTyping,
+  type HeldBy,
+  hasAnswered,
+  isEndedStage,
+  isInterviewClosedError,
+  isTypingRemembered,
+  refusalOf,
+  refusedMessageOf,
+  rememberTyping,
+  RESEND_WAIT_MS,
+  resendWaitMs,
+  STAGE_READ_INTERVAL_MS,
+  STAGE_READ_WINDOW_MS,
+  type StartFailure,
+  startFailureCopy,
+  startFailureOf,
+  turnRefusalOf,
+  withoutKickoff,
+} from "./helpers";
+
+type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
+
+const HANDED_OFF_STAGE = "handed_off";
+
+// How the interview runs on the step: the choice between a call and typing,
+// the call, or the typed chat.
+export type InterviewMode = "choose" | "talk" | "type";
+
+export function useInterviewStep() {
+  const nextStep = useOnboardingWizardStore((s) => s.nextStep);
+  const setStepBusy = useOnboardingWizardStore((s) => s.setStepBusy);
+  const queryClient = useQueryClient();
+  const userID = useOnboardingWizardStore((s) => s.userID);
+  const voiceFlag = useFlagStatus(Flag.ONBOARDING_INTERVIEW_VOICE);
+  const microphone = useMicrophonePermission();
+  // The typed interview ends on the coverage meter on a narrow screen and on
+  // the profile card on a wide one.
+  const isNarrow = useIsMobile();
+  const screenEnding = screenEndingOf(isNarrow);
+  // The ending kept once the interview is over, and whether it sits beside
+  // the chat; until then the screen decides.
+  const [keptEnding, setKeptEnding] = useState<{
+    arm: EndingArm;
+    isPanel: boolean;
+  } | null>(null);
+  // The ending the server stamped, as a stage read after a turn found it.
+  const [readEnding, setReadEnding] = useState<string | null>(null);
+
+  // What the person, or a server's answer, put on the step: the typed chat
+  // or the call. Until then the opening below decides.
+  const [surface, setSurface] = useState<"type" | "voice" | null>(null);
+  // The server said this deployment cannot offer the person a call.
+  const [isVoiceUnavailable, setIsVoiceUnavailable] = useState(false);
+  const [micRefusal, setMicRefusal] = useState<MicrophoneRefusal | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [startFailure, setStartFailure] = useState<StartFailure | null>(null);
+  const [startedStage, setStartedStage] = useState<string | null>(null);
+  const [readStage, setReadStage] = useState<string | null>(null);
+  const [hasAskedToFinish, setHasAskedToFinish] = useState(false);
+  const [isLeaving, setIsLeaving] = useState(false);
+  const [finishFailure, setFinishFailure] = useState<StartFailure | null>(null);
+  // The last finish carried the profile card's edits, so a failure of it can
+  // go on without them.
+  const [hasEdits, setHasEdits] = useState(false);
+  // The interview was open in this page session, so the card it closes on
+  // is still the person's to put right; one the step opened on closed shows
+  // settled.
+  const [wasOpenHere, setWasOpenHere] = useState(false);
+  const isLeavingRef = useRef(false);
+  const handledRefusalRef = useRef<Error | undefined>(undefined);
+  const startedRef = useRef(false);
+  const startAttemptRef = useRef(0);
+  // The screen's ending the server last took from a start.
+  const sentScreenRef = useRef<EndingArm | null>(null);
+  const turnRanRef = useRef(false);
+  // A start sent again for a new screen ending is on its way; the next one
+  // waits for it, so the server hears the endings in order.
+  const isResendingRef = useRef(false);
+  const [, setResends] = useState(0);
+  // After a start sent again failed: when it may be tried again, and the
+  // timer that tries it then.
+  const resendNotBeforeRef = useRef(0);
+  const resendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A fresh interview asked for from an ending, waiting on the server; and
+  // why one was refused, shown under the ending it left in place.
+  const [isStartingOver, setIsStartingOver] = useState(false);
+  const [startOverFailure, setStartOverFailure] = useState<string | null>(null);
+
+  // With the voice flag on, the step opens on the person's latest call,
+  // read before anything typed (useVoiceCall); with no call to pick up, the
+  // microphone and a choice to type made earlier in this tab decide.
+  const opening = !voiceFlag.ready
+    ? null
+    : voiceFlag.enabled
+      ? "voice"
+      : "type";
+  const shown = surface ?? opening;
+
+  const voice = useVoiceCall({
+    userId: userID,
+    isOffered: shown === "voice" && voiceFlag.enabled,
+    onTypeInstead: openTyped,
+    onLeave: (path) => leaveToTeam(path, "voice"),
+    onSkip: skip,
+    onCallStarted: () => forgetTyping(userID),
+    onMicrophoneRefused: refuseMicrophone,
+    onNoCall: openWithoutCall,
+    onStartOverRefused: refuseStartOverByCall,
+  });
+
+  const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
+    query: {
+      enabled: !!sessionId,
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+      refetchOnMount: true,
+    },
+  });
+  const session =
+    sessionQuery.data?.status === 200 ? sessionQuery.data.data : null;
+  const isSessionReadFailed =
+    !!sessionId &&
+    (sessionQuery.isError ||
+      (!!sessionQuery.data && sessionQuery.data.status !== 200));
+  const hasActiveStream = !!session?.active_stream;
+
+  // A memo, as in the copilot's useChatSession: useCopilotStream's effects
+  // depend on this array, and useHydrateOnStreamEnd compares it by reference
+  // to tell a fresh refetch from the snapshot it saw when the stream ended.
+  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
+    if (!session || !sessionId) return undefined;
+    return convertChatSessionMessagesToUiMessages(
+      sessionId,
+      session.messages ?? [],
+      { isComplete: !hasActiveStream },
+    ).messages as UiMessages;
+  }, [session, sessionId, hasActiveStream]);
+
+  const {
+    messages,
+    setMessages,
+    sendMessage,
+    stop,
+    status,
+    error,
+    isReconnecting,
+    isFinishProbing,
+  } = useCopilotStream({
+    sessionId,
+    hydratedMessages,
+    hasActiveStream,
+    refetchSession: sessionQuery.refetch,
+    copilotModel: undefined,
+  });
+
+  const { queuedMessages, queueMessage } = useCopilotPendingChips({
+    sessionId,
+    status,
+    messages,
+    setMessages,
+  });
+
+  const isTurnRunning = status === "streaming" || status === "submitted";
+  // Otto's reply may close the interview and hand it off, so Skip waits for
+  // it; Stop stays offered meanwhile, and a stopped reply brings Skip back.
+  const isReplying = shown === "type" && status === "streaming";
+  const turns = answeredTurns(withoutKickoff(messages));
+  const detailsQuery = useInterviewDetails({
+    sessionId,
+    turns,
+    isTurnRunning,
+  });
+  // A typed turn refused because a call holds the interview: shown as that
+  // call, never as an error on the chat.
+  const turnRefusal = turnRefusalOf(error);
+  const isTypedOver =
+    hasAskedToFinish ||
+    isEndedStage(startedStage) ||
+    isEndedStage(session?.metadata?.onboarding_interview_stage) ||
+    isEndedStage(readStage) ||
+    (isInterviewClosedError(error) && !turnRefusal);
+  // Either mode's interview is over: the typed one closed, or a call took
+  // it.
+  const isOver = shown === "voice" ? voice.isOver : isTypedOver;
+  if (session && !isTypedOver && !wasOpenHere) setWasOpenHere(true);
+
+  const mode: InterviewMode | null =
+    shown === null
+      ? null
+      : shown === "type"
+        ? "type"
+        : voice.phase === "idle" || voice.phase === "checking"
+          ? "choose"
+          : "talk";
+
+  // Leaving, a call in flight, or a call's finish on its way: Back stays
+  // out of the way.
+  const isStepBusy = isLeaving || voice.isBusy || voice.isLeaving;
+  useEffect(() => {
+    setStepBusy(isStepBusy);
+    return () => setStepBusy(false);
+  }, [isStepBusy, setStepBusy]);
+
+  // Otto's end signal closes the interview inside the turn; the reply cap and
+  // the scope guard close it just after. So once a turn ends the stage is read
+  // for a while.
+  useEffect(() => {
+    if (isTurnRunning) {
+      turnRanRef.current = true;
+      return;
+    }
+    if (!turnRanRef.current || !sessionId) return;
+    turnRanRef.current = false;
+    let cancelled = false;
+    async function readUntilOver(id: string) {
+      const deadline = Date.now() + STAGE_READ_WINDOW_MS;
+      while (!cancelled && Date.now() < deadline) {
+        const read = await fetchStage(id);
+        if (cancelled) return;
+        if (isEndedStage(read?.stage)) {
+          setReadStage(read?.stage ?? null);
+          if (read?.ending) setReadEnding(read.ending);
+          // Read on until the ending is stamped.
+          if (read?.ending) return;
+        }
+        await pause(STAGE_READ_INTERVAL_MS);
+      }
+    }
+    void readUntilOver(sessionId);
+    return () => {
+      cancelled = true;
+    };
+  }, [isTurnRunning, sessionId]);
+
+  // A retry, or the typed interview opening again: what failed before is
+  // cleared first.
+  async function start() {
+    setStartFailure(null);
+    await openInterview();
+  }
+
+  // Every typed start says which ending the screen shows; the server has
+  // taken it only once the start answers.
+  async function typedStart(startOverFrom: string | null) {
+    const sent = screenEnding;
+    const response = await startOnboardingInterview(
+      typedStartBody(sent, startOverFrom),
+    );
+    if (response.status === 200) sentScreenRef.current = sent;
+    return response;
+  }
+
+  async function openInterview() {
+    const attempt = ++startAttemptRef.current;
+    try {
+      const response = await typedStart(null);
+      if (attempt !== startAttemptRef.current) return;
+      if (response.status !== 200) {
+        setStartFailure({ kind: "failed" });
+        return;
+      }
+      setStartedStage(response.data.stage ?? null);
+      rememberInterviewSession(response.data.session_id);
+      setSessionId(response.data.session_id);
+    } catch (startError) {
+      if (attempt !== startAttemptRef.current) return;
+      const heldBy = refusalOf(startError).heldBy;
+      if (heldBy?.callId) {
+        showCallThatHolds(heldBy);
+        return;
+      }
+      setStartFailure(startFailureOf(startError));
+    }
+  }
+
+  // A voice call holds the interview: rejoin or end the live one, or show
+  // how the one that took the interview ended.
+  function showCallThatHolds(heldBy: HeldBy) {
+    if (!heldBy.callId) return;
+    setSurface("voice");
+    if (heldBy.kind === "call_in_progress") {
+      voice.showHeld(heldBy.callId, "type");
+    } else {
+      voice.showTakenBy(heldBy.callId);
+    }
+  }
+
+  // No call to pick up. Before the choice and its Skip can show, the typed
+  // interview is read: one already over opens as its transcript with "Meet
+  // your team", since a Skip would record a take over it. A deployment that
+  // cannot offer a call, a refused microphone, or a choice to type made
+  // earlier in this tab, opens the typed interview too; otherwise the
+  // choice. The permission is read now, not from the last render.
+  async function openWithoutCall() {
+    const [typed, permission] = await Promise.all([
+      readTypedInterview(),
+      microphone.refresh(),
+    ]);
+    if (typed?.voice_available === false) setIsVoiceUnavailable(true);
+    if (
+      typed?.is_over ||
+      typed?.voice_available === false ||
+      permission === "denied" ||
+      isTypingRemembered(userID)
+    ) {
+      openTyped({ remember: false });
+      return;
+    }
+    // The choice shows: a call's room is warmed before the person asks.
+    if (typed?.voice_available && typed.livekit_url) {
+      void prepareCallRoom(typed.livekit_url);
+    }
+  }
+
+  // Puts the typed interview on the step, opening it again when a call held
+  // it before; a start-over opens a fresh one in place of the interview that
+  // is over.
+  function openTyped({
+    remember,
+    isStartOver = false,
+  }: {
+    remember: boolean;
+    isStartOver?: boolean;
+  }) {
+    if (isStartOver) {
+      void startOverTyped();
+      return;
+    }
+    if (remember) rememberTyping(userID);
+    setSurface("type");
+    if (startedRef.current) void start();
+  }
+
+  // A fresh typed interview in place of the one the ending on screen shows,
+  // the typed one's or a call's. What is on screen stays until the server
+  // opens the new one; a refusal leaves it there, with why.
+  async function startOverTyped() {
+    const fromCall = shown === "voice";
+    const setAside = fromCall ? voice.shownCallId() : sessionId;
+    const attempt = ++startAttemptRef.current;
+    setIsStartingOver(true);
+    setStartOverFailure(null);
+    try {
+      const response = await typedStart(setAside);
+      if (attempt !== startAttemptRef.current) return;
+      if (response.status !== 200) {
+        refuseStartOver(startFailureCopy({ kind: "failed" }), fromCall);
+        return;
+      }
+      clearTypedInterview();
+      if (fromCall) voice.clearEnding();
+      rememberTyping(userID);
+      startedRef.current = true;
+      setStartFailure(null);
+      setSurface("type");
+      setStartedStage(response.data.stage ?? null);
+      rememberInterviewSession(response.data.session_id);
+      setSessionId(response.data.session_id);
+    } catch (startError) {
+      if (attempt !== startAttemptRef.current) return;
+      const heldBy = refusalOf(startError).heldBy;
+      if (heldBy?.callId) {
+        showCallThatHolds(heldBy);
+        return;
+      }
+      refuseStartOver(startFailureCopy(startFailureOf(startError)), fromCall);
+    } finally {
+      setIsStartingOver(false);
+    }
+  }
+
+  function refuseStartOver(message: string, fromCall: boolean) {
+    if (fromCall) {
+      voice.refuseStartOverByTyping(message);
+      return;
+    }
+    setStartOverFailure(message);
+  }
+
+  // A call asked for from the typed interview's ending was refused: that
+  // ending shows again, as it was.
+  function refuseStartOverByCall(message: string) {
+    setSurface("type");
+    setStartOverFailure(message);
+  }
+
+  function clearTypedInterview() {
+    setSessionId(null);
+    setStartedStage(null);
+    setReadStage(null);
+    setReadEnding(null);
+    setHasAskedToFinish(false);
+    setFinishFailure(null);
+  }
+
+  function trackTypedEndingAction(action: string) {
+    trackInterview("ending_action", { mode: "text", ending: "team", action });
+  }
+
+  // From the typed interview's ending: a fresh interview, typed or by call.
+  function startOverByTyping() {
+    if (isLeavingRef.current) return;
+    trackTypedEndingAction("type_instead");
+    openTyped({ remember: true, isStartOver: true });
+  }
+
+  function startOverByCall() {
+    if (isLeavingRef.current) return;
+    trackTypedEndingAction("call_again");
+    setStartOverFailure(null);
+    setSurface("voice");
+    voice.startOverByCall(sessionId);
+  }
+
+  function refuseMicrophone(refusal: MicrophoneRefusal) {
+    setMicRefusal(refusal);
+    openTyped({ remember: false });
+    // A dismissed prompt fires no change event, so the state is read again
+    // for the notice to say which refusal it was.
+    void microphone.refresh();
+  }
+
+  // After a refused microphone: ask the browser again, and offer the call
+  // once it says yes.
+  async function retryMicrophone() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+      });
+      stream.getTracks().forEach((track) => track.stop());
+    } catch (micError) {
+      setMicRefusal(microphoneRefusalOf(micError));
+      await microphone.refresh();
+      return;
+    }
+    setMicRefusal(null);
+    forgetTyping(userID);
+    setSurface("voice");
+    await microphone.refresh();
+  }
+
+  // The person ends the interview, or goes on from its ending, with the
+  // profile card's edits when there are any. A correction the server cannot
+  // take yet (409: the take is still being built) is waited out and asked
+  // again, for a while.
+  async function finish(edits: ProfileEdits | null = null) {
+    if (isLeavingRef.current) return;
+    isLeavingRef.current = true;
+    setIsLeaving(true);
+    setHasAskedToFinish(true);
+    setHasEdits(!!edits);
+    setFinishFailure(null);
+    let path: "A" | "B" | null = null;
+    let failure: StartFailure | null = null;
+    const waitEndsAt = Date.now() + FINISH_WAIT_MS;
+    for (;;) {
+      try {
+        const response = await finishOnboardingInterview(
+          edits
+            ? { corrections: edits.corrections, profile: edits.profile }
+            : undefined,
+        );
+        path = response.status === 200 ? finishPathOf(response.data) : null;
+        break;
+      } catch (finishError) {
+        // Refused because a voice call holds the interview: the call shows,
+        // as it does for the typed start.
+        const refusal = refusalOf(finishError);
+        if (refusal.heldBy?.callId) {
+          isLeavingRef.current = false;
+          setIsLeaving(false);
+          showCallThatHolds(refusal.heldBy);
+          return;
+        }
+        if (refusal.status !== 409 || Date.now() >= waitEndsAt) {
+          failure = finishFailureOf(finishError);
+          break;
+        }
+      }
+      await pause(FINISH_RETRY_MS);
+    }
+    if (path === null) {
+      isLeavingRef.current = false;
+      setIsLeaving(false);
+      setFinishFailure(failure ?? { kind: "failed" });
+      return;
+    }
+    // Back on this step reads what was confirmed, and what is left to put
+    // right, again.
+    void queryClient.invalidateQueries({
+      queryKey: getGetOnboardingInterviewDetailsQueryKey(),
+      refetchType: "none",
+    });
+    await leaveToTeam(path, "text");
+  }
+
+  // The edits could not be saved: the person goes on without them.
+  async function leaveWithoutChanges() {
+    trackTypedEndingAction("without_changes");
+    await finish(null);
+  }
+
+  // Both modes leave the step the same way, on the path the hand-off's
+  // answer decided.
+  async function leaveToTeam(path: "A" | "B", leftFrom: "text" | "voice") {
+    isLeavingRef.current = true;
+    setIsLeaving(true);
+    setIntroPath(path);
+    forgetShownPlan(useOnboardingWizardStore.getState().userID);
+    trackInterview("team_screen_reached", { mode: leftFrom, path });
+    await saveWizardAnswers();
+    nextStep();
+  }
+
+  async function skip() {
+    if (isOver || isStepBusy || isReplying || isLeavingRef.current) return;
+    isLeavingRef.current = true;
+    setIsLeaving(true);
+    setIntroPath("B");
+    forgetShownPlan(useOnboardingWizardStore.getState().userID);
+    await saveWizardAnswers();
+    nextStep();
+    await recordSkippedTake();
+  }
+
+  // The server never took the refused message: it leaves the chat, and its
+  // text waits in the composer for when the person types again.
+  function takeBackRefusedMessage() {
+    const refused = refusedMessageOf(messages);
+    if (!refused) return;
+    setMessages(messages.filter((message) => message.id !== refused.id));
+    if (refused.text) {
+      useCopilotUIStore.getState().setInitialPrompt(refused.text);
+    }
+  }
+
+  // Before the person's first message after a call, the call's words can
+  // still land and take the interview; the turn refused for it shows that
+  // call's ending, as the typed start's refusal does.
+  useEffect(() => {
+    if (!turnRefusal || handledRefusalRef.current === error) return;
+    handledRefusalRef.current = error;
+    takeBackRefusedMessage();
+    showCallThatHolds(turnRefusal);
+  });
+
+  // The typed interview opens once it is on the step, with nothing failed
+  // yet to clear; a retry calls start itself.
+  useEffect(() => {
+    if (shown !== "type" || startedRef.current) return;
+    startedRef.current = true;
+    void openInterview();
+  });
+
+  async function onSend(message: string) {
+    const trimmed = message.trim();
+    if (!trimmed || !sessionId || isOver) return;
+    if (isTurnRunning) {
+      try {
+        await queueFollowUpMessage(sessionId, trimmed);
+        queueMessage(trimmed);
+      } catch (queueError) {
+        // The turn ended while the message was on its way: send it instead.
+        if (
+          queueError instanceof Error &&
+          queueError.name === "QueueFollowUpNotActiveError"
+        ) {
+          sendMessage({ text: trimmed });
+          return;
+        }
+        throw queueError;
+      }
+      return;
+    }
+    sendMessage({ text: trimmed });
+  }
+
+  // The screen crossed from narrow to wide or back during the interview:
+  // the server hears the new ending through the start, which adopts the
+  // same interview. Only once Otto's greeting is written, so the start
+  // finds the interview under way and starts, charges and refuses nothing.
+  const hasGreeting = withoutKickoff(messages).some(
+    (message) => message.role === "assistant",
+  );
+  useEffect(() => {
+    if (!sessionId || isTypedOver || !hasGreeting) return;
+    if (sentScreenRef.current === null || isResendingRef.current) return;
+    if (sentScreenRef.current === screenEnding) return;
+    if (Date.now() < resendNotBeforeRef.current) return;
+    isResendingRef.current = true;
+    void typedStart(null)
+      .then((response) => (response.status === 200 ? null : RESEND_WAIT_MS))
+      .catch((failure: unknown) => resendWaitMs(failure))
+      .then((waitMs) => {
+        isResendingRef.current = false;
+        // Taken: the screen may have crossed again meanwhile.
+        if (waitMs === null) {
+          setResends((count) => count + 1);
+          return;
+        }
+        // Not taken: once more after the server's wait, whatever else
+        // renders the step meanwhile.
+        resendNotBeforeRef.current = Date.now() + waitMs;
+        resendTimerRef.current = setTimeout(
+          () => setResends((count) => count + 1),
+          waitMs,
+        );
+      });
+  });
+  useEffect(() => {
+    if (isTypedOver) clearResendTimer();
+    return clearResendTimer;
+  }, [isTypedOver]);
+
+  function clearResendTimer() {
+    if (resendTimerRef.current === null) return;
+    clearTimeout(resendTimerRef.current);
+    resendTimerRef.current = null;
+  }
+
+  const shownArm = screenEnding;
+  if (isTypedOver && keptEnding === null) {
+    const arm = keptEndingOf({
+      wasOpenHere,
+      shown: shownArm,
+      stamped: endingArmOf(
+        readEnding ?? session?.metadata?.onboarding_interview_ending,
+      ),
+    });
+    if (arm) {
+      setKeptEnding({ arm, isPanel: arm === "02-profile-card" && !isNarrow });
+    }
+  }
+  if (!isTypedOver && keptEnding !== null) setKeptEnding(null);
+  const typedArm = keptEnding?.arm ?? shownArm;
+  // On a wide screen the profile card sits beside the chat.
+  const isPanel = keptEnding
+    ? keptEnding.isPanel
+    : shownArm === "02-profile-card" && !isNarrow;
+
+  // Until a read of the interview that is over has answered, its ending
+  // waits: nothing offers the way on without what was heard. A session that
+  // cannot be read leaves nothing to read.
+  const hasNothingToRead =
+    (!!session || isSessionReadFailed) &&
+    turns === 0 &&
+    answeredTurns(withoutKickoff(hydratedMessages ?? [])) === 0;
+  const isDetailsPending =
+    isTypedOver &&
+    !hasNothingToRead &&
+    !detailsQuery.hasRead &&
+    !detailsQuery.isFailed;
+
+  const details = detailsQuery.data;
+  const isTypedSettled =
+    isTypedOver &&
+    [
+      startedStage,
+      readStage,
+      session?.metadata?.onboarding_interview_stage,
+    ].includes(HANDED_OFF_STAGE);
+
+  // Opened on an interview handed off before: its profile can be put right
+  // while corrections are left, and is read-only after.
+  const isTypedEndingSettled =
+    isTypedSettled && !wasOpenHere && detailsQuery.correctionsLeft === 0;
+  const confirmed = isTypedSettled ? detailsQuery.confirmed : null;
+
+  // The call's progress sits beside it on a wide screen and is a meter above
+  // its buttons on a narrow one. Once the call asks "Is this you?", where it
+  // shows is kept, so an edit in progress survives the screen crossing.
+  const callProgress = callProgressOf(voice);
+  const [isCallPanelKept, setIsCallPanelKept] = useState<boolean | null>(null);
+  if (callProgress === "confirm" && isCallPanelKept === null) {
+    setIsCallPanelKept(!isNarrow);
+  }
+  if (callProgress !== "confirm" && isCallPanelKept !== null) {
+    setIsCallPanelKept(null);
+  }
+  const isCallPanel = isCallPanelKept ?? !isNarrow;
+
+  return {
+    mode,
+    voice,
+    callProgress: {
+      panel: isCallPanel ? callProgress : null,
+      meter:
+        callProgress === "live" && !isCallPanel
+          ? (voice.details?.topics ?? [])
+          : null,
+    },
+    typedEnding: {
+      arm: typedArm,
+      data: { details, confirmed },
+      isSettled: isTypedEndingSettled,
+      isDetailsPending,
+    },
+    panel: isPanel
+      ? {
+          state: panelStateOf(
+            isTypedOver,
+            isTypedEndingSettled,
+            details,
+            isDetailsPending,
+            confirmed,
+          ),
+          details,
+          confirmed,
+          readAt: detailsQuery.readAt,
+        }
+      : null,
+    typedStartOver: {
+      canCall:
+        voiceFlag.enabled &&
+        !isVoiceUnavailable &&
+        micRefusal === null &&
+        microphone.state !== "denied",
+      hasKept: hasAnswered(messages),
+      isStartingOver,
+      failure: startOverFailure,
+      onOpen: () => trackTypedEndingAction("start_over"),
+      onCallAgain: startOverByCall,
+      onTypeInstead: startOverByTyping,
+    },
+    isMicBlocked:
+      voiceFlag.enabled &&
+      !isVoiceUnavailable &&
+      (micRefusal === "blocked" || microphone.state === "denied"),
+    isMicUnavailable: micRefusal === "unavailable",
+    micPermission: microphone.state,
+    retryMicrophone,
+    sessionId,
+    startFailure,
+    isChatShowing: shown === "type" && !!sessionId && !startFailure,
+    retryStart: start,
+    messages: withoutKickoff(messages),
+    status,
+    error: isOver || turnRefusal ? undefined : error,
+    stop,
+    onSend,
+    queuedMessages,
+    isHydrating: !!sessionId && !session,
+    isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
+    isTurnRunning,
+    isOver,
+    // Skip is for an open interview, and keeps out of the way of a call in
+    // flight, whose words would land after it.
+    canSkip: !isOver && !isStepBusy && !isReplying,
+    canFinishEarly: hasAnswered(messages) && !isTurnRunning && !isOver,
+    isLeaving,
+    finishFailure,
+    finish,
+    canLeaveWithoutChanges: hasEdits && finishFailure !== null,
+    leaveWithoutChanges,
+    skip,
+  };
+}
+
+// The server builds the team from the saved wizard answers, and a change
+// reaches it only after a short delay unless flushed.
+async function saveWizardAnswers() {
+  await useOnboardingWizardStore
+    .getState()
+    .flushProgress?.()
+    .catch(() => undefined);
+}
+
+// The typed interview as it stands, read without starting it, with whether
+// a call may be offered; null when it cannot be read, which leaves the
+// choice to show.
+async function readTypedInterview() {
+  const giveUp = new AbortController();
+  const timer = setTimeout(() => giveUp.abort(), OPENING_READ_TIMEOUT_MS);
+  try {
+    const response = await getOnboardingInterview({ signal: giveUp.signal });
+    return response.status === 200 ? response.data : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface StageRead {
+  stage: string | null;
+  ending: string | null;
+}
+
+async function fetchStage(sessionId: string): Promise<StageRead | null> {
+  try {
+    const response = await getV2GetSession(sessionId, { limit: 1 });
+    if (response.status !== 200) return null;
+    const metadata = response.data.metadata;
+    return {
+      stage: metadata?.onboarding_interview_stage ?? null,
+      ending: metadata?.onboarding_interview_ending ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function pause(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
