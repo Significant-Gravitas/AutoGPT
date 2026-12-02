@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 from prisma.models import ChatSession as PrismaChatSession
+from prisma.enums import ReviewStatus
 from prisma.models import Expert, PendingHumanReview
 from prisma.types import ChatSessionCreateInput
 
@@ -149,7 +150,7 @@ async def test_marking_read_touches_only_unread_chats_the_list_shows():
     assert '"lastReadAt" < "lastTurnEndedAt"' in query
     assert params == ["u1", "org-1", "maria"]
     # The database's clock, the one a turn's end is stamped by.
-    assert 'SET "lastReadAt" = statement_timestamp()' in query
+    assert "SET \"lastReadAt\" = statement_timestamp() AT TIME ZONE 'UTC'" in query
 
 
 @pytest.mark.asyncio
@@ -177,9 +178,9 @@ async def test_a_turn_end_is_stamped_by_the_database_clock_with_the_status_flip(
         )
 
     query, *params = execute.await_args.args
-    assert '"lastTurnEndedAt" = statement_timestamp()' in query
+    assert "\"lastTurnEndedAt\" = statement_timestamp() AT TIME ZONE 'UTC'" in query
     # The flip still moves the chat up the sidebar, as Prisma's @updatedAt did.
-    assert '"updatedAt" = statement_timestamp()' in query
+    assert "\"updatedAt\" = statement_timestamp() AT TIME ZONE 'UTC'" in query
     assert '"chatStatus" = $4::{schema_prefix}"ChatSessionStatus"' in query
     assert '"userId" = $5' in query
     assert params == ["chat-1", "idle", True, "running", "u1"]
@@ -296,6 +297,16 @@ async def _run_markers_scenario(user_id: str, maria: str) -> None:
             "nodeExecId": f"review-{uuid4()}",
             "userId": user_id,
             "chatSessionId": draft,
+            "payload": SafeJson({"action": "send"}),
+        }
+    )
+    # An approval already decided waits on nobody.
+    await PendingHumanReview.prisma().create(
+        data={
+            "nodeExecId": f"review-{uuid4()}",
+            "userId": user_id,
+            "chatSessionId": summary,
+            "status": ReviewStatus.APPROVED,
             "payload": SafeJson({"action": "send"}),
         }
     )

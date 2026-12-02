@@ -164,13 +164,12 @@ async def release_turn_slot(
     write, that the turn ended and how; see ``update_chat_session_status``."""
     if not user_id:
         return
-    turn_end = {} if turn_failed is None else {"turn_failed": turn_failed}
     if await chat_db().update_chat_session_status(
         session_id=session_id,
         expect_status=CHAT_STATUS_RUNNING,
         status=CHAT_STATUS_IDLE,
         user_id=user_id,
-        **turn_end,
+        turn_failed=turn_failed,
     ):
         logger.info(
             f"release_turn_slot: session={session_id} user={user_id} "

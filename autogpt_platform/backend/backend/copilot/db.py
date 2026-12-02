@@ -869,7 +869,8 @@ _ASKS_OWNER_SQL = (
     "(jsonb_typeof(\"metadata\" -> 'pending_question') = 'object' AND "
     f"{_REPORTS_TO_OWNER_SQL})"
 )
-# Ids of the chats of user $1 with an approval waiting. Rows an older deploy
+# Ids of the chats of user $1 with an approval waiting. $1 is the user id in
+# every query this goes into, as ``_visible_sessions_where`` puts it first. Rows an older deploy
 # wrote name the chat in a synthetic graph execution id instead.
 _AWAITING_REVIEW_CHAT_IDS_SQL = (
     'SELECT "chatSessionId" FROM {schema_prefix}"PendingHumanReview" '
@@ -921,7 +922,7 @@ async def mark_sessions_read(
         where += f' AND "id" = ${len(params)}'
     return await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" '
-        'SET "lastReadAt" = statement_timestamp() '
+        "SET \"lastReadAt\" = statement_timestamp() AT TIME ZONE 'UTC' "
         "WHERE " + where + f" AND {_UNREAD_SQL}",
         *params,
     )
@@ -2023,8 +2024,8 @@ async def _end_turn(
     updated = await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" '
         'SET "chatStatus" = $2::{schema_prefix}"ChatSessionStatus", '
-        '"updatedAt" = statement_timestamp(), '
-        '"lastTurnEndedAt" = statement_timestamp(), '
+        "\"updatedAt\" = statement_timestamp() AT TIME ZONE 'UTC', "
+        "\"lastTurnEndedAt\" = statement_timestamp() AT TIME ZONE 'UTC', "
         '"lastTurnFailed" = $3 '
         "WHERE " + where,
         *params,

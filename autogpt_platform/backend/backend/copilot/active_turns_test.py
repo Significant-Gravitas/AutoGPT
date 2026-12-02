@@ -50,6 +50,7 @@ async def test_release_flips_running_to_idle_with_userid_guard() -> None:
         expect_status="running",
         status="idle",
         user_id="user-1",
+        turn_failed=None,
     )
 
 

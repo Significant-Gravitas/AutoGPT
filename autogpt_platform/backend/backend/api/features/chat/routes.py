@@ -412,7 +412,8 @@ async def _try_release_orphan_running(
         return await cancel_orphaned_background_subtasks(
             user_id, session_id, updated_at
         )
-    await active_turns.release_turn_slot(user_id, session_id)
+    # The turn died without ending, so its chat shows the error.
+    await active_turns.release_turn_slot(user_id, session_id, turn_failed=True)
     return True
 
 

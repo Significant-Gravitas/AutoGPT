@@ -256,11 +256,12 @@ export function useCopilotNotifications(activeSessionID: string | null) {
         return false;
       }
       const now = Date.now();
-      const notifiedAt = notifiedAtRef.current.get(sessionID);
-      if (notifiedAt !== undefined && now - notifiedAt < RENOTIFY_AFTER_MS) {
-        return true;
+      const notifiedAtBySession = notifiedAtRef.current;
+      for (const [id, at] of notifiedAtBySession) {
+        if (now - at >= RENOTIFY_AFTER_MS) notifiedAtBySession.delete(id);
       }
-      notifiedAtRef.current.set(sessionID, now);
+      if (notifiedAtBySession.has(sessionID)) return true;
+      notifiedAtBySession.set(sessionID, now);
       return false;
     }
 

@@ -197,8 +197,8 @@ function scheduleWidthPersist(key: Key, value: number) {
   }, 200);
 }
 
-// A legacy key from browsers that kept their finished chats locally; the
-// server keeps them now, so it is removed on load.
+// Retired key: removed on load so browsers that wrote it don't keep a dead
+// entry.
 if (isClient) storage.clean(Key.COPILOT_COMPLETED_SESSIONS);
 
 interface CopilotUIState {

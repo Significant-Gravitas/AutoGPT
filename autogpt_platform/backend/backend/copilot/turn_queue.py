@@ -819,10 +819,12 @@ async def _refuse_queued_turn(
         )
     finally:
         try:
+            # A turn that never ran ends failed, so its chat shows the error.
             await chat_db().update_chat_session_status(
                 session_id=head.session_id,
                 expect_status=CHAT_STATUS_RUNNING,
                 status=CHAT_STATUS_IDLE,
+                turn_failed=True,
             )
             await invalidate_session_cache(head.session_id)
         finally:

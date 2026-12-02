@@ -337,23 +337,75 @@ describe("useCopilotNotifications — a read that fails", () => {
     );
     setVisibility("visible");
     setFocused(true);
-    // Drives the retry's back-off instead of waiting it out.
+    // Drives the retry's back-off instead of waiting it out; vi.waitFor keeps
+    // its own timers real.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       renderHook(() => useCopilotNotifications("sess-1"), {
         wrapper: makeWrapper(),
       });
 
-      for (let step = 0; step < 20 && attempts < 2; step++) {
+      await vi.waitFor(
+        async () => {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(500);
+          });
+          expect(attempts).toBe(2);
+        },
+        { timeout: 5_000, interval: 0 },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops re-sending once a chat's reads keep failing", async () => {
+    let attempts = 0;
+    server.use(
+      http.post("*/api/chat/sessions/:sessionId/read", () => {
+        attempts += 1;
+        return HttpResponse.json({ detail: "unavailable" }, { status: 503 });
+      }),
+    );
+    setVisibility("visible");
+    setFocused(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      renderHook(() => useCopilotNotifications("sess-1"), {
+        wrapper: makeWrapper(),
+      });
+      // Each read is tried three times (two retries); after three failed
+      // reads a list showing the chat unread no longer re-arms it.
+      for (let read = 0; read < 5; read++) {
         await act(async () => {
-          await vi.advanceTimersByTimeAsync(500);
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        act(() => {
+          lastQueryClient.setQueryData([...SESSION_GROUPS_QUERY_KEY, {}], {
+            status: 200,
+            data: {
+              groups: [
+                {
+                  expert_id: null,
+                  total: 1,
+                  sessions: [
+                    { id: "sess-1", attention: "unread", is_unread: true },
+                  ],
+                },
+              ],
+              pinned: [],
+            },
+          });
         });
       }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
     } finally {
       vi.useRealTimers();
     }
 
-    expect(attempts).toBe(2);
+    expect(attempts).toBe(9);
   });
 });
 
