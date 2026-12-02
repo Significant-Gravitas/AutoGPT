@@ -1,5 +1,8 @@
 ---
 description: Get keyword suggestions with search volume and competition metrics from DataForSEO.
+layout:
+  description:
+    visible: false
 ---
 
 # Dataforseo Keyword Suggestions

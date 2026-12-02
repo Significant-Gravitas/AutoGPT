@@ -1,5 +1,8 @@
 ---
 description: List, get and delete AgentMail conversation threads, for one inbox or across your whole organization.
+layout:
+  description:
+    visible: false
 ---
 
 # Agent Mail Threads

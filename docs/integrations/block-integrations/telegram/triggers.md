@@ -1,5 +1,8 @@
 ---
 description: Start a workflow when your Telegram bot receives a message or a reaction, with the chat, user, message content and file IDs.
+layout:
+  description:
+    visible: false
 ---
 
 # Telegram Triggers

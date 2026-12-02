@@ -1,5 +1,8 @@
 ---
 description: Search your Notion workspace for pages and databases by text query.
+layout:
+  description:
+    visible: false
 ---
 
 # Notion Search

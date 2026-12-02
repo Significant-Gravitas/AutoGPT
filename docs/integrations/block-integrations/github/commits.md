@@ -1,5 +1,8 @@
 ---
 description: List commit history and create multi-file commits in GitHub repositories.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Commits

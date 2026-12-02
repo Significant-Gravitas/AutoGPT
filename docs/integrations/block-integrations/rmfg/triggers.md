@@ -1,5 +1,8 @@
 ---
 description: Start a workflow when an RMFG design, quote, cart or order changes, through a webhook registered with RMFG.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Triggers

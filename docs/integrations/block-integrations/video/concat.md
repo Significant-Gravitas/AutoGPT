@@ -1,5 +1,8 @@
 ---
 description: Merge multiple video clips into one continuous video, with optional transitions between clips.
+layout:
+  description:
+    visible: false
 ---
 
 # Video Concat

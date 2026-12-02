@@ -1,5 +1,8 @@
 ---
 description: Import CSV data into Exa Websets and export webset data as JSON, CSV or JSON Lines.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Import Export

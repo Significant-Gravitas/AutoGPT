@@ -1,5 +1,8 @@
 ---
 description: Scrape individual web pages and extract their content with Firecrawl.
+layout:
+  description:
+    visible: false
 ---
 
 # Firecrawl Scrape

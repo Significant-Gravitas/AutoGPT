@@ -1,5 +1,8 @@
 ---
 description: Read web pages, pull structured data out of them and map websites through Treg.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg Pages

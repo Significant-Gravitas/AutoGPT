@@ -1,5 +1,8 @@
 ---
 description: Get, list, summarize and delete the items in an Exa Webset, including only the items added since a cursor.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Items

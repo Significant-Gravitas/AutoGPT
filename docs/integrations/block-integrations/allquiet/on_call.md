@@ -1,5 +1,8 @@
 ---
 description: Look up who is on call in All Quiet, now or at any other point in time.
+layout:
+  description:
+    visible: false
 ---
 
 # All Quiet On Call

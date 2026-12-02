@@ -1,5 +1,8 @@
 ---
 description: Search Twitter/X Spaces, live audio conversations, by search terms.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Search Spaces

@@ -1,5 +1,8 @@
 ---
 description: Create, get, update, close, reopen and delete tasks in Todoist.
+layout:
+  description:
+    visible: false
 ---
 
 # Todoist Tasks

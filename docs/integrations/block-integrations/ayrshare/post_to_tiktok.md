@@ -1,5 +1,8 @@
 ---
 description: Post videos and image slideshows to TikTok through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To TikTok

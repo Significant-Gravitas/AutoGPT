@@ -1,5 +1,8 @@
 ---
 description: Send emails and track engagement metrics with HubSpot engagements.
+layout:
+  description:
+    visible: false
 ---
 
 # HubSpot Engagement

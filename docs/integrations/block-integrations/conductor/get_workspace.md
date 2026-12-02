@@ -1,5 +1,8 @@
 ---
 description: Get the details, status, shared preview URL and agent sessions of one Conductor workspace.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Get Workspace

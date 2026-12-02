@@ -1,5 +1,8 @@
 ---
 description: AutoGPT blocks for working with large language models, including AI conversations, image generation, video creation and condition evaluation.
+layout:
+  description:
+    visible: false
 ---
 
 # LLM

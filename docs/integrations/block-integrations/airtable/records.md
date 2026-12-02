@@ -1,5 +1,8 @@
 ---
 description: Create, read, update and delete records in Airtable tables.
+layout:
+  description:
+    visible: false
 ---
 
 # Airtable Records

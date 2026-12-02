@@ -1,5 +1,8 @@
 ---
 description: Get an LLM answer to a question informed by Exa search results, with citations, optionally as structured JSON.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Answers

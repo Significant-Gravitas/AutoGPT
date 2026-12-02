@@ -1,5 +1,8 @@
 ---
 description: Rename, cancel or archive a Conductor agent session.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Manage Session

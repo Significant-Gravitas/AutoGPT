@@ -1,5 +1,8 @@
 ---
 description: Create, get, list, update and delete AgentMail inboxes, each a programmable email account with its own address.
+layout:
+  description:
+    visible: false
 ---
 
 # Agent Mail Inbox

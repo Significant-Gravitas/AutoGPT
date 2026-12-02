@@ -1,5 +1,8 @@
 ---
 description: Create, update, cancel and delete Exa Websets enrichments that extract additional structured data from webset items.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Enrichment

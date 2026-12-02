@@ -1,5 +1,8 @@
 ---
 description: Post tweets and threads to X (Twitter) through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To X

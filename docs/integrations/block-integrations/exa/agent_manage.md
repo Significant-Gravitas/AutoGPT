@@ -1,5 +1,8 @@
 ---
 description: List, cancel, stop and delete Exa Agent runs, and read their stored events.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Agent Manage

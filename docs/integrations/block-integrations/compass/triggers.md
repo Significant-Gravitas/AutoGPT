@@ -1,5 +1,8 @@
 ---
 description: Start a workflow from a Compass AI transcription event and get the contents of the transcription.
+layout:
+  description:
+    visible: false
 ---
 
 # Compass Triggers

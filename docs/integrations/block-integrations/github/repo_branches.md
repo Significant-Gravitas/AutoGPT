@@ -1,5 +1,8 @@
 ---
 description: Create, list, delete and compare branches in GitHub repositories.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Repo Branches

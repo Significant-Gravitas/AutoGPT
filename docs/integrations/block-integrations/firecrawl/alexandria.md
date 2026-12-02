@@ -1,5 +1,8 @@
 ---
 description: Find and run Firecrawl Alexandria's structured-data tools, from people and company search and enrichment to jobs, finance and public records.
+layout:
+  description:
+    visible: false
 ---
 
 # Firecrawl Alexandria

@@ -1,5 +1,8 @@
 ---
 description: List Conductor workspaces, filtered by project, state, name, repository, creator or activity.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor List Workspaces

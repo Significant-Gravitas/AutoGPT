@@ -1,5 +1,8 @@
 ---
 description: Create, read, list, comment on, label and assign GitHub issues.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Issues

@@ -1,5 +1,8 @@
 ---
 description: Read a Notion page by its ID and return its raw JSON data.
+layout:
+  description:
+    visible: false
 ---
 
 # Notion Read Page

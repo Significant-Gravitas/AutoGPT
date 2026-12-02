@@ -1,5 +1,8 @@
 ---
 description: Generate AI videos with FAL.ai models.
+layout:
+  description:
+    visible: false
 ---
 
 # Fal AI Video Generator

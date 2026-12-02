@@ -1,5 +1,8 @@
 ---
 description: Check the scheduled runs of an Exa Websets monitor, including each run's status and outcome.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Monitor Runs

@@ -1,5 +1,8 @@
 ---
 description: Follow and unfollow Twitter/X lists.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter List Follows

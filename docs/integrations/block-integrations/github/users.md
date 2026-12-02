@@ -1,5 +1,8 @@
 ---
 description: Look up a GitHub user's public profile, or the profile of the account your credentials belong to.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Users

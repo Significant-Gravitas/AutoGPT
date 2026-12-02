@@ -1,5 +1,8 @@
 ---
 description: Extract structured data from web pages with Firecrawl's AI extraction.
+layout:
+  description:
+    visible: false
 ---
 
 # Firecrawl Extract

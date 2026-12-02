@@ -1,5 +1,8 @@
 ---
 description: Pick one of several options using current web evidence from Parallel's Decisions API, with a probability for each option.
+layout:
+  description:
+    visible: false
 ---
 
 # Parallel Choice

@@ -1,5 +1,8 @@
 ---
 description: Retweet and remove retweets on Twitter/X, and see who retweeted a tweet.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Retweet

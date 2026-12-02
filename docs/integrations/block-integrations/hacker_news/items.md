@@ -1,5 +1,8 @@
 ---
 description: Read one Hacker News story, comment, poll or job with its comment thread, with no account or API key.
+layout:
+  description:
+    visible: false
 ---
 
 # Hacker News Items

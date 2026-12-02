@@ -1,5 +1,8 @@
 ---
 description: Wait for an Exa Webset, webset search or enrichment to complete, with progress tracking.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Polling

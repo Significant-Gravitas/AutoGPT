@@ -1,5 +1,8 @@
 ---
 description: Upload videos to YouTube through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To YouTube

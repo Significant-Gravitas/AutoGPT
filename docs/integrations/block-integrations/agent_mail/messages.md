@@ -1,5 +1,8 @@
 ---
 description: Send, receive, reply to, forward and manage email messages with AgentMail.
+layout:
+  description:
+    visible: false
 ---
 
 # Agent Mail Messages

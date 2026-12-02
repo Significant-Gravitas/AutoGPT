@@ -1,5 +1,8 @@
 ---
 description: Create events in Google Calendar and read upcoming events, with filtering options.
+layout:
+  description:
+    visible: false
 ---
 
 # Google Calendar

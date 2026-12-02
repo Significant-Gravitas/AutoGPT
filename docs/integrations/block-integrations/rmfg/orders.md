@@ -1,5 +1,8 @@
 ---
 description: Track paid RMFG orders through production and shipping.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Orders

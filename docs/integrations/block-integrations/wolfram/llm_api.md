@@ -1,5 +1,8 @@
 ---
 description: Ask Wolfram Alpha's computational knowledge engine a question.
+layout:
+  description:
+    visible: false
 ---
 
 # Wolfram LLM API

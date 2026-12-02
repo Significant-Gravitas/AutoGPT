@@ -1,5 +1,8 @@
 ---
 description: Create GitHub commit statuses for CI/CD integration.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Statuses

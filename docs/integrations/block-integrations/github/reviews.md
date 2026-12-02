@@ -1,5 +1,8 @@
 ---
 description: Create, submit and list GitHub pull request reviews, get review comments and resolve review discussions.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Reviews

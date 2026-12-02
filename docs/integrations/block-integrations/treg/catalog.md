@@ -1,5 +1,8 @@
 ---
 description: Search Treg's catalog of 4,000+ tools across about 120 providers, and look up a tool's inputs, price and alternatives before calling it.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg Catalog

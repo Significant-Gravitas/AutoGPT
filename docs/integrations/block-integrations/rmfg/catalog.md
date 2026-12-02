@@ -1,5 +1,8 @@
 ---
 description: List RMFG's catalogs of sheet-metal stock, tube profiles, finishes, powder-coat colors and hardware, whose IDs the other RMFG blocks take.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Catalog

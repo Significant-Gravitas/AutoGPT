@@ -1,5 +1,8 @@
 ---
 description: Start a workflow when Exa reports a Websets event, such as a new item, a finished search or a completed export.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Webhook Blocks

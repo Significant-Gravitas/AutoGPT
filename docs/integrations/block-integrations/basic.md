@@ -1,5 +1,8 @@
 ---
 description: AutoGPT's core utility blocks for storing values, printing output, file operations, type conversion and basic data manipulation.
+layout:
+  description:
+    visible: false
 ---
 
 # Basic

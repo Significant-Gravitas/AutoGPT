@@ -1,5 +1,8 @@
 ---
 description: Read the contact details and shipping addresses saved on a connected Stripe Link account, to fill in checkout fields.
+layout:
+  description:
+    visible: false
 ---
 
 # Stripe Link Profile

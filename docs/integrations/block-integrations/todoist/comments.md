@@ -1,5 +1,8 @@
 ---
 description: Create, get, update and delete comments on Todoist tasks and projects.
+layout:
+  description:
+    visible: false
 ---
 
 # Todoist Comments

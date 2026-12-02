@@ -1,5 +1,8 @@
 ---
 description: Post content to Reddit through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To Reddit

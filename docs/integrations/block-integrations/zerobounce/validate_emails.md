@@ -1,5 +1,8 @@
 ---
 description: Validate email deliverability with ZeroBounce.
+layout:
+  description:
+    visible: false
 ---
 
 # Zerobounce Validate Emails

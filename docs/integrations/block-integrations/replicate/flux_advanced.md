@@ -1,5 +1,8 @@
 ---
 description: Generate images with Flux models on Replicate, using advanced settings.
+layout:
+  description:
+    visible: false
 ---
 
 # Replicate Flux Advanced

@@ -1,5 +1,8 @@
 ---
 description: Retrieve tweets from a Twitter/X list.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter List Tweets Lookup

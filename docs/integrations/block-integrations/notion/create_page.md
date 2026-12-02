@@ -1,5 +1,8 @@
 ---
 description: Create a new Notion page under a parent page or database, with Markdown content.
+layout:
+  description:
+    visible: false
 ---
 
 # Notion Create Page

@@ -1,5 +1,8 @@
 ---
 description: Start a workflow when Airtable sends a webhook event, such as a record being created, updated or deleted.
+layout:
+  description:
+    visible: false
 ---
 
 # Airtable Triggers

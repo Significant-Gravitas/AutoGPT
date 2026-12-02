@@ -1,5 +1,8 @@
 ---
 description: Upload a STEP file to RMFG for analysis, which splits an assembly into unique parts and detects bends, holes and the suggested process.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Designs

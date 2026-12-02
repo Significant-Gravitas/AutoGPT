@@ -1,5 +1,8 @@
 ---
 description: Order 3D-printed parts from Slant3D, or estimate an order and its shipping cost with an uncharged draft.
+layout:
+  description:
+    visible: false
 ---
 
 # Slant3D Order

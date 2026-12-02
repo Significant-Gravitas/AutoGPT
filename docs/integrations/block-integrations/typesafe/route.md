@@ -1,5 +1,8 @@
 ---
 description: Route unchanged data to one of five fixed output pins using a TypeSafe Jev choice.
+layout:
+  description:
+    visible: false
 ---
 
 # Typesafe Route

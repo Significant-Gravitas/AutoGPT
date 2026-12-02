@@ -1,5 +1,8 @@
 ---
 description: Search for projects in Linear.
+layout:
+  description:
+    visible: false
 ---
 
 # Linear Projects

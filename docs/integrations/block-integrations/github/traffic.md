@@ -1,5 +1,8 @@
 ---
 description: Read a GitHub repository's traffic, including views, git clones, referring sites and popular content.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Traffic

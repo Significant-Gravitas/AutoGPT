@@ -1,5 +1,8 @@
 ---
 description: Create, read, list and merge GitHub pull requests, and assign or unassign their reviewers.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Pull Requests

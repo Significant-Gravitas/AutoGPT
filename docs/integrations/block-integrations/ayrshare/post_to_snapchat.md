@@ -1,5 +1,8 @@
 ---
 description: Post video content to Snapchat through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To Snapchat

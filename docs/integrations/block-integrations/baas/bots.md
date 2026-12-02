@@ -1,5 +1,8 @@
 ---
 description: Deploy Meeting BaaS bots that join and record meetings, fetch the recorded data, remove a bot from a meeting and delete recordings.
+layout:
+  description:
+    visible: false
 ---
 
 # Baas Bots

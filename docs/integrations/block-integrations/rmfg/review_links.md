@@ -1,5 +1,8 @@
 ---
 description: Create RMFG review links that open a design in the 3D configurator on rmfg.com, and read back the configuration a person saved.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Review Links

@@ -1,5 +1,8 @@
 ---
 description: Search Hacker News stories and comments through HN Search by keyword, author, date, points or linked domain, with no API key.
+layout:
+  description:
+    visible: false
 ---
 
 # Hacker News Search

@@ -1,5 +1,8 @@
 ---
 description: Read and clear your GitHub notification inbox, the same feed as the bell icon on github.com.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Notifications

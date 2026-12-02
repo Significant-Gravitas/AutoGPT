@@ -1,5 +1,8 @@
 ---
 description: Check on or wait for Exa research tasks, which now run on Exa Agent because Exa retired its Research API.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Research Queries

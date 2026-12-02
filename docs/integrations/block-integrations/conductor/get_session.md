@@ -1,5 +1,8 @@
 ---
 description: Read a Conductor agent session, including its details, whether the agent is idle, working or errored, and recent transcript messages.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Get Session

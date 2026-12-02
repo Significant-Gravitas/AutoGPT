@@ -1,5 +1,8 @@
 ---
 description: Find semantically related keywords with the DataForSEO Labs API.
+layout:
+  description:
+    visible: false
 ---
 
 # Dataforseo Related Keywords

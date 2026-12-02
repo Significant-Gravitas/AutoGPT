@@ -1,5 +1,8 @@
 ---
 description: Automate a browser with Stagehand and Browserbase to act on web pages, extract structured data and find suggested actions.
+layout:
+  description:
+    visible: false
 ---
 
 # Stagehand Blocks

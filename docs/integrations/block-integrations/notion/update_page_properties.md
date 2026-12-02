@@ -1,5 +1,8 @@
 ---
 description: Update an existing Notion page's properties, including its title, icon and cover.
+layout:
+  description:
+    visible: false
 ---
 
 # Notion Update Page Properties

@@ -1,5 +1,8 @@
 ---
 description: Start a workflow on Stripe subscription events, such as a new, upgraded or cancelled subscription, delivered by Stripe webhooks.
+layout:
+  description:
+    visible: false
 ---
 
 # Stripe Triggers

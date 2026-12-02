@@ -1,5 +1,8 @@
 ---
 description: Buy from HTTP endpoints that implement the Machine Payments Protocol (MPP) with a Stripe Link Shared Payment Token the user approves.
+layout:
+  description:
+    visible: false
 ---
 
 # Stripe Link MPP

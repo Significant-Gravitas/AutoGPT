@@ -1,5 +1,8 @@
 ---
 description: Create Linear issues, search for issues, and get a project's issues filtered by status and assignee.
+layout:
+  description:
+    visible: false
 ---
 
 # Linear Issues

@@ -1,5 +1,8 @@
 ---
 description: Create, read and edit Google Sheets spreadsheets, including rows, columns, notes, dropdowns and batch operations.
+layout:
+  description:
+    visible: false
 ---
 
 # Google Sheets

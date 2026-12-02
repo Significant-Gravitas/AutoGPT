@@ -1,5 +1,8 @@
 ---
 description: Get the duration of a video or audio file, for planning and conditional logic in media workflows.
+layout:
+  description:
+    visible: false
 ---
 
 # Video Duration

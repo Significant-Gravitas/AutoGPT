@@ -1,5 +1,8 @@
 ---
 description: Search Apollo's B2B database for organizations and retrieve their data.
+layout:
+  description:
+    visible: false
 ---
 
 # Apollo Organization

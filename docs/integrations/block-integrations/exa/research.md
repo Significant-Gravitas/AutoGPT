@@ -1,5 +1,8 @@
 ---
 description: Create and list Exa research tasks, which now run on Exa Agent because Exa retired its Research API.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Research

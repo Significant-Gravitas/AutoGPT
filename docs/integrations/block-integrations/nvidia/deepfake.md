@@ -1,5 +1,8 @@
 ---
 description: Detect deepfakes and synthetic image manipulation in images with Nvidia's AI API.
+layout:
+  description:
+    visible: false
 ---
 
 # Nvidia Deepfake

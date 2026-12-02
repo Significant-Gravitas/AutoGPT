@@ -1,5 +1,8 @@
 ---
 description: Ask several typed questions about one shared state in a single call with TypeSafe Jev.
+layout:
+  description:
+    visible: false
 ---
 
 # Typesafe Ask Many

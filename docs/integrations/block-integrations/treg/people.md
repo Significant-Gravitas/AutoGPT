@@ -1,5 +1,8 @@
 ---
 description: Search for people by description, company or job title, and look up who someone is from an email or LinkedIn URL, through Treg.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg People

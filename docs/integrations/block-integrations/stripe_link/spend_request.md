@@ -1,5 +1,8 @@
 ---
 description: Choose a saved Stripe Link payment method, create a spend request and wait for the user to approve or decline it.
+layout:
+  description:
+    visible: false
 ---
 
 # Stripe Link Spend Request

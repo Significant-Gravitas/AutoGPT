@@ -1,5 +1,8 @@
 ---
 description: Receive generic webhook payloads from external services and start a workflow with their contents.
+layout:
+  description:
+    visible: false
 ---
 
 # Generic Webhook Triggers

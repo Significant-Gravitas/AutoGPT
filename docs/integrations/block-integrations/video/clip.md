@@ -1,5 +1,8 @@
 ---
 description: Extract a time segment from a video file, trimming it to precise start and end times.
+layout:
+  description:
+    visible: false
 ---
 
 # Video Clip

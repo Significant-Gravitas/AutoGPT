@@ -1,5 +1,8 @@
 ---
 description: Create, review, edit, send and delete email drafts in AgentMail, including drafts scheduled to send later.
+layout:
+  description:
+    visible: false
 ---
 
 # Agent Mail Drafts

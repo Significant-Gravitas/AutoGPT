@@ -1,5 +1,8 @@
 ---
 description: Search DataForB2B's B2B database for people or companies by describing them in plain English instead of building structured filters.
+layout:
+  description:
+    visible: false
 ---
 
 # DataForB2B Reasoning

@@ -1,5 +1,8 @@
 ---
 description: List, get and delete sections within Todoist projects.
+layout:
+  description:
+    visible: false
 ---
 
 # Todoist Sections

@@ -1,5 +1,8 @@
 ---
 description: Create, list, update and delete monitors that keep Exa Websets updated on a schedule.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Monitor

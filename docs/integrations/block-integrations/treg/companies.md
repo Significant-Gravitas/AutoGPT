@@ -1,5 +1,8 @@
 ---
 description: Search for companies through Treg by description, industry or technology, and look up a company's profile, open jobs and similar companies.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg Companies

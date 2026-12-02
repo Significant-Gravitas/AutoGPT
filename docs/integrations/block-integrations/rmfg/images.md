@@ -1,5 +1,8 @@
 ---
 description: Download RMFG's rendered pictures of a design or part, with holes and bends labelled, as a platform media file.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Images

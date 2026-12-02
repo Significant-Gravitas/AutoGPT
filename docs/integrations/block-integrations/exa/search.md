@@ -1,5 +1,8 @@
 ---
 description: Search the web with Exa's search API, from quick lookups to deep research with structured answers.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Search

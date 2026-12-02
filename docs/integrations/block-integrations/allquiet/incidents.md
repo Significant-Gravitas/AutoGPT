@@ -1,5 +1,8 @@
 ---
 description: Create All Quiet incidents that page the on-call responder, then acknowledge, resolve, escalate or comment on them.
+layout:
+  description:
+    visible: false
 ---
 
 # All Quiet Incidents

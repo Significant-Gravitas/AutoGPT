@@ -1,5 +1,8 @@
 ---
 description: Search the web with AnySearch, covering general queries and 16 vertical domains such as finance, academic, health and legal.
+layout:
+  description:
+    visible: false
 ---
 
 # AnySearch Search

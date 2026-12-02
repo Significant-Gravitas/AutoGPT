@@ -1,5 +1,8 @@
 ---
 description: Delete, pause or unpause many Exa Search Monitors at once by name, status or metadata filter.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Search Monitors Batch

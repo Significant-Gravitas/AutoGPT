@@ -1,5 +1,8 @@
 ---
 description: Create, fork and star GitHub repositories, and read their metadata, releases, tags, discussions and stargazers.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Repo

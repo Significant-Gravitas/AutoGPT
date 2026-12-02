@@ -1,5 +1,8 @@
 ---
 description: Follow and unfollow users on Twitter/X, and get a user's followers or the accounts they follow.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Follows

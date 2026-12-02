@@ -1,5 +1,8 @@
 ---
 description: Map a website's structure and discover all of its links with Firecrawl.
+layout:
+  description:
+    visible: false
 ---
 
 # Firecrawl Map

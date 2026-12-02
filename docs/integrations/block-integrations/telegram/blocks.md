@@ -1,5 +1,8 @@
 ---
 description: Send text, photos, video, audio, voice messages and documents with the Telegram Bot API, and reply to, edit or delete messages.
+layout:
+  description:
+    visible: false
 ---
 
 # Telegram Blocks

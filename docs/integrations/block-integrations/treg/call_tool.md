@@ -1,5 +1,8 @@
 ---
 description: Call any tool in Treg's catalog, or one your Treg team registered, by id, billed per call from your team's prepaid Treg balance.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg Call Tool

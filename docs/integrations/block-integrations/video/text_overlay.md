@@ -1,5 +1,8 @@
 ---
 description: Add text captions or titles to videos, with control over position, timing and styling.
+layout:
+  description:
+    visible: false
 ---
 
 # Video Text Overlay

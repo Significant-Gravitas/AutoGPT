@@ -1,5 +1,8 @@
 ---
 description: Generate text embeddings with Jina AI.
+layout:
+  description:
+    visible: false
 ---
 
 # Jina Embeddings

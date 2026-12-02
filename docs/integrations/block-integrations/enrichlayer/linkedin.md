@@ -1,5 +1,8 @@
 ---
 description: Fetch LinkedIn profile data and pictures, and look up LinkedIn profiles by person or by company role, with the Enrichlayer API.
+layout:
+  description:
+    visible: false
 ---
 
 # Enrichlayer LinkedIn

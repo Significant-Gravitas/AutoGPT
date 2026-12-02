@@ -1,5 +1,8 @@
 ---
 description: Get an overview of your Conductor account in one call, including your identity, projects (repositories), sections and routines.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Account

@@ -1,5 +1,8 @@
 ---
 description: Send yourself an email from the AutoGPT platform, with no email account of your own to connect.
+layout:
+  description:
+    visible: false
 ---
 
 # Communication

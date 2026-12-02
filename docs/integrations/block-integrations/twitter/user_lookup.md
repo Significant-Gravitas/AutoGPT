@@ -1,5 +1,8 @@
 ---
 description: Look up one or more Twitter/X user profiles.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter User Lookup

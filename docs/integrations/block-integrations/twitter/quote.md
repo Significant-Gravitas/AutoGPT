@@ -1,5 +1,8 @@
 ---
 description: Get the quote tweets of a tweet on Twitter/X.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Quote

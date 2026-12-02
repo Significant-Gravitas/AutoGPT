@@ -1,5 +1,8 @@
 ---
 description: Resolve free-text queries into the exact filter values DataForB2B's search endpoints expect, so search filters match real records.
+layout:
+  description:
+    visible: false
 ---
 
 # DataForB2B Typeahead

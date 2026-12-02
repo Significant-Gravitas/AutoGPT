@@ -1,5 +1,8 @@
 ---
 description: Filter a bounded list using item-by-item TypeSafe Jev scores and an explicit threshold.
+layout:
+  description:
+    visible: false
 ---
 
 # Typesafe Filter

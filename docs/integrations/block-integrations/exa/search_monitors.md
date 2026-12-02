@@ -1,5 +1,8 @@
 ---
 description: Create Exa Search Monitors that re-run a search on a schedule and post new results to a webhook.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Search Monitors

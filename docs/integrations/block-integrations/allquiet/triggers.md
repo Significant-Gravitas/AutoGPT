@@ -1,5 +1,8 @@
 ---
 description: Start a workflow whenever All Quiet posts an incident to its webhook.
+layout:
+  description:
+    visible: false
 ---
 
 # All Quiet Triggers

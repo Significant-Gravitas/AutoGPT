@@ -1,5 +1,8 @@
 ---
 description: Fetch clean text, highlights or summaries of known URLs with Exa's contents API.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Contents

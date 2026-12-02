@@ -1,5 +1,8 @@
 ---
 description: Discover a website's URL structure with Tavily, without extracting content.
+layout:
+  description:
+    visible: false
 ---
 
 # Tavily Map

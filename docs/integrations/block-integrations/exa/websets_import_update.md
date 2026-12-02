@@ -1,5 +1,8 @@
 ---
 description: Rename Exa Websets imports and replace their metadata.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Import Update

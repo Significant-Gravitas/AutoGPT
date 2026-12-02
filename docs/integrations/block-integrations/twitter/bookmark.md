@@ -1,5 +1,8 @@
 ---
 description: Bookmark tweets, remove bookmarks and retrieve your bookmarked tweets on Twitter/X.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Bookmark

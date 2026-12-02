@@ -1,5 +1,8 @@
 ---
 description: Extract clean page content from one or more URLs with Tavily.
+layout:
+  description:
+    visible: false
 ---
 
 # Tavily Extract

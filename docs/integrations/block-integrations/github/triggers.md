@@ -1,5 +1,8 @@
 ---
 description: Start workflows from GitHub webhook events such as pull requests, issues, releases, discussions and stars.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Triggers

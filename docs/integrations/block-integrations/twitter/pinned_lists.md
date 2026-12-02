@@ -1,5 +1,8 @@
 ---
 description: Pin and unpin Twitter/X lists, and get the lists you have pinned.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Pinned Lists

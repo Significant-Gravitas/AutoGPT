@@ -1,5 +1,8 @@
 ---
 description: Get detailed data on a person from Apollo, including contact details and their email address.
+layout:
+  description:
+    visible: false
 ---
 
 # Apollo Person

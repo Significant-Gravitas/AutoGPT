@@ -1,5 +1,8 @@
 ---
 description: Search the web and extract content with Firecrawl.
+layout:
+  description:
+    visible: false
 ---
 
 # Firecrawl Search

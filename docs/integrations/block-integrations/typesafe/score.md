@@ -1,5 +1,8 @@
 ---
 description: Score evidence on a concrete, ordered scale with TypeSafe Jev.
+layout:
+  description:
+    visible: false
 ---
 
 # Typesafe Score

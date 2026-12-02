@@ -1,5 +1,8 @@
 ---
 description: Download videos from URLs, including YouTube, Vimeo, news sites and direct links.
+layout:
+  description:
+    visible: false
 ---
 
 # Video Download

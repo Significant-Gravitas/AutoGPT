@@ -1,5 +1,8 @@
 ---
 description: Get CI check results for a GitHub commit or pull request, including overall status, pass and fail counts, and optional log search.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub CI

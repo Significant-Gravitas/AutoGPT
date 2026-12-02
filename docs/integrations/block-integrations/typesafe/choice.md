@@ -1,5 +1,8 @@
 ---
 description: Choose among explicitly described options with TypeSafe Jev, describing what qualifies for each option in plain language.
+layout:
+  description:
+    visible: false
 ---
 
 # Typesafe Choice

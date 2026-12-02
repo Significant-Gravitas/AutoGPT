@@ -1,5 +1,8 @@
 ---
 description: Search the web and extract the content of a web page with Jina AI.
+layout:
+  description:
+    visible: false
 ---
 
 # Jina Search

@@ -1,5 +1,8 @@
 ---
 description: Read public LinkedIn profiles and company pages through Treg, without a LinkedIn account or your own scraper.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg LinkedIn

@@ -1,5 +1,8 @@
 ---
 description: Check on or wait for an Exa Agent run started elsewhere in a workflow, and get its answer, structured output, citations and cost.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Agent Lookup

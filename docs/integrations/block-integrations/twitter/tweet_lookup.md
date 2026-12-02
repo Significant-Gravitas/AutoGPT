@@ -1,5 +1,8 @@
 ---
 description: Get information about one or more specific tweets on Twitter/X.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Tweet Lookup

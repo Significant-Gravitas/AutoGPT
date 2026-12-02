@@ -1,5 +1,8 @@
 ---
 description: Miscellaneous AutoGPT blocks, including agent execution, scheduling, HTTP requests, webhooks, code execution and Reddit.
+layout:
+  description:
+    visible: false
 ---
 
 # Misc

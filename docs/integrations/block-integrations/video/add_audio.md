@@ -1,5 +1,8 @@
 ---
 description: Attach a separate audio track to a video file, replacing or combining it with the original audio.
+layout:
+  description:
+    visible: false
 ---
 
 # Video Add Audio

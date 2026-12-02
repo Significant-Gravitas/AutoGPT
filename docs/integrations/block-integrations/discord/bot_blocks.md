@@ -1,5 +1,8 @@
 ---
 description: Interact with Discord using a bot token, sending messages, DMs, embeds and files, creating threads and reading channel data.
+layout:
+  description:
+    visible: false
 ---
 
 # Discord Bot Blocks

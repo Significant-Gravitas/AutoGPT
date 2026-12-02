@@ -1,5 +1,8 @@
 ---
 description: Create, update and retrieve company records in the HubSpot CRM.
+layout:
+  description:
+    visible: false
 ---
 
 # HubSpot Company

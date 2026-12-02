@@ -1,5 +1,8 @@
 ---
 description: Create and list Airtable bases, the top-level containers for tables and records.
+layout:
+  description:
+    visible: false
 ---
 
 # Airtable Bases

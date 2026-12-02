@@ -1,5 +1,8 @@
 ---
 description: Create SmartLead email outreach campaigns, save their sequences and add leads to them.
+layout:
+  description:
+    visible: false
 ---
 
 # Smartlead Campaign

@@ -1,5 +1,8 @@
 ---
 description: Run, find, check and cancel searches within an Exa Webset to find more items.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Search

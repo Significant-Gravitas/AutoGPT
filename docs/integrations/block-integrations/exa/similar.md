@@ -1,5 +1,8 @@
 ---
 description: Find web pages similar to a given URL with Exa's Find Similar API, which Exa has deprecated.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Similar

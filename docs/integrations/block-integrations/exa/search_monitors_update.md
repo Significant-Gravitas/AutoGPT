@@ -1,5 +1,8 @@
 ---
 description: Pause or resume an Exa Search Monitor, or change its search, schedule, output format or webhook.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Search Monitors Update

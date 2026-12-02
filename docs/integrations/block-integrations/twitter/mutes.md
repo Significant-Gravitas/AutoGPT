@@ -1,5 +1,8 @@
 ---
 description: Mute and unmute users on Twitter/X, and get the users your account has muted.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Mutes

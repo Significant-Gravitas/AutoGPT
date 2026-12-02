@@ -1,5 +1,8 @@
 ---
 description: Get information about the currently signed-in Discord user with Discord OAuth2 credentials.
+layout:
+  description:
+    visible: false
 ---
 
 # Discord OAuth Blocks

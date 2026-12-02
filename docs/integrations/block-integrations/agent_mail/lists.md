@@ -1,5 +1,8 @@
 ---
 description: Manage AgentMail allow and block lists, which control the email addresses and domains your agents can send to or receive from.
+layout:
+  description:
+    visible: false
 ---
 
 # Agent Mail Lists

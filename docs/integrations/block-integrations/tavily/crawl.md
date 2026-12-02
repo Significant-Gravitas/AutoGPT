@@ -1,5 +1,8 @@
 ---
 description: Crawl a website with Tavily, following links from the root URL and extracting page content.
+layout:
+  description:
+    visible: false
 ---
 
 # Tavily Crawl

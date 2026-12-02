@@ -1,5 +1,8 @@
 ---
 description: Run an RMFG design-for-manufacturing (DFM) check on a configured design, reporting whether it is ready, needs input or is blocked.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Dfm

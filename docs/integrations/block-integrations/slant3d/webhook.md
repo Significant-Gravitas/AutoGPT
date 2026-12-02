@@ -1,5 +1,8 @@
 ---
 description: Start a workflow when a Slant3D order status changes, with the event details and tracking information.
+layout:
+  description:
+    visible: false
 ---
 
 # Slant3D Webhook

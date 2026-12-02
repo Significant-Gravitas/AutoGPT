@@ -1,5 +1,8 @@
 ---
 description: Retrieve your Twitter/X home timeline, a user's tweets and the tweets that mention a user.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Timeline

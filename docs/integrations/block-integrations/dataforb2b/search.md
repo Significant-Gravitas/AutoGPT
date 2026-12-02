@@ -1,5 +1,8 @@
 ---
 description: Search companies and people in DataForB2B's B2B database by structured filters to build target-account and prospect lists.
+layout:
+  description:
+    visible: false
 ---
 
 # DataForB2B Search

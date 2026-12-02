@@ -1,5 +1,8 @@
 ---
 description: Post messages to Telegram channels through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To Telegram

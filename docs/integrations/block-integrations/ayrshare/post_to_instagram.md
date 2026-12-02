@@ -1,5 +1,8 @@
 ---
 description: Post to an Instagram Business or Creator account through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To Instagram

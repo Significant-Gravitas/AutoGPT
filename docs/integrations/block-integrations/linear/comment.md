@@ -1,5 +1,8 @@
 ---
 description: Create comments on Linear issues.
+layout:
+  description:
+    visible: false
 ---
 
 # Linear Comment

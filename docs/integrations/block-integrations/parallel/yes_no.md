@@ -1,5 +1,8 @@
 ---
 description: Answer a yes/no question using current web evidence from Parallel's Decisions API, with the web sources it used.
+layout:
+  description:
+    visible: false
 ---
 
 # Parallel Yes No

@@ -1,5 +1,8 @@
 ---
 description: Enrich companies and LinkedIn profiles with DataForB2B, including firmographics, headcount, work and personal email, phone and GitHub discovery.
+layout:
+  description:
+    visible: false
 ---
 
 # DataForB2B Enrich

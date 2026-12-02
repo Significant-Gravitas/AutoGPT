@@ -1,5 +1,8 @@
 ---
 description: Create, update and delete Twitter/X lists.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Manage Lists

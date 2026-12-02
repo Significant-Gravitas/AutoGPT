@@ -1,5 +1,8 @@
 ---
 description: Extract readable page content from a URL with AnySearch, anonymously or with an AnySearch API key.
+layout:
+  description:
+    visible: false
 ---
 
 # AnySearch Extract

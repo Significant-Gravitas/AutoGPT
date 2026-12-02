@@ -1,5 +1,8 @@
 ---
 description: Retrieve the list of users blocked by your Twitter/X account.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Blocks

@@ -1,5 +1,8 @@
 ---
 description: Start Exa Search Monitor runs and read their status, new results and synthesized findings.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Search Monitor Runs

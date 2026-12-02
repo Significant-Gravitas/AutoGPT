@@ -1,5 +1,8 @@
 ---
 description: Crawl multiple pages of a website and extract their data with Firecrawl.
+layout:
+  description:
+    visible: false
 ---
 
 # Firecrawl Crawl

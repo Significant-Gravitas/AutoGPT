@@ -1,5 +1,8 @@
 ---
 description: Ask several yes/no, choice and score questions about one subject in one Parallel Decisions API request, answered with web sources.
+layout:
+  description:
+    visible: false
 ---
 
 # Parallel Ask Many

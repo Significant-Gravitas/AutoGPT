@@ -1,5 +1,8 @@
 ---
 description: Like and unlike tweets on Twitter/X, and get a user's liked tweets or the users who liked a tweet.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Like

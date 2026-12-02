@@ -1,5 +1,8 @@
 ---
 description: Find work and personal email addresses and check that an address accepts mail, through Treg's contact-data providers.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg Emails

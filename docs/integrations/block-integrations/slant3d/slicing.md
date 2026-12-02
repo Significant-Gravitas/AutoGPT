@@ -1,5 +1,8 @@
 ---
 description: Slice 3D models and get a live 3D printing quote from Slant3D for STL files.
+layout:
+  description:
+    visible: false
 ---
 
 # Slant3D Slicing

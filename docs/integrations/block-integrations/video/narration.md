@@ -1,5 +1,8 @@
 ---
 description: Generate AI voiceover narration with ElevenLabs and add it to a video, with audio mixing options.
+layout:
+  description:
+    visible: false
 ---
 
 # Video Narration

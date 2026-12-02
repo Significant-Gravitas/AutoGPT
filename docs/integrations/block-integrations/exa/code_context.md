@@ -1,5 +1,8 @@
 ---
 description: Search code repositories and documentation with Exa's code context API, which Exa no longer documents.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Code Context

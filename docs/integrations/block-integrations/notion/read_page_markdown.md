@@ -1,5 +1,8 @@
 ---
 description: Read a Notion page and convert it to Markdown, keeping its headings, lists, links and rich text formatting.
+layout:
+  description:
+    visible: false
 ---
 
 # Notion Read Page Markdown

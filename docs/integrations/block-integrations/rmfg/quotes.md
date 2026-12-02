@@ -1,5 +1,8 @@
 ---
 description: Get a live RMFG price for a configured design, with its manufacturability (DFM) check in the same call.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Quotes

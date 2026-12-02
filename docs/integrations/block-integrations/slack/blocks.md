@@ -1,5 +1,8 @@
 ---
 description: Send messages to Slack channels, direct messages and threads with a Slack bot token.
+layout:
+  description:
+    visible: false
 ---
 
 # Slack Blocks

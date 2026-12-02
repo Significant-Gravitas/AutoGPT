@@ -1,5 +1,8 @@
 ---
 description: Add and remove members of your Twitter/X lists, and get a list's members or a user's list memberships.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter List Members

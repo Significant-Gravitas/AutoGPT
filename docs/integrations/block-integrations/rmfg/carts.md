@@ -1,5 +1,8 @@
 ---
 description: Create, fetch and update RMFG carts, quoted baskets with a checkout link a person can pay from.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Carts

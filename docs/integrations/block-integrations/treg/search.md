@@ -1,5 +1,8 @@
 ---
 description: Search the web, news, Google, research papers, YouTube and Google Maps through Treg, which picks the cheapest working search provider.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg Search

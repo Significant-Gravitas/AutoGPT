@@ -1,5 +1,8 @@
 ---
 description: Split text into semantic chunks with Jina AI's segmentation service.
+layout:
+  description:
+    visible: false
 ---
 
 # Jina Chunking

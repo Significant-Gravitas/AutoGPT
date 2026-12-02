@@ -1,5 +1,8 @@
 ---
 description: Create and update Airtable tables and fields, or read the complete schema of a base.
+layout:
+  description:
+    visible: false
 ---
 
 # Airtable Schema

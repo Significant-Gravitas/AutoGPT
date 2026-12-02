@@ -1,5 +1,8 @@
 ---
 description: Process, list, track and cancel Slant3D 3D-printing orders.
+layout:
+  description:
+    visible: false
 ---
 
 # Slant3D Order Status

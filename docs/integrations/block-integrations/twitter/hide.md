@@ -1,5 +1,8 @@
 ---
 description: Hide and unhide replies to tweets on Twitter/X.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Hide

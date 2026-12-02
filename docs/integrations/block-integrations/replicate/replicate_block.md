@@ -1,5 +1,8 @@
 ---
 description: Run any AI model hosted on the Replicate platform.
+layout:
+  description:
+    visible: false
 ---
 
 # Replicate Replicate Block

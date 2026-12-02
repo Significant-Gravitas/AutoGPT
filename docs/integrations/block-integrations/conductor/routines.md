@@ -1,5 +1,8 @@
 ---
 description: Create a Conductor routine, a saved prompt that runs a fresh agent whenever its webhook is called, or rotate a routine's webhook secret.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Routines

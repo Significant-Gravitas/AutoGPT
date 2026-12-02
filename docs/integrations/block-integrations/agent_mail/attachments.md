@@ -1,5 +1,8 @@
 ---
 description: Download file attachments from AgentMail messages and threads as base64-encoded content.
+layout:
+  description:
+    visible: false
 ---
 
 # Agent Mail Attachments

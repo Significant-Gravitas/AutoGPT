@@ -1,5 +1,8 @@
 ---
 description: Get information about a Twitter/X list, or all the lists a user owns.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter List Lookup

@@ -1,5 +1,8 @@
 ---
 description: Check your team's Exa Websets concurrency usage and limits before launching large websets.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Team

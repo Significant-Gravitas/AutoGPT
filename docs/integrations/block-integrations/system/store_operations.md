@@ -1,5 +1,8 @@
 ---
 description: Search the AutoGPT store for agents and get an agent's details.
+layout:
+  description:
+    visible: false
 ---
 
 # System Store Operations

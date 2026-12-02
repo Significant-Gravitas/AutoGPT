@@ -1,5 +1,8 @@
 ---
 description: Find a person's phone number from their LinkedIn URL, email, or name and company domain, through Treg.
+layout:
+  description:
+    visible: false
 ---
 
 # Treg Phone

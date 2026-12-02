@@ -1,5 +1,8 @@
 ---
 description: Create, find, inspect and manage Exa Websets, persistent collections of web entities that Exa finds and checks against your criteria.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets

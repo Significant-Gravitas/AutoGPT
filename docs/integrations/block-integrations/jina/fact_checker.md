@@ -1,5 +1,8 @@
 ---
 description: Check whether a statement is factual with Jina AI's Grounding API.
+layout:
+  description:
+    visible: false
 ---
 
 # Jina Fact Checker

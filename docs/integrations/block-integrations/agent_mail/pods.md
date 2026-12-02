@@ -1,5 +1,8 @@
 ---
 description: Create and manage AgentMail pods, isolated workspaces that each hold their own inboxes, domains, threads and drafts for one customer.
+layout:
+  description:
+    visible: false
 ---
 
 # Agent Mail Pods

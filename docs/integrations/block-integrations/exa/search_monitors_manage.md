@@ -1,5 +1,8 @@
 ---
 description: Get, list and delete Exa Search Monitors, including each monitor's query, schedule, webhook and status.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Search Monitors Manage

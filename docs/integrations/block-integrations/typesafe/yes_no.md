@@ -1,5 +1,8 @@
 ---
 description: Make a TypeSafe Jev yes/no judgment, with an optional confidence threshold for an unsure branch.
+layout:
+  description:
+    visible: false
 ---
 
 # Typesafe Yes No

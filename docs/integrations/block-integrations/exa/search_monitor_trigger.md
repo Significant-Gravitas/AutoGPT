@@ -1,5 +1,8 @@
 ---
 description: Start a workflow when an Exa Search Monitor posts new results to its webhook.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Search Monitor Trigger

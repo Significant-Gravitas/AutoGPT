@@ -1,5 +1,8 @@
 ---
 description: Generate images with text overlays from Bannerbear templates.
+layout:
+  description:
+    visible: false
 ---
 
 # Bannerbear Text Overlay

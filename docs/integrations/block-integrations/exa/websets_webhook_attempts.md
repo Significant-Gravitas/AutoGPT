@@ -1,5 +1,8 @@
 ---
 description: List your Exa Websets webhooks and their delivery attempts, with status codes and responses, to debug failed deliveries.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Webhook Attempts

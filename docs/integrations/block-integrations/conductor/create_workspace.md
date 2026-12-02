@@ -1,5 +1,8 @@
 ---
 description: Create a Conductor cloud workspace for a project or repository, optionally start its agent with a prompt and wait for the reply.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Create Workspace

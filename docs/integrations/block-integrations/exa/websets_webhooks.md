@@ -1,5 +1,8 @@
 ---
 description: Create, read, update and delete Exa Websets webhooks that send events to any URL.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Webhooks

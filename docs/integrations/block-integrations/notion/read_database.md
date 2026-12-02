@@ -1,5 +1,8 @@
 ---
 description: Query a Notion database with optional filtering and sorting, returning structured entries.
+layout:
+  description:
+    visible: false
 ---
 
 # Notion Read Database

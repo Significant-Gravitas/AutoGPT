@@ -1,5 +1,8 @@
 ---
 description: Rename, archive, unarchive or sleep a Conductor workspace, share or stop sharing its preview URL, or move it into a section.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Manage Workspace

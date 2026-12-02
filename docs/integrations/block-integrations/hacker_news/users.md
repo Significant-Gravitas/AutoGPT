@@ -1,5 +1,8 @@
 ---
 description: Read a Hacker News user's public profile from Hacker News's official API, with no account or API key.
+layout:
+  description:
+    visible: false
 ---
 
 # Hacker News Users

@@ -1,5 +1,8 @@
 ---
 description: Read the event history Exa records for your Websets and Websets monitors, from the last 60 days.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Websets Events

@@ -1,5 +1,8 @@
 ---
 description: Pay an RMFG cart with the saved card to place a real production order, after a person approves it.
+layout:
+  description:
+    visible: false
 ---
 
 # Rmfg Pay Cart

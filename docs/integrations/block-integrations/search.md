@@ -1,5 +1,8 @@
 ---
 description: AutoGPT blocks for information retrieval, including Wikipedia topic summaries and Google Maps searches for local businesses.
+layout:
+  description:
+    visible: false
 ---
 
 # Search

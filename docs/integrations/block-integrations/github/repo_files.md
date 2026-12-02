@@ -1,5 +1,8 @@
 ---
 description: Read, create, update and search files and directories in GitHub repositories.
+layout:
+  description:
+    visible: false
 ---
 
 # GitHub Repo Files

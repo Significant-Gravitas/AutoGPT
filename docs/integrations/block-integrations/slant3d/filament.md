@@ -1,5 +1,8 @@
 ---
 description: Get the filament materials and colors available for 3D-printed parts from Slant3D.
+layout:
+  description:
+    visible: false
 ---
 
 # Slant3D Filament

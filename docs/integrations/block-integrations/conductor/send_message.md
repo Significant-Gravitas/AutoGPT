@@ -1,5 +1,8 @@
 ---
 description: Send a prompt to a Conductor agent session and, by default, wait for the agent to finish and return its reply.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Send Message

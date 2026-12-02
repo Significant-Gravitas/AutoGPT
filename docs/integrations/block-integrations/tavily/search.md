@@ -1,5 +1,8 @@
 ---
 description: Search the web with Tavily's AI-native search API.
+layout:
+  description:
+    visible: false
 ---
 
 # Tavily Search

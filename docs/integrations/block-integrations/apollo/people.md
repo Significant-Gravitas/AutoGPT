@@ -1,5 +1,8 @@
 ---
 description: Search for people in Apollo's B2B contact database with filters.
+layout:
+  description:
+    visible: false
 ---
 
 # Apollo People

@@ -1,5 +1,8 @@
 ---
 description: Create, list, update and delete Todoist personal labels, and list, rename or remove shared labels.
+layout:
+  description:
+    visible: false
 ---
 
 # Todoist Labels

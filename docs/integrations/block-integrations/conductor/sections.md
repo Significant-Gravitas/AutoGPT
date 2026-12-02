@@ -1,5 +1,8 @@
 ---
 description: Create or delete Conductor cloud sections, the sidebar groups that organise workspaces.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Sections

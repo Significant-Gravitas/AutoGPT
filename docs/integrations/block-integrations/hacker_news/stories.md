@@ -1,5 +1,8 @@
 ---
 description: Get Hacker News's live story lists, including the front page, new, best, Ask HN, Show HN and jobs.
+layout:
+  description:
+    visible: false
 ---
 
 # Hacker News Stories

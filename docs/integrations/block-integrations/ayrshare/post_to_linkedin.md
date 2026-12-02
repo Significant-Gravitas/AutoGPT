@@ -1,5 +1,8 @@
 ---
 description: Post content to LinkedIn through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To LinkedIn

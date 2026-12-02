@@ -1,5 +1,8 @@
 ---
 description: Start a new agent session in an existing Conductor workspace, optionally with a first prompt, and optionally wait for the reply.
+layout:
+  description:
+    visible: false
 ---
 
 # Conductor Create Session

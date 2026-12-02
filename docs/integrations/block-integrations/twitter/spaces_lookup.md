@@ -1,5 +1,8 @@
 ---
 description: Get information about Twitter/X Spaces, including the tweets shared in a Space and the users who bought tickets.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Spaces Lookup

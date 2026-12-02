@@ -1,5 +1,8 @@
 ---
 description: Connect to MCP (Model Context Protocol) servers and run their tools.
+layout:
+  description:
+    visible: false
 ---
 
 # Mcp Block

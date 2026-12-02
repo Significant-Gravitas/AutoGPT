@@ -1,5 +1,8 @@
 ---
 description: Run Exa Agent, Exa's asynchronous research agent, to research questions, build lists and enrich records with cited answers.
+layout:
+  description:
+    visible: false
 ---
 
 # Exa Agent

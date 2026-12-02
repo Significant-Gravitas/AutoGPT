@@ -1,5 +1,8 @@
 ---
 description: Run up to five AnySearch web searches in one block, anonymously or with an AnySearch API key.
+layout:
+  description:
+    visible: false
 ---
 
 # AnySearch Parallel Search

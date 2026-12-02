@@ -1,5 +1,8 @@
 ---
 description: Post, delete and search tweets on Twitter/X.
+layout:
+  description:
+    visible: false
 ---
 
 # Twitter Manage

@@ -1,5 +1,8 @@
 ---
 description: Add Markdown content to the end of an existing Notion page.
+layout:
+  description:
+    visible: false
 ---
 
 # Notion Append To Page

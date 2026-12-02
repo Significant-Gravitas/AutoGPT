@@ -1,5 +1,8 @@
 ---
 description: Pick the best of several candidates and rank the alternatives by TypeSafe Jev's returned probabilities.
+layout:
+  description:
+    visible: false
 ---
 
 # Typesafe Pick Best

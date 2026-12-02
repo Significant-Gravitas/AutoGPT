@@ -1,5 +1,8 @@
 ---
 description: Rate something on an ordered scale you define, using current web evidence from Parallel's Decisions API.
+layout:
+  description:
+    visible: false
 ---
 
 # Parallel Score

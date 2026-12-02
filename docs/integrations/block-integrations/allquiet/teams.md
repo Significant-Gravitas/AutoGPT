@@ -1,5 +1,8 @@
 ---
 description: List All Quiet teams and their IDs, which the incident and on-call blocks take as inputs.
+layout:
+  description:
+    visible: false
 ---
 
 # All Quiet Teams

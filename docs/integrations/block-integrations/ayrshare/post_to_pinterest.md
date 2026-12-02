@@ -1,5 +1,8 @@
 ---
 description: Post pins to Pinterest through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
 ---
 
 # Ayrshare Post To Pinterest
