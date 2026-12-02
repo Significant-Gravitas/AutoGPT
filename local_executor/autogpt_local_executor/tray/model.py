@@ -249,6 +249,13 @@ UPDATE_TEXT = (
     "A chat is using this computer. Installing the update disconnects the computer for "
     "a moment, and what the chat is doing may fail.\n\nInstall it now?"
 )
+# Where nothing was using the computer when the update was chosen, by what
+# the connection had last said of itself, and it did not then say so for
+# itself when asked: the app does not know that a chat is using it.
+UPDATE_UNSURE_TEXT = (
+    "A chat may be using this computer. Installing the update disconnects the computer "
+    "for a moment, and what a chat is doing may fail.\n\nInstall it now?"
+)
 # With a connection the program didn't start: said whether or not a chat is
 # using it, since stopping it is not something the menu otherwise does.
 UPDATE_OTHER_TEXT = (

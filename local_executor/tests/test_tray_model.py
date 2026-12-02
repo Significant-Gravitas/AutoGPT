@@ -329,6 +329,7 @@ def test_no_word_a_person_reads_names_a_part_of_the_program() -> None:
     for said in (welcome(signed_in=signed_in, starts_at_login=True) for signed_in in (True, False)):
         words += [said.heading, *said.text.split("\n\n"), *said.buttons]
     words += [model.UPDATE_TITLE, *model.UPDATE_TEXT.split("\n\n")]
+    words += model.UPDATE_UNSURE_TEXT.split("\n\n")
     words += model.UPDATE_OTHER_TEXT.split("\n\n")
 
     assert not [text for text in words for part in PARTS if part in text.lower()]

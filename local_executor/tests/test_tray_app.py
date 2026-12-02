@@ -978,6 +978,7 @@ def test_no_dialog_names_a_part_of_the_program() -> None:
         model.welcome(signed_in=True, starts_at_login=True).text,
         model.UPDATE_TITLE,
         model.UPDATE_TEXT,
+        model.UPDATE_UNSURE_TEXT,
         model.UPDATE_OTHER_TEXT,
         model.UPDATE_READY,
     ]
@@ -2476,7 +2477,9 @@ def test_work_that_began_after_the_update_was_chosen_is_asked_about_first(desk: 
 
     desk.choose(Action.UPDATE)
 
-    assert desk.shell.asked == [(model.UPDATE_TITLE, model.UPDATE_TEXT)]
+    # In the words for not knowing: the app was not told that a chat is.
+    assert desk.shell.asked == [(model.UPDATE_TITLE, model.UPDATE_UNSURE_TEXT)]
+    assert "A chat may be using this computer." in model.UPDATE_UNSURE_TEXT
     assert len(desk.programs.asked_if_idle) == 1
     assert installed.handed_over == [] and daemon.returncode is None
     assert desk.tray.updates.ready is not None, "still there to choose"
@@ -2534,7 +2537,7 @@ def test_a_daemon_that_runs_and_does_not_say_yes_is_not_stopped_with_nobody_aske
 
     desk.choose(Action.UPDATE)
 
-    assert desk.shell.asked == [(model.UPDATE_TITLE, model.UPDATE_TEXT)]
+    assert desk.shell.asked == [(model.UPDATE_TITLE, model.UPDATE_UNSURE_TEXT)]
     assert installed.handed_over == [] and daemon.returncode is None
 
 

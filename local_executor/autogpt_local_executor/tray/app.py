@@ -976,7 +976,7 @@ class Tray:
                 return
             kept = self.keeper.keeping
             if kept and not agreed and not self._stops_unasked():
-                if self._ended or not self._confirm(model.UPDATE_TITLE, model.UPDATE_TEXT):
+                if self._ended or not self._confirm(model.UPDATE_TITLE, model.UPDATE_UNSURE_TEXT):
                     # Nothing was stopped, and the menu still offers it.
                     return
             self.keeper.stop()
