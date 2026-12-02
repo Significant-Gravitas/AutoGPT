@@ -7,13 +7,14 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from fastapi import HTTPException
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 from replicate.helpers import FileOutput
 
 from backend.api.features.library import db as library_db
 from backend.api.features.store import image_gen, local_media, media, routes
 from backend.data.graph import GraphBaseMeta
 from backend.util.exceptions import MissingConfigError
+from backend.util.request import ResponseTooLargeError
 from backend.util.settings import Settings
 
 
@@ -106,6 +107,11 @@ class FakeReplicate:
         self.output = list(output) if isinstance(output, tuple) else output
         self.stuck = False
         self.cancel_fails = False
+        self.create_body: bytes | None = None
+        self.poll_errors: list[int] = []
+        self.always_unavailable = False
+        self.failed_polls = 0
+        self.download_error: Exception | None = None
         self.creates: list[tuple[str, dict]] = []
         self.cancels = 0
         self.downloads: list[str] = []
@@ -124,8 +130,14 @@ class FakeReplicate:
         if path.startswith("/v1/models/") and path.endswith("/predictions"):
             model = path.removeprefix("/v1/models/").removesuffix("/predictions")
             self.creates.append((model, json.loads(request.content)["input"]))
+            if self.create_body is not None:
+                return httpx.Response(201, content=self.create_body)
             return httpx.Response(201, json=self.prediction("starting"))
         if path == "/v1/predictions/p1":
+            if self.always_unavailable or self.poll_errors:
+                self.failed_polls += 1
+                status = 503 if self.always_unavailable else self.poll_errors.pop(0)
+                return httpx.Response(status, headers={"Retry-After": "0"})
             self.polls += 1
             if self.stuck and self.polls == 3:
                 pass_deadline(self.deadlines)
@@ -143,6 +155,8 @@ class FakeReplicate:
 
     async def download(self, url: str) -> httpx.Response:
         self.downloads.append(url)
+        if self.download_error:
+            raise self.download_error
         return httpx.Response(200, content=self.picture)
 
 
@@ -152,7 +166,8 @@ def use_fake_replicate(monkeypatch, *args, **kwargs) -> FakeReplicate:
     monkeypatch.setattr(image_gen, "_thumbnail_transport", lambda: fake.transport)
     monkeypatch.setattr(image_gen, "_POLL_SECONDS", 0)
     requests = Mock(get=AsyncMock(side_effect=fake.download))
-    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=requests))
+    fake.requests_class = Mock(return_value=requests)
+    monkeypatch.setattr(image_gen, "Requests", fake.requests_class)
     return fake
 
 
@@ -209,6 +224,7 @@ async def test_generated_thumbnail_upload_and_reuse(
     assert model == "black-forest-labs/flux-2-klein-4b"
     assert fake.cancels == 0
     assert fake.downloads == [PICTURE_URL]
+    fake.requests_class.assert_called_once_with(max_response_bytes=10 * 1024 * 1024)
     fake.transport.aclose.assert_awaited_once()
     assert model_input["aspect_ratio"] == "16:9"
     assert model_input["output_megapixels"] == "1"
@@ -239,7 +255,7 @@ async def test_invalid_generated_image_is_not_uploaded(
     graph, _ = graph_and_library_update
     use_fake_replicate(monkeypatch, payload)
 
-    with pytest.raises(UnidentifiedImageError):
+    with pytest.raises(RuntimeError):
         await routes.generate_image(graph.id, user_id="test-user")
     scanner.assert_not_awaited()
     assert not objects
@@ -423,10 +439,12 @@ async def test_a_stuck_prediction_gives_up_and_is_cancelled(
     [
         ("succeeded", "not a file"),
         ("succeeded", "http://example.com/out.png"),
+        ("succeeded", "https://[::1/out.png"),
         ("succeeded", []),
         ("failed", None),
+        ("aborted", None),
     ],
-    ids=["not-a-file", "not-https", "no-output", "failed"],
+    ids=["not-a-file", "not-https", "invalid-url", "no-output", "failed", "unknown"],
 )
 async def test_a_prediction_without_a_picture_uploads_nothing(
     generated_media_io, graph_and_library_update, monkeypatch, status, output
@@ -447,3 +465,62 @@ async def test_a_prediction_without_a_picture_uploads_nothing(
     update.assert_not_awaited()
     scanner.assert_not_awaited()
     assert not objects
+
+
+async def test_a_throttled_or_failing_poll_is_sent_again(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch, _png())
+    fake.poll_errors = [429, 503, 500]
+
+    result = await routes.generate_image(graph.id, user_id="test-user")
+
+    assert result.image_url.endswith("agent_graph-1.jpeg")
+    assert fake.failed_polls == 3
+    assert fake.downloads == [PICTURE_URL]
+    assert fake.cancels == 0
+
+
+async def test_a_poll_that_keeps_failing_gives_up_and_is_cancelled(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, update = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch)
+    fake.always_unavailable = True
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await routes.generate_image(graph.id, user_id="test-user")
+
+    assert fake.failed_polls == image_gen._RETRY_MAX_ATTEMPTS
+    assert fake.cancels == 1
+    assert not fake.downloads
+
+
+@pytest.mark.parametrize(
+    "problem", ["no-json", "download-too-large", "download-blocked"]
+)
+async def test_a_provider_failure_is_a_server_error_not_a_bad_request(
+    generated_media_io, graph_and_library_update, monkeypatch, problem
+):
+    _, objects, _ = generated_media_io
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch, _png())
+    if problem == "no-json":
+        fake.create_body = b"<html>Bad gateway</html>"
+    elif problem == "download-too-large":
+        fake.download_error = ResponseTooLargeError("over 10 MB")
+    else:
+        fake.download_error = ValueError("Access to blocked IP")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await routes.generate_image(graph.id, user_id="test-user")
+
+    assert not isinstance(exc_info.value, ValueError)
+    assert not objects
+
+
+def _png() -> bytes:
+    picture = io.BytesIO()
+    Image.new("RGB", (16, 12), "red").save(picture, format="PNG")
+    return picture.getvalue()

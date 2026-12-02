@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from PIL import Image
 from prisma.models import AgentGraph
 from replicate.client import Client as ReplicateClient
+from replicate.client import RetryTransport
 from replicate.exceptions import ReplicateError
 from replicate.helpers import FileOutput
 
@@ -30,8 +31,14 @@ DAILY_LIMIT = 25
 THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-4b"
 THUMBNAIL_TIMEOUT_SECONDS = 120
 REPLICATE_API = "https://api.replicate.com/v1"
+# The generated file is about 0.3 MB; anything near this is not a thumbnail.
+MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024
 _POLL_SECONDS = 0.5
-_FINISHED_STATUSES = ("succeeded", "failed", "canceled")
+_RUNNING_STATUSES = ("starting", "processing")
+# GET requests (the polls) that meet one of these are sent again, after the
+# wait Retry-After names or a backoff; the thumbnail deadline bounds the total.
+_RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
+_RETRY_MAX_ATTEMPTS = 5
 
 
 class ImageSize(str, Enum):
@@ -58,7 +65,10 @@ async def generate_agent_image(
         image = await _generate_agent_image_v2(graph=agent)
     else:
         image = await _generate_agent_image_v1(agent=agent)
-    return await asyncio.to_thread(_as_jpeg, image)
+    try:
+        return await asyncio.to_thread(_as_jpeg, image)
+    except Exception as exc:
+        raise RuntimeError("The generated thumbnail is not a readable image") from exc
 
 
 async def _reserve_generation(user_id: str) -> None:
@@ -119,7 +129,13 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
     auth = {"Authorization": f"Bearer {settings.secrets.replicate_api_key}"}
     # Plain HTTP, not the replicate SDK: for official models Replicate answers
     # with "version": null, which replicate 1.x can't parse.
-    async with httpx.AsyncClient(transport=_thumbnail_transport(), timeout=30) as http:
+    transport = RetryTransport(
+        _thumbnail_transport(),
+        max_attempts=_RETRY_MAX_ATTEMPTS,
+        backoff_factor=0.5,
+        retry_status_codes=_RETRY_STATUS_CODES,
+    )
+    async with httpx.AsyncClient(transport=transport, timeout=30) as http:
         prediction: dict | None = None
         try:
             async with _thumbnail_deadline():
@@ -141,7 +157,7 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
                         },
                     )
                 )
-                while prediction["status"] not in _FINISHED_STATUSES:
+                while prediction.get("status") in _RUNNING_STATUSES:
                     await asyncio.sleep(_POLL_SECONDS)
                     prediction = await _replicate_json(
                         http.get(
@@ -149,9 +165,9 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
                             headers=auth,
                         )
                     )
-                if prediction["status"] != "succeeded":
+                if prediction.get("status") != "succeeded":
                     raise RuntimeError(
-                        f"{THUMBNAIL_MODEL} prediction {prediction['status']}: "
+                        f"{THUMBNAIL_MODEL} prediction {prediction.get('status')}: "
                         f"{prediction.get('error')}"
                     )
                 output = prediction.get("output")
@@ -161,26 +177,41 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
                     raise RuntimeError(
                         f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}"
                     )
-                # The file is on Replicate's storage provider; Requests checks
-                # the address and caps the size.
-                response = await Requests().get(output)
-                return io.BytesIO(response.content)
+                return io.BytesIO(await _download(output))
         finally:
-            if (
-                prediction is not None
-                and prediction["status"] not in _FINISHED_STATUSES
-            ):
+            if prediction is not None and prediction.get("status") in _RUNNING_STATUSES:
                 await _cancel_prediction(http, prediction["id"], auth)
+
+
+async def _download(url: str) -> bytes:
+    """Fetch the file from Replicate's storage provider; Requests checks the
+    address. A failure is ours, not the caller's, so it is not a ValueError."""
+    try:
+        response = await Requests(max_response_bytes=MAX_THUMBNAIL_BYTES).get(url)
+    except Exception as exc:
+        raise RuntimeError(f"Could not download the {THUMBNAIL_MODEL} output") from exc
+    return response.content
 
 
 async def _replicate_json(request: Awaitable[httpx.Response]) -> dict:
     response = await request
     response.raise_for_status()
-    return response.json()
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise RuntimeError(f"Replicate sent no JSON ({response.status_code})") from exc
+    if not isinstance(body, dict):
+        raise RuntimeError(f"Unexpected answer from Replicate: {body!r}")
+    return body
 
 
 def _is_https_url(output: object) -> TypeGuard[str]:
-    return isinstance(output, str) and httpx.URL(output).scheme == "https"
+    if not isinstance(output, str):
+        return False
+    try:
+        return httpx.URL(output).scheme == "https"
+    except httpx.InvalidURL:
+        return False
 
 
 def _thumbnail_transport() -> httpx.AsyncHTTPTransport:
