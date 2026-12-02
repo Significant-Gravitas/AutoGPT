@@ -93,6 +93,12 @@ def _discarded_key(user_id: str, recording_id: str) -> str:
     return _buffer_key(user_id, recording_id, "discarded")
 
 
+def _live_recordings_key(user_id: str) -> str:
+    # Hashtagged on the user alone, so it lands in a different slot from that
+    # user's buffer keys and can never share a command with them.
+    return f"onboarding:braindump:{{{user_id}}}:live"
+
+
 async def _read_parts(user_id: str, recording_id: str) -> dict[str, str]:
     redis = await redis_client.get_redis_async()
     # The shared client runs with ``decode_responses=True``, so values come
@@ -161,11 +167,35 @@ async def assemble_parts(user_id: str, recording_id: str) -> bytes:
     return b"".join(base64.b64decode(value) for _, value in ordered)
 
 
+async def claim_recording_slot(user_id: str, recording_id: str, limit: int) -> bool:
+    """Hold this take in the account's live set, or refuse once ``limit`` are live.
+
+    Scored by its latest part, so a take whose buffer has expired leaves the set
+    on its own, and one still uploading re-scores instead of taking a second slot.
+    """
+    redis = await redis_client.get_redis_async()
+    key = _live_recordings_key(user_id)
+    now = datetime.now(timezone.utc).timestamp()
+    async with redis.pipeline(transaction=True) as pipe:
+        pipe.zremrangebyscore(key, "-inf", now - PART_BUFFER_TTL_SECONDS)
+        pipe.zadd(key, {recording_id: now})
+        pipe.expire(key, PART_BUFFER_TTL_SECONDS)
+        pipe.zcard(key)
+        results = await cast(Awaitable[list[Any]], pipe.execute())
+
+    if cast(int, results[-1]) > limit:
+        await redis.zrem(key, recording_id)
+        return False
+    return True
+
+
 async def discard_parts(user_id: str, recording_id: str) -> None:
     redis = await redis_client.get_redis_async()
     await redis.delete(
         _parts_key(user_id, recording_id), _sizes_key(user_id, recording_id)
     )
+    # A different slot from the buffer keys, so it cannot join the delete above.
+    await redis.zrem(_live_recordings_key(user_id), recording_id)
 
 
 async def mark_discarded(user_id: str, recording_id: str) -> None:

@@ -34,6 +34,7 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.models import (
     MAX_DURATION_SECS,
+    MAX_OPEN_RECORDINGS,
     MAX_PART_BYTES,
     MAX_RECORDING_BYTES,
     ExpertRecommendations,
@@ -321,6 +322,7 @@ def storage_mocks(mocker: MockerFixture) -> dict[str, AsyncMock]:
     module = "backend.api.features.onboarding_dump.storage"
     mocks = {
         "buffered_size": AsyncMock(return_value=0),
+        "claim_recording_slot": AsyncMock(return_value=True),
         "append_part": AsyncMock(return_value=1024),
         "assemble_parts": AsyncMock(return_value=b"opus-audio-bytes"),
         "store_audio": AsyncMock(return_value="brain-dumps/rec-1.webm"),
@@ -540,6 +542,21 @@ def test_virus_detected_rejects_and_marks_the_dump_failed(
     assert dumps.row is not None
     assert dumps.row.status == BrainDumpStatus.failed
     assert dumps.row.errorCode == "virus_detected"
+
+
+def test_a_part_past_the_open_recording_ceiling_never_reaches_the_buffer(
+    storage_mocks: dict[str, AsyncMock],
+    dumps: DumpStore,
+):
+    """The ceiling is per account, so the refusal lands before both writes."""
+    storage_mocks["claim_recording_slot"].return_value = False
+
+    response = upload_part()
+
+    assert response.status_code == 429
+    assert str(MAX_OPEN_RECORDINGS) in response.json()["detail"]
+    storage_mocks["append_part"].assert_not_awaited()
+    assert dumps.row is None
 
 
 def test_part_over_the_per_part_limit_is_rejected():

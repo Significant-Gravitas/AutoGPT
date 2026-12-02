@@ -20,6 +20,7 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.models import (
     ALLOWED_AUDIO_MIME_TYPES,
+    MAX_OPEN_RECORDINGS,
     MAX_PART_BYTES,
     MAX_RECORDING_BYTES,
     RECORDING_ID_PATTERN,
@@ -99,6 +100,17 @@ async def upload_brain_dump_part(
             status_code=413,
             detail=(
                 f"Recording exceeds the {MAX_RECORDING_BYTES // (1024 * 1024)} MB limit"
+            ),
+        )
+
+    if not await storage.claim_recording_slot(
+        user_id, recording_id, MAX_OPEN_RECORDINGS
+    ):
+        raise fastapi.HTTPException(
+            status_code=429,
+            detail=(
+                f"You have {MAX_OPEN_RECORDINGS} recordings in progress. "
+                "Finish or discard one before starting another."
             ),
         )
 
