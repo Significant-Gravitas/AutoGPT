@@ -26,6 +26,7 @@ called via dispatch from `install_autostart()` / `uninstall_autostart()`.
 from __future__ import annotations
 
 import csv
+import html
 import os
 import platform as _platform
 import re
@@ -38,7 +39,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
-from xml.sax.saxutils import unescape as _xml_unescape
 
 from . import packaged, platform_info
 from .fsops import temporary_sibling
@@ -440,7 +440,10 @@ def _registered_task_arguments(run: CommandRunner) -> list[str] | None:
     found = re.findall(r"<Arguments>(.*?)</Arguments>", seen.output, flags=re.DOTALL)
     if len(found) != 1:
         raise ValueError(f"the task {TASKSCHED_TASK_NAME} names no command, or more than one")
-    return split_command_line(_xml_unescape(found[0]))
+    # However Task Scheduler wrote it out: a quote as itself, as `&quot;`
+    # or by its number. `install` writes only `&amp;`, `&lt;` and `&gt;`,
+    # but what is read here is Windows' own copy of the task.
+    return split_command_line(html.unescape(found[0]))
 
 
 # ── Status / uninstall helpers ───────────────────────────────────────────────
