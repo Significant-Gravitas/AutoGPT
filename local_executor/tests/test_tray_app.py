@@ -211,9 +211,8 @@ class _Shell:
         # Why the program can't start at login as it was started, if it can't.
         self.cant_at_login: str | None = None
         self.owned: list[int] = []
-        # What became of what each daemon left running, in order.
+        # The daemons whose leftovers were let go, in order.
         self.left_running: list[int] = []
-        self.ended: list[int] = []
         # What taking `own` back raises, for an OS that refuses.
         self.cant_leave_running: Exception | None = None
         self.quits = 0
@@ -266,9 +265,6 @@ class _Shell:
         if self.cant_leave_running is not None:
             raise self.cant_leave_running
         self.left_running.append(pid)
-
-    def end_what_it_started(self, pid: int) -> None:
-        self.ended.append(pid)
 
     def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
         tick()
@@ -462,13 +458,14 @@ def test_what_a_daemon_that_stopped_when_asked_left_running_is_left_running(desk
     desk.tray.end()
 
     assert daemon.returncode == 0 and not daemon.terminated
-    assert desk.shell.left_running == [daemon.pid] and desk.shell.ended == []
+    assert desk.shell.left_running == [daemon.pid]
 
 
-def test_what_a_daemon_that_had_to_be_ended_started_is_ended_with_it(
+def test_what_a_daemon_that_had_to_be_ended_left_is_let_go_too(
     desk: _Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """It stopped nothing it had under way, and nothing else will."""
+    """A command it was running ended with it, by the command's own job.
+    What is left is what was opened for a person, as after any daemon."""
     monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
     desk.programs.daemons_obey = False
     daemon = desk.begin()
@@ -476,21 +473,20 @@ def test_what_a_daemon_that_had_to_be_ended_started_is_ended_with_it(
     desk.tray.end()
 
     assert daemon.terminated
-    assert desk.shell.ended == [daemon.pid] and desk.shell.left_running == []
+    assert desk.shell.left_running == [daemon.pid]
 
 
 def test_a_daemon_that_had_to_be_ended_decides_nothing_for_the_one_after_it(
     desk: _Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Ended at a sign-out, say, with a later daemon that stops when it is
-    asked. That one's is left running: remembered to the tray program's
-    end, the first decided for both, and Quit closed what a chat had
-    opened in the days since."""
+    asked. Remembered to the tray program's end, the first decided for
+    both, and Quit closed what a chat had opened in the days since."""
     monkeypatch.setattr(app, "STOP_SECONDS", 0.05)
     desk.programs.daemons_obey = False
     first = desk.begin()
     desk.tray.keeper.stop()
-    assert first.terminated and desk.shell.ended == [first.pid]
+    assert first.terminated and desk.shell.left_running == [first.pid]
     desk.programs.daemons_obey = True
     desk.tray.keeper.start()
     second = desk.programs.daemon(2)
@@ -498,22 +494,33 @@ def test_a_daemon_that_had_to_be_ended_decides_nothing_for_the_one_after_it(
     desk.tray.end()
 
     assert not second.terminated
-    assert desk.shell.ended == [first.pid] and desk.shell.left_running == [second.pid]
+    assert desk.shell.left_running == [first.pid, second.pid]
 
 
-def test_what_a_daemon_left_is_settled_when_it_ends_and_not_at_the_tray_programs_end(
-    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("code", [75, 1, 3])
+def test_what_a_daemon_left_is_let_go_when_it_ends_and_not_at_the_tray_programs_end(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
-    """One that ends to be started again: what it left is let go then, so
-    that a tray program that ends any other way later doesn't take it."""
+    """One that ends to be started again, or that crashed, or that
+    something else ended: what it left is let go then, so that a tray
+    program that ends any other way later doesn't take it."""
     monkeypatch.setattr(supervise, "FIRST_PAUSE_SECONDS", 0.0)
     first = desk.begin()
 
-    first.exit(75)
+    first.exit(code)
     second = desk.programs.daemon(2)
 
     _until(lambda: desk.shell.left_running == [first.pid], "what the first left was let go")
-    assert second.returncode is None and desk.shell.ended == []
+    assert second.returncode is None
+
+
+def test_a_daemon_that_still_runs_is_not_let_go(desk: _Desk) -> None:
+    """Let go, it would run on after a tray program that crashed."""
+    daemon = desk.begin()
+
+    desk.tray.keeper._settle(daemon)
+
+    assert daemon.returncode is None and desk.shell.left_running == []
 
 
 def test_an_os_that_wont_let_go_of_them_doesnt_keep_the_tray_program_from_ending(
@@ -594,21 +601,28 @@ def test_quitting_leaves_nothing_running(desk: _Desk) -> None:
     assert desk.tray._command("revoke") == 1 and desk.programs.ran("revoke") == []
 
 
-def test_quitting_while_a_sign_out_waits_for_the_daemon_revokes_nothing(
-    desk: _Desk, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_quitting_while_a_sign_out_waits_for_the_daemon_revokes_nothing(desk: _Desk) -> None:
     """The sign-out waited for the daemon to stop, and went on to revoke the
-    sign-in after the program had quit, in a process nothing ended."""
-    monkeypatch.setattr(app, "STOP_SECONDS", 0.2)
+    sign-in after the program had quit, in a process nothing ended.
+
+    The daemon here stops only once the program has begun to quit, so the
+    order is the one the test is named for, however slow the machine: no
+    wait of the program's is cut short to get there."""
     desk.programs.daemons_obey = False
-    desk.begin()
+    daemon = desk.begin()
 
     desk.tray.choose(Action.SIGN_OUT)
-    # Quit while the sign-out waits, and not before it has come that far.
     _until(lambda: (desk.where / "stop").exists(), "the sign-out asked the daemon to stop")
-    desk.tray.end()
+    quitting = threading.Thread(target=desk.tray.end)
+    quitting.start()
+    _until(lambda: desk.tray._ended, "the program began to quit")
+    # Only now does the daemon stop, and the sign-out that waited for it go on.
+    desk.programs.daemons_obey = True
+    quitting.join(30)
     desk.settled()
 
+    assert not quitting.is_alive()
+    assert daemon.returncode == 0 and not daemon.terminated
     assert desk.programs.ran("revoke") == [] and desk.shell.told == []
     assert not desk.tray.keeper.keeping and len(desk.programs.daemons) == 1
 

@@ -482,7 +482,6 @@ _DAEMON = (
 # And the tray program's: it starts that daemon, has Windows tie it to
 # itself, and only then lets it start anything. Once the daemon has ended it
 # ends too: in order (having said that what is left may run on), or just so.
-# Or it ends what is left and stays, until its input is closed.
 _TRAY = (
     "import subprocess, sys\n"
     "from autogpt_local_executor import windows_jobs\n"
@@ -498,9 +497,6 @@ _TRAY = (
     "if sys.argv[3] == 'in order':\n"
     "    windows_jobs.let_what_is_left_run(daemon.pid)\n"
     "print(started, flush=True)\n"
-    "if sys.argv[3] == 'ended':\n"
-    "    windows_jobs.end_what_is_left(daemon.pid)\n"
-    "    sys.stdin.readline()\n"
 )
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
@@ -559,27 +555,6 @@ def test_what_is_left_runs_on_after_a_tray_program_that_ended_in_order() -> None
     driver's child, in the tray program's job with all the daemon started,
     and Quit, or an update of the tray program, closed it."""
     _runs_on(_started_under_a_tray_program("in order"))
-
-
-@on_windows
-def test_what_a_daemon_that_had_to_be_ended_started_is_ended_while_the_tray_program_runs() -> None:
-    """Not left to the tray program's end, which may be weeks away."""
-    tray = subprocess.Popen(
-        [sys.executable, "-c", _TRAY, _DAEMON, "0", "ended"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
-    try:
-        assert tray.stdout is not None
-        said = tray.stdout.readline().strip()
-        assert said.isdigit(), said
-        _has_ended(int(said))
-        assert tray.poll() is None, "the tray program had ended, which ends them anyway"
-    finally:
-        tray.kill()
-        tray.wait()
 
 
 @on_windows
@@ -674,21 +649,6 @@ def test_what_one_process_left_is_let_go_without_the_others(kernel32: _Kernel32)
     assert len(kernel32.limits) == 3
 
 
-def test_what_one_process_left_is_ended_without_the_others(kernel32: _Kernel32) -> None:
-    windows_jobs.end_with_this_process(4)
-    windows_jobs.end_with_this_process(5)
-
-    windows_jobs.end_what_is_left(5)
-
-    assert [done for done in kernel32.done if done[1] in (71, 72)] == [
-        ("ended", 72),
-        ("closed", 72),
-    ]
-    windows_jobs.end_what_is_left(5)
-    windows_jobs.end_what_is_left(99)
-    assert len(kernel32.done) == 4  # and the two handles of the processes
-
-
 def test_a_job_whose_limit_cant_be_taken_off_is_kept_and_not_closed(kernel32: _Kernel32) -> None:
     """Closed with the limit on it, it would end what it was to let go."""
     windows_jobs.end_with_this_process(4)
@@ -713,27 +673,50 @@ def test_a_process_that_cant_be_put_in_its_job_leaves_no_job_behind(kernel32: _K
     assert kernel32.done == [("closed", 71)] and kernel32.held == []
     kernel32.refuses.clear()
     windows_jobs.let_what_is_left_run(4)
-    windows_jobs.end_what_is_left(4)
     assert kernel32.done == [("closed", 71)]
+
+
+def test_a_commands_job_ends_what_it_holds_with_the_shim_until_the_command_is_done(
+    kernel32: _Kernel32, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A shim that crashed, or was ended from outside, left its commands
+    running, with nothing to show or stop them: the job was closed with
+    the shim's last handle to it, and held nothing to that. It does while
+    the command runs. Done in order, the command is let go of as before:
+    what it started to outlive it keeps running."""
+    job = windows_jobs._job_holding(kernel32, 9)
+
+    assert kernel32.limits == [(71, ENDS_WITH_IT | MAY_BE_LEFT)]
+    assert kernel32.held == [(71, 1009)]
+
+    job.close()
+
+    # The limit comes off, and only then is the job closed.
+    assert kernel32.limits[-1] == (71, MAY_BE_LEFT)
+    assert kernel32.done[-1] == ("closed", 71)
+    job.close()
+    assert kernel32.done.count(("closed", 71)) == 1
+
+    # Where it can't be taken off, the job is closed all the same, and said.
+    kernel32.refuses.clear()
+    other = windows_jobs._job_holding(kernel32, 10)
+    kernel32.refuses.add("limit")
+    with caplog.at_level("WARNING", logger=windows_jobs.logger.name):
+        other.close()
+    assert kernel32.done[-1] == ("closed", 72)
+    assert "ends with its job" in caplog.text
 
 
 def test_the_windows_tray_does_these_through_the_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     done: list[str] = []
-    for name in ("end_with_this_process", "let_what_is_left_run", "end_what_is_left"):
+    for name in ("end_with_this_process", "let_what_is_left_run"):
         monkeypatch.setattr(windows_jobs, name, lambda pid, name=name: done.append(f"{name} {pid}"))
     shell = WindowsShell([])
 
     shell.own(7)
     shell.leave_running(7)
-    shell.own(8)
-    shell.end_what_it_started(8)
 
-    assert done == [
-        "end_with_this_process 7",
-        "let_what_is_left_run 7",
-        "end_with_this_process 8",
-        "end_what_is_left 8",
-    ]
+    assert done == ["end_with_this_process 7", "let_what_is_left_run 7"]
 
 
 # ── A question with buttons of its own ───────────────────────────────────────

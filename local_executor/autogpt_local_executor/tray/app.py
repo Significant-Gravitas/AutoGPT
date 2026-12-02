@@ -131,9 +131,6 @@ class Shell(Protocol):
         """Take that back for what process `pid`, which has ended, left
         running: it runs on, also after the tray program."""
 
-    def end_what_it_started(self, pid: int) -> None:
-        """End now what process `pid`, which has ended, left running."""
-
     def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
         """Run until quit: `tick` about once a second, and `chosen` with
         the action of a menu entry a person picked."""
@@ -161,8 +158,8 @@ class Keeper:
         self._logs = logs
         self._popen = popen
         # The OS's tray, for what it does with a daemon's processes (own,
-        # leave_running, end_what_it_started); none where a test keeps a
-        # daemon with no OS behind it.
+        # leave_running); none where a test keeps a daemon with no OS
+        # behind it.
         self._shell = shell
         self._starting = threading.Lock()
         self._closed = False
@@ -180,9 +177,6 @@ class Keeper:
         # The ask that daemon stopped for, by its own last word, if it did
         # while that ask was waited for.
         self._yes: local_state.IdleStop | None = None
-        # The daemon that didn't stop when it was asked and was ended, if
-        # the one that runs is such a one: it stopped nothing it had started.
-        self._had_to_end: Any = None
 
     @property
     def keeping(self) -> bool:
@@ -394,30 +388,29 @@ class Keeper:
                 self._settle(process)
 
     def _settle(self, process: Any) -> None:
-        """What becomes of what a daemon that has ended left running, which
-        the OS would end with the tray program (Shell.own).
+        """Let go of what a daemon that has ended left running, which the
+        OS would end with the tray program (Shell.own).
 
-        One that stopped by itself stopped what it had under way. What is
-        still running, it left running on purpose (an app that computer
-        use opened for a person, a program a command started to outlive
-        it), as a daemon under a service manager does: it runs on from
-        here, whatever becomes of the tray program. Quitting the tray
-        program, or an update of it, must not close a person's document.
+        However it ended: stopped when it was asked, ended because it
+        didn't, crashed, or ended from outside. What it had under way is
+        not among what is left. A command ends with its daemon, on Windows
+        by the command's own job (windows_jobs), and one the daemon
+        stopped in order is gone already. What is left is what was started
+        for a person to keep (an app that computer use opened, a program a
+        command started to outlive it), which a daemon under a service
+        manager leaves running too: it runs on from here, whatever becomes
+        of the tray program. Quitting the tray program, or an update of
+        it, must not close a person's document.
 
-        One that had to be ended stopped nothing, and nothing else will:
-        what it started is ended with it.
+        Each daemon's when that daemon ends, and not at the tray program's
+        end, which may be weeks away, behind many daemons.
 
-        Each daemon's by how that daemon ended. Kept for the tray
-        program's end, one daemon that had to be ended decided for every
-        later one too, and what those had opened was closed at Quit."""
-        if self._shell is None:
+        One that is still running (this is left by an error, then) stays
+        as it is: the OS ends it with the tray program."""
+        if self._shell is None or process.poll() is None:
             return
-        had_to_end, self._had_to_end = self._had_to_end is process, None
         try:
-            if had_to_end:
-                self._shell.end_what_it_started(process.pid)
-            else:
-                self._shell.leave_running(process.pid)
+            self._shell.leave_running(process.pid)
         except OSError as exc:
             logger.warning("What the daemon left running ends with the tray program: %s", exc)
 
@@ -440,8 +433,6 @@ class Keeper:
                 return
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= give_up:
-                    if process.poll() is None:
-                        self._had_to_end = process
                     process.terminate()
                     return
 

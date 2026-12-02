@@ -146,7 +146,7 @@ These looks are part of a listing, so they share its time limit
 | Graceful terminate | `SIGTERM` | `SIGTERM` | `CTRL_BREAK_EVENT` for console apps; `TerminateProcess` for GUI apps | Shim picks per-OS in command runner. |
 | Hard kill | `SIGKILL` | `SIGKILL` | `TerminateJobObject` on the command's job, which every command that runs has | Always available. |
 | Timeout enforcement | `asyncio.timeout` + SIGTERM to the group → SIGKILL to whatever is left of it after 2s, even once the command itself has exited; a cancelled command is stopped the same way | same | `asyncio.timeout` + CTRL_BREAK → wait 2s → end the job, even once the command itself has exited; a cancelled command is stopped the same way | Common timeout sequence; per-OS signal differs. |
-| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. The job doesn't kill on close: what a command that finished started to outlive it keeps running, as on POSIX, and a program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
+| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. On Windows the job also ends what it holds when its last handle is closed, which is the shim's, for as long as the command runs: a shim that crashed, or was ended from outside, takes its commands with it (on POSIX they run on). A command that is done is let go of otherwise, the limit taken off first: what it started to outlive it keeps running, as on POSIX. A program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
 
 ### Environment variables
 
@@ -327,16 +327,13 @@ after each exit for both.
 Windows ends the daemon, and all it started, with a tray program that ends
 without having stopped it: one that crashed, or was ended from Task Manager.
 Each daemon the tray program starts is in a job of its own for that
-(`windows_jobs.end_with_this_process`), and the job is settled when that
-daemon ends, by how it ended:
-
-- One that stopped by itself (asked to, for Quit or an update, or to be
-  started again) left running what it meant to: an app that computer use
-  opened, a program a command started to outlive it. Its job is let go, and
-  those run on whatever becomes of the tray program, as under the task, and
-  as on Linux and macOS.
-- One that didn't stop when it was asked and had to be ended stopped
-  nothing. What it started is ended with it, then and there.
+(`windows_jobs.end_with_this_process`). Once that daemon has ended, however
+it ended, its job is let go. A command it was running has ended with it,
+by the command's own job ([Process control & signals](#process-control--signals)). What is left is what was
+started for a person to keep: an app that computer use opened, a program a
+command started to outlive it. Those run on whatever becomes of the tray
+program, as under the task, and as on Linux and macOS: Quit, or an update,
+closes nobody's document.
 
 A job allows a program to leave that asks to (`CREATE_BREAKAWAY_FROM_JOB`),
 as a command's job does. A sign-in's command is in no such job, so the
