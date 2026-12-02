@@ -1274,25 +1274,37 @@ class ShimDaemon:
                 disconnect_reason = f"loop_error: {exc.__class__.__name__}"
                 raise
         finally:
-            await self._cancel_dispatch_tasks()
-            # Cancel the periodic STATUS ticker first so it doesn't fight
-            # us for the dying WS.
-            await self._stop_status_ticker()
-            # Each waited for through cancel_and_wait: a stop of the daemon
-            # that lands during the wait is the daemon's, not the task's.
-            if self._child_reaper_task is not None:
-                reaper, self._child_reaper_task = self._child_reaper_task, None
-                await cancel_and_wait(reaper)
-            if self._display_watch_task is not None:
-                watch, self._display_watch_task = self._display_watch_task, None
-                await cancel_and_wait(watch)
-            self._ws = None
-            self._session_started_at = None
-            if self.audit is not None:
-                try:
-                    await self.audit.ws_disconnected(disconnect_reason)
-                except Exception:
-                    logger.debug("WS_DISCONNECTED audit emit failed", exc_info=True)
+            # The session's own tasks are told to stop at once, with nothing
+            # awaited: the STATUS ticker so that it doesn't fight us for the
+            # dying WS, and all of them so that a stop of the daemon that
+            # lands during the waits below leaves none of them running.
+            own = [
+                task
+                for task in (self._status_task, self._child_reaper_task, self._display_watch_task)
+                if task is not None
+            ]
+            self._status_task = self._child_reaper_task = self._display_watch_task = None
+            for task in own:
+                task.cancel()
+            try:
+                await self._cancel_dispatch_tasks()
+                # Each waited for through cancel_and_wait: a stop of the
+                # daemon that lands during the wait is the daemon's, not the
+                # task's.
+                for task in own:
+                    await cancel_and_wait(task)
+            finally:
+                # Whatever cut those waits short, the session is over, and
+                # its record says so: a stop that landed there used to be
+                # swallowed, and now that it is the daemon's it must not
+                # take the session's last record with it.
+                self._ws = None
+                self._session_started_at = None
+                if self.audit is not None:
+                    try:
+                        await self.audit.ws_disconnected(disconnect_reason)
+                    except Exception:
+                        logger.debug("WS_DISCONNECTED audit emit failed", exc_info=True)
 
     async def _stop_status_ticker(self) -> None:
         if self._status_task is not None:
