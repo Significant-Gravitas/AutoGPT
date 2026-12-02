@@ -1,6 +1,6 @@
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { describe, expect, test } from "vitest";
-import { LAPTOP, WORKSTATION } from "../../../__tests__/computers";
+import { LAPTOP, WORKSTATION } from "./computers";
 import { computerMenu } from "../helpers";
 
 describe("the Computer menu's labels", () => {
