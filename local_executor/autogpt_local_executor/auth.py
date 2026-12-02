@@ -767,7 +767,7 @@ def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str
     AutoGPT answered: "none", "revoked" or "deleted" (Ended.said).
 
     Without the stored sign-in's turn (`in_turn`), the entry is deleted
-    only while it still holds what was read. Asking AutoGPT can take most
+    only while it is seen to hold what was read. Asking AutoGPT can take most
     of the time there is, and the process that has the turn, a refresh
     under way, stores its new pair meanwhile where it still finds the old
     one (KeychainTokenStore.store_refreshed). That pair was then deleted
@@ -796,16 +796,22 @@ def _end_what_is_kept(kept: KeptSignIn, give_up: float, *, in_turn: bool) -> str
 
 
 def _still_holds(kept: KeptSignIn, stored: str) -> bool:
-    """Whether the keychain holds for `kept` what was read of it before
-    AutoGPT was asked (`stored`), or nothing, or can't be read: only an
-    entry that is seen to hold something else is another process's new
-    one. The keychain can't compare and delete in one step, so one stored
-    between this look and the delete that follows it is still deleted."""
+    """Whether the keychain is seen to hold for `kept` what was read of it
+    before AutoGPT was asked (`stored`), or nothing. An entry that can't
+    be read again is not seen to: it may be the pair another process
+    stored meanwhile, which nobody has asked AutoGPT to end, and deleted
+    unread it left nothing for the look that follows to end. It stays for
+    that look, which has the turn and deletes whatever is there. The
+    keychain can't compare and delete in one step, so one stored between
+    this look and the delete that follows it is still deleted."""
     try:
         now = keyring.get_password(kept.service, kept.entry)
     except Exception as exc:
-        logger.warning("A kept sign-in could not be read again: %s", type(exc).__name__)
-        return True
+        logger.warning(
+            "A kept sign-in could not be read again, so it is left for now: %s",
+            type(exc).__name__,
+        )
+        return False
     return now is None or now == stored
 
 
@@ -832,18 +838,33 @@ def _ask_to_revoke(kept: KeptSignIn, stored: str, give_up: float) -> bool:
     answered: list[bool] = []
 
     def ask() -> None:
+        # Each of the two is sent, whatever became of the other: this
+        # computer's copy is deleted next, and a refresh token that was not
+        # sent because the access token's request failed could never be
+        # sent again. AutoGPT ends the access tokens of a refresh token it
+        # revokes, so the second request alone still ends the sign-in.
+        took = []
         try:
             with httpx.Client(timeout=left) as client:
                 for token, hint in tokens:
-                    answer = client.post(
-                        kept.revoke_url, json=_revocation(token, hint, kept.client_id)
-                    )
-                    answer.raise_for_status()
+                    try:
+                        answer = client.post(
+                            kept.revoke_url, json=_revocation(token, hint, kept.client_id)
+                        )
+                        answer.raise_for_status()
+                    except Exception as exc:
+                        # Its kind and not its text, which can hold a token.
+                        logger.warning(
+                            "AutoGPT was not asked to end a sign-in: %s", type(exc).__name__
+                        )
+                        took.append(False)
+                    else:
+                        took.append(True)
         except Exception as exc:
-            # Its kind and not its text, which can hold a token.
             logger.warning("AutoGPT was not asked to end a sign-in: %s", type(exc).__name__)
         else:
-            answered.append(True)
+            if all(took):
+                answered.append(True)
 
     # In a thread that the wait is given up on: a timeout of the client's
     # is for each read, and an address that answers a byte at a time would

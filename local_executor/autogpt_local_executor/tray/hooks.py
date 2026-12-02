@@ -86,6 +86,9 @@ RESTARTED_VARIABLE = "VELOPACK_RESTART"
 # was started for is kept and revoked.
 FIRST_START = "first-start"
 SIGN_INS = "sign-ins.json"
+# What a list that holds something else than a list is set aside as, its
+# name with this after it (remember).
+UNREADABLE = ".unreadable"
 # In each entry of that list, beside where the sign-in is: the name of the
 # folder the daemon for that address keeps its state in (local_state.folder).
 # A name of that folder's own kind and nothing else, since removal deletes
@@ -194,20 +197,45 @@ def take_restarted(environ: Any = None) -> bool:
 
 
 def _written_down(own: Path) -> list[dict[str, str]]:
+    """The list as it is kept (_held), for what only reads it: empty where
+    it can't be read, which is said in the log."""
+    try:
+        return _held(own)
+    except (OSError, ValueError) as exc:
+        logger.warning("The list of this computer's sign-ins could not be read: %s", exc)
+        return []
+
+
+def _held(own: Path) -> list[dict[str, str]]:
     """The list as it is kept, in the order it was written: for each start
     the tray program made for an address, where that address's sign-in is
     kept and revoked (the names of auth.KeptSignIn) and, under STATE, the
     name of its state folder. Only entries that are whole. An entry from
     before the folder was written down has none, and neither has one whose
-    name for it is not a state folder's."""
+    name for it is not a state folder's.
+
+    Empty where there is no file: no start has written one. A file that
+    is there and can't be read is not that, and neither is one that holds
+    something else than a list: OSError and ValueError. Read again a few
+    times first, since Windows refuses a file that another program has
+    open that instant."""
+    from .. import local_state
     from ..auth import KeptSignIn
 
-    try:
-        held = json.loads((own / SIGN_INS).read_bytes())
-    except (OSError, ValueError):
-        return []
+    for tries_left in reversed(range(local_state.REPLACE_TRIES)):
+        try:
+            kept = (own / SIGN_INS).read_bytes()
+        except FileNotFoundError:
+            return []
+        except OSError:
+            if not tries_left:
+                raise
+            time.sleep(0.02)
+        else:
+            break
+    held = json.loads(kept)
     if not isinstance(held, list):
-        return []
+        raise ValueError("it holds no list")
     names = [field.name for field in fields(KeptSignIn)]
     entries: list[dict[str, str]] = []
     for one in held:
@@ -252,12 +280,37 @@ def remember(own: Path, config: ShimConfig) -> None:
 
     Every address, however many: one left out is a sign-in that removal
     leaves in the keychain. A list that can't be written is said in the
-    log, since nothing else would show it."""
+    log, since nothing else would show it.
+
+    Added to what the list holds, and never written over a list that could
+    not be read: taken for an empty one, that list came back with this
+    address alone, and removal left every earlier sign-in in the keychain.
+    The list is then left as it is, and this address is written down at a
+    later start. One that holds something else than a list has no entry
+    removal could use: it is set aside, and a new list begun."""
     from .. import local_state
     from ..auth import KeychainTokenStore
 
     entry = {**asdict(KeychainTokenStore(config).kept()), STATE: local_state.folder(config).name}
-    held = _written_down(own)
+    try:
+        held = _held(own)
+    except OSError as exc:
+        logger.warning(
+            "The list of this computer's sign-ins could not be read, so it is left as it "
+            "is and this start is not written down for the app's removal: %s",
+            exc,
+        )
+        return
+    except ValueError as exc:
+        logger.warning(
+            "The list of this computer's sign-ins is not one that can be read (%s). "
+            "It is set aside as %s, and a new one begun.",
+            exc,
+            SIGN_INS + UNREADABLE,
+        )
+        with contextlib.suppress(OSError):
+            os.replace(own / SIGN_INS, own / (SIGN_INS + UNREADABLE))
+        held = []
     if entry in held:
         return
     wanted = [*held, entry]
@@ -407,9 +460,17 @@ def _forget_state(own_folder: Path, states: Sequence[str]) -> None:
     runs from somewhere else, for another address, keeps its pause in its
     own, and would connect again at its next look if the pause went. The
     folder they are all in goes only where that leaves it empty."""
-    shutil.rmtree(own_folder / "tray", ignore_errors=True)
-    for name in states:
-        shutil.rmtree(own_folder / "state" / name, ignore_errors=True)
+    for folder in (own_folder / "tray", *(own_folder / "state" / name for name in states)):
+        try:
+            shutil.rmtree(folder)
+        except FileNotFoundError:
+            # Gone already, which is what was wanted.
+            continue
+        except OSError as exc:
+            # Said, and the others still go: an app installed again would
+            # otherwise start paused, or with computer use on, with nothing
+            # to show why.
+            logger.warning("%s could not be removed, and is left: %s", folder, exc)
     with contextlib.suppress(OSError):
         (own_folder / "state").rmdir()
 
@@ -426,6 +487,7 @@ __all__ = [
     "RESTARTED_VARIABLE",
     "SIGN_INS",
     "SIGN_OUT_SECONDS",
+    "UNREADABLE",
     "answer",
     "note_first_start",
     "remember",

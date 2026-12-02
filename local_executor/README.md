@@ -247,7 +247,12 @@ else (one the command or pipx installed). If such a one is refreshing its
 sign-in at that moment, what it stores a moment later is ended as well:
 the removal waits for it, for up to 25 seconds in all. Where that is not
 long enough, a sign-in may be left on this computer, and `tray.log` says
-so, with what ends it: stop that program, then run `autogpt-shim revoke`.
+so, with what ends it: stop that program, then run its `autogpt-shim
+revoke`. Its own copy, by its full path where that is not on `PATH` (the
+app's copy went with the app), and with the options that program was
+started with: a bare `revoke` signs out of the default address, which may
+not be the one that sign-in is for
+([Removing it](#removing-it) says how, address by address).
 
 It leaves these on purpose:
 
@@ -256,7 +261,7 @@ It leaves these on purpose:
 | The logs, the audit log among them | `%LOCALAPPDATA%\autogpt-local-executor\logs` | Delete the folder. |
 | A config file, if you wrote one | `%APPDATA%\autogpt-local-executor\config.toml` | Delete the file. |
 | The value this computer's ID is made from, and what computer use's driver keeps | `%USERPROFILE%\.autogpt-local-executor` | Delete the folder. With it kept, the platform knows the app, installed again, as the same computer. |
-| The audit log's key | Credential Manager, under `autogpt-local-executor` | [Removing it](#removing-it) says how. |
+| The audit log's key | Credential Manager, Windows Credentials, among the entries for `autogpt-local-executor`: the one whose user name is `audit_key` | Remove that entry alone. Any other entry there is a sign-in the app left alone, for an address it was never started for: deleting it ends nothing at AutoGPT, and leaves nothing here to end it with ([Removing it](#removing-it) says how to end one first). |
 | The log of what Setup and the updater did | `%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log` | Delete the file. |
 
 Linux keeps the command. macOS has no app yet.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -456,6 +457,118 @@ def test_a_file_that_is_not_the_list_is_read_as_what_it_holds_of_one(
     assert hooks.remembered(own) == [_kept(PREVIEW)]
 
 
+def _reads_refused(monkeypatch: pytest.MonkeyPatch, own: Path, times: int) -> list[int]:
+    """Have the list's file refuse the next `times` reads, as Windows
+    refuses a file that another program has open: how many reads are left
+    to refuse, in a list of one."""
+    left, read = [times], Path.read_bytes
+
+    def refused(path: Path) -> bytes:
+        if path == own / hooks.SIGN_INS and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    monkeypatch.setattr(hooks.time, "sleep", lambda _seconds: None)
+    return left
+
+
+def test_a_list_that_cant_be_read_is_not_written_over(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A list that could not be read was taken for an empty one, and came
+    back with the address of this start alone: removal then left every
+    earlier sign-in in the keychain, and its state folder on the disk. It
+    is left as it is, which the log says, and this start's address is
+    written down at a later start."""
+    hooks.remember(own, _config(PREVIEW))
+    before = (own / hooks.SIGN_INS).read_bytes()
+    left = _reads_refused(monkeypatch, own, 1_000)
+
+    hooks.remember(own, _config("https://second.example.test"))
+
+    assert "could not be read, so it is left as it is" in caplog.text
+    assert "The process cannot access the file" in caplog.text
+    left[0] = 0
+    assert (own / hooks.SIGN_INS).read_bytes() == before
+    assert not (own / (hooks.SIGN_INS + hooks.UNREADABLE)).exists()
+
+    hooks.remember(own, _config("https://second.example.test"))
+    assert hooks.remembered(own) == [_kept(PREVIEW), _kept("https://second.example.test")]
+
+
+def test_a_read_that_is_refused_for_a_moment_is_made_again(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hooks.remember(own, _config(PREVIEW))
+    left = _reads_refused(monkeypatch, own, local_state.REPLACE_TRIES - 1)
+
+    hooks.remember(own, _config("https://second.example.test"))
+
+    assert left == [0] and caplog.text == ""
+    assert hooks.remembered(own) == [_kept(PREVIEW), _kept("https://second.example.test")]
+    # Removal reads it the same way.
+    left[0] = local_state.REPLACE_TRIES - 1
+    assert len(hooks.remembered(own)) == 2 and len(hooks.state_folders(own)) == 2
+
+
+def test_removal_says_when_the_list_cant_be_read(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    hooks.remember(own, _config(PREVIEW))
+    _reads_refused(monkeypatch, own, 1_000)
+
+    assert hooks.remembered(own) == []
+
+    assert "The list of this computer's sign-ins could not be read" in caplog.text
+
+
+@pytest.mark.parametrize("held", [b"", b"{", b'{"a": 1}', b"\xff\xfe"])
+def test_a_file_that_holds_no_list_is_set_aside_and_a_new_list_begun(
+    own: Path, held: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nothing in it is an entry that removal could use, and left in
+    place no start could ever be written down again."""
+    own.mkdir(parents=True)
+    (own / hooks.SIGN_INS).write_bytes(held)
+
+    hooks.remember(own, _config(PREVIEW))
+
+    assert hooks.remembered(own) == [_kept(PREVIEW)]
+    assert (own / (hooks.SIGN_INS + hooks.UNREADABLE)).read_bytes() == held
+    assert "is not one that can be read" in caplog.text
+
+
+def test_a_state_folder_that_cant_be_removed_is_said_and_the_others_still_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Removal deleted what it could and said nothing of the rest: an app
+    installed again then started paused, or with computer use on, with
+    nothing to show why. A folder that is already gone is what was wanted."""
+    folder = tmp_path / "own"
+    held, goes, gone = "0" * 16, "1" * 16, "2" * 16
+    for name in (held, goes):
+        (folder / "state" / name).mkdir(parents=True)
+        (folder / "state" / name / "paused").touch()
+    (folder / "tray").mkdir()
+    remove = shutil.rmtree
+
+    def denied(path: Path, **more: Any) -> None:
+        if Path(path).name == held:
+            raise PermissionError(13, "Access is denied", str(path))
+        remove(path, **more)
+
+    monkeypatch.setattr(hooks.shutil, "rmtree", denied)
+
+    hooks._forget_state(folder, [held, goes, gone])
+
+    assert not (folder / "tray").exists() and not (folder / "state" / goes).exists()
+    assert (folder / "state" / held / "paused").exists()
+    [said] = [record.getMessage() for record in caplog.records]
+    assert str(folder / "state" / held) in said and "Access is denied" in said
+
+
 # ── Removal ──────────────────────────────────────────────────────────────────
 
 
@@ -476,8 +589,10 @@ class _Keychain:
         return self.held.get((service, name))
 
     def _delete(self, service: str, name: str) -> None:
-        self.deleted.append((service, name))
+        # Gone before it is said to be: a test that waits for the word and
+        # then stores something there would have it taken away again.
         self.held.pop((service, name), None)
+        self.deleted.append((service, name))
 
 
 class _AutoGPT:
@@ -487,6 +602,8 @@ class _AutoGPT:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.posted: list[tuple[str, dict[str, str]]] = []
         self.status = 200
+        # How the next requests are answered, one each, before `status`.
+        self.answers: list[int] = []
         self.fails: Exception | None = None
         self.holds = threading.Event()
         self.holds.set()
@@ -507,7 +624,8 @@ class _AutoGPT:
                 autogpt.holds.wait(30)
                 if autogpt.fails is not None:
                     raise autogpt.fails
-                return httpx.Response(autogpt.status, request=httpx.Request("POST", url))
+                status = autogpt.answers.pop(0) if autogpt.answers else autogpt.status
+                return httpx.Response(status, request=httpx.Request("POST", url))
 
         monkeypatch.setattr(auth.httpx, "Client", Client)
 
@@ -581,9 +699,41 @@ def test_a_kept_sign_in_is_deleted_whether_or_not_autogpt_answered(
     assert keychain.deleted == [(auth.KEYCHAIN_SERVICE, _kept(PREVIEW).entry)]
     assert keychain.held == {}
     assert logged in caplog.text
-    assert bool(autogpt.posted) is (how != "has no time left")
+    if how == "has no time left":
+        assert autogpt.posted == []
+    else:
+        # The thread that asks may not have got as far as asking by the
+        # time the wait for it was given up.
+        give_up = time.monotonic() + 30
+        while not autogpt.posted and time.monotonic() < give_up:
+            time.sleep(0.005)
+        assert autogpt.posted
     # Nothing of the sign-in itself is written to the log.
     assert "the-access-token" not in caplog.text and "the-refresh-token" not in caplog.text
+
+
+@pytest.mark.parametrize("answers", [[503, 200], [200, 503]])
+def test_the_refresh_token_is_sent_whatever_became_of_the_access_tokens_request(
+    answers: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_lock_files: None,
+) -> None:
+    """This computer's copy is deleted next, so a refresh token that was
+    not sent, because the access token's request had failed, could never
+    be sent again. Ended at AutoGPT is said only where it took both."""
+    keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    keychain.sign_in(_config(PREVIEW), "the-access-token", "the-refresh-token")
+    autogpt.answers = list(answers)
+
+    assert auth.end_kept_sign_in(_kept(PREVIEW), seconds=5) == Ended("deleted", in_turn=True)
+
+    assert [(sent["token_type_hint"], sent["token"]) for _url, sent in autogpt.posted] == [
+        ("access_token", "the-access-token"),
+        ("refresh_token", "the-refresh-token"),
+    ]
+    assert keychain.held == {}
+    assert caplog.text.count("AutoGPT was not asked to end a sign-in: HTTPStatusError") == 1
 
 
 def test_with_no_sign_in_kept_nothing_is_sent_and_nothing_deleted(
@@ -902,10 +1052,13 @@ def test_a_sign_in_stored_while_autogpt_is_asked_in_a_turn_never_had_is_said_in_
     assert hooks.MAY_BE_LEFT % kept.revoke_url in caplog.text
 
 
-def test_without_its_turn_an_entry_that_cant_be_read_again_is_still_deleted(
+def test_without_its_turn_an_entry_that_cant_be_read_again_is_left_for_the_look_that_follows(
     monkeypatch: pytest.MonkeyPatch, no_lock_files: None, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Only an entry that is seen to hold something else is left."""
+    """It may be the pair the program that has the turn stored meanwhile,
+    which nobody has asked AutoGPT to end: deleted unread, nothing was
+    left for the look that follows to end, and nothing said so. That look
+    has the turn, and deletes what is there whatever it can read of it."""
     monkeypatch.setattr(auth, "_END_TURN_SECONDS", 0.05)
     keychain, _autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
     kept = _kept(PREVIEW)
@@ -923,9 +1076,14 @@ def test_without_its_turn_an_entry_that_cant_be_read_again_is_still_deleted(
     with _file_lock(_lock_file(kept)):
         assert auth.end_kept_sign_in(kept, seconds=5) == Ended("revoked", in_turn=False)
 
-    assert len(reads) == 2 and keychain.held == {}
-    assert "could not be read again: RuntimeError" in caplog.text
+    assert len(reads) == 2 and keychain.deleted == []
+    assert list(keychain.held) == [(kept.service, kept.entry)]
+    assert "could not be read again, so it is left for now: RuntimeError" in caplog.text
     assert "the-access-token" not in caplog.text
+
+    # The look that follows, in the turn.
+    assert auth.end_what_was_stored_since(kept, seconds=5) == "deleted"
+    assert keychain.held == {} and keychain.deleted == [(kept.service, kept.entry)]
 
 
 def test_in_its_turn_the_entry_is_deleted_whatever_it_holds_by_then(
