@@ -321,7 +321,11 @@ released and unchanged. What that means for trust:
   a list the tray program adds to each time it starts
   (`~/.autogpt-local-executor/tray/sign-ins.json`: the entry's name, the
   address that revokes and the client ID, and no token), so a config file
-  that was moved, deleted or changed since changes nothing. The tokens are
+  that was moved, deleted or changed since changes nothing. A start that
+  can't read that list leaves it as it is, and writes its own entry into
+  a file beside it (`sign-ins.<name>.json`), which removal reads with the
+  list. Where removal can't read them, it ends no sign-in, takes nothing
+  of the app's own state away and keeps them, and `tray.log` says so. The tokens are
   sent only to the address the stored sign-in itself names: a list that
   names another gets the entry deleted and nothing sent. The sign-in is
   the account's one for that address on this computer, so an install the

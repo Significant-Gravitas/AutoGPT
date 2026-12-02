@@ -43,6 +43,7 @@ start named may be gone by then, or name another address.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -89,6 +90,13 @@ SIGN_INS = "sign-ins.json"
 # What a list that holds something else than a list is set aside as, its
 # name with this after it (remember).
 UNREADABLE = ".unreadable"
+# Beside the list, a list of one entry for a start that could not read the
+# list, and so could not add to it (remember): named for the entry, so
+# that the same start writes the same file. Removal goes by all of them.
+ALSO = "sign-ins.*.json"
+# How often a list that is refused is read again, a twenty-fifth of a
+# second apart.
+READ_TRIES = 25
 # In each entry of that list, beside where the sign-in is: the name of the
 # folder the daemon for that address keeps its state in (local_state.folder).
 # A name of that folder's own kind and nothing else, since removal deletes
@@ -212,25 +220,37 @@ def _held(own: Path) -> list[dict[str, str]]:
     kept and revoked (the names of auth.KeptSignIn) and, under STATE, the
     name of its state folder. Only entries that are whole. An entry from
     before the folder was written down has none, and neither has one whose
-    name for it is not a state folder's.
+    name for it is not a state folder's. After it, what the files beside
+    it hold (ALSO).
 
     Empty where there is no file: no start has written one. A file that
     is there and can't be read is not that, and neither is one that holds
-    something else than a list: OSError and ValueError. Read again a few
-    times first, since Windows refuses a file that another program has
-    open that instant."""
-    from .. import local_state
+    something else than a list: OSError, and for the list itself
+    ValueError."""
+    entries = _listed(own / SIGN_INS)
+    for also in sorted(own.glob(ALSO)):
+        try:
+            entries.extend(_listed(also))
+        except ValueError as exc:
+            raise OSError(f"{also.name}: {exc}") from exc
+    return entries
+
+
+def _listed(file: Path) -> list[dict[str, str]]:
+    """The whole entries `file` holds (_held). Read again for a second or
+    so where it is refused, since Windows refuses a file that another
+    program has open that instant."""
     from ..auth import KeptSignIn
 
-    for tries_left in reversed(range(local_state.REPLACE_TRIES)):
+    for tries_left in reversed(range(READ_TRIES)):
         try:
-            kept = (own / SIGN_INS).read_bytes()
+            kept = file.read_bytes()
         except FileNotFoundError:
             return []
         except OSError:
             if not tries_left:
                 raise
-            time.sleep(0.02)
+            time.sleep(0.04)
         else:
             break
     held = json.loads(kept)
@@ -289,9 +309,12 @@ def remember(own: Path, config: ShimConfig) -> None:
     Added to what the list holds, and never written over a list that could
     not be read: taken for an empty one, that list came back with this
     address alone, and removal left every earlier sign-in in the keychain.
-    The list is then left as it is, and this address is written down at a
-    later start. One that holds something else than a list has no entry
-    removal could use: it is set aside, and a new list begun."""
+    The list is then left as it is, and this address is written down in a
+    file of its own beside it (ALSO), which removal reads with the list:
+    an app removed before its next start would otherwise leave this
+    address's sign-in behind. One that holds something else than a list
+    has no entry removal could use: it is set aside, and a new list begun,
+    and where it can't be set aside it is left as well."""
     from .. import local_state
     from ..auth import KeychainTokenStore
 
@@ -301,25 +324,47 @@ def remember(own: Path, config: ShimConfig) -> None:
     except OSError as exc:
         logger.warning(
             "The list of this computer's sign-ins could not be read, so it is left as it "
-            "is and this start is not written down for the app's removal: %s",
+            "is, and this start is written down beside it: %s",
             exc,
         )
+        _write_down(own / _also(entry), [entry])
         return
     except ValueError as exc:
+        try:
+            os.replace(own / SIGN_INS, own / (SIGN_INS + UNREADABLE))
+        except OSError as stays:
+            logger.warning(
+                "The list of this computer's sign-ins is not one that can be read (%s), "
+                "and could not be set aside (%s). It is left as it is, and this start is "
+                "written down beside it.",
+                exc,
+                stays,
+            )
+            _write_down(own / _also(entry), [entry])
+            return
         logger.warning(
             "The list of this computer's sign-ins is not one that can be read (%s). "
             "It is set aside as %s, and a new one begun.",
             exc,
             SIGN_INS + UNREADABLE,
         )
-        with contextlib.suppress(OSError):
-            os.replace(own / SIGN_INS, own / (SIGN_INS + UNREADABLE))
         held = []
     if entry in held:
         return
-    wanted = [*held, entry]
+    _write_down(own / SIGN_INS, [*held, entry])
+
+
+def _also(entry: dict[str, str]) -> str:
+    """The name of the file beside the list that holds `entry` alone."""
+    named = hashlib.sha256(json.dumps(entry, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return ALSO.replace("*", named)
+
+
+def _write_down(file: Path, entries: list[dict[str, str]]) -> None:
+    from .. import local_state
+
     try:
-        local_state.write_file(own / SIGN_INS, json.dumps(wanted).encode("utf-8"))
+        local_state.write_file(file, json.dumps(entries).encode("utf-8"))
     except OSError as exc:
         logger.warning(
             "This computer's sign-in could not be written down for the app's removal, "
@@ -512,6 +557,7 @@ def _forget_state(own_folder: Path, states: Sequence[str]) -> None:
 
 __all__ = [
     "AFTER_INSTALL",
+    "ALSO",
     "AFTER_UPDATE",
     "BEFORE_REMOVAL",
     "BEFORE_UPDATE",

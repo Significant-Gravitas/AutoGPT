@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -482,11 +483,14 @@ def test_a_list_that_cant_be_read_is_not_written_over(
     back with the address of this start alone: removal then left every
     earlier sign-in in the keychain, and its state folder on the disk. It
     is left as it is, which the log says, and this start's address is
-    written down at a later start."""
+    written down in a file of its own beside it: an app removed before
+    its next start goes by both."""
     hooks.remember(own, _config(PREVIEW))
     before = (own / hooks.SIGN_INS).read_bytes()
     left = _reads_refused(monkeypatch, own, 1_000)
 
+    hooks.remember(own, _config("https://second.example.test"))
+    # And the same file for the same start, however often.
     hooks.remember(own, _config("https://second.example.test"))
 
     assert "could not be read, so it is left as it is" in caplog.text
@@ -494,23 +498,78 @@ def test_a_list_that_cant_be_read_is_not_written_over(
     left[0] = 0
     assert (own / hooks.SIGN_INS).read_bytes() == before
     assert not (own / (hooks.SIGN_INS + hooks.UNREADABLE)).exists()
-
-    hooks.remember(own, _config("https://second.example.test"))
+    [also] = own.glob(hooks.ALSO)
+    assert json.loads(also.read_bytes()) == [
+        {
+            **asdict(_kept("https://second.example.test")),
+            hooks.STATE: local_state.folder(_config("https://second.example.test")).name,
+        }
+    ]
+    # Removal, with no start in between, ends both and takes both states away.
     assert hooks.remembered(own) == [_kept(PREVIEW), _kept("https://second.example.test")]
+    assert len(hooks.state_folders(own)) == 2
+
+    # A later start that can read the list adds to it as ever, once.
+    hooks.remember(own, _config("https://second.example.test"))
+    hooks.remember(own, _config("https://third.example.test"))
+    assert hooks.remembered(own) == [
+        _kept(PREVIEW),
+        _kept("https://second.example.test"),
+        _kept("https://third.example.test"),
+    ]
+
+
+def test_a_file_beside_the_list_that_cant_be_read_keeps_removal_from_all_of_it(
+    own: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """What it holds is a sign-in too: removal that went by the rest
+    would delete the folder it is in."""
+    hooks.remember(own, _config(PREVIEW))
+    (own / hooks.ALSO.replace("*", "0123456789abcdef")).write_bytes(b"{")
+
+    with pytest.raises(OSError, match="sign-ins.0123456789abcdef.json"):
+        hooks._held(own)
+
+    assert hooks.remembered(own) == []
+    assert "could not be read" in caplog.text
+
+
+def test_a_list_that_cant_be_set_aside_is_not_written_over_either(
+    own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Where the move failed, the new list was written all the same, over
+    the file that was to be kept."""
+    own.mkdir(parents=True)
+    (own / hooks.SIGN_INS).write_bytes(b"{")
+    replace = os.replace
+
+    def refused(source: Any, target: Any) -> None:
+        if str(target).endswith(hooks.UNREADABLE):
+            raise PermissionError(13, "Access is denied", str(target))
+        replace(source, target)
+
+    monkeypatch.setattr(hooks.os, "replace", refused)
+
+    hooks.remember(own, _config(PREVIEW))
+
+    assert (own / hooks.SIGN_INS).read_bytes() == b"{"
+    assert "could not be set aside" in caplog.text and "Access is denied" in caplog.text
+    [also] = own.glob(hooks.ALSO)
+    assert json.loads(also.read_bytes())[0]["entry"] == _kept(PREVIEW).entry
 
 
 def test_a_read_that_is_refused_for_a_moment_is_made_again(
     own: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     hooks.remember(own, _config(PREVIEW))
-    left = _reads_refused(monkeypatch, own, local_state.REPLACE_TRIES - 1)
+    left = _reads_refused(monkeypatch, own, hooks.READ_TRIES - 1)
 
     hooks.remember(own, _config("https://second.example.test"))
 
     assert left == [0] and caplog.text == ""
     assert hooks.remembered(own) == [_kept(PREVIEW), _kept("https://second.example.test")]
     # Removal reads it the same way.
-    left[0] = local_state.REPLACE_TRIES - 1
+    left[0] = hooks.READ_TRIES - 1
     assert len(hooks.remembered(own)) == 2 and len(hooks.state_folders(own)) == 2
 
 
