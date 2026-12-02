@@ -3260,6 +3260,57 @@ describe("onboarding interview by voice: the call's room", () => {
     await screen.findByRole("button", { name: "Meet your team" });
   });
 
+  it("lets Otto's goodbye play out when he ends the call himself", async () => {
+    callStates[CALL_ID] = [callRecord({ interview: "taken" })];
+    render(<OnboardingPage />);
+    const { socket, room } = await liveRoomCall();
+    let otto: FakeRemoteTrack | undefined;
+    act(() => {
+      otto = room.ottoJoins();
+    });
+    const player = otto!.attachedTo[0] as HTMLAudioElement;
+
+    endCall(socket, "finished");
+
+    expect(player.muted).toBe(false);
+    expect(room.isLeft).toBe(false);
+  });
+
+  it("stops Otto's voice the moment the person presses Hang up", async () => {
+    render(<OnboardingPage />);
+    const { room } = await liveRoomCall();
+    let otto: FakeRemoteTrack | undefined;
+    act(() => {
+      otto = room.ottoJoins();
+    });
+    const player = otto!.attachedTo[0] as HTMLAudioElement;
+    expect(player.muted).toBe(false);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Hang up" }));
+
+    expect(player.muted).toBe(true);
+  });
+
+  it("stops Otto's voice the moment the person chooses Type instead mid-call", async () => {
+    render(<OnboardingPage />);
+    const { room } = await liveRoomCall();
+    let otto: FakeRemoteTrack | undefined;
+    act(() => {
+      otto = room.ottoJoins();
+    });
+    const player = otto!.attachedTo[0] as HTMLAudioElement;
+    expect(player.srcObject).not.toBeNull();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Type instead" }));
+
+    expect(player.srcObject).toBeNull();
+    expect(room.isLeft).toBe(true);
+  });
+
   it("leaves the room once its wait for Otto's last words runs out", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     callStates[CALL_ID] = [callRecord({ interview: "taken" })];

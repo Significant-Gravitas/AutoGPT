@@ -1010,9 +1010,9 @@ export function useVoiceCall(args: Args) {
 
   // --- The person's choices -------------------------------------------------
 
-  // The person's own close. The microphone stops at once; a re-attach says
-  // it again; and a relay that has not ended the call a few seconds later is
-  // asked to through the REST API.
+  // The person's own close. The microphone and Otto stop at once; a
+  // re-attach says it again; and a relay that has not ended the call a few
+  // seconds later is asked to through the REST API.
   function hangUp() {
     const conn = connRef.current;
     const call = conn.call;
@@ -1028,6 +1028,7 @@ export function useVoiceCall(args: Args) {
     setIsHangingUp(true);
     conn.audio?.mute();
     conn.room?.mute();
+    conn.room?.silence();
     if (isOpen) {
       socket.send(JSON.stringify({ type: "hangup" } satisfies ClientMessage));
     }

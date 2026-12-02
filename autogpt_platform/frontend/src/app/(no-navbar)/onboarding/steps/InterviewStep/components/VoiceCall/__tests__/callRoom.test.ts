@@ -177,6 +177,17 @@ describe("the call's LiveKit room", () => {
     expect(fake.unpublished).toEqual([microphone.getAudioTracks()[0]]);
   });
 
+  it("stops playing Otto at once while staying in the room", async () => {
+    const { room, fake, player } = await joined();
+    const pause = vi.spyOn(player, "pause").mockImplementation(() => {});
+
+    room.silence();
+
+    expect(player.muted).toBe(true);
+    expect(pause).toHaveBeenCalled();
+    expect(fake.isLeft).toBe(false);
+  });
+
   it("lets go quietly of a microphone the room can no longer take back", async () => {
     const { room, fake } = await joined();
     const unpublish = vi.fn(async () => {

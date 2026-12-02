@@ -30,6 +30,8 @@ export interface CallRoomEvents {
 export interface CallRoom {
   // Stops sending the microphone to the room.
   mute(): void;
+  // Stops playing Otto now; the room stays joined.
+  silence(): void;
   // Leaves once Otto has, so its last words play out; at most *ms* later.
   leaveAfterOtto(ms: number): void;
   leave(): void;
@@ -97,6 +99,10 @@ export async function joinCallRoom({
       void room.localParticipant
         .unpublishTrack(track, false)
         .catch(() => undefined);
+    },
+    silence() {
+      player.muted = true;
+      player.pause();
     },
     leaveAfterOtto(ms) {
       if (isLeaving) return;
