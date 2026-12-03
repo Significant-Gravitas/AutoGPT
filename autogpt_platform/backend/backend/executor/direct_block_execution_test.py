@@ -24,7 +24,10 @@ from backend.executor.direct_block_execution import (
     start_run_parent,
     stop_run_parent,
 )
+from backend.util import posthog_client
 from backend.util.exceptions import BlockExecutionError, BlockUnknownError
+
+_POSTHOG_SESSION = "01890c1e-7a3b-7c4d-8e5f-0123456789ab"
 
 
 class _Block:
@@ -112,6 +115,13 @@ class _StartsAHelper(_Block):
         yield "never", None
 
 
+class _ReportsItsAttribution(_Block):
+    id = name = "reports-its-attribution"
+
+    async def execute(self, input_data, **kwargs):
+        yield "attribution", posthog_client.current_attribution()
+
+
 class _ReportsItsOOMScore(_Block):
     id = name = "reports-its-oom-score"
 
@@ -131,6 +141,7 @@ _BLOCKS = {
         _Outputs,
         _StartsAHelper,
         _ReportsItsOOMScore,
+        _ReportsItsAttribution,
     )
 }
 
@@ -221,6 +232,19 @@ async def test_a_run_returns_only_once_its_process_has_exited(
 
     (pid,) = outputs["pid"]
     assert await _exits(pid, within=1)
+
+
+@pytest.mark.asyncio
+async def test_a_run_is_attributed_to_the_request_that_started_it(run_parent):
+    impersonated = posthog_client.set_impersonated(True)
+    session = posthog_client.set_session_id(_POSTHOG_SESSION)
+    try:
+        outputs = await run_block_in_child(_ReportsItsAttribution(), {})
+    finally:
+        posthog_client.reset_session_id(session)
+        posthog_client.reset_impersonated(impersonated)
+
+    assert outputs["attribution"] == [[True, _POSTHOG_SESSION]]
 
 
 @pytest.mark.asyncio

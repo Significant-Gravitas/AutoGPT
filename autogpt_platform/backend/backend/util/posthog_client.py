@@ -153,6 +153,19 @@ def reset_session_id(token: Token[str | None]) -> None:
     _session_id.reset(token)
 
 
+def current_attribution() -> tuple[bool, str | None]:
+    """Who the work running now is for, to carry into another process."""
+    return _impersonated.get(), _session_id.get()
+
+
+def restore_attribution(attribution: tuple[bool, str | None]) -> None:
+    """Attribute the work running now as *attribution*, which
+    ``current_attribution`` returned in another process."""
+    impersonated, session_id = attribution
+    _impersonated.set(impersonated)
+    _session_id.set(session_id)
+
+
 @cache
 def _environment() -> str:
     return Settings().config.app_env.value

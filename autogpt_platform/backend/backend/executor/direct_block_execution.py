@@ -36,6 +36,7 @@ from backend.executor.direct_block_run_parent import (
     REQUEST,
     RUN_ORDER,
 )
+from backend.util import posthog_client
 from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 if TYPE_CHECKING:
@@ -211,8 +212,11 @@ class _RunParent:
         execute_kwargs: dict[str, Any],
         timeout: float,
     ) -> CompletedBlockOutput:
+        # A forked process starts with none of this request's context variables.
+        attribution = posthog_client.current_attribution()
         request = pickle.dumps(
-            (block.id, input_data, execute_kwargs), pickle.HIGHEST_PROTOCOL
+            (block.id, input_data, execute_kwargs, attribution),
+            pickle.HIGHEST_PROTOCOL,
         )
         deadline = time.monotonic() + timeout
         reader, writer = await self._start(timeout)

@@ -31,6 +31,7 @@ from backend.data.block import BlockOutput, CompletedBlockOutput
 from backend.data.llm_registry import load_catalog
 from backend.integrations.managed_providers import register_all
 from backend.sdk.registry import AutoRegistry
+from backend.util import posthog_client
 
 if sys.platform != "win32":
     import resource
@@ -185,7 +186,8 @@ async def _answer_until_cancelled(
 async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
     """*out_of_memory* is the answer for a block that ran out, built in advance."""
     try:
-        block_id, input_data, execute_kwargs = pickle.loads(request)
+        block_id, input_data, execute_kwargs, attribution = pickle.loads(request)
+        posthog_client.restore_attribution(attribution)
         block = get_blocks()[block_id]()
         outputs = await _collect(block.execute(input_data, **execute_kwargs))
         body = _OUTPUTS.dump_json(outputs, by_alias=True)

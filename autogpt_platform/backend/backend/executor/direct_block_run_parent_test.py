@@ -97,7 +97,8 @@ def test_the_module_imports_where_there_is_no_resource_module(
 
 async def _answer_to(request: tuple) -> tuple[bytes, object]:
     answer = await _answer(
-        pickle.dumps(request), direct_block_run_parent._out_of_memory_answer()
+        pickle.dumps((*request, (False, None))),
+        direct_block_run_parent._out_of_memory_answer(),
     )
     kind, size = FRAME_HEADER.unpack(answer[: FRAME_HEADER.size])
     return kind, json.loads(answer[FRAME_HEADER.size :][:size])
