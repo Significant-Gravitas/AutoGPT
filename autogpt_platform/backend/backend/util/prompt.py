@@ -36,12 +36,12 @@ _IMAGE_TOKEN_ESTIMATE = 4096
 _PDF_PAGE_TOKEN_ESTIMATE = 3000
 _PDF_PAGE_OBJECT = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
 
-# Page counts of PDFs a caller has read properly (``remember_pdf_pages``),
-# by the hash of the PDF's base64. Without one, the estimate counts the page
-# objects it can see in the bytes, which misses pages kept in compressed
-# object streams.
-_KNOWN_PDF_PAGES: dict[int, int] = {}
-_MAX_KNOWN_PDFS = 256
+# A PDF part may carry its page count under this key, set by whoever counted
+# the pages properly (``backend.util.llm.attachments``). Without it, the
+# estimate counts the page objects it can see in the bytes, which misses
+# pages kept in compressed object streams. ``call_provider`` takes the key
+# off before a request leaves (``without_estimate_keys``).
+PDF_PAGES_KEY = "_pdf_pages"
 
 # Content part types that carry a file's bytes (images and PDFs), in the
 # Anthropic, OpenAI Responses and Chat Completions shapes. Compaction keeps
@@ -167,16 +167,43 @@ def _content_tokens(content: Any, enc) -> int:
     return tokens
 
 
-def remember_pdf_pages(data_base64: str, pages: int) -> None:
-    """Have the token estimate count *pages* for the PDF whose base64 is
-    *data_base64*, in any of the part shapes that carry it."""
-    if len(_KNOWN_PDF_PAGES) >= _MAX_KNOWN_PDFS:
-        _KNOWN_PDF_PAGES.pop(next(iter(_KNOWN_PDF_PAGES), 0), None)
-    _KNOWN_PDF_PAGES[hash(data_base64)] = pages
+def without_estimate_keys(messages: list[dict]) -> list[dict]:
+    """*messages* with ``PDF_PAGES_KEY`` taken off their parts, copying only
+    the messages that carry it; *messages* itself is left as it was."""
+    if not any(_has_estimate_key(m) for m in messages):
+        return messages
+    return [
+        (
+            {
+                **m,
+                "content": [
+                    (
+                        {k: v for k, v in part.items() if k != PDF_PAGES_KEY}
+                        if isinstance(part, dict)
+                        else part
+                    )
+                    for part in m["content"]
+                ],
+            }
+            if _has_estimate_key(m)
+            else m
+        )
+        for m in messages
+    ]
+
+
+def _has_estimate_key(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and PDF_PAGES_KEY in part for part in content
+    )
 
 
 def _pdf_part_tokens(item: dict) -> int:
     """Estimated input tokens of a PDF content part, from its page count."""
+    pages = item.get(PDF_PAGES_KEY)
+    if isinstance(pages, int) and pages > 0:
+        return pages * _PDF_PAGE_TOKEN_ESTIMATE
     file = item.get("file")
     source = item.get("source")
     data = (
@@ -187,14 +214,12 @@ def _pdf_part_tokens(item: dict) -> int:
     if not isinstance(data, str):
         return _IMAGE_TOKEN_ESTIMATE
     _, _, payload = data.rpartition(",")
-    pages = _KNOWN_PDF_PAGES.get(hash(payload))
-    if pages is None:
-        try:
-            raw = base64.b64decode(payload)
-        except (binascii.Error, ValueError):
-            return _IMAGE_TOKEN_ESTIMATE
-        pages = max(len(_PDF_PAGE_OBJECT.findall(raw)), 1)
-    return pages * _PDF_PAGE_TOKEN_ESTIMATE
+    try:
+        raw = base64.b64decode(payload)
+    except (binascii.Error, ValueError):
+        return _IMAGE_TOKEN_ESTIMATE
+    # Pages kept in compressed object streams don't show; count one at least.
+    return max(len(_PDF_PAGE_OBJECT.findall(raw)), 1) * _PDF_PAGE_TOKEN_ESTIMATE
 
 
 def _has_file_parts(msg: dict) -> bool:

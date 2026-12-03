@@ -25,6 +25,9 @@
       "block_id": "1f292d4a-41a4-4977-9684-7c8d560b9f91",
       "input_default": {
         "prompt": "Describe this file in two sentences: what it shows and any text in it.",
+        "files": [
+          ""
+        ],
         "model": "claude-sonnet-4-6",
         "retry": 1
       },

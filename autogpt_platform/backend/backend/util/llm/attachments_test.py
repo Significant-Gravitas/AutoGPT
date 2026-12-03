@@ -319,7 +319,10 @@ async def test_files_load_with_names_from_their_urls(context: ExecutionContext):
         side_effect=[data_uri(png, "image/png"), data_uri(PDF_BYTES, "x/y")]
     )
 
-    with patch.object(attachments, "store_media_file", stored):
+    with (
+        patch.object(attachments, "store_media_file", stored),
+        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
+    ):
         loaded = await load_attachments(
             [
                 MediaFileType("https://example.com/pics/my%20cat.png?x=1"),
@@ -355,7 +358,10 @@ async def test_files_too_large_together_are_refused(
     monkeypatch.setattr(attachments, "MAX_TOTAL_FILE_BYTES", len(PDF_BYTES) + 10)
     stored = AsyncMock(return_value=data_uri(PDF_BYTES, "application/pdf"))
 
-    with patch.object(attachments, "store_media_file", stored):
+    with (
+        patch.object(attachments, "store_media_file", stored),
+        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
+    ):
         with pytest.raises(ValueError, match="too large to send together"):
             await load_attachments([MediaFileType("a"), MediaFileType("b")], context)
 
@@ -370,10 +376,12 @@ async def test_a_pdf_page_count_reaches_the_token_estimate(context: ExecutionCon
     ):
         (pdf,) = await load_attachments([MediaFileType("doc")], context)
 
-    part = user_message("anthropic", "", [pdf])
-    assert estimate_file_tokens([part]) == 40 * 3000
+    assert pdf.pages == 40
     assert counted.await_args is not None
     assert counted.await_args.args[0] is page_count
+    for provider in ("anthropic", "openai", "open_router"):
+        part = user_message(provider, "", [pdf])
+        assert estimate_file_tokens([part]) == 40 * 3000, provider
 
 
 async def test_a_pdf_over_the_page_limit_is_refused(context: ExecutionContext):
@@ -388,7 +396,9 @@ async def test_a_pdf_over_the_page_limit_is_refused(context: ExecutionContext):
             await load_attachments([MediaFileType("doc")], context)
 
 
-async def test_a_pdf_that_cant_be_counted_still_goes(context: ExecutionContext):
+async def test_a_pdf_that_cant_be_counted_is_refused(context: ExecutionContext):
+    """An uncounted PDF could pass the window and price-step checks as one
+    page, so it isn't sent."""
     stored = AsyncMock(return_value=data_uri(PDF_BYTES, "application/pdf"))
 
     with (
@@ -397,9 +407,8 @@ async def test_a_pdf_that_cant_be_counted_still_goes(context: ExecutionContext):
             attachments, "render_in_child", AsyncMock(side_effect=RenderFailed())
         ),
     ):
-        (pdf,) = await load_attachments([MediaFileType("doc")], context)
-
-    assert pdf.kind == "pdf"
+        with pytest.raises(ValueError, match="could not be read as a PDF"):
+            await load_attachments([MediaFileType("doc")], context)
 
 
 def test_a_photo_turned_by_exif_is_turned_in_its_pixels():

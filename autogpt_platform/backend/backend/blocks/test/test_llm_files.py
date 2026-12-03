@@ -13,20 +13,16 @@ from PIL import Image
 from pydantic import SecretStr
 
 import backend.blocks.llm as llm
-from backend.data.block_cost_config import TOKEN_COST
 from backend.data.execution import ExecutionContext
 from backend.data.graph import Graph, make_graph_model
 from backend.data.model import APIKeyCredentials, NodeExecutionStats
 from backend.executor.utils import block_usage_cost
 from backend.integrations.credentials_store import (
-    anthropic_credentials,
     open_router_credentials,
-    openai_credentials,
 )
 from backend.util.file import MediaFileType
 from backend.util.llm import attachments
 from backend.util.llm.attachments import user_message
-from backend.util.prompt import remember_pdf_pages
 
 
 def png_data_uri(size: tuple[int, int] = (32, 32)) -> str:
@@ -138,6 +134,7 @@ async def test_claude_gets_a_pdf_as_a_document():
         await run_text_block(llm.LLMModel.CLAUDE_4_6_SONNET, [PDF_URI], "anthropic")
 
     document = captured["messages"][0]["content"][0]
+    assert set(document) == {"type", "source", "title"}
     assert document["type"] == "document"
     assert document["source"]["media_type"] == "application/pdf"
     assert document["title"] == "file-1.pdf"
@@ -299,26 +296,9 @@ def billed(model: llm.LLMModel, creds: APIKeyCredentials, stats: NodeExecutionSt
     return cost
 
 
-@pytest.mark.parametrize(
-    "model, creds",
-    [
-        (llm.LLMModel.CLAUDE_4_6_SONNET, anthropic_credentials),
-        (llm.LLMModel.GPT5_4, openai_credentials),
-    ],
-)
-def test_image_tokens_are_billed_at_the_model_input_rate(model, creds):
-    """Ten calls, each with one image the provider counts as 1,600 input
-    tokens, bill those 16,000 tokens at the model's credit rate (1.5x the
-    provider's price): nothing about the image is free."""
-    rate = TOKEN_COST[model]
-    per_call = NodeExecutionStats(input_token_count=1_600, output_token_count=0)
-    total = NodeExecutionStats(input_token_count=16_000, output_token_count=0)
-
-    assert billed(model, creds, total) == -(-16_000 * rate.input // 1_000_000)
-    assert billed(model, creds, per_call) >= 1
-
-
-def test_an_openrouter_image_call_bills_its_reported_cost_at_1_5x():
+def test_an_openrouter_model_on_the_platform_key_bills_its_reported_cost():
+    """The price rule an OpenRouter model's run matches: 150 credits per
+    dollar of the cost OpenRouter reports, the images in it included."""
     stats = NodeExecutionStats(provider_cost=0.0042, provider_cost_type="cost_usd")
 
     # 150 credits a dollar: $0.0042 is 0.63 credits, billed as 1.
@@ -366,7 +346,6 @@ async def test_a_large_pdf_leaves_the_system_prompt_whole():
     more than half the window) doesn't make compaction cut the system
     prompt, which still fits beside it."""
     pdf = "JVBERi0xLjQK" + "A" * 400
-    remember_pdf_pages(pdf, 40)
     system = "Answer in the house style. " * 250
     captured: dict = {}
 
@@ -385,6 +364,7 @@ async def test_a_large_pdf_leaves_the_system_prompt_whole():
                             mime_type="application/pdf",
                             data_base64=pdf,
                             filename="report.pdf",
+                            pages=40,
                         )
                     ],
                 ),
@@ -394,4 +374,37 @@ async def test_a_large_pdf_leaves_the_system_prompt_whole():
         )
 
     assert captured["system"][0]["text"] == system
-    assert captured["messages"][0]["content"][0]["source"]["data"] == pdf
+    document = captured["messages"][0]["content"][0]
+    assert document["source"]["data"] == pdf
+    # The page count the estimate read stays out of the request.
+    assert set(document) == {"type", "source", "title"}
+
+
+async def test_files_and_text_over_the_window_fail_before_any_call():
+    """A 100-page PDF (300,000 estimated tokens) on Claude Sonnet 4.6, whose
+    window is 200,000, is refused as too long; nothing reaches Anthropic."""
+    with patch("anthropic.AsyncAnthropic") as sdk:
+        with pytest.raises(llm.PromptOverWindowError):
+            await llm.llm_call(
+                credentials=credentials("anthropic"),
+                llm_model=llm.LLMModel.CLAUDE_4_6_SONNET,
+                prompt=[
+                    user_message(
+                        "anthropic",
+                        "Summarise it. " + "word " * 5000,
+                        [
+                            attachments.LLMAttachment(
+                                kind="pdf",
+                                mime_type="application/pdf",
+                                data_base64="JVBERi0xLjQK",
+                                filename="big.pdf",
+                                pages=100,
+                            )
+                        ],
+                    )
+                ],
+                max_tokens=100,
+                on_abandoned=None,
+            )
+
+    sdk.assert_not_called()

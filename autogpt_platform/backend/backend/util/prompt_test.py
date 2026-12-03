@@ -21,7 +21,7 @@ from backend.util.prompt import (
     estimate_token_count_str,
     get_compression_target,
     get_context_window,
-    remember_pdf_pages,
+    without_estimate_keys,
 )
 
 
@@ -1346,15 +1346,27 @@ class TestFileParts:
         )
         assert last.messages[-1] == image_message
 
-    def test_a_remembered_page_count_wins_over_the_bytes(self):
+    def test_a_counted_page_count_wins_over_the_bytes(self):
         payload = "JVBERi0xLjQKJSVFT0YK"  # "%PDF-1.4\n%%EOF\n": no page objects
-        remember_pdf_pages(payload, 12)
         part = {
             "type": "input_file",
             "file_data": f"data:application/pdf;base64,{payload}",
+            "_pdf_pages": 12,
         }
 
         assert estimate_file_tokens([{"role": "user", "content": [part]}]) == 12 * 3000
+
+    def test_the_page_count_key_is_taken_off_a_copy(self):
+        part = {"type": "document", "source": {"data": "x"}, "_pdf_pages": 3}
+        system = {"role": "system", "content": "hi"}
+        messages = [system, {"role": "user", "content": [part, {"type": "text"}]}]
+
+        sent = without_estimate_keys(messages)
+
+        assert sent[1]["content"][0] == {"type": "document", "source": {"data": "x"}}
+        assert sent[0] is system
+        assert "_pdf_pages" in messages[1]["content"][0]
+        assert without_estimate_keys([system]) == [system]
 
     def test_file_tokens_count_only_the_files(self):
         messages = [

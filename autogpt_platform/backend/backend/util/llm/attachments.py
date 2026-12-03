@@ -33,7 +33,7 @@ from backend.api.features.workspace.preview_render import (
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.file import MediaFileType, parse_data_uri, store_media_file
 from backend.util.llm.pdf_pages import page_count
-from backend.util.prompt import remember_pdf_pages
+from backend.util.prompt import PDF_PAGES_KEY
 
 if TYPE_CHECKING:
     from backend.data.execution import ExecutionContext
@@ -83,6 +83,8 @@ class LLMAttachment(BaseModel):
     mime_type: str
     data_base64: str
     filename: str
+    # A PDF's page count, for the token estimate; None until counted.
+    pages: int | None = None
 
     @property
     def data_uri(self) -> str:
@@ -133,7 +135,7 @@ async def load_attachments(
         raw = _decode_data_uri(data_uri, name)
         attachment = await asyncio.to_thread(to_attachment, raw, name)
         if attachment.kind == "pdf":
-            await _count_pages(raw, attachment)
+            attachment = await _counted(raw, attachment)
         total += len(attachment.data_base64) * 3 // 4
         if total > MAX_TOTAL_FILE_BYTES:
             raise ValueError(
@@ -144,22 +146,25 @@ async def load_attachments(
     return attachments
 
 
-async def _count_pages(raw: bytes, attachment: LLMAttachment) -> None:
-    """Refuse a PDF over ``MAX_PDF_PAGES``, and give the token estimate its
-    page count. Counted in a child process: pdfium never parses a file the
-    user sent inside the executor. A PDF it can't count goes on, with the
-    estimate's own guess, and the provider judges it."""
+async def _counted(raw: bytes, attachment: LLMAttachment) -> LLMAttachment:
+    """*attachment* with its page count, which the token estimate reads, so a
+    long PDF can't pass the window and price-step checks as a short one.
+    Counted by pdfium in a child process, never inside the executor. A PDF
+    over ``MAX_PDF_PAGES``, or one that can't be counted, is refused."""
     try:
         pages = int(await render_in_child(page_count, raw, 0))
     except (RenderFailed, PreviewTooLarge, ValueError) as e:
         logger.warning(f"Could not count the pages of a PDF: {type(e).__name__}")
-        return
+        raise ValueError(
+            f"{attachment.filename} could not be read as a PDF. Check that it "
+            "opens, or save it again as a PDF."
+        ) from e
     if pages > MAX_PDF_PAGES:
         raise ValueError(
             f"{attachment.filename} has {pages} pages. Models read up to "
             f"{MAX_PDF_PAGES} pages of a PDF: split it, or send the pages needed."
         )
-    remember_pdf_pages(attachment.data_base64, pages)
+    return attachment.model_copy(update={"pages": pages})
 
 
 def to_attachment(raw: bytes, name: str) -> LLMAttachment:
@@ -244,27 +249,47 @@ def _anthropic_part(attachment: LLMAttachment) -> dict:
         "data": attachment.data_base64,
     }
     if attachment.kind == "pdf":
-        return {"type": "document", "source": source, "title": attachment.filename}
+        return _with_pages(
+            {"type": "document", "source": source, "title": attachment.filename},
+            attachment,
+        )
     return {"type": "image", "source": source}
 
 
 def _openai_responses_part(attachment: LLMAttachment) -> dict:
     if attachment.kind == "pdf":
-        return {
-            "type": "input_file",
-            "filename": attachment.filename,
-            "file_data": attachment.data_uri,
-        }
+        return _with_pages(
+            {
+                "type": "input_file",
+                "filename": attachment.filename,
+                "file_data": attachment.data_uri,
+            },
+            attachment,
+        )
     return {"type": "input_image", "image_url": attachment.data_uri}
 
 
 def _chat_completions_part(attachment: LLMAttachment) -> dict:
     if attachment.kind == "pdf":
-        return {
-            "type": "file",
-            "file": {"filename": attachment.filename, "file_data": attachment.data_uri},
-        }
+        return _with_pages(
+            {
+                "type": "file",
+                "file": {
+                    "filename": attachment.filename,
+                    "file_data": attachment.data_uri,
+                },
+            },
+            attachment,
+        )
     return {"type": "image_url", "image_url": {"url": attachment.data_uri}}
+
+
+def _with_pages(part: dict, attachment: LLMAttachment) -> dict:
+    """*part* with the PDF's page count for the token estimate; the key is
+    taken off before the request leaves (``call_provider``)."""
+    if attachment.pages is None:
+        return part
+    return {**part, PDF_PAGES_KEY: attachment.pages}
 
 
 def _file_name(file: str, index: int) -> str:

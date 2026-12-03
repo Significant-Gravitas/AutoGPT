@@ -844,7 +844,10 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         credentials: APIKeyCredentials | None = None,
         **kwargs,
     ) -> BlockOutput:
-        logger.debug(f"Calling LLM with input data: {input_data}")
+        if logger.logger.isEnabledFor(logging.DEBUG):
+            # The files' data stays out of the log.
+            shown = input_data.model_copy(update={"files": []})
+            logger.debug(f"Calling LLM with input data: {shown}")
         prompt = [json.to_dict(p) for p in input_data.conversation_history or [] if p]
 
         if input_data.prompt_values:
@@ -922,7 +925,8 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                         f"Last error: {error_feedback_message}"
                     )
                     break
-            logger.debug(f"LLM request: {prompt}")
+            if logger.logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"LLM request: {without_file_data(prompt)}")
             try:
                 llm_response = await self.llm_call(
                     credentials=credentials,
