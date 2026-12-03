@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release_key": "catalogue-max-perfect-fit-leads-2026-11-10",
+  "release_key": "catalogue-supply-chain-script-fixes-2026-12-03",
   "provenance": {
     "catalogue_repository": "Significant-Gravitas/skills-catalog",
     "baseline_revision": "c0237abc5a3503b1bb62d3422704132176305847",
@@ -5431,7 +5431,7 @@
     },
     {
       "slug": "supply-chain-risk-auditor",
-      "tree_sha256": "5b4db1a307e575d81fed3aff1935bb42990b4379c9d7b1971f1869557c6570e7",
+      "tree_sha256": "81085111b69767990d2b28fa36d674e73120dda0907b22371ec2cc04a1556804",
       "files": [
         {
           "path": "ATTRIBUTION.md",
@@ -5450,7 +5450,7 @@
         },
         {
           "path": "scripts/collect.py",
-          "sha256": "fd75cffad628980a6da521b5d3a40fb5dd16c5bb9ad63a25245e5208d08abff7",
+          "sha256": "736ccf3549f8e5537fc25c5a8646ccd66e04b521b22ff18bbe66a16f8a4a0415",
           "executable": false
         },
         {
@@ -5465,7 +5465,7 @@
         },
         {
           "path": "scripts/sources.py",
-          "sha256": "4eb66952dca285b4790d1193b39f240e8015025ee054a215f4c696cbba2478e2",
+          "sha256": "774959b32c4f403d86cf69cb8eec8fc6e071af0a0426f57a15433456bd8a00bf",
           "executable": false
         }
       ]
