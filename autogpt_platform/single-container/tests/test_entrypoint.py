@@ -134,6 +134,8 @@ class AccountRegistrationTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("open account registration is enabled", result.stdout)
+        self.assertNotIn("account registration is limited", result.stdout)
+        self.assertTrue(result.stdout.endswith("true\n"))
 
     def test_unicode_whitespace_allowlist_leaves_signup_open(self) -> None:
         # The frontend trims entries with JavaScript's trim(), which also strips
@@ -147,6 +149,8 @@ class AccountRegistrationTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("open account registration is enabled", result.stdout)
+                self.assertNotIn("account registration is limited", result.stdout)
+                self.assertTrue(result.stdout.endswith("true\n"))
 
     def test_padded_allowlist_entry_limits_signup(self) -> None:
         result = self._configure(

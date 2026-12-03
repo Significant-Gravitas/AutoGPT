@@ -239,7 +239,7 @@ configure_account_registration() {
     allowlist_entries="${allowlist_entries//"${unicode_whitespace}"/}"
   done
   if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true && -n "${allowlist_entries}" ]]; then
-    log "account registration is limited to the addresses in AUTH_SIGNUP_ALLOWLIST"
+    log "account registration is limited to the addresses and domains in AUTH_SIGNUP_ALLOWLIST"
     log "after signup, run 'docker exec <container> autogpt-admin promote <email>', set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
   elif [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true ]]; then
     log "WARNING: open account registration is enabled; anyone who can reach the app can sign up"
