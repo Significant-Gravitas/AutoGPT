@@ -34,13 +34,11 @@ export function useRaiseSubmission(userId: string) {
     if (submitLatch.current) return;
     submitLatch.current = true;
     setIsLocked(true);
-    const { sessionEpoch, user } = useAuthStore.getState();
-    function stillSameSession() {
-      const current = useAuthStore.getState();
-      return (
-        current.sessionEpoch === sessionEpoch && current.user?.id === user?.id
-      );
-    }
+    const activeUserId = useAuthStore.getState().user?.id;
+    let accountChanged = false;
+    const stopWatchingAccount = useAuthStore.subscribe(({ user }) => {
+      if (user?.id !== activeUserId) accountChanged = true;
+    });
     try {
       const response = await createRaisedExpert({
         data: {
@@ -55,7 +53,7 @@ export function useRaiseSubmission(userId: string) {
           attachments: toRaiseAttachments(kit.attachments),
         },
       });
-      if (!stillSameSession()) return;
+      if (accountChanged) return;
       const result = response.data as RaiseResult;
       if (result.failed_attachments?.length) {
         toast({
@@ -72,17 +70,22 @@ export function useRaiseSubmission(userId: string) {
       // handing over or the new expert is treated as unknown and the kickoff
       // param is dropped.
       await invalidateExpertRosterQueries(queryClient);
-      if (!stillSameSession()) return;
+      if (accountChanged) return;
       // kickoff=1 has the expert open the thread itself: introduce who it is,
       // say what it can take on, and start or ask for its first job.
       router.push(
         `/copilot?expertId=${encodeURIComponent(result.expert.id)}&kickoff=1`,
       );
     } catch (error) {
-      if (!stillSameSession()) return;
       submitLatch.current = false;
       setIsLocked(false);
-      reportFailure(error, draft.name);
+      if (!accountChanged) reportFailure(error, draft.name);
+    } finally {
+      stopWatchingAccount();
+      if (accountChanged) {
+        submitLatch.current = false;
+        setIsLocked(false);
+      }
     }
   }
 

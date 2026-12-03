@@ -661,11 +661,11 @@ useAuthStore.subscribe((state, previousState) => {
   if (previousState.user && previousState.user.id !== state.user?.id) {
     resetAnalyticsIdentity();
     clearCopilotCompletedSessions();
+    getQueryClient().clear();
     // Another account took over. A dropped session keeps its drafts for the
     // same person signing back in; a draft is only ever restored for the
     // account that wrote it.
     if (state.user) {
-      getQueryClient().clear();
       clearAccountDraftsQuietly(previousState.user.id);
     }
   }
