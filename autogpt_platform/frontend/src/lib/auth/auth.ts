@@ -76,6 +76,7 @@ import {
 } from "./signup-gate";
 import { supabaseBridge } from "./supabase-bridge";
 import { getMicrosoftLoginProvider } from "./microsoft-login";
+import { nativeMicrosoftIdToken } from "./microsoft-native-sign-in";
 import {
   assertSignInScopes,
   withoutProviderTokens,
@@ -110,9 +111,14 @@ function getSocialProviders() {
   if (apple) providers.apple = apple;
 
   const microsoft = getMicrosoftLoginProvider();
-  return microsoft
-    ? { ...providers, microsoft: microsoftLoginProvider(microsoft) }
-    : providers;
+  if (!microsoft) return providers;
+  return {
+    ...providers,
+    microsoft: {
+      ...microsoftLoginProvider(microsoft),
+      ...nativeMicrosoftIdToken(microsoft),
+    },
+  };
 }
 
 async function findAppleAccountUser(

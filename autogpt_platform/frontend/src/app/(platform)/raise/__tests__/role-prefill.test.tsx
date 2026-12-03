@@ -79,7 +79,7 @@ describe("/raise?role= — the greeting page's raise door", () => {
       name: "Nova",
       step: "avatar" as const,
     };
-    saveDraft(inProgress);
+    saveDraft("user-1", inProgress);
 
     expect(draftWithPrefilledRole(inProgress, "support")).toEqual(inProgress);
   });
