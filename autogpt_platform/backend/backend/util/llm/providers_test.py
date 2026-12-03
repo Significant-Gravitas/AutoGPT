@@ -1057,6 +1057,12 @@ class TestSmallCallReasoning:
             expected
         )
 
+    def test_a_routing_variant_reasons_like_its_model(self):
+        assert small_call_reasoning("mistralai/mistral-large-4-0:nitro", 16) == (
+            {"reasoning": {"effort": "low"}},
+            SMALL_CALL_REASONING_FLOOR,
+        )
+
     @pytest.mark.parametrize("effort", ["low", "none"])
     def test_the_floor_applies_only_to_a_model_that_still_reasons(self, effort: str):
         with patch.dict(
@@ -1184,31 +1190,47 @@ class TestSmallCallReasoning:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("base_url", "expected"),
+        ("model", "base_url", "expected", "cap"),
         [
             (
+                "anthropic/claude-haiku-5.5",
                 "https://openrouter.ai/api/v1",
                 {"usage": {"include": True}, "reasoning": {"enabled": False}},
+                20,
             ),
             # Anthropic's own OpenAI-compatible endpoint has no such field.
-            ("https://api.anthropic.com/v1/", {"usage": {"include": True}}),
+            (
+                "anthropic/claude-haiku-5.5",
+                "https://api.anthropic.com/v1/",
+                {"usage": {"include": True}},
+                20,
+            ),
+            # Nor does Mistral's, and its cap stays as asked.
+            (
+                "mistralai/mistral-large-4-0",
+                "https://api.mistral.ai/v1/",
+                {"usage": {"include": True}},
+                20,
+            ),
         ],
     )
     async def test_the_sync_helper_sends_it_only_to_openrouter(
-        self, base_url: str, expected: dict
+        self, model: str, base_url: str, expected: dict, cap: int
     ):
         async_create = AsyncMock(
             return_value=_fake_openai_chat_response("ok", prompt=1, completion=1)
         )
         await call_provider_openai_compat_sync(
-            model="anthropic/claude-haiku-5.5",
+            model=model,
             messages=[_msg("user", "hi")],
             max_tokens=20,
             client=_compat_client(async_create, base_url),
             extra_body={"usage": {"include": True}},
         )
 
-        assert async_create.call_args.kwargs["extra_body"] == expected
+        sent = async_create.call_args.kwargs
+        assert sent["extra_body"] == expected
+        assert sent["max_tokens"] == cap
 
     @pytest.mark.asyncio
     async def test_the_sync_helper_raises_mistral_large_4s_small_cap(self):

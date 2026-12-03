@@ -1366,7 +1366,8 @@ def small_call_reasoning(model: str, max_tokens: int) -> tuple[dict[str, Any], i
         return {}, max_tokens
     if strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
         return {"reasoning": {"enabled": False}}, max_tokens
-    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(model)
+    # A routing variant (``:nitro``, ``:free``) reasons like the model itself.
+    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(model.split(":", 1)[0])
     if effort is None:
         return {}, max_tokens
     if effort != "none":
