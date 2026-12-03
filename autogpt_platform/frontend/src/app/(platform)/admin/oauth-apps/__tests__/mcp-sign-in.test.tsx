@@ -43,7 +43,7 @@ function card() {
 
 const REGISTER = { name: "Register an app for MCP clients" };
 const NOT_PUBLISHED =
-  "this deployment does not publish where its sign-in page and token endpoint are";
+  "this version of AutoGPT does not publish where its sign-in page and token endpoint are";
 
 describe("MCP sign-in card", () => {
   test("names the apps a client can sign in through and where clients connect", async () => {
@@ -145,9 +145,9 @@ describe("MCP sign-in card", () => {
       within(dialog).getByLabelText("Redirect URIs, one per line"),
       "http://localhost:8765/callback",
     );
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Register app" }),
-    );
+    const submit = within(dialog).getByRole("button", { name: "Register app" });
+    await waitFor(() => expect(submit).toHaveProperty("disabled", false));
+    await userEvent.click(submit);
     await userEvent.click(
       await within(dialog).findByRole("button", { name: "Done" }),
     );

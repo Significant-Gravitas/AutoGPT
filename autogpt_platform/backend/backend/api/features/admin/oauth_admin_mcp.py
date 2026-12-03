@@ -125,9 +125,10 @@ def compare_mcp_sign_in(
         )
     if not endpoints_published:
         check.problems.append(
-            "this deployment does not publish where its sign-in page and token "
-            f"endpoint are ({AUTHORIZATION_SERVER_METADATA_PATH}), which a "
-            "client reads before it starts a sign-in"
+            "this version of AutoGPT does not publish where its sign-in page "
+            f"and token endpoint are ({AUTHORIZATION_SERVER_METADATA_PATH}), "
+            "which a client reads before it starts a sign-in; no setting on "
+            "this deployment changes that"
         )
     if usable:
         return check

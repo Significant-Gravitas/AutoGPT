@@ -29,9 +29,10 @@ NO_APP = (
     "MCP server's tools need"
 )
 NOT_PUBLISHED = (
-    "this deployment does not publish where its sign-in page and token "
-    "endpoint are (/.well-known/oauth-authorization-server), which a client "
-    "reads before it starts a sign-in"
+    "this version of AutoGPT does not publish where its sign-in page and "
+    "token endpoint are (/.well-known/oauth-authorization-server), which a "
+    "client reads before it starts a sign-in; no setting on this deployment "
+    "changes that"
 )
 
 

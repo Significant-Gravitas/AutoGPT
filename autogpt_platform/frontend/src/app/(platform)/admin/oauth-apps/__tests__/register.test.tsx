@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 
@@ -43,8 +44,8 @@ function acceptRegistration(bodies: CreateOAuthAppRequest[]) {
   );
 }
 
-async function openDialog() {
-  render(await OAuthAppsPage());
+async function openDialog(queryClient?: QueryClient) {
+  render(await OAuthAppsPage(), { queryClient });
   await screen.findByText("No OAuth apps are registered yet.");
   await userEvent.click(screen.getByRole("button", { name: "Register app" }));
   return screen.findByRole("dialog");
@@ -90,8 +91,11 @@ describe("Register an OAuth app", () => {
     serve();
     const bodies: CreateOAuthAppRequest[] = [];
     acceptRegistration(bodies);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
 
-    const dialog = await openDialog();
+    const dialog = await openDialog(queryClient);
     await fillForm(dialog);
     await waitFor(() =>
       expect(submitButton(dialog)).toHaveProperty("disabled", false),
@@ -121,6 +125,16 @@ describe("Register an OAuth app", () => {
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(
+        JSON.stringify(
+          queryClient
+            .getMutationCache()
+            .getAll()
+            .map((mutation) => mutation.state.data),
+        ),
+      ).not.toContain(SECRET),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Register app" }));
     const reopened = await screen.findByRole("dialog");
     expect(within(reopened).queryByText(SECRET)).toBeNull();

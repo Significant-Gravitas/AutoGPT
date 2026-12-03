@@ -26,7 +26,9 @@ interface Args {
 export function useRegisterOAuthAppForm({ scopes }: Args) {
   const [registered, setRegistered] = useState<RegisteredOAuthApp | null>(null);
   const refresh = useRefreshOAuthApps();
-  const mutation = usePostV2RegisterOauthApp();
+  // The answer carries a confidential app's secret, so it leaves the cache
+  // when the dialog closes instead of five minutes later.
+  const mutation = usePostV2RegisterOauthApp({ mutation: { gcTime: 0 } });
 
   const form = useForm<RegisterOAuthAppValues>({
     resolver: zodResolver(registerOAuthAppSchema),
