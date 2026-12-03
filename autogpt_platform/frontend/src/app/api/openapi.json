@@ -24427,7 +24427,7 @@
         },
         "type": "object",
         "title": "ConfirmedProfile",
-        "description": "The profile's five rows as the person confirmed them on the ending\nscreen, each cut to :data:`MAX_PROFILE_ROW_CHARS`. Display text only:\nshown back to them, never read by a model. A row not sent is left\nout, and a key that names no row is dropped."
+        "description": "The profile's five rows as the person confirmed them on the ending\nscreen, each cut to :data:`MAX_PROFILE_ROW_CHARS`: shown back to them,\nand read by the plan's jobs as the person's checked word\n(``plan_context.confirmed_rows``). A row not sent is left out, and a\nkey that names no row is dropped."
       },
       "ConnectionTier": {
         "properties": {
