@@ -659,14 +659,13 @@ async def test_a_client_that_registered_itself_is_listed_with_no_owner_and_is_no
         grant_types=["authorization_code", "refresh_token"],
         scopes=[APIKeyPermission(scope) for scope in mcp_scopes()],
     )
+    config = oauth_registration.settings.config
     try:
         listed = (await api.get("/admin/apps", params={"search": name})).json()["apps"]
+        # Set both ways: a developer's own .env may turn it on.
+        monkeypatch.setattr(config, "oauth_dynamic_client_registration", False)
         off = (await api.get("/admin/mcp")).json()
-        monkeypatch.setattr(
-            oauth_registration.settings.config,
-            "oauth_dynamic_client_registration",
-            True,
-        )
+        monkeypatch.setattr(config, "oauth_dynamic_client_registration", True)
         on = (await api.get("/admin/mcp")).json()
     finally:
         await OAuthApplication.prisma().delete(where={"id": registered.id})
