@@ -16,6 +16,7 @@ import {
 } from "@/app/api/__generated__/endpoints/mcp/mcp";
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import isEqual from "lodash/isEqual";
@@ -152,6 +153,13 @@ export const CredentialsActionsContext = createContext<{
   ) => void;
 } | null>(null);
 
+/**
+ * Whether the saved keys couldn't be read: the last read of them, or of the
+ * providers they belong to, failed. `CredentialsProvidersContext` stays null
+ * meanwhile, as while they load, and the actions' `reload` reads them again.
+ */
+export const CredentialsLoadFailedContext = createContext(false);
+
 export default function CredentialsProvider({
   children,
 }: {
@@ -163,6 +171,10 @@ export default function CredentialsProvider({
   const [systemProviders, setSystemProviders] = useState<Set<string>>(
     new Set(),
   );
+  const [loadFailed, setLoadFailed] = useState(false);
+  // A failed read of the provider names is read again on the next reload
+  const [providerNamesAttempt, setProviderNamesAttempt] = useState(0);
+  const providerNamesFailedRef = useRef(false);
   const { isLoggedIn, isUserLoading } = useAuth();
   const api = useBackendAPI();
   const onFailToast = useToastOnFail();
@@ -180,6 +192,15 @@ export default function CredentialsProvider({
   // entry whose credentials did not change only while these are the same, so
   // a reused entry never calls a stale handler.
   const entryHandlersRef = useRef<unknown[]>([]);
+
+  // Settings → Integrations and the chat connection lists read the user's
+  // credentials through React Query, which keeps them fresh for a minute. A
+  // credential added or removed here, in a workflow step's credentials field,
+  // has to mark them stale, or they show the old set until their stale time
+  // runs out.
+  const refreshConnectionLists = useCallback(() => {
+    void invalidateConnectionQueries(queryClient);
+  }, [queryClient]);
 
   const upsertCredentials = useCallback(
     (
@@ -230,13 +251,14 @@ export default function CredentialsProvider({
       try {
         const credsMeta = await api.oAuthCallback(provider, code, state_token);
         upsertCredentials(provider, credsMeta);
+        refreshConnectionLists();
         return credsMeta;
       } catch (error) {
         onFailToast("complete OAuth authentication")(error);
         throw error;
       }
     },
-    [api, upsertCredentials, onFailToast],
+    [api, upsertCredentials, refreshConnectionLists, onFailToast],
   );
 
   /** Exchanges an MCP OAuth code for tokens and adds the result to the internal credentials store. */
@@ -261,13 +283,14 @@ export default function CredentialsProvider({
           host: response.data.host ?? undefined,
         };
         upsertCredentials("mcp", credsMeta);
+        refreshConnectionLists();
         return credsMeta;
       } catch (error) {
         onFailToast("complete MCP OAuth authentication")(error);
         throw error;
       }
     },
-    [upsertCredentials, onFailToast],
+    [upsertCredentials, refreshConnectionLists, onFailToast],
   );
 
   /** Stores a manual MCP credential, and adds the result to the internal credentials store. */
@@ -289,9 +312,10 @@ export default function CredentialsProvider({
         host: response.data.host ?? undefined,
       };
       upsertCredentials("mcp", credsMeta);
+      refreshConnectionLists();
       return credsMeta;
     },
-    [upsertCredentials],
+    [upsertCredentials, refreshConnectionLists],
   );
 
   /** Wraps `BackendAPI.createAPIKeyCredentials`, and adds the result to the internal credentials store. */
@@ -306,13 +330,14 @@ export default function CredentialsProvider({
           ...credentials,
         });
         upsertCredentials(provider, credsMeta);
+        refreshConnectionLists();
         return credsMeta;
       } catch (error) {
         onFailToast("create API key credentials")(error);
         throw error;
       }
     },
-    [api, upsertCredentials, onFailToast],
+    [api, upsertCredentials, refreshConnectionLists, onFailToast],
   );
 
   /** Wraps `BackendAPI.createUserPasswordCredentials`, and adds the result to the internal credentials store. */
@@ -327,13 +352,14 @@ export default function CredentialsProvider({
           ...credentials,
         });
         upsertCredentials(provider, credsMeta);
+        refreshConnectionLists();
         return credsMeta;
       } catch (error) {
         onFailToast("create user/password credentials")(error);
         throw error;
       }
     },
-    [api, upsertCredentials, onFailToast],
+    [api, upsertCredentials, refreshConnectionLists, onFailToast],
   );
 
   /** Wraps `BackendAPI.createHostScopedCredentials`, and adds the result to the internal credentials store. */
@@ -348,13 +374,14 @@ export default function CredentialsProvider({
           ...credentials,
         });
         upsertCredentials(provider, credsMeta);
+        refreshConnectionLists();
         return credsMeta;
       } catch (error) {
         onFailToast("create host-scoped credentials")(error);
         throw error;
       }
     },
-    [api, upsertCredentials, onFailToast],
+    [api, upsertCredentials, refreshConnectionLists, onFailToast],
   );
 
   /** Wraps `BackendAPI.deleteCredentials`, and removes the credentials from the internal store. */
@@ -400,13 +427,14 @@ export default function CredentialsProvider({
             },
           };
         });
+        refreshConnectionLists();
         return result;
       } catch (error) {
         onFailToast("delete credentials")(error);
         throw error;
       }
     },
-    [api, onFailToast],
+    [api, refreshConnectionLists, onFailToast],
   );
 
   const loadCredentials = useCallback(() => {
@@ -439,6 +467,7 @@ export default function CredentialsProvider({
     }
 
     const generation = ++loadGenerationRef.current;
+    setLoadFailed(false);
 
     api
       .listCredentials()
@@ -546,7 +575,10 @@ export default function CredentialsProvider({
           return unchanged ? prev : { ...prev, ...loadedEntries };
         });
       })
-      .catch(onFailToast("load credentials"));
+      .catch((error) => {
+        if (generation === loadGenerationRef.current) setLoadFailed(true);
+        onFailToast("load credentials")(error);
+      });
   }, [
     api,
     isLoggedIn,
@@ -568,10 +600,15 @@ export default function CredentialsProvider({
     if (!isLoggedIn) {
       setProviderNames([]);
       setSystemProviders(new Set());
+      // A failure belongs to the account that saw it
+      providerNamesFailedRef.current = false;
+      setLoadFailed(false);
       return;
     }
 
     let isCurrent = true;
+    providerNamesFailedRef.current = false;
+    setLoadFailed(false);
     Promise.all([api.listProviders(), api.listSystemProviders()])
       .then(([names, systemList]) => {
         if (!isCurrent) return;
@@ -579,13 +616,16 @@ export default function CredentialsProvider({
         setSystemProviders(new Set(systemList));
       })
       .catch((error) => {
-        if (isCurrent) onFailToast("Load provider names")(error);
+        if (!isCurrent) return;
+        providerNamesFailedRef.current = true;
+        setLoadFailed(true);
+        onFailToast("Load provider names")(error);
       });
 
     return () => {
       isCurrent = false;
     };
-  }, [api, isLoggedIn, onFailToast]);
+  }, [api, isLoggedIn, onFailToast, providerNamesAttempt]);
 
   useEffect(() => {
     loadCredentials();
@@ -616,16 +656,26 @@ export default function CredentialsProvider({
     return unsubscribe;
   }, [queryClient, loadCredentials]);
 
+  const reload = useCallback(() => {
+    if (providerNamesFailedRef.current) {
+      setProviderNamesAttempt((attempt) => attempt + 1);
+    } else {
+      loadCredentials();
+    }
+  }, [loadCredentials]);
+
   const actions = useMemo(
-    () => ({ reload: loadCredentials, upsert: upsertFromApi }),
-    [loadCredentials, upsertFromApi],
+    () => ({ reload, upsert: upsertFromApi }),
+    [reload, upsertFromApi],
   );
 
   return (
     <CredentialsActionsContext.Provider value={actions}>
-      <CredentialsProvidersContext.Provider value={providers}>
-        {children}
-      </CredentialsProvidersContext.Provider>
+      <CredentialsLoadFailedContext.Provider value={loadFailed}>
+        <CredentialsProvidersContext.Provider value={providers}>
+          {children}
+        </CredentialsProvidersContext.Provider>
+      </CredentialsLoadFailedContext.Provider>
     </CredentialsActionsContext.Provider>
   );
 }
