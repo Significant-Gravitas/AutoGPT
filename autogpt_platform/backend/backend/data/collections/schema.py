@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
 
-from . import computed, links
+from . import computed, links, views
 from .fields import FieldSet, check_field_name, check_key_field, key_text, stored_fields
 from .model import (
     MAX_FIELD_NAME_CHARS,
@@ -80,6 +80,7 @@ async def apply_schema_change(
     fields = FieldSet(stored_fields(locked.fields))
     key_field = locked.keyField
     title_field = locked.titleField
+    renames: dict[str, str] = {}
     for name in change.remove_fields:
         removed = fields.require(name)
         fields.fields.remove(removed)
@@ -97,6 +98,8 @@ async def apply_schema_change(
         if clash is not None and clash is not old:
             raise CollectionError(f"A field named '{clash.name}' already exists")
         await _rename_in_rows(tx, locked.id, old.name, new)
+        renames |= {k: new for k, v in renames.items() if v == old.name}
+        renames[old.name.casefold()] = new
         old.aliases = [
             a for a in [*old.aliases, old.name] if a.casefold() != new.casefold()
         ]
@@ -143,6 +146,7 @@ async def apply_schema_change(
         "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
         "keyField": key_field,
         "titleField": title_field,
+        "views": SafeJson(views.carry_views(locked.views, renames, fields)),
     }
     if change.rename:
         clean = " ".join(change.rename.split())

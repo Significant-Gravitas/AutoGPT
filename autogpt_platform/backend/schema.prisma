@@ -1560,6 +1560,8 @@ model Collection {
   rowCount    Int     @default(0)
   // Deleted rows still kept, kept by triggers likewise; they count toward the limit.
   trashCount  Int     @default(0)
+  // Saved views, each {id, name, kind, conditions, sort, hidden, ...}.
+  views       Json    @default("[]")
 
   Rows        CollectionRow[]
   Changes     CollectionRowChange[]

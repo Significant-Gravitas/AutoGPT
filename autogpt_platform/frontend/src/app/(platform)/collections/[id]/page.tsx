@@ -9,7 +9,12 @@ import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
 import NextLink from "next/link";
 import { useParams } from "next/navigation";
 import { getExportCollectionUrl } from "@/app/api/__generated__/endpoints/collections/collections";
+import type { CollectionInfo } from "@/app/api/__generated__/models/collectionInfo";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
+import { FilterBar } from "../components/FilterBar/FilterBar";
+import { ViewKind } from "../components/ViewKind/ViewKind";
+import { ViewSection } from "../components/ViewSection/ViewSection";
+import { ViewTabs } from "../components/ViewTabs/ViewTabs";
 import { ImportCSV } from "../components/ImportCSV/ImportCSV";
 import { RecomputingNote } from "../components/RecomputingNote";
 import { columnsOf } from "../components/RowView/helpers";
@@ -17,11 +22,13 @@ import { DeletedRowsPanel } from "./components/DeletedRowsPanel/DeletedRowsPanel
 import { FieldsPanel } from "./components/FieldsPanel/FieldsPanel";
 import { HistoryPanel } from "./components/HistoryPanel/HistoryPanel";
 import { RulesPanel } from "./components/RulesPanel/RulesPanel";
+import { useCollectionQuery } from "./useCollectionQuery";
 import { COLLECTIONS_LIST_HREF, useCollectionView } from "./useCollectionView";
 
 function CollectionView() {
   const { id } = useParams<{ id: string }>();
-  const view = useCollectionView(id);
+  const query = useCollectionQuery(id);
+  const view = useCollectionView(id, query.spec);
   const collection = view.collection;
 
   if (view.isMissing) {
@@ -95,15 +102,7 @@ function CollectionView() {
         </div>
       </header>
       {collection.recomputing ? <RecomputingNote /> : null}
-      <CollectionTable
-        collectionID={collection.id}
-        columns={columnsOf(collection.fields)}
-        rows={view.rows}
-        total={view.total}
-        nextCursor={view.nextCursor}
-        waiting={view.waiting}
-        readOnly={false}
-      />
+      <CollectionRows collection={collection} query={query} view={view} />
       <DeletedRowsPanel
         collectionID={collection.id}
         kept={collection.deleted_rows ?? 0}
@@ -139,6 +138,60 @@ function CollectionView() {
         </Dialog.Content>
       </Dialog>
     </main>
+  );
+}
+
+function CollectionRows({
+  collection,
+  query,
+  view,
+}: {
+  collection: CollectionInfo;
+  query: ReturnType<typeof useCollectionQuery>;
+  view: ReturnType<typeof useCollectionView>;
+}) {
+  const columns = columnsOf(collection.fields);
+  const hidden = query.spec.hidden ?? [];
+  const kind = query.spec.kind ?? "table";
+  return (
+    <section aria-label="Rows" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ViewTabs
+          collectionID={collection.id}
+          collectionName={collection.name}
+          views={query.views}
+          spec={query.spec}
+          view={query.view}
+          changed={query.changed}
+          open={query.open}
+        />
+        <ViewKind columns={columns} spec={query.spec} onChange={query.update} />
+      </div>
+      <FilterBar
+        collectionID={collection.id}
+        columns={columns}
+        spec={query.spec}
+        onChange={query.update}
+      />
+      {kind === "table" ? (
+        <CollectionTable
+          key={query.key}
+          collectionID={collection.id}
+          columns={columns.filter((c) => !hidden.includes(c.field))}
+          rows={view.rows}
+          total={view.total}
+          nextCursor={view.nextCursor}
+          waiting={view.waiting}
+          filter={query.spec.conditions ?? []}
+          sort={query.spec.sort ?? null}
+          readOnly={false}
+          selectable
+          keyField={collection.key_field}
+        />
+      ) : (
+        <ViewSection collectionID={collection.id} spec={query.spec} />
+      )}
+    </section>
   );
 }
 

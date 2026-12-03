@@ -296,6 +296,12 @@ ConditionOp = Literal[
 Scalar = Annotated[str, Field(max_length=500)] | float | bool | None
 
 
+# A condition on who last wrote the row; field names can't start with "_".
+WRITTEN_BY = "_written_by"
+# Writers that carry an id after the kind: "expert:<id>", and so on.
+WRITER_KINDS_WITH_IDS = ("expert", "workflow", "rule")
+
+
 class Condition(BaseModel):
     field: str = Field(min_length=1, max_length=MAX_FIELD_NAME_CHARS)
     op: ConditionOp
