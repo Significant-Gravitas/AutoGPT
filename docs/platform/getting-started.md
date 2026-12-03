@@ -703,7 +703,7 @@ three things changed:
       ```sh
       cd frontend
       DATABASE_URL='postgresql://postgres:<password>@localhost:5432/postgres' \
-        SUPABASE_AUTH_CUTOVER_AT='2026-07-20T09:00:00Z' \
+        SUPABASE_AUTH_CUTOVER_AT='<actual-cutover-timestamp-with-zone>' \
         npx tsx scripts/migrate-supabase-auth.ts
       ```
 

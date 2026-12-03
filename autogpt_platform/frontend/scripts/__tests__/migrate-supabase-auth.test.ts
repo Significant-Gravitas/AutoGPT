@@ -49,7 +49,7 @@ function fakeDatabase(initial: {
               id: credential.id,
               userId: credential.userId,
               goTruePassword: user.encryptedPassword,
-              writtenAfterCutover: credential.updatedAt >= cutover,
+              writtenAfterCutover: credential.updatedAt > cutover,
               goTrueRowUpdatedAfterCutover: user.updatedAt > cutover,
               hasLatePasswordChange:
                 text.includes("auth.audit_log_entries") &&
@@ -183,6 +183,23 @@ describe("syncChangedPasswords", () => {
 
     await syncChangedPasswords(db.client, ALL, CUTOVER, true);
 
+    expect(db.passwordOf("gotrue-after-cutover")).toBeUndefined();
+    expect(db.sessionsOf("gotrue-after-cutover")).toHaveLength(0);
+  });
+
+  it("still reconciles a credential copied exactly at the cutover", async () => {
+    const db = fakeDatabase({
+      users: USERS,
+      credentials: CREDENTIALS.map((credential) =>
+        credential.userId === "gotrue-after-cutover"
+          ? { ...credential, updatedAt: CUTOVER.getTime() }
+          : credential,
+      ),
+    });
+
+    const result = await syncChangedPasswords(db.client, ALL, CUTOVER, true);
+
+    expect(result.credentialsRemoved).toBe(1);
     expect(db.passwordOf("gotrue-after-cutover")).toBeUndefined();
     expect(db.sessionsOf("gotrue-after-cutover")).toHaveLength(0);
   });

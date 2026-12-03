@@ -74,7 +74,7 @@ export async function syncChangedPasswords(
     : "SELECT NULL::text AS user_id WHERE false";
   const { rows } = await client.query(
     `SELECT a.id, a."userId", u.encrypted_password AS "goTruePassword",
-       COALESCE((a."updatedAt" AT TIME ZONE 'UTC') >= $2::timestamptz, true)
+       COALESCE((a."updatedAt" AT TIME ZONE 'UTC') > $2::timestamptz, true)
          AS "writtenAfterCutover",
        COALESCE(u.updated_at > $2::timestamptz, true)
          AS "goTrueRowUpdatedAfterCutover",
