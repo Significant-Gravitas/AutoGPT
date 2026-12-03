@@ -335,8 +335,16 @@ from ._test_data import make_session
 # Measured on SECRT-3755's PR merged with dev 9bc5fb01023 (94 tools):
 #     merged tree                                 86,426
 #     + headroom                       +300       86,726
+# Raised for collections (SECRT-3756), stacked on design_page; only sessions
+# with the collections flag on declare it. Measured on that branch merged with
+# SECRT-3755 at 3a7d71b4ec (95 tools):
+#     merged tree                                 88,062
+#     + headroom                       +300       88,362
+# The tool then renamed to collection, -1:
+#     tree                                        88,061
+#     + headroom                       +300       88,361
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_726
+_CHAR_BUDGET = 88_361
 
 
 @pytest.fixture(scope="module")
@@ -588,8 +596,15 @@ def test_total_schema_char_budget() -> None:
 # with dev 9bc5fb01023:
 #     merged tree                                 78,197
 #     + headroom                       +300       78,497
+# collections (SECRT-3756) rides it too, eager like design_page. Measured on
+# that branch merged with SECRT-3755 at 3a7d71b4ec:
+#     merged tree                                 79,727
+#     + headroom                       +300       80,027
+# The tool then renamed to collection, -1:
+#     tree                                        79,726
+#     + headroom                       +300       80,026
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 78_497
+_SESSION_WIRE_BUDGET = 80_026
 
 
 def test_largest_declared_session_wire_budget() -> None:
