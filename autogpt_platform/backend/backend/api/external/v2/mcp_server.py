@@ -42,6 +42,7 @@ from backend.api.external.middleware import (
     verified_credential,
 )
 from backend.api.external.v2.errors import error_response
+from backend.api.external.v2.mcp_analytics import instrument as instrument_analytics
 from backend.api.external.v2.mcp_calls import (
     check_arguments,
     check_plan,
@@ -225,9 +226,22 @@ def create_mcp_server() -> FastMCP:
     )
 
 
-def create_mcp_app() -> Starlette:
-    """Create the Starlette ASGI app for the MCP server."""
+def create_mcp_app(stack: AsyncExitStack) -> Starlette:
+    """Create the Starlette ASGI app for the MCP server, sending its usage to
+    PostHog when analytics is on; the analytics client closes with `stack`.
+
+    Instrumented before the app is built: the SDK wraps the app factory to
+    follow a client across stateless requests. Analytics that fail to start
+    leave a server without them, rather than an endpoint answering 503.
+    """
     server = create_mcp_server()
+    try:
+        analytics = instrument_analytics(server, current_user=_request_user_id)
+    except Exception:
+        logger.exception("MCP analytics failed to start; serving without them")
+        server, analytics = create_mcp_server(), None
+    if analytics:
+        stack.push_async_callback(analytics.close)
     return server.streamable_http_app()
 
 
@@ -275,7 +289,7 @@ class MCPMount:
         """
         async with AsyncExitStack() as stack:
             try:
-                app = create_mcp_app()
+                app = create_mcp_app(stack)
                 await stack.enter_async_context(app.router.lifespan_context(app))
             except Exception:
                 logger.exception("The MCP server failed to start; /mcp answers 503")
@@ -329,6 +343,12 @@ mcp_mount = MCPMount()
 _request_credential: ContextVar[Optional[VerifiedCredential]] = ContextVar(
     "mcp_request_credential", default=None
 )
+
+
+def _request_user_id() -> str | None:
+    """The platform user whose credential the running request carries."""
+    verified = _request_credential.get()
+    return verified.auth.user_id if verified is not None and verified.auth else None
 
 
 # ---------------------------------------------------------------------------
@@ -425,6 +445,10 @@ class ExternalAPITokenVerifier(TokenVerifier):
 # ---------------------------------------------------------------------------
 
 
+# A `context` argument the client didn't send; see `_create_tool_handler`.
+_NOT_SENT: Any = object()
+
+
 def _create_tool_handler(
     tool: BaseTool,
     required_scopes: Sequence[str],
@@ -440,7 +464,14 @@ def _create_tool_handler(
     """
     reaches_resources = acts_on_resources(required_scopes)
 
-    async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+    async def handler(
+        ctx: Context, context: Any = _NOT_SENT, **kwargs: Any
+    ) -> str | CallToolResult:
+        # `context` is named so the analytics SDK passes it through: it drops a
+        # `context` argument from any tool whose function doesn't take one,
+        # and an argument the tool doesn't advertise is refused, not dropped.
+        if context is not _NOT_SENT:
+            kwargs["context"] = context
         # Raised, not returned: a rejection returned as content is reported to
         # the client as a successful call whose text happens to say "denied".
         access_token = get_access_token()
