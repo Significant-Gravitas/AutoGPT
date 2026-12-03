@@ -72,6 +72,17 @@ describe("activation", () => {
     expect(signers(keys, T0)).toEqual(["a", "b"]);
   });
 
+  it("lets a waiting key sign at once when the key before it expires first", () => {
+    const previous = key("previous", {
+      createdAt: at(-90 * 24 * 60 * 60 * 1000),
+      expiresAt: at(60_000),
+    });
+    const next = key("next");
+
+    expect(signers([previous, next], at(30_000))).toEqual(["previous"]);
+    expect(signers([previous, next], at(61_000))).toEqual(["next"]);
+  });
+
   it("starts a key at once when no older key could still sign", () => {
     const expired = key("old", { expiresAt: at(-1) });
     const fresh = key("new", { createdAt: at(1000) });

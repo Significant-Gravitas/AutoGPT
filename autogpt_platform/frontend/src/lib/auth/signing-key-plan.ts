@@ -79,10 +79,19 @@ export function rotationDue(keys: Jwk[], now: Date) {
  * The keys as Better Auth should see them. A key that hasn't started signing
  * is shown as expired at its creation: Better Auth never signs with an expired
  * key, but keeps publishing it for the grace period.
+ *
+ * A key only waits while another can sign in its place. If the key before it
+ * expires first (a rotation that ran late), it signs at once rather than
+ * leave nothing to sign with.
  */
 export function forBetterAuth(keys: Jwk[], now: Date): Jwk[] {
+  const waiting = keys.filter((key) => activatesAt(key, keys) > now);
+  const signers = keys.filter(
+    (key) => isLive(key, now) && !waiting.includes(key),
+  );
+  if (signers.length === 0) return keys;
   return keys.map((key) =>
-    activatesAt(key, keys) > now ? { ...key, expiresAt: key.createdAt } : key,
+    waiting.includes(key) ? { ...key, expiresAt: key.createdAt } : key,
   );
 }
 

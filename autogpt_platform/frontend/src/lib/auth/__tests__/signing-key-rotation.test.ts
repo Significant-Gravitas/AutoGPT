@@ -336,6 +336,27 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     );
   });
 
+  it("keeps signing when a late rotation makes the next key just before the old one expires", async () => {
+    const instance = await startThisRelease();
+    const firstKid = decodeProtectedHeader(await instance.sign()).kid;
+    const expiry = Date.now() + 90 * DAY_MS;
+    lock.state.failing = true;
+    vi.setSystemTime(new Date(expiry - SUCCESSOR_LEAD_MS + 1000));
+    await instance.sign();
+
+    lock.state.failing = false;
+    vi.setSystemTime(new Date(expiry - 60 * 1000));
+    expect(decodeProtectedHeader(await instance.sign()).kid).toBe(firstKid);
+    expect(rsaKeys(await instance.publishedKeys())).toHaveLength(2);
+
+    advance(61 * 1000);
+    const token = await instance.sign();
+    expect(decodeProtectedHeader(token).kid).not.toBe(firstKid);
+    expect(await backendAccepts(token, await instance.publishedKeys())).toBe(
+      true,
+    );
+  });
+
   it("replaces the key ahead of its 90-day expiry the same way", async () => {
     const instance = await startThisRelease();
     const firstToken = await instance.sign();
