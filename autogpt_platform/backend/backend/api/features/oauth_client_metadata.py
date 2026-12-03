@@ -22,14 +22,16 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.features.oauth_registration import (
-    MAX_CLIENT_NAME_LENGTH,
-    SUPPORTED_GRANT_TYPES,
+from backend.api.features.oauth_client_policy import (
     on_domain,
     redirect_host_blocked,
     redirect_problem,
-    registration_enabled,
     unbacked_claim,
+)
+from backend.api.features.oauth_registration import (
+    MAX_CLIENT_NAME_LENGTH,
+    SUPPORTED_GRANT_TYPES,
+    registration_enabled,
 )
 from backend.data.auth.oauth import (
     OAuthApplicationInfo,

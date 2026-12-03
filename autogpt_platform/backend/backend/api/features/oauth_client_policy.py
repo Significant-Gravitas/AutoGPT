@@ -1,0 +1,187 @@
+"""Where an OAuth client may send users, and what it may call itself.
+
+An app an admin registers has been reviewed. One that registered itself, or
+describes itself in a metadata document, hasn't: it may send users to any
+https site, the loopback interface or a desktop app, and its name is only a
+claim. So it can't send users to this
+platform's own site, and a name that claims a well-known client must be backed
+by that client's own sites. An operator can also block a host or an app's link
+scheme outright, which cuts off every app that sends users there.
+"""
+
+import re
+import unicodedata
+from typing import Optional
+from urllib.parse import urlsplit
+
+from backend.data.auth.oauth import is_loopback_host, is_safe_oauth_redirect_uri
+from backend.util.settings import Settings
+
+settings = Settings()
+
+MAX_REDIRECT_URI_LENGTH = 2000
+
+# A name that claims a well-known client may only send users to that client's
+# own sites or to an app on their device; one that claims us, to no site at
+# all, since a self-registered app is never ours.
+_CLAIMED_NAMES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "autogpt": ("AutoGPT", ()),
+    "otto": ("Otto", ()),
+    "claude": ("Claude", ("claude.ai", "claude.com", "anthropic.com")),
+    "anthropic": ("Anthropic", ("claude.ai", "claude.com", "anthropic.com")),
+    "chatgpt": ("ChatGPT", ("chatgpt.com", "openai.com")),
+    "openai": ("OpenAI", ("chatgpt.com", "openai.com")),
+}
+
+# Letters that read as the Latin ones those names are spelled with but that
+# NFKD leaves alone, after Unicode's confusables (TR39): Cyrillic, Greek,
+# Armenian, Cherokee, Lisu and Coptic letters, Latin small capitals and Latin
+# letters with a stroke. Each becomes its Latin letter, in the same case.
+_LOOKALIKES = str.maketrans(
+    {
+        lookalike: letter
+        for letter, lookalikes in {
+            "A": "АΑᎪꓮ",
+            "a": "аαɑᴀ",
+            "C": "СϹᏟꓚⲤ",
+            "c": "сϲᴄⲥ",
+            "D": "ᎠꓓĐ",
+            "d": "ԁᴅđ",
+            "E": "ЕΕᎬꓰ",
+            "e": "еҽᴇ",
+            "G": "ԌᏀꓖ",
+            "g": "ɡɢǥց",
+            "H": "НΗҺᎻꓧĦ",
+            "h": "нһʜհħ",
+            "I": "ІӀΙꓲǀ",
+            "i": "іӏιıɩɪ",
+            "L": "ᏞꓡŁ",
+            "l": "ʟłƚ",
+            "N": "Νꓠ",
+            "n": "пηɴո",
+            "O": "ОΟՕꓳⲞØ",
+            "o": "оοօᴏⲟø",
+            "P": "РΡᏢꓑⲢ",
+            "p": "рρᴘⲣ",
+            "R": "ᎡᏒꓣ",
+            "r": "гʀ",
+            "T": "ТΤᎢꓔŦ",
+            "t": "тτᴛŧ",
+            "U": "Սꓴ",
+            "u": "սυᴜʋ",
+        }.items()
+        for lookalike in lookalikes
+    }
+)
+# A capital I reads as an l, and lowercasing makes it an i, so i, l, 1 and |
+# all compare as l; 0 compares as o.
+_ASCII_LOOKALIKES = str.maketrans("i1|0", "lllo")
+_CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def redirect_problem(uri: str) -> Optional[str]:
+    """Why a client that registered or described itself can't send users to
+    this URI, or None if it can."""
+    if len(uri) > MAX_REDIRECT_URI_LENGTH or not is_safe_oauth_redirect_uri(uri):
+        return "use an https URL, http on localhost, or a desktop app's link"
+    if redirect_host_blocked(uri):
+        return "it's blocked on this server"
+    parts = urlsplit(uri)
+    if parts.scheme == "https" and (parts.hostname or "").lower() in _own_hosts():
+        return "it's on this platform's own site"
+    return None
+
+
+def redirect_host_blocked(redirect_uri: str) -> bool:
+    """Whether `OAUTH_BLOCKED_CLIENT_HOSTS` lists the URI's host or a domain
+    it's under or, for a desktop app's link, its scheme."""
+    try:
+        parts = urlsplit(redirect_uri)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    # An app's link may have no host (com.example.app:/callback): its scheme
+    # names the app.
+    scheme = "" if parts.scheme in ("http", "https") else parts.scheme
+    for entry in settings.config.oauth_blocked_client_hosts:
+        blocked = entry.strip().lower().removeprefix("*.").strip(".")
+        if blocked and (on_domain(host, (blocked,)) or scheme == blocked):
+            return True
+    return False
+
+
+def unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
+    """The name the client claims to be, if a site it redirects to isn't that
+    name's. Redirects to an app on the user's device back any name."""
+    claims = _claimed_names(name)
+    sites = {
+        (parts.hostname or "").lower()
+        for parts in map(urlsplit, redirect_uris)
+        if parts.scheme == "https"
+    }
+    if not claims or not sites:
+        return None
+    if any(
+        domains and all(on_domain(site, domains) for site in sites)
+        for _, domains in (_CLAIMED_NAMES[claim] for claim in claims)
+    ):
+        return None
+    return _CLAIMED_NAMES[claims[0]][0]
+
+
+def _own_hosts() -> set[str]:
+    """The platform's sites. Users are signed in there, so a page that acts on
+    a code in its address, or sends the user onward with it, would hand the
+    code over. Only these exact hosts: a self-hosted instance often sits on its
+    company's domain, whose other sites can be the company's own clients, and
+    OAUTH_BLOCKED_CLIENT_HOSTS refuses any that aren't. A local install's
+    localhost is the user's own computer, so it isn't one."""
+    urls = (settings.config.frontend_base_url, settings.config.platform_base_url)
+    hosts = {(urlsplit(url).hostname or "").lower() for url in urls}
+    return {host for host in hosts if host and not is_loopback_host(host)}
+
+
+def _claimed_names(name: str) -> list[str]:
+    """The well-known clients a name reads as. A word, or adjacent words run
+    together, must spell one (Claude, Chat GPT, Auto-GPT, OpenAI), or a word
+    must start with a long one (Claudecode); one only inside a word
+    (Philanthropic) doesn't count. Otto is too common a start (Ottoman)."""
+    words = _words(name)
+    return [
+        key
+        for key, spelling in _SPELLINGS.items()
+        if _spelled(words, spelling)
+        or (len(spelling) > 4 and any(word.startswith(spelling) for word in words))
+    ]
+
+
+def _words(text: str) -> list[str]:
+    """The words the text reads as: lookalikes as the Latin letters they look
+    like, accents and other compatibility forms folded away, camel case split,
+    in lowercase."""
+    # Before NFKD as well, which turns some lookalikes (the lunate sigma Ϲ)
+    # into letters that aren't.
+    folded = unicodedata.normalize("NFKD", text.translate(_LOOKALIKES))
+    ascii_text = folded.translate(_LOOKALIKES).encode("ascii", "ignore").decode()
+    lowered = _CAMEL_CASE.sub(" ", ascii_text).lower()
+    return re.findall(r"[a-z0-9]+", lowered.translate(_ASCII_LOOKALIKES))
+
+
+_SPELLINGS = {key: "".join(_words(key)) for key in _CLAIMED_NAMES}
+
+
+def _spelled(words: list[str], spelling: str) -> bool:
+    """Whether a word, or adjacent words run together, spell it exactly."""
+    for start in range(len(words)):
+        run = ""
+        for word in words[start:]:
+            run += word
+            if run == spelling:
+                return True
+            if not spelling.startswith(run):
+                break
+    return False
+
+
+def on_domain(host: str, domains: tuple[str, ...]) -> bool:
+    return any(host == domain or host.endswith(f".{domain}") for domain in domains)

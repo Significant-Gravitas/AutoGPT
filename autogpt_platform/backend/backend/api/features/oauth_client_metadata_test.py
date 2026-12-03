@@ -12,7 +12,11 @@ import pytest
 from prisma.enums import APIKeyPermission
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.features import oauth_client_metadata, oauth_registration
+from backend.api.features import (
+    oauth_client_metadata,
+    oauth_client_policy,
+    oauth_registration,
+)
 from backend.api.features.oauth_client_metadata import (
     ClientMetadataDocument,
     ClientMetadataError,
@@ -121,7 +125,7 @@ async def test_a_blocked_host_is_refused_without_fetching(
 ):
     fetch = _patch_lookup(monkeypatch, enabled=True, stored=None)
     monkeypatch.setattr(
-        oauth_registration.settings.config,
+        oauth_client_policy.settings.config,
         "oauth_blocked_client_hosts",
         ["agents.example"],
     )

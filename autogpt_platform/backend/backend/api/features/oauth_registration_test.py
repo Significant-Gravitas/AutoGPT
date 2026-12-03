@@ -6,7 +6,7 @@ desktop app, under a name its sites back up."""
 import httpx
 import pytest
 
-from backend.api.features import oauth_registration
+from backend.api.features import oauth_client_policy, oauth_registration
 from backend.api.features.oauth_metadata import WELL_KNOWN_AUTHORIZATION_SERVER_PATH
 from backend.api.features.oauth_registration import (
     ClientRegistrationRequest,
@@ -98,6 +98,86 @@ METADATA = "invalid_client_metadata"
         ({"redirect_uris": [WEBSITE], "client_name": "AutoGPT Official"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "Auto-GPT"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "Otto"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "ClaudeCode"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Claudecode"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "MyClaude"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Open AI"}, METADATA),
+        # The same names spelled with letters that only look like them.
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Сlaude",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "ChatGРT",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "AutoGPТ",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Оttо",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "ΟpenAI",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "ꓚꓡꓮ" "ꓴꓓꓰ",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "ᴄ" "ʟᴀ" "ᴜᴅ" "ᴇ",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Cłaude",
+            },
+            METADATA,
+        ),
+        # NFKD turns the lunate sigma into a sigma, and the Cyrillic yo into a
+        # Cyrillic e with an accent, so the lookalikes go both before and after.
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Ϲlaude",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Claudё",
+            },
+            METADATA,
+        ),
+        ({"redirect_uris": [WEBSITE], "client_name": "CIaude"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "C1aude"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "0tto"}, METADATA),
         (
             {
                 "redirect_uris": [CLAUDE_CALLBACK, WEBSITE],
@@ -144,8 +224,12 @@ def test_a_public_client_with_an_allowed_redirect_is_accepted(redirect_uri: str)
         ("Claude", CLAUDE_CALLBACK),
         ("Claude (autogpt)", CLAUDE_CALLBACK),
         ("ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"),
-        # Short names match whole words only.
+        # A name counts only as a word, adjacent words or, if long, the start
+        # of a word: not inside one, nor across a word's end.
         ("Motto Notes", WEBSITE),
+        ("Ottoman Tools", WEBSITE),
+        ("Philanthropic Giving", WEBSITE),
+        ("Open Air Planner", WEBSITE),
     ],
 )
 def test_a_name_backed_by_where_it_sends_users_is_accepted(
@@ -160,7 +244,7 @@ def test_a_blocked_host_and_its_subdomains_are_refused(
     monkeypatch: pytest.MonkeyPatch, entry: str
 ):
     monkeypatch.setattr(
-        oauth_registration.settings.config, "oauth_blocked_client_hosts", [entry]
+        oauth_client_policy.settings.config, "oauth_blocked_client_hosts", [entry]
     )
 
     for blocked in ("https://evil.example/callback", "https://app.evil.example/cb"):
@@ -172,12 +256,33 @@ def test_a_blocked_host_and_its_subdomains_are_refused(
     assert registration_problem(allowed) is None
 
 
+@pytest.mark.parametrize(
+    "entry, blocked",
+    [
+        ("com.evil.app", "com.evil.app:/oauth/callback"),
+        ("cursor", "cursor://anysphere.cursor-mcp/oauth/callback"),
+    ],
+)
+def test_a_blocked_apps_link_is_refused(
+    monkeypatch: pytest.MonkeyPatch, entry: str, blocked: str
+):
+    """An app's link may have no host, so its scheme is what blocks it."""
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config, "oauth_blocked_client_hosts", [entry]
+    )
+
+    problem = registration_problem(ClientRegistrationRequest(redirect_uris=[blocked]))
+    assert problem is not None and problem.error == REDIRECT
+    other = ClientRegistrationRequest(redirect_uris=["com.good.app:/oauth/callback"])
+    assert registration_problem(other) is None
+
+
 def test_another_spelling_of_a_blocked_address_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """A browser reaches 203.0.113.7 through each of these spellings too."""
     monkeypatch.setattr(
-        oauth_registration.settings.config,
+        oauth_client_policy.settings.config,
         "oauth_blocked_client_hosts",
         ["203.0.113.7"],
     )
@@ -192,14 +297,13 @@ def test_another_spelling_of_a_blocked_address_is_refused(
         assert problem is not None and problem.error == REDIRECT, uri
 
 
+@pytest.mark.parametrize("setting", ["frontend_base_url", "platform_base_url"])
 def test_a_client_cannot_redirect_to_the_platforms_own_site(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, setting: str
 ):
     """A page there could send the user onward, and the code with them."""
     monkeypatch.setattr(
-        oauth_registration.settings.config,
-        "frontend_base_url",
-        "https://platform.example",
+        oauth_client_policy.settings.config, setting, "https://platform.example"
     )
 
     own = ClientRegistrationRequest(
@@ -214,7 +318,7 @@ def test_a_local_installs_localhost_is_the_users_computer_not_its_site(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(
-        oauth_registration.settings.config,
+        oauth_client_policy.settings.config,
         "frontend_base_url",
         "http://localhost:3000",
     )

@@ -60,8 +60,8 @@ from backend.api.features.oauth_client_metadata import (
     is_verified_client_host,
     open_client_refusal,
 )
+from backend.api.features.oauth_client_policy import redirect_host_blocked
 from backend.api.features.oauth_metadata import oauth_issuer
-from backend.api.features.oauth_registration import redirect_host_blocked
 from backend.api.features.oauth_registration import router as registration_router
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall

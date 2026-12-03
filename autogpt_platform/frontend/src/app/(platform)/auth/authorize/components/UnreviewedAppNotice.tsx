@@ -27,8 +27,8 @@ function WhereItSendsYou({ redirectURI }: Props) {
     return (
       <>
         Go ahead only if you just started this yourself and you trust{" "}
-        <strong>{destination.label}</strong>: afterwards you&apos;ll be sent
-        there, and the site gets this access.
+        <strong>{destination.label}</strong>, where you&apos;ll be sent
+        afterwards.
       </>
     );
   }

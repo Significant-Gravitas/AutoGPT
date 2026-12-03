@@ -5,7 +5,12 @@ import pytest
 from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 
-from backend.api.features import oauth, oauth_client_metadata, oauth_registration
+from backend.api.features import (
+    oauth,
+    oauth_client_metadata,
+    oauth_client_policy,
+    oauth_registration,
+)
 from backend.api.features.oauth_client_metadata import ClientMetadataError
 from backend.data.auth.oauth import OAuthApplicationInfo
 
@@ -68,7 +73,7 @@ async def test_app_info_refuses_a_redirect_to_a_blocked_host(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(
-        oauth_registration.settings.config,
+        oauth_client_policy.settings.config,
         "oauth_blocked_client_hosts",
         ["client.example"],
     )
