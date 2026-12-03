@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import sys
@@ -6,6 +7,7 @@ from enum import Enum
 from types import TracebackType
 from typing import Any
 
+from openai import RateLimitError
 from pydantic import BaseModel, ConfigDict, SecretStr
 from sentry_sdk._init_implementation import init as _sentry_init
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
@@ -37,12 +39,14 @@ from backend.util.url_redaction import (
     request_credentials,
 )
 
+logger = logging.getLogger(__name__)
 settings = Settings()
 
 
 class DiscordChannel(str, Enum):
     PLATFORM = "platform"  # For platform/system alerts
     PRODUCT = "product"  # For product alerts (low balance, zero balance, etc.)
+    SECURITY = "security"  # For security alerts
 
 
 _USER_AUTH_KEYWORDS = [
@@ -582,6 +586,22 @@ def _is_internal_service_auth_error(exc_value: BaseException | None) -> bool:
     )
 
 
+def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
+    """A ChatGPT plan whose quota is spent: the person's own state, not ours.
+
+    Sentry's OpenAI integration captures it as unhandled inside
+    ``responses.create`` before the Codex gateway has even seen it
+    (AUTOGPT-SERVER-9RQ). Only ChatGPT's own ``usage_limit_reached`` is
+    dropped: any other rate limit, the platform key's ``insufficient_quota``
+    included, still reaches Sentry.
+    """
+    if not isinstance(exc_value, RateLimitError):
+        return False
+    body = exc_value.body
+    error = body.get("error", body) if isinstance(body, dict) else None
+    return isinstance(error, dict) and error.get("type") == "usage_limit_reached"
+
+
 def _before_send(event, hint):
     """Filter out expected/transient errors from Sentry to reduce noise."""
     internal_auth_error = False
@@ -619,6 +639,11 @@ def _before_send(event, hint):
         # Expected business logic — exhausted wallet, or a plan that does
         # not include the feature. Neither is a platform bug.
         if get_execution_failure_reason(exc_value) is not None:
+            return None
+
+        # A ChatGPT plan's spent quota, which the Codex gateway names and
+        # tells the person about.
+        if _is_spent_chatgpt_quota(exc_value):
             return None
 
         # Expected security check — blocked IP access
@@ -859,10 +884,15 @@ async def discord_send_alert(
         channel_name = settings.config.platform_alert_discord_channel
     elif channel == DiscordChannel.PRODUCT:
         channel_name = settings.config.product_alert_discord_channel
+    elif channel == DiscordChannel.SECURITY:
+        channel_name = (
+            settings.config.security_alert_discord_channel
+            or settings.config.platform_alert_discord_channel
+        )
     else:
         channel_name = settings.config.platform_alert_discord_channel
 
-    return await SendDiscordMessageBlock().run_once(
+    status = await SendDiscordMessageBlock().run_once(
         SendDiscordMessageBlock.Input(
             credentials=CredentialsMetaInput(
                 id=creds.id,
@@ -876,3 +906,20 @@ async def discord_send_alert(
         "status",
         credentials=creds,
     )
+    # The block reports a failed send in its status rather than raising.
+    if status != "Message sent":
+        logger.error(
+            f"Discord alert to {channel_name!r} was not sent: {_unsent_reason(status)}"
+        )
+    return status
+
+
+def _unsent_reason(status: str) -> str:
+    """Fixed wording, not the block's status, which code scanning treats as secret."""
+    if status.startswith("Channel not found"):
+        return "channel not found"
+    if "cannot receive messages" in status:
+        return "not a text channel"
+    if "lacks permission" in status:
+        return "the bot lacks permission"
+    return "the send failed"

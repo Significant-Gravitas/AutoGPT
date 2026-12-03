@@ -78,12 +78,16 @@ async def oauth_app(mcp_user: str) -> AsyncGenerator[OAuthClientInformationFull,
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("auth_method", ["client_secret_basic", "client_secret_post"])
 async def test_an_mcp_client_signs_in_with_a_pre_registered_app(
-    oauth_app: OAuthClientInformationFull, auth_method: str
+    oauth_app: OAuthClientInformationFull,
+    auth_method: str,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     storage = _Storage(
         oauth_app.model_copy(update={"token_endpoint_auth_method": auth_method})
     )
-    consent = await _sign_in(storage, OAuthClientMetadata(redirect_uris=[REDIRECT_URI]))
+    consent = await _sign_in(
+        storage, OAuthClientMetadata(redirect_uris=[REDIRECT_URI]), monkeypatch
+    )
 
     assert urlparse(consent.authorization_url).path == AUTHORIZE_PAGE_PATH
     assert storage.tokens is not None
@@ -106,6 +110,7 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
                 token_endpoint_auth_method="none",
                 client_name="MCP test client",
             ),
+            monkeypatch,
         )
     finally:
         if storage.client_info:
@@ -120,7 +125,9 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
 
 
 async def _sign_in(
-    storage: "_Storage", client_metadata: OAuthClientMetadata
+    storage: "_Storage",
+    client_metadata: OAuthClientMetadata,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> "_ConsentPage":
     """Call the MCP server as a signed-out client; it must sign in to get a 200."""
     server_url = str(protected_resource_metadata().resource)
@@ -132,18 +139,16 @@ async def _sign_in(
         redirect_handler=consent.open,
         callback_handler=consent.callback,
     )
-    app.dependency_overrides[get_user_id] = lambda: USER_ID
-    try:
-        async with mcp_mount.running(), httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), auth=provider
-        ) as client:
-            response = await client.post(
-                f"{server_url}/",
-                json=INITIALIZE,
-                headers={"Accept": "application/json, text/event-stream"},
-            )
-    finally:
-        app.dependency_overrides.pop(get_user_id, None)
+    # Put back, not removed: the session's server fixture sets its own.
+    monkeypatch.setitem(app.dependency_overrides, get_user_id, lambda: USER_ID)
+    async with mcp_mount.running(), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), auth=provider
+    ) as client:
+        response = await client.post(
+            f"{server_url}/",
+            json=INITIALIZE,
+            headers={"Accept": "application/json, text/event-stream"},
+        )
 
     assert response.status_code == 200, response.text
     assert "autogpt-platform" in response.text

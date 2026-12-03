@@ -301,14 +301,26 @@ class ModerationError(ValueError):
 
 
 class GraphValidationError(ValueError):
-    """Structured validation error for graph validation failures"""
+    """Structured validation error for graph validation failures.
+
+    ``credentials_lookup_failed`` marks one raised when the owner's credentials
+    couldn't be read at all, because the store or the call to it failed. No
+    key is then known to be unusable, so a scheduled run fails that attempt
+    instead of telling its owner one is. Over RPC only the message and
+    ``node_errors`` are rebuilt, so it reads False there; the scheduler, which
+    validates in its own process, is what reads it."""
 
     def __init__(
-        self, message: str, node_errors: Mapping[str, Mapping[str, str]] | None = None
+        self,
+        message: str,
+        node_errors: Mapping[str, Mapping[str, str]] | None = None,
+        *,
+        credentials_lookup_failed: bool = False,
     ):
         super().__init__(message)
         self.message = message
         self.node_errors = node_errors or {}
+        self.credentials_lookup_failed = credentials_lookup_failed
 
     def __str__(self):
         return self.message + "".join(
@@ -318,6 +330,18 @@ class GraphValidationError(ValueError):
                 for node_id, errors in self.node_errors.items()
             ]
         )
+
+
+class BlockDisabledError(ValueError):
+    """A workflow uses a block that is switched off, so it can't run.
+
+    Subclasses ``ValueError``, so a handler that catches ``ValueError`` catches
+    it too. Over RPC only the message is rebuilt, so ``block_id`` is then None.
+    """
+
+    def __init__(self, message: str, block_id: str | None = None):
+        super().__init__(message)
+        self.block_id = block_id
 
 
 class GraphActivationError(ValueError):

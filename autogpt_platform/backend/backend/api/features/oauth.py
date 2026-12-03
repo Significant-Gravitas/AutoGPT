@@ -44,6 +44,7 @@ from fastapi import (
     status,
 )
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from gcloud.aio import storage as async_storage
 from PIL import Image
 from prisma.enums import APIKeyPermission
@@ -146,6 +147,13 @@ class ErrorResponse(BaseModel):
     error_description: Optional[str] = None
 
 
+class TokenErrorResponse(ErrorResponse):
+    """A refused token request (RFC 6749 §5.2). `detail` repeats the
+    description, as every other error this API sends carries one."""
+
+    detail: str
+
+
 class OAuthApplicationPublicInfo(BaseModel):
     """Public information about an OAuth application (for consent screen)"""
 
@@ -226,7 +234,9 @@ class AuthorizeRequest(BaseModel):
 
     client_id: str = Field(description="Client identifier")
     redirect_uri: str = Field(description="Redirect URI")
-    scopes: list[str] = Field(description="List of scopes")
+    scopes: list[str] = Field(
+        max_length=len(APIKeyPermission), description="List of scopes"
+    )
     state: str = Field(
         description="Anti-CSRF token from client", max_length=MAX_STATE_LENGTH
     )
@@ -574,12 +584,13 @@ _TOKEN_REQUEST_BODY_SCHEMA = {
 
 @router.post(
     "/token",
+    response_model=TokenResponse,
     openapi_extra={"requestBody": _TOKEN_REQUEST_BODY_SCHEMA},
     responses={422: {"description": "The token request is malformed"}},
 )
 async def token(
     http_request: Request,
-) -> TokenResponse:
+) -> TokenResponse | JSONResponse:
     """
     OAuth 2.0 Token Endpoint
 
@@ -607,7 +618,19 @@ async def token(
     - refresh_token: Token for refreshing access (30 days TTL)
     - scope: The granted scopes, space-separated
     - scopes: The same scopes, as a list
+
+    A refused request gets an RFC 6749 §5.2 error: `error` (`invalid_client`,
+    `invalid_grant`, `unauthorized_client` or `invalid_request`) and
+    `error_description`, with `detail` repeating the description. A client
+    that authenticated with HTTP Basic is refused with a `Basic` challenge.
     """
+    try:
+        return await _issue_tokens(http_request)
+    except _TokenError as e:
+        return e.response(basic_auth=_uses_basic_auth(http_request))
+
+
+async def _issue_tokens(http_request: Request) -> TokenResponse:
     request = await _parse_token_request(http_request)
 
     # Validate client credentials. Public authorization-code clients prove
@@ -628,20 +651,16 @@ async def token(
                 allow_public_without_secret=True,
             )
     except InvalidClientError as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e),
-        )
+        raise _TokenError(status.HTTP_401_UNAUTHORIZED, "invalid_client", str(e)) from e
     # RFC 6749 §5.2: a client uses only the grants it was registered for. A
     # public client refreshes with the refresh token alone, so this is the
     # only check between it and a grant its registration leaves out.
     if request.grant_type not in app.grant_types:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "unauthorized_client: this application is not registered for the "
-                f"{request.grant_type} grant"
-            ),
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            "unauthorized_client: this application is not registered for the "
+            f"{request.grant_type} grant",
         )
     # Turning the setting off stops every self-registered client, not only
     # new registrations.
@@ -665,10 +684,9 @@ async def token(
                 code_verifier=request.code_verifier,
             )
         except InvalidGrantError as e:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
-            )
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST, "invalid_grant", str(e)
+            ) from e
 
         # Create access and refresh tokens
         refresh_family_id = str(uuid.uuid4())
@@ -710,15 +728,13 @@ async def token(
             )
         except RefreshTokenFamilyRevokedError as e:
             await _push_shim_revocation(e.user_id, app.client_id)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
-            )
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST, "invalid_grant", str(e)
+            ) from e
         except InvalidGrantError as e:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(e),
-            )
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST, "invalid_grant", str(e)
+            ) from e
 
         logger.info(
             f"Tokens refreshed for user #{new_access_token.user_id} "
@@ -773,10 +789,10 @@ async def _parse_token_request(http_request: Request) -> OAuthTokenRequest:
             "client_secret" in payload
             or payload.get("client_id", client_id) != client_id
         ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Authenticate the client with HTTP Basic or in the body, "
-                "not both",
+            raise _TokenError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_request",
+                "Authenticate the client with HTTP Basic or in the body, not both",
             )
         payload |= {"client_id": client_id, "client_secret": client_secret}
 
@@ -808,11 +824,42 @@ def _basic_credentials(authorization: Optional[str]) -> Optional[tuple[str, str]
         decoded = ""
     client_id, separator, client_secret = decoded.partition(":")
     if not separator:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Malformed HTTP Basic client credentials",
+        raise _TokenError(
+            status.HTTP_401_UNAUTHORIZED,
+            "invalid_client",
+            "Malformed HTTP Basic client credentials",
         )
     return unquote_plus(client_id), unquote_plus(client_secret)
+
+
+def _uses_basic_auth(http_request: Request) -> bool:
+    scheme, _, _ = (http_request.headers.get("authorization") or "").partition(" ")
+    return scheme.lower() == "basic"
+
+
+class _TokenError(Exception):
+    """A token request refused with an RFC 6749 §5.2 error code."""
+
+    def __init__(self, status_code: int, error: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error = error
+        self.message = message
+
+    def response(self, basic_auth: bool) -> JSONResponse:
+        # RFC 6749 §5.2: a client that authenticated with HTTP Basic is told
+        # which scheme it failed, as an OAuth client library expects.
+        headers = (
+            {"WWW-Authenticate": 'Basic realm="oauth"'}
+            if basic_auth and self.status_code == status.HTTP_401_UNAUTHORIZED
+            else None
+        )
+        body = TokenErrorResponse(
+            error=self.error, error_description=self.message, detail=self.message
+        )
+        return JSONResponse(
+            status_code=self.status_code, content=body.model_dump(), headers=headers
+        )
 
 
 def _token_response(

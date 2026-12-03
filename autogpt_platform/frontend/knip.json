@@ -16,6 +16,7 @@
     "scripts/ds/palette-to-role.ts",
     "scripts/ds/text-variants.ts",
     "scripts/ds/button-variants.ts",
+    "scripts/ds/component-catalog.ts",
     "scripts/screenshot-pages.ts"
   ],
   "ignoreDependencies": [

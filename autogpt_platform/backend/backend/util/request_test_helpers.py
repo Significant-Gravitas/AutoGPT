@@ -12,7 +12,7 @@ from aiohttp import web
 from pydantic import BaseModel
 
 from backend.util import request as request_module
-from backend.util.request import Requests
+from backend.util.request import Requests, parse_trusted_endpoints
 
 # Every request in these tests talks to a local server, so its attempts take
 # milliseconds; the bound only trips when the retries never stop.
@@ -36,6 +36,14 @@ async def serve(app: web.Application) -> tuple[web.AppRunner, str]:
 
 def local_requests(**kwargs) -> Requests:
     return Requests(trusted_origins=["127.0.0.1"], **kwargs)
+
+
+def trust_endpoints(monkeypatch: pytest.MonkeyPatch, *entries: str) -> None:
+    """Has the URL check trust *entries* for one test, as it would with the
+    operator's TRUST_ENDPOINTS_FOR_REQUESTS set to them."""
+    monkeypatch.setattr(
+        request_module, "TRUSTED_ENDPOINTS", parse_trusted_endpoints(entries)
+    )
 
 
 # Far more waits than any cap in these tests asks for.

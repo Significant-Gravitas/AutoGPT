@@ -1,4 +1,4 @@
-import time
+from time import time
 from typing import ClassVar, Optional
 from urllib.parse import urlencode
 
@@ -112,7 +112,7 @@ class GitHubOAuthHandler(BaseOAuthHandler):
 
         username = await self._request_username(token_data["access_token"])
 
-        now = int(time.time())
+        now = int(time())
         new_credentials = OAuth2Credentials(
             provider=self.PROVIDER_NAME,
             title=current_credentials.title if current_credentials else None,
