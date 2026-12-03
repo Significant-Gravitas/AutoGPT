@@ -17,10 +17,29 @@ from backend.data.auth.oauth import is_safe_oauth_redirect_uri
         "http://[::1]:9000/callback",
         "cursor://anysphere.cursor-mcp/oauth/callback",
         "com.example.app:/oauth2redirect",
+        # An international name, in the form a browser reaches it by.
+        "https://xn--bcher-kva.example/callback",
+        "https://AGENTS.example/callback",
     ],
 )
 def test_a_redirect_uri_an_app_can_receive_is_safe(uri: str):
     assert is_safe_oauth_redirect_uri(uri)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://evil.example./callback",
+        "https://%65vil.example/callback",
+        "https://ｅvil.example/callback",
+        "https://evil..example/callback",
+        "https://evil_app.example/callback",
+    ],
+)
+def test_another_spelling_of_a_host_is_refused(uri: str):
+    """The browser reaches evil.example through each of these, so a check on
+    the host's name, such as the blocklist, would miss them."""
+    assert not is_safe_oauth_redirect_uri(uri)
 
 
 @pytest.mark.parametrize(
