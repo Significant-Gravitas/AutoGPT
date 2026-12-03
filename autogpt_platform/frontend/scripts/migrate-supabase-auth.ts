@@ -21,7 +21,7 @@
  *
  * Usage:
  *   DATABASE_URL=postgresql://... \
- *   SUPABASE_AUTH_CUTOVER_AT=2026-07-20T09:00:00Z \
+ *   SUPABASE_AUTH_CUTOVER_AT='<actual-cutover-timestamp-with-zone>' \
  *     npx tsx scripts/migrate-supabase-auth.ts
  *
  * SUPABASE_AUTH_CUTOVER_AT is when the frontend switched to Better Auth, as
