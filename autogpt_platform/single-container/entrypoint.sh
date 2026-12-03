@@ -225,7 +225,14 @@ configure_backend_cors_origin() {
 
 configure_account_registration() {
   normalize_toggle AUTH_ALLOW_NEW_ACCOUNTS true
-  if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true ]]; then
+  # The frontend ignores blank allowlist entries, so a value of only spaces and
+  # commas leaves signup open.
+  local allowlist_entries="${AUTH_SIGNUP_ALLOWLIST:-}"
+  allowlist_entries="${allowlist_entries//[[:space:],]/}"
+  if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true && -n "${allowlist_entries}" ]]; then
+    log "account registration is limited to the addresses in AUTH_SIGNUP_ALLOWLIST"
+    log "after signup, run 'docker exec <container> autogpt-admin promote <email>', set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
+  elif [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true ]]; then
     log "WARNING: open account registration is enabled; anyone who can reach the app can sign up"
     log "after creating the intended accounts, set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
   else
