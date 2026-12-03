@@ -183,14 +183,24 @@ Any other client that supports Streamable HTTP works the same way: point it at t
 
 ## Sign in with OAuth
 
-A client that supports MCP's OAuth sign-in can connect without an API key, given the client ID and secret of a [registered OAuth application](oauth-guide.md#prerequisites). The client finds AutoGPT's consent page and token endpoint from the server itself, opens the consent page in your browser, and keeps the tokens it gets.
+A client that supports MCP's OAuth sign-in can connect without an API key. It finds AutoGPT's consent page and token endpoint from the server itself, opens the consent page in your browser, and keeps the tokens it gets. Claude, ChatGPT and Claude Code identify themselves with a Client ID Metadata Document, and other clients can register themselves, so they need only the server's URL. With Claude Code:
 
-Register the application with:
+```bash
+claude mcp add --transport http --scope user autogpt "$AUTOGPT_API_URL/mcp/"
+```
+
+Then run `/mcp` in Claude Code and pick the server to sign in.
+
+A client that identifies itself with a Client ID Metadata Document uses an https URL as its client ID, and AutoGPT reads the client's name and redirect URIs from the document there, accepting no other redirect. The consent page shows the URL's host, marked Verified for the hosts in `OAUTH_VERIFIED_CLIENT_HOSTS` (claude.ai and chatgpt.com unless you change it). Such a client is public, must use PKCE and gets only the permissions the [tools](#tools) need, like one that registered itself. A self-hosted instance can turn this off with `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`; such clients then can't sign in.
+
+A client that registers itself has no secret and must use PKCE. It can send the user back to an `https` site other than the instance's own, to `http` on `localhost`, `127.0.0.1` or `[::1]` on any port, or to a desktop app's own link, such as Cursor's `cursor://`. It can ask only for the permissions the [tools](#tools) need, and gets all of them if it names none. A name is only a claim, so the consent page tells the user AutoGPT hasn't reviewed the app and where it will send them. A name that claims Claude, Anthropic, ChatGPT, OpenAI, AutoGPT or Otto, even spelled with lookalike letters from other alphabets, is refused if it sends users to a website that isn't that name's own; for AutoGPT and Otto, that's any website. To cut off an abusive client, list its host, or its desktop app's link scheme, in `OAUTH_BLOCKED_CLIENT_HOSTS`. A self-hosted instance can turn self-registration off with `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false` for the backend; clients that registered themselves then can't sign in.
+
+A client that does neither needs the client ID and secret of a [registered OAuth application](oauth-guide.md#prerequisites). Register the application with:
 
 * the redirect URI the client listens on. Claude Code uses `http://localhost:<port>/callback`, with the port you give it as `--callback-port`.
 * every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Use Tools, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
 
-With Claude Code:
+To use one with Claude Code:
 
 ```bash
 claude mcp add --transport http --scope user autogpt "$AUTOGPT_API_URL/mcp/" \
@@ -198,10 +208,6 @@ claude mcp add --transport http --scope user autogpt "$AUTOGPT_API_URL/mcp/" \
 ```
 
 It asks for the client secret. Then run `/mcp` in Claude Code and pick the server to sign in.
-
-Clients can also register themselves, so they sign in with no client ID at all. A client registered that way has no secret and must use PKCE. It can send the user back to an `https` site other than the instance's own, to `http` on `localhost`, `127.0.0.1` or `[::1]` on any port, or to a desktop app's own link, such as Cursor's `cursor://`. It can ask only for the permissions the [tools](#tools) need, and gets all of them if it names none. A name is only a claim, so the consent page tells the user AutoGPT hasn't reviewed the app and where it will send them. A name that claims Claude, Anthropic, ChatGPT, OpenAI, AutoGPT or Otto, even spelled with lookalike letters from other alphabets, is refused if it sends users to a website that isn't that name's own; for AutoGPT and Otto, that's any website. To cut off an abusive client, list its host, or its desktop app's link scheme, in `OAUTH_BLOCKED_CLIENT_HOSTS`. A self-hosted instance can turn self-registration off with `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false` for the backend; clients that registered themselves then can't sign in.
-
-A client can also identify itself with a Client ID Metadata Document, as Claude, ChatGPT and Claude Code do when a server offers it: set `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`. The client's ID is then an https URL, and AutoGPT reads the client's name and redirect URIs from the document there, accepting no other redirect. The consent page shows the URL's host, marked Verified for the hosts in `OAUTH_VERIFIED_CLIENT_HOSTS` (claude.ai and chatgpt.com unless you change it). Such a client is public, must use PKCE and gets only the permissions the [tools](#tools) need, like one that registered itself.
 
 ## Tools
 

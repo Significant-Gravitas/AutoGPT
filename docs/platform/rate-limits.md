@@ -312,7 +312,7 @@ MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-w
 
 ### MCP clients identified by a metadata document
 
-On an install that accepts clients identified by a [Client ID Metadata Document](integrating/oauth-guide.md) (`OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`; off by default, and not on AutoGPT Cloud), a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
+When a client identifies itself with a [Client ID Metadata Document](integrating/oauth-guide.md), unless an install sets `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`, a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
 
 | Limit                   | Counted per       |
 | ----------------------- | ----------------- |

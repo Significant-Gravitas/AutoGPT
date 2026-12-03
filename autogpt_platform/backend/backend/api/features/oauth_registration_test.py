@@ -6,7 +6,11 @@ desktop app, under a name its sites back up."""
 import httpx
 import pytest
 
-from backend.api.features import oauth_client_policy, oauth_registration
+from backend.api.features import (
+    oauth_client_metadata,
+    oauth_client_policy,
+    oauth_registration,
+)
 from backend.api.features.oauth_metadata import WELL_KNOWN_AUTHORIZATION_SERVER_PATH
 from backend.api.features.oauth_registration import (
     ClientRegistrationRequest,
@@ -28,6 +32,12 @@ async def test_registration_is_on_unless_the_instance_turns_it_off(
     assert Config.model_fields["oauth_dynamic_client_registration"].default is True
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", False
+    )
+    # Metadata documents advertise `none` too, so they stay off here.
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        False,
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

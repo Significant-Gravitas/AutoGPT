@@ -728,12 +728,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     oauth_client_id_metadata_documents: bool = Field(
-        default=False,
+        default=True,
         description="Let OAuth clients identify themselves with a Client ID "
         "Metadata Document: an https URL as the client ID, serving the client's "
         "name and redirect URIs, which Claude, ChatGPT and Claude Code use when a "
         "server offers it. Such clients are public, must use PKCE and get only "
-        "the MCP server's permissions; the consent page shows the URL's host.",
+        "the MCP server's permissions; the consent page shows the URL's host. "
+        "Turned off, no client ID is read as a document, and those clients "
+        "can't sign in.",
     )
 
     oauth_verified_client_hosts: List[str] = Field(

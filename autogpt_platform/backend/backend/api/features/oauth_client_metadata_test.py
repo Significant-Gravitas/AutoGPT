@@ -24,6 +24,7 @@ from backend.api.features.oauth_client_metadata_test_helpers import (
     metadata_document,
     oauth_app,
 )
+from backend.util.settings import Config
 
 
 @pytest.mark.parametrize(
@@ -133,6 +134,12 @@ async def test_a_new_client_that_cant_be_counted_is_refused(
         await oauth_client_metadata._count_new_client(USER)
 
     assert error.value.status_code == 503
+
+
+def test_metadata_documents_are_on_unless_the_instance_turns_them_off():
+    """Claude, ChatGPT and Claude Code sign in this way whenever a server
+    offers it, so it's on wherever the MCP server is."""
+    assert Config.model_fields["oauth_client_id_metadata_documents"].default is True
 
 
 @pytest.mark.parametrize(
