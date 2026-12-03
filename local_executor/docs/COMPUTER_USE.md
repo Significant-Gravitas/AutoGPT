@@ -100,6 +100,14 @@ and can pass. The platform still has to grant the `computer_use` capability
 to each chat session; the shim advertises it only once cua-driver has
 started.
 
+On Windows the tray program's menu has **Computer use**
+([README](../README.md#in-the-tray-windows)). Turning it on there asks
+once, saying what it allows, and starts the connection again with
+`--enable-computer-use`; it stays on, for the tray program's connection,
+until it is turned off there. The entry is ticked and greyed where the
+config file or the environment turns computer use on: that is turned off
+where it was turned on.
+
 | Setting | Default | Effect |
 |---|---|---|
 | `--enable-computer-use` | off | Offer computer use. |
@@ -118,10 +126,22 @@ What the shim's copy keeps, it keeps in
 `~/.autogpt-local-executor/cua-driver/`
 (`%USERPROFILE%\.autogpt-local-executor\cua-driver\` on Windows): today
 that is the profiles of the browsers it opens for the agent, and the folder
-isn't there until it opens one. None of it goes in your own cua-driver's
+isn't there until it opens one. If you set `AUTOGPT_SHIM_FALLBACK_DIR`, the
+shim's folder is the one that names, and its copy of the driver keeps these
+in `cua-driver/` inside it instead. None of it goes in your own cua-driver's
 folders, but for the one file named below, on Linux with Wayland. A folder
 setting of cua-driver's that you made for your own install
 (`CUA_DRIVER_RS_HOME`, say) doesn't move the shim's copy.
+
+A browser profile keeps what a browser keeps: a site that was signed in to
+in a browser the agent opened stays signed in there. Deleting that
+`cua-driver/` folder, wherever the shim's folder is, removes those profiles
+and their sign-ins. Profiles made by a shim from before its driver had a
+folder of its own are not moved: they are still in cua-driver's own profile
+folder
+([CUA_DRIVER.md](CUA_DRIVER.md#a-cua-driver-the-person-installed-themselves)
+names it for each system), where a cua-driver of your own can open them, and
+that is where to delete them.
 
 cua-driver 0.38 has no setting to keep two things apart, so these of
 yours still reach the shim's copy:

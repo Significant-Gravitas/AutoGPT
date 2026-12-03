@@ -14481,7 +14481,7 @@
       "post": {
         "tags": ["oauth"],
         "summary": "Token",
-        "description": "OAuth 2.0 Token Endpoint\n\nExchanges authorization code or refresh token for access token.\n\nGrant Types:\n1. authorization_code: Exchange authorization code for tokens\n   - Required: grant_type, code, redirect_uri, client_id, code_verifier\n   - client_secret is required only for confidential clients\n\n2. refresh_token: Exchange refresh token for new access token\n   - Required: grant_type, refresh_token, client_id\n   - client_secret is required only for confidential clients\n\nReturns:\n- access_token: Bearer token for API access (1 hour TTL)\n- token_type: \"Bearer\"\n- expires_in: Seconds until access token expires\n- refresh_token: Token for refreshing access (30 days TTL)\n- scopes: List of scopes",
+        "description": "OAuth 2.0 Token Endpoint\n\nExchanges authorization code or refresh token for access token.\n\nTakes a form-encoded body, as RFC 6749 specifies, or a JSON body. The client\nauthenticates with `client_id` and `client_secret` in the body, or with HTTP\nBasic.\n\nGrant Types:\n1. authorization_code: Exchange authorization code for tokens\n   - Required: grant_type, code, redirect_uri, code_verifier, and client_id\n     unless the client authenticates with HTTP Basic\n   - client_secret is required only for confidential clients\n\n2. refresh_token: Exchange refresh token for new access token\n   - Required: grant_type, refresh_token, and client_id unless the client\n     authenticates with HTTP Basic\n   - client_secret is required only for confidential clients\n\nReturns:\n- access_token: Bearer token for API access (1 hour TTL)\n- token_type: \"Bearer\"\n- expires_in: Seconds until access token expires\n- refresh_token: Token for refreshing access (30 days TTL)\n- scope: The granted scopes, space-separated\n- scopes: The same scopes, as a list\n\nA refused request gets an RFC 6749 §5.2 error: `error` (`invalid_client`,\n`invalid_grant`, `unauthorized_client` or `invalid_request`) and\n`error_description`, with `detail` repeating the description. A client\nthat authenticated with HTTP Basic is refused with a `Basic` challenge.",
         "operationId": "postOauthToken",
         "requestBody": {
           "content": {
@@ -14505,7 +14505,11 @@
                         "title": "Redirect Uri",
                         "description": "Redirect URI (must match authorization request)"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -14523,7 +14527,6 @@
                       "grant_type",
                       "code",
                       "redirect_uri",
-                      "client_id",
                       "code_verifier"
                     ],
                     "title": "TokenRequestByCode"
@@ -14539,7 +14542,11 @@
                         "type": "string",
                         "title": "Refresh Token"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -14547,7 +14554,7 @@
                       }
                     },
                     "type": "object",
-                    "required": ["grant_type", "refresh_token", "client_id"],
+                    "required": ["grant_type", "refresh_token"],
                     "title": "TokenRequestByRefreshToken"
                   }
                 ],
@@ -14574,7 +14581,11 @@
                         "title": "Redirect Uri",
                         "description": "Redirect URI (must match authorization request)"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -14592,7 +14603,6 @@
                       "grant_type",
                       "code",
                       "redirect_uri",
-                      "client_id",
                       "code_verifier"
                     ],
                     "title": "TokenRequestByCode"
@@ -14608,7 +14618,11 @@
                         "type": "string",
                         "title": "Refresh Token"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -14616,7 +14630,7 @@
                       }
                     },
                     "type": "object",
-                    "required": ["grant_type", "refresh_token", "client_id"],
+                    "required": ["grant_type", "refresh_token"],
                     "title": "TokenRequestByRefreshToken"
                   }
                 ],
@@ -22983,6 +22997,7 @@
           "scopes": {
             "items": { "type": "string" },
             "type": "array",
+            "maxItems": 26,
             "title": "Scopes",
             "description": "List of scopes"
           },
@@ -25838,18 +25853,25 @@
       },
       "CreateAPIKeyRequest": {
         "properties": {
-          "name": { "type": "string", "title": "Name" },
+          "name": { "type": "string", "maxLength": 100, "title": "Name" },
           "permissions": {
             "items": { "$ref": "#/components/schemas/APIKeyPermission" },
             "type": "array",
+            "maxItems": 26,
             "title": "Permissions"
           },
           "description": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
             "title": "Description"
           },
           "team_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
             "title": "Team Id"
           }
         },
@@ -28368,6 +28390,10 @@
               { "type": "null" }
             ],
             "title": "Nodes Failed"
+          },
+          "run_error": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Run Error"
           }
         },
         "type": "object",
@@ -42884,11 +42910,21 @@
             "format": "date-time",
             "title": "Access Token Expires At"
           },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Seconds until the access token expires"
+          },
           "refresh_token": { "type": "string", "title": "Refresh Token" },
           "refresh_token_expires_at": {
             "type": "string",
             "format": "date-time",
             "title": "Refresh Token Expires At"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "description": "The granted scopes, space-separated"
           },
           "scopes": {
             "items": { "type": "string" },
@@ -42900,8 +42936,10 @@
         "required": [
           "access_token",
           "access_token_expires_at",
+          "expires_in",
           "refresh_token",
           "refresh_token_expires_at",
+          "scope",
           "scopes"
         ],
         "title": "TokenResponse",
@@ -43502,6 +43540,7 @@
           "permissions": {
             "items": { "$ref": "#/components/schemas/APIKeyPermission" },
             "type": "array",
+            "maxItems": 26,
             "title": "Permissions"
           }
         },

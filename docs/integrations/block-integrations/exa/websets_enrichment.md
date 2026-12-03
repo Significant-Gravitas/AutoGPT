@@ -1,7 +1,16 @@
+---
+description: Create, update, cancel and delete Exa Websets enrichments that extract additional structured data from webset items.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets Enrichment
 <!-- MANUAL: file_description -->
 Blocks for enriching webset items with additional data using Exa's enrichment API.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Cancel Enrichment
 
