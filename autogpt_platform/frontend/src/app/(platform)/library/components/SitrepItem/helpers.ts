@@ -9,7 +9,7 @@ export function buildAutoPilotPrompt(item: SitrepItemData): string {
   switch (item.priority) {
     case "error":
       if (item.executionID) {
-        return `What went wrong in run ${item.executionID} of ${workflow}? Use view_agent_output with this execution_id to investigate the failure and tell me what to fix.${idHint}`;
+        return `What went wrong in run ${item.executionID} of ${workflow}? Use view_agent_output with this execution_id and show_execution_details=true to investigate the failure and tell me what to fix.${idHint}`;
       }
       return `What went wrong in the last run of ${workflow}? Check the logs and tell me what to fix.${idHint}`;
     case "running":

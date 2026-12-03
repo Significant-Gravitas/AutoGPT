@@ -24,6 +24,7 @@ describe("buildAutoPilotPrompt", () => {
     );
     expect(prompt).toContain("run failed-run");
     expect(prompt).toContain("view_agent_output");
+    expect(prompt).toContain("show_execution_details=true");
     expect(prompt).not.toContain("last run");
   });
 
