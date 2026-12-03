@@ -6,7 +6,6 @@ setup_test_user, and setup_admin_user are defined in the parent conftest.py
 """
 
 import asyncio
-import json
 import pickle
 import uuid
 from types import SimpleNamespace
@@ -70,7 +69,7 @@ class _RunsInProcess:
             outputs = await direct_block_run_parent._collect(
                 block.execute(input_data, **execute_kwargs)
             )
-        return json.loads(direct_block_run_parent._OUTPUTS.dump_json(outputs))
+        return direct_block_run_parent.encode_outputs(outputs)
 
 
 @pytest.fixture

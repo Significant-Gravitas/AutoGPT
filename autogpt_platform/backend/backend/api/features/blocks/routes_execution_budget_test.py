@@ -3,6 +3,7 @@ block's deadline."""
 
 import asyncio
 import gc
+import json
 import os
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ import fastapi
 import pytest
 import pytest_mock
 from httpx import ASGITransport, AsyncClient
+from starlette.responses import JSONResponse
 
 from backend.api.features.blocks.routes import router
 from backend.api.utils.exceptions import add_exception_handlers
@@ -78,6 +80,16 @@ class _TakesLongerThanTheDefault(_Block):
         yield "slept", input_data["seconds"]
 
 
+class _OutputsValuesJSONWritesTwoWays(_Block):
+    """Values pydantic's JSON and the route's ``JSONResponse`` write differently."""
+
+    id = name = "outputs-values-json-writes-two-ways"
+
+    async def execute(self, input_data, **kwargs):
+        yield "values", _VALUES_JSON_WRITES_TWO_WAYS
+
+
+_VALUES_JSON_WRITES_TWO_WAYS = [1e-7, 1e16, 0.1, -0.0, float("inf"), 2**70, "é ✓\x01"]
 _GET_CURRENT_DATE = GetCurrentDateBlock().id
 
 _BLOCKS = {
@@ -88,6 +100,7 @@ _BLOCKS = {
             _Computes,
             _ComputesForLonger,
             _TakesLongerThanTheDefault,
+            _OutputsValuesJSONWritesTwoWays,
         )
     },
     _GET_CURRENT_DATE: GetCurrentDateBlock,
@@ -155,6 +168,24 @@ async def test_the_block_runs_in_a_process_of_its_own(
     assert response.status_code == 200
     (pid,) = response.json()["pid"]
     assert pid != os.getpid()
+
+
+@pytest.mark.asyncio
+async def test_the_response_is_what_the_route_sent_when_it_parsed_the_outputs(
+    run_parent, mocker: pytest_mock.MockFixture
+):
+    _serve_blocks(mocker)
+    outputs = {"values": [_VALUES_JSON_WRITES_TWO_WAYS]}
+    parsed = json.loads(direct_block_run_parent._OUTPUTS.dump_json(outputs))
+
+    async with _client() as client:
+        response = await client.post(
+            "/blocks/outputs-values-json-writes-two-ways/execute", json={}
+        )
+
+    assert response.status_code == 200
+    assert response.content == JSONResponse(parsed).body
+    assert response.headers["content-type"] == "application/json"
 
 
 @pytest.mark.asyncio

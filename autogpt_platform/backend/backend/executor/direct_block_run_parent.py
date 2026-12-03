@@ -25,6 +25,7 @@ from typing import NoReturn
 
 import pydantic
 import sentry_sdk
+from starlette.responses import JSONResponse
 
 from backend.blocks import get_blocks
 from backend.data.block import BlockOutput, CompletedBlockOutput
@@ -190,7 +191,7 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
         posthog_client.restore_attribution(attribution)
         block = get_blocks()[block_id]()
         outputs = await _collect(block.execute(input_data, **execute_kwargs))
-        body = _OUTPUTS.dump_json(outputs, by_alias=True)
+        body = encode_outputs(outputs)
     except Exception as error:
         try:
             if _ran_out_of_memory(error):
@@ -229,6 +230,13 @@ def _ran_out_of_memory(error: Exception) -> bool:
         seen.add(id(link))
         link = link.__cause__ or link.__context__
     return False
+
+
+def encode_outputs(outputs: CompletedBlockOutput) -> bytes:
+    """*outputs* as the route's ``JSONResponse`` sends them, so the server passes
+    the bytes on without parsing them on its event loop."""
+    content = _OUTPUTS.dump_python(outputs, mode="json", by_alias=True)
+    return bytes(JSONResponse(content).body)
 
 
 async def _collect(outputs: BlockOutput) -> CompletedBlockOutput:

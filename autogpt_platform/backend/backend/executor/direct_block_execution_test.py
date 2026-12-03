@@ -4,11 +4,13 @@ running at its deadline and kills it if it outlasts the cancel."""
 import asyncio
 import errno
 import gc
+import json
 import os
 import signal
 import sys
 import time
 from pathlib import Path
+from typing import Awaitable
 
 import pytest
 
@@ -115,6 +117,15 @@ class _StartsAHelper(_Block):
         yield "never", None
 
 
+class _ListsItems(_Block):
+    """Many small objects, which take long to decode."""
+
+    id = name = "lists-items"
+
+    async def execute(self, input_data, **kwargs):
+        yield "items", [{"n": n, "v": "value"} for n in range(input_data["items"])]
+
+
 class _ReportsItsAttribution(_Block):
     id = name = "reports-its-attribution"
 
@@ -142,6 +153,7 @@ _BLOCKS = {
         _StartsAHelper,
         _ReportsItsOOMScore,
         _ReportsItsAttribution,
+        _ListsItems,
     )
 }
 
@@ -165,6 +177,11 @@ def run_parent_with_late_alarms(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def run_parent_with_room_for_large_answers(monkeypatch: pytest.MonkeyPatch):
+    yield from _run_parent(monkeypatch, 512 * 2**20, 32 * 2**20)
+
+
+@pytest.fixture
 def run_parent_whose_first_fork_fails(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(direct_block_run_parent, "os", _ForksAfterOneFailure())
     yield from _run_parent(monkeypatch)
@@ -176,14 +193,20 @@ def run_parent_whose_runs_flush_slowly(monkeypatch: pytest.MonkeyPatch):
     yield from _run_parent(monkeypatch)
 
 
-def _run_parent(monkeypatch: pytest.MonkeyPatch):
+def _run_parent(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_limit: int = 64 * 2**20,
+    max_output_size: int = 2**20,
+):
     # Set before the fork: the run parent and its children see the process as it is now.
     monkeypatch.setattr(direct_block_run_parent, "get_blocks", lambda: _BLOCKS)
     monkeypatch.setattr(
-        direct_block_run_parent, "DIRECT_BLOCK_EXECUTION_MEMORY_LIMIT", 64 * 2**20
+        direct_block_run_parent, "DIRECT_BLOCK_EXECUTION_MEMORY_LIMIT", memory_limit
     )
     monkeypatch.setattr(
-        direct_block_run_parent, "DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE", 2**20
+        direct_block_run_parent,
+        "DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE",
+        max_output_size,
     )
     start_run_parent()
     yield direct_block_execution._run_parent
@@ -197,7 +220,7 @@ def _context() -> ExecutionContext:
 
 @pytest.mark.asyncio
 async def test_a_run_happens_in_a_process_of_its_own(run_parent):
-    outputs = await run_block_in_child(
+    outputs = await _outputs_of(
         _ReportsItsProcess(), {"n": 1}, execution_context=_context()
     )
 
@@ -226,9 +249,7 @@ async def test_a_run_returns_only_once_its_process_has_exited(
         direct_block_execution, "DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS", 10
     )
 
-    outputs = await run_block_in_child(
-        _ReportsItsProcess(), {}, execution_context=_context()
-    )
+    outputs = await _outputs_of(_ReportsItsProcess(), {}, execution_context=_context())
 
     (pid,) = outputs["pid"]
     assert await _exits(pid, within=1)
@@ -239,12 +260,29 @@ async def test_a_run_is_attributed_to_the_request_that_started_it(run_parent):
     impersonated = posthog_client.set_impersonated(True)
     session = posthog_client.set_session_id(_POSTHOG_SESSION)
     try:
-        outputs = await run_block_in_child(_ReportsItsAttribution(), {})
+        outputs = await _outputs_of(_ReportsItsAttribution(), {})
     finally:
         posthog_client.reset_session_id(session)
         posthog_client.reset_impersonated(impersonated)
 
     assert outputs["attribution"] == [[True, _POSTHOG_SESSION]]
+
+
+@pytest.mark.asyncio
+async def test_a_large_answer_reaches_the_caller_without_stalling_its_loop(
+    run_parent_with_room_for_large_answers,
+):
+    stalls = []
+    for _ in range(3):  # One quiet run is enough; a paused runner rarely pauses thrice.
+        answer, stall = await _longest_stall_during(
+            run_block_in_child(_ListsItems(), {"items": 500_000})
+        )
+        stalls.append(stall)
+    started = time.monotonic()
+    json.loads(answer)
+    decoding = time.monotonic() - started
+
+    assert min(stalls) < decoding / 2
 
 
 @pytest.mark.asyncio
@@ -254,7 +292,7 @@ async def test_a_run_that_cannot_be_forked_fails_and_the_next_one_runs(
     with pytest.raises(RuntimeError, match="ended unexpectedly"):
         await run_block_in_child(_ReportsItsProcess(), {}, execution_context=_context())
 
-    outputs = await run_block_in_child(
+    outputs = await _outputs_of(
         _ReportsItsProcess(), {"n": 2}, execution_context=_context()
     )
 
@@ -277,10 +315,13 @@ async def test_a_block_computing_past_its_budget_is_killed(
     beats = tmp_path / "beats"
 
     with claim_direct_block_execution_slot("user-a"):
+        run = asyncio.create_task(
+            run_block_in_child(_Computes(), {"beats": str(beats)})
+        )
+        await _started(beats, run)
         with pytest.raises(DirectBlockExecutionTimeoutError, match="2 seconds"):
-            await run_block_in_child(_Computes(), {"beats": str(beats)})
+            await asyncio.wait_for(run, 60)
 
-    assert beats.stat().st_size > 0
     stopped_at = beats.stat().st_size
     await asyncio.sleep(0.5)
     assert beats.stat().st_size == stopped_at
@@ -294,13 +335,16 @@ async def test_a_run_past_its_deadline_ends_the_helpers_it_started(
 ):
     monkeypatch.setattr(Block, "direct_run_timeout_seconds", 2)
     pid_file = tmp_path / "helper.pid"
-
-    with pytest.raises(DirectBlockExecutionTimeoutError):
-        await run_block_in_child(_StartsAHelper(), {"pid_file": str(pid_file)})
+    run = asyncio.create_task(
+        run_block_in_child(_StartsAHelper(), {"pid_file": str(pid_file)})
+    )
+    await _started(pid_file, run)
 
     helper = int(pid_file.read_text())
     try:
-        assert not _running(helper)
+        with pytest.raises(DirectBlockExecutionTimeoutError):
+            await asyncio.wait_for(run, 60)
+        assert await _exits(helper, within=10)
     finally:
         if _running(helper):
             os.kill(helper, signal.SIGKILL)
@@ -332,7 +376,7 @@ async def test_a_run_outliving_its_run_parent_ends_at_its_own_alarm(
 @pytest.mark.skipif(sys.platform != "linux", reason="oom_score_adj is Linux-only")
 @pytest.mark.asyncio
 async def test_under_memory_pressure_the_kernel_kills_a_run_first(run_parent):
-    outputs = await run_block_in_child(_ReportsItsOOMScore(), {})
+    outputs = await _outputs_of(_ReportsItsOOMScore(), {})
 
     assert outputs["oom_score_adj"] == [1000]
 
@@ -371,7 +415,7 @@ async def test_a_run_past_its_memory_limit_is_refused(run_parent):
     with pytest.raises(BlockExecutionError, match="more than 64 MB of memory"):
         await run_block_in_child(_Allocates(), {"bytes": 256 * 2**20})
 
-    assert await run_block_in_child(_Allocates(), {"bytes": 2**20}) == {"size": [2**20]}
+    assert await _outputs_of(_Allocates(), {"bytes": 2**20}) == {"size": [2**20]}
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the memory limit is Linux-only")
@@ -432,6 +476,32 @@ def test_the_server_runs_a_limited_number_of_runs(
     claim_direct_block_execution_slot("user-c").release()
 
 
+async def _outputs_of(block: _Block, input_data: dict, **kwargs) -> dict:
+    return json.loads(await run_block_in_child(block, input_data, **kwargs))
+
+
+async def _longest_stall_during(work: Awaitable[bytes]) -> tuple[bytes, float]:
+    """What *work* returns, and the longest the loop went without running a task
+    while it ran."""
+    longest, last = 0.0, time.monotonic()
+
+    async def beat() -> None:
+        nonlocal longest, last
+        while True:
+            await asyncio.sleep(0.001)
+            now = time.monotonic()
+            longest, last = max(longest, now - last), now
+
+    beating = asyncio.create_task(beat())
+    try:
+        result = await work
+    finally:
+        beating.cancel()
+        await asyncio.gather(beating, return_exceptions=True)
+    # A stall that ends the work ends before the beat can measure it.
+    return result, max(longest, time.monotonic() - last)
+
+
 def _running(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
@@ -474,12 +544,12 @@ class _ForksAfterOneFailure:
         return os.fork()
 
 
-async def _started(beats: Path, run: asyncio.Task) -> None:
-    """Wait until the block has written its first beat, failing if the run ends
+async def _started(written: Path, run: asyncio.Task) -> None:
+    """Wait until the block has written to *written*, failing if the run ends
     first or the block never starts."""
     try:
         async with asyncio.timeout(30):
-            while not beats.exists():
+            while not written.exists() or not written.stat().st_size:
                 if run.done():
                     run.result()
                     raise AssertionError("The run ended before its block started")

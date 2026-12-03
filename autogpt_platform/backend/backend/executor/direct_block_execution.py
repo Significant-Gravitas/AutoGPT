@@ -27,7 +27,7 @@ import time
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-from backend.data.block import BlockInput, CompletedBlockOutput
+from backend.data.block import BlockInput
 from backend.executor import direct_block_run_parent
 from backend.executor.direct_block_run_parent import (
     DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE,
@@ -137,9 +137,9 @@ def claim_direct_block_execution_slot(user_id: str) -> DirectBlockExecutionSlot:
 
 async def run_block_in_child(
     block: "AnyBlockSchema", input_data: BlockInput, **execute_kwargs: Any
-) -> CompletedBlockOutput:
+) -> bytes:
     """Run ``block.execute(input_data, **execute_kwargs)`` in a child process
-    and collect its outputs.
+    and return its outputs as the JSON body of the route's response.
 
     Raises:
         DirectBlockExecutionTimeoutError: The block ran past its
@@ -211,7 +211,7 @@ class _RunParent:
         input_data: BlockInput,
         execute_kwargs: dict[str, Any],
         timeout: float,
-    ) -> CompletedBlockOutput:
+    ) -> bytes:
         # A forked process starts with none of this request's context variables.
         attribution = posthog_client.current_attribution()
         request = pickle.dumps(
@@ -237,9 +237,9 @@ class _RunParent:
             await _wait_for_exit(reader)
         finally:
             writer.close()
-        answer = json.loads(body)
         if kind == OUTPUTS:
-            return answer
+            return body
+        answer = json.loads(body)
         error = BlockExecutionError if answer["value_error"] else BlockUnknownError
         raise error(message=answer["message"], block_name=block.name, block_id=block.id)
 
