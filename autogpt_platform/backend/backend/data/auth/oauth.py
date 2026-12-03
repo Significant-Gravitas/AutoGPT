@@ -487,11 +487,31 @@ def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
 
     if parsed.fragment or parsed.username is not None or parsed.password is not None:
         return False
+    if host is not None and not is_canonical_host(host):
+        return False
     if parsed.scheme == "https":
         return bool(host)
     if parsed.scheme == "http":
         return bool(host) and is_loopback_host(host)
     return _is_app_scheme(parsed.scheme) and bool(parsed.netloc or parsed.path)
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_CANONICAL_HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}")
+
+
+def is_canonical_host(host: str) -> bool:
+    """A host spelled the one way a browser reaches it: lowercase ASCII labels
+    (an international name in its xn-- form), or an IP address. Other
+    spellings of the same host, percent-encoded, in Unicode or with a trailing
+    dot, would slip past checks that compare host names."""
+    if _CANONICAL_HOST.fullmatch(host):
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 def is_loopback_host(host: str) -> bool:
