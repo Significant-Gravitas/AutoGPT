@@ -172,6 +172,26 @@ def test_a_blocked_host_and_its_subdomains_are_refused(
     assert registration_problem(allowed) is None
 
 
+def test_another_spelling_of_a_blocked_address_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A browser reaches 203.0.113.7 through each of these spellings too."""
+    monkeypatch.setattr(
+        oauth_registration.settings.config,
+        "oauth_blocked_client_hosts",
+        ["203.0.113.7"],
+    )
+
+    for uri in (
+        "https://203.0.113.7/callback",
+        "https://3405803783/callback",
+        "https://0xcb.0.113.7/callback",
+        "https://[::ffff:cb00:7107]/callback",
+    ):
+        problem = registration_problem(ClientRegistrationRequest(redirect_uris=[uri]))
+        assert problem is not None and problem.error == REDIRECT, uri
+
+
 def test_a_client_cannot_redirect_to_the_platforms_own_site(
     monkeypatch: pytest.MonkeyPatch,
 ):

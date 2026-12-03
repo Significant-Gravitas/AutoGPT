@@ -502,16 +502,21 @@ _CANONICAL_HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}")
 
 def is_canonical_host(host: str) -> bool:
     """A host spelled the one way a browser reaches it: lowercase ASCII labels
-    (an international name in its xn-- form), or an IP address. Other
-    spellings of the same host, percent-encoded, in Unicode or with a trailing
-    dot, would slip past checks that compare host names."""
-    if _CANONICAL_HOST.fullmatch(host):
-        return True
+    (an international name in its xn-- form), or an IP address as the browser
+    writes it. Other spellings of the same host, percent-encoded, in Unicode,
+    with a trailing dot, or an address such as 127.1 or 2130706433, would slip
+    past checks that compare host names."""
     try:
-        ipaddress.ip_address(host)
+        address = ipaddress.ip_address(host)
     except ValueError:
+        # The URL Standard reads a host whose last label is a number as IPv4.
+        if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1]):
+            return False
+        return bool(_CANONICAL_HOST.fullmatch(host))
+    # An IPv4 address mapped into IPv6 is that IPv4 address by another name.
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         return False
-    return True
+    return str(address) == host
 
 
 def is_loopback_host(host: str) -> bool:

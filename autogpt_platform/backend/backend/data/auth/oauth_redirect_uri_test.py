@@ -27,6 +27,8 @@ from backend.data.auth.oauth import (
         # An international name, in the form a browser reaches it by.
         "https://xn--bcher-kva.example/callback",
         "https://AGENTS.example/callback",
+        "https://1.agents.example/callback",
+        "https://203.0.113.7/callback",
     ],
 )
 def test_a_redirect_uri_an_app_can_receive_is_safe(uri: str):
@@ -41,11 +43,19 @@ def test_a_redirect_uri_an_app_can_receive_is_safe(uri: str):
         "https://ｅvil.example/callback",
         "https://evil..example/callback",
         "https://evil_app.example/callback",
+        # 203.0.113.7, written as the browser would read it but not write it.
+        "https://3405803783/callback",
+        "https://203.0.28935/callback",
+        "https://0xcb.0.113.7/callback",
+        "https://203.000.113.007/callback",
+        "https://[0:0:0:0:0:0:0:1]:9000/callback",
+        "https://[::ffff:cb00:7107]/callback",
     ],
 )
 def test_another_spelling_of_a_host_is_refused(uri: str):
-    """The browser reaches evil.example through each of these, so a check on
-    the host's name, such as the blocklist, would miss them."""
+    """The browser reaches the same host through each of these as through its
+    one canonical spelling, so a check on the host's name, such as the
+    blocklist, would miss them."""
     assert not is_safe_oauth_redirect_uri(uri)
 
 
