@@ -695,8 +695,11 @@ three things changed:
       those stragglers; if you stopped the stack to upgrade, skip it.
 
       Set `SUPABASE_AUTH_CUTOVER_AT` to when the frontend switched to Better
-      Auth. Use an ISO timestamp with a time zone. Without a valid timestamp,
-      the sweep copies user records and OAuth identities, and skips passwords.
+      Auth. Use an ISO timestamp with a time zone. Verify that the earlier
+      bulk migration ran with the Postgres session set to UTC. Its stored
+      credential timestamps carry no time zone. If you cannot verify UTC,
+      leave the cutover variable unset. Without a valid cutover timestamp,
+      the sweep copies user records and OAuth identities and skips passwords.
       If it reports credentials that need review, check the GoTrue auth audit
       logs privately before resetting those passwords in Better Auth.
 

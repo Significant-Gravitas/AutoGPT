@@ -29,8 +29,10 @@
  * passwords are only copied from GoTrue rows last changed at or before it,
  * and a password reset in GoTrue before the cutover also reaches Better Auth.
  * Confirmed late password changes require a Better Auth reset. Ambiguous
- * cases stay in place for operator review. Without it, or if it does not parse, no
- * passwords are copied or synced; identities and OAuth accounts still are.
+ * cases stay in place for operator review. A missing or invalid cutover
+ * timestamp skips password reconciliation. Identity and OAuth copy still runs.
+ * Password reconciliation assumes the bulk migration ran in a UTC Postgres
+ * session, since its credential timestamps are stored without a time zone.
  *
  * Idempotent: every insert is guarded (ON CONFLICT DO NOTHING / NOT EXISTS)
  * and a synced password matches GoTrue on the next run, so the script is
@@ -134,6 +136,7 @@ async function main() {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
+        await client.query("SET LOCAL TIME ZONE 'UTC'");
 
         // 1) auth.users -> platform."UserAuthIdentity". Skip deleted users and rows
         //    without an email. The NOT EXISTS email guard skips users whose
