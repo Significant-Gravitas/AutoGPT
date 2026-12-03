@@ -81,6 +81,9 @@ top-level test files and directories. All shards explicitly load the backend's
 pytest configuration. Backend shards use real PostgreSQL, RabbitMQ, and Redis,
 with an isolated database, virtual host, and Redis cluster for each shard.
 Each shard pays its own service-startup cost, so adding shards also multiplies setup work.
+The source checks in `backend/util/architecture*_test.py` run in no shard: they
+read the code and start nothing, so one `test (static)` job runs them once, on
+one Python version, with no services and no coverage.
 
 ### Caching
 
