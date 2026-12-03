@@ -4,6 +4,7 @@ import * as Crypto from "expo-crypto";
 import * as WebBrowser from "expo-web-browser";
 import { Platform } from "react-native";
 
+import { requestWithin } from "@/lib/deadline";
 import {
   GOOGLE_IOS_CLIENT_ID,
   GOOGLE_WEB_CLIENT_ID,
@@ -30,6 +31,10 @@ import {
 export type SocialSignInResult = SignInFailure | null | "cancelled";
 
 const PROVIDER_ERROR: SignInFailure = { status: 0, code: PROVIDER_ERROR_CODE };
+
+// Past this the swap is dropped, so a stalled answer can't hold the login
+// screen.
+const MICROSOFT_TOKEN_TIMEOUT_MS = 15_000;
 
 // Expo Go has no Google module, and Apple issues its tokens to Expo Go
 // rather than to this app, so the server would refuse them.
@@ -168,17 +173,20 @@ export async function signInWithMicrosoft(): Promise<SocialSignInResult> {
 
 async function swapMicrosoftCode(code: string, codeVerifier: string) {
   try {
-    const response = await fetch(MICROSOFT_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: microsoftTokenRequest({
-        clientID: MICROSOFT_CLIENT_ID,
-        code,
-        codeVerifier,
-      }),
+    return await requestWithin(MICROSOFT_TOKEN_TIMEOUT_MS, async (signal) => {
+      const response = await fetch(MICROSOFT_TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: microsoftTokenRequest({
+          clientID: MICROSOFT_CLIENT_ID,
+          code,
+          codeVerifier,
+        }),
+        signal,
+      });
+      if (!response.ok) return null;
+      return readIDToken(await response.json());
     });
-    if (!response.ok) return null;
-    return readIDToken(await response.json());
   } catch {
     return null;
   }
