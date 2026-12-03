@@ -1,7 +1,16 @@
+---
+description: Find semantically related keywords with the DataForSEO Labs API.
+layout:
+  description:
+    visible: false
+---
+
 # Dataforseo Related Keywords
 <!-- MANUAL: file_description -->
 Blocks for finding semantically related keywords using the DataForSEO Labs API.
 <!-- END MANUAL -->
+
+[DataForSEO on AutoGPT](https://agpt.co/integrations/dataforseo/)
 
 ## Data For Seo Related Keywords
 

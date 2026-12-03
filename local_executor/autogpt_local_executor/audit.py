@@ -1204,8 +1204,8 @@ def _store_fallback_key(path: Path, blob: bytes) -> None:
 
 def _fallback_path() -> Path:
     # The folder that is set is used as it is. The home folder is looked up
-    # only where none is set: for an account that has none, the look-up
-    # raises, and it used to do so before the setting was read.
+    # only where none is set: the look-up raises for an account that has
+    # none, and such an account can still be given a folder by the setting.
     base = os.environ.get("AUTOGPT_SHIM_FALLBACK_DIR")
     if base is None:
         base = str(Path.home() / ".autogpt-local-executor")
