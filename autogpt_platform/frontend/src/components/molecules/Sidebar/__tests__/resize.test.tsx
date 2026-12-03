@@ -167,6 +167,17 @@ describe("a resizable sidebar", () => {
     expect(sidebarWidth()).toContain("240px");
   });
 
+  it("stays collapsed when a drag out of the rail is cancelled", () => {
+    load({ defaultOpen: false });
+
+    dragTo(48, 240);
+    expect(sidebarState()).toBe("expanded");
+    fireEvent.pointerCancel(handle(), { pointerId: 1 });
+
+    expect(sidebarState()).toBe("collapsed");
+    expect(widthCookie()).toBeUndefined();
+  });
+
   it("never goes wider than the widest width", () => {
     load();
 

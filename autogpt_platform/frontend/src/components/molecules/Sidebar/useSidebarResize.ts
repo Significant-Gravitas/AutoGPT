@@ -16,6 +16,8 @@ const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 const DRAG_SLOP = 3;
 
 interface Drag {
+  // The pointer that started it; other pointers on the handle are ignored.
+  pointerId: number;
   startX: number;
   // Where the pointer took hold, measured from the sidebar's own edge.
   grabOffset: number;
@@ -40,7 +42,7 @@ export interface SidebarResizeContextValue {
   onPointerDown: (event: React.PointerEvent<HTMLElement>) => void;
   onPointerMove: (event: React.PointerEvent<HTMLElement>) => void;
   onPointerUp: (event: React.PointerEvent<HTMLElement>) => void;
-  onPointerCancel: () => void;
+  onPointerCancel: (event: React.PointerEvent<HTMLElement>) => void;
   resizeBy: (delta: number) => void;
 }
 
@@ -82,18 +84,29 @@ export function useSidebarResize({
     persistWidth(rounded);
   }
 
+  // The sidebar's width on screen now, which mid-glide is not the width it
+  // is heading for.
+  function getRenderedWidth() {
+    const panel = wrapperRef.current?.querySelector<HTMLElement>(
+      "[data-sidebar=sidebar]",
+    )?.parentElement;
+    const rendered = panel?.getBoundingClientRect().width;
+    return rendered ? rendered : undefined;
+  }
+
   function onPointerDown(event: React.PointerEvent<HTMLElement>) {
-    if (event.button !== 0 || !wrapperRef.current) return;
+    if (event.button !== 0 || !wrapperRef.current || drag.current) return;
     const current = readResizeLimits(wrapperRef.current) ?? limits;
     if (!current) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
-    const shown = open
+    const settled = open
       ? clamp(width ?? current.base, current.min, current.max)
       : current.rail;
     drag.current = {
+      pointerId: event.pointerId,
       startX: event.clientX,
-      grabOffset: event.clientX - shown,
+      grabOffset: event.clientX - (getRenderedWidth() ?? settled),
       limits: current,
       moved: false,
       width: undefined,
@@ -102,7 +115,7 @@ export function useSidebarResize({
 
   function onPointerMove(event: React.PointerEvent<HTMLElement>) {
     const current = drag.current;
-    if (!current) return;
+    if (!current || event.pointerId !== current.pointerId) return;
     if (
       !current.moved &&
       Math.abs(event.clientX - current.startX) < DRAG_SLOP
@@ -115,15 +128,16 @@ export function useSidebarResize({
       current.limits.rail,
       current.limits.max,
     );
-    if (!open && next >= current.limits.min) setOpen(true);
     current.width = next;
     setDragWidth(next);
   }
 
+  // The open state, and its cookie, change only here: a drag that is
+  // cancelled leaves the sidebar as it was.
   function onPointerUp(event: React.PointerEvent<HTMLElement>) {
     const current = drag.current;
+    if (!current || event.pointerId !== current.pointerId) return;
     drag.current = null;
-    if (!current) return;
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     setDragWidth(null);
     if (!current.moved) {
@@ -135,26 +149,31 @@ export function useSidebarResize({
       if (open) setOpen(false);
       return;
     }
+    if (!open) setOpen(true);
     commitWidth(current.width);
   }
 
-  function onPointerCancel() {
+  function onPointerCancel(event: React.PointerEvent<HTMLElement>) {
+    if (event.pointerId !== drag.current?.pointerId) return;
     drag.current = null;
     setDragWidth(null);
   }
 
   function resizeBy(delta: number) {
-    if (!limits) return;
+    const current =
+      (wrapperRef.current && readResizeLimits(wrapperRef.current)) ?? limits;
+    if (!current) return;
+    if (current !== limits) setLimits(current);
     if (!open) {
       if (delta > 0) setOpen(true);
       return;
     }
-    const next = clamp(width ?? limits.base, limits.min, limits.max) + delta;
-    if (next < limits.min) {
+    const next = clamp(width ?? current.base, current.min, current.max) + delta;
+    if (next < current.min) {
       setOpen(false);
       return;
     }
-    commitWidth(Math.min(next, limits.max));
+    commitWidth(Math.min(next, current.max));
   }
 
   const isResizing = dragWidth !== null;
@@ -163,6 +182,8 @@ export function useSidebarResize({
   // dragged width, so letting go changes nothing but the width.
   const isNarrow =
     dragWidth !== null && !!activeLimits && dragWidth < activeLimits.min;
+  // While dragging, the layout follows the dragged width, not `open`.
+  const isShownOpen = dragWidth !== null ? !isNarrow : open;
 
   function getWidthStyle() {
     if (dragWidth !== null) return `${dragWidth}px`;
@@ -171,18 +192,22 @@ export function useSidebarResize({
   }
 
   function getValueNow() {
-    if (!limits) return undefined;
-    if (dragWidth !== null) return Math.round(dragWidth);
-    if (!open) return limits.rail;
-    return Math.round(clamp(width ?? limits.base, limits.min, limits.max));
+    if (!activeLimits) return undefined;
+    if (dragWidth !== null) return dragWidth;
+    if (!open) return activeLimits.rail;
+    return clamp(
+      width ?? activeLimits.base,
+      activeLimits.min,
+      activeLimits.max,
+    );
   }
 
   const context: SidebarResizeContextValue | null = enabled
     ? {
         isResizing,
         valueNow: getValueNow(),
-        valueMin: limits?.rail,
-        valueMax: limits?.max,
+        valueMin: activeLimits?.rail,
+        valueMax: activeLimits?.max,
         onPointerDown,
         onPointerMove,
         onPointerUp,
@@ -195,7 +220,7 @@ export function useSidebarResize({
     wrapperRef,
     context,
     isResizing,
-    isNarrow,
+    isShownOpen,
     railWidthStyle: isNarrow ? `${dragWidth}px` : undefined,
     widthStyle: enabled ? getWidthStyle() : undefined,
     labelOpacity:
