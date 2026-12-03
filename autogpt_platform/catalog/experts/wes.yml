@@ -69,7 +69,7 @@ routines:
   crons:
   - H 9 1 * *
   asks:
-  - Should I prepare a monthly update preview for each of your sites for you to approve?
+  - Should I prepare a monthly update preview for each of your sites?
   - What time should this land, and in which timezone?
   session_mode: FRESH
 skills:
