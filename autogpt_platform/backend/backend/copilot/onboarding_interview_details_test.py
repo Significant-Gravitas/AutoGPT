@@ -81,13 +81,17 @@ def test_no_quote_from_an_answer_is_kept_in_the_details():
 
 def test_customers_are_read_apart_from_the_people_they_work_with():
     details = parse_details(
-        _answer(team=" two  bakers ", customers="  wholesale\n cafes "), lines=[]
+        _answer(
+            team=_said("me and two bakers", " two  bakers "),
+            customers=_said("we sell to wholesale cafes", "  wholesale\n cafes "),
+        ),
+        lines=[("user", "It's me and two bakers, and we sell to wholesale cafes")],
     )
 
     assert details is not None
     assert details.team == "two bakers"
     assert details.customers == "wholesale cafes"
-    assert SCHEMA["properties"]["customers"] == {"type": "string"}
+    assert SCHEMA["properties"]["customers"] == SCHEMA["properties"]["team"]
 
 
 def test_details_stored_without_customers_still_read():
@@ -261,7 +265,9 @@ def test_details_read_as_rows_join_as_the_card_joins_them():
 
 @pytest.mark.asyncio
 async def test_a_read_sends_the_rows_it_starts_from():
-    client = _client(_answer(role="Leads product at Acme"))
+    client = _client(
+        _answer(role=_said("I lead product at Acme", "Leads product at Acme"))
+    )
 
     await extract_details(
         client, model="m", lines=LINES, rows=ProfileRows(work="Leads product")
@@ -271,14 +277,16 @@ async def test_a_read_sends_the_rows_it_starts_from():
     assert contents == prompt_of(LINES, ProfileRows(work="Leads product"))
 
 
-def test_the_schema_asks_for_the_users_words_before_each_list_item():
-    for field in ("time_sinks", "tools"):
-        items = SCHEMA["properties"][field]["items"]
-        assert items["type"] == "object"
-        assert list(items["properties"]) == ["said", "item"]
-        assert items["properties"]["said"] == {"type": "string"}
-        assert items["properties"]["item"] == {"type": "string"}
-        assert items["required"] == ["said", "item"]
+def test_the_schema_asks_for_the_users_words_before_each_row_and_list_item():
+    properties = SCHEMA["properties"]
+    entries = [properties[field] for field in ("role", "team", "customers")]
+    entries += [properties[field]["items"] for field in ("time_sinks", "tools")]
+    for entry in entries:
+        assert entry["type"] == "object"
+        assert list(entry["properties"]) == ["said", "item"]
+        assert entry["properties"]["said"] == {"type": "string"}
+        assert entry["properties"]["item"] == {"type": "string"}
+        assert entry["required"] == ["said", "item"]
 
 
 def test_the_prompt_carries_the_rules_that_keep_otto_out_of_the_rows():
@@ -292,9 +300,10 @@ def test_the_prompt_carries_the_rules_that_keep_otto_out_of_the_rows():
     assert "Something they said is quick, easy or already handled is not one" in (
         prompt
     )
-    assert '"said" is the USER\'s own words the item rests on' in prompt
+    assert 'Each of "role", "team" and "customers", and each item of' in prompt
+    assert '"said" is the USER\'s own words it rests on' in prompt
     assert "copied exactly from one USER line" in prompt
-    assert "Leave out an item with no USER words to rest on" in prompt
+    assert "Leave out any that has no USER words to rest on" in prompt
     assert prompt.rstrip().endswith("Only USER lines count as what the USER said.")
     assert prompt.index("CONVERSATION:") < prompt.index("Only USER lines count")
 
@@ -303,8 +312,8 @@ def test_the_rows_block_says_a_kept_item_needs_no_user_words():
     prompt = prompt_of(LINES, ProfileRows(time="Quoting jobs"))
 
     rule = (
-        "An item kept from a row as it stands needs no USER words: "
-        'give the item again as its "said".'
+        "A row or an item kept as it stands needs no USER words: "
+        'give it again as its "said".'
     )
     assert rule in EARLIER_ROWS
     assert rule in prompt
@@ -502,6 +511,81 @@ def test_a_new_item_beside_a_standing_row_still_needs_user_words():
         _said("Answering calls", "Answering calls"),
         rows=rows,
     ) == ["Quoting jobs"]
+
+
+CUSTOMERS = [
+    ("user", "I run a garden centre on the edge of town."),
+    ("otto", "Who buys from you, mostly local gardeners, or landscapers too?"),
+]
+
+
+def _rows(lines, rows=None, **fields) -> InterviewDetails:
+    details = parse_details(_answer(**fields), lines=lines, rows=rows)
+    assert details is not None
+    return details
+
+
+def test_a_row_resting_only_on_otto_s_question_is_dropped():
+    details = _rows(
+        CUSTOMERS,
+        role=_said("I run a garden centre", "Runs a garden centre"),
+        customers=_said("mostly local gardeners", "Local gardeners"),
+        team=_said("just the owner", "Works alone"),
+    )
+
+    assert details.role == "Runs a garden centre"
+    assert details.customers is None
+    assert details.team is None
+
+
+def test_a_row_the_user_then_speaks_to_is_kept():
+    lines = [*CUSTOMERS, ("user", "Landscapers mostly. And yes, it's just me.")]
+
+    details = _rows(
+        lines,
+        customers=_said("Landscapers mostly", "Landscapers"),
+        team=_said("it's just me", "Works alone"),
+    )
+
+    assert details.customers == "Landscapers"
+    assert details.team == "Works alone"
+
+
+def test_a_standing_row_is_kept_without_user_words_and_when_reworded():
+    rows = ProfileRows(
+        work="Runs a garden centre", customers="Landscapers", team="Two part-timers"
+    )
+
+    details = _rows(
+        [],
+        rows,
+        role=_said("Runs a garden centre", "Runs a garden centre"),
+        customers="Landscapers",
+        team=_said("Two part-timers", "Works with two part-timers"),
+    )
+
+    assert details.role == "Runs a garden centre"
+    assert details.customers == "Landscapers"
+    assert details.team == "Works with two part-timers"
+
+
+def test_a_plain_string_row_is_kept_only_from_the_standing_row():
+    details = _rows(CUSTOMERS, role="Runs a garden centre", customers="Gardeners")
+
+    assert details.role is None
+    assert details.customers is None
+
+
+def test_a_dropped_row_logs_its_field_and_none_of_the_words(caplog):
+    caplog.set_level(
+        logging.DEBUG, logger="backend.copilot.onboarding_interview_details"
+    )
+
+    _rows(CUSTOMERS, customers=_said("mostly local gardeners", "Local gardeners"))
+
+    assert "dropped a customers" in caplog.text
+    for words in ("gardeners", "Gardeners", "landscapers"):
+        assert words not in caplog.text
 
 
 def test_a_plain_string_item_is_kept_only_from_the_standing_row():
