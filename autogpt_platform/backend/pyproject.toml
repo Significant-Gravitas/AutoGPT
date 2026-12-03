@@ -188,6 +188,9 @@ omit = [
     "backend/api/features/onboarding_dump/brain_dump_eval.py",
     "backend/api/features/onboarding_dump/brain_dump_gate_eval.py",
     "backend/api/features/onboarding_dump/eval_corpus.py",
+    # Source checks: CI runs them in their own job without coverage, so the
+    # test shards would report every line of them as missed.
+    "backend/util/architecture*_test.py",
 ]
 
 [tool.pytest-watcher]
