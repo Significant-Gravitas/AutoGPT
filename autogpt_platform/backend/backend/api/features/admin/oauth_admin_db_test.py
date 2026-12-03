@@ -520,6 +520,13 @@ async def test_the_list_is_newest_first_and_paged(api: httpx.AsyncClient):
         ]
         for n in range(3)
     ]
+    # Their own creation times could fall in one millisecond, and a tie is
+    # ordered by ID.
+    start = datetime.now(UTC)
+    for n, app_id in enumerate(ids):
+        await OAuthApplication.prisma().update(
+            where={"id": app_id}, data={"createdAt": start + timedelta(seconds=n)}
+        )
 
     first = (
         await api.get("/admin/apps", params={"search": tag, "page_size": 2})
@@ -627,4 +634,14 @@ async def test_the_mcp_check_lists_an_app_only_while_a_client_can_sign_in_throug
     assert listing in (await check())["apps"]
 
     await change(scopes=scopes[:-1])
+    assert listing not in (await check())["apps"]
+
+    await change(scopes=scopes)
+    assert listing in (await check())["apps"]
+
+    # No route changes an app's grant types, but a row can lack one.
+    await OAuthApplication.prisma().update(
+        where={"id": created["id"]},
+        data={"grantTypes": {"set": ["authorization_code"]}},
+    )
     assert listing not in (await check())["apps"]
