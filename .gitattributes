@@ -19,3 +19,6 @@ autogpt_platform/db/*.sh text eol=lf
 # Served to people's computers and piped to `sh`, which reads a carriage
 # return as part of the command.
 autogpt_platform/frontend/public/local-pc/*.sh text eol=lf
+# Served at https://setup.agpt.co/install.ps1 from GitHub raw (LF); keep LF on
+# Windows checkouts so local hashes match the pinned digest in install.bat.
+autogpt_platform/installer/install.ps1 text eol=lf
