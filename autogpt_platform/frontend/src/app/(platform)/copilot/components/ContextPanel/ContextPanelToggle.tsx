@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
 import {
@@ -26,6 +27,8 @@ interface Props {
   /** A Local PC chat runs on the user's own computer and has no cloud
    *  computer to show. */
   hideComputer?: boolean;
+  /** A control that leads the row, such as the people in the chat. */
+  leading?: ReactNode;
 }
 
 // Sized and stroked like the sidebar's nav icons so the chat's top-right
@@ -44,6 +47,7 @@ export function ContextPanelToggle({
   expert = null,
   hideIntegrationsOnMobile = false,
   hideComputer = false,
+  leading = null,
 }: Props) {
   const { deliverables, documentCount: liveDocumentCount } =
     useSessionFiles(sessionId);
@@ -77,12 +81,14 @@ export function ContextPanelToggle({
     else openComputer();
   }
 
-  if (!showIntegrations && !showComputerToggle && !showFilesToggle) return null;
+  if (!leading && !showIntegrations && !showComputerToggle && !showFilesToggle)
+    return null;
 
   return (
     // The same translucent pill as the thread chip on the left (ThreadHeader),
     // level with it and as tall, so the two corners read as one header.
     <div className="mt-3 mr-4 flex shrink-0 items-center gap-1 rounded-pill border border-border-base/70 bg-surface/75 p-1.5 shadow-sm backdrop-blur-md max-lg:shadow-md">
+      {leading}
       {showIntegrations && expert && (
         <IntegrationsToggle
           expert={expert}

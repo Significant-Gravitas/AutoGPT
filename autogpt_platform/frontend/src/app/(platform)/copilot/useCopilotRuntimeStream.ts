@@ -163,9 +163,9 @@ export function useCopilotRuntimeStream({
         lastSubmittedKickoffExpertId: null,
         lastSubmittedKickoffAttemptToken: null,
       });
-    // The backend refuses a turn over our cap (429) or without a plan (402)
-    // before persisting its prompt: put the text back in an empty composer
-    // and drop the bubble.
+    // The backend refuses a turn over our cap (429), without a plan (402) or
+    // while another reply holds the chat (409) before persisting its prompt:
+    // put the text back in an empty composer and drop the bubble.
     function restoreUnsentSend() {
       if (!coord.lastSubmittedMessageText) return;
       if (kickoffExpertId) clearRecovery();
@@ -190,6 +190,8 @@ export function useCopilotRuntimeStream({
       },
       onReconnect: () => runtime?.ensureConnected(),
       onPaywall: restoreUnsentSend,
+      // A kickoff is no one's message to hand back; it keeps its old path.
+      onConflict: kickoffExpertId ? undefined : restoreUnsentSend,
       isUserStoppingRef,
     });
     if (!kickoffExpertId) return;

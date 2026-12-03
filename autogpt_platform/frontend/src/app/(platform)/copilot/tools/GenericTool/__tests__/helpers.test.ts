@@ -74,6 +74,28 @@ describe("formatToolName", () => {
     // "Running Agent".
     expect(formatToolName("run_agent")).toBe("Workflow");
   });
+
+  // The model-facing tools whose names say agent or graph; a shared chat's
+  // preview lists tools by these labels.
+  it.each([
+    "Agent",
+    "create_agent",
+    "customize_agent",
+    "edit_agent",
+    "enter_agent_building_mode",
+    "find_agent",
+    "find_library_agent",
+    "fix_agent_graph",
+    "get_agent_building_guide",
+    "list_agent_triggers",
+    "move_agents_to_folder",
+    "run_agent",
+    "setup_agent_webhook_trigger",
+    "validate_agent_graph",
+    "view_agent_output",
+  ])("never names %s an agent or a graph", (tool) => {
+    expect(formatToolName(tool)).not.toMatch(/agent|graph/i);
+  });
 });
 
 describe("getToolCategory", () => {

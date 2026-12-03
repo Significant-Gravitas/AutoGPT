@@ -27,6 +27,9 @@ export interface TurnStats {
    *  saved. A live turn's bubble is keyed by the turn instead, and a rating
    *  has to name the saved row. */
   savedMessageId?: string | null;
+  /** Who sent a saved user message; null on older rows, which the chat's
+   *  creator wrote. Absent on a message not read back from the server yet. */
+  authorUserId?: string | null;
 }
 
 export type TurnStatsMap = Map<string, TurnStats>;
@@ -41,6 +44,7 @@ interface SessionChatMessage {
   duration_ms: number | null;
   created_at: string | null;
   metadata: Record<string, unknown> | null;
+  author_user_id: string | null;
 }
 
 function coerceSessionChatMessages(
@@ -85,6 +89,8 @@ function coerceSessionChatMessages(
           msg.metadata && typeof msg.metadata === "object"
             ? (msg.metadata as Record<string, unknown>)
             : null,
+        author_user_id:
+          typeof msg.author_user_id === "string" ? msg.author_user_id : null,
       };
     })
     .filter((m): m is SessionChatMessage => m !== null);
@@ -537,6 +543,7 @@ export function convertChatSessionMessagesToUiMessages(
       // (ChatMessagesContainer's) concern.
       patch.rawMessageId = msg.id;
       patch.isLatestUserMessage = idx === latestUserMessageIndex;
+      patch.authorUserId = msg.author_user_id;
     }
     if (Object.keys(patch).length > 0) patchStats(msgId, patch);
   });
@@ -879,6 +886,7 @@ function sessionRowOf(row: LogRow): SessionChatMessage {
     duration_ms: null,
     created_at: null,
     metadata: row.metadata,
+    author_user_id: null,
   };
 }
 

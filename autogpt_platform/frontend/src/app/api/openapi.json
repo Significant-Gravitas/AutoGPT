@@ -7860,6 +7860,190 @@
         }
       }
     },
+    "/api/chat/sessions/{session_id}/participants": {
+      "get": {
+        "tags": [
+          "v2",
+          "chat",
+          "participants",
+          "chat",
+          "participants"
+        ],
+        "summary": "List Participants",
+        "description": "Who is in the chat.",
+        "operationId": "getV2ListParticipants",
+        "security": [
+          {
+            "HTTPBearerJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatParticipantsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "v2",
+          "chat",
+          "participants",
+          "chat",
+          "participants"
+        ],
+        "summary": "Add Participants",
+        "description": "Add people to a multiplayer chat, or to a new chat with nothing in it\nyet. A private chat that has messages is shared as a copy instead\n(``POST .../shared-copies``), so its history goes only as far as its\ncreator chooses.",
+        "operationId": "postV2AddParticipants",
+        "security": [
+          {
+            "HTTPBearerJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddChatParticipantsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatParticipantsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Chat not found"
+          },
+          "409": {
+            "description": "The chat is full, or is private with messages in it"
+          },
+          "422": {
+            "description": "The chat or these people can't be added to"
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/participants/{participant_user_id}": {
+      "delete": {
+        "tags": [
+          "v2",
+          "chat",
+          "participants",
+          "chat",
+          "participants"
+        ],
+        "summary": "Remove Participant",
+        "description": "Take someone out of the chat. Its creator may take out anyone else;\neveryone else may only take themselves out.",
+        "operationId": "deleteV2RemoveParticipant",
+        "security": [
+          {
+            "HTTPBearerJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "participant_user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Participant User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatParticipantsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Not in this chat"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/chat/sessions/{session_id}/pinned": {
       "patch": {
         "tags": [
@@ -8076,6 +8260,157 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatShareStateResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/shared-copies": {
+      "post": {
+        "tags": [
+          "v2",
+          "chat",
+          "participants",
+          "chat",
+          "participants"
+        ],
+        "summary": "Create Shared Copy",
+        "description": "Start a multiplayer chat with these people from this chat, carrying as\nmuch of its history as asked. This chat itself stays as it was.",
+        "operationId": "postV2CreateSharedCopy",
+        "security": [
+          {
+            "HTTPBearerJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SharedCopyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedCopyResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Chat not found"
+          },
+          "409": {
+            "description": "Too many people"
+          },
+          "422": {
+            "description": "These people or this history can't be shared"
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/shared-copies/preview": {
+      "get": {
+        "tags": [
+          "v2",
+          "chat",
+          "participants",
+          "chat",
+          "participants"
+        ],
+        "summary": "Preview Shared Copy",
+        "description": "What a shared copy of the chat would show the people added to it.",
+        "operationId": "getV2PreviewSharedCopy",
+        "security": [
+          {
+            "HTTPBearerJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "from_message",
+                "none"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "History"
+            }
+          },
+          {
+            "name": "from_sequence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From Sequence"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedCopyPreview"
                 }
               }
             }
@@ -30385,6 +30720,25 @@
         "title": "ActiveStreamInfo",
         "description": "Information about an active stream for reconnection."
       },
+      "AddChatParticipantsRequest": {
+        "properties": {
+          "user_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "User Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_ids"
+        ],
+        "title": "AddChatParticipantsRequest"
+      },
       "AddOrgCreditsRequest": {
         "properties": {
           "amount": {
@@ -33824,6 +34178,88 @@
           "values"
         ],
         "title": "ChartSeries"
+      },
+      "ChatParticipant": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "member"
+            ],
+            "title": "Role"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Joined At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "role",
+          "joined_at"
+        ],
+        "title": "ChatParticipant"
+      },
+      "ChatParticipantsResponse": {
+        "properties": {
+          "is_multiplayer": {
+            "type": "boolean",
+            "title": "Is Multiplayer"
+          },
+          "owner_user_id": {
+            "type": "string",
+            "title": "Owner User Id"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/components/schemas/ChatParticipant"
+            },
+            "type": "array",
+            "title": "Participants",
+            "description": "Everyone in the chat now, its creator first; empty while it is still only its creator's."
+          },
+          "max_participants": {
+            "type": "integer",
+            "title": "Max Participants",
+            "default": 20
+          }
+        },
+        "type": "object",
+        "required": [
+          "is_multiplayer",
+          "owner_user_id",
+          "participants"
+        ],
+        "title": "ChatParticipantsResponse"
       },
       "ChatRemovedDetail": {
         "properties": {
@@ -57603,6 +58039,11 @@
             ],
             "title": "Team Id"
           },
+          "is_multiplayer": {
+            "type": "boolean",
+            "title": "Is Multiplayer",
+            "default": false
+          },
           "background_outcome": {
             "anyOf": [
               {
@@ -57757,6 +58198,11 @@
           "is_pinned": {
             "type": "boolean",
             "title": "Is Pinned",
+            "default": false
+          },
+          "is_multiplayer": {
+            "type": "boolean",
+            "title": "Is Multiplayer",
             "default": false
           },
           "expert_id": {
@@ -58222,6 +58668,82 @@
         ],
         "title": "SharedChatSession",
         "description": "Public-safe projection of a chat session (header only)."
+      },
+      "SharedCopyPreview": {
+        "properties": {
+          "message_count": {
+            "type": "integer",
+            "title": "Message Count"
+          },
+          "tools_used": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Tools Used"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message_count",
+          "tools_used"
+        ],
+        "title": "SharedCopyPreview"
+      },
+      "SharedCopyRequest": {
+        "properties": {
+          "user_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "User Ids"
+          },
+          "history": {
+            "type": "string",
+            "enum": [
+              "all",
+              "from_message",
+              "none"
+            ],
+            "title": "History",
+            "default": "all"
+          },
+          "from_sequence": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Sequence",
+            "description": "The user message to start from."
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_ids"
+        ],
+        "title": "SharedCopyRequest"
+      },
+      "SharedCopyResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "title": "SharedCopyResponse"
       },
       "SharedExecutionResponse": {
         "properties": {

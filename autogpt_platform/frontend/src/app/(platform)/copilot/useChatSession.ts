@@ -652,6 +652,12 @@ export function useChatSession({
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
       : null;
 
+  // Several people talk in a multiplayer chat.
+  const sessionIsMultiplayer =
+    sessionQuery.data?.status === 200
+      ? !!sessionQuery.data.data.is_multiplayer
+      : false;
+
   return {
     sessionId,
     setSessionId,
@@ -691,6 +697,7 @@ export function useChatSession({
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    sessionIsMultiplayer,
   };
 }
 

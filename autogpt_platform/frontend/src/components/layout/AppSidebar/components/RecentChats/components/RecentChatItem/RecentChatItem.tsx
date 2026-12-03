@@ -26,6 +26,7 @@ import {
   PinIcon,
   PinOffIcon,
   Share03Icon,
+  UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { getHomeSessionHref } from "@/services/org-team/builder";
@@ -160,6 +161,14 @@ export const RecentChatItem = memo(function RecentChatItem({
             <ChatOriginIcon sourcePlatform={session.source_platform} />
           ) : null}
           <span className="truncate">{title}</span>
+          {session.is_multiplayer && (
+            <Icon
+              icon={UserMultipleIcon}
+              role="img"
+              aria-label="Shared with other people"
+              tone="muted"
+            />
+          )}
           <ChatLinkLoader />
         </Link>
       </SidebarMenuButton>
