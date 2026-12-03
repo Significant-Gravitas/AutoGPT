@@ -78,6 +78,31 @@ describe("SandboxedHtmlFrame", () => {
     expect(document).not.toContain(window.location.origin);
   });
 
+  it.each(["//cdn.example.com/assets/", "/assets/"])(
+    "resolves a relative artifact base (%s) without the page path",
+    async (href) => {
+      const frames = captureFrameDocuments();
+      render(
+        <SandboxedHtmlFrame
+          html={`<head><base href="${href}" target="_blank"></head><img src="photo.png">`}
+          title="Preview"
+        />,
+      );
+
+      const source = await frames.readFrame(
+        await screen.findByTitle("Preview"),
+      );
+      const parsed = new DOMParser().parseFromString(source, "text/html");
+      expect(parsed.querySelector("base[href]")?.getAttribute("href")).toBe(
+        new URL(href, window.location.origin).href,
+      );
+      expect(parsed.querySelector("base[target]")?.getAttribute("target")).toBe(
+        "_blank",
+      );
+      expect(source).not.toContain(SHARE_TOKEN);
+    },
+  );
+
   it("revokes the old blob URL when the HTML changes and on unmount", async () => {
     const frames = captureFrameDocuments();
 

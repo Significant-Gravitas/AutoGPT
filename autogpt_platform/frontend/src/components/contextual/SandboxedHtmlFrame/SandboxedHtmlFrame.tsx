@@ -6,6 +6,25 @@ import { wrapWithHeadInjection } from "@/lib/iframe-sandbox-csp";
 
 const NO_REFERRER_META = `<meta name="referrer" content="no-referrer">`;
 
+function safeBaseMarkup(html: string) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const href = template.content
+    .querySelector("base[href]")
+    ?.getAttribute("href")
+    ?.trim();
+  if (href && /^[a-z][a-z\d+.-]*:/i.test(href)) return "";
+
+  const root = `${window.location.origin}/`;
+  const base = document.createElement("base");
+  try {
+    base.href = new URL(href ?? "", root).href;
+  } catch {
+    base.href = root;
+  }
+  return base.outerHTML;
+}
+
 interface Props {
   html: string;
   title: string;
@@ -28,15 +47,11 @@ function BlobFrame({ html, title, className }: Props) {
   const [src, setSrc] = useState<string | null>(null);
 
   useMountEffect(() => {
-    const template = document.createElement("template");
-    template.innerHTML = html;
-    const fallbackBase = template.content.querySelector("base[href]")
-      ? ""
-      : `<base href="${window.location.origin}/">`;
     const url = URL.createObjectURL(
-      new Blob([wrapWithHeadInjection(html, NO_REFERRER_META + fallbackBase)], {
-        type: "text/html;charset=utf-8",
-      }),
+      new Blob(
+        [wrapWithHeadInjection(html, NO_REFERRER_META + safeBaseMarkup(html))],
+        { type: "text/html;charset=utf-8" },
+      ),
     );
     setSrc(url);
     return () => URL.revokeObjectURL(url);
