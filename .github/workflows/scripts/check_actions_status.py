@@ -74,17 +74,49 @@ def get_environment_variables() -> Tuple[str, str, str, str, str]:
         sys.exit(1)
 
 
+# A request that fails for a reason that passes on its own is tried again
+# after each of these delays, in seconds: a 5xx, a 429, or a connection that
+# fails, times out or drops while the answer is read. Any other 4xx means the
+# request itself is wrong, so it fails at once. The check polls for as long as
+# the slowest check runs, often over half an hour, so one such failure among
+# its hundred or more requests would otherwise fail a merge group whose checks
+# all passed, as a single 502 did on 2026-11-29.
+RETRY_DELAYS = (5, 10, 20, 40)
+
+TRANSIENT_ERRORS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+)
+
+
+def is_transient(error: requests.RequestException) -> bool:
+    if isinstance(error, TRANSIENT_ERRORS):
+        return True
+    response = error.response
+    return response is not None and (
+        response.status_code >= 500 or response.status_code == 429
+    )
+
+
 def make_api_request(url: str, headers: Dict[str, str]) -> Tuple[Dict, Optional[str]]:
     """Make an API request and return its JSON and next-page URL."""
-    try:
-        print("Making API request to:", url)
-        response = requests.get(url, headers=headers, timeout=10)
-        response.raise_for_status()
-        next_url = response.links.get("next", {}).get("url")
-        return response.json(), next_url
-    except requests.RequestException as e:
-        print(f"Error: API request failed. {e}")
-        sys.exit(1)
+    retries = iter(RETRY_DELAYS)
+    while True:
+        try:
+            print("Making API request to:", url)
+            response = requests.get(url, headers=headers, timeout=10)
+            response.raise_for_status()
+            next_url = response.links.get("next", {}).get("url")
+            return response.json(), next_url
+        except requests.RequestException as e:
+            delay = next(retries, None) if is_transient(e) else None
+            if delay is None:
+                print(f"Error: API request failed. {e}")
+                sys.exit(1)
+            print(f"API request failed ({e}). Trying again in {delay} seconds...")
+            time.sleep(delay)
 
 
 def get_paginated_items(url: str, headers: Dict[str, str], item_key: str) -> List[Dict]:
@@ -246,9 +278,7 @@ def main():
             workflow_runs = get_paginated_items(
                 workflow_runs_endpoint, headers, "workflow_runs"
             )
-            _, all_others_passed = process_check_runs(
-                check_runs, workflow_runs, now
-            )
+            _, all_others_passed = process_check_runs(check_runs, workflow_runs, now)
             break
 
         print(

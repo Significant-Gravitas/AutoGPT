@@ -76,7 +76,7 @@ def setup(monkeypatch):
         get=AsyncMock(side_effect=lambda key: cache.get(key)),
         delete=AsyncMock(side_effect=lambda key: int(cache.pop(key, None) is not None)),
     )
-    monkeypatch.setattr(billing.time, "time", lambda: NOW)
+    monkeypatch.setattr(billing, "time", lambda: NOW)
     monkeypatch.setattr(billing, "get_user_by_id", AsyncMock(return_value=user))
     monkeypatch.setattr(
         billing,
