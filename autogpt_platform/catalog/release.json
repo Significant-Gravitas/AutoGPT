@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release_key": "catalogue-supply-chain-script-fixes-2026-12-03",
+  "release_key": "catalogue-capy-coding-agent-2026-10-05",
   "provenance": {
     "catalogue_repository": "Significant-Gravitas/skills-catalog",
     "baseline_revision": "c0237abc5a3503b1bb62d3422704132176305847",
@@ -10,7 +10,7 @@
       "snapshot_sha256": "2eb38fd457c1706499df20f9146d86f7985a2ecb44cb2197ede799db7c4903ac"
     }
   },
-  "catalog_sha256": "58646d36baca1fbef2ee1d528b93e6b63ab1d87ac44d7c21575c6bf4421e2e8c",
+  "catalog_sha256": "ea8c0d98c0684654f6b81f26e23b5816374ff977975892dbb4304354b87c5209",
   "packages": [
     {
       "slug": "account-health-and-qbrs",
@@ -469,6 +469,17 @@
         {
           "path": "SKILL.md",
           "sha256": "8869235dda6ba203e606ae3d368f3f570fd79d6b6614353e15e310307c6dc434",
+          "executable": false
+        }
+      ]
+    },
+    {
+      "slug": "capy-coding-agent",
+      "tree_sha256": "48488fe14943d6cb168ef2eb0982a85122ef1fac9118c17834eb6989a2086870",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "b4c6faf263198b76ebf524e602822fea918824fa991b871a5c5b50f3302aadb0",
           "executable": false
         }
       ]
