@@ -404,8 +404,20 @@ def test_a_short_quote_with_a_word_changed_is_dropped():
     assert _time_sinks(_said("on new quotes", "Following up")) == []
 
 
-def test_a_quote_is_matched_on_whole_words():
+def test_a_quote_too_short_to_tell_is_matched_on_whole_words():
     assert _time_sinks(_said("ow", "Owing")) == []
+
+
+def test_a_quote_trimmed_inside_a_clause_written_without_spaces_verifies():
+    lines = [
+        ("otto", "Where does your week go?"),
+        ("user", "発送は早いです。請求書の作成に毎週時間がかかります。"),
+    ]
+
+    assert _time_sinks(_said("請求書の作成に毎週", "請求書の作成"), lines=lines) == [
+        "請求書の作成"
+    ]
+    assert _time_sinks(_said("見積もりの作成に毎週", "見積もり"), lines=lines) == []
 
 
 @pytest.mark.parametrize(
@@ -470,6 +482,16 @@ def test_a_standing_tools_row_is_kept_and_a_new_tool_still_needs_user_words():
         "Google Sheets",
         "Shared spreadsheet",
     ]
+
+
+def test_a_standing_item_the_read_rewords_is_kept_by_the_words_it_rests_on():
+    rows = ProfileRows(time="Quoting jobs, Invoicing")
+
+    assert _time_sinks(
+        _said("Quoting jobs", "Job quotes"),
+        _said("Invoicing", "Invoicing"),
+        rows=rows,
+    ) == ["Job quotes", "Invoicing"]
 
 
 def test_a_new_item_beside_a_standing_row_still_needs_user_words():

@@ -10,10 +10,9 @@ task they would hand off.
 
 The two list rows, where the week goes and the tools, rest on the person's
 own words. The model gives each item with the words of the person's it rests
-on, and code keeps an item only when those words are in what the person said
-(compared on whole words, in any script) or the item already stands in the
-row the read started from. Those words stay in this module: the details carry
-the items alone.
+on, and code keeps an item only when those words are in what the person said,
+in any script, or the item already stands in the row the read started from.
+Those words stay in this module: the details carry the items alone.
 
 Each read is given the profile's rows as they stand, from the read before it
 or as the person confirmed them on screen, and keeps a filled row word for
@@ -247,17 +246,30 @@ def _found(words: str, text: str) -> bool:
 # A quote of this many words or more also verifies by any run of this many
 # consecutive words, for a quote the model trimmed or lightly rewrote.
 QUOTE_RUN_WORDS = 4
+# A quote of this many characters or more also verifies wherever it runs
+# through what the person said, word boundaries aside: a script written
+# without spaces gives a trimmed quote no boundary to end on.
+QUOTE_RUN_CHARS = 4
+
+
+def _spoken(words: str, user_text: str) -> bool:
+    """Whether the normalised *words* are in the normalised *user_text*: on
+    word boundaries, or anywhere in it once they are long enough to tell."""
+    if _found(words, user_text):
+        return True
+    run = words.replace(" ", "")
+    return len(run) >= QUOTE_RUN_CHARS and run in user_text.replace(" ", "")
 
 
 def _said_by_user(said: str, user_text: str) -> bool:
     """Whether *said* is the person's own words, in the normalised
     *user_text* of everything they said."""
     words = _normalised(said)
-    if _found(words, user_text):
+    if _spoken(words, user_text):
         return True
     run = words.split()
     return any(
-        _found(" ".join(run[start : start + QUOTE_RUN_WORDS]), user_text)
+        _spoken(" ".join(run[start : start + QUOTE_RUN_WORDS]), user_text)
         for start in range(len(run) - QUOTE_RUN_WORDS + 1)
     )
 
@@ -267,8 +279,9 @@ def _grounded_list(
 ) -> list[str]:
     """The items of the list row *field* that rest on the person's own
     words in the normalised *user_text*, or stand in the *row* the read
-    started from, cleaned and capped. Each entry is ``{"said", "item"}``; a
-    plain string has no words to rest on and is kept only from the row."""
+    started from, by their item or by the words they rest on, cleaned and
+    capped. Each entry is ``{"said", "item"}``; a plain string has no words
+    to rest on and is kept only from the row."""
     if not isinstance(entries, list):
         return []
     standing = _normalised(row or "")
@@ -279,8 +292,9 @@ def _grounded_list(
             item, said = entry.get("item"), entry.get("said")
         else:
             item, said = entry, None
-        if (isinstance(said, str) and _said_by_user(said, user_text)) or (
-            isinstance(item, str) and _found(_normalised(item), standing)
+        if (isinstance(said, str) and _said_by_user(said, user_text)) or any(
+            isinstance(words, str) and _found(_normalised(words), standing)
+            for words in (item, said)
         ):
             kept.append(item)
         elif _clean(item):
