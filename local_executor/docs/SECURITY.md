@@ -227,7 +227,8 @@ and what gives a computer a new one.
 
 ### What the daemon says of itself on this computer
 
-For `autogpt-shim status`, the daemon keeps a file in its own folder
+For `autogpt-shim status` and the tray program, the daemon keeps a file in
+its own folder
 ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-daemons-state-on-this-computer)).
 It holds the daemon's process ID, whether the computer is signed in,
 connected or paused, since when and why not, whether computer use is on,
@@ -241,6 +242,13 @@ A program that runs as the same account can write the `paused` and `stop`
 files beside it, and so disconnect the daemon or end it. Such a program
 can already end the daemon's process. Neither file can turn a capability
 on.
+
+The tray program keeps its own setting for computer use beside them
+(`tray.json`), and starts the daemon with `--enable-computer-use` when it
+is on. That file is trusted as the config file is: a program that can
+write it can turn computer use on for the tray program's next start,
+without the question the menu asks, as it could by writing
+`enable_computer_use` into `config.toml`.
 
 ---
 

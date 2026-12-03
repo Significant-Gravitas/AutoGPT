@@ -78,19 +78,19 @@ export function makeCronExpression(params: CronExpressionParams): string {
   if (frequency === "weekly") {
     const { minute, hour, days } = params;
     if (days.length === 0) return ""; // Return empty string for invalid weekly schedule
-    const weekDaysExpr = days.sort((a, b) => a - b).join(",");
+    const weekDaysExpr = days.toSorted((a, b) => a - b).join(",");
     return `${minute} ${hour} * * ${weekDaysExpr}`;
   }
   if (frequency === "monthly") {
     const { minute, hour, days } = params;
     if (days.length === 0) return ""; // Return empty string for invalid monthly schedule
-    const monthDaysExpr = days.sort((a, b) => a - b).join(",");
+    const monthDaysExpr = days.toSorted((a, b) => a - b).join(",");
     return `${minute} ${hour} ${monthDaysExpr} * *`;
   }
   if (frequency === "yearly") {
     const { minute, hour, months } = params;
     if (months.length === 0) return ""; // Return empty string for invalid yearly schedule
-    const monthList = months.sort((a, b) => a - b).join(",");
+    const monthList = months.toSorted((a, b) => a - b).join(",");
     return `${minute} ${hour} 1 ${monthList} *`;
   }
   if (frequency === "custom") {
@@ -177,7 +177,7 @@ export function humanizeCronExpression(cronExpression: string): string {
     !hour.includes("/")
   ) {
     const days = getDayNames(dayOfWeek);
-    return `Every ${days} at ${formatTime(hour, minute)}`;
+    if (days) return `Every ${days} at ${formatTime(hour, minute)}`;
   }
 
   // Handle custom minute intervals with other fields as * (e.g., every N minutes)
@@ -232,11 +232,9 @@ export function humanizeCronExpression(cronExpression: string): string {
     return `On day ${dayList} of every month at ${formatTime(hour, minute)}`;
   }
 
-  // Handle yearly (e.g., 30 14 1 1,6,12 *)
-  // Check that dayOfMonth doesn't start with */ to avoid matching day intervals
+  // Handle yearly schedules on the first day (e.g., 30 14 1 1,6,12 *)
   if (
-    dayOfMonth !== "*" &&
-    !dayOfMonth.startsWith("*/") &&
+    /^0*1$/.test(dayOfMonth) &&
     month !== "*" &&
     dayOfWeek === "*" &&
     !minute.includes("/") &&
@@ -288,23 +286,33 @@ function expandCronFieldList(field: string): number[] {
   return values;
 }
 
-function getDayNames(dayOfWeek: string): string {
-  const days = expandCronFieldList(dayOfWeek);
-  const dayNames = days
-    .map((d) => {
-      const names = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-      ];
-      return names[d] || `Unknown(${d})`;
-    })
-    .join(", ");
-  return dayNames;
+function getDayNames(dayOfWeek: string): string | null {
+  const names = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+  ];
+  function weekdayNumber(value: string): number {
+    if (/^0?[0-7]$/.test(value)) return Number(value);
+    return names.findIndex(
+      (name) => name.slice(0, 3).toLowerCase() === value.toLowerCase(),
+    );
+  }
+
+  const days = new Set<string>();
+  for (const token of dayOfWeek.split(",")) {
+    const [start, end = start, extra] = token.split("-");
+    const first = weekdayNumber(start);
+    const last = weekdayNumber(end);
+    if (first < 0 || last < 0 || extra !== undefined) return null;
+    const stop = last < first ? last + 7 : last;
+    for (let day = first; day <= stop; day++) days.add(names[day % 7]);
+  }
+  return [...days].join(", ");
 }
 
 function getMonthNames(month: string): string {
