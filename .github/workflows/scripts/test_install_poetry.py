@@ -188,6 +188,7 @@ class PreviewSeedWorkflowTests(unittest.TestCase):
         publish_text = yaml.safe_dump(publish)
         self.assertIn("download-artifact@", publish_text)
         self.assertIn("sha256sum --check --strict", publish_text)
+        self.assertIn("GH_REPO", publish_text)
 
 
 class InstallPoetryScriptTests(unittest.TestCase):
@@ -208,7 +209,7 @@ class InstallPoetryScriptTests(unittest.TestCase):
             "python3",
             f"""
             # Handles:
-            # 1) python3 - <version> <lockfile> [fallback]
+            # 1) python3 - <version> <lockfile>
             # 2) python3 -m venv <venv_dir>
             if [ "${{1:-}}" = "-" ]; then
               if [ "${{REAL_RESOLVER:-0}}" = "1" ]; then
@@ -261,24 +262,19 @@ class InstallPoetryScriptTests(unittest.TestCase):
         path.write_text("#!/usr/bin/env bash\n" + textwrap.dedent(body).strip() + "\n")
         path.chmod(0o755)
 
-    def run_script(
-        self, *args: str, keep_lockfile: bool = True, **fake: str
-    ) -> subprocess.CompletedProcess:
+    def run_script(self, *args: str, **fake: str) -> subprocess.CompletedProcess:
         env = {
             **os.environ,
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "STUB_LOG": str(self.log),
             "TMPDIR": str(self.tmp),
+            "POETRY_LOCKFILE": str(self.lockfile),
             "POETRY_VENV_DIR": str(self.venv),
             "POETRY_BIN_DIR": str(self.install_bin),
         }
-        if keep_lockfile:
-            env["POETRY_LOCKFILE"] = str(self.lockfile)
-        else:
-            env.pop("POETRY_LOCKFILE", None)
-        env.update(fake)
         env.pop("POETRY_VERSION", None)
         env.pop("GITHUB_PATH", None)
+        env.update(fake)
         return subprocess.run(
             ["bash", str(SCRIPT), *args],
             env=env,
@@ -403,26 +399,6 @@ class InstallPoetryScriptTests(unittest.TestCase):
         pip_args = (self.log / "pip.args").read_text()
         self.assertIn("--require-hashes", pip_args)
         self.assertIn("--only-binary :all:", pip_args)
-
-    @unittest.skipIf(sys.version_info < (3, 11), "needs Python 3.11+ tomllib")
-    def test_falls_back_to_pinned_requirements_when_workspace_lockfile_differs(self):
-        workspace = self.tmp / "workspace"
-        backend_lock = workspace / "autogpt_platform" / "backend" / "poetry.lock"
-        backend_lock.parent.mkdir(parents=True)
-        backend_lock.write_text(
-            '[[package]]\nname = "poetry"\nversion = "9.9.9"\nfiles = []\n',
-            encoding="utf-8",
-        )
-        result = self.run_script(
-            "2.2.1",
-            keep_lockfile=False,
-            GITHUB_WORKSPACE=str(workspace),
-            REAL_RESOLVER="1",
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        reqs = (self.log / "pip.requirements.1").read_text(encoding="utf-8")
-        self.assertIn("poetry==2.2.1 \\", reqs)
-        self.assertIn("--require-hashes", (self.log / "pip.args").read_text())
 
     @unittest.skipIf(sys.version_info < (3, 11), "needs Python 3.11+ tomllib")
     def test_rejects_mismatched_poetry_version(self):

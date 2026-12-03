@@ -343,6 +343,7 @@ jobs:
       - name: Verify fixture checksums and publish rolling release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           ARTIFACT_DIR: ${{ runner.temp }}/preview-seed-fixture
           EXPECTED_FIXTURE_SHA256: ${{ needs.bake.outputs.fixture_sha256 }}
           EXPECTED_MANIFEST_SHA256: ${{ needs.bake.outputs.manifest_sha256 }}

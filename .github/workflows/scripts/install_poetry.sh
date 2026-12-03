@@ -13,15 +13,13 @@ version="${1:?usage: install_poetry.sh <poetry version>}"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="${GITHUB_WORKSPACE:-$(cd "$script_dir/../../.." && pwd)}"
+# shortcut: resolves Poetry wheel hashes from backend/poetry.lock (or POETRY_LOCKFILE);
+# if another package pins a different Poetry version later, pass POETRY_LOCKFILE for it.
 lockfile="${POETRY_LOCKFILE:-$repo_root/autogpt_platform/backend/poetry.lock}"
-fallback_requirements=""
-if [ -z "${POETRY_LOCKFILE:-}" ]; then
-  fallback_requirements="$script_dir/poetry-${version}-requirements.txt"
-fi
 venv_dir="${POETRY_VENV_DIR:-$HOME/.local/share/pypoetry/venv}"
 bin_dir="${POETRY_BIN_DIR:-$HOME/.local/bin}"
 
-if [ ! -f "$lockfile" ] && [ ! -f "$fallback_requirements" ]; then
+if [ ! -f "$lockfile" ]; then
   echo "Error: Poetry lockfile not found at ${lockfile}." >&2
   exit 1
 fi
@@ -36,7 +34,7 @@ workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 requirements="$workdir/poetry-requirements.txt"
 
-python3 - "$version" "$lockfile" "$fallback_requirements" > "$requirements" <<'PY'
+python3 - "$version" "$lockfile" > "$requirements" <<'PY'
 import pathlib
 import re
 import sys
@@ -45,7 +43,7 @@ import tomllib
 if sys.version_info < (3, 11):
     raise SystemExit("Python 3.11 or higher is required to parse poetry.lock")
 
-version, lock_path, fallback_path = sys.argv[1], sys.argv[2], sys.argv[3]
+version, lock_path = sys.argv[1], sys.argv[2]
 
 
 def normalize(name: str) -> str:
@@ -66,17 +64,13 @@ def strip_extra_marker(marker: str, active_extras: set[str]) -> str | None:
     return cleaned
 
 
-lock_file = pathlib.Path(lock_path)
-data = tomllib.loads(lock_file.read_text(encoding="utf-8")) if lock_file.is_file() else {}
+data = tomllib.loads(pathlib.Path(lock_path).read_text(encoding="utf-8"))
 by_name: dict[str, list[dict]] = {}
 for pkg in data.get("package", []):
     by_name.setdefault(normalize(pkg["name"]), []).append(pkg)
 
 poetry_entries = [p for p in by_name.get("poetry", []) if p.get("version") == version]
 if len(poetry_entries) != 1:
-    if fallback_path and pathlib.Path(fallback_path).is_file():
-        sys.stdout.write(pathlib.Path(fallback_path).read_text(encoding="utf-8"))
-        raise SystemExit(0)
     found = ", ".join(p.get("version", "?") for p in by_name.get("poetry", [])) or "none"
     raise SystemExit(
         f"Error: poetry=={version} not found in {lock_path} (found: {found}); "
