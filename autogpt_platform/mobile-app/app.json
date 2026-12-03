@@ -18,6 +18,7 @@
     "ios": {
       "bundleIdentifier": "co.agpt.autogpt.app",
       "supportsTablet": false,
+      "usesAppleSignIn": true,
       "config": {
         "usesNonExemptEncryption": false
       }
@@ -38,6 +39,7 @@
       "expo-router",
       "expo-secure-store",
       "expo-sharing",
+      "expo-apple-authentication",
       [
         "expo-splash-screen",
         {
