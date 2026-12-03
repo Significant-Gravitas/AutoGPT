@@ -723,6 +723,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=163840,
                 max_output_tokens=163840,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=75.0,
@@ -737,6 +738,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=384000,
                 price_tier=1,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-10-19: $0.0472/$0.12 per
                 # 1M (cache read $0.00375). OpenRouter reprices this route
                 # continuously (by design); this is the latest snapshot at
@@ -871,6 +873,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=65536,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=37.5,
@@ -885,6 +888,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=65536,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -935,6 +939,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=65536,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=3,
                     input_credits_per_1m=123.75,
@@ -1412,6 +1417,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=262144,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=1,
                     input_credits_per_1m=75,
@@ -1426,6 +1432,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=262144,
                 price_tier=2,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-10-19: $0.65/$3.41 per 1M.
                 # Flagged by scripts/check_openrouter_prices.py.
                 cost=CatalogModelCost(
@@ -1524,6 +1531,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=22.5, output_credits_per_1m=90
                 ),
@@ -1536,6 +1544,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=32768,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=1, input_credits_per_1m=2.7, output_credits_per_1m=13.5
                 ),
@@ -1562,6 +1571,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=16000,
                 price_tier=3,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=10,
                     input_credits_per_1m=300.0,
@@ -1590,6 +1600,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=8000,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1618,6 +1629,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=131072,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(
                     run_credits=5,
                     input_credits_per_1m=300.0,
@@ -1785,6 +1797,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=2000000,
                 max_output_tokens=100000,
                 price_tier=3,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=5),
             ),
             CatalogModel(
@@ -1815,6 +1828,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1050000,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-09-28: $0.435/$0.87 per 1M,
                 # cache read $0.0036/1M. Xiaomi's flagship MiMo-V2.6 reasoning
                 # model, released 2026-09-22 (unpriced change from V2.5-Pro).
@@ -1835,6 +1849,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-09-28: $0.14/$0.28 per 1M,
                 # cache read $0.0028/1M. Xiaomi's cheap high-frequency MiMo-V2.6
                 # tier, released 2026-09-22 (unpriced change from V2.5).
@@ -1853,6 +1868,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=204800,
                 max_output_tokens=204800,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1863,6 +1879,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=131072,
                 max_output_tokens=131072,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1873,6 +1890,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=65535,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1883,6 +1901,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=202752,
                 price_tier=1,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1893,6 +1912,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=80000,
                 max_output_tokens=80000,
                 price_tier=2,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=2),
             ),
             CatalogModel(
@@ -1903,6 +1923,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=131072,
                 price_tier=3,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=4),
             ),
             CatalogModel(
@@ -1913,6 +1934,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=202752,
                 max_output_tokens=131072,
                 price_tier=3,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=4),
             ),
             CatalogModel(
@@ -1923,6 +1945,7 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048575,
                 max_output_tokens=943717,
                 price_tier=3,
+                supports_reasoning=True,
                 cost=CatalogModelCost(run_credits=5),
             ),
             # ----- OpenAI -----
