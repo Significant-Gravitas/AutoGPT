@@ -122,22 +122,25 @@ describe("FRAGMENT_LINK_INTERCEPTOR_SCRIPT", () => {
     expect(observed.defaulted).toBe(true);
   });
 
-  it("does not intercept bare '#' links (no target id)", () => {
+  it("scrolls a bare '#' link to the top without navigating", () => {
     document.body.innerHTML = `<a id="top" href="#">Back to top</a>`;
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     const observed = installWithObserver();
 
     document.getElementById("top")!.click();
 
-    expect(observed.defaulted).toBe(false);
+    expect(observed.defaulted).toBe(true);
+    expect(scroll).toHaveBeenCalledWith(0, 0);
+    scroll.mockRestore();
   });
 
-  it("does not intercept links with no matching target in the document", () => {
+  it("stays in the iframe when the target does not exist", () => {
     document.body.innerHTML = `<a id="dangle" href="#missing">Nowhere</a>`;
     const observed = installWithObserver();
 
     document.getElementById("dangle")!.click();
 
-    expect(observed.defaulted).toBe(false);
+    expect(observed.defaulted).toBe(true);
   });
 
   it("does not intercept non-fragment links", () => {

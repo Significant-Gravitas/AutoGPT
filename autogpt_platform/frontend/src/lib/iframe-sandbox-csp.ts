@@ -45,18 +45,23 @@ export const FRAGMENT_LINK_INTERCEPTOR_SCRIPT = `<script>
 (function() {
   if (document.__fragmentLinkInterceptor) return;
   function handler(e) {
+    if (e.defaultPrevented) return;
     var t = e.target;
     if (!t || typeof t.closest !== 'function') return;
     var a = t.closest('a[href^="#"]');
     if (!a) return;
     var href = a.getAttribute('href');
-    if (!href || href === '#') return;
+    if (!href) return;
+    e.preventDefault();
+    if (href === '#') {
+      window.scrollTo(0, 0);
+      return;
+    }
     var id;
     try { id = decodeURIComponent(href.slice(1)); } catch (_) { id = href.slice(1); }
     if (!id) return;
     var target = document.getElementById(id);
     if (!target) return;
-    e.preventDefault();
     if (typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
