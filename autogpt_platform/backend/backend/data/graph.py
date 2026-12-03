@@ -49,7 +49,7 @@ from backend.data.llm_registry.llm_models import is_llm_model_field
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
-from backend.util.cron import validate_cron
+from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
     BlockDisabledError,
     GraphInUseError,
@@ -2863,15 +2863,9 @@ async def __create_graph(
         # only when the scheduler itself would accept it. A bad one is dropped
         # rather than refused, so workflows already stored with one can still
         # be forked, copied and installed.
-        if cron := g.recommended_schedule_cron:
-            try:
-                validate_cron(cron, "UTC")
-            except ValueError as e:
-                logger.warning(
-                    f"Dropping invalid recommended schedule {cron!r} "
-                    f"of graph {g.id}: {e}"
-                )
-                g.recommended_schedule_cron = None
+        g.recommended_schedule_cron = normalize_recommended_schedule(
+            g.recommended_schedule_cron
+        )
 
     # Reject unsafe dynamic pin names before anything is written, so no save
     # path (route, fork, copy, copilot) can persist one. The use-site guards in

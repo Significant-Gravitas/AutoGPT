@@ -18,6 +18,15 @@ function makeItem(
 }
 
 describe("buildAutoPilotPrompt", () => {
+  it("asks about the run that failed when the card has its ID", () => {
+    const prompt = buildAutoPilotPrompt(
+      makeItem("error", { executionID: "failed-run" }),
+    );
+    expect(prompt).toContain("run failed-run");
+    expect(prompt).toContain("view_agent_output");
+    expect(prompt).not.toContain("last run");
+  });
+
   it("asks to investigate logs for the workflow named by its ID", () => {
     const prompt = buildAutoPilotPrompt(makeItem("error"));
     expect(prompt).toContain("find_library_agent with the exact agent_id a-1");
