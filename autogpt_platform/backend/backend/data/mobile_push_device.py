@@ -94,6 +94,15 @@ async def _register(
         ):
             raise ValueError("This session cannot register a device")
 
+        # Registrations for one account queue here until this transaction
+        # ends, so parallel requests cannot each count below the cap and all
+        # insert. execute_raw, not query_raw: pg_advisory_xact_lock returns
+        # void, which Prisma cannot deserialize as a result column.
+        await tx.execute_raw(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"mobile-push-device:{user_id}",
+        )
+
         devices = MobilePushDevice.prisma(tx)
         current = await devices.find_unique(where={"expoPushToken": expo_push_token})
         is_new_for_user = current is None or current.userId != user_id
@@ -131,11 +140,16 @@ async def _register(
 async def get_deliverable_mobile_push_devices(
     user_id: str,
 ) -> list[MobilePushDeviceDTO]:
-    """The user's phones whose registering session has not expired."""
+    """The user's phones whose registering session is live and their own."""
     rows = await MobilePushDevice.prisma().find_many(
         where={
             "userId": user_id,
-            "AuthSession": {"is": {"expiresAt": {"gt": datetime.now(timezone.utc)}}},
+            "AuthSession": {
+                "is": {
+                    "expiresAt": {"gt": datetime.now(timezone.utc)},
+                    "impersonatedBy": None,
+                }
+            },
         }
     )
     return [MobilePushDeviceDTO.from_db(row) for row in rows]

@@ -46,11 +46,15 @@ class FakeDevices:
     def __init__(self, sessions: dict[str, SimpleNamespace]):
         self.sessions = sessions
         self.rows: dict[str, SimpleNamespace] = {}
+        # Lock and count calls in the order they ran, to check the lock
+        # is held before the cap is counted.
+        self.events: list[tuple] = []
 
     async def find_unique(self, where):
         return self.rows.get(where["expoPushToken"])
 
     async def count(self, where):
+        self.events.append(("count", where["userId"]))
         return sum(row.userId == where["userId"] for row in self.rows.values())
 
     async def upsert(self, where, data):
@@ -67,13 +71,22 @@ class FakeDevices:
         return row
 
     async def find_many(self, where):
-        expires_after = where["AuthSession"]["is"]["expiresAt"]["gt"]
+        session_filter = where["AuthSession"]["is"]
         return [
             row
             for row in self.rows.values()
             if row.userId == where["userId"]
-            and self.sessions[row.authSessionId].expiresAt > expires_after
+            and self._session_matches(row.authSessionId, session_filter)
         ]
+
+    def _session_matches(self, session_id: str, session_filter: dict) -> bool:
+        session = self.sessions[session_id]
+        if session.expiresAt <= session_filter["expiresAt"]["gt"]:
+            return False
+        return (
+            "impersonatedBy" not in session_filter
+            or session.impersonatedBy == session_filter["impersonatedBy"]
+        )
 
     async def delete_many(self, where):
         doomed = [
@@ -89,6 +102,15 @@ class FakeDevices:
         for token in doomed:
             del self.rows[token]
         return len(doomed)
+
+
+class FakeTransaction:
+    def __init__(self, devices: FakeDevices):
+        self.devices = devices
+
+    async def execute_raw(self, query: str, *args):
+        self.devices.events.append(("lock", query, *args))
+        return 1
 
 
 def _session(user_id: str, *, expires_in: timedelta, impersonated_by=None):
@@ -113,7 +135,7 @@ def devices(mocker) -> FakeDevices:
 
     @asynccontextmanager
     async def fake_transaction():
-        yield object()
+        yield FakeTransaction(fake_devices)
 
     mocker.patch("backend.data.mobile_push_device.transaction", fake_transaction)
     mocker.patch(
@@ -153,6 +175,31 @@ async def test_an_expired_session_receives_nothing(devices):
 
 
 @pytest.mark.asyncio
+async def test_a_session_later_marked_impersonated_receives_nothing(devices):
+    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+    devices.sessions[SESSION_A].impersonatedBy = "admin-1"
+
+    assert TOKEN in devices.rows
+    assert await get_deliverable_mobile_push_devices(USER_A) == []
+
+
+@pytest.mark.asyncio
+async def test_registration_locks_the_account_before_counting(devices):
+    # Without the lock, parallel registrations could each count below the
+    # cap and all insert.
+    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+
+    assert devices.events == [
+        (
+            "lock",
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            f"mobile-push-device:{USER_A}",
+        ),
+        ("count", USER_A),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_an_impersonated_session_cannot_register(devices):
     with pytest.raises(ValueError):
         await register_mobile_push_device(
@@ -188,16 +235,19 @@ async def test_an_unknown_or_ended_session_cannot_register(devices):
 
 
 def test_deleting_the_auth_session_removes_the_device():
-    # The database does this, so it is checked where it is declared: both
-    # foreign keys cascade, and the session one points at the auth sessions.
+    # The database does this, so it is checked where it is declared: each
+    # foreign key, read with its own ON DELETE action, cascades, and the
+    # session one points at the auth sessions table.
     sql = MIGRATION.read_text()
-    foreign_keys = re.findall(r"FOREIGN KEY \(\"(\w+)\"\) REFERENCES \"(\w+)\"", sql)
+    foreign_keys = re.findall(
+        r'FOREIGN KEY \("(\w+)"\) REFERENCES "(\w+)"\("id"\) ON DELETE ([A-Z ]+?) ON UPDATE',
+        sql,
+    )
 
     assert sorted(foreign_keys) == [
-        ("authSessionId", "UserAuthSession"),
-        ("userId", "User"),
+        ("authSessionId", "UserAuthSession", "CASCADE"),
+        ("userId", "User", "CASCADE"),
     ]
-    assert sql.count("ON DELETE CASCADE") == 2
 
 
 @pytest.mark.asyncio
