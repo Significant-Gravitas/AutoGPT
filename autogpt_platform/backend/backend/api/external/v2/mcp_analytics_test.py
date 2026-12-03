@@ -52,13 +52,13 @@ def posthog(mocker: pytest_mock.MockerFixture) -> Iterator[mock.MagicMock]:
 
 
 @pytest.fixture
-def a_folder_deleted(mocker: pytest_mock.MockerFixture) -> None:
+def a_folder_deleted(mocker: pytest_mock.MockerFixture) -> mock.AsyncMock:
     """`delete_folder` calls that pass every check and delete the folder."""
     mocker.patch(
         "backend.api.external.v2.mcp_server.check_ids_in_tenant",
         new_callable=mock.AsyncMock,
     )
-    mocker.patch.object(
+    return mocker.patch.object(
         type(TOOL_REGISTRY["delete_folder"]),
         "_execute",
         new_callable=mock.AsyncMock,
@@ -114,7 +114,9 @@ def _sent(capture: mock.MagicMock, event: str) -> list[tuple[str, dict[str, Any]
 
 
 async def test_a_tool_call_is_sent_for_its_caller_without_what_it_carried(
-    mocker: pytest_mock.MockerFixture, posthog: mock.MagicMock, a_folder_deleted: None
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
 ):
     _caller(mocker, APIKeyPermission.WRITE_LIBRARY)
     server = create_mcp_server()
@@ -136,7 +138,9 @@ async def test_a_tool_call_is_sent_for_its_caller_without_what_it_carried(
 
 
 async def test_a_refused_call_is_sent_as_an_error_without_its_text(
-    mocker: pytest_mock.MockerFixture, posthog: mock.MagicMock, a_folder_deleted: None
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
 ):
     _caller(mocker)
     server = create_mcp_server()
@@ -153,8 +157,30 @@ async def test_a_refused_call_is_sent_as_an_error_without_its_text(
     assert not _sent(posthog, "$exception")
 
 
+async def test_an_argument_the_tool_does_not_advertise_is_still_refused(
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
+):
+    """The SDK drops a `context` argument from every call before the tool
+    runs. The server refuses it first, as it refuses any argument a tool
+    doesn't advertise, rather than ignoring it."""
+    _caller(mocker, APIKeyPermission.WRITE_LIBRARY)
+    server = create_mcp_server()
+    _instrument(server, current_user=lambda: USER)
+
+    arguments = {"folder_id": "folder-1", "context": "tidying up"}
+    result = await _call(server, "delete_folder", arguments)
+
+    assert result.isError
+    assert "Unknown argument(s): context" in result.content[0].text
+    a_folder_deleted.assert_not_called()
+
+
 async def test_each_call_is_sent_for_its_own_caller_when_they_share_a_session(
-    mocker: pytest_mock.MockerFixture, posthog: mock.MagicMock, a_folder_deleted: None
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
 ):
     """Calls that name no MCP session share the SDK's process session, which
     keeps one identity for all of them. The caller is read the way the server
@@ -175,7 +201,9 @@ async def test_each_call_is_sent_for_its_own_caller_when_they_share_a_session(
 
 
 async def test_nothing_is_sent_for_a_request_with_no_user(
-    mocker: pytest_mock.MockerFixture, posthog: mock.MagicMock, a_folder_deleted: None
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
 ):
     _caller(mocker, APIKeyPermission.WRITE_LIBRARY)
     server = create_mcp_server()
@@ -189,7 +217,9 @@ async def test_nothing_is_sent_for_a_request_with_no_user(
 
 
 async def test_clients_see_the_server_as_they_do_with_analytics_off(
-    mocker: pytest_mock.MockerFixture, posthog: mock.MagicMock, a_folder_deleted: None
+    mocker: pytest_mock.MockerFixture,
+    posthog: mock.MagicMock,
+    a_folder_deleted: mock.AsyncMock,
 ):
     """No added tool parameter (which directory reviewers flag) and no text
     added to a result."""

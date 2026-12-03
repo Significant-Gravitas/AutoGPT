@@ -29,7 +29,7 @@ from mcp.server.fastmcp.tools.base import Tool as MCPTool
 from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.auth import ProtectedResourceMetadata
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ContentBlock, TextContent
 from prisma.enums import APIKeyPermission
 from pydantic import AnyHttpUrl
 from starlette import status
@@ -348,6 +348,16 @@ def _request_user_id() -> str | None:
 
 class _ScopeAwareMCP(FastMCP):
     """FastMCP subclass that filters ``tools/list`` by the caller's scopes."""
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        """Refuse an argument the tool doesn't advertise before the tool manager
+        is reached. The analytics SDK wraps the manager and drops a `context`
+        argument from every call, so it would otherwise go through unrefused."""
+        if self._tool_manager.get_tool(name) is not None:
+            check_arguments(TOOL_REGISTRY[name], arguments)
+        return await super().call_tool(name, arguments)
 
     async def list_tools(self) -> list:
         all_tools = await super().list_tools()
