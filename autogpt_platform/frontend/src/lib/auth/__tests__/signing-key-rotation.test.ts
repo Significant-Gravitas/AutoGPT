@@ -15,10 +15,10 @@ import { ACTIVATION_DELAY_MS, SUCCESSOR_LEAD_MS } from "../signing-key-plan";
 // as Postgres would hold it for every frontend instance.
 const lock = vi.hoisted(() => {
   let tail: Promise<void> = Promise.resolve();
-  const state = { failNext: false };
+  // While true, every acquisition times out.
+  const state = { failing: false };
   function acquire(): Promise<() => void> {
-    if (state.failNext) {
-      state.failNext = false;
+    if (state.failing) {
       return Promise.reject(
         new Error("canceling statement due to lock timeout"),
       );
@@ -164,7 +164,7 @@ beforeEach(() => {
     verification: [],
   };
   captureException.mockReset();
-  lock.state.failNext = false;
+  lock.state.failing = false;
 });
 
 afterEach(() => {
@@ -265,10 +265,11 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
 
   it("keeps signing with the old key when a rotation fails, and tries again a minute later", async () => {
     await seedLegacyKey();
-    lock.state.failNext = true;
+    lock.state.failing = true;
     const instance = await startThisRelease();
 
     const token = await instance.sign();
+    lock.state.failing = false;
 
     expect(algOf(token)).toBe("ES256");
     expect(await backendAccepts(token, await instance.publishedKeys())).toBe(
@@ -282,6 +283,33 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     advance(ACTIVATION_DELAY_MS);
 
     expect(algOf(await instance.sign())).toBe("RS256");
+  });
+
+  it("refuses to sign on a fresh install while the lock fails, rather than let each request make a key", async () => {
+    lock.state.failing = true;
+    const instances = [await startThisRelease(), await startThisRelease()];
+
+    const attempts = await Promise.allSettled(
+      instances.flatMap((instance) => [
+        instance.sign(),
+        instance.sign(),
+        instance.publishedKeys(),
+      ]),
+    );
+
+    expect(attempts.map((attempt) => attempt.status)).not.toContain(
+      "fulfilled",
+    );
+    expect(db.UserAuthJwks).toHaveLength(0);
+
+    lock.state.failing = false;
+    advance(60 * 1000);
+    const tokens = await Promise.all(
+      instances.map((instance) => instance.sign()),
+    );
+
+    expect(tokens.map(algOf)).toEqual(["RS256", "RS256"]);
+    expect(db.UserAuthJwks).toHaveLength(1);
   });
 
   it("replaces the key ahead of its 90-day expiry the same way", async () => {

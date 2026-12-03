@@ -1,10 +1,12 @@
 import type { GenericEndpointContext } from "@better-auth/core";
 import { runWithAdapter } from "@better-auth/core/context";
 import * as Sentry from "@sentry/nextjs";
+import { APIError } from "better-auth/api";
 import { createJwk, type Jwk, type JwtOptions } from "better-auth/plugins/jwt";
 import { withSigningKeyLock } from "./signing-key-lock";
 import {
   forBetterAuth,
+  isLive,
   needsNewKey,
   retirements,
   rotationDue,
@@ -56,7 +58,17 @@ export async function readSigningKeys(
   const keys = await loadKeys(ctx);
   if (!rotationDue(keys, new Date())) return forBetterAuth(keys, new Date());
   const rotated = await rotateOnce(ctx);
-  return forBetterAuth(rotated ?? keys, new Date());
+  const now = new Date();
+  const shown = forBetterAuth(rotated ?? keys, now);
+  // With no key that can sign, Better Auth would make one itself, outside the
+  // lock, in every request at once. Fail this request instead; it's retried.
+  if (!shown.some((key) => isLive(key, now))) {
+    throw new APIError("SERVICE_UNAVAILABLE", {
+      code: "SIGNING_KEY_UNAVAILABLE",
+      message: "Signing in is temporarily unavailable. Try again shortly.",
+    });
+  }
+  return shown;
 }
 
 function rotateOnce(ctx: GenericEndpointContext) {
@@ -64,6 +76,7 @@ function rotateOnce(ctx: GenericEndpointContext) {
   rotation ??= rotate(ctx)
     .catch((error: unknown) => {
       retryAfter = Date.now() + RETRY_DELAY_MS;
+      console.warn("Signing key rotation failed; trying again in a minute.");
       Sentry.captureException(error, {
         tags: { context: "auth-signing-key-rotation" },
       });
