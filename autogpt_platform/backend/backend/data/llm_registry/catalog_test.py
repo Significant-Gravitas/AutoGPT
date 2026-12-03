@@ -1073,6 +1073,83 @@ def test_deepseek_v4_1_flash_bills_at_authored_rates():
     assert flash_entry.context_window == 1048576
 
 
+@pytest.mark.parametrize(
+    "slug, member, run_credits, rates, max_output, tier, window",
+    [
+        # DeepSeek's own endpoint, $1.32/$3.96 per 1M, $0.044 cached read.
+        (
+            "deepseek/deepseek-v4-pro-0813",
+            LLMModel.DEEPSEEK_V4_PRO_0813,
+            4,
+            (198.0, 594.0, 6.6),
+            393216,
+            2,
+            1048576,
+        ),
+        # Cohere's own endpoint, $0.30/$1.50 per 1M, $0.15 cached read.
+        (
+            "cohere/command-a-plus",
+            LLMModel.COHERE_COMMAND_A_PLUS,
+            1,
+            (45.0, 225.0, 22.5),
+            64000,
+            1,
+            192000,
+        ),
+        # MiniMax's own endpoint, $0.15/$0.60 per 1M, $0.015 cached read.
+        (
+            "minimax/minimax-m3.1-flash",
+            LLMModel.MINIMAX_M3_1_FLASH,
+            1,
+            (22.5, 90.0, 2.25),
+            524288,
+            1,
+            1048576,
+        ),
+        # Z.AI's own endpoint, $0.15/$0.50 per 1M, $0.03 cached read.
+        (
+            "z-ai/glm-5.3-flash",
+            LLMModel.ZAI_GLM_5_3_FLASH,
+            1,
+            (22.5, 75.0, 4.5),
+            131072,
+            1,
+            1048576,
+        ),
+    ],
+)
+def test_models_added_in_december_2026_bill_at_authored_rates(
+    slug: str,
+    member: LLMModel,
+    run_credits: int,
+    rates: tuple[float, float, float],
+    max_output: int,
+    tier: int,
+    window: int,
+):
+    """OpenRouter models added 2026-12-03 at 150 credits per provider
+    dollar of their creator's own endpoint: each must be served through
+    OpenRouter, enabled, and show the authored display rates."""
+    model = LLMModel(slug)
+    assert model is member
+    assert MODEL_COST[model] == run_credits
+    assert TOKEN_COST[model].model_dump() == {
+        "input": rates[0],
+        "output": rates[1],
+        "cache_read": rates[2],
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[model].max_output_tokens == max_output
+    assert MODEL_METADATA[model].provider == "open_router"
+    entry = next(m for m in CATALOG.models if m.slug == slug)
+    assert entry.is_enabled is True
+    assert entry.price_tier == tier
+    assert entry.context_window == window
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
 def test_fugu_ultra_v2_bills_at_authored_rates():
     """Sakana Fugu Ultra v2 (OpenRouter, Sakana list price $5.00/$30.00 per
     1M, $0.50/1M cached input) — flat tier and per-1M projections must
