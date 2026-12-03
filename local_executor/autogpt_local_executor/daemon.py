@@ -909,17 +909,25 @@ class ShimDaemon:
     def _quiet_for(self, seconds: float) -> bool:
         """Whether nothing is using this computer: no request is under
         way, the machine's own or a chat's, none ended within `seconds`,
-        no chat that a pause cancelled is still ending, and no refreshed
-        sign-in waits to be stored.
+        no chat that a pause cancelled is still ending, and no refresh of
+        the sign-in is under way or waits to be stored.
 
         A request counts until it has ended, and not only until its
         session let go of it: one held up in a thread for longer than a
         closing session waits (a file on a folder of the network that has
-        stopped answering) is still changing this computer. And a sign-in
-        that was refreshed and could not be stored is in this process
-        alone (_holding_unsaved_tokens): stopped now, the next start would
+        stopped answering) is still changing this computer.
+
+        A refresh of the sign-in counts from its first step to its last.
+        While one is under way (the refresh lock, which the chats'
+        sessions share), the platform may have replaced the refresh token
+        already, and only the answer on its way holds the new pair: the
+        task that waits for it ends with the process. And a pair that
+        came and could not be stored is in this process alone
+        (_holding_unsaved_tokens). Stopped at either, the next start would
         find a refresh token the platform has used up."""
-        if self._requests_not_ended or self._holding_unsaved_tokens():
+        if self._requests_not_ended:
+            return False
+        if self._token_refresh_lock.locked() or self._holding_unsaved_tokens():
             return False
         if self._has_work() or any(
             not active.task.done() and active.daemon._has_work()

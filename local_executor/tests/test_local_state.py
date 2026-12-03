@@ -21,7 +21,7 @@ import websockets
 from websockets.frames import Close
 
 import autogpt_local_executor.daemon as daemon_module
-from autogpt_local_executor import cli, handlers, local_state
+from autogpt_local_executor import auth, cli, handlers, local_state
 from autogpt_local_executor.audit import AuditWriter
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import (
@@ -2834,6 +2834,63 @@ async def test_a_refreshed_sign_in_that_is_not_stored_yet_holds_the_stop(
     finally:
         run.cancel()
         await asyncio.gather(run, return_exceptions=True)
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whose", ["the machine's own", "a chat's"])
+async def test_a_refresh_of_the_sign_in_that_is_under_way_holds_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """The refresh token has been sent and the answer hasn't come: the
+    platform may have replaced it already, and nothing holds the new pair
+    yet, this process included. A daemon that stopped now would end the
+    task that waits for the answer, and would have to be signed in again.
+    It says no, and yes to an ask that comes once the refresh has ended."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    sent, answered = asyncio.Event(), asyncio.Event()
+
+    class _Exchanging:
+        def __init__(self, *_whose: object) -> None:
+            pass
+
+        async def refresh_token(self) -> None:
+            sent.set()
+            await answered.wait()
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    monkeypatch.setattr(auth, "OAuthFlow", _Exchanging)
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    refreshing: asyncio.Future[str | None] | None = None
+    try:
+        await daemon._start_child_session(_a_chat(tmp_path))
+        refreshes = daemon._child_sessions["session-1"].daemon if whose == "a chat's" else daemon
+        refreshing = asyncio.ensure_future(
+            refreshes._get_access_token(refresh_on_fail=True, rejected_token=SIGNED_IN_WITH)
+        )
+        await asyncio.wait_for(sent.wait(), timeout=30)
+        # Nothing else of the daemon's says so: no request, and no pair yet.
+        assert not daemon._has_work() and not daemon._holding_unsaved_tokens()
+
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+        assert not run.cancelling() and not daemon._stopping_idle
+
+        answered.set()
+        assert await asyncio.wait_for(refreshing, timeout=30) == SIGNED_IN_WITH
+        local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        assert run.cancelling() and daemon._stopping_idle
+    finally:
+        answered.set()
+        run.cancel()
+        await asyncio.gather(run, *([refreshing] if refreshing else []), return_exceptions=True)
+        await daemon._shutdown_children()
         machine.state.close("stopped")
 
 
