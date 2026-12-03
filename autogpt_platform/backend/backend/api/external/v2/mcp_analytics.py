@@ -7,9 +7,10 @@ the platform user whose credential made the request (see "MCP server" in
 `docs/engineering/tracking-plan.md`).
 
 What a call carries never leaves: an event is sent with the properties in
-`SENT_PROPERTIES` and nothing else, so the arguments, the result and the error
-text, and with them a workflow's inputs and outputs and a file's contents,
-stay out of PostHog. Nor does the SDK change anything a client
+`SENT_PROPERTIES` and the client's own markers in `CLIENT_PROPERTIES`, and
+nothing else, so the arguments, the result and the error text, and with them
+a workflow's inputs and outputs and a file's contents, stay out of PostHog.
+Nor does the SDK change anything a client
 sees: it adds no tool parameters (`context`, `llm_model`, `conversation_id`),
 which directory reviewers flag, and no text to a result.
 """
