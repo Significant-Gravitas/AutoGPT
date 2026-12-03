@@ -6360,6 +6360,11 @@ async def test_a_hire_of_a_hidden_template_can_still_retry_its_setup(
         on.clear()
         spawn.reset_mock()
 
+        # Otto's hire tool finds it the same way, though the roster hides it.
+        assert await experts_db.get_template(draft.id, test_user.id) is None
+        held = await experts_db.get_held_template(draft.id, test_user.id)
+        assert held is not None and held.id == draft.id
+
         # Kills: checking the template's visibility before the user's own hire.
         retried = await experts_db.hire_expert(test_user.id, draft.id, None)
         assert retried.expert.id == hired.expert.id
@@ -6373,6 +6378,7 @@ async def test_a_hire_of_a_hidden_template_can_still_retry_its_setup(
         # Kills: a hidden template reviving an archived hire.
         with pytest.raises(experts_db.ExpertTemplateNotFoundError):
             await experts_db.hire_expert(test_user.id, draft.id, None)
+        assert await experts_db.get_held_template(draft.id, test_user.id) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

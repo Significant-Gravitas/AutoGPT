@@ -434,6 +434,24 @@ async def _visible_template(
     return row
 
 
+async def get_held_template(template_id: str, user_id: str) -> Expert | None:
+    """The live template behind an active hire *user_id* holds, whether or
+    not they may still see it: re-hiring that hire starts its failed setup
+    again, which ``hire_expert`` allows."""
+    held = await prisma.models.Expert.prisma().count(
+        where={
+            "ownerUserId": user_id,
+            "sourceTemplateId": template_id,
+            "isArchived": False,
+            "visibility": ResourceVisibility.PRIVATE,
+        }
+    )
+    if not held:
+        return None
+    row = await _template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
+    return _to_model(row) if row else None
+
+
 async def _template_row(
     template_id: str, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:

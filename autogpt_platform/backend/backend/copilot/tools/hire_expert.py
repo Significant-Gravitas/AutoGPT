@@ -169,8 +169,12 @@ def _preview(template: Expert, name: str) -> ExpertChangePreview:
 
 
 async def _find_template(template_id: str, user_id: str) -> Expert | None:
-    templates = await experts_db().list_templates(user_id=user_id)
-    return next((t for t in templates if t.id == template_id), None)
+    """A roster template, or a hidden one whose active hire the user holds:
+    re-hiring that hire starts its failed setup again."""
+    db = experts_db()
+    templates = await db.list_templates(user_id=user_id)
+    found = next((t for t in templates if t.id == template_id), None)
+    return found or await db.get_held_template(template_id, user_id)
 
 
 def _validation_detail(error: ValidationError) -> str:

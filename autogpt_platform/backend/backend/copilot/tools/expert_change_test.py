@@ -122,6 +122,7 @@ def _env(
     *,
     redis: _FakeRedis | None = None,
     templates: list | None = None,
+    held_template=None,
     active_count: int = 0,
     raised_count: int = 0,
     hire_result=None,
@@ -131,6 +132,7 @@ def _env(
 ):
     db = MagicMock()
     db.list_templates = AsyncMock(return_value=templates or [_template()])
+    db.get_held_template = AsyncMock(return_value=held_template)
     db.count_active_experts = AsyncMock(return_value=active_count)
     db.count_raised_experts = AsyncMock(return_value=raised_count)
     db.hire_expert = AsyncMock(
@@ -275,6 +277,16 @@ class TestPreviewNeverWrites:
             resp = await _hire(make_session(_USER), template_id="tpl-gone")
         assert isinstance(resp, ErrorResponse)
         db.hire_expert.assert_not_called()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_hidden_template_whose_hire_the_user_holds_can_be_rehired(self):
+        """Off the roster for this user now, but their hire of it can still
+        start its failed setup again, as the REST hire allows."""
+        with _env(held_template=_template("tpl-draft")) as db:
+            resp = await _hire(make_session(_USER), template_id="tpl-draft")
+        assert isinstance(resp, ExpertChangeProposedResponse)
+        assert resp.preview.template_id == "tpl-draft"
+        db.get_held_template.assert_awaited_once_with("tpl-draft", _USER)
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_raise_without_boundaries_is_refused(self):
