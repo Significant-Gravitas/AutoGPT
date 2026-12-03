@@ -623,6 +623,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=300000,
                 max_output_tokens=5120,
                 price_tier=1,
+                # Released 2024-12-05 and still served (OpenRouter via Bedrock,
+                # checked 2026-12-03), but switched off as too old to offer.
+                # Ministral 3 14B is a current vision model: $0.20/$0.20 per 1M
+                # vs $0.06/$0.24.
+                is_enabled=False,
+                fallback_model_slug="mistralai/ministral-14b-2512",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -633,6 +639,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=128000,
                 max_output_tokens=5120,
                 price_tier=1,
+                # Released 2024-12-05 and still served (OpenRouter via Bedrock,
+                # checked 2026-12-03), but switched off as too old to offer.
+                # Ministral 3 8B is a current small model: $0.15/$0.15 per 1M
+                # vs $0.035/$0.14.
+                is_enabled=False,
+                fallback_model_slug="mistralai/ministral-8b-2512",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -643,6 +655,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=300000,
                 max_output_tokens=5120,
                 price_tier=1,
+                # Released 2024-12-05 and still served (OpenRouter via Bedrock,
+                # checked 2026-12-03), but switched off as too old to offer.
+                # Mistral Large 4 is newer and cheaper: $0.70/$2.10 per 1M vs
+                # $0.80/$3.20.
+                is_enabled=False,
+                fallback_model_slug="mistralai/mistral-large-4-0",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
@@ -1050,6 +1068,12 @@ def _build_catalog() -> CatalogPayload:
                 context_window=4096,
                 max_output_tokens=4096,
                 price_tier=1,
+                # Released 2023-07 and still served (checked 2026-12-03), but
+                # switched off as too old to offer. Ministral 3 8B is a current
+                # model near its size: $0.15/$0.15 per 1M vs $0.08/$0.11 on its
+                # cheapest route.
+                is_enabled=False,
+                fallback_model_slug="mistralai/ministral-8b-2512",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(
