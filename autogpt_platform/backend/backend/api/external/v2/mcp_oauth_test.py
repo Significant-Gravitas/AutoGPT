@@ -26,6 +26,7 @@ from backend.api.external.v2.mcp_server import mcp_mount, protected_resource_met
 from backend.api.features import oauth_registration
 from backend.api.features.oauth_metadata import AUTHORIZE_PAGE_PATH
 from backend.api.rest_api import app
+from backend.data.auth.oauth import ACCESS_TOKEN_TTL
 from backend.data.user import get_or_create_user_with_status
 
 # Fixed, so reruns reuse one user instead of adding one per run.
@@ -92,6 +93,7 @@ async def test_an_mcp_client_signs_in_with_a_pre_registered_app(
     assert urlparse(consent.authorization_url).path == AUTHORIZE_PAGE_PATH
     assert storage.tokens is not None
     assert set((storage.tokens.scope or "").split()) == set(mcp_scopes())
+    assert 0 < (storage.tokens.expires_in or 0) <= ACCESS_TOKEN_TTL.total_seconds()
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -122,6 +124,7 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
     assert storage.client_info.client_secret is None
     assert storage.tokens is not None
     assert set((storage.tokens.scope or "").split()) == set(mcp_scopes())
+    assert 0 < (storage.tokens.expires_in or 0) <= ACCESS_TOKEN_TTL.total_seconds()
 
 
 async def _sign_in(

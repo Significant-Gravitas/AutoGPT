@@ -656,6 +656,8 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
     # public client refreshes with the refresh token alone, so this is the
     # only check between it and a grant its registration leaves out.
     if request.grant_type not in app.grant_types:
+        # The description keeps the prefix `detail` had before `error`
+        # existed, since callers match on it.
         raise _TokenError(
             status.HTTP_400_BAD_REQUEST,
             "unauthorized_client",
