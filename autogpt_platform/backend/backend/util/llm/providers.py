@@ -152,15 +152,18 @@ _OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
 # no less than this, so the reasoning leaves room for the answer.
 SMALL_CALL_REASONING_FLOOR = 2048
 # OpenRouter models that reason by default, and the least reasoning effort a
-# small call asks each for: the lowest of the model's
-# ``reasoning.supported_efforts`` in OpenRouter's models API. Their reasoning
-# counts against ``max_tokens``, so a short call can spend its whole cap on it
-# and answer nothing. At any effort but ``none`` the model still reasons, so a
-# small call on it is also capped at no less than ``SMALL_CALL_REASONING_FLOOR``.
+# small call asks each for. Start from the model's ``reasoning.supported_efforts``
+# in OpenRouter's models API, then confirm it with a live call: that list can
+# name an effort the provider rejects. Their reasoning counts against
+# ``max_tokens``, so a short call can spend its whole cap on it and answer
+# nothing. At any effort but ``none`` the model still reasons, so a small call
+# on it is also capped at no less than ``SMALL_CALL_REASONING_FLOOR``.
 # Claude 5 is handled by its family prefix instead (reasoning off).
 _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
-    # Reasons at ``high`` by default; ``enabled: false`` gets a 400 from
-    # Mistral, which takes only high, medium and low (2026-12-03).
+    # Reasons at ``high`` by default. OpenRouter lists [high, none], but
+    # ``none`` and ``enabled: false`` get a 400 from Mistral, which takes only
+    # high, medium and low; at ``low`` a 16-token call still reasons its whole
+    # cap away, hence the floor (live, 2026-12-03).
     "mistralai/mistral-large-4-0": "low",
 }
 # Claude Sonnet 5.5 thinks before it answers unless sent this, and its thinking
