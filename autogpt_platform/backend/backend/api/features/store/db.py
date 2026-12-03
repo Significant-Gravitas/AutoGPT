@@ -1704,8 +1704,8 @@ async def _record_submission_review(
 async def _ensure_reviewed_content_unchanged(
     tx: prisma.Prisma, submission: prisma.models.StoreListingVersion
 ) -> None:
-    # With the version locked, the verdict applies only to the content the
-    # review read: an edit since then rolls the whole review back.
+    # Approval and rejection already hold this lock. Reacquire it here so
+    # the comparison stays under lock even if a caller changes.
     await lock_review_target(tx, submission.id)
     if not await prisma.models.StoreListingVersion.prisma(tx).count(
         where={

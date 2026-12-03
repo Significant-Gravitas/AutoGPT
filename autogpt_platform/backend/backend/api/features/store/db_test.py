@@ -1,3 +1,5 @@
+import ast
+import inspect
 import json
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -1887,6 +1889,29 @@ async def _review(is_approved: bool):
         internal_comments="",
         reviewer_id="reviewer-id",
     )
+
+
+def test_review_compares_every_field_an_edit_can_write():
+    edit = ast.parse(inspect.getsource(db.edit_store_submission))
+    edit_values = next(
+        call
+        for call in ast.walk(edit)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "StoreListingVersionUpdateManyMutationInput"
+    )
+    review = ast.parse(inspect.getsource(db._ensure_reviewed_content_unchanged))
+    count = next(
+        call
+        for call in ast.walk(review)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "count"
+    )
+    where = next(keyword.value for keyword in count.keywords if keyword.arg == "where")
+    assert isinstance(where, ast.Dict)
+    checked = {key.value for key in where.keys if isinstance(key, ast.Constant)}
+    assert checked - {"id"} == {keyword.arg for keyword in edit_values.keywords}
 
 
 @pytest.mark.asyncio(loop_scope="session")

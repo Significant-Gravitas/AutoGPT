@@ -18333,6 +18333,9 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Submission or dependency changed during review"
+          },
           "422": {
             "description": "Validation Error",
             "content": {

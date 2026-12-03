@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { type FormEvent, useState, useTransition } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import {
   CancelCircleIcon,
@@ -37,14 +37,16 @@ export function ApproveRejectButtons({
 
   const isApproved = version.status === "APPROVED";
 
-  function handleApproveSubmit(formData: FormData) {
+  function handleApproveSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setIsApproveDialogOpen(false);
-    submit(formData, approveAgent);
+    submit(new FormData(event.currentTarget), approveAgent);
   }
 
-  function handleRejectSubmit(formData: FormData) {
+  function handleRejectSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setIsRejectDialogOpen(false);
-    submit(formData, rejectAgent);
+    submit(new FormData(event.currentTarget), rejectAgent);
   }
 
   function submit(formData: FormData, review: typeof approveAgent) {
@@ -77,7 +79,7 @@ export function ApproveRejectButtons({
           size="xs"
           shape="sharp"
           variant="secondary"
-          disabled={isReviewing}
+          loading={isReviewing}
           onClick={(e) => {
             e.stopPropagation();
             setIsApproveDialogOpen(true);
@@ -97,7 +99,7 @@ export function ApproveRejectButtons({
         size="xs"
         shape="sharp"
         variant="secondary"
-        disabled={isReviewing}
+        loading={isReviewing}
         onClick={(e) => {
           e.stopPropagation();
           setIsRejectDialogOpen(true);
@@ -120,7 +122,7 @@ export function ApproveRejectButtons({
             </DialogDescription>
           </DialogHeader>
 
-          <form action={handleApproveSubmit}>
+          <form onSubmit={handleApproveSubmit}>
             <input
               type="hidden"
               name="id"
@@ -170,7 +172,7 @@ export function ApproveRejectButtons({
             </DialogDescription>
           </DialogHeader>
 
-          <form action={handleRejectSubmit}>
+          <form onSubmit={handleRejectSubmit}>
             <input
               type="hidden"
               name="id"

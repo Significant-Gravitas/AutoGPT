@@ -1,6 +1,6 @@
 import type { StoreSubmissionAdminView } from "@/app/api/__generated__/models/storeSubmissionAdminView";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApproveRejectButtons } from "../ApproveRejectButton";
@@ -96,4 +96,28 @@ it("reports a failed review and refreshes the listing", async () => {
     ),
   );
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+});
+
+it("shows progress and prevents a second verdict while a review is pending", async () => {
+  let complete!: (result: { conflict: boolean }) => void;
+  approve.mockReturnValue(new Promise((resolve) => (complete = resolve)));
+
+  await submitReview("Approve");
+
+  const approveTrigger = screen.getByRole("button", { name: "Approve" });
+  expect(approveTrigger).toHaveProperty("disabled", true);
+  expect(
+    approveTrigger.querySelector('[data-slot="button-spinner"]'),
+  ).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Reject" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+
+  await act(async () => complete({ conflict: false }));
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty(
+    "disabled",
+    false,
+  );
 });
