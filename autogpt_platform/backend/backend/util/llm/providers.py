@@ -203,8 +203,9 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "qwen/qwen3.8-max-0902": "minimal",
     # Takes only max, xhigh and high.
     "sakana/fugu-ultra-v2": "high",
-    # Reasoning is mandatory and takes no effort level. Command A+ answers 400
-    # to ``enabled: false`` and ``effort: none`` ("thinking must be enabled").
+    # Reasoning is mandatory and OpenRouter lists no effort level. Command A+
+    # answers 400 to ``enabled: false`` and ``effort: none`` ("thinking must be
+    # enabled").
     "cohere/command-a-plus": _REASONING_DEFAULT,
     "deepseek/deepseek-r1-0528": _REASONING_DEFAULT,
     "perplexity/sonar-deep-research": _REASONING_DEFAULT,

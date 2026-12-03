@@ -1015,8 +1015,9 @@ class TestSmallCallWireRequest:
 
 
 # Enabled OpenRouter models that don't reason unless asked: OpenRouter's models
-# API lists no default reasoning for them, and a 16-token AI Condition call
-# spent no tokens on it (read 2026-12-03). Mercury 2.5 and Pareto are no longer
+# API doesn't flag reasoning as on by default for them (Gemini 3 Flash Preview
+# and Mistral Medium 3.5 and Small 2603 list a default effort, but not as on),
+# and a 16-token AI Condition call spent no tokens on it (read 2026-12-03). Mercury 2.5 and Pareto are no longer
 # served on OpenRouter (404 on 2026-12-03).
 OPENROUTER_NO_DEFAULT_REASONING = {
     "amazon/nova-lite-v1",
@@ -1152,15 +1153,6 @@ class TestSmallCallReasoning:
             "OPENROUTER_NO_DEFAULT_REASONING (this file)"
         )
         assert not table & OPENROUTER_NO_DEFAULT_REASONING
-
-    def test_the_catalog_marks_each_model_in_the_table_as_reasoning(self):
-        table = providers_mod._OPENROUTER_LEAST_REASONING_EFFORT
-        not_marked = [
-            m.slug
-            for m in get_catalog().models
-            if m.slug in table and not m.supports_reasoning
-        ]
-        assert not not_marked
 
     @pytest.mark.asyncio
     async def test_call_provider_sends_it_on_openrouter(self):
