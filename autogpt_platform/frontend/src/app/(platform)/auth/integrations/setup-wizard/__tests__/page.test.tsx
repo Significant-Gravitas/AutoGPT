@@ -111,27 +111,36 @@ describe("IntegrationSetupWizardPage", () => {
     expect(sentTo.searchParams.get("state")).toBe("state-1");
   });
 
-  test("warns about a self-registered app without naming a button the wizard lacks", async () => {
-    openWith({
-      providers: btoa(JSON.stringify([{ provider: "github" }])),
-      redirect_uri: "http://localhost:8765/callback",
-    });
-    server.use(
-      getGetOauthGetOauthAppInfoMockHandler200({
-        name: "Totally Official",
-        scopes: ["IDENTITY"],
-        self_registered: true,
-      }),
-    );
+  test.each([
+    { redirect: "http://localhost:8765/callback", named: "localhost:8765" },
+    {
+      redirect: "https://agents.example/oauth/callback",
+      named: "agents.example",
+    },
+  ])(
+    "warns about a self-registered app sending the user to $named without naming a button the wizard lacks",
+    async ({ redirect, named }) => {
+      openWith({
+        providers: btoa(JSON.stringify([{ provider: "github" }])),
+        redirect_uri: redirect,
+      });
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Totally Official",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+        }),
+      );
 
-    render(<IntegrationSetupWizardPage />);
+      render(<IntegrationSetupWizardPage />);
 
-    const notice = await screen.findByRole("alert");
-    expect(notice.textContent).toContain("hasn't reviewed this app");
-    expect(notice.textContent).toContain("localhost:8765");
-    expect(notice.textContent).not.toContain("Authorize");
-    expect(notice.textContent).not.toContain("sign-in");
-  });
+      const notice = await screen.findByRole("alert");
+      expect(notice.textContent).toContain("hasn't reviewed this app");
+      expect(notice.textContent).toContain(named);
+      expect(notice.textContent).not.toContain("Authorize");
+      expect(notice.textContent).not.toContain("sign-in");
+    },
+  );
 
   test("encodes the client id in the app-info request", async () => {
     let requested: URL | undefined;

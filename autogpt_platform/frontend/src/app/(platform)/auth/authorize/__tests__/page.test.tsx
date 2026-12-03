@@ -213,6 +213,39 @@ describe("AuthorizePage", () => {
     expect(notice.textContent).toContain("localhost:8765");
   });
 
+  test.each([
+    {
+      redirect: "https://agents.example/oauth/callback",
+      named: "agents.example",
+      advice: "you trust",
+    },
+    {
+      redirect: "cursor://anysphere.cursor-mcp/oauth/callback",
+      named: "cursor://",
+      advice: "app that opens",
+    },
+  ])(
+    "warns that a self-registered app sends the user to $named",
+    async ({ redirect, named, advice }) => {
+      openWith(redirect);
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Totally Official",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+        }),
+      );
+
+      render(<AuthorizePage />);
+
+      const notice = await screen.findByRole("alert");
+      expect(notice.textContent).toContain("hasn't reviewed this app");
+      expect(notice.textContent).toContain(named);
+      expect(notice.textContent).toContain(advice);
+      expect(notice.textContent).not.toContain("this computer");
+    },
+  );
+
   test("shows no warning for an app AutoGPT registered", async () => {
     openWith(REGISTERED);
     server.use(

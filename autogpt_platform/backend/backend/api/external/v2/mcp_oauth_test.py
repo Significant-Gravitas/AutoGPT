@@ -97,8 +97,16 @@ async def test_an_mcp_client_signs_in_with_a_pre_registered_app(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "redirect_uri",
+    [REDIRECT_URI, "https://agents.example/oauth/callback"],
+    ids=["an app on this computer", "a website"],
+)
 async def test_an_mcp_client_registers_itself_and_signs_in(
-    mcp_user: str, monkeypatch: pytest.MonkeyPatch, fresh_registration_limits: None
+    mcp_user: str,
+    monkeypatch: pytest.MonkeyPatch,
+    fresh_registration_limits: None,
+    redirect_uri: str,
 ):
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", True
@@ -108,7 +116,7 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
         await _sign_in(
             storage,
             OAuthClientMetadata(
-                redirect_uris=[REDIRECT_URI],
+                redirect_uris=[redirect_uri],
                 token_endpoint_auth_method="none",
                 client_name="MCP test client",
             ),

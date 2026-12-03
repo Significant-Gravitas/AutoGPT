@@ -713,8 +713,17 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=False,
         description="Let OAuth clients register themselves (RFC 7591), as MCP "
         "clients do to sign in without a client ID. Registered clients are public, "
-        "must use PKCE, redirect to the loopback interface and get only the MCP "
-        "server's permissions; the consent page tells users the app is unreviewed.",
+        "must use PKCE, may send users to an https site, the loopback interface or "
+        "a desktop app, and get only the MCP server's permissions; the consent page "
+        "tells users the app is unreviewed and where it sends them.",
+    )
+
+    oauth_blocked_client_hosts: List[str] = Field(
+        default=[],
+        description="Hosts an OAuth client may not send users to, each with its "
+        "subdomains, as a JSON list. A registration that redirects to one is "
+        "refused, and an app that does can't start a sign-in or get a token, which "
+        "cuts off an abusive client quickly.",
     )
 
     # Documented in docs/platform/client-ip.md: update it with any change here.

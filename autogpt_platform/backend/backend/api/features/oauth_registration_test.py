@@ -1,6 +1,7 @@
 """Who may register an OAuth client: nobody unless the instance enables it, and
-then only a public client that comes back to the loopback interface and asks
-for no more than the MCP server's permissions."""
+then only a public client that asks for no more than the MCP server's
+permissions and sends users to an https site, the loopback interface or a
+desktop app, under a name its sites back up."""
 
 import httpx
 import pytest
@@ -15,6 +16,8 @@ from backend.api.rest_api import app
 from backend.util.settings import Config
 
 LOOPBACK = "http://127.0.0.1:33418/callback"
+WEBSITE = "https://agents.example/oauth/callback"
+CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
 async def test_registration_is_off_unless_the_instance_enables_it(
@@ -60,9 +63,11 @@ METADATA = "invalid_client_metadata"
     "metadata, error",
     [
         ({"redirect_uris": ["http://evil.example/callback"]}, REDIRECT),
-        ({"redirect_uris": ["https://vscode.dev/redirect"]}, REDIRECT),
-        ({"redirect_uris": ["https://localhost:8765/callback"]}, REDIRECT),
-        ({"redirect_uris": ["cursor://anysphere.cursor-retrieval/callback"]}, REDIRECT),
+        ({"redirect_uris": ["javascript:alert(document.domain)"]}, REDIRECT),
+        ({"redirect_uris": ["data:text/html,hello"]}, REDIRECT),
+        ({"redirect_uris": ["search-ms:query=report"]}, REDIRECT),
+        ({"redirect_uris": ["ftp://files.example/callback"]}, REDIRECT),
+        ({"redirect_uris": [LOOPBACK, "javascript:alert(1)"]}, REDIRECT),
         ({"redirect_uris": [f"{LOOPBACK}#fragment"]}, REDIRECT),
         ({"redirect_uris": ["http://user:pass@localhost:8765/callback"]}, REDIRECT),
         ({"redirect_uris": ["http://[::1/callback"]}, REDIRECT),
@@ -85,6 +90,21 @@ METADATA = "invalid_client_metadata"
             METADATA,
         ),
         ({"redirect_uris": [LOOPBACK], "client_name": "x" * 101}, METADATA),
+        # A name is only a claim: one that claims a well-known client must
+        # send users to that client's sites, and one that claims us to none.
+        ({"redirect_uris": [WEBSITE], "client_name": "Claude"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Cláude Code"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "ChatGPT connector"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "AutoGPT Official"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Auto-GPT"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Otto"}, METADATA),
+        (
+            {
+                "redirect_uris": [CLAUDE_CALLBACK, WEBSITE],
+                "client_name": "Claude",
+            },
+            METADATA,
+        ),
     ],
 )
 def test_a_client_outside_the_policy_is_refused(metadata: dict, error: str):
@@ -99,12 +119,88 @@ def test_a_client_outside_the_policy_is_refused(metadata: dict, error: str):
         LOOPBACK,
         "http://127.0.0.1/callback",
         "http://[::1]:9000/callback",
+        "https://localhost:8765/callback",
+        WEBSITE,
+        CLAUDE_CALLBACK,
+        "https://vscode.dev/redirect",
+        "cursor://anysphere.cursor-mcp/oauth/callback",
+        "com.example.app:/oauth/callback",
     ],
 )
-def test_a_public_client_with_a_loopback_redirect_is_accepted(
-    redirect_uri: str,
-):
+def test_a_public_client_with_an_allowed_redirect_is_accepted(redirect_uri: str):
     metadata = ClientRegistrationRequest(
         redirect_uris=[redirect_uri], scope="READ_LIBRARY RUN_AGENT"
     )
     assert registration_problem(metadata) is None
+
+
+@pytest.mark.parametrize(
+    "name, redirect_uri",
+    [
+        # Claude Code names its client after the server, which people call
+        # "autogpt"; an app on the user's computer backs any name.
+        ("Claude Code (autogpt)", LOOPBACK),
+        ("AutoGPT CLI", LOOPBACK),
+        ("Claude", CLAUDE_CALLBACK),
+        ("Claude (autogpt)", CLAUDE_CALLBACK),
+        ("ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"),
+        # Short names match whole words only.
+        ("Motto Notes", WEBSITE),
+    ],
+)
+def test_a_name_backed_by_where_it_sends_users_is_accepted(
+    name: str, redirect_uri: str
+):
+    metadata = ClientRegistrationRequest(redirect_uris=[redirect_uri], client_name=name)
+    assert registration_problem(metadata) is None
+
+
+@pytest.mark.parametrize("entry", ["evil.example", "*.evil.example", "EVIL.example."])
+def test_a_blocked_host_and_its_subdomains_are_refused(
+    monkeypatch: pytest.MonkeyPatch, entry: str
+):
+    monkeypatch.setattr(
+        oauth_registration.settings.config, "oauth_blocked_client_hosts", [entry]
+    )
+
+    for blocked in ("https://evil.example/callback", "https://app.evil.example/cb"):
+        problem = registration_problem(
+            ClientRegistrationRequest(redirect_uris=[blocked])
+        )
+        assert problem is not None and problem.error == REDIRECT, blocked
+    allowed = ClientRegistrationRequest(redirect_uris=["https://notevil.example/cb"])
+    assert registration_problem(allowed) is None
+
+
+def test_a_client_cannot_redirect_to_the_platforms_own_site(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A page there could send the user onward, and the code with them."""
+    monkeypatch.setattr(
+        oauth_registration.settings.config,
+        "frontend_base_url",
+        "https://platform.example",
+    )
+
+    own = ClientRegistrationRequest(
+        redirect_uris=["https://platform.example/login?next=/library"]
+    )
+    problem = registration_problem(own)
+
+    assert problem is not None and problem.error == REDIRECT
+
+
+def test_a_local_installs_localhost_is_the_users_computer_not_its_site(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        oauth_registration.settings.config,
+        "frontend_base_url",
+        "http://localhost:3000",
+    )
+
+    local = ClientRegistrationRequest(
+        redirect_uris=["https://localhost:8765/callback", LOOPBACK]
+    )
+
+    assert registration_problem(local) is None

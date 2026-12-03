@@ -426,7 +426,17 @@ async def register_public_client(
     return OAuthApplicationInfo.from_db(app)
 
 
+# An app's private-use scheme is a reverse domain name (RFC 8252 §7.1), so it
+# carries a dot. These MCP clients use one without. Any other dotless scheme
+# could be one the browser runs itself, and the consent page navigates to the
+# redirect URI, so javascript: would run in its own origin; or it could be the
+# operating system's (ms-msdt:, search-ms:).
+APP_SCHEMES_WITHOUT_A_DOT = frozenset({"cursor"})
+
+
 def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
+    """A redirect URI an app may register: https to any host, http on the
+    loopback interface, or a desktop app's private-use scheme."""
     if not redirect_uri or len(redirect_uri) > 2048:
         return False
     if any(
@@ -442,24 +452,28 @@ def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
     except ValueError:
         return False
 
-    if (
-        parsed.fragment
-        or parsed.username is not None
-        or parsed.password is not None
-        or not host
-    ):
+    if parsed.fragment or parsed.username is not None or parsed.password is not None:
         return False
     if parsed.scheme == "https":
-        return True
-    if parsed.scheme != "http":
-        return False
+        return bool(host)
+    if parsed.scheme == "http":
+        return bool(host) and is_loopback_host(host)
+    return _is_app_scheme(parsed.scheme) and bool(parsed.netloc or parsed.path)
+
+
+def is_loopback_host(host: str) -> bool:
     if host == "localhost":
         return True
-
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _is_app_scheme(scheme: str) -> bool:
+    if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        return False
+    return "." in scheme or scheme in APP_SCHEMES_WITHOUT_A_DOT
 
 
 def validate_redirect_uri(app: OAuthApplicationInfo, redirect_uri: str) -> bool:

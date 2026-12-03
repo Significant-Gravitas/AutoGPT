@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 from pydantic import ValidationError
 
-from backend.api.features import oauth
+from backend.api.features import oauth, oauth_registration
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
@@ -25,6 +25,24 @@ async def test_an_error_found_before_the_redirect_uri_checks_out_is_not_redirect
 ):
     with pytest.raises(HTTPException) as error:
         await _authorize(app_state, UNREGISTERED, response_type=response_type)
+
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_blocked_host_is_refused_without_redirecting(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Blocking a host stops every sign-in that would send the user there, an
+    app registered with it included."""
+    monkeypatch.setattr(
+        oauth_registration.settings.config,
+        "oauth_blocked_client_hosts",
+        ["client.example"],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await _authorize("active", REGISTERED, response_type="code")
 
     assert error.value.status_code == 400
 

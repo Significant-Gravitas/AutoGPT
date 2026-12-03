@@ -52,7 +52,10 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
-from backend.api.features.oauth_registration import registration_enabled
+from backend.api.features.oauth_registration import (
+    redirect_host_blocked,
+    registration_enabled,
+)
 from backend.api.features.oauth_registration import router as registration_router
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall
@@ -215,7 +218,10 @@ async def get_oauth_app_info(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
         )
-    if redirect_uri is not None and not validate_redirect_uri(app, redirect_uri):
+    if redirect_uri is not None and (
+        not validate_redirect_uri(app, redirect_uri)
+        or redirect_host_blocked(redirect_uri)
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="redirect_uri is not registered for this application",
@@ -287,7 +293,9 @@ async def _get_valid_authorization_app(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or inactive OAuth client",
         )
-    if not validate_redirect_uri(app, redirect_uri):
+    if not validate_redirect_uri(app, redirect_uri) or redirect_host_blocked(
+        redirect_uri
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid redirect_uri",
@@ -679,6 +687,14 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
             "unauthorized_client",
             "unauthorized_client: this server no longer accepts "
             "self-registered applications",
+        )
+    # Blocking a host cuts off the apps that send users there: no new access
+    # tokens, so the ones they hold run out within the hour.
+    if any(redirect_host_blocked(uri) for uri in app.redirect_uris):
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            "unauthorized_client: this application has been blocked",
         )
 
     # Handle authorization_code grant
