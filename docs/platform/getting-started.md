@@ -237,7 +237,7 @@ make run-backend
 make run-frontend
 ```
 
-`docker compose up` runs the migrations and the skills catalog publish for you: the `publish_skills` service downloads the public `Significant-Gravitas/skills-catalog` repository after `migrate` finishes, so the Skills Hub and the roster experts are there on first start. It needs network access to GitHub; offline, point `SKILLS_CATALOG_PATH` in `backend/.env` at a local checkout of that repository.
+`docker compose up` runs the migrations and the skills catalog publish for you: the `publish_skills` service publishes the catalog in `autogpt_platform/catalog` after `migrate` finishes, so the Skills Hub and the roster experts are there on first start.
 
 > `make init-env` matters when running the frontend outside Docker: Next.js
 > only reads `.env` (not `.env.default`), and the frontend's embedded auth

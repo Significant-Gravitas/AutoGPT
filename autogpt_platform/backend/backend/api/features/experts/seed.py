@@ -1,7 +1,6 @@
 """Seed the expert roster templates from the skills catalog.
 
-The roster is ``experts/<key>.yml`` in ``Significant-Gravitas/skills-catalog``,
-loaded by :mod:`backend.api.features.experts.roster` and handed here by
+The roster is ``experts/<key>.yml`` in ``autogpt_platform/catalog``, loaded by :mod:`backend.api.features.experts.roster` and handed here by
 :func:`backend.api.features.store.skill_catalog.publish_catalog` once the
 skills it bundles are on the marketplace. Templates are resolved by their
 catalog key (``Expert.templateKey``), so a display name can change without

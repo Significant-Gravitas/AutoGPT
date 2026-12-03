@@ -63,8 +63,8 @@ class RoutedModel(BaseModel):
 
 
 def roster_experts(names: list[str] | None = None) -> list[Expert]:
-    """The catalog roster as hired copies. Reads ``SKILLS_CATALOG_PATH`` or
-    downloads the configured catalog ref into the local cache."""
+    """The catalog roster as hired copies, from ``autogpt_platform/catalog``
+    unless ``SKILLS_CATALOG_PATH`` or a configured ref names another."""
     wanted = {n.lower() for n in names} if names else None
     return [
         roster_expert(entry)
