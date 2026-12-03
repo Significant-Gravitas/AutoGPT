@@ -251,6 +251,7 @@ def test_execute_graph_block_refuses_a_billing_only_role(
     response = client.post("/blocks/test-block/execute", json={})
 
     assert response.status_code == 403, f"got {response.status_code}"
+    assert "role in this organization" in response.text, response.text
     get_block.assert_not_called()
 
 
