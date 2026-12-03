@@ -1922,6 +1922,21 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=3,
                 cost=CatalogModelCost(run_credits=5),
             ),
+            CatalogModel(
+                slug="z-ai/glm-5.4",
+                display_name="GLM 5.4",
+                provider="open_router",
+                creator="z.ai",
+                context_window=1048576,
+                max_output_tokens=131072,
+                price_tier=3,
+                cost=CatalogModelCost(
+                    run_credits=5,
+                    input_credits_per_1m=210.0,
+                    output_credits_per_1m=660.0,
+                    cache_read_credits_per_1m=39.0,
+                ),
+            ),
             # ----- OpenAI -----
             CatalogModel(
                 slug="gpt-4.1-2025-04-14",
