@@ -118,7 +118,7 @@ describe("IntegrationSetupWizardPage", () => {
       named: "agents.example",
     },
   ])(
-    "warns about a self-registered app sending the user to $named without naming a button the wizard lacks",
+    "warns about a self-registered app sending the user to $named without naming a button or a grant the wizard lacks",
     async ({ redirect, named }) => {
       openWith({
         providers: btoa(JSON.stringify([{ provider: "github" }])),
@@ -139,6 +139,7 @@ describe("IntegrationSetupWizardPage", () => {
       expect(notice.textContent).toContain(named);
       expect(notice.textContent).not.toContain("Authorize");
       expect(notice.textContent).not.toContain("sign-in");
+      expect(notice.textContent).not.toContain("gets this access");
     },
   );
 

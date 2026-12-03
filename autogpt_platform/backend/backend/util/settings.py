@@ -721,9 +721,10 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     oauth_blocked_client_hosts: List[str] = Field(
         default=[],
         description="Hosts an OAuth client may not send users to, each with its "
-        "subdomains, as a JSON list. A registration that redirects to one is "
-        "refused, and an app that does can't start a sign-in or get a token, which "
-        "cuts off an abusive client quickly.",
+        "subdomains, and desktop apps' link schemes (com.example.app), as a JSON "
+        "list. A registration that redirects to one is refused, and an app that "
+        "does can't start a sign-in or get a token, which cuts off an abusive "
+        "client quickly.",
     )
 
     # Documented in docs/platform/client-ip.md: update it with any change here.

@@ -11,7 +11,7 @@ import httpx
 import pytest
 import pytest_mock
 
-from backend.api.features import oauth_registration
+from backend.api.features import oauth_client_policy, oauth_registration
 from backend.api.rest_api import app
 from backend.data.auth.oauth import InvalidClientError, InvalidGrantError
 
@@ -281,7 +281,7 @@ async def test_an_app_that_sends_users_to_a_blocked_host_gets_no_token(
     """Blocking a host cuts off the apps registered with it: no new access
     token, so the ones they hold run out within the hour."""
     monkeypatch.setattr(
-        oauth_registration.settings.config,
+        oauth_client_policy.settings.config,
         "oauth_blocked_client_hosts",
         ["evil.example"],
     )

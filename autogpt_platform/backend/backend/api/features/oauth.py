@@ -52,10 +52,8 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
-from backend.api.features.oauth_registration import (
-    redirect_host_blocked,
-    registration_enabled,
-)
+from backend.api.features.oauth_client_policy import redirect_host_blocked
+from backend.api.features.oauth_registration import registration_enabled
 from backend.api.features.oauth_registration import router as registration_router
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall
