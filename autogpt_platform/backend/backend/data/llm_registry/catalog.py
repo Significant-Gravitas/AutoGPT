@@ -1828,6 +1828,21 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="minimax/minimax-m4",
+                display_name="MiniMax M4",
+                provider="open_router",
+                creator="minimax",
+                context_window=1000000,
+                max_output_tokens=524288,
+                price_tier=2,
+                cost=CatalogModelCost(
+                    run_credits=3,
+                    input_credits_per_1m=120.0,
+                    output_credits_per_1m=465.0,
+                    cache_read_credits_per_1m=7.5,
+                ),
+            ),
+            CatalogModel(
                 slug="xiaomi/mimo-v2.6-pro",
                 display_name="MiMo-V2.6-Pro",
                 provider="open_router",
