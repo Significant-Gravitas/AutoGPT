@@ -12,7 +12,7 @@ from autogpt_libs.auth import add_auth_responses_to_openapi
 from autogpt_libs.auth import verify_settings as verify_auth_settings
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from mcp.shared.auth import ProtectedResourceMetadata
+from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
 
 import backend.api.features.account_deletion.routes as account_deletion_routes
 import backend.api.features.admin.access_block_admin_routes
@@ -99,8 +99,12 @@ from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.api.utils.uvicorn_options import rest_api_uvicorn_options
 from backend.blocks.llm import DEFAULT_LLM_MODEL
+from backend.copilot.bot.adapters.base import WebhookAdapter
 from backend.copilot.bot.bot_backend import BotBackend
-from backend.copilot.bot.webhook_routes import register_webhook_adapters
+from backend.copilot.bot.webhook_routes import (
+    register_webhook_adapters,
+    run_webhook_adapter_startup,
+)
 from backend.data.model import Credentials
 from backend.integrations.providers import ProviderName
 from backend.monitoring.instrumentation import instrument_fastapi, start_metrics_server
@@ -121,6 +125,10 @@ from .external.v2.mcp_server import (
 from .features.analytics import router as analytics_router
 from .features.integrations.router import router as integrations_router
 from .features.integrations.sign_in_connection import sign_in_connection_router
+from .features.oauth_metadata import (
+    WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    authorization_server_metadata,
+)
 from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
@@ -138,6 +146,8 @@ logging.getLogger("autogpt_libs").setLevel(logging.INFO)
 # mount on this API. Owned at module level so `lifespan_context` can close it on
 # shutdown; the routes themselves are mounted further down once `app` exists.
 _webhook_bot_backend = BotBackend()
+# Filled once the routes are mounted below; the lifespan runs their startup hooks.
+_webhook_adapters: list[WebhookAdapter] = []
 
 
 @contextlib.asynccontextmanager
@@ -187,8 +197,19 @@ async def lifespan_context(app: fastapi.FastAPI):
 
     freeze_startup_heap()
 
-    async with mcp_mount.running():
-        yield
+    # Off the boot path: a chat platform that is slow or down must not delay
+    # or stop the API from serving.
+    webhook_startup = asyncio.create_task(
+        run_webhook_adapter_startup(_webhook_adapters)
+    )
+
+    try:
+        async with mcp_mount.running():
+            yield
+    finally:
+        webhook_startup.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await webhook_startup
 
     try:
         from backend.api.features.integrations.codex import codex_login_coordinator
@@ -336,7 +357,7 @@ remember_request_credentials(app)
 add_auth_responses_to_openapi(app)
 
 # Sort OpenAPI schema to eliminate diff on refactors
-sort_openapi(app)
+sort_openapi(app, drops_expected=True)
 
 # Add Prometheus instrumentation. The metrics are served by AgentServer.run on
 # their own port, never on this public app.
@@ -663,7 +684,7 @@ app.include_router(
 
 # Mount inbound routes for webhook-driven chat adapters (Slack Events API, …).
 # No-op when no webhook platform is configured; errors surface at startup.
-register_webhook_adapters(app, _webhook_bot_backend)
+_webhook_adapters = register_webhook_adapters(app, _webhook_bot_backend)
 app.mount("/external-api", external_api)
 # No route of this app may start with /api/v<n>; rest_api_test.py checks it.
 app.mount("/api/v2", v2_app)
@@ -674,12 +695,30 @@ app.mount("/api/v2", v2_app)
     tags=["mcp"],
     dependencies=[],
     include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
 )
 async def mcp_protected_resource_metadata() -> ProtectedResourceMetadata:
     """RFC 9728 discovery for the MCP server, which must answer at the origin
     root — FastMCP serves its copy inside the `/mcp` mount, where no client
     looks."""
     return protected_resource_metadata()
+
+
+@app.get(
+    path=WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    tags=["oauth"],
+    dependencies=[],
+    include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
+)
+async def oauth_authorization_server_metadata() -> OAuthMetadata:
+    """RFC 8414 discovery for the OAuth provider, at the issuer the MCP
+    server's resource metadata names."""
+    return authorization_server_metadata(
+        token_path=app.url_path_for(backend.api.features.oauth.token.__name__)
+    )
 
 
 # The process alone. Liveness probes and the load balancer call this, so a

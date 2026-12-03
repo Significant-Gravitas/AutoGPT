@@ -13,6 +13,7 @@ from typing import List, Literal, Optional, Protocol, runtime_checkable
 
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from pydantic import BaseModel, Field
 
 from backend.blocks._base import (
@@ -396,7 +397,32 @@ class GmailBase(Block, ABC):
         for label in labels:
             if label["name"] == label_name:
                 return label["id"]
+        # Gmail treats user label names as case-insensitive: "work" and
+        # "Work" are the same label, and creating one beside the other
+        # conflicts. System labels (INBOX, TRASH, UNREAD...) still need their
+        # exact name, so "trash" doesn't quietly move a message to the bin.
+        wanted = label_name.lower()
+        for label in labels:
+            if label.get("type") == "user" and label["name"].lower() == wanted:
+                return label["id"]
         return None
+
+
+# The system labels Gmail's labels guide marks "can't be manually applied":
+# only Gmail puts them on or takes them off, and a modify call naming one
+# fails with "Invalid label".
+_LABELS_GMAIL_MANAGES = {
+    "DRAFT": "A draft keeps it until it is sent or deleted.",
+    "SENT": "Gmail puts it on every message you send.",
+}
+
+
+def _ensure_label_can_change(label_id: str) -> None:
+    reason = _LABELS_GMAIL_MANAGES.get(label_id)
+    if reason:
+        raise ValueError(
+            f'Gmail doesn\'t let you add or remove the "{label_id}" label. {reason}'
+        )
 
 
 class GmailReadBlock(GmailBase):
@@ -912,6 +938,7 @@ class GmailAddLabelBlock(GmailBase):
 
     async def _add_label(self, service, message_id: str, label_name: str) -> dict:
         label_id = await self._get_or_create_label(service, label_name)
+        _ensure_label_can_change(label_id)
         result = await asyncio.to_thread(
             lambda: service.users()
             .messages()
@@ -928,15 +955,29 @@ class GmailAddLabelBlock(GmailBase):
 
     async def _get_or_create_label(self, service, label_name: str) -> str:
         label_id = await self._get_label_id(service, label_name)
-        if not label_id:
+        if label_id:
+            return label_id
+        try:
             label = await asyncio.to_thread(
                 lambda: service.users()
                 .labels()
                 .create(userId="me", body={"name": label_name})
                 .execute()
             )
-            label_id = label["id"]
-        return label_id
+        except HttpError as e:
+            if e.resp.status != 409:
+                raise
+            # The label appeared since the lookup, or the name clashes
+            # with one Gmail reserves.
+            label_id = await self._get_label_id(service, label_name)
+            if label_id:
+                return label_id
+            raise ValueError(
+                f'Gmail can\'t create the label "{label_name}" because it '
+                "clashes with an existing or reserved label name. "
+                "Try a different name."
+            ) from e
+        return label["id"]
 
 
 class GmailRemoveLabelBlock(GmailBase):
@@ -1014,6 +1055,7 @@ class GmailRemoveLabelBlock(GmailBase):
                 "status": "Label already removed or not applied",
                 "label_id": label_id,
             }
+        _ensure_label_can_change(label_id)
         await asyncio.to_thread(
             lambda: service.users()
             .messages()

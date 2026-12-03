@@ -1498,7 +1498,11 @@ async def test_a_confidential_clients_verifier_that_is_not_ascii_fails_pkce(
     response = await _exchange(client, test_oauth_app, code, _NOT_ASCII_VERIFIER)
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Invalid grant: PKCE verification failed"}
+    assert response.json() == {
+        "error": "invalid_grant",
+        "error_description": "Invalid grant: PKCE verification failed",
+        "detail": "Invalid grant: PKCE verification failed",
+    }
     # Refused like any other wrong verifier, which leaves the code usable.
     assert (await _exchange(client, test_oauth_app, code, verifier)).status_code == 200
 

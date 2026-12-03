@@ -26,10 +26,10 @@ export function OAuthGrantRow({ grant, onRevoke }: Props) {
           <AvatarFallback>{grant.name}</AvatarFallback>
         </Avatar>
         <div className="flex min-w-0 flex-col gap-1">
-          <Text variant="body-medium" as="h2" className="truncate">
+          <Text variant="body" weight="medium" as="h2" className="truncate">
             {grant.name}
           </Text>
-          <Text variant="small-loose" as="span" tone="muted">
+          <Text variant="small" leading="5" as="span" tone="muted">
             Last active <RelativeTime date={grant.last_active_at} />
           </Text>
           <ul

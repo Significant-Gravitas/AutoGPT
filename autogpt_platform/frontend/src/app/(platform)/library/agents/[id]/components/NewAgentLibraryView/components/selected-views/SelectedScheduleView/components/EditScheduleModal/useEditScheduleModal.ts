@@ -3,6 +3,7 @@
 import { getGetV1ListGraphExecutionsQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { usePatchV1UpdateExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
@@ -16,22 +17,26 @@ import {
   formFromSchedule,
   REPEAT_OPTIONS,
 } from "./helpers";
+import { useEditScheduleKeys } from "./useEditScheduleKeys";
 
 interface FormErrors {
   scheduleName?: string;
   time?: string;
   days?: string;
+  keys?: string;
 }
 
 export function useEditScheduleModal(
   graphId: string,
   schedule: GraphExecutionJobInfo,
+  agent?: LibraryAgent,
 ) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState(() => formFromSchedule(schedule));
   const [errors, setErrors] = useState<FormErrors>({});
+  const scheduleKeys = useEditScheduleKeys({ agent, schedule, isOpen });
 
   function update(fields: Partial<EditScheduleForm>) {
     setForm((current) => ({ ...current, ...fields }));
@@ -43,6 +48,7 @@ export function useEditScheduleModal(
     if (open) {
       setForm(formFromSchedule(schedule));
       setErrors({});
+      scheduleKeys.start();
     }
     setIsOpen(open);
   }
@@ -81,13 +87,19 @@ export function useEditScheduleModal(
     ) {
       errorsNow.days = "Pick at least one day";
     }
+    // Keys go only when the user changed one, so a rename never touches
+    // them. Sent, they must leave no required field without a key.
+    const { credentials, error: keysError } = scheduleKeys.keysSave;
+    if (keysError) errorsNow.keys = keysError;
     setErrors(errorsNow);
     if (Object.keys(errorsNow).length > 0) return;
     updateSchedule({
       scheduleId: schedule.id,
-      data: form.canEditTiming
-        ? { name: form.name, cron: buildCron(form) }
-        : { name: form.name },
+      data: {
+        name: form.name,
+        ...(form.canEditTiming ? { cron: buildCron(form) } : {}),
+        ...(credentials ? { credentials } : {}),
+      },
     });
   }
 
@@ -107,6 +119,7 @@ export function useEditScheduleModal(
     errors,
     repeatOptions: REPEAT_OPTIONS,
     dayItems: DAY_ITEMS,
+    scheduleKeys,
     handleSave,
     isPending,
   };

@@ -58,7 +58,7 @@ export function OAuthGrantList() {
   if (isEmpty) {
     return (
       <div className="flex flex-col items-center gap-1 px-6 py-10 text-center">
-        <Text variant="large-medium" as="span">
+        <Text variant="large" weight="medium" as="span">
           No apps have access
         </Text>
         <Text variant="body" tone="muted" className="max-w-[400px]">
