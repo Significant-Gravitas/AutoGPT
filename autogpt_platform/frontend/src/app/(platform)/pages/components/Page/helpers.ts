@@ -62,6 +62,7 @@ const TITLES: Record<string, string> = {
   expert_activity: "Activity",
   waiting: "Waiting on you",
   collection_numbers: "Numbers",
+  collection_activity: "Activity",
 };
 
 /** The heading a section shows: its kind, and the workflow or expert it reads. */

@@ -19,6 +19,8 @@ interface Props {
   /** Where a read-only table sends the person to choose. */
   collectionHref?: string;
   align?: "start" | "end";
+  /** The row view names the marker; a table cell shows the dot alone. */
+  withText?: boolean;
   onUse(): Promise<boolean>;
   onKeep(): Promise<boolean>;
   /** After a choice the marker is gone, so focus goes back to the cell. */
@@ -32,6 +34,7 @@ export function HeldValue({
   readOnly,
   collectionHref,
   align = "start",
+  withText = false,
   onUse,
   onKeep,
   onChosen,
@@ -50,14 +53,25 @@ export function HeldValue({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          size="icon-2xs"
-          shape="sharp"
-          variant="ghost"
-          aria-label={`${held.who} wrote a newer ${label}`}
-        >
-          <HeldDot />
-        </Button>
+        {withText ? (
+          <Button
+            size="inline-xs"
+            variant="ghost"
+            aria-label={`${held.who} wrote a newer ${label}`}
+          >
+            <HeldDot />
+            Newer value
+          </Button>
+        ) : (
+          <Button
+            size="icon-2xs"
+            shape="sharp"
+            variant="ghost"
+            aria-label={`${held.who} wrote a newer ${label}`}
+          >
+            <HeldDot />
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent
         align={align}

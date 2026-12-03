@@ -2,7 +2,7 @@ import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { cn } from "@/lib/utils";
-import { Delete02Icon } from "@hugeicons/core-free-icons";
+import { ArrowExpand01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
 import { RowButtons } from "../../RowButtons/RowButtons";
 import type { useRowButtons } from "../../RowButtons/useRowButtons";
 import {
@@ -13,6 +13,8 @@ import {
 } from "../helpers";
 import type { useCollectionTable } from "../useCollectionTable";
 import { EditableCell } from "./EditableCell";
+import { HeldDot } from "./HeldValue/HeldValue";
+import { hiddenHeld } from "./HeldValue/helpers";
 
 export function TableRowView({
   collectionID,
@@ -22,6 +24,7 @@ export function TableRowView({
   table,
   buttons,
   runs,
+  onOpen,
 }: {
   collectionID: string;
   row: TableRow;
@@ -30,6 +33,7 @@ export function TableRowView({
   table: ReturnType<typeof useCollectionTable>;
   buttons: PageButton[];
   runs: ReturnType<typeof useRowButtons>;
+  onOpen?(): void;
 }) {
   const rowLabel = labelOf(columns, row);
   return (
@@ -63,6 +67,24 @@ export function TableRowView({
               rowLabel={rowLabel}
               actions={runs}
             />
+            {onOpen ? (
+              <Button
+                size="icon-xs"
+                shape="sharp"
+                variant="ghost"
+                aria-label={openLabel(rowLabel, hiddenHeld(row, columns))}
+                onClick={onOpen}
+              >
+                <span className="relative flex">
+                  <Icon icon={ArrowExpand01Icon} size={16} />
+                  {hiddenHeld(row, columns) ? (
+                    <span className="absolute -top-1 -right-1 flex">
+                      <HeldDot />
+                    </span>
+                  ) : null}
+                </span>
+              </Button>
+            ) : null}
             {readOnly ? null : (
               <Button
                 size="icon-xs"
@@ -79,4 +101,10 @@ export function TableRowView({
       )}
     </tr>
   );
+}
+
+/** "Open INV-2003, 1 update waiting" when a hidden field holds one. */
+function openLabel(rowLabel: string, waiting: number) {
+  if (!waiting) return `Open ${rowLabel}`;
+  return `Open ${rowLabel}, ${waiting} ${waiting === 1 ? "update" : "updates"} waiting`;
 }

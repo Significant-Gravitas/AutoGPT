@@ -346,8 +346,13 @@ from ._test_data import make_session
 # Its collection views (SECRT-3756) then named the board, cards and chart, +20:
 #     tree                                        88,081
 #     + headroom                       +300       88,381
+# Raised for collection links, notes and history (SECRT-3808), stacked on the
+# collections PRs; behind the same flag. Measured on that branch merged with
+# its base at e3cde3491d:
+#     merged tree                                 88,304
+#     + headroom                       +300       88,604
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 88_381
+_CHAR_BUDGET = 88_604
 
 
 @pytest.fixture(scope="module")

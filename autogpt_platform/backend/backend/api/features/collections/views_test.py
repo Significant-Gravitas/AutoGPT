@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from backend.api.features.library import db as library_db
 from backend.api.features.pages.design import PageDesign
 from backend.api.features.pages.resolved import (
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -117,6 +118,31 @@ async def _resolve(desk: dict[str, str], design: PageDesign):
     with patch(SOURCES_FLAG, AsyncMock(return_value=True)):
         sources, problems = await check(desk["user_id"], design)
         return await resolve_page(desk["user_id"], design, sources), problems
+
+
+async def test_activity_carries_every_field_so_a_change_reads_as_its_history(desk):
+    page, problems = await _resolve(
+        desk,
+        _design(
+            desk,
+            {
+                "kind": "collection_activity",
+                "source": {"type": "collection", "id": desk["collection"]},
+            },
+        ),
+    )
+
+    activity = page.sections[0]
+    assert problems == []
+    assert isinstance(activity, PageCollectionActivity)
+    assert [(c.field, c.type) for c in activity.columns] == [
+        ("keyword", FieldType.TEXT),
+        ("volume", FieldType.NUMBER),
+        ("status", FieldType.SELECT),
+        ("posted_on", FieldType.DATE),
+    ]
+    assert activity.columns[2].options == ["New", "Drafted", "Posted"]
+    assert activity.changes
 
 
 async def test_a_board_shows_a_column_per_option_with_its_draft_button(desk):

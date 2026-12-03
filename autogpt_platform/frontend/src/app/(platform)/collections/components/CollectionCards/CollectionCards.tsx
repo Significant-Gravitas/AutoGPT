@@ -5,6 +5,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { useRowWrites } from "../CollectionTable/useRowWrites";
 import { RowCard } from "../RowCard/RowCard";
 import { useRowButtons } from "../RowButtons/useRowButtons";
+import { RowSheet } from "../RowSheet/RowSheet";
+import { useRowSheet } from "../RowSheet/useRowSheet";
 
 interface Props {
   section: PageCollectionCards;
@@ -18,6 +20,8 @@ export function CollectionCards({ section, canRun, onRunStarted }: Props) {
     onRunStarted,
     onRunFinished: () => void writes.refresh(),
   });
+  const sheet = useRowSheet();
+  const runnable = canRun ? (section.buttons ?? []) : [];
 
   if (!section.rows.length) {
     return (
@@ -38,6 +42,11 @@ export function CollectionCards({ section, canRun, onRunStarted }: Props) {
             buttons={section.buttons ?? []}
             actions={buttons}
             canRun={canRun}
+            onOpen={
+              canRun
+                ? () => sheet.open(section.collection_id, row.id)
+                : undefined
+            }
           />
         ))}
       </div>
@@ -45,6 +54,9 @@ export function CollectionCards({ section, canRun, onRunStarted }: Props) {
         <Text variant="small" tone="secondary">
           {section.rows.length} of {section.total.toLocaleString("en-US")} rows
         </Text>
+      ) : null}
+      {canRun ? (
+        <RowSheet sheet={sheet} buttons={runnable} runs={buttons} />
       ) : null}
     </div>
   );

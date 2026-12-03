@@ -1,5 +1,6 @@
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
+import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { ReactNode } from "react";
 import { rowText, type TableRow } from "../CollectionTable/helpers";
@@ -14,6 +15,8 @@ interface Props {
   actions: ReturnType<typeof useRowButtons>;
   canRun: boolean;
   footer?: ReactNode;
+  /** Absent where the row cannot be opened, as in a chat preview. */
+  onOpen?(): void;
 }
 
 export function RowCard({
@@ -24,13 +27,26 @@ export function RowCard({
   actions,
   canRun,
   footer,
+  onOpen,
 }: Props) {
   const heading = rowText(title, row) || "Untitled";
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-surface p-3 smooth-shadow-ring-sm">
-      <Text variant="body" weight="medium" className="break-words">
-        {heading}
-      </Text>
+      {onOpen ? (
+        <Button
+          size="inline"
+          variant="link"
+          className="self-start break-words"
+          aria-label={`Open ${heading}`}
+          onClick={onOpen}
+        >
+          {heading}
+        </Button>
+      ) : (
+        <Text variant="body" weight="medium" className="break-words">
+          {heading}
+        </Text>
+      )}
       {fields.length ? (
         <dl className="flex flex-col gap-0.5">
           {fields.map((field) => (

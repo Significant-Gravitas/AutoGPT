@@ -69,6 +69,24 @@ export function keepLabel(held: Held) {
   return held.isShort ? `Keep ${held.mine}` : "Keep mine";
 }
 
+/** After a choice the marker is gone: focus goes to the field's own control. */
+export function focusControl(container: Element | null) {
+  container
+    ?.querySelector<HTMLElement>(
+      "button, input, textarea, [role=combobox], [role=checkbox]",
+    )
+    ?.focus();
+}
+
+/** Fields with a newer value waiting that *shown* leaves out. */
+export function hiddenHeld(row: TableRow, shown: TableColumn[]) {
+  const fields = new Set([
+    ...Object.keys(row.pending ?? {}),
+    ...Object.keys(row.pending_from ?? {}),
+  ]);
+  return [...fields].filter((f) => !shown.some((c) => c.field === f)).length;
+}
+
 /** What the live region says once a choice landed. */
 export function chosenText(held: Held, label: string, used: boolean) {
   if (used) return `${label} is now ${held.theirs || "empty"}`;

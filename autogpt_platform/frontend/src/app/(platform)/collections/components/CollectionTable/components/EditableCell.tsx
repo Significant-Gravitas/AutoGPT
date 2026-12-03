@@ -16,15 +16,19 @@ import {
 } from "../helpers";
 import { LinkCell } from "./LinkCell/LinkCell";
 import { HeldValue } from "./HeldValue/HeldValue";
-import { heldOf } from "./HeldValue/helpers";
+import { focusControl, heldOf } from "./HeldValue/helpers";
 
 interface Props {
   column: TableColumn;
   row: TableRow;
   rowLabel: string;
   readOnly: boolean;
+  /** Text edits on several lines, as in the row view. */
+  multiline?: boolean;
   /** Where a read-only table sends the person to choose a held value. */
   collectionID?: string;
+  /** The row view puts the marker on the field's label line itself. */
+  hideHeld?: boolean;
   onSave(value: unknown): Promise<boolean>;
   onAccept(): Promise<boolean>;
   onKeep(): Promise<boolean>;
@@ -35,7 +39,9 @@ export function EditableCell({
   row,
   rowLabel,
   readOnly,
+  multiline = false,
   collectionID,
+  hideHeld = false,
   onSave,
   onAccept,
   onKeep,
@@ -43,7 +49,7 @@ export function EditableCell({
   const cell = useRef<HTMLDivElement>(null);
   const value = row.values[column.field];
   const label = `${column.field} of ${rowLabel}`;
-  const held = heldOf(column, row);
+  const held = hideHeld ? null : heldOf(column, row);
   const numeric = column.type === "number";
   const marker = held ? (
     <HeldValue
@@ -85,6 +91,7 @@ export function EditableCell({
             value={value}
             label={label}
             readOnly={readOnly}
+            multiline={multiline && column.type === "text"}
             onSave={onSave}
           />
         )}
@@ -94,25 +101,19 @@ export function EditableCell({
   );
 }
 
-function focusControl(cell: HTMLDivElement | null) {
-  cell
-    ?.querySelector<HTMLElement>(
-      "button, input, [role=combobox], [role=checkbox]",
-    )
-    ?.focus();
-}
-
 function CellValue({
   column,
   value,
   label,
   readOnly,
+  multiline,
   onSave,
 }: {
   column: TableColumn;
   value: unknown;
   label: string;
   readOnly: boolean;
+  multiline: boolean;
   onSave(value: unknown): Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -152,7 +153,7 @@ function CellValue({
           {text}
         </Link>
       ) : (
-        <Display column={column} text={text} />
+        <Display column={column} text={text} multiline={multiline} />
       );
     }
     return (
@@ -166,7 +167,7 @@ function CellValue({
           )}
           onClick={() => setDraft(editText(value))}
         >
-          <Display column={column} text={text} />
+          <Display column={column} text={text} multiline={multiline} />
         </button>
         {link ? (
           <Link href={link} isExternal>
@@ -189,19 +190,28 @@ function CellValue({
       size="small"
       wrapperClassName="!mb-0"
       autoFocus
-      type={inputType(column.type)}
+      type={multiline ? "textarea" : inputType(column.type)}
+      rows={multiline ? 4 : undefined}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => commit(draft)}
       onKeyDown={(e) => {
-        if (isKey(e, "Enter")) commit(draft);
+        if (!multiline && isKey(e, "Enter")) commit(draft);
         if (isKey(e, "Escape")) setDraft(null);
       }}
     />
   );
 }
 
-function Display({ column, text }: { column: TableColumn; text: string }) {
+function Display({
+  column,
+  text,
+  multiline = false,
+}: {
+  column: TableColumn;
+  text: string;
+  multiline?: boolean;
+}) {
   if (!text) {
     return (
       <Text as="span" variant="body" tone="secondary">
@@ -214,7 +224,7 @@ function Display({ column, text }: { column: TableColumn; text: string }) {
       as="span"
       variant="body"
       tabular={column.type === "number"}
-      className="break-words"
+      className={cn("break-words", multiline && "whitespace-pre-wrap")}
     >
       {text}
     </Text>

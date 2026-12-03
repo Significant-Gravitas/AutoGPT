@@ -256,6 +256,7 @@ model User {
   Collections           Collection[]
   CollectionRows        CollectionRow[]
   CollectionRowLinks    CollectionRowLink[]
+  CollectionRowNotes    CollectionRowNote[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
   PlatformCostLogs      PlatformCostLog[]
@@ -1549,7 +1550,8 @@ model Collection {
   // Bumped on every schema change.
   revision Int     @default(1)
 
-  Rows CollectionRow[]
+  Rows    CollectionRow[]
+  Changes CollectionRowChange[]
 
   @@unique([userId, nameKey])
 }
@@ -1580,8 +1582,10 @@ model CollectionRow {
   writtenBy    String
   revision     Int      @default(1)
 
-  LinksFrom CollectionRowLink[] @relation("LinkFrom")
-  LinksTo   CollectionRowLink[] @relation("LinkTo")
+  LinksFrom CollectionRowLink[]   @relation("LinkFrom")
+  LinksTo   CollectionRowLink[]   @relation("LinkTo")
+  Notes     CollectionRowNote[]
+  Changes   CollectionRowChange[]
 
   @@unique([collectionId, key])
   @@unique([collectionId, writeId])
@@ -1610,6 +1614,45 @@ model CollectionRowLink {
   @@unique([fromRowId, field, toRowId])
   @@index([toRowId])
   @@index([fromCollectionId, field])
+}
+
+// A note on a row by the owner, Otto, an expert or a workflow. Never edited.
+model CollectionRowNote {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  rowId        String
+  Row          CollectionRow @relation(fields: [rowId], references: [id], onDelete: Cascade)
+  collectionId String
+  userId       String
+  User         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Same form as CollectionRow.writtenBy.
+  author       String
+  body         String
+
+  @@index([rowId, createdAt])
+}
+
+// One write to a row: who made it, what kind, and each field's old and new value.
+model CollectionRowChange {
+  id String   @id @default(uuid())
+  at DateTime @default(now())
+
+  // Null only on the "deleted" record, which outlives the row on its collection.
+  rowId        String?
+  Row          CollectionRow? @relation(fields: [rowId], references: [id], onDelete: Cascade)
+  collectionId String
+  Collection   Collection     @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  userId       String
+  writer       String
+  // created, changed, held, accepted, link_cleared or deleted.
+  kind         String
+  // Field name to {"old": ..., "new": ...}.
+  changes      Json           @default("{}")
+  rowTitle     String
+
+  @@index([rowId, at])
+  @@index([collectionId, at])
 }
 
 model LibraryFolder {

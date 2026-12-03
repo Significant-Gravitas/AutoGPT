@@ -21,6 +21,7 @@ from backend.data.collections.model import (
 )
 
 from .collection_design import (
+    CollectionActivitySection,
     CollectionBoardSection,
     CollectionCardsSection,
     CollectionChartSection,
@@ -32,6 +33,7 @@ from .collection_design import (
 from .resolved import (
     BoardColumn,
     PageButton,
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -81,6 +83,14 @@ async def resolve_collection(
     if isinstance(section, CollectionCardsSection):
         return await _cards(
             section, source, user_id, today, by_name, keep, buttons, base
+        )
+    if isinstance(section, CollectionActivitySection):
+        changes = await source.activity(user_id, section.limit)
+        return PageCollectionActivity(
+            kind="collection_activity",
+            columns=[_column(f) for f in source.fields],
+            changes=changes,
+            **base,
         )
     assert isinstance(section, CollectionChartSection)
     return await _chart(section, source, user_id, today, by_name, base)
@@ -329,12 +339,12 @@ def _by_name(fields: list[CollectionField]) -> dict[str, CollectionField]:
 
 
 def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:
+    # pending_from stays whole: a value held in a hidden field marks the Open button.
     return row.model_copy(
         update={
             "values": {k: v for k, v in row.values.items() if k in names},
             "pending": {k: v for k, v in row.pending.items() if k in names},
             "links": {k: v for k, v in row.links.items() if k in names},
-            "pending_from": {k: v for k, v in row.pending_from.items() if k in names},
         }
     )
 

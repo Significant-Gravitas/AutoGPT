@@ -11,6 +11,7 @@ from backend.data.collections.model import (
     CollectionInfo,
     Condition,
     GroupValue,
+    RowChange,
     RowPage,
     RowQuery,
 )
@@ -26,6 +27,8 @@ class RowSource(Protocol):
     writable: bool
 
     async def query(self, user_id: str, query: RowQuery) -> RowPage: ...
+
+    async def activity(self, user_id: str, limit: int) -> list[RowChange]: ...
 
     async def aggregate(
         self,
@@ -57,6 +60,9 @@ class CollectionRowSource:
 
     async def query(self, user_id: str, query: RowQuery) -> RowPage:
         return await collections_db().query_rows(user_id, self.id, query)
+
+    async def activity(self, user_id: str, limit: int) -> list[RowChange]:
+        return await collections_db().collection_activity(user_id, self.id, limit)
 
     async def aggregate(
         self,

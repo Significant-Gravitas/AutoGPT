@@ -95,6 +95,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 
 | Block Name | Description |
 |------------|-------------|
+| [Add Note To Collection Row](block-integrations/data.md#add-note-to-collection-row) | Adds a note to one row of a collection, found by its key or id |
 | [Add To Collection](block-integrations/data.md#add-to-collection) | Adds a row to a collection, or with "match on key" updates the row with that key and adds it otherwise |
 | [Airtable Create Base](block-integrations/airtable/bases.md#airtable-create-base) | Create or find a base in Airtable |
 | [Airtable Create Field](block-integrations/airtable/schema.md#airtable-create-field) | Add a new field to an Airtable table |

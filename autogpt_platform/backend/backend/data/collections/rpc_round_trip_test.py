@@ -14,9 +14,15 @@ from .model import (
     CollectionField,
     CollectionInfo,
     CollectionRowRecord,
+    FieldChange,
     FieldType,
     GroupValue,
     HeldFrom,
+    LinkRef,
+    RelatedRows,
+    RowChange,
+    RowDetail,
+    RowNote,
     RowPage,
     WriteResult,
 )
@@ -49,6 +55,24 @@ ROW = CollectionRowRecord(
     revision=4,
     created_at=WHEN,
     updated_at=WHEN,
+    links={"supplier": [LinkRef(id="row-9", title="Nordkai Customs")]},
+    hops={"supplier.country": "DE"},
+)
+NOTE = RowNote(
+    id="note-1",
+    row_id="row-1",
+    author="otto",
+    body="Asked for a credit note.",
+    created_at=WHEN,
+)
+CHANGE = RowChange(
+    id="change-1",
+    at=WHEN,
+    row_id="row-1",
+    row_title="INV-7",
+    writer="user",
+    kind="changed",
+    changes={"amount": FieldChange(old=3400, new=340)},
 )
 
 
@@ -69,6 +93,28 @@ ROW = CollectionRowRecord(
             list[GroupValue],
             [GroupValue(label="Booked", value=9.0), GroupValue(label=None, value=None)],
         ),
+        (
+            db.row_detail,
+            RowDetail | None,
+            RowDetail(
+                row=ROW,
+                related=[
+                    RelatedRows(
+                        collection_id="col-2",
+                        collection_name="Invoice lines",
+                        field="invoice",
+                        count=3,
+                    )
+                ],
+                notes=[NOTE],
+                history=[
+                    CHANGE,
+                    CHANGE.model_copy(update={"row_id": None, "kind": "deleted"}),
+                ],
+            ),
+        ),
+        (db.add_note, RowNote, NOTE),
+        (db.collection_activity, list[RowChange], [CHANGE]),
         (
             db.write_rows,
             WriteResult,

@@ -33,6 +33,12 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 }));
 
 const IDEAS = { collection_id: "ideas", collection_name: "Content ideas" };
+const IDEA_COLUMNS = [
+  { field: "keyword", type: "text" },
+  { field: "status", type: "select", options: ["New", "Drafted"] },
+  { field: "published", type: "checkbox" },
+  { field: "budget", type: "number", unit: "$" },
+];
 const KEYWORD = { field: "keyword", type: "text" };
 const VOLUME = { field: "volume", type: "number" };
 const DRAFT = {
@@ -206,4 +212,115 @@ test("cards show their fields and a chart with nothing to show says so", async (
   expect(cards).toBeDefined();
   expect(screen.getByText("1 of 4 rows")).toBeDefined();
   expect(screen.getByText("Nothing to chart yet.")).toBeDefined();
+});
+
+test("the activity section words a change as the row's history does", async () => {
+  serve();
+  const activity = {
+    kind: "collection_activity",
+    index: 0,
+    ...IDEAS,
+    columns: IDEA_COLUMNS,
+    changes: [
+      {
+        id: "h3",
+        at: "2026-11-21T15:00:00Z",
+        row_id: "i1",
+        row_title: "cohort retention chart",
+        writer: "workflow:w1",
+        kind: "changed",
+        changes: {
+          published: { old: null, new: true },
+          budget: { old: 1900, new: 2400 },
+        },
+      },
+    ],
+  };
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({ ...page(), sections: [activity] }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  expect(
+    await screen.findByText("A workflow changed published from nothing to Yes"),
+  ).toBeDefined();
+  expect(
+    screen.getByText("A workflow changed budget from $1,900 to $2,400"),
+  ).toBeDefined();
+});
+
+test("the activity section lists who changed what and opens a changed row", async () => {
+  serve();
+  const activity = {
+    kind: "collection_activity",
+    index: 0,
+    ...IDEAS,
+    columns: IDEA_COLUMNS,
+    changes: [
+      {
+        id: "h2",
+        at: "2026-11-21T14:02:00Z",
+        row_id: "i1",
+        row_title: "cohort retention chart",
+        writer: "expert:e1",
+        kind: "changed",
+        changes: { status: { old: "New", new: "Drafted" } },
+      },
+      {
+        id: "h1",
+        at: "2026-11-21T13:00:00Z",
+        row_id: null,
+        row_title: "old keyword",
+        writer: "user",
+        kind: "deleted",
+        changes: {},
+      },
+    ],
+  };
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({ ...page(), sections: [activity] }),
+    ),
+    http.get("/api/proxy/api/collections/ideas", () =>
+      HttpResponse.json({
+        collection: {
+          id: "ideas",
+          name: "Content ideas",
+          fields: [
+            { name: "keyword", type: "text" },
+            { name: "status", type: "select", options: ["New", "Drafted"] },
+          ],
+          key_field: "keyword",
+          revision: 1,
+          updated_at: "2026-11-21T12:00:00Z",
+        },
+        limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
+      }),
+    ),
+    http.get("/api/proxy/api/collections/ideas/rows/i1", () =>
+      HttpResponse.json({
+        row: idea("i1", "cohort retention chart", 1900, "Drafted"),
+        related: [],
+        notes: [],
+        history: [],
+      }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  expect(
+    await screen.findByText("Your expert changed status from New to Drafted"),
+  ).toBeDefined();
+  expect(screen.getByText("You deleted old keyword")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "old keyword" })).toBeNull();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "cohort retention chart" }),
+  );
+  const panel = within(await screen.findByRole("dialog"));
+  expect(
+    await panel.findByRole("heading", { name: "cohort retention chart" }),
+  ).toBeDefined();
 });
