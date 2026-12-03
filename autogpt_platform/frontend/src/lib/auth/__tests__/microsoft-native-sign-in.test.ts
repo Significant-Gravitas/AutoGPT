@@ -17,7 +17,8 @@ import {
 // (the Apple fixture's in-memory database and mocks).
 
 const state = getAppleTestState();
-const clientID = "microsoft-client-id";
+const webClientID = "microsoft-client-id";
+const clientID = "microsoft-app-client-id";
 const PERSONAL_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const JWKS_URL = "https://login.microsoftonline.com/common/discovery/v2.0/keys";
 const nonce = "app-generated-microsoft-nonce";
@@ -27,7 +28,8 @@ let microsoftKey: CryptoKey;
 
 beforeEach(async () => {
   await prepareAppleAuth();
-  vi.stubEnv("AUTH_MICROSOFT_CLIENT_ID", clientID);
+  vi.stubEnv("AUTH_MICROSOFT_CLIENT_ID", webClientID);
+  vi.stubEnv("AUTH_MICROSOFT_NATIVE_CLIENT_ID", clientID);
   vi.stubEnv("AUTH_MICROSOFT_CLIENT_SECRET", "microsoft-client-secret"); // pragma: allowlist secret
   const keys = await generateKeyPair("RS256");
   microsoftKey = keys.privateKey;
@@ -134,6 +136,8 @@ describe("native Continue with Microsoft", () => {
     { name: "the token's own claim", claims: {}, nonce: hashedNonce },
     { name: "a plain nonce claim", claims: { nonce }, nonce },
     { name: "another client", claims: { aud: "someone-else" } },
+    // The web's client is confidential; the app's path never takes it.
+    { name: "the web's client", claims: { aud: webClientID } },
     { name: "a mismatched tenant", claims: { iss: "https://evil.test/v2.0" } },
     { name: "an expired token", claims: { exp: 1 } },
   ])("refuses $name", async ({ claims, nonce: sent }) => {
@@ -144,6 +148,15 @@ describe("native Continue with Microsoft", () => {
     expect(response.status).toBe(401);
     expect(response.headers.get("set-auth-token")).toBeNull();
     expect(state.database.UserAuthIdentity).toHaveLength(0);
+  });
+
+  it("refuses every ID token until the app has a client of its own", async () => {
+    vi.stubEnv("AUTH_MICROSOFT_NATIVE_CLIENT_ID", "");
+    const response = await signInMicrosoft(await loadAppleAuth());
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get("set-auth-token")).toBeNull();
+    expect(state.database.UserAuthSession).toHaveLength(0);
   });
 
   it("creates no account for an address Microsoft didn't confirm", async () => {

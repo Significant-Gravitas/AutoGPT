@@ -19,8 +19,8 @@ export const GOOGLE_WEB_CLIENT_ID =
 export const GOOGLE_IOS_CLIENT_ID =
   process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || "";
 
-// Microsoft sign-in: the web app's Microsoft client (the server's
-// AUTH_MICROSOFT_CLIENT_ID), with the app's return address added to it.
-// Without it the app offers no Microsoft button.
+// Microsoft sign-in: the app's own public Microsoft client (the server's
+// AUTH_MICROSOFT_NATIVE_CLIENT_ID), never the web's. Without it the app
+// offers no Microsoft button.
 export const MICROSOFT_CLIENT_ID =
   process.env.EXPO_PUBLIC_MICROSOFT_CLIENT_ID || "";

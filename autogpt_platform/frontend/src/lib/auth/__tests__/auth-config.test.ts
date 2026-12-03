@@ -262,10 +262,9 @@ describe("auth config", () => {
       prompt: "select_account",
       disableDefaultScope: true,
       scope: ["openid", "profile", "email"],
-      // A browser signs in through the redirect; only the installed app may
-      // send an ID token (microsoft-native-sign-in.test.ts).
-      disableIdTokenSignIn: false,
-      verifyIdToken: expect.any(Function),
+      // Only the redirect flow signs in until the app has a client of its
+      // own (microsoft-native-sign-in.test.ts).
+      disableIdTokenSignIn: true,
     });
   });
 

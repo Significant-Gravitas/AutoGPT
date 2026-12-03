@@ -57,7 +57,7 @@ Apple's or Google's own sheet, or Microsoft's sign-in page in the browser sheet,
 
 - **Apple** shows on iOS only. The auth service needs `AUTH_APPLE_APP_BUNDLE_IDENTIFIER=co.agpt.autogpt.app`, and the App ID needs Sign in with Apple turned on (EAS turns it on when it manages the build's credentials).
 - **Google** asks Google for a token issued to the web app's own client (`EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, the auth service's `AUTH_GOOGLE_CLIENT_ID`), so the auth service checks it as it checks the web's. In that client's Google Cloud project, add an iOS client for `co.agpt.autogpt.app` (`EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID`; the build registers its reversed ID, see `app.config.ts`) and an Android client for the package with each signing key's SHA-1 (the EAS keys and the Play app-signing key). Without the web client the app shows no Google button, and on iOS it also needs the iOS client.
-- **Microsoft** opens Microsoft's page in the browser sheet and swaps the code it gets for a token itself (PKCE, no secret), using the web app's own Microsoft client (`EXPO_PUBLIC_MICROSOFT_CLIENT_ID`, the auth service's `AUTH_MICROSOFT_CLIENT_ID`). In that app registration in Microsoft Entra, add a "Mobile and desktop applications" platform with the redirect URI `autogpt-app://auth/microsoft`. The app asks Microsoft to sign the SHA-256 of a random nonce into the token and sends the server the nonce itself; the server takes a Microsoft ID token only from the app, and only with that nonce. Without the client ID the app shows no Microsoft button.
+- **Microsoft** opens Microsoft's page in the browser sheet and swaps the code it gets for a token itself (PKCE, no secret), using an app registration of its own in Microsoft Entra (`EXPO_PUBLIC_MICROSOFT_CLIENT_ID`, the auth service's `AUTH_MICROSOFT_NATIVE_CLIENT_ID`). Never use the web's client: it is also the backend's connections client, and a public redirect on it would let anyone swap its codes without the secret. Give the app's registration personal and work accounts, a "Mobile and desktop applications" platform with the redirect URI `autogpt-app://auth/microsoft`, and the `xms_edov` optional claim in its ID token, as the web's has. The app asks Microsoft to sign the SHA-256 of a random nonce into the token and sends the server the nonce itself; the server takes a Microsoft ID token only from the app, only for the app's client, and only with that nonce. Without the client ID the app shows no Microsoft button.
 - All three need a development or store build; Expo Go shows none of them.
 - A Google or Microsoft sign-in that would join an existing account for the first time, with an address the provider doesn't host (not Gmail or Outlook.com), needs a code the web emails, and the app has no page for one: the server refuses it, and the app says to sign in with the password.
 
@@ -82,7 +82,7 @@ Set these in `.env.local` (see `.env.example`). Trailing slashes are dropped.
 | `EXPO_PUBLIC_POSTHOG_HOST` | `https://eu.i.posthog.com` | Where usage analytics go. |
 | `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` | none | The web app's Google client, which Google issues the sign-in token to. Without it, no Google button. |
 | `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` | none | The iOS Google client in the same Google Cloud project. Without it, no Google button on iOS. |
-| `EXPO_PUBLIC_MICROSOFT_CLIENT_ID` | none | The web app's Microsoft client, which Microsoft issues the sign-in token to. Without it, no Microsoft button. |
+| `EXPO_PUBLIC_MICROSOFT_CLIENT_ID` | none | The app's own Microsoft client, which Microsoft issues the sign-in token to. Without it, no Microsoft button. |
 
 ## Builds
 
@@ -115,7 +115,7 @@ Builds read the profile's `env` in `eas.json`, then the EAS environment named by
 | `EXPO_PUBLIC_POSTHOG_HOST` | preview, production | Plain text | Where usage analytics go. Without it, the EU host. |
 | `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` | preview, production | Plain text | Turns Google sign-in on. The same value as that server's `AUTH_GOOGLE_CLIENT_ID`: dev's for preview, prod's for production. |
 | `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` | preview, production | Plain text | Google sign-in on iOS. Changing it needs a new build, not just an update. |
-| `EXPO_PUBLIC_MICROSOFT_CLIENT_ID` | preview, production | Plain text | Turns Microsoft sign-in on. The same value as that server's `AUTH_MICROSOFT_CLIENT_ID`: dev's for preview, prod's for production. |
+| `EXPO_PUBLIC_MICROSOFT_CLIENT_ID` | preview, production | Plain text | Turns Microsoft sign-in on. The same value as that server's `AUTH_MICROSOFT_NATIVE_CLIENT_ID`: dev's for preview, prod's for production. |
 
 ### Over-the-air updates
 

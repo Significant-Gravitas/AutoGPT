@@ -121,9 +121,9 @@ export async function signInWithGoogle(): Promise<SocialSignInResult> {
 
 /**
  * Microsoft's sign-in page in the browser sheet, then the auth service. The
- * app swaps the code itself (PKCE, no secret), so the token is issued to the
- * web's Microsoft client and the server verifies it as such. Microsoft signs
- * a hash of the nonce into the token, as Apple does.
+ * app swaps the code itself (PKCE, no secret) with its own Microsoft client,
+ * the only one the server takes an app's token from. Microsoft signs a hash
+ * of the nonce into the token, as Apple does.
  */
 export async function signInWithMicrosoft(): Promise<SocialSignInResult> {
   const state = Crypto.randomUUID();
