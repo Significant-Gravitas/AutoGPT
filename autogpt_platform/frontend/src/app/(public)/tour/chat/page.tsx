@@ -9,6 +9,7 @@ const OG_IMAGE = "https://platform.agpt.co/images/tour-og.png";
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
+  alternates: { canonical: "/tour/chat" },
   openGraph: {
     title: TITLE,
     description: DESCRIPTION,
