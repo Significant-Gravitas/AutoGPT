@@ -200,8 +200,8 @@ Neither is configurable.
 
 Up to 10 phones can be signed up for push notifications on one account. Signing in again on a phone already signed up doesn't count again.
 
-- **Counted per:** account.
-- **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached". Sign out of the app on a phone you no longer use to free its place.
+- **Counted per:** account. Signing out of the app on a phone frees its place. A phone whose sign-in has ended, for example a lost phone whose session expired, stops counting the next time any of your phones signs up.
+- **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
 - Not configurable.
 
 ## Signing in and account emails

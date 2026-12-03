@@ -5,6 +5,7 @@ from typing import Literal
 
 from prisma.errors import RecordNotFoundError, UniqueViolationError
 from prisma.models import AuthSession, MobilePushDevice
+from prisma.types import AuthSessionWhereInput
 from pydantic import BaseModel
 
 from backend.data.db import transaction
@@ -104,6 +105,14 @@ async def _register(
         )
 
         devices = MobilePushDevice.prisma(tx)
+        # A phone whose session ended can never receive again, so it gives up
+        # its place before the cap is counted.
+        await devices.delete_many(
+            where={
+                "userId": user_id,
+                "AuthSession": {"is_not": _deliverable_session()},
+            }
+        )
         current = await devices.find_unique(where={"expoPushToken": expo_push_token})
         is_new_for_user = current is None or current.userId != user_id
         if (
@@ -144,15 +153,18 @@ async def get_deliverable_mobile_push_devices(
     rows = await MobilePushDevice.prisma().find_many(
         where={
             "userId": user_id,
-            "AuthSession": {
-                "is": {
-                    "expiresAt": {"gt": datetime.now(timezone.utc)},
-                    "impersonatedBy": None,
-                }
-            },
+            "AuthSession": {"is": _deliverable_session()},
         }
     )
     return [MobilePushDeviceDTO.from_db(row) for row in rows]
+
+
+def _deliverable_session() -> AuthSessionWhereInput:
+    """A session that may receive pushes: real, and not yet expired."""
+    return {
+        "expiresAt": {"gt": datetime.now(timezone.utc)},
+        "impersonatedBy": None,
+    }
 
 
 async def delete_mobile_push_device(user_id: str, expo_push_token: str) -> None:

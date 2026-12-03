@@ -79,6 +79,14 @@ class FakeDevices:
             and self._session_matches(row.authSessionId, session_filter)
         ]
 
+    @staticmethod
+    def _token_matches(token: str, token_filter) -> bool:
+        if token_filter is None:
+            return True
+        if isinstance(token_filter, dict):
+            return token in token_filter["in"]
+        return token == token_filter
+
     def _session_matches(self, session_id: str, session_filter: dict) -> bool:
         session = self.sessions[session_id]
         if session.expiresAt <= session_filter["expiresAt"]["gt"]:
@@ -89,14 +97,18 @@ class FakeDevices:
         )
 
     async def delete_many(self, where):
+        if "AuthSession" in where:
+            self.events.append(("purge", where.get("userId")))
         doomed = [
             token
             for token, row in self.rows.items()
             if ("userId" not in where or row.userId == where["userId"])
+            and self._token_matches(token, where.get("expoPushToken"))
             and (
-                token in where["expoPushToken"]["in"]
-                if isinstance(where["expoPushToken"], dict)
-                else token == where["expoPushToken"]
+                "AuthSession" not in where
+                or not self._session_matches(
+                    row.authSessionId, where["AuthSession"]["is_not"]
+                )
             )
         ]
         for token in doomed:
@@ -195,6 +207,7 @@ async def test_registration_locks_the_account_before_counting(devices):
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             f"mobile-push-device:{USER_A}",
         ),
+        ("purge", USER_A),
         ("count", USER_A),
     ]
 
@@ -267,6 +280,42 @@ async def test_the_eleventh_device_is_refused(devices):
         USER_A, SESSION_A, "token-0", "ios", "0.3.1", False
     )
     assert len(devices.rows) == MAX_DEVICES_PER_USER
+
+
+@pytest.mark.asyncio
+async def test_a_phone_whose_session_ended_frees_its_place(devices):
+    for i in range(MAX_DEVICES_PER_USER - 1):
+        await register_mobile_push_device(
+            USER_A, SESSION_A, f"token-{i}", "ios", "0.3.0", True
+        )
+    await register_mobile_push_device(
+        USER_A, EXPIRED_SESSION_A, "token-lost", "ios", "0.3.0", True
+    )
+    devices.sessions[EXPIRED_SESSION_A].expiresAt = datetime.now(
+        timezone.utc
+    ) - timedelta(minutes=1)
+
+    await register_mobile_push_device(
+        USER_A, SESSION_A, "token-new", "ios", "0.3.0", True
+    )
+
+    assert "token-lost" not in devices.rows
+    assert "token-new" in devices.rows
+    assert len(devices.rows) == MAX_DEVICES_PER_USER
+
+
+@pytest.mark.asyncio
+async def test_registering_leaves_other_accounts_ended_phones_alone(devices):
+    await register_mobile_push_device(
+        USER_B, SESSION_B, "token-b", "ios", "0.3.0", True
+    )
+    devices.sessions[SESSION_B].expiresAt = datetime.now(timezone.utc) - timedelta(
+        minutes=1
+    )
+
+    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+
+    assert devices.rows["token-b"].userId == USER_B
 
 
 @pytest.mark.asyncio
