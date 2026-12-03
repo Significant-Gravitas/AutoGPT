@@ -8,14 +8,22 @@ never the test.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from backend.blocks.llm import MODEL_METADATA, AITextGeneratorBlock, LLMModel
+from backend.blocks.llm import (
+    LEGACY_MODEL_MAPPINGS,
+    MODEL_METADATA,
+    AITextGeneratorBlock,
+    LLMModel,
+)
 from backend.data.block_cost_config import BLOCK_COSTS, MODEL_COST, TOKEN_COST
+from backend.data.llm_registry import llm_models
 from backend.data.llm_registry.catalog import get_catalog
-from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION
+from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION, CatalogModel
+from backend.data.llm_registry.llm_models import retired_model_fallback
 
 CATALOG = get_catalog()
 
@@ -43,13 +51,182 @@ def test_provider_and_creator_references_resolve():
 
 
 def test_fallback_references_resolve():
-    slugs = {m.slug for m in CATALOG.models}
+    by_slug = {m.slug: m for m in CATALOG.models}
     for m in CATALOG.models:
         if m.fallback_model_slug:
             assert (
-                m.fallback_model_slug in slugs
+                m.fallback_model_slug in by_slug
             ), f"{m.slug}: fallback {m.fallback_model_slug} is not in the catalog"
             assert m.fallback_model_slug != m.slug, f"{m.slug}: fallback is itself"
+            # The retire CLI refuses a disabled replacement, and a chain of
+            # fallbacks would move graphs twice.
+            assert by_slug[
+                m.fallback_model_slug
+            ].is_enabled, f"{m.slug}: fallback {m.fallback_model_slug} is disabled"
+
+
+# Models their provider has shut down, or has dated a shutdown for, and the
+# model a block given one runs instead: read 2026-11-19 from OpenAI's
+# https://developers.openai.com/api/docs/deprecations and Anthropic's
+# https://platform.claude.com/docs/en/about-claude/model-deprecations. A model
+# still served goes to the replacement its provider lists, from its shutdown
+# date, which the catalog holds as ``shutdown_at``. One already shut down moves
+# unasked at boot, so it goes to the current model at its price instead (o1's
+# listed gpt-5.6-sol costs less than o1 did).
+PROVIDER_SHUTDOWNS: dict[str, str] = {
+    "gpt-5-chat-latest": "gpt-6.1-sol",
+    "gpt-5.1-codex": "gpt-6.1-sol",
+    "gpt-5.3-chat-latest": "gpt-6.1-sol",
+    "o1": "gpt-5.6-sol",
+    "o1-mini": "gpt-6.1-terra",
+    "o3-mini": "gpt-6.1-terra",
+    "o4-mini": "gpt-6.1-terra",
+    "gpt-4.1-nano": "gpt-6-luna",
+    "claude-sonnet-4-5-20250929": "claude-sonnet-5-5",
+    "gpt-5-2025-08-07": "gpt-6.1-sol",
+    "gpt-5-pro": "gpt-6.1-sol",
+    "o3-2025-04-16": "gpt-6.1-sol",
+    "o3-pro": "gpt-6.1-sol",
+    "gpt-5-mini-2025-08-07": "gpt-6.1-terra",
+    "gpt-5-nano-2025-08-07": "gpt-6-luna",
+    # Read 2026-11-30: OpenRouter's https://openrouter.ai/api/v1/models
+    # expiration_date for Gemini 2.5. Every other model below has no endpoint
+    # on https://openrouter.ai/api/v1/models/<slug>/endpoints.
+    "google/gemini-2.5-flash": "google/gemini-3.5-flash-lite",
+    "google/gemini-2.5-pro": "google/gemini-3.8-flash",
+    "x-ai/grok-3": "x-ai/grok-4.7",
+    "x-ai/grok-4": "x-ai/grok-4.7",
+    "x-ai/grok-4-fast": "x-ai/grok-4.7",
+    "x-ai/grok-4.1-fast": "x-ai/grok-4.7",
+    "x-ai/grok-code-fast-1": "x-ai/grok-4.7",
+    "google/gemini-2.0-flash-001": "google/gemini-3.5-flash-lite",
+    "google/gemini-2.0-flash-lite-001": "google/gemini-3.1-flash-lite",
+    "cohere/command-a-reasoning-08-2025": "cohere/command-a-03-2025",
+    "cohere/command-a-translate-08-2025": "cohere/command-a-03-2025",
+    "cohere/command-a-vision-07-2025": "cohere/command-a-03-2025",
+    "moonshotai/kimi-k2-thinking": "moonshotai/kimi-k2.6",
+    "qwen/qwen3-235b-a22b-thinking-2507": "qwen/qwen3.8-flash",
+    "nousresearch/hermes-3-llama-3.1-405b": "meta-llama/llama-4-maverick",
+    "nousresearch/hermes-3-llama-3.1-70b": "meta-llama/llama-4-maverick",
+}
+# Still served when switched off: these run as themselves until shutdown_at.
+STILL_SERVED = frozenset(
+    {
+        "claude-sonnet-4-5-20250929",
+        "gpt-5-2025-08-07",
+        "gpt-5-pro",
+        "o3-2025-04-16",
+        "o3-pro",
+        "gpt-5-mini-2025-08-07",
+        "gpt-5-nano-2025-08-07",
+        "google/gemini-2.5-flash",
+        "google/gemini-2.5-pro",
+    }
+)
+
+
+@pytest.mark.parametrize("slug", sorted(PROVIDER_SHUTDOWNS))
+def test_models_their_provider_shuts_down_are_switched_off(
+    slug: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Off in the block picker and refused by the copilot, with the model a
+    block given it runs instead, from its shutdown date if it is still served,
+    and its graphs go to as the retire CLI's default target."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    replacement = PROVIDER_SHUTDOWNS[slug]
+    shutdown_at = by_slug[slug].shutdown_at
+
+    assert not by_slug[slug].is_enabled
+    assert by_slug[slug].fallback_model_slug == replacement
+    assert by_slug[replacement].is_enabled
+    assert replacement not in PROVIDER_SHUTDOWNS
+    assert (shutdown_at is not None) == (slug in STILL_SERVED)
+    if shutdown_at is not None:
+        monkeypatch.setattr(
+            llm_models, "_today", lambda: shutdown_at - timedelta(days=1)
+        )
+        assert retired_model_fallback(slug) is None
+        monkeypatch.setattr(llm_models, "_today", lambda: shutdown_at)
+    assert retired_model_fallback(slug) == LLMModel(replacement)
+
+
+# Models shut down with their provider's whole service, or for every account
+# without a contract, so their fallback is another provider's model. Read
+# 2026-12-01: Meta closed the Llama API public preview (api.llama.com) on
+# 2026-07-06, https://www.promptfoo.dev/docs/providers/llamaApi/; Groq's
+# https://console.groq.com/docs/deprecations dates its two Llama models'
+# shutdown 2026-08-16 for free and developer accounts. Each fallback is
+# Meta's current Muse Ember on OpenRouter, billed at the cost OpenRouter
+# reports. Read 2026-12-02 from OpenRouter's model API: Ember $0.10/$0.50 per
+# 1M against Llama 4 Scout's $0.10/$0.30 and Maverick's $0.35/$1.00, and an
+# Artificial Analysis Intelligence Index of 36.1 (Maverick's was 18 at its
+# release, per DataCamp). Ember always reasons, at max effort unless asked for
+# less ("minimal" is its least).
+SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
+    "Llama-4-Maverick-17B-128E-Instruct-FP8": "meta/muse-ember",
+    "Llama-4-Scout-17B-16E-Instruct-FP8": "meta/muse-ember",
+    "Llama-3.3-70B-Instruct": "meta/muse-ember",
+    "Llama-3.3-8B-Instruct": "meta/muse-ember",
+    "llama-3.3-70b-versatile": "meta/muse-ember",
+    "llama-3.1-8b-instant": "meta/muse-ember",
+}
+
+
+@pytest.mark.parametrize("slug", sorted(SHUT_DOWN_WITH_THEIR_PROVIDER))
+def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
+    """Off in the block picker and refused by the copilot, with an enabled
+    model of another provider as the retire CLI's default target. A block
+    given one still runs it as it is: the node's credentials are for the
+    provider that shut it down, so no run-time fallback can swap it."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    replacement = SHUT_DOWN_WITH_THEIR_PROVIDER[slug]
+
+    assert not by_slug[slug].is_enabled
+    assert by_slug[slug].shutdown_at is None
+    assert by_slug[slug].fallback_model_slug == replacement
+    assert by_slug[replacement].is_enabled
+    assert by_slug[replacement].provider != by_slug[slug].provider
+    # The retire CLI writes the slug as it is; the boot pass would move a value
+    # outside the enum to the platform default.
+    assert replacement in {m.value for m in LLMModel}
+    assert replacement not in SHUT_DOWN_WITH_THEIR_PROVIDER
+    assert replacement not in PROVIDER_SHUTDOWNS
+    assert retired_model_fallback(slug) is None
+
+
+def test_only_a_switched_off_model_has_a_shutdown_date():
+    """A date on a model the catalog serves would mean nothing: the fallback
+    only applies to a switched-off model."""
+    dated_but_served = [
+        m.slug for m in CATALOG.models if m.shutdown_at is not None and m.is_enabled
+    ]
+    assert not dated_but_served
+
+
+def test_legacy_mappings_agree_with_the_catalog_fallback():
+    """A model both in ``LEGACY_MODEL_MAPPINGS`` and in the catalog moves at
+    boot to the model a block given it runs: its catalog fallback. Two
+    sources for one target would let them drift apart."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    disagree = {
+        legacy: (target.value, by_slug[legacy].fallback_model_slug)
+        for legacy, target in LEGACY_MODEL_MAPPINGS.items()
+        if legacy in by_slug and by_slug[legacy].fallback_model_slug != target.value
+    }
+    assert not disagree
+
+
+def test_legacy_mappings_never_move_graphs_onto_a_shut_down_model():
+    """The boot pass rewrites each LEGACY_MODEL_MAPPINGS key to its target, so
+    a target that is off, or that its provider shuts down, strands the graph
+    again."""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    stranded = {
+        legacy: target.value
+        for legacy, target in LEGACY_MODEL_MAPPINGS.items()
+        if not by_slug[target.value].is_enabled or target.value in PROVIDER_SHUTDOWNS
+    }
+    assert not stranded
 
 
 def _resolve_cell(by_slug: dict, value: str):
@@ -199,6 +376,87 @@ def test_deepseek_chat_display_rate_tracks_openrouter():
     }
 
 
+@pytest.mark.parametrize(
+    "slug, credits, long_context_usd",
+    [
+        ("gpt-5.6-sol", (750.0, 4500.0), (10.0, 45.0)),
+        ("gpt-5.6-terra", (375.0, 2250.0), (4.0, 18.0)),
+    ],
+)
+def test_gpt5_6_prompts_stop_where_their_rate_bills_below_cost(
+    slug, credits, long_context_usd
+):
+    """OpenAI bills a GPT-5.6 Sol or Terra prompt over 272K input tokens at
+    its long-context rate (pricing page, read 2026-12-02), above the
+    catalog's input credits, so the blocks send at most 272K. The window
+    and the credits themselves stay as they are."""
+    model = LLMModel(slug)
+    rate = TOKEN_COST[model]
+    assert (rate.input, rate.output) == credits
+    assert rate.input < long_context_usd[0] * 100
+    assert model.max_input_tokens == 272000
+    assert model.context_window == 1050000
+
+
+def test_input_price_step_leaves_otto_compaction_alone():
+    """Otto's routes bill what the provider reports, so its history
+    compaction still works from the real 1.05M window."""
+    from backend.util.prompt import get_compression_target
+
+    assert get_compression_target("gpt-5.6-terra") == 1050000 - 60000
+
+
+def test_max_input_tokens_cannot_exceed_the_window():
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-terra")
+    with pytest.raises(ValueError, match="max_input_tokens"):
+        CatalogModel.model_validate(entry.model_dump() | {"context_window": 200000})
+
+
+# OpenAI models whose list price has no long-context step (developers.openai
+# .com pricing page, read 2026-12-02), so one flat rate covers their whole
+# window. Every other OpenAI model bills prompts over 272K input tokens at a
+# higher rate the catalog can't express. Disabled models count too: stored
+# graphs can still run on one until its shutdown date.
+_OPENAI_FLAT_PRICED_OVER_272K = {
+    "gpt-4.1-2025-04-14",
+    "gpt-4.1-mini-2025-04-14",
+    "gpt-4.1-nano",
+    "gpt-5-2025-08-07",
+    "gpt-5-chat-latest",
+    "gpt-5-mini-2025-08-07",
+    "gpt-5-nano-2025-08-07",
+    "gpt-5-pro",
+    "gpt-5.1-2025-11-13",
+    "gpt-5.1-codex",
+    "gpt-5.2-2025-12-11",
+    "gpt-5.2-pro",
+    "gpt-5.3-codex",
+    "gpt-5.4-mini-2026-03-17",
+    "gpt-5.4-nano-2026-03-17",
+}
+# OpenAI prices these above 272K too, but their catalog credits already
+# cover the long-context price, so a longer prompt still bills above cost.
+# gpt-5.6-luna: 150/900 credits per 1M against OpenAI's $0.40/$1.80.
+_OPENAI_LONG_CONTEXT_COVERED = {"gpt-5.6-luna"}
+
+
+def test_openai_prompts_stop_at_the_272k_price_step():
+    """A direct OpenAI model bills our credits at its up-to-272K rate, so a
+    block sending a prompt past 272K would bill it below what OpenAI
+    charges. A long-window model needs max_input_tokens at 272K, or goes on
+    an allowlist only when OpenAI's pricing page shows no long-context rate
+    for it, or its credits cover that rate."""
+    over = sorted(
+        m.slug
+        for m in CATALOG.models
+        if m.provider == "openai"
+        and (m.max_input_tokens or m.context_window) > 272000
+        and m.slug not in _OPENAI_FLAT_PRICED_OVER_272K
+        and m.slug not in _OPENAI_LONG_CONTEXT_COVERED
+    )
+    assert over == []
+
+
 def test_claude_sonnet_5_bills_at_authored_rates():
     """Sonnet 5 bills credits set against a $3/$15 sticker (Anthropic's
     list price stayed $2/$10 when the rise was cancelled; credits are the
@@ -301,6 +559,7 @@ def test_gpt6_astra_bills_at_authored_rates():
     astra_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-astra")
     assert astra_entry.price_tier == 3
     assert astra_entry.context_window == 1050000
+    assert astra_entry.max_input_tokens == 272000
 
 
 def test_gpt6_2_astra_bills_at_authored_rates():
@@ -338,6 +597,7 @@ def test_gpt6_sol_bills_at_authored_rates():
     sol_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-sol")
     assert sol_entry.price_tier == 2
     assert sol_entry.context_window == 1050000
+    assert sol_entry.max_input_tokens == 272000
 
 
 def test_gpt6_1_sol_bills_at_authored_rates():
@@ -356,6 +616,7 @@ def test_gpt6_1_sol_bills_at_authored_rates():
     sol_entry = next(m for m in CATALOG.models if m.slug == "gpt-6.1-sol")
     assert sol_entry.price_tier == 2
     assert sol_entry.context_window == 1050000
+    assert sol_entry.max_input_tokens == 272000
 
 
 def test_gpt6_2_sol_bills_at_authored_rates():
@@ -393,6 +654,7 @@ def test_gpt6_1_terra_bills_at_authored_rates():
     terra_entry = next(m for m in CATALOG.models if m.slug == "gpt-6.1-terra")
     assert terra_entry.price_tier == 2
     assert terra_entry.context_window == 1050000
+    assert terra_entry.max_input_tokens == 272000
 
 
 def test_gpt6_luna_bills_at_authored_rates():
@@ -411,6 +673,7 @@ def test_gpt6_luna_bills_at_authored_rates():
     luna_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-luna")
     assert luna_entry.price_tier == 1
     assert luna_entry.context_window == 1050000
+    assert luna_entry.max_input_tokens == 272000
 
 
 def test_claude_fable_5_1_bills_at_authored_rates():
@@ -508,6 +771,27 @@ def test_gemini_4_carbon_bills_at_authored_rates():
     assert MODEL_METADATA[carbon].max_output_tokens == 65536
     entry = next(m for m in CATALOG.models if m.slug == "google/gemini-4-carbon")
     assert entry.price_tier == 2
+    assert entry.context_window == 1048576
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
+def test_gemini_4_neon_bills_at_authored_rates():
+    """Gemini 4 Neon (OpenRouter, $3/$15 per 1M, $0.15/1M cached read,
+    $0.0833/1M cache write) must match the authored catalog entry."""
+    neon = LLMModel("google/gemini-4-neon")
+    assert neon is LLMModel.GEMINI_4_NEON
+    assert MODEL_COST[neon] == 8
+    assert TOKEN_COST[neon].model_dump() == {
+        "input": 450.0,
+        "output": 2250.0,
+        "cache_read": 22.5,
+        "cache_creation": 12.5,
+    }
+    assert MODEL_METADATA[neon].max_output_tokens == 65536
+    entry = next(m for m in CATALOG.models if m.slug == "google/gemini-4-neon")
+    assert entry.price_tier == 3
     assert entry.context_window == 1048576
     assert entry.supports_tools is True
     assert entry.supports_json_output is True

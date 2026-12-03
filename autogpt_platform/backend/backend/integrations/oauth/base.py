@@ -1,7 +1,7 @@
 import logging
 import re
-import time
 from abc import ABC, abstractmethod
+from time import time
 from typing import ClassVar, Optional
 
 from backend.data.model import OAuth2Credentials
@@ -78,7 +78,7 @@ class BaseOAuthHandler(ABC):
         """Indicates whether the given tokens need to be refreshed"""
         return (
             credentials.access_token_expires_at is not None
-            and credentials.access_token_expires_at < int(time.time()) + 300
+            and credentials.access_token_expires_at < int(time()) + 300
         )
 
     def handle_default_scopes(self, scopes: list[str]) -> list[str]:

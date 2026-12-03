@@ -49,7 +49,7 @@ describe("ExecutionTargetPicker", () => {
     vi.restoreAllMocks();
   });
 
-  it("defaults to Cloud and selects Local PC with the keyboard", async () => {
+  it("defaults to Cloud and chooses a computer with the keyboard", async () => {
     const user = userEvent.setup();
     mockMachines();
     server.use(
@@ -68,25 +68,28 @@ describe("ExecutionTargetPicker", () => {
 
     render(<ExecutionTargetPicker />);
 
-    const trigger = screen.getByRole("button", {
-      name: "Execution target: Cloud",
-    });
+    const trigger = screen.getByRole("button", { name: "Run on: Cloud" });
     trigger.focus();
     await user.keyboard("{Enter}");
-    const localOption = await screen.findByRole("menuitemradio", {
-      name: /Local PC/i,
-    });
-    localOption.focus();
+    const cloud = await screen.findByRole("menuitemradio", { name: "Cloud" });
+    await waitFor(() => expect(document.activeElement).toBe(cloud));
+    // Down to the computer, which the menu lists once the check is back.
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" });
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitemradio", { name: "Workstation, Windows" }),
+    );
     await user.keyboard("{Enter}");
 
     expect(
       await screen.findByRole("dialog", {
-        name: /Choose a Folder on Your Local PC/i,
+        name: "Choose a Folder on Workstation",
       }),
     ).toBeDefined();
-    expect(useCopilotUIStore.getState().newChatExecutionTarget.kind).toBe(
-      "local",
-    );
+    expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
+      kind: "local",
+      machineID: "machine-1",
+    });
   });
 
   it("browses remote folders and requires explicit folder confirmation", async () => {
@@ -352,14 +355,33 @@ describe("ExecutionTargetPicker", () => {
     mockMachines([]);
 
     render(<ExecutionTargetPicker />);
-    await chooseLocalPC(user);
+    await openTheSetupSteps(user);
 
-    expect(await screen.findByText("Connect a Computer")).toBeDefined();
+    expect(
+      screen.getByRole("region", { name: "Connect a Computer" }),
+    ).toBeDefined();
+    const origin = window.location.origin;
+    expect(screen.getByText("macOS or Linux")).toBeDefined();
     expect(
       screen.getByText(
-        /^pipx install git\+https:\/\/github\.com\/Significant-Gravitas\/autogpt-local-executor\.git@[a-f0-9]{40}$/,
+        `curl -fsSL --max-redirs 0 '${origin}/local-pc/install.sh' | sh`,
       ),
     ).toBeDefined();
+    expect(screen.getByText("Windows (PowerShell)")).toBeDefined();
+    expect(
+      screen.getByText(
+        `irm -MaximumRedirection 0 '${origin}/local-pc/install.ps1' | iex`,
+      ),
+    ).toBeDefined();
+    // Nothing has to be installed first, so the card names nothing to install.
+    expect(screen.queryByText(/Python|Git required|pipx install/)).toBeNull();
+    expect(
+      screen
+        .getByRole("link", { name: "Install with pipx instead" })
+        .getAttribute("href"),
+    ).toBe(
+      "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx",
+    );
     expect(
       screen.getByText(
         /autogpt-shim --platform-url .* --platform-oauth-url .* auth/,
@@ -370,6 +392,76 @@ describe("ExecutionTargetPicker", () => {
       screen.getByText(/even when this chat is open on another device/i),
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Check Again" })).toBeDefined();
+  });
+
+  it("gives the one-line install on a deployment reached over HTTPS", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    vi.spyOn(window.location, "origin", "get").mockReturnValue(
+      "https://autogpt.example.com",
+    );
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    expect(
+      await screen.findByText(
+        "curl --proto '=https' --tlsv1.2 -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "irm -MaximumRedirection 0 'https://autogpt.example.com/local-pc/install.ps1' | iex",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();
+  });
+
+  it("pipes no script to a shell on a deployment reached over plain HTTP", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    vi.spyOn(window.location, "origin", "get").mockReturnValue(
+      "http://autogpt.lan:3000",
+    );
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    expect(
+      await screen.findByText(
+        "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/local-pc\/install/)).toBeNull();
+    expect(screen.queryByText("macOS or Linux")).toBeNull();
+    expect(screen.queryByText("Windows (PowerShell)")).toBeNull();
+    // An install made with pipx refuses plain HTTP to another computer too.
+    expect(
+      screen.queryByRole("link", { name: "Install with pipx instead" }),
+    ).toBeNull();
+    // The rest of the card is the same as on any deployment.
+    expect(
+      screen.getByText(
+        /autogpt-shim --platform-url .* --platform-oauth-url 'http:\/\/autogpt\.lan:3000\/auth' auth/,
+      ),
+    ).toBeDefined();
+  });
+
+  it("shows the setup card as waiting, with nothing on it that looks like success", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    const waiting = await screen.findByText(
+      "Waiting for a signed-in executor…",
+    );
+    const card = screen.getByRole("region", { name: "Connect a Computer" });
+    expect(inASuccessColour(card)).toEqual([]);
+    expect(
+      waiting.querySelector('[data-slot="loading-spinner"]'),
+    ).not.toBeNull();
   });
 
   it("invalidates the folder when a paginated response changes its binding", async () => {
@@ -405,7 +497,7 @@ describe("ExecutionTargetPicker", () => {
       await screen.findByRole("button", { name: "Load More Folders" }),
     );
 
-    await screen.findAllByText(/folder view changed/i);
+    await screen.findAllByText(/folders on this computer changed/i);
     expect(
       (
         screen.getByRole("button", {
@@ -449,7 +541,7 @@ describe("ExecutionTargetPicker", () => {
     await chooseLocalPC(user);
     await user.click(await screen.findByRole("button", { name: "Home" }));
 
-    await screen.findAllByText(/folder view changed/i);
+    await screen.findAllByText(/folders on this computer changed/i);
     expect(
       (
         screen.getByRole("button", {
@@ -470,19 +562,58 @@ describe("ExecutionTargetPicker", () => {
       directoryRef: "folder-1",
       displayPath: "C:\\Projects",
     };
-    useCopilotUIStore.setState({ newChatExecutionTarget: selectedTarget });
-    mockMachines();
+    // The computers are checked only while the folder dialog is open.
+    useCopilotUIStore.setState({
+      newChatExecutionTarget: selectedTarget,
+      isExecutionTargetPickerOpen: true,
+    });
+    const checkStarted = vi.fn();
+    const heldChecks: Array<() => void> = [];
+    let checksReleased = false;
+    server.use(
+      http.get(EXECUTORS_URL, async () => {
+        checkStarted();
+        if (!checksReleased) {
+          await new Promise<void>((resolve) => heldChecks.push(resolve));
+        }
+        return HttpResponse.json({ executors: [MACHINE] });
+      }),
+      http.post(DIRECTORIES_URL, () =>
+        HttpResponse.json({
+          connection_id: "connection-1",
+          browse_id: "browse-1",
+          current: null,
+          parent_ref: null,
+          entries: [],
+          truncated: false,
+          expires_at: "2026-07-10T18:00:00Z",
+        }),
+      ),
+    );
 
     render(<ExecutionTargetPicker />);
 
-    expect(useCopilotUIStore.getState().newChatExecutionTarget).toEqual(
-      selectedTarget,
-    );
-    await waitFor(() => {
+    try {
+      await waitFor(() => expect(checkStarted).toHaveBeenCalled());
+      expect(
+        await screen.findByText("Looking for connected computers…"),
+      ).toBeDefined();
       expect(useCopilotUIStore.getState().newChatExecutionTarget).toEqual(
         selectedTarget,
       );
-    });
+    } finally {
+      // Frees every held check; the 3 s polls after this answer at once.
+      checksReleased = true;
+      heldChecks.splice(0).forEach((release) => release());
+    }
+
+    // The folders load once the computers have, so the check is over.
+    expect(
+      await screen.findByText("This folder has no subfolders."),
+    ).toBeDefined();
+    expect(useCopilotUIStore.getState().newChatExecutionTarget).toEqual(
+      selectedTarget,
+    );
   });
 
   it("surfaces stale directory failures and offers retry", async () => {
@@ -557,7 +688,7 @@ describe("ExecutionTargetPicker", () => {
     });
     await user.click(screen.getByRole("button", { name: "Use This Folder" }));
     stale = true;
-    await user.click(screen.getByRole("button", { name: /Local folder:/ }));
+    await user.click(screen.getByRole("button", { name: /^Folder: / }));
 
     await screen.findAllByText(/computer or folder changed/i);
     expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
@@ -570,8 +701,8 @@ describe("ExecutionTargetPicker", () => {
     });
   });
 
-  it("clears a selected folder when its machine disconnects", async () => {
-    const replacement = {
+  it("keeps the chosen computer, without its folder, when it goes offline", async () => {
+    const other = {
       ...MACHINE,
       machine_id: "machine-2",
       connection_id: "connection-2",
@@ -589,57 +720,63 @@ describe("ExecutionTargetPicker", () => {
       },
       isExecutionTargetPickerOpen: true,
     });
-    mockMachines([replacement]);
-    server.use(
-      http.post(
-        "http://localhost:3000/api/proxy/api/copilot/executors/machine-2/directories",
-        () =>
-          HttpResponse.json({
-            connection_id: "connection-2",
-            browse_id: "browse-2",
-            current: null,
-            parent_ref: null,
-            entries: [],
-            next_cursor: null,
-            truncated: false,
-            expires_at: 1,
-          }),
-      ),
-    );
+    mockMachines([other]);
 
     render(<ExecutionTargetPicker />);
 
+    // Not moved to the computer that is still there: nobody chose it.
     await waitFor(() => {
       expect(useCopilotUIStore.getState().newChatExecutionTarget).toEqual({
         kind: "local",
-        machineID: "machine-2",
-        machineLabel: "Laptop",
-        connectionID: "connection-2",
+        machineID: "machine-1",
+        machineLabel: "Workstation",
+        connectionID: null,
         browseID: null,
         directoryRef: null,
         displayPath: null,
       });
     });
-    await waitFor(() => {
-      expect(useCopilotUIStore.getState().executionTargetError).toMatch(
-        /offline/i,
-      );
-    });
-  });
-});
-
-async function chooseLocalPC(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(
-    screen.getByRole("button", { name: "Execution target: Cloud" }),
-  );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /Local PC/i }),
-  );
-  await waitFor(() => {
     expect(
-      screen.getByRole("dialog", {
-        name: /Choose a Folder on Your Local PC/i,
+      await screen.findByText(
+        "Workstation is offline. Reconnect it, or choose another computer under Run on.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("dialog", { name: "Choose a Folder on Workstation" }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Use This Folder" }),
+    ).toBeNull();
+    expect(
+      // Behind the dialog, which hides the page from the accessibility tree.
+      screen.getByRole("button", {
+        name: "Run on: Workstation (offline)",
+        hidden: true,
       }),
     ).toBeDefined();
   });
+});
+
+// The colour roles are the design system's vocabulary: a success role on an
+// element is what makes it look like success.
+function inASuccessColour(root: HTMLElement) {
+  return Array.from(root.querySelectorAll("*")).filter((element) =>
+    /\bsuccess\b/.test(element.getAttribute("class") ?? ""),
+  );
+}
+
+async function chooseLocalPC(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Run on: Cloud" }));
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" }),
+  );
+  await screen.findByRole("dialog", { name: "Choose a Folder on Workstation" });
+}
+
+async function openTheSetupSteps(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Run on: Cloud" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Connect a computer" }),
+  );
+  await screen.findByRole("dialog", { name: "Run Chats on a Computer" });
 }
