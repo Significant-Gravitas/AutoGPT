@@ -1728,10 +1728,10 @@ class TestMoonshotCostOverrideGate:
             prompt_tokens=29564,
             completion_tokens=78,
         )
-        expected = (29564 * 0.60 + 78 * 2.80) / 1_000_000
+        expected = (29564 * 1.125 + 78 * 5.25) / 1_000_000
         assert cost == pytest.approx(expected, rel=1e-9)
-        # Sanity: ~5x cheaper than the CLI's Sonnet-priced number.
-        assert cost < 0.089862 / 4
+        # Sanity: well under the CLI's Sonnet-priced number.
+        assert cost < 0.089862 / 2
 
     def test_observed_model_wins_over_options_primary(self):
         """The whole point of ``observed_model``: a Moonshot-primary
@@ -1759,7 +1759,7 @@ class TestMoonshotCostOverrideGate:
             prompt_tokens=29564,
             completion_tokens=78,
         )
-        expected = (29564 * 0.60 + 78 * 2.80) / 1_000_000
+        expected = (29564 * 1.125 + 78 * 5.25) / 1_000_000
         assert cost == pytest.approx(expected, rel=1e-9)
 
     def test_no_observed_falls_back_to_options_model(self):
@@ -1772,7 +1772,7 @@ class TestMoonshotCostOverrideGate:
             prompt_tokens=100,
             completion_tokens=10,
         )
-        expected = (100 * 0.60 + 10 * 2.80) / 1_000_000
+        expected = (100 * 1.125 + 10 * 5.25) / 1_000_000
         assert cost == pytest.approx(expected, rel=1e-9)
 
     def test_both_none_passes_sdk_cost_through(self):

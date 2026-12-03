@@ -1438,6 +1438,11 @@ def _build_catalog() -> CatalogPayload:
                     run_credits=1,
                     input_credits_per_1m=75,
                     output_credits_per_1m=375,
+                    # The dearer of K2.5's two OpenRouter endpoints (Amazon
+                    # Bedrock; SiliconFlow is $0.50/$2.50), read 2026-12-03 from
+                    # /api/v1/models/moonshotai/kimi-k2.5/endpoints.
+                    provider_input_usd_per_1m=0.60,
+                    provider_output_usd_per_1m=3.00,
                 ),
             ),
             CatalogModel(
@@ -1454,6 +1459,14 @@ def _build_catalog() -> CatalogPayload:
                     run_credits=2,
                     input_credits_per_1m=97.5,
                     output_credits_per_1m=511.5,
+                    # The dearest K2.6 endpoint on OpenRouter (DeepInfra's
+                    # priority tier), read 2026-12-03 from
+                    # /api/v1/models/moonshotai/kimi-k2.6/endpoints: no listed
+                    # endpoint charges more, so a turn priced here never records
+                    # less than it cost. Moonshot's own endpoint ($0.95/$4.00)
+                    # isn't the reference: Moonshot retires it by end of Dec 2026.
+                    provider_input_usd_per_1m=1.125,
+                    provider_output_usd_per_1m=5.25,
                 ),
             ),
             CatalogModel(
