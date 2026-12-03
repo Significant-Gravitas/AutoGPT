@@ -225,6 +225,15 @@ METADATA = "invalid_client_metadata"
             },
             METADATA,
         ),
+        # One added and one in place of a letter, in the same name.
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Cla"
+                "\N{LATIN SMALL LETTER U BAR}u\N{LATIN SMALL LETTER D WITH TAIL}e",
+            },
+            METADATA,
+        ),
         (
             {
                 "redirect_uris": [CLAUDE_CALLBACK, WEBSITE],

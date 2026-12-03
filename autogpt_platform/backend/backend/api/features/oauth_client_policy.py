@@ -10,6 +10,7 @@ scheme outright, which cuts off every app that sends users there.
 
 import re
 import unicodedata
+from collections.abc import Iterator
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -173,8 +174,8 @@ def _claimed_names(name: str) -> list[str]:
     must start with a long one (Claudecode, and so Claudette too); one only
     inside a word (Philanthropic) doesn't count. Otto is too common a start
     (Ottoman). A letter beyond ASCII that the lookalike table doesn't know is
-    read both ways: as nothing, and as any one letter, so neither extra ones
-    nor ones put in place of letters hide the name."""
+    read as nothing or as any one letter, each on its own, so extra ones, ones
+    put in place of letters, or both together don't hide the name."""
     readings = (_words(name), _words(name, unknown=_UNKNOWN))
     return [
         key
@@ -213,32 +214,52 @@ _SPELLINGS = {key: "".join(_words(key)) for key in _CLAIMED_NAMES}
 def _reads_as(words: list[str], spelling: str) -> bool:
     """Whether a word, or adjacent words run together, spell it, or, for a
     long one, a word starts with it."""
-    if len(spelling) > 4 and any(
-        len(word) >= len(spelling) and _fits(word[: len(spelling)], spelling)
-        for word in words
-    ):
+    if len(spelling) > 4 and any(_starts_with(word, spelling) for word in words):
         return True
     for start in range(len(words)):
-        run = ""
+        places = {(0, 0)}
         for word in words[start:]:
-            run += word
-            if not _fits(run, spelling):
+            places = _read_on(places, word, spelling)
+            if not places:
                 break
-            if len(run) == len(spelling):
+            if any(at == len(spelling) for at, _ in places):
                 return True
     return False
 
 
-def _fits(run: str, spelling: str) -> bool:
-    """Whether the run begins the spelling, an unknown letter standing for
-    any one letter, for at most a third of the spelling's letters: two of
-    Claude's six, or Otto's one. More would read a word in another alphabet,
+def _starts_with(word: str, spelling: str) -> bool:
+    places = {(0, 0)}
+    for char in word:
+        places = _read_on(places, char, spelling)
+        if any(at == len(spelling) for at, _ in places):
+            return True
+    return False
+
+
+def _read_on(
+    places: set[tuple[int, int]], text: str, spelling: str
+) -> set[tuple[int, int]]:
+    """Where reading on through the text can leave each place in the
+    spelling, a place being the letters spelled so far and the unknown
+    letters that stood for one. An unknown letter stands for nothing or for
+    any one letter, but for one at most a third of the time: two of Claude's
+    six letters, or Otto's one. More would read a word in another alphabet,
     all unknown letters, as the name."""
-    return (
-        len(run) <= len(spelling)
-        and run.count(_UNKNOWN) <= len(spelling) // 3
-        and all(have in (_UNKNOWN, want) for have, want in zip(run, spelling))
-    )
+    for char in text:
+        places = {step for place in places for step in _steps(place, char, spelling)}
+    return places
+
+
+def _steps(
+    place: tuple[int, int], char: str, spelling: str
+) -> Iterator[tuple[int, int]]:
+    at, stood_in = place
+    if char == _UNKNOWN:
+        yield at, stood_in
+        if at < len(spelling) and stood_in < len(spelling) // 3:
+            yield at + 1, stood_in + 1
+    elif at < len(spelling) and spelling[at] == char:
+        yield at + 1, stood_in
 
 
 def _on_domain(host: str, domains: tuple[str, ...]) -> bool:
