@@ -666,6 +666,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="cohere",
                 context_window=192000,
+                # Cohere's endpoint refuses prompts over 128K tokens.
+                max_input_tokens=128000,
                 max_output_tokens=64000,
                 price_tier=1,
                 supports_tools=True,
@@ -772,7 +774,7 @@ def _build_catalog() -> CatalogPayload:
             ),
             CatalogModel(
                 slug="deepseek/deepseek-v4-pro-0813",
-                display_name="DeepSeek V4 Pro",
+                display_name="DeepSeek V4 Pro 0813",
                 provider="open_router",
                 creator="deepseek",
                 context_window=1048576,
@@ -1996,7 +1998,6 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 supports_reasoning=True,
-                supports_parallel_tool_calls=True,
                 # Live OpenRouter listing 2026-12-03: Z.AI's own endpoint is
                 # $0.15/$0.50 per 1M, cache read $0.03/1M (median of 37:
                 # $0.14/$0.50).

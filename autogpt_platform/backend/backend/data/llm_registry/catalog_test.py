@@ -1150,6 +1150,14 @@ def test_models_added_in_december_2026_bill_at_authored_rates(
     assert entry.supports_reasoning is True
 
 
+def test_command_a_plus_prompts_stop_at_cohere_input_cap():
+    """Cohere's only endpoint takes at most 128K prompt tokens of the 192K
+    window; a longer prompt must be compressed, not sent and refused."""
+    model = LLMModel.COHERE_COMMAND_A_PLUS
+    assert model.max_input_tokens == 128000
+    assert model.context_window == 192000
+
+
 def test_fugu_ultra_v2_bills_at_authored_rates():
     """Sakana Fugu Ultra v2 (OpenRouter, Sakana list price $5.00/$30.00 per
     1M, $0.50/1M cached input) — flat tier and per-1M projections must
