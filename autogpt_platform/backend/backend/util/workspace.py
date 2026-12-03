@@ -144,11 +144,14 @@ class WorkspaceManager:
                 if not guard:
                     raise LiveResourceAccessRevoked("workspace_access_revoked")
                 if self.session_id is not None:
+                    # A person's own files, scoped to a chat they are in,
+                    # which may be someone else's multiplayer chat.
                     await require_exact_chat_session_scope(
                         self.session_id,
                         self.user_id,
                         self.organization_id,
                         self.team_id,
+                        participants=True,
                     )
                 handed_off = True
                 return await guard.run(action)

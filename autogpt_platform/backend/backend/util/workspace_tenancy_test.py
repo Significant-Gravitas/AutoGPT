@@ -78,7 +78,9 @@ async def test_a_chat_reads_another_chats_file_by_id(
 
     db.get_workspace_file.assert_awaited_once_with("file-b", "ws-1", **_SCOPE)
     assert leases == [("user-1", "org-1", "team-1", "execute")]
-    session_check.assert_awaited_once_with("chat-a", "user-1", "org-1", "team-1")
+    session_check.assert_awaited_once_with(
+        "chat-a", "user-1", "org-1", "team-1", participants=True
+    )
 
 
 async def test_a_chat_reads_another_chats_file_by_path(

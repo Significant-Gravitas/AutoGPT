@@ -89,6 +89,7 @@ from backend.copilot.model import (
 from backend.copilot.model_normalize import normalize_model_for_transport
 from backend.copilot.model_router import ResolvedModel, resolve_model_route
 from backend.copilot.moonshot import is_moonshot_model
+from backend.copilot.multiplayer_prompt import multiplayer_supplement
 from backend.copilot.pending_message_helpers import (
     combine_pending_with_current,
     drain_pending_safe,
@@ -2054,7 +2055,7 @@ async def stream_chat_completion_baseline(
     Flow: stream response -> if tool_calls, execute them -> feed results back -> repeat.
     """
     if session is None:
-        session = await get_chat_session(session_id, user_id)
+        session = await get_chat_session(session_id, user_id, participants=True)
 
     if not session:
         raise NotFoundError(
@@ -2342,8 +2343,9 @@ async def stream_chat_completion_baseline(
 
         message_id = str(uuid.uuid4())
 
-        # Append tool documentation, technical notes, and Graphiti memory instructions
-        graphiti_enabled = bool(user_id)
+        # Append tool documentation, technical notes, and Graphiti memory
+        # instructions. A multiplayer chat keeps everyone's memory out of it.
+        graphiti_enabled = bool(user_id) and not session.is_multiplayer
 
         shared_memory = graphiti_enabled and await shared_memory_enabled(user_id)
         graphiti_supplement = (
@@ -2385,6 +2387,7 @@ async def stream_chat_completion_baseline(
             + auto_mode_supplement
             + builder_session_suffix
             + expert_session_suffix
+            + await multiplayer_supplement(session, user_id)
         )
 
         # Warm context: pre-load relevant facts from Graphiti on first turn.

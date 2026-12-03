@@ -13,6 +13,7 @@ from backend.copilot.graphiti.lifecycle import (
     filter_active_shared_edges,
     filter_edges_by_scope,
 )
+from backend.copilot.graphiti.multiplayer import MULTIPLAYER_MEMORY_OFF
 from backend.copilot.graphiti.recall import recent_episodes, search_facts
 from backend.copilot.graphiti.recall_recheck import recheck
 from backend.copilot.graphiti.recall_render import episode_scope, render, render_episode
@@ -120,6 +121,11 @@ class MemorySearchTool(BaseTool):
         if not user_id:
             return ErrorResponse(
                 message="Authentication required to search memories.",
+                session_id=session.session_id,
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
             )
 

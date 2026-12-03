@@ -178,6 +178,14 @@ class ActiveSession:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     asyncio_task: asyncio.Task | None = None
     checkpoint: TurnCheckpoint | None = None
+    # Who sent the turn's message, when that isn't ``user_id``: in a
+    # multiplayer chat the turn runs as its sender while ``user_id`` stays
+    # the creator whose running slot it holds.
+    actor_user_id: str | None = None
+
+    @property
+    def sender_id(self) -> str | None:
+        return self.actor_user_id or self.user_id
 
 
 def _get_session_meta_key(session_id: str) -> str:
@@ -238,6 +246,7 @@ def _parse_session_meta(meta: dict[Any, Any], session_id: str = "") -> ActiveSes
         blocking=meta.get("blocking") == "1",
         status=meta.get("status", "running"),  # type: ignore[arg-type]
         stop_held_until=float(meta.get(STOP_HOLD_FIELD) or 0),
+        actor_user_id=meta.get("actor_user_id", "") or None,
         created_at=created_at,
     )
 
@@ -249,6 +258,7 @@ async def create_session(
     tool_name: str,
     turn_id: str = "",
     blocking: bool = False,
+    actor_user_id: str | None = None,
 ) -> ActiveSession:
     """Create a new streaming session in Redis (keyed by session_id).
 
@@ -286,6 +296,7 @@ async def create_session(
         tool_name=tool_name,
         turn_id=turn_id,
         blocking=blocking,
+        actor_user_id=actor_user_id,
     )
 
     # Store metadata in Redis
@@ -306,6 +317,7 @@ async def create_session(
         mapping={
             "session_id": session_id,
             "user_id": user_id or "",
+            "actor_user_id": actor_user_id or "",
             "tool_call_id": tool_call_id,
             "tool_name": tool_name,
             "turn_id": turn_id,

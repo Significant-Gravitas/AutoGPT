@@ -1031,11 +1031,14 @@ async def get_chat_session(
     try:
         session = await _get_session_from_cache(session_id)
         # A copy cached before people were added still says it is only its
-        # creator's, so for anyone else that "no" is the database's to give.
+        # creator's, so for anyone else that "no" is the database's to give,
+        # and a turn (``participants``) takes the flag from the database too.
         if session and (
             user_id is None
             or await may_read_chat(session, user_id, participants=participants)
         ):
+            if participants:
+                await refresh_multiplayer(session)
             return session
         if session and not participants:
             return None
@@ -1089,6 +1092,16 @@ async def get_chat_session_metadata(
     ):
         return None
     return session_meta
+
+
+async def refresh_multiplayer(session: ChatSessionInfo) -> None:
+    """Take ``is_multiplayer`` from the database. It is set once and never
+    cleared, so a copy can only be wrong by being cached before people were
+    added; a turn decides memory and its prompt on this flag."""
+    if session.is_multiplayer:
+        return
+    row = await chat_db().get_chat_session_metadata(session.session_id)
+    session.is_multiplayer = row is not None and row.is_multiplayer
 
 
 async def may_read_chat(

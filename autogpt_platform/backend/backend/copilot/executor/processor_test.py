@@ -1205,7 +1205,7 @@ class TestExecuteAsyncAclose:
                 _make_log(),
             )
 
-        get_session_mock.assert_awaited_once_with("sess-1", "user-1")
+        get_session_mock.assert_awaited_once_with("sess-1", "user-1", participants=True)
         expert_store.check_private_expert.assert_awaited_once_with("user-1", "expert-1")
         upsert.assert_awaited_once_with(session, persist_tenancy=True)
         assert lifecycle == ["persist", "stream"]
@@ -1327,7 +1327,9 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
     lifecycle: list[str] = []
     save_attempts = 0
 
-    async def get_session(_session_id: str, _user_id: str | None = None):
+    async def get_session(
+        _session_id: str, _user_id: str | None = None, *, participants: bool = False
+    ):
         source = "cache" if state["cache"] is not None else "db"
         reads.append(source)
         loaded = state[source]
@@ -2726,7 +2728,7 @@ class TestSyncFailCloseSession:
         error = TimeoutError(f"{failure} request timed out")
         cancel = threading.Event()
 
-        async def work(*_args):
+        async def work(*_args, **_kwargs):
             if failure == "work":
                 raise error
             if failure == "cancel":

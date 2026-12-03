@@ -28,6 +28,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from redis.exceptions import RedisClusterException, RedisError
 
 from backend.api.credential_scope import credential_user_id
 from backend.api.features.chat.local_create_lock import client_named_local_create
@@ -416,6 +417,24 @@ def _refuse_archived_session(session: ChatSessionInfo) -> None:
         raise NotFoundError(f"Session {session.session_id} not found.")
 
 
+async def _refuse_someone_elses_turn(session: ChatSessionInfo, user_id: str) -> None:
+    """In a multiplayer chat a message joins only its own sender's running
+    turn: each turn runs as the person who sent it, so another person's
+    message waits for the reply to finish. Raises StreamRegistryUnavailable."""
+    try:
+        active, _ = await stream_registry.get_active_session(
+            session.session_id, user_id, shared=True
+        )
+    except (RedisError, RedisClusterException, ConnectionError, OSError) as exc:
+        raise StreamRegistryUnavailable(str(exc)) from exc
+    if active is not None and active.sender_id not in (None, user_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Otto is still answering someone else in this chat. "
+            "Send this again once that reply finishes.",
+        )
+
+
 async def _validate_session_expert_writable_by_user(
     session: ChatSessionInfo,
     user_id: str,
@@ -437,12 +456,15 @@ async def _validate_and_get_writable_session(
     session_id: str,
     user_id: str,
     ctx: auth.RequestContext | None = None,
+    *,
+    participants: bool = False,
 ) -> ChatSessionInfo:
     session = await _validate_and_get_session(
         session_id,
         user_id,
         ctx,
         access="execute",
+        participants=participants,
     )
     _refuse_archived_session(session)
     await _validate_session_expert_writable_by_user(session, user_id)
@@ -2539,9 +2561,14 @@ async def cancel_session_task(
         user_id,
         ctx,
         access="execute",
+        participants=True,
     )
-    async with _live_chat_session_action(session, user_id, "execute"):
-        return await _cancel_session_task_live(session_id, user_id)
+    async with _live_chat_session_action(
+        session, user_id, "execute", participants=True
+    ):
+        # Anyone in a multiplayer chat may stop its reply. The chat's running
+        # slot, stream and queue are its creator's, so the stop acts on those.
+        return await _cancel_session_task_live(session_id, session.user_id)
 
 
 async def _cancel_session_task_live(
@@ -2761,7 +2788,9 @@ async def stream_chat_post(
         f"user={user_id}, message_len={len(request.message)}",
         extra={"json_fields": log_meta},
     )
-    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
+    session = await _validate_and_get_writable_session(
+        session_id, user_id, ctx, participants=True
+    )
     paywall_reads = asyncio.create_task(
         _read_paywall_state(user_id, session.organization_id),
         name=f"chat-paywall-reads-{session_id[:12]}",
@@ -2929,6 +2958,8 @@ async def stream_chat_post(
                     status_code=409,
                     detail="expert kickoff requires an idle session",
                 )
+            if session.is_multiplayer:
+                await _refuse_someone_elses_turn(session, user_id)
             # A turn the user stopped takes no follow-ups: this message is the next
             # turn, or a follow-up again if the Stop's hold lapses with the turn alive.
             for _ in range(2):
@@ -3061,6 +3092,7 @@ async def stream_chat_post(
                 permissions=builder_permissions,
                 request_arrival_at=request_arrival_at,
                 impersonated=is_impersonated_request(http_request),
+                slot_user_id=session.user_id,
             )
     except turn_queue.SessionNotIdle as exc:
         await release_client_message_claim()
@@ -3084,6 +3116,16 @@ async def stream_chat_post(
         if resume_persisted_kickoff:
             track_turn_cap(user_id, exc, surface="chat", outcome="refused")
             raise HTTPException(status_code=429, detail=str(exc)) from exc
+        if session.user_id != user_id:
+            # The cap was its creator's, and the queue below only promotes a
+            # turn into its own sender's chats, so this one is refused instead.
+            track_turn_cap(user_id, exc, surface="chat", outcome="refused")
+            await release_client_message_claim()
+            raise HTTPException(
+                status_code=429,
+                detail="The person who started this chat has too many chats "
+                "running right now. Send this again in a moment.",
+            ) from exc
         # Soft running cap (default 5) hit. Fall through to the queue:
         # if total in-flight (running + queued) is still under the hard
         # cap (default 15), persist the user's message and flip the
@@ -3371,7 +3413,9 @@ async def queue_pending_message(
     ctx: auth.RequestContext = Security(_execute_resource_context),
 ):
     """Queue a follow-up message while the session has an active turn."""
-    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
+    session = await _validate_and_get_writable_session(
+        session_id, user_id, ctx, participants=True
+    )
     if session.metadata.llm_auth_provider == "platform":
         await enforce_entitlement(user_id, session.organization_id)
     elif session.metadata.llm_auth_provider == "codex":
@@ -3409,6 +3453,11 @@ async def queue_pending_message(
             status_code=409,
             detail="Session has no active turn. Start a new turn with POST /stream.",
         )
+    if session.is_multiplayer:
+        try:
+            await _refuse_someone_elses_turn(session, user_id)
+        except StreamRegistryUnavailable as exc:
+            raise _chat_service_degraded() from exc
     return await queue_pending_for_http(
         session_id=session_id,
         user_id=user_id,
@@ -3441,8 +3490,10 @@ async def get_pending_messages(
     so the frontend can restore the queued-message indicator after a page
     refresh and clear it correctly once a turn drains the buffer.
     """
-    session = await _validate_and_get_session(session_id, user_id, ctx)
-    async with _live_chat_session_action(session, user_id, "view"):
+    session = await _validate_and_get_session(
+        session_id, user_id, ctx, participants=True
+    )
+    async with _live_chat_session_action(session, user_id, "view", participants=True):
         pending = await peek_pending_messages(session_id)
     return PeekPendingMessagesResponse(
         messages=[m.content for m in pending],

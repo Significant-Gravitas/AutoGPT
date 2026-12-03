@@ -964,6 +964,7 @@ class DatabaseManager(AppService):
     # across the LLM-context and UI scroll paths.
     get_chat_session_metadata = _(chat_db.get_chat_session_metadata)
     is_chat_participant = _(chat_participants_db.is_chat_participant)
+    list_chat_participants = _(chat_participants_db.list_chat_participants)
     get_chat_messages_paginated = _(chat_db.get_chat_messages_paginated)
     create_chat_session = _(chat_db.create_chat_session)
     claim_chat_session = _(chat_db.claim_chat_session)
@@ -1628,6 +1629,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ CoPilot Chat Sessions ============ #
     get_chat_session_metadata = d.get_chat_session_metadata
     is_chat_participant = d.is_chat_participant
+    list_chat_participants = d.list_chat_participants
     get_background_task = d.get_background_task
     get_session_background_state = d.get_session_background_state
     create_background_task = d.create_background_task

@@ -18,6 +18,7 @@ from backend.copilot.graphiti.memory_model import (
     RuleMemory,
     SourceKind,
 )
+from backend.copilot.graphiti.multiplayer import MULTIPLAYER_MEMORY_OFF
 from backend.copilot.graphiti.rollout import (
     SHARED_MEMORY_DISABLED,
     shared_memory_enabled,
@@ -211,6 +212,11 @@ class MemoryStoreTool(BaseTool):
         if not user_id:
             return ErrorResponse(
                 message="Authentication required to store memories.",
+                session_id=session.session_id,
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
             )
 
