@@ -4,6 +4,14 @@ that holds the shim, the packages it needs and a Python to run them.
 
 scripts/build_standalone.py runs this, in an environment that holds what
 goes into the build and nothing else (requirements.txt beside this file).
+
+On Windows the folder holds a second program, `autogpt-tray`: the tray
+program (autogpt_local_executor/tray). It is a windowed one, which Windows
+gives no console, where `autogpt-shim` is a console program: one file
+can't be both. They share everything else in the folder. The other builds
+have no tray program, since their OS has no tray written yet, and a
+program that only said so would be one more thing in the download to
+wonder about.
 """
 
 import os
@@ -49,31 +57,37 @@ if not ON_WINDOWS:
     pattern = "libtcl*.dylib" if ON_MACOS else "libtcl*.so*"
     tcl_and_tk = [(str(found), ".") for found in sorted(Path(sys.base_prefix, "lib").glob(pattern))]
 
-analysis = Analysis(  # noqa: F821
-    [str(HERE / "entry.py")],
-    pathex=[],
-    binaries=tcl_and_tk,
-    # The autostart templates, and the metadata the shim reads its version
-    # and keyring its backends from.
-    datas=(
-        collect_data_files("autogpt_local_executor")
-        + copy_metadata("autogpt-local-executor")
-        + copy_metadata("keyring")
-    ),
-    hiddenimports=hidden,
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    # Build tools, which the environment holds for PyInstaller and cffi's
-    # build-time modules name. Nothing imports them when the shim runs. Nor
-    # cua-driver's Python package, which the build's environment doesn't
-    # hold to begin with: the shim runs the driver's program, which
-    # scripts/build_standalone.py copies in after this (add_driver), and
-    # never loads the library the package wraps.
-    excludes=["setuptools", "pkg_resources", "_distutils_hack", "pip", "wheel", "cua_driver"],
-    noarchive=False,
-    optimize=0,
-)
+
+def analysed(script):
+    """What the program that runs `script` is made of."""
+    return Analysis(  # noqa: F821
+        [str(HERE / script)],
+        pathex=[],
+        binaries=tcl_and_tk,
+        # The autostart templates and the tray's icons, and the metadata the
+        # shim reads its version and keyring its backends from.
+        datas=(
+            collect_data_files("autogpt_local_executor")
+            + copy_metadata("autogpt-local-executor")
+            + copy_metadata("keyring")
+        ),
+        hiddenimports=hidden,
+        hookspath=[],
+        hooksconfig={},
+        runtime_hooks=[],
+        # Build tools, which the environment holds for PyInstaller and cffi's
+        # build-time modules name. Nothing imports them when the shim runs. Nor
+        # cua-driver's Python package, which the build's environment doesn't
+        # hold to begin with: the shim runs the driver's program, which
+        # scripts/build_standalone.py copies in after this (add_driver), and
+        # never loads the library the package wraps.
+        excludes=["setuptools", "pkg_resources", "_distutils_hack", "pip", "wheel", "cua_driver"],
+        noarchive=False,
+        optimize=0,
+    )
+
+
+analysis = analysed("entry.py")
 
 if ON_LINUX:
     # Only what the build's own environment holds goes in. PyInstaller also
@@ -116,10 +130,33 @@ executable = EXE(  # noqa: F821
     entitlements_file=None,
 )
 
+programs, files = [executable], [analysis.binaries, analysis.datas]
+if ON_WINDOWS:
+    tray = analysed("tray_entry.py")
+    programs.append(
+        EXE(  # noqa: F821
+            PYZ(tray.pure),  # noqa: F821
+            tray.scripts,
+            [],
+            exclude_binaries=True,
+            name="autogpt-tray",
+            debug=False,
+            bootloader_ignore_signals=False,
+            strip=STRIP,
+            upx=False,
+            # Windowed: no console of its own, however it is started.
+            console=False,
+            disable_windowed_traceback=False,
+            # What Explorer and Task Manager show for the file: the tray's
+            # own picture for a connection that is up.
+            icon=str(HERE.parent.parent / "autogpt_local_executor" / "tray" / "icons" / "connected.ico"),
+        )
+    )
+    files += [tray.binaries, tray.datas]
+
 COLLECT(  # noqa: F821
-    executable,
-    analysis.binaries,
-    analysis.datas,
+    *programs,
+    *files,
     strip=STRIP,
     upx=False,
     name="autogpt-shim",
