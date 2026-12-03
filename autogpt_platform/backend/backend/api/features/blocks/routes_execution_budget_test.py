@@ -107,6 +107,17 @@ def setup_app_auth(mock_jwt_user):
 
 @pytest.fixture
 def run_parent(monkeypatch: pytest.MonkeyPatch):
+    yield from _run_parent(monkeypatch)
+
+
+@pytest.fixture
+def run_parent_with_late_alarms(monkeypatch: pytest.MonkeyPatch):
+    # Later than any kill wait here, so only the run parent's kill ends a run in time.
+    monkeypatch.setattr(direct_block_run_parent, "_ALARM_GRACE_SECONDS", 60)
+    yield from _run_parent(monkeypatch)
+
+
+def _run_parent(monkeypatch: pytest.MonkeyPatch):
     # Set before the fork, so the run parent's children find these blocks.
     monkeypatch.setattr(direct_block_run_parent, "get_blocks", lambda: _BLOCKS)
     start_run_parent()
@@ -165,7 +176,7 @@ async def test_a_blocks_input_error_comes_back_from_its_process_as_a_400(
 
 @pytest.mark.asyncio
 async def test_a_block_computing_past_its_budget_gets_a_504_and_is_killed(
-    run_parent, mocker: pytest_mock.MockFixture, tmp_path: Path
+    run_parent_with_late_alarms, mocker: pytest_mock.MockFixture, tmp_path: Path
 ):
     # Long enough for the child to start on a slow runner.
     mocker.patch.object(Block, "direct_run_timeout_seconds", 2)
@@ -173,11 +184,11 @@ async def test_a_block_computing_past_its_budget_gets_a_504_and_is_killed(
         "backend.executor.direct_block_execution.DIRECT_BLOCK_EXECUTION_MAX_RUNS_PER_USER",
         1,
     )
-    # Past the cancel's grace and short of the child's own alarm, so only the run
-    # parent's kill passes.
+    # Ten times the cancel's grace and short of the child's own alarm, so only the
+    # run parent's kill passes.
     mocker.patch(
         "backend.executor.direct_block_execution.DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS",
-        4,
+        20,
     )
     _serve_blocks(mocker)
     beats = tmp_path / "beats"
@@ -189,7 +200,7 @@ async def test_a_block_computing_past_its_budget_gets_a_504_and_is_killed(
         await _started(beats, run)
         try:
             health = await client.get("/health")
-            response = await asyncio.wait_for(run, timeout=30)
+            response = await asyncio.wait_for(run, timeout=60)
         finally:
             await _stopped(run)
         stopped_at = beats.stat().st_size
@@ -225,12 +236,13 @@ async def test_a_block_with_a_longer_deadline_runs_past_the_default(
 
 @pytest.mark.asyncio
 async def test_a_block_with_a_longer_deadline_gets_a_504_at_its_own_deadline(
-    run_parent, mocker: pytest_mock.MockFixture, tmp_path: Path
+    run_parent_with_late_alarms, mocker: pytest_mock.MockFixture, tmp_path: Path
 ):
     mocker.patch.object(Block, "direct_run_timeout_seconds", 0.5)
+    # Ten times the cancel's grace and short of the child's own alarm.
     mocker.patch(
         "backend.executor.direct_block_execution.DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS",
-        4,
+        20,
     )
     _serve_blocks(mocker)
     beats = tmp_path / "beats"
@@ -241,7 +253,7 @@ async def test_a_block_with_a_longer_deadline_gets_a_504_at_its_own_deadline(
             client.post(
                 "/blocks/computes-for-longer/execute", json={"beats": str(beats)}
             ),
-            timeout=30,
+            timeout=60,
         )
         elapsed = time.monotonic() - started
     stopped_at = beats.stat().st_size

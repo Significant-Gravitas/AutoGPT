@@ -147,6 +147,13 @@ def run_parent_with_alarms_at_the_deadline(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def run_parent_with_late_alarms(monkeypatch: pytest.MonkeyPatch):
+    # Later than any kill wait here, so only the run parent's kill ends a run in time.
+    monkeypatch.setattr(direct_block_run_parent, "_ALARM_GRACE_SECONDS", 60)
+    yield from _run_parent(monkeypatch)
+
+
+@pytest.fixture
 def run_parent_whose_first_fork_fails(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(direct_block_run_parent, "os", _ForksAfterOneFailure())
     yield from _run_parent(monkeypatch)
@@ -232,13 +239,13 @@ async def test_a_run_that_cannot_be_forked_fails_and_the_next_one_runs(
 
 @pytest.mark.asyncio
 async def test_a_block_computing_past_its_budget_is_killed(
-    run_parent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    run_parent_with_late_alarms, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     # Long enough for the child to start on a slow runner.
     monkeypatch.setattr(Block, "direct_run_timeout_seconds", 2)
-    # Past the cancel's grace, and short of the child's own alarm.
+    # Ten times the cancel's grace, and short of the child's own alarm.
     monkeypatch.setattr(
-        direct_block_execution, "DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS", 4
+        direct_block_execution, "DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS", 20
     )
     monkeypatch.setattr(
         direct_block_execution, "DIRECT_BLOCK_EXECUTION_MAX_RUNS_PER_USER", 1
