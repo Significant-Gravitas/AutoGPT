@@ -25,7 +25,7 @@ interface SignUpContext {
 
 // Called from the user.create.before hook. `ctx` is the endpoint context that
 // is creating the user: `/callback/:id` names the provider in its params, and
-// `/sign-in/social` (ID tokens, switched off for Microsoft) in its body.
+// `/sign-in/social` (the installed app's ID tokens) in its body.
 // Better Auth sends a refused OAuth sign-up to its error URL with the thrown
 // `code` as `error`, which /login explains. An APIError without a code ends
 // the callback on a raw 403 instead.

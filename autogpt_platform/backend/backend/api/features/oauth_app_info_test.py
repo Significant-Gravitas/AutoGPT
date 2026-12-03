@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 
-from backend.api.features import oauth
+from backend.api.features import oauth, oauth_registration
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
@@ -37,7 +37,38 @@ async def test_app_info_refuses_a_redirect_uri_the_app_did_not_register(
     assert error.value.status_code == 400
 
 
-async def _get_app_info(redirect_uri: str | None):
+@pytest.mark.asyncio
+async def test_a_self_registered_app_is_not_found_while_registration_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The consent page and the setup wizard would otherwise offer a sign-in
+    that /authorize refuses."""
+    _allow_registration(monkeypatch, False)
+
+    with pytest.raises(HTTPException) as error:
+        await _get_app_info(None, owner_id=None)
+
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_self_registered_app_is_shown_as_one_while_registration_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _allow_registration(monkeypatch, True)
+
+    info = await _get_app_info(None, owner_id=None)
+
+    assert info.self_registered
+
+
+def _allow_registration(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    monkeypatch.setattr(
+        oauth_registration.settings.config, "oauth_dynamic_client_registration", enabled
+    )
+
+
+async def _get_app_info(redirect_uri: str | None, owner_id: str | None = "owner"):
     now = datetime.now(UTC)
     app = OAuthApplicationInfo(
         id="app-123",
@@ -46,7 +77,7 @@ async def _get_app_info(redirect_uri: str | None):
         redirect_uris=[REGISTERED],
         grant_types=["authorization_code"],
         scopes=[APIKeyPermission.READ_GRAPH],
-        owner_id="owner",
+        owner_id=owner_id,
         is_active=True,
         created_at=now,
         updated_at=now,
