@@ -269,16 +269,23 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     await seedLegacyKey();
     const instance = await startThisRelease();
     const releaseLock = await lock.acquire();
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const token = await Promise.race([
-      instance.sign(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("waited on the lock")), 5000),
-      ),
-    ]);
-
-    expect(algOf(token)).toBe("ES256");
-    releaseLock();
+    try {
+      const token = await Promise.race([
+        instance.sign(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("waited on the lock")),
+            5000,
+          );
+        }),
+      ]);
+      expect(algOf(token)).toBe("ES256");
+    } finally {
+      clearTimeout(timer);
+      releaseLock();
+    }
     await instance.settle();
     expect(rsaKeys(await instance.publishedKeys())).toHaveLength(1);
   });
