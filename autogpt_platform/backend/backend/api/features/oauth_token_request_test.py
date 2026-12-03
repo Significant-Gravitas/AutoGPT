@@ -217,10 +217,15 @@ async def test_a_refused_refresh_is_an_invalid_grant(
 
 
 @pytest.mark.parametrize(
-    "registration_on, error",
+    "registration_on, error, detail",
     [
-        pytest.param(False, "unauthorized_client", id="registration off"),
-        pytest.param(True, "invalid_grant", id="registration on"),
+        pytest.param(
+            False,
+            "unauthorized_client",
+            "unauthorized_client: this server no longer accepts",
+            id="registration off",
+        ),
+        pytest.param(True, "invalid_grant", "Invalid grant:", id="registration on"),
     ],
 )
 async def test_a_self_registered_client_stops_when_registration_is_off(
@@ -228,6 +233,7 @@ async def test_a_self_registered_client_stops_when_registration_is_off(
     monkeypatch: pytest.MonkeyPatch,
     registration_on: bool,
     error: str,
+    detail: str,
 ):
     """Turning registration off stops the clients that registered while it
     was on, with the code that says this client may not use the grant."""
@@ -263,6 +269,8 @@ async def test_a_self_registered_client_stops_when_registration_is_off(
 
     assert response.status_code == 400, response.text
     assert response.json()["error"] == error
+    # The text `detail` had before `error` existed, which callers match on.
+    assert response.json()["detail"].startswith(detail)
 
 
 async def _post_token(

@@ -109,7 +109,9 @@ async def register_client(
             detail="Dynamic client registration is not enabled",
         )
     # Each registration leaves a row behind, so an uncounted one is refused
-    # rather than let through as the limiter does elsewhere.
+    # rather than let through as the limiter does elsewhere. A refused request
+    # counts too: a valid one is as easy to send, so counting only those
+    # wouldn't bound a caller any better (docs/platform/rate-limits.md).
     if (
         await _per_ip_limiter.check(ip) is None
         or await _overall_limiter.check("all") is None

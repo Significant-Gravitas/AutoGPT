@@ -22,6 +22,7 @@ from prisma.models import OAuthRefreshToken as PrismaOAuthRefreshToken
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features import oauth_registration
 from backend.api.rest_api import app
+from backend.api.utils import rate_limit
 from backend.data.auth import oauth as oauth_data
 from backend.data.auth.oauth import (
     cleanup_expired_oauth_tokens,
@@ -39,18 +40,18 @@ SCOPES = ["READ_LIBRARY"]
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def client(server) -> AsyncGenerator[httpx.AsyncClient, None]:
+async def client(
+    server, monkeypatch: pytest.MonkeyPatch
+) -> AsyncGenerator[httpx.AsyncClient, None]:
     await get_or_create_user_with_status(
         {"sub": USER_ID, "email": "oauth-public-client-test@example.com"}
     )
-    app.dependency_overrides[get_user_id] = lambda: USER_ID
-    try:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as http_client:
-            yield http_client
-    finally:
-        app.dependency_overrides.pop(get_user_id, None)
+    # Put back, not removed: the session's server fixture sets its own.
+    monkeypatch.setitem(app.dependency_overrides, get_user_id, lambda: USER_ID)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as http_client:
+        yield http_client
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -304,8 +305,11 @@ async def test_turning_registration_off_stops_every_self_registered_client(
     query = parse_qs(urlparse(authorized.json()["redirect_url"]).query)
     assert ("code" in query) == enabled
     assert query.get("error") == (None if enabled else ["unauthorized_client"])
-    assert exchanged.status_code == (200 if enabled else 400), exchanged.text
-    assert refreshed.status_code == (200 if enabled else 400), refreshed.text
+    for response in (exchanged, refreshed):
+        assert response.status_code == (200 if enabled else 400), response.text
+        assert response.json().get("error") == (
+            None if enabled else "unauthorized_client"
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -345,6 +349,8 @@ async def test_registrations_past_the_per_address_cap_get_429_with_retry_after(
     fresh_registration_limits: None,
 ):
     _allow_registration(monkeypatch, True)
+    # The limiter counts in clock hours: mid-hour, all eleven land in one.
+    monkeypatch.setattr(rate_limit, "datetime", _MidHour)
     client_ids: list[str] = []
     try:
         for _ in range(oauth_registration._per_ip_limiter.max_requests):
@@ -432,6 +438,12 @@ async def _client(
             "lastUsedAt": last_used or created_at,
         }
     )
+
+
+class _MidHour(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 1, 1, 12, 30, tzinfo=UTC).astimezone(tz)
 
 
 def _allow_registration(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:

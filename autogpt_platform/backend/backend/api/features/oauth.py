@@ -204,7 +204,13 @@ async def get_oauth_app_info(
     - scopes: List of scopes the application is allowed to request
     """
     app = await get_oauth_application(client_id)
-    if not app or not app.is_active:
+    # A self-registered app stops with the setting, so the pages don't offer
+    # a sign-in that /authorize would refuse.
+    if (
+        not app
+        or not app.is_active
+        or (app.owner_id is None and not registration_enabled())
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
@@ -664,8 +670,9 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
             "unauthorized_client: this application is not registered for the "
             f"{request.grant_type} grant",
         )
-    # Turning the setting off stops every self-registered client, not only
-    # new registrations.
+    # Turning the setting off stops every self-registered client getting
+    # codes and tokens, not only new registrations. An access token it already
+    # holds works until it expires, within the hour.
     if app.owner_id is None and not registration_enabled():
         raise _TokenError(
             status.HTTP_400_BAD_REQUEST,

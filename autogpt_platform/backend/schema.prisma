@@ -3466,6 +3466,7 @@ model OAuthAccessToken {
 
   @@index([token]) // For token lookup
   @@index([userId, applicationId])
+  @@index([applicationId]) // For the client cleanup and the delete cascade
   @@index([expiresAt]) // For cleanup
   @@index([refreshFamilyId])
 }
@@ -3493,6 +3494,7 @@ model OAuthRefreshToken {
 
   @@index([token]) // For token lookup
   @@index([userId, applicationId])
+  @@index([applicationId]) // For the client cleanup and the delete cascade
   @@index([expiresAt]) // For cleanup
   @@index([familyId])
 }
