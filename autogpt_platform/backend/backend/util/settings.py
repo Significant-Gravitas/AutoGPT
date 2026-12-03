@@ -718,12 +718,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     oauth_dynamic_client_registration: bool = Field(
-        default=False,
+        default=True,
         description="Let OAuth clients register themselves (RFC 7591), as MCP "
         "clients do to sign in without a client ID. Registered clients are public, "
         "must use PKCE, may send users to an https site, the loopback interface or "
         "a desktop app, and get only the MCP server's permissions; the consent page "
-        "tells users the app is unreviewed and where it sends them.",
+        "tells users the app is unreviewed and where it sends them. Turned off, no "
+        "client can register, and those that did can't sign in.",
     )
 
     oauth_client_id_metadata_documents: bool = Field(

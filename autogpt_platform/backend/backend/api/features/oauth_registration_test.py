@@ -20,10 +20,12 @@ WEBSITE = "https://agents.example/oauth/callback"
 CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 
 
-async def test_registration_is_off_unless_the_instance_enables_it(
+async def test_registration_is_on_unless_the_instance_turns_it_off(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    assert not Config.model_fields["oauth_dynamic_client_registration"].default
+    """MCP clients such as Cursor register themselves to sign in, so it's on
+    wherever the MCP server is; an operator can still turn it off."""
+    assert Config.model_fields["oauth_dynamic_client_registration"].default is True
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", False
     )
