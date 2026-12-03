@@ -211,15 +211,13 @@ async def get_oauth_app_info(
         not app
         or not app.is_active
         or (app.owner_id is None and not registration_enabled())
+        or _blocked(app)
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
         )
-    if redirect_uri is not None and (
-        not validate_redirect_uri(app, redirect_uri)
-        or redirect_host_blocked(redirect_uri)
-    ):
+    if redirect_uri is not None and not validate_redirect_uri(app, redirect_uri):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="redirect_uri is not registered for this application",
@@ -286,19 +284,24 @@ async def _get_valid_authorization_app(
     client_id: str, redirect_uri: str
 ) -> OAuthApplicationInfo:
     app = await get_oauth_application(client_id)
-    if not app or not app.is_active:
+    if not app or not app.is_active or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or inactive OAuth client",
         )
-    if not validate_redirect_uri(app, redirect_uri) or redirect_host_blocked(
-        redirect_uri
-    ):
+    if not validate_redirect_uri(app, redirect_uri):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid redirect_uri",
         )
     return app
+
+
+def _blocked(app: OAuthApplicationInfo) -> bool:
+    """Whether the blocklist cuts the app off: it sends users to a blocked
+    host. App info, /authorize and /token all ask, through any of its redirect
+    URIs, so no sign-in starts that /token would refuse."""
+    return any(redirect_host_blocked(uri) for uri in app.redirect_uris)
 
 
 @router.post("/authorize")
@@ -688,7 +691,7 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
         )
     # Blocking a host cuts off the apps that send users there: no new access
     # tokens, so the ones they hold run out within the hour.
-    if any(redirect_host_blocked(uri) for uri in app.redirect_uris):
+    if _blocked(app):
         raise _TokenError(
             status.HTTP_400_BAD_REQUEST,
             "unauthorized_client",

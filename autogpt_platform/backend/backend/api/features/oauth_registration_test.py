@@ -178,6 +178,30 @@ METADATA = "invalid_client_metadata"
         ({"redirect_uris": [WEBSITE], "client_name": "CIaude"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "C1aude"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "0tto"}, METADATA),
+        # Asterisks aren't letters, so they hide nothing.
+        ({"redirect_uris": [WEBSITE], "client_name": "**Claude**"}, METADATA),
+        # A letter the lookalike table doesn't know, in place of one or added.
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "OpenA\N{LATIN CAPITAL LETTER IOTA}",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "\N{CHEROKEE SMALL LETTER TLI}laude",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Clau\N{CHEROKEE SMALL LETTER TLI}de",
+            },
+            METADATA,
+        ),
         (
             {
                 "redirect_uris": [CLAUDE_CALLBACK, WEBSITE],
@@ -221,6 +245,7 @@ def test_a_public_client_with_an_allowed_redirect_is_accepted(redirect_uri: str)
         # "autogpt"; an app on the user's computer backs any name.
         ("Claude Code (autogpt)", LOOPBACK),
         ("AutoGPT CLI", LOOPBACK),
+        ("AutoGPT CLI", "https://localhost:8765/callback"),
         ("Claude", CLAUDE_CALLBACK),
         ("Claude (autogpt)", CLAUDE_CALLBACK),
         ("ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"),
@@ -230,6 +255,12 @@ def test_a_public_client_with_an_allowed_redirect_is_accepted(redirect_uri: str)
         ("Ottoman Tools", WEBSITE),
         ("Philanthropic Giving", WEBSITE),
         ("Open Air Planner", WEBSITE),
+        # A name in another alphabet isn't read as one letter after another.
+        (
+            "\N{HIRAGANA LETTER O}\N{HIRAGANA LETTER TO}\N{HIRAGANA LETTER SO}"
+            "\N{HIRAGANA LETTER N}\N{HIRAGANA LETTER NO}\N{HIRAGANA LETTER KA}",
+            WEBSITE,
+        ),
     ],
 )
 def test_a_name_backed_by_where_it_sends_users_is_accepted(

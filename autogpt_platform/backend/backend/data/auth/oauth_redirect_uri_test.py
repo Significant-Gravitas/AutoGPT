@@ -24,6 +24,7 @@ from backend.data.auth.oauth import is_safe_oauth_redirect_uri
         "https://xn--bcher-kva.example/callback",
         "https://AGENTS.example/callback",
         "https://1.agents.example/callback",
+        "https://my_app.agents.example/callback",
         "https://203.0.113.7/callback",
     ],
 )
@@ -38,7 +39,6 @@ def test_a_redirect_uri_an_app_can_receive_is_safe(uri: str):
         "https://%65vil.example/callback",
         "https://ｅvil.example/callback",
         "https://evil..example/callback",
-        "https://evil_app.example/callback",
         # 203.0.113.7, written as the browser would read it but not write it.
         "https://3405803783/callback",
         "https://203.0.28935/callback",

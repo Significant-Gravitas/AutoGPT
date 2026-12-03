@@ -468,7 +468,8 @@ def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
     return _is_app_scheme(parsed.scheme) and bool(parsed.netloc or parsed.path)
 
 
-_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# Browsers keep an underscore as it is, so it's no other spelling of a host.
+_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
 _CANONICAL_HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}")
 
 

@@ -78,6 +78,9 @@ _LOOKALIKES = str.maketrans(
 # all compare as l; 0 compares as o. This errs toward refusing: OpenAL reads
 # as OpenAI too.
 _ASCII_LOOKALIKES = str.maketrans("i1|0", "lllo")
+# Stands for a letter beyond ASCII the table doesn't know: ASCII's SUBSTITUTE,
+# which no name holds.
+_UNKNOWN = "\x1a"
 _CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
@@ -121,10 +124,13 @@ def unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
     """The name the client claims to be, if a site it redirects to isn't that
     name's. Redirects to an app on the user's device back any name."""
     claims = _claimed_names(name)
+    # https on localhost is the user's own computer, like http there.
     sites = {
-        (parts.hostname or "").lower()
+        host
         for parts in map(urlsplit, redirect_uris)
         if parts.scheme == "https"
+        and (host := (parts.hostname or "").lower())
+        and not is_loopback_host(host)
     }
     if not claims or not sites:
         return None
@@ -166,42 +172,62 @@ def _claimed_names(name: str) -> list[str]:
     together, must spell one (Claude, Chat GPT, Auto-GPT, OpenAI), or a word
     must start with a long one (Claudecode, and so Claudette too); one only
     inside a word (Philanthropic) doesn't count. Otto is too common a start
-    (Ottoman)."""
-    words = _words(name)
+    (Ottoman). A letter beyond ASCII that the lookalike table doesn't know is
+    read both ways: as nothing, and as any one letter, so neither an extra one
+    nor one put in place of a letter hides the name."""
+    readings = (_words(name), _words(name, unknown=_UNKNOWN))
     return [
         key
         for key, spelling in _SPELLINGS.items()
-        if _spelled(words, spelling)
-        or (len(spelling) > 4 and any(word.startswith(spelling) for word in words))
+        if any(_reads_as(words, spelling) for words in readings)
     ]
 
 
-def _words(text: str) -> list[str]:
+def _words(text: str, unknown: str = "") -> list[str]:
     """The words the text reads as: lookalikes as the Latin letters they look
     like, accents and other compatibility forms folded away, camel case split,
-    in lowercase."""
+    in lowercase. Any other letter beyond ASCII becomes `unknown`."""
     # Before NFKD as well, which turns some lookalikes (the lunate sigma Ϲ)
     # into letters that aren't.
     folded = unicodedata.normalize("NFKD", text.translate(_LOOKALIKES))
-    ascii_text = folded.translate(_LOOKALIKES).encode("ascii", "ignore").decode()
+    ascii_text = "".join(
+        char if char.isascii() else unknown if char.isalpha() else ""
+        for char in folded.translate(_LOOKALIKES)
+    )
     lowered = _CAMEL_CASE.sub(" ", ascii_text).lower()
-    return re.findall(r"[a-z0-9]+", lowered.translate(_ASCII_LOOKALIKES))
+    return re.findall(rf"[a-z0-9{_UNKNOWN}]+", lowered.translate(_ASCII_LOOKALIKES))
 
 
 _SPELLINGS = {key: "".join(_words(key)) for key in _CLAIMED_NAMES}
 
 
-def _spelled(words: list[str], spelling: str) -> bool:
-    """Whether a word, or adjacent words run together, spell it exactly."""
+def _reads_as(words: list[str], spelling: str) -> bool:
+    """Whether a word, or adjacent words run together, spell it, or, for a
+    long one, a word starts with it."""
+    if len(spelling) > 4 and any(
+        len(word) >= len(spelling) and _fits(word[: len(spelling)], spelling)
+        for word in words
+    ):
+        return True
     for start in range(len(words)):
         run = ""
         for word in words[start:]:
             run += word
-            if run == spelling:
-                return True
-            if not spelling.startswith(run):
+            if not _fits(run, spelling):
                 break
+            if len(run) == len(spelling):
+                return True
     return False
+
+
+def _fits(run: str, spelling: str) -> bool:
+    """Whether the run begins the spelling, an unknown letter standing for
+    any one letter, once at most."""
+    return (
+        len(run) <= len(spelling)
+        and run.count(_UNKNOWN) <= 1
+        and all(have in (_UNKNOWN, want) for have, want in zip(run, spelling))
+    )
 
 
 def _on_domain(host: str, domains: tuple[str, ...]) -> bool:
