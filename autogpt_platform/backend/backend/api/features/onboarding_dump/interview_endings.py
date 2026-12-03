@@ -1,10 +1,12 @@
 """How an onboarding interview ends.
 
-The typed interview's ending follows the person's screen: the browser shows
-the coverage meter on a narrow screen and the profile card on a wide one,
-and says which with each start (``InterviewStartRequest.screen_ending``).
-The server keeps that for the interview and stamps it when the interview
-closes, so analysis can split by it; it reads no experiment.
+The typed interview's ending names the person's screen layout while the
+interview runs: the browser shows the coverage meter above the text box on
+a narrow screen and the profile panel beside the chat on a wide one, and
+says which with each start (``InterviewStartRequest.screen_ending``). Both
+layouts end on the profile card. The server keeps the name for the
+interview and stamps it when the interview closes, so analysis can split by
+it; it reads no experiment.
 
 Every voice call ends on the profile card (``VOICE_ENDING``), which its
 start token carries to the call's record, so analysis can split calls from

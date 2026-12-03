@@ -17,7 +17,6 @@ import { useInterviewStep } from "./useInterviewStep";
 
 export function InterviewStep() {
   const interview = useInterviewStep();
-  const isMeter = interview.typedEnding.arm === "06-coverage-ring";
   const panel = interview.panel;
   const isCallTalking =
     interview.mode === "choose" || interview.mode === "talk";
@@ -43,7 +42,8 @@ export function InterviewStep() {
       canFinishEarly={interview.canFinishEarly}
       isLeaving={interview.isLeaving}
       finishFailure={interview.finishFailure}
-      ending={interview.typedEnding}
+      meter={interview.meter}
+      isDetailsPending={interview.isDetailsPending}
       endsBeside={endsInPanel(panel?.state ?? null)}
       startOver={
         <StartOver
@@ -53,7 +53,6 @@ export function InterviewStep() {
             interview.isLeaving || interview.typedStartOver.isStartingOver
           }
           failure={interview.typedStartOver.failure}
-          isInline={isMeter}
           onOpen={interview.typedStartOver.onOpen}
           onCallAgain={interview.typedStartOver.onCallAgain}
           onTypeInstead={interview.typedStartOver.onTypeInstead}
@@ -62,7 +61,6 @@ export function InterviewStep() {
       onSend={interview.onSend}
       onStop={interview.stop}
       onFinish={interview.finish}
-      onLeaveWithoutChanges={leaveWithoutChanges}
     />
   ) : null;
 
@@ -147,7 +145,8 @@ export function InterviewStep() {
                 {panel && (
                   // Beside the chat, out of the row's flow, so the chat never
                   // moves when the panel's content changes, and no taller
-                  // than the chat; above it on a narrow screen.
+                  // than the chat; above it on a narrow screen, where it
+                  // shows once the interview is over.
                   <div className="relative w-full lg:w-[336px] lg:shrink-0">
                     <div className="flex flex-col lg:absolute lg:inset-x-0 lg:top-0 lg:max-h-full lg:overflow-y-auto">
                       <SidePanel

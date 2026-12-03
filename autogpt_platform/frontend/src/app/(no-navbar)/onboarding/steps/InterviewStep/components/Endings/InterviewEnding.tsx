@@ -4,15 +4,8 @@ import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedP
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 import { Button } from "@/components/atoms/Button/Button";
 import type { ReactNode } from "react";
-import { ProfileCardEnding } from "./components/ProfileCardEnding";
-import { SettledEnding } from "./components/SettledEnding";
-import {
-  confirmedRowsOf,
-  type EndingArm,
-  type ProfileEdits,
-  profileSlotsOf,
-  settledViewOf,
-} from "./helpers";
+import { SidePanel } from "./components/SidePanel";
+import { panelStateOf, type ProfileEdits } from "./helpers";
 
 export interface EndingData {
   details?: InterviewDetails | null;
@@ -21,7 +14,6 @@ export interface EndingData {
 }
 
 interface Props {
-  arm: EndingArm | null;
   data: EndingData;
   isLeaving: boolean;
   // The step opened on an interview already over that can be put right no
@@ -30,41 +22,38 @@ interface Props {
   onConfirm: (edits: ProfileEdits | null) => void;
   // The edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
-  // The plain way on, for an arm with no screen here and an arm whose data
-  // did not come.
+  // The plain way on, when nothing was heard to show.
   fallback: ReactNode;
-  // The way to do the interview over, under the ending.
-  startOver?: ReactNode;
 }
 
-// How the interview ends on screen in a profile card: a call's, and the
-// typed interview's.
+// How a call ends on screen in the profile card: the same card as the
+// panel's, with every slot to confirm, or read-only once it can be put
+// right no more.
 export function InterviewEnding({
-  arm,
   data,
   isLeaving,
   isSettled = false,
   onConfirm,
   onLeaveWithoutChanges,
   fallback,
-  startOver,
 }: Props) {
-  const isSettledCard = isSettled && arm === "02-profile-card";
-  const settled = isSettledCard
-    ? settledViewOf(arm, data.details ?? null, data.confirmed)
-    : null;
-  const screen = isSettledCard
-    ? settled && (
-        <SettledEnding
-          view={settled}
-          isLeaving={isLeaving}
-          onContinue={() => onConfirm(null)}
-        />
-      )
-    : armScreen({ arm, data, isLeaving, onConfirm });
+  const details = data.details ?? null;
+  const confirmed = data.confirmed ?? null;
+  const state = panelStateOf(true, isSettled, details, false, confirmed);
   return (
     <div className="flex w-full flex-col items-center gap-3">
-      {screen ?? fallback}
+      {state === "empty" ? (
+        fallback
+      ) : (
+        <SidePanel
+          state={state}
+          details={details}
+          confirmed={confirmed}
+          readAt={null}
+          isLeaving={isLeaving}
+          onConfirm={onConfirm}
+        />
+      )}
       {onLeaveWithoutChanges && (
         <Button
           variant="secondary"
@@ -75,36 +64,6 @@ export function InterviewEnding({
           Continue without my changes
         </Button>
       )}
-      {startOver}
     </div>
   );
-}
-
-function armScreen({
-  arm,
-  data,
-  isLeaving,
-  onConfirm,
-}: Omit<
-  Props,
-  "isSettled" | "startOver" | "fallback" | "onLeaveWithoutChanges"
->) {
-  const details = data.details ?? null;
-  switch (arm) {
-    case "02-profile-card": {
-      const rows = confirmedRowsOf(details, data.confirmed);
-      if (rows.length === 0) return null;
-      return (
-        <ProfileCardEnding
-          key={rows.map((row) => `${row.key}:${row.value}`).join("|")}
-          rows={rows}
-          heard={profileSlotsOf(details)}
-          isLeaving={isLeaving}
-          onConfirm={onConfirm}
-        />
-      );
-    }
-    default:
-      return null;
-  }
 }

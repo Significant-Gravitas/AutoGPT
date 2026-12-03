@@ -200,11 +200,9 @@ const OTHER_SURFACES: Surface[] = [
           isTurnSettling={false}
           isTurnRunning={false}
           isOver={false}
-          ending={{
-            arm: null,
-            data: {},
-            isSettled: false,
-          }}
+          meter={null}
+          isDetailsPending={false}
+          endsBeside={false}
           startOver={null}
           canFinishEarly={false}
           isLeaving={false}

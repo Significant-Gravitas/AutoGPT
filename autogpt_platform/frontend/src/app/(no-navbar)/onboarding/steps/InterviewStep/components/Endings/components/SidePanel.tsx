@@ -29,8 +29,9 @@ interface Props {
   footer?: ReactNode;
 }
 
-// The profile beside the typed chat on a wide screen, from the first
-// message to the way on.
+// The profile, from the first message to the way on: beside the chat or
+// the call on a wide screen, and above it on a narrow one once the
+// interview is over.
 export function SidePanel({
   state,
   details,
@@ -56,9 +57,7 @@ export function SidePanel({
     );
   }
   const settled =
-    state === "settled"
-      ? settledViewOf("02-profile-card", details, confirmed)
-      : null;
+    state === "settled" ? settledViewOf(details, confirmed) : null;
   if (settled) {
     return (
       <div className="flex flex-col gap-2">

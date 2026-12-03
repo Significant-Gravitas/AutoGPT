@@ -159,17 +159,14 @@ export function CallEnded({
 
       <div className="flex flex-wrap items-center justify-center gap-3">
         {meetsTeam && ending.kind !== "team" && meetButton}
-        {ending.kind === "team" && (
+        {ending.kind === "team" && !endsBeside && (
           <InterviewEnding
-            arm={endsBeside ? null : "02-profile-card"}
             data={endingData}
             isLeaving={isLeaving}
             isSettled={isSettled}
             onConfirm={onConfirm}
-            onLeaveWithoutChanges={
-              endsBeside ? undefined : onLeaveWithoutChanges
-            }
-            fallback={endsBeside ? null : meetButton}
+            onLeaveWithoutChanges={onLeaveWithoutChanges}
+            fallback={meetButton}
           />
         )}
         {ending.kind === "retry" && (

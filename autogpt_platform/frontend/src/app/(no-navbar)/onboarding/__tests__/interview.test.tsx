@@ -92,6 +92,13 @@ vi.mock("posthog-js", () => ({
   default: { capture: vi.fn() },
 }));
 
+const motionPreference = vi.hoisted(() => ({ reduced: false }));
+
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("framer-motion")>()),
+  useReducedMotion: () => motionPreference.reduced,
+}));
+
 vi.mock("@/components/atoms/SwapFade/SwapFade", () => ({
   SwapFade: function SwapFade({
     children,
@@ -409,6 +416,12 @@ function precedes(first: Node, second: Node) {
   );
 }
 
+// The profile's slot under *label*: its label, value and button.
+function slotOf(panel: HTMLElement, label: string) {
+  const term = within(panel).getByText(label);
+  return term.closest("[data-changed]") as HTMLElement;
+}
+
 async function sendAnswer(text: string) {
   const user = userEvent.setup();
   const input = await screen.findByPlaceholderText("Type your answer…");
@@ -458,6 +471,7 @@ const backendSocket = ws.link("ws://localhost:8001/ws");
 beforeEach(() => {
   flags = { [FrontendFlag.ONBOARDING_INTERVIEW]: true };
   readsFlagService = false;
+  motionPreference.reduced = false;
   savedSteps.length = 0;
   serverInterview = {
     messages: [KICKOFF_ROW, GREETING_ROW],
@@ -1163,7 +1177,7 @@ describe("onboarding interview: the ending screens", () => {
     render(<OnboardingPage />);
 
     expect(
-      await screen.findByRole("button", { name: "Done, build my team" }),
+      await screen.findByRole("button", { name: "Meet your team" }),
     ).toBeDefined();
     expect(JSON.parse(startBodies[0])).toEqual({
       screen_ending: "02-profile-card",
@@ -1289,7 +1303,7 @@ describe("onboarding interview: the ending screens", () => {
     expect(within(card).getByText("a crew of six")).toBeDefined();
   });
 
-  it("shows no customers row on a phone's card when the interview heard none", async () => {
+  it("opens a phone on a card of all five rows, offering Add on the customers row the interview never heard", async () => {
     setScreenWidth(PHONE_WIDTH);
     closedOnArm("02-profile-card");
     server.use(
@@ -1298,19 +1312,23 @@ describe("onboarding interview: the ending screens", () => {
 
     render(<OnboardingPage />);
 
-    const card = await screen.findByRole("region", { name: "Your profile" });
-    await within(card).findByText("a crew of six");
-    expect(within(card).queryByText("Your customers")).toBeNull();
-    expect(within(card).getByText("Who you work with")).toBeDefined();
+    await screen.findByText("Is this you?");
+    const card = screen.getByRole("region", { name: "Your profile" });
+    expect(within(card).getByText("a crew of six")).toBeDefined();
+    expect(within(card).getAllByRole("term")).toHaveLength(5);
+    const customers = slotOf(card, "Your customers");
+    expect(within(customers).getByText("Not yet")).toBeDefined();
+    expect(
+      within(customers).getByRole("button", { name: "Add your customers" }),
+    ).toBeDefined();
     expect(
       await screen.findByRole("button", { name: "That's me" }),
     ).toBeDefined();
   });
 
-  it("relabels a card row when a later read moves its value to another row", () => {
+  it("moves a card row's value under its new label when a later read moves it", () => {
     const ending = (details: InterviewDetails) => (
       <InterviewEnding
-        arm="02-profile-card"
         data={{ details }}
         isLeaving={false}
         onConfirm={vi.fn()}
@@ -1320,12 +1338,20 @@ describe("onboarding interview: the ending screens", () => {
     const { rerender } = render(
       ending({ business: "Fernbrook Gardens", customers: "garden centres" }),
     );
-    expect(screen.getByText("Your customers")).toBeDefined();
+    const card = screen.getByRole("region", { name: "Your profile" });
+    expect(
+      within(slotOf(card, "Your customers")).getByText("garden centres"),
+    ).toBeDefined();
 
     rerender(ending({ business: "Fernbrook Gardens", team: "garden centres" }));
 
-    expect(screen.queryByText("Your customers")).toBeNull();
-    expect(screen.getByText("Who you work with")).toBeDefined();
+    const moved = screen.getByRole("region", { name: "Your profile" });
+    expect(
+      within(slotOf(moved, "Your customers")).getByText("Not yet"),
+    ).toBeDefined();
+    expect(
+      within(slotOf(moved, "Who you work with")).getByText("garden centres"),
+    ).toBeDefined();
   });
 
   it("sends an edit of the customers row as a correction under its label", async () => {
@@ -1592,23 +1618,27 @@ describe("onboarding interview: starting over", () => {
     },
   );
 
-  it("offers Start over under the coverage meter's ending on a phone too", async () => {
+  it("offers Start over under Meet your team on a phone too", async () => {
     setScreenWidth(PHONE_WIDTH);
     returnsClosed();
 
     render(<OnboardingPage />);
 
     expect(
-      await screen.findByRole("button", { name: "Done, build my team" }),
+      await screen.findByRole("button", { name: "Meet your team" }),
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Start over" })).toBeDefined();
   });
 
   it.each([
-    ["02-profile-card", "Here's what Otto has", "Fernbrook Gardens, owner"],
+    ["a wide screen", DESKTOP_WIDTH, "02-profile-card"],
+    ["a phone", PHONE_WIDTH, "06-coverage-ring"],
   ])(
-    "returns to a handed-off %s interview with no corrections left read-only, and goes on with Continue sending nothing again",
-    async (arm, heading, shown) => {
+    "returns on %s to a handed-off interview with no corrections left read-only, and goes on with Continue sending nothing again",
+    async (_screen, width, arm) => {
+      const heading = "Here's what Otto has";
+      const shown = "Fernbrook Gardens, owner";
+      setScreenWidth(width);
       returnsClosed("handed_off");
       serverInterview = { ...serverInterview, ending: arm };
       server.use(
@@ -1847,9 +1877,7 @@ describe("onboarding interview: the meter on a phone", () => {
     ).toBeDefined();
     // The meter's link is the only way to finish while the interview runs.
     expect(screen.getAllByRole("button", { name: "I'm done" })).toHaveLength(1);
-    expect(
-      screen.queryByRole("button", { name: "Done, build my team" }),
-    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
   });
 
   it("styles I'm done as the primary button once all five topics are covered", async () => {
@@ -1918,43 +1946,32 @@ describe("onboarding interview: the meter on a phone", () => {
     expect(heading.parentElement?.className).not.toContain("sr-only");
   });
 
-  it("ends on the meter with Start over at its end and one Done, build my team under it", async () => {
+  it("ends without the meter, on Meet your team and Start over, when no row was heard", async () => {
     closesOnAPhone({ topics: ["work", "team", "week", "first_task", "tools"] });
     const user = userEvent.setup();
 
     render(<OnboardingPage />);
 
-    const meter = await screen.findByRole("group", {
-      name: "5 of 5 topics covered",
+    const chat = await screen.findByRole("region", {
+      name: "Interview with Otto",
     });
-    expect(meter.textContent).toContain("All five covered");
+    const meet = await within(chat).findByRole("button", {
+      name: "Meet your team",
+    });
     expect(
-      within(meter).getByRole("button", { name: "Start over" }),
+      within(chat).getByRole("button", { name: "Start over" }),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+    expect(screen.queryByRole("group", { name: /topics covered$/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
     expect(screen.queryByPlaceholderText("Type your answer…")).toBeNull();
 
-    await user.click(
-      screen.getByRole("button", { name: "Done, build my team" }),
-    );
+    await user.click(meet);
 
     await expectPlanStep();
     expect(finishBodies).toEqual([""]);
   });
 
-  it("says how much was covered when the interview ended early", async () => {
-    closesOnAPhone({ topics: ["work", "tools"] });
-
-    render(<OnboardingPage />);
-
-    const meter = await screen.findByRole("group", {
-      name: "2 of 5 topics covered",
-    });
-    await waitFor(() => expect(meter.textContent).toContain("2 of 5 covered"));
-    expect(meter.textContent).not.toContain("to go");
-  });
-
-  it("opens Start over's ways under the meter and closes them on Never mind", async () => {
+  it("opens Start over's ways under the chat and closes them on Never mind", async () => {
     closesOnAPhone({ topics: ["work"] });
     const user = userEvent.setup();
 
@@ -1964,7 +1981,7 @@ describe("onboarding interview: the meter on a phone", () => {
     expect(screen.getByRole("group", { name: "Start over" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Done, build my team" }),
+      screen.getByRole("button", { name: "Meet your team" }),
     ).toBeDefined();
 
     await user.click(screen.getByRole("button", { name: "Never mind" }));
@@ -1973,7 +1990,7 @@ describe("onboarding interview: the meter on a phone", () => {
     expect(screen.getByRole("button", { name: "Start over" })).toBeDefined();
   });
 
-  it("shows a refused start-over's reason in its ways under the meter", async () => {
+  it("shows a refused start-over's reason in its ways under the chat", async () => {
     closesOnAPhone({ topics: ["work"] });
     server.use(
       http.post(
@@ -2008,17 +2025,12 @@ describe("onboarding interview: the meter on a phone", () => {
       ),
     ).toBe(alert);
     expect(
-      screen.getByRole("button", { name: "Done, build my team" }),
+      screen.getByRole("button", { name: "Meet your team" }),
     ).toBeDefined();
   });
 });
 
 describe("onboarding interview: the panel beside the chat on a wide screen", () => {
-  function slotOf(panel: HTMLElement, label: string) {
-    const term = within(panel).getByText(label);
-    return term.closest("[data-changed]") as HTMLElement;
-  }
-
   function opensWithReads(reads: (InterviewDetails | null)[]) {
     serverInterview = {
       messages: [KICKOFF_ROW, GREETING_ROW],
@@ -2444,6 +2456,195 @@ describe("onboarding interview: the ending waits for what was heard", () => {
   });
 });
 
+describe("onboarding interview: the ending on a phone", () => {
+  let scrollTo: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    setScreenWidth(PHONE_WIDTH);
+    scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    scrollTo.mockRestore();
+  });
+
+  function closesWith(details: InterviewDetails | null) {
+    closesOnScreen();
+    server.use(getGetOnboardingInterviewDetailsMockHandler200({ details }));
+  }
+
+  it("ends on Is this you? above the chat with all five rows, Not yet and Add on an empty one, and no meter", async () => {
+    closesWith({ ...CLOSING_DETAILS, topics: ["work", "team"] });
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+
+    await screen.findByText("Is this you?");
+    const card = screen.getByRole("region", { name: "Your profile" });
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    expect(chat.contains(card)).toBe(false);
+    expect(
+      within(card)
+        .getAllByRole("term")
+        .map((term) => term.textContent),
+    ).toEqual([
+      "Your work",
+      "Your customers",
+      "Who you work with",
+      "What eats your time",
+      "Your tools",
+    ]);
+    expect(within(card).getAllByText("Not yet")).toHaveLength(3);
+    const tools = slotOf(card, "Your tools");
+    expect(within(tools).getByText("Not yet")).toBeDefined();
+    expect(
+      within(tools).getByRole("button", { name: "Add your tools" }),
+    ).toBeDefined();
+    expect(
+      within(card).getByRole("button", { name: "Edit your work" }),
+    ).toBeDefined();
+    expect(
+      within(screen.getByTestId("profile-card-footer")).getByRole("button", {
+        name: "That's me",
+      }),
+    ).toBeDefined();
+    expect(screen.queryByRole("group", { name: /topics covered$/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Done, build my team" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "I'm done" })).toBeNull();
+    expect(
+      within(chat).getByRole("button", { name: "Start over" }),
+    ).toBeDefined();
+  });
+
+  it.each([
+    ["a phone", PHONE_WIDTH],
+    ["a wide screen", DESKTOP_WIDTH],
+  ])(
+    "sends an added row and an edited row from %s as the same corrections and confirmed profile",
+    async (_screen, width) => {
+      setScreenWidth(width);
+      closesWith(CLOSING_DETAILS);
+      const user = userEvent.setup();
+
+      render(<OnboardingPage />);
+      await sendAnswer("Yes, that's right.");
+      await user.click(
+        await screen.findByRole("button", { name: "Add your tools" }),
+      );
+      await user.type(
+        screen.getByRole("textbox", { name: "Your tools" }),
+        "QuickBooks{Enter}",
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Edit who you work with" }),
+      );
+      const team = screen.getByRole("textbox", { name: "Who you work with" });
+      await user.clear(team);
+      await user.type(team, "just me{Enter}");
+      await user.click(screen.getByRole("button", { name: "That's me" }));
+
+      await expectPlanStep();
+      expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
+        {
+          corrections:
+            "Not right: Who you work with: two partners\nAlso: Who you work with: just me\nAlso: Your tools: QuickBooks",
+          profile: {
+            work: "Juniper Print Shop",
+            customers: "",
+            team: "just me",
+            time: "",
+            tools: "QuickBooks",
+          },
+        },
+      ]);
+    },
+  );
+
+  it("ends on Meet your team under the chat when nothing was heard", async () => {
+    closesWith(null);
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    const meet = await within(chat).findByRole("button", {
+      name: "Meet your team",
+    });
+    expect(
+      within(chat).getByRole("button", { name: "Start over" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+    await userEvent.setup().click(meet);
+    await expectPlanStep();
+    expect(finishBodies).toEqual([""]);
+  });
+
+  it("ends on Meet your team under the chat when what was heard cannot be read", async () => {
+    closesOnScreen();
+    server.use(
+      http.get("/api/proxy/api/onboarding/brain-dump/interview/details", () =>
+        HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
+      ),
+    );
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+
+    const chat = screen.getByRole("region", { name: "Interview with Otto" });
+    expect(
+      await within(chat).findByRole("button", { name: "Meet your team" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+    expect(screen.queryByText("Is this you?")).toBeNull();
+  });
+
+  it.each([
+    ["smoothly", false, "smooth"],
+    ["at once for a person who prefers less motion", true, "auto"],
+  ])(
+    "scrolls the window up to the card %s when the interview ends here",
+    async (_how, isReduced, behavior) => {
+      motionPreference.reduced = isReduced;
+      closesWith(CLOSING_DETAILS);
+
+      render(<OnboardingPage />);
+      await sendAnswer("Yes, that's right.");
+      await screen.findByText("Is this you?");
+
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior });
+    },
+  );
+
+  it("leaves the window where it is on a wide screen", async () => {
+    setScreenWidth(DESKTOP_WIDTH);
+    closesWith(CLOSING_DETAILS);
+
+    render(<OnboardingPage />);
+    await sendAnswer("Yes, that's right.");
+    await screen.findByText("Is this you?");
+
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("leaves the window where it is for an interview opened already over", async () => {
+    returnsClosed();
+    server.use(
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: CLOSING_DETAILS,
+      }),
+    );
+
+    render(<OnboardingPage />);
+    await screen.findByText("Is this you?");
+
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
 describe("onboarding interview: the ending stays once the interview is over", () => {
   it("keeps Is this you? and its edit in place when the screen narrows after the close", async () => {
     closesOnScreen();
@@ -2474,7 +2675,7 @@ describe("onboarding interview: the ending stays once the interview is over", ()
     expect(screen.queryByRole("group", { name: /topics covered$/ })).toBeNull();
   });
 
-  it("keeps the meter's ending when the screen widens after the close", async () => {
+  it("keeps Is this you? and its edit in place when the screen widens after the close", async () => {
     setScreenWidth(PHONE_WIDTH);
     closesOnScreen();
     server.use(
@@ -2482,40 +2683,52 @@ describe("onboarding interview: the ending stays once the interview is over", ()
         details: { ...CLOSING_DETAILS, topics: ["work", "team"] },
       }),
     );
+    const user = userEvent.setup();
 
     render(<OnboardingPage />);
     await sendAnswer("Yes, that's right.");
-    expect(
-      await screen.findByRole("button", { name: "Done, build my team" }),
-    ).toBeDefined();
+    await user.click(
+      await screen.findByRole("button", { name: "Add your tools" }),
+    );
+    const tools = screen.getByRole("textbox", { name: "Your tools" });
+    await user.type(tools, "Quick");
 
     setScreenWidth(DESKTOP_WIDTH);
 
+    expect(screen.getByText("Is this you?")).toBeDefined();
+    expect(screen.getByRole("textbox", { name: "Your tools" })).toBe(tools);
+    expect((tools as HTMLInputElement).value).toBe("Quick");
     expect(
-      screen.getByRole("button", { name: "Done, build my team" }),
-    ).toBeDefined();
-    expect(screen.queryByText("Is this you?")).toBeNull();
+      screen.getAllByRole("region", { name: "Your profile" }),
+    ).toHaveLength(1);
   });
 
-  it("opens an interview already over on the ending stamped on it, whatever the screen", async () => {
-    returnsClosed();
-    serverInterview.ending = "06-coverage-ring";
-    server.use(
-      getGetOnboardingInterviewDetailsMockHandler200({
-        details: { ...CLOSING_DETAILS, topics: ["work"] },
-      }),
-    );
+  it.each([
+    ["a wide screen", DESKTOP_WIDTH],
+    ["a phone", PHONE_WIDTH],
+  ])(
+    "opens an interview already over on Is this you? on %s, whichever layout is stamped on it",
+    async (_screen, width) => {
+      setScreenWidth(width);
+      returnsClosed();
+      serverInterview.ending = "06-coverage-ring";
+      server.use(
+        getGetOnboardingInterviewDetailsMockHandler200({
+          details: { ...CLOSING_DETAILS, topics: ["work"] },
+        }),
+      );
 
-    render(<OnboardingPage />);
+      render(<OnboardingPage />);
 
-    expect(
-      await screen.findByRole("button", { name: "Done, build my team" }),
-    ).toBeDefined();
-    expect(
-      await screen.findByRole("group", { name: "1 of 5 topics covered" }),
-    ).toBeDefined();
-    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
-  });
+      expect(await screen.findByText("Is this you?")).toBeDefined();
+      expect(
+        screen.queryByRole("group", { name: /topics covered$/ }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Meet your team" }),
+      ).toBeNull();
+    },
+  );
 });
 
 describe("onboarding interview: the panel's ending", () => {

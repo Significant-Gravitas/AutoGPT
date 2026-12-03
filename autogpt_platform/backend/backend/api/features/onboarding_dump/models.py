@@ -562,10 +562,11 @@ class InterviewStartRequest(BaseModel):
     """The typed interview's start."""
 
     screen_ending: str | None = Field(default=None, max_length=64)
-    """The ending the person's screen shows: ``06-coverage-ring`` on a
-    narrow one, ``02-profile-card`` on a wide one. Kept for the interview
-    and stamped when it closes; any other value is ignored, as is a start
-    without one."""
+    """The layout the person's screen shows while the interview runs:
+    ``06-coverage-ring`` (the coverage meter) on a narrow one,
+    ``02-profile-card`` (the profile panel) on a wide one. Both end on the
+    profile card. Kept for the interview and stamped when it closes; any
+    other value is ignored, as is a start without one."""
 
     start_over: bool = False
     """The person asked to do their interview over: a closed interview is

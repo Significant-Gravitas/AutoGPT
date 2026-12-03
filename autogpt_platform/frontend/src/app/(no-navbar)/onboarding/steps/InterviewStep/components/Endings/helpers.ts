@@ -1,14 +1,9 @@
 import type { ConfirmedProfile } from "@/app/api/__generated__/models/confirmedProfile";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 
-// The interview's endings, as the server names them (its TEXT_ENDINGS).
-const ENDING_ARMS = ["02-profile-card", "06-coverage-ring"] as const;
-
-export type EndingArm = (typeof ENDING_ARMS)[number];
-
-export function endingArmOf(value: unknown): EndingArm | null {
-  return ENDING_ARMS.find((arm) => arm === value) ?? null;
-}
+// The typed interview's screen layouts, as the server names them (its
+// TEXT_ENDINGS). Both end on the profile card.
+export type EndingArm = "02-profile-card" | "06-coverage-ring";
 
 // What a call's start carries: the closed interview the person asked to
 // start over from, as the ending they saw named it.
@@ -18,14 +13,15 @@ export function callStartBody(startOverFrom: string | null) {
     : undefined;
 }
 
-// --- The typed interview's ending, by screen size --------------------------
+// --- The typed interview's layout, by screen size --------------------------
 
-// A phone gets the coverage meter, a wide screen the profile card.
+// While the interview runs, a phone shows the coverage meter above the text
+// box and a wide screen the profile panel beside the chat.
 export function screenEndingOf(isNarrow: boolean): EndingArm {
   return isNarrow ? "06-coverage-ring" : "02-profile-card";
 }
 
-// A typed start: what any start carries, with the screen's ending, which
+// A typed start: what any start carries, with the screen's layout, which
 // the server stamps at the close.
 export function typedStartBody(
   screenEnding: EndingArm,
@@ -99,12 +95,6 @@ export function profileSlotsOf(details: InterviewDetails | null): ProfileRow[] {
       value: joined(details?.tools ?? []),
     },
   ];
-}
-
-// The profile card's rows, each only once something fills it.
-export function profileRowsOf(details: InterviewDetails | null): ProfileRow[] {
-  if (!details) return [];
-  return profileSlotsOf(details).filter((row) => row.value);
 }
 
 // The id of a row's Edit or Add button, which takes focus back when its
@@ -245,11 +235,9 @@ export interface SettledView {
 // and can be put right no more, said as a statement: the rows the person
 // confirmed, or Otto's read; null when none of it can be read.
 export function settledViewOf(
-  arm: EndingArm,
   details: InterviewDetails | null,
   confirmed?: ConfirmedProfile | null,
 ): SettledView | null {
-  if (arm !== "02-profile-card") return null;
   const rows = confirmedRowsOf(details, confirmed);
   if (rows.length === 0) return null;
   return {
@@ -258,7 +246,7 @@ export function settledViewOf(
   };
 }
 
-// --- The panel beside the typed chat --------------------------------------
+// --- The profile panel -----------------------------------------------------
 
 // What the panel shows: the slots filling in while the interview runs; at
 // the end, the slots while the last read is on its way, then the slots to
@@ -276,9 +264,7 @@ export function panelStateOf(
   if (!isOver) return "live";
   if (isReadPending) return "pending";
   if (isSettled) {
-    return settledViewOf("02-profile-card", details, confirmed)
-      ? "settled"
-      : "empty";
+    return settledViewOf(details, confirmed) ? "settled" : "empty";
   }
   return confirmedRowsOf(details, confirmed).length > 0 ? "confirm" : "empty";
 }
@@ -287,19 +273,4 @@ export function panelStateOf(
 // not under the chat.
 export function endsInPanel(state: PanelState | null) {
   return state === "pending" || state === "confirm" || state === "settled";
-}
-
-// The typed ending kept once the interview is over: the one on screen when
-// it ended here, or the one stamped on an interview opened already over;
-// null while the screen still decides.
-export function keptEndingOf({
-  wasOpenHere,
-  shown,
-  stamped,
-}: {
-  wasOpenHere: boolean;
-  shown: EndingArm;
-  stamped: EndingArm | null;
-}) {
-  return wasOpenHere ? shown : stamped;
 }

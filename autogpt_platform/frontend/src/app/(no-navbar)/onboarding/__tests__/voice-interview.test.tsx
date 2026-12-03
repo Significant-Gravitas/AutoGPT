@@ -4656,10 +4656,12 @@ describe("onboarding interview by voice: the call's progress", () => {
       expect(
         await inProfile((panel) => within(panel).getByText("Is this you?")),
       ).toBeDefined();
-      // The card: only the rows heard, each to put right.
+      // The card: all five rows, each to put right or add to.
+      expect(within(profile()).getAllByRole("term")).toHaveLength(5);
+      expect(within(profile()).getByText("Not yet")).toBeDefined();
       expect(
-        within(profile()).queryByRole("button", { name: "Add your customers" }),
-      ).toBeNull();
+        within(profile()).getByRole("button", { name: "Add your customers" }),
+      ).toBeDefined();
       // That's me is held at the bottom of the window as the card runs on.
       const footer = within(profile()).getByTestId("profile-card-footer");
       expect(footer.className).toContain("sticky");
@@ -4673,6 +4675,38 @@ describe("onboarding interview by voice: the call's progress", () => {
         1,
       );
       expect(meter()).toBeNull();
+    });
+
+    it("sends a row added on the card as an addition, with the rows", async () => {
+      callStates[CALL_ID] = [confirmableCall()];
+      render(<OnboardingPage />);
+      const socket = await liveCall();
+      const user = userEvent.setup();
+
+      endCall(socket, "finished");
+      await user.click(
+        await inProfile((panel) =>
+          within(panel).getByRole("button", { name: "Add your customers" }),
+        ),
+      );
+      await user.type(
+        screen.getByRole("textbox", { name: "Your customers" }),
+        "local homeowners{Enter}",
+      );
+      await user.click(screen.getByRole("button", { name: "That's me" }));
+
+      await expectPlanStep();
+      expect(finishes).toEqual([CALL_ID]);
+      expect(JSON.parse(finishBodies[0])).toEqual({
+        corrections: "Also: Your customers: local homeowners",
+        profile: {
+          work: "Fernbrook Gardens, owner",
+          customers: "local homeowners",
+          team: "a crew of six",
+          time: "quotes",
+          tools: "QuickBooks",
+        },
+      });
     });
   });
 
@@ -4797,8 +4831,8 @@ describe("onboarding interview by voice: the call's progress", () => {
 
       expect(within(profile()).getByText("Is this you?")).toBeDefined();
       expect(
-        within(profile()).queryByRole("button", { name: "Add your customers" }),
-      ).toBeNull();
+        within(profile()).getByRole("button", { name: "Add your customers" }),
+      ).toBeDefined();
       expect(
         screen.getAllByRole("region", { name: "Your profile" }),
       ).toHaveLength(1);

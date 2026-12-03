@@ -18,6 +18,7 @@ import { setIntroPath } from "@/services/onboarding/brain-dump-handoff";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { useQueryClient } from "@tanstack/react-query";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
+import { useReducedMotion } from "framer-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useOnboardingWizardStore } from "../../store";
 import { trackInterview } from "../../tracking";
@@ -39,8 +40,7 @@ import {
 } from "./components/Endings/useInterviewDetails";
 import {
   type EndingArm,
-  endingArmOf,
-  keptEndingOf,
+  endsInPanel,
   panelStateOf,
   type ProfileEdits,
   screenEndingOf,
@@ -86,18 +86,11 @@ export function useInterviewStep() {
   const userID = useOnboardingWizardStore((s) => s.userID);
   const voiceFlag = useFlagStatus(Flag.ONBOARDING_INTERVIEW_VOICE);
   const microphone = useMicrophonePermission();
-  // The typed interview ends on the coverage meter on a narrow screen and on
-  // the profile card on a wide one.
+  // While the typed interview runs, a narrow screen shows the coverage meter
+  // and a wide one the profile panel; both end on the profile card.
   const isNarrow = useIsMobile();
   const screenEnding = screenEndingOf(isNarrow);
-  // The ending kept once the interview is over, and whether it sits beside
-  // the chat; until then the screen decides.
-  const [keptEnding, setKeptEnding] = useState<{
-    arm: EndingArm;
-    isPanel: boolean;
-  } | null>(null);
-  // The ending the server stamped, as a stage read after a turn found it.
-  const [readEnding, setReadEnding] = useState<string | null>(null);
+  const reduceMotion = useReducedMotion();
 
   // What the person, or a server's answer, put on the step: the typed chat
   // or the call. Until then the opening below decides.
@@ -268,13 +261,11 @@ export function useInterviewStep() {
     async function readUntilOver(id: string) {
       const deadline = Date.now() + STAGE_READ_WINDOW_MS;
       while (!cancelled && Date.now() < deadline) {
-        const read = await fetchStage(id);
+        const stage = await fetchStage(id);
         if (cancelled) return;
-        if (isEndedStage(read?.stage)) {
-          setReadStage(read?.stage ?? null);
-          if (read?.ending) setReadEnding(read.ending);
-          // Read on until the ending is stamped.
-          if (read?.ending) return;
+        if (isEndedStage(stage)) {
+          setReadStage(stage);
+          return;
         }
         await pause(STAGE_READ_INTERVAL_MS);
       }
@@ -441,7 +432,6 @@ export function useInterviewStep() {
     setSessionId(null);
     setStartedStage(null);
     setReadStage(null);
-    setReadEnding(null);
     setHasAskedToFinish(false);
     setFinishFailure(null);
   }
@@ -671,26 +661,6 @@ export function useInterviewStep() {
     resendTimerRef.current = null;
   }
 
-  const shownArm = screenEnding;
-  if (isTypedOver && keptEnding === null) {
-    const arm = keptEndingOf({
-      wasOpenHere,
-      shown: shownArm,
-      stamped: endingArmOf(
-        readEnding ?? session?.metadata?.onboarding_interview_ending,
-      ),
-    });
-    if (arm) {
-      setKeptEnding({ arm, isPanel: arm === "02-profile-card" && !isNarrow });
-    }
-  }
-  if (!isTypedOver && keptEnding !== null) setKeptEnding(null);
-  const typedArm = keptEnding?.arm ?? shownArm;
-  // On a wide screen the profile card sits beside the chat.
-  const isPanel = keptEnding
-    ? keptEnding.isPanel
-    : shownArm === "02-profile-card" && !isNarrow;
-
   // Until a read of the interview that is over has answered, its ending
   // waits: nothing offers the way on without what was heard. A session that
   // cannot be read leaves nothing to read.
@@ -718,6 +688,31 @@ export function useInterviewStep() {
   const isTypedEndingSettled =
     isTypedSettled && !wasOpenHere && detailsQuery.correctionsLeft === 0;
   const confirmed = isTypedSettled ? detailsQuery.confirmed : null;
+  const panelState = panelStateOf(
+    isTypedOver,
+    isTypedEndingSettled,
+    details,
+    isDetailsPending,
+    confirmed,
+  );
+  // The panel sits beside the chat on a wide screen from the first message.
+  // A narrow screen shows it above the chat only once the ending is in it,
+  // so it keeps its place in the tree as the screen crosses the breakpoint
+  // with an edit in progress.
+  const isEndingInPanel = endsInPanel(panelState);
+  const isPanel = !isNarrow || isEndingInPanel;
+
+  // The interview ends here on a narrow screen: the page goes up to the
+  // profile above the chat.
+  const wasEndingInPanelRef = useRef(false);
+  useEffect(() => {
+    const wasEndingInPanel = wasEndingInPanelRef.current;
+    wasEndingInPanelRef.current = isEndingInPanel;
+    if (!isEndingInPanel || wasEndingInPanel || !isNarrow || !wasOpenHere) {
+      return;
+    }
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+  }, [isEndingInPanel, isNarrow, wasOpenHere, reduceMotion]);
 
   // The call's progress sits beside it on a wide screen and is a meter above
   // its buttons on a narrow one. Once the call asks "Is this you?", where it
@@ -742,21 +737,11 @@ export function useInterviewStep() {
           ? (voice.details?.topics ?? [])
           : null,
     },
-    typedEnding: {
-      arm: typedArm,
-      data: { details, confirmed },
-      isSettled: isTypedEndingSettled,
-      isDetailsPending,
-    },
+    meter: isNarrow && !isTypedOver ? (details?.topics ?? []) : null,
+    isDetailsPending,
     panel: isPanel
       ? {
-          state: panelStateOf(
-            isTypedOver,
-            isTypedEndingSettled,
-            details,
-            isDetailsPending,
-            confirmed,
-          ),
+          state: panelState,
           details,
           confirmed,
           readAt: detailsQuery.readAt,
@@ -834,20 +819,11 @@ async function readTypedInterview() {
   }
 }
 
-interface StageRead {
-  stage: string | null;
-  ending: string | null;
-}
-
-async function fetchStage(sessionId: string): Promise<StageRead | null> {
+async function fetchStage(sessionId: string) {
   try {
     const response = await getV2GetSession(sessionId, { limit: 1 });
     if (response.status !== 200) return null;
-    const metadata = response.data.metadata;
-    return {
-      stage: metadata?.onboarding_interview_stage ?? null,
-      ending: metadata?.onboarding_interview_ending ?? null,
-    };
+    return response.data.metadata?.onboarding_interview_stage ?? null;
   } catch {
     return null;
   }

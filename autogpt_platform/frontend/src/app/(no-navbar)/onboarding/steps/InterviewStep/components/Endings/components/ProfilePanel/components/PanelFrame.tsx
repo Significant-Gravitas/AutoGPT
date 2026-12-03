@@ -17,8 +17,7 @@ interface Props {
   footer?: ReactNode;
 }
 
-// The panel beside the typed chat, kept out of session replay. It grows with
-// its rows.
+// The profile panel, kept out of session replay. It grows with its rows.
 export function PanelFrame({
   title,
   isTitleProminent = false,
@@ -49,7 +48,7 @@ export function PanelFrame({
       >
         {children}
       </dl>
-      {footer && <StickyFooter corner="xl">{footer}</StickyFooter>}
+      {footer && <StickyFooter>{footer}</StickyFooter>}
     </section>
   );
 }

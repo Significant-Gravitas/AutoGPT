@@ -251,8 +251,9 @@ async def start_onboarding_interview(
     ``Retry-After``: the browser's API client keeps a refusal's body, not its
     headers.
 
-    ``screen_ending`` is the ending the person's screen shows, kept for the
-    interview's close; each start says it again, so the last one decides.
+    ``screen_ending`` names the person's screen layout while the interview
+    runs (both end on the profile card), kept for the interview's close;
+    each start says it again, so the last one decides.
 
     ``start_over`` asks for a fresh interview in place of the one that is
     over and named by ``start_over_from`` (the typed interview's session or
