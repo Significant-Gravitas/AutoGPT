@@ -103,8 +103,9 @@ instead and say so.
 3. Read: the start page is never in the results, so read it on its own
    with **Firecrawl Scrape**, or without Firecrawl a plain GET with **Send
    Web Request** (say so if the site blocks it); a crawl of a one-page
-   site can finish with no results at all. Each result has a
-   `content_url` for its markdown. Fetch the pages the question needs,
+   site can finish with no results at all. A result whose
+   `content_status` is `fetched` has a `content_url` for its markdown;
+   list one that `failed` as unread. Fetch the pages the question needs,
    not all of them.
 
 Only three crawls can run at once on an account; a 429 means wait for one
