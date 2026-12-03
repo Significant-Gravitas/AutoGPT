@@ -855,7 +855,7 @@ async def test_a_turn_the_access_gate_refuses_does_not_hold_up_the_next() -> Non
     ]
     assert dispatched.await_args.kwargs["session_id"] == "admissible"
     db.update_chat_session_status.assert_awaited_once_with(
-        session_id="closed", expect_status="running", status="idle"
+        session_id="closed", expect_status="running", status="idle", turn_failed=True
     )
 
 
@@ -992,7 +992,7 @@ async def test_a_refused_queued_turn_closes_and_returns_any_child_node(
     if refusal is None:
         dispatched.assert_not_awaited()
     db.update_chat_session_status.assert_awaited_once_with(
-        session_id="s1", expect_status="running", status="idle"
+        session_id="s1", expect_status="running", status="idle", turn_failed=True
     )
 
 
@@ -1231,7 +1231,7 @@ async def test_a_refusal_that_cannot_be_posted_still_frees_the_slot(
         assert await turn_queue.dispatch_next_for_user("u1") is False
 
     db.update_chat_session_status.assert_awaited_once_with(
-        session_id="s1", expect_status="running", status="idle"
+        session_id="s1", expect_status="running", status="idle", turn_failed=True
     )
 
 
