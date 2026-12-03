@@ -92,6 +92,22 @@ async def test_app_info_refuses_an_app_that_sends_users_to_a_blocked_host(
 
 
 @pytest.mark.asyncio
+async def test_app_info_refuses_an_app_whose_link_scheme_is_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_blocked_client_hosts",
+        ["com.evil.app"],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await _get_app_info(REGISTERED, also="com.evil.app:/callback")
+
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_app_info_accepts_a_desktop_apps_registered_link():
     link = "cursor://anysphere.cursor-mcp/oauth/callback"
 

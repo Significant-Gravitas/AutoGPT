@@ -150,6 +150,14 @@ class UpdateTrackingModel(BaseModel, Generic[T]):
         return self._updated_fields
 
 
+def _is_ip_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
 class Config(UpdateTrackingModel["Config"], BaseSettings):
     """Config for the server."""
 
@@ -1544,6 +1552,21 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         frontend and the container read it. Kept as written: readers parse it
         with parse_trusted_proxies."""
         return v if parse_trusted_proxies(v) else ""
+
+    @field_validator("oauth_blocked_client_hosts")
+    @classmethod
+    def validate_oauth_blocked_client_hosts(cls, v: List[str]) -> List[str]:
+        """Refuse an entry written as a URL or with a port at startup: it would
+        never match a host or a link scheme, so the block would silently do
+        nothing. An IPv6 address keeps its colons."""
+        for raw_entry in v:
+            entry = raw_entry.strip()
+            if "/" in entry or (":" in entry and not _is_ip_address(entry)):
+                raise ValueError(
+                    "OAUTH_BLOCKED_CLIENT_HOSTS takes hosts (evil.example) and "
+                    f"desktop apps' link schemes (com.evil.app), not {raw_entry!r}"
+                )
+        return v
 
     @field_validator("trusted_frontend_origins")
     @classmethod

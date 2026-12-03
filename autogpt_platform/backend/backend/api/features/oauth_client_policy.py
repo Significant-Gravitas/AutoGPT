@@ -199,6 +199,8 @@ def _words(text: str, unknown: str = "") -> list[str]:
     return re.findall(rf"[a-z0-9{_UNKNOWN}]+", lowered.translate(_ASCII_LOOKALIKES))
 
 
+# Here rather than with the other constants, since it reads the names
+# through _words.
 _SPELLINGS = {key: "".join(_words(key)) for key in _CLAIMED_NAMES}
 
 

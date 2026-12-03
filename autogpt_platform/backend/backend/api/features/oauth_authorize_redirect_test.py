@@ -63,6 +63,29 @@ def test_deny_takes_a_client_id_as_long_as_a_metadata_documents_url():
 
 
 @pytest.mark.asyncio
+async def test_deny_refuses_an_app_that_sends_users_to_a_blocked_host(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Deny names the redirect it sends the user back to, so it's checked as
+    an approval is."""
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_blocked_client_hosts",
+        ["client.example"],
+    )
+    deny = oauth.DenyAuthorizeRequest(
+        client_id="client-123", redirect_uri=OTHER, state="state-1"
+    )
+
+    with patch.object(
+        oauth, "get_oauth_application", AsyncMock(return_value=_app(is_active=True))
+    ), pytest.raises(HTTPException) as error:
+        await oauth.deny_authorization(deny, "user")
+
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_an_unexpected_failure_before_the_check_is_not_redirected():
     failing_lookup = AsyncMock(side_effect=RuntimeError("database unavailable"))
     with patch.object(oauth, "get_oauth_application", failing_lookup), pytest.raises(
