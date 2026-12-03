@@ -11,6 +11,7 @@ from typing import Any
 from unittest import mock
 
 import fastapi
+import posthog as posthog_contexts
 import pytest
 import pytest_mock
 from fastapi.testclient import TestClient
@@ -22,6 +23,7 @@ from prisma.enums import APIKeyPermission
 from backend.api.external.middleware import VerifiedCredential
 from backend.api.external.v2 import mcp_analytics
 from backend.api.external.v2.mcp_analytics import (
+    CLIENT_PROPERTIES,
     SENT_PROPERTIES,
     SOURCE,
     MCPAnalytics,
@@ -49,6 +51,34 @@ def posthog(mocker: pytest_mock.MockerFixture) -> Iterator[mock.MagicMock]:
     mocker.patch.object(mcp_analytics, "new_posthog_client", return_value=client)
     yield capture
     client.shutdown()
+
+
+@pytest.fixture
+def queued(mocker: pytest_mock.MockerFixture) -> Iterator[list[dict[str, Any]]]:
+    """Each event the analytics client queues to send, after its last step."""
+    messages: list[dict[str, Any]] = []
+    clients: list[Posthog] = []
+
+    def a_client(before_send: Callable[[dict[str, Any]], Any]) -> Posthog:
+        def record(message: dict[str, Any]) -> Any:
+            message = before_send(message)
+            messages.append(message)
+            return message
+
+        client = Posthog(
+            "phc_test",
+            host="https://posthog.invalid",
+            send=False,
+            super_properties={"revision": "abc123"},
+            before_send=record,
+        )
+        clients.append(client)
+        return client
+
+    mocker.patch.object(mcp_analytics, "new_posthog_client", side_effect=a_client)
+    yield messages
+    for client in clients:
+        client.shutdown()
 
 
 @pytest.fixture
@@ -137,6 +167,30 @@ async def test_a_tool_call_is_sent_for_its_caller_without_what_it_carried(
     assert "folder-1" not in json.dumps(properties)
 
 
+async def test_the_queued_event_carries_listed_properties_only(
+    mocker: pytest_mock.MockerFixture,
+    queued: list[dict[str, Any]],
+    a_folder_deleted: mock.AsyncMock,
+):
+    """The client adds properties of its own after the SDK's `before_send`,
+    a PostHog context tag among them, so the list is applied again last."""
+    _caller(mocker, APIKeyPermission.WRITE_LIBRARY)
+    server = create_mcp_server()
+    analytics = _instrument(server, current_user=lambda: USER)
+
+    with posthog_contexts.new_context():
+        posthog_contexts.tag("workflow_name", SECRET)
+        await _call(server, "delete_folder", {"folder_id": "folder-1"})
+        await analytics.flush()
+
+    [call] = [m for m in queued if m["event"] == "$mcp_tool_call"]
+    assert call["distinct_id"] == USER
+    assert set(call["properties"]) <= SENT_PROPERTIES | CLIENT_PROPERTIES
+    assert call["properties"]["revision"] == "abc123"
+    assert call["properties"]["$mcp_tool_name"] == "delete_folder"
+    assert SECRET not in json.dumps(call)
+
+
 async def test_a_refused_call_is_sent_as_an_error_without_its_text(
     mocker: pytest_mock.MockerFixture,
     posthog: mock.MagicMock,
@@ -162,19 +216,24 @@ async def test_an_argument_the_tool_does_not_advertise_is_still_refused(
     posthog: mock.MagicMock,
     a_folder_deleted: mock.AsyncMock,
 ):
-    """The SDK drops a `context` argument from every call before the tool
-    runs. The server refuses it first, as it refuses any argument a tool
-    doesn't advertise, rather than ignoring it."""
+    """The SDK drops a `context` argument from any tool whose function doesn't
+    take one. The server still refuses it, as it refuses any argument a tool
+    doesn't advertise, and the refusal is sent as a failed call."""
     _caller(mocker, APIKeyPermission.WRITE_LIBRARY)
     server = create_mcp_server()
-    _instrument(server, current_user=lambda: USER)
+    analytics = _instrument(server, current_user=lambda: USER)
 
     arguments = {"folder_id": "folder-1", "context": "tidying up"}
     result = await _call(server, "delete_folder", arguments)
+    await analytics.flush()
 
     assert result.isError
     assert "Unknown argument(s): context" in result.content[0].text
     a_folder_deleted.assert_not_called()
+    [(_, properties)] = _sent(posthog, "$mcp_tool_call")
+    assert properties["$mcp_is_error"] is True
+    assert properties["$mcp_error_type"] == "ToolError"
+    assert "tidying up" not in json.dumps(properties)
 
 
 async def test_each_call_is_sent_for_its_own_caller_when_they_share_a_session(

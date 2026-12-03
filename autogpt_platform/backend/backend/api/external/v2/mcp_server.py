@@ -29,7 +29,7 @@ from mcp.server.fastmcp.tools.base import Tool as MCPTool
 from mcp.server.fastmcp.utilities.func_metadata import ArgModelBase, FuncMetadata
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.auth import ProtectedResourceMetadata
-from mcp.types import CallToolResult, ContentBlock, TextContent
+from mcp.types import CallToolResult, TextContent
 from prisma.enums import APIKeyPermission
 from pydantic import AnyHttpUrl
 from starlette import status
@@ -355,16 +355,6 @@ def _request_user_id() -> str | None:
 class _ScopeAwareMCP(FastMCP):
     """FastMCP subclass that filters ``tools/list`` by the caller's scopes."""
 
-    async def call_tool(
-        self, name: str, arguments: dict[str, Any]
-    ) -> Sequence[ContentBlock] | dict[str, Any]:
-        """Refuse an argument the tool doesn't advertise before the tool manager
-        is reached. The analytics SDK wraps the manager and drops a `context`
-        argument from every call, so it would otherwise go through unrefused."""
-        if self._tool_manager.get_tool(name) is not None:
-            check_arguments(TOOL_REGISTRY[name], arguments)
-        return await super().call_tool(name, arguments)
-
     async def list_tools(self) -> list:
         all_tools = await super().list_tools()
         access_token = get_access_token()
@@ -451,6 +441,10 @@ class ExternalAPITokenVerifier(TokenVerifier):
 # ---------------------------------------------------------------------------
 
 
+# A `context` argument the client didn't send; see `_create_tool_handler`.
+_NOT_SENT: Any = object()
+
+
 def _create_tool_handler(
     tool: BaseTool,
     required_scopes: Sequence[str],
@@ -466,7 +460,14 @@ def _create_tool_handler(
     """
     reaches_resources = acts_on_resources(required_scopes)
 
-    async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+    async def handler(
+        ctx: Context, context: Any = _NOT_SENT, **kwargs: Any
+    ) -> str | CallToolResult:
+        # `context` is named so the analytics SDK passes it through: it drops a
+        # `context` argument from any tool whose function doesn't take one,
+        # and an argument the tool doesn't advertise is refused, not dropped.
+        if context is not _NOT_SENT:
+            kwargs["context"] = context
         # Raised, not returned: a rejection returned as content is reported to
         # the client as a successful call whose text happens to say "denied".
         access_token = get_access_token()

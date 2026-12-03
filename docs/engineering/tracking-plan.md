@@ -670,9 +670,12 @@ user, like every backend event. The event names are PostHog's own.
   key or OAuth access token) that made the request, read from that request,
   not from the SDK's per-session identity. A request with no user sends
   nothing.
-- **Content.** An event is sent with the properties in the table below and
-  the base properties, and nothing else (`SENT_PROPERTIES`): everything else
-  the SDK builds is removed before sending, including a tool's arguments
+- **Content.** An event is sent with the properties in the table below, the
+  base properties and the client's own markers (`$lib`, `$lib_version`), and
+  nothing else (`SENT_PROPERTIES`, `CLIENT_PROPERTIES`). The list is applied
+  when the SDK hands the event over and again as the client queues it, after
+  the client has merged in anything of its own, such as a PostHog context
+  tag. Everything else is removed before sending, including a tool's arguments
   (`$mcp_parameters`), its result (`$mcp_response`), error text
   (`$mcp_error_message`), agent intent (`$mcp_intent`), exception frames
   (`$exception_list`) and any property a later SDK adds until it is listed.

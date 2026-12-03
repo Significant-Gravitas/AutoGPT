@@ -16,6 +16,7 @@ which directory reviewers flag, and no text to a result.
 
 import asyncio
 from collections.abc import Callable
+from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from posthog import Posthog
@@ -64,6 +65,16 @@ SENT_PROPERTIES = frozenset(
 )
 
 
+# What the PostHog client itself adds to every event it sends: the build
+# (`revision`, a super property of every backend client) and its own SDK and
+# ingestion markers. The client's last step before queueing keeps these and
+# `SENT_PROPERTIES` only, so nothing it merges in after `for_user`, such as a
+# PostHog context tag, goes out unlisted.
+CLIENT_PROPERTIES = frozenset(
+    {"revision", "$lib", "$lib_version", "$geoip_disable", "$is_server", "$release_id"}
+)
+
+
 class MCPAnalytics:
     """The analytics of a running MCP server.
 
@@ -94,7 +105,7 @@ def instrument(
     The events go through a client of the server's own: the 7.x SDK labels
     everything its client sends as MCP's, the flag requests included.
     """
-    client = new_posthog_client()
+    client = new_posthog_client(before_send=listed_properties_only)
     if client is None:
         return None
     try:
@@ -145,3 +156,14 @@ def for_user(
         if key in SENT_PROPERTIES
     }
     return event
+
+
+def listed_properties_only(message: dict[str, Any]) -> dict[str, Any]:
+    """The analytics client's last step: the event as queued, with only the
+    properties `SENT_PROPERTIES` and `CLIENT_PROPERTIES` list."""
+    message["properties"] = {
+        key: value
+        for key, value in (message.get("properties") or {}).items()
+        if key in SENT_PROPERTIES or key in CLIENT_PROPERTIES
+    }
+    return message
