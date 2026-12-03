@@ -116,6 +116,12 @@ describe("ToolResult", () => {
       "Draft agent",
     ],
     ["run_mcp_tool", { result: { identifier: "OPEN-3211" } }, "OPEN-3211"],
+    // An approved MCP call, resumed: the tool answered with a number.
+    [
+      "resume_capability",
+      { type: "mcp_tool_output", tool_name: "add", result: 42, success: true },
+      "42",
+    ],
   ])("dispatches %s to its specialized card", (tool, output, expected) => {
     render(<ToolResult row={row(output, tool)} />);
 

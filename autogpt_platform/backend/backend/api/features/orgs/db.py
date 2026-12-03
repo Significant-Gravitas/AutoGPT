@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from asyncio import sleep
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
@@ -41,6 +42,7 @@ from .roles import require_owner_for_role_change
 logger = logging.getLogger(__name__)
 
 MAX_ORGS_PER_USER = 50
+_OWNER_REMOVAL_REFUSED = "Cannot remove the org owner. Transfer ownership first."
 
 
 async def _lock_authorized_org_action(
@@ -207,7 +209,7 @@ async def _bootstrap_personal_org(user_id: str) -> str | None:
         return None
     if not acquired:
         for _ in range(40):
-            await asyncio.sleep(0.25)
+            await sleep(0.25)
             member = await _find_personal_org_member(user_id)
             if member is not None:
                 return member.orgId
@@ -366,7 +368,8 @@ async def is_active_member(
     user_id: str, organization_id: str, team_id: str | None
 ) -> bool:
     """Whether the user is an active member of the organization, which isn't
-    deleted, and, when ``team_id`` is given, of that team within it."""
+    deleted, and, when ``team_id`` is given, of that team within it, which isn't
+    archived."""
     org_member = await prisma.orgmember.find_unique(
         where={"orgId_userId": {"orgId": organization_id, "userId": user_id}},
         include={"Org": True},

@@ -16,8 +16,10 @@ from backend.blocks.autopilot import AutoPilotBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.io import AgentNumberInputBlock
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.mcp.block import MCPToolBlock
+from backend.blocks.rss import ReadRSSFeedBlock
 from backend.data.dynamic_fields import merge_execution_input, parse_execution_output
 from backend.data.execution import (
     ExecutionContext,
@@ -5132,6 +5134,49 @@ def test_validate_exec_rejects_unset_required_credentials():
 
     assert data is None
     assert "'id' is a required property" in msg
+
+
+# ============ validate_exec: null for a number left empty ============ #
+# The Library's run form sends an emptied number with no default as null where
+# its schema takes null, or where a template's stored value must be cleared.
+
+
+def test_validate_exec_takes_null_for_a_number_input_as_no_value():
+    """A Number input's value is Optional[int]; null is no value."""
+    node = Node(block_id=AgentNumberInputBlock().id, input_default={"name": "n"})
+
+    data, msg = validate_exec(node, {"value": None})
+
+    assert data is not None, msg
+    assert data["value"] is None
+
+
+def test_validate_exec_takes_null_for_an_optional_integer_as_not_given():
+    """A plain int field with a default takes null too: the schema check
+    leaves a null out, and `Block._execute` builds the block's input without
+    it, as here, so the default applies."""
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss", "polling_rate": 60},
+    )
+
+    data, msg = validate_exec(node, {"time_period": None})
+
+    assert data is not None, msg
+    given = {k: v for k, v in data.items() if v is not None}
+    assert ReadRSSFeedBlock.Input(**given).time_period == 1440
+
+
+def test_validate_exec_refuses_null_for_a_required_integer():
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss"},
+    )
+
+    data, msg = validate_exec(node, {"polling_rate": None})
+
+    assert data is None
+    assert "'polling_rate' is a required property" in msg
 
 
 # ============ _validate_node_input_credentials: API key expiry ============ #

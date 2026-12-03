@@ -835,6 +835,50 @@ async def get_graph_executions_count(
     return count
 
 
+async def get_schedules_run_since(
+    user_id: str, since: list[tuple[str, datetime]]
+) -> list[bool]:
+    """For each (schedule, time) in *since*, whether a run of *user_id*'s
+    started from that schedule after that time: a schedule working again
+    since its skipped-runs alert was raised
+    (``Scheduler.skipped_runs_alerts_current``). A run that fails the
+    workflow's checks is skipped before its execution is created, so each one
+    found passed them.
+
+    One read for all of them: each schedule's latest run since the earliest
+    time asked, grouped in the database, so only the schedule ids and their
+    times come back. ``scheduleId`` has no index of its own; the read is
+    bounded by ``(userId, isDeleted, createdAt)``, the owner's runs since that
+    earliest time."""
+    if not since:
+        return []
+    rows = await AgentGraphExecution.prisma().group_by(
+        by=["scheduleId"],
+        where={
+            "userId": user_id,
+            "isDeleted": False,
+            "createdAt": {"gt": min(after for _, after in since)},
+            "scheduleId": {"in": sorted({schedule_id for schedule_id, _ in since})},
+        },
+        max={"createdAt": True},
+    )
+    latest: dict[str, datetime] = {}
+    for row in rows:
+        schedule_id = row.get("scheduleId")
+        created = (row.get("_max") or {}).get("createdAt")
+        if schedule_id is not None and created is not None:
+            # Grouped results come back as the engine sends them: times as
+            # text. The column is UTC, so a time without an offset is too.
+            parsed = datetime.fromisoformat(str(created))
+            latest[schedule_id] = (
+                parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            )
+    return [
+        schedule_id in latest and latest[schedule_id] > after
+        for schedule_id, after in since
+    ]
+
+
 class GraphExecutionsPaginated(BaseModel):
     """Response schema for paginated graph executions."""
 

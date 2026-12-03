@@ -50,6 +50,13 @@ TOOL_CALLS = 2
 # so this leaves a slow runner room on both sides.
 TOOL_CALL_DELAY_LIMIT_S = 30
 PLATFORM_ANTHROPIC_KEY = "billing-e2e-platform-key"  # pragma: allowlist secret
+# The pod's first call to its own database service is refused until that
+# service has started, and the RPC client backs off up to 30 s between tries:
+# a service ready just after one try sat idle until the next, about 16 s
+# later. At most 1 s between tries stops waiting soon after the service is
+# up; 600 tries keep the pod waiting as long as the test does (its 600 s
+# limit) for a service that is slow to start.
+POD_RPC_RETRY_ENV = {"PYRO_CLIENT_MAX_WAIT": "1", "PYRO_CLIENT_COMM_RETRY": "600"}
 
 # An executor pod, as a deployment runs one: the executor's worker takes the
 # queued run under its cluster lock, beside the database service it bills
@@ -213,6 +220,7 @@ async def _run_on_an_executor_pod(
         stderr=asyncio.subprocess.STDOUT,
         env={
             **os.environ,
+            **POD_RPC_RETRY_ENV,
             "ENABLE_CREDIT": "true",
             "DATABASE_API_PORT": str(_free_port()),
             "ANTHROPIC_API_KEY": PLATFORM_ANTHROPIC_KEY,

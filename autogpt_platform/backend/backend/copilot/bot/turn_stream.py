@@ -9,7 +9,8 @@ resolution) stays in ``handler``.
 
 import asyncio
 import logging
-import time
+from asyncio import sleep
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -82,7 +83,7 @@ class DraftStreamer:
     async def update(self, text: str) -> None:
         if not self._enabled:
             return
-        now = time.monotonic()
+        now = monotonic()
         if now - self._last_sent_at < DRAFT_UPDATE_INTERVAL_SECONDS:
             return
         preview = text.strip()
@@ -286,7 +287,7 @@ class TurnStreamer:
                     event_type="reply_suppressed",
                     server_id=ctx.server_id,
                     channel_type=ctx.channel_type,
-                    duration_ms=int((time.monotonic() - started_at) * 1000),
+                    duration_ms=int((monotonic() - started_at) * 1000),
                 )
                 return
             if buffer.strip():
@@ -344,7 +345,7 @@ class TurnStreamer:
             ):
                 sent_any_content = True
 
-        started_at = time.monotonic()
+        started_at = monotonic()
         reply_chars = 0
         draft = DraftStreamer(adapter, target_id)
         typing_task = asyncio.create_task(_keep_typing(adapter, target_id))
@@ -451,7 +452,7 @@ class TurnStreamer:
             server_id=ctx.server_id,
             channel_type=ctx.channel_type,
             char_count=reply_chars,
-            duration_ms=int((time.monotonic() - started_at) * 1000),
+            duration_ms=int((monotonic() - started_at) * 1000),
         )
 
         if (
@@ -677,7 +678,7 @@ class TurnStreamer:
                     if not released:
                         return
             if attempt < TITLE_RENAME_ATTEMPTS - 1:
-                await asyncio.sleep(TITLE_RENAME_INTERVAL_SECONDS)
+                await sleep(TITLE_RENAME_INTERVAL_SECONDS)
 
     def _track_stream_error(self, ctx: MessageContext, error_kind: str) -> None:
         self._api.track_event(
@@ -745,7 +746,7 @@ async def _keep_typing(adapter: PlatformAdapter, target_id: str) -> None:
     try:
         while True:
             await adapter.start_typing(target_id)
-            await asyncio.sleep(adapter.typing_refresh_interval)
+            await sleep(adapter.typing_refresh_interval)
     except asyncio.CancelledError:
         raise
     except Exception:

@@ -64,12 +64,18 @@ from backend.util.llm.provider_billing import (
 )
 from backend.util.llm.providers import timeout_error
 from backend.util.llm.request_too_large import (
+    PromptOverWindowError,
     RequestTooLargeError,
+    ToolSchemasOverWindowError,
     is_request_too_large,
 )
 from backend.util.llm.saturation import track_llm_call
 from backend.util.logging import TruncatedLogger
-from backend.util.prompt import compress_context, estimate_token_count
+from backend.util.prompt import (
+    compress_context,
+    estimate_token_count,
+    estimate_token_count_str,
+)
 from backend.util.settings import Settings
 from backend.util.text import TextFormatter
 
@@ -120,6 +126,16 @@ _SPEND_BURNED_MIN_IN_FLIGHT_SECONDS = 30
 # Capped at half the budget: at the shortest budget the settings allow (30s),
 # a 30s floor would rule out every retry.
 LLM_MIN_ATTEMPT_SECONDS = 30
+
+# A prompt stays this far below a model's max_input_tokens (OpenAI's 272K
+# long-context price step). Our estimate (a stand-in tokenizer, our own
+# message framing, tool schemas as JSON) can fall a few percent short of
+# what the provider counts and bills.
+INPUT_LIMIT_MARGIN = 0.03
+
+# The fewest reply tokens a call is sent with; OpenAI's Responses API
+# refuses a max_output_tokens below 16.
+MIN_OUTPUT_TOKENS = 16
 
 # One clock for the retry deadline and timeout classification; tests patch it.
 _now = time.monotonic
@@ -438,6 +454,15 @@ def _is_platform_credential(credentials: APIKeyCredentials | None) -> bool:
     return credentials is not None and is_system_credential(credentials.id)
 
 
+def _largest_tool_names(tools: list[dict], model: str, limit: int = 5) -> list[str]:
+    """The names of the tools with the longest schemas, longest first."""
+    sized = sorted(
+        tools, key=lambda t: estimate_token_count_str(t, model=model), reverse=True
+    )
+    names = [(t.get("function") or {}).get("name") or t.get("name") for t in sized]
+    return [str(name) for name in names[:limit] if name]
+
+
 async def _llm_call(
     credentials: APIKeyCredentials | None,
     llm_model: LLMModel,
@@ -480,16 +505,42 @@ async def _llm_call(
         )
     api_key = credentials.api_key.get_secret_value() if credentials else ""
 
+    # The largest prompt this call may send: under the model's input price
+    # step, with a margin, and leaving room for a reply in the window.
+    input_limit = context_window - MIN_OUTPUT_TOKENS
+    if llm_model.max_input_tokens is not None:
+        input_limit = min(
+            input_limit, int(llm_model.max_input_tokens * (1 - INPUT_LIMIT_MARGIN))
+        )
+    # Tool schemas are billed as input too.
+    tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
+    if tools and tool_tokens >= input_limit:
+        # Compression can't shorten tool schemas, so no prompt would fit.
+        raise ToolSchemasOverWindowError(
+            llm_model.metadata.display_name,
+            _largest_tool_names(tools, llm_model.value),
+            tool_tokens,
+            input_limit,
+        )
+
     if compress_prompt_to_fit:
+        target = max(min(context_window // 2, input_limit - tool_tokens), 1)
         # Pass the model so compaction measures in the same corrected token
         # space as the max_tokens sizing below — or Claude-5 prompts pass
         # compaction on raw counts and overflow at serve time.
         result = await compress_context(
             messages=prompt,
-            target_tokens=llm_model.context_window // 2,
+            target_tokens=target,
             model=llm_model.value,
             client=None,  # Truncation-only, no LLM summarization
             reserve=0,  # Caller handles response token budget separately
+            # Replayed reasoning items fall outside the target, so the whole
+            # prompt must also come in under the guard below.
+            hard_limit_tokens=input_limit - tool_tokens,
+            # Keep as much of a long prompt as fits: cut messages from the
+            # target down, and the last-resort trim only by what is over.
+            start_cap=target,
+            trim_to_fit=True,
         )
         if result.error:
             logger.warning(
@@ -512,7 +563,19 @@ async def _llm_call(
                 )
 
     # Calculate available tokens based on context window and input length
-    estimated_input_tokens = estimate_token_count(prompt, model=llm_model.value)
+    estimated_input_tokens = (
+        estimate_token_count(prompt, model=llm_model.value) + tool_tokens
+    )
+    if estimated_input_tokens > input_limit:
+        # Past the price step the provider bills more than the model's
+        # credits, and past the window there is no room for a reply, so the
+        # prompt is never sent.
+        raise PromptOverWindowError(
+            llm_model.metadata.display_name,
+            estimated_input_tokens,
+            input_limit,
+            compressed=compress_prompt_to_fit,
+        )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output
     available_tokens = max(context_window - estimated_input_tokens, 0)

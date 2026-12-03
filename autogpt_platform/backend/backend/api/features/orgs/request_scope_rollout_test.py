@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from autogpt_libs.auth.dependencies import get_request_context
@@ -197,7 +197,7 @@ async def test_scoped_api_key_cannot_reenable_shared_resources(
     ) as client:
         response = await client.get("/external", headers={header: value})
     assert response.status_code == 403
-    validate.assert_awaited_once_with("test-key")
+    validate.assert_awaited_once_with("test-key", before_verify=ANY)
 
 
 @pytest.mark.asyncio

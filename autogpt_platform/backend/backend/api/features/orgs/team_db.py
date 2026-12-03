@@ -25,6 +25,7 @@ from backend.data.tenancy import (
     lock_live_team_scope,
 )
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
+from backend.util.text_limits import MAX_NAME_LENGTH
 
 from .db import (
     assert_no_owned_resources,
@@ -322,10 +323,14 @@ async def delete_team(
             where={"id": ws_id},
             data={
                 "archivedAt": datetime.now(timezone.utc),
-                "name": f"{current.name} [archived {current.id[:8]}]",
+                "name": f"{current.name:<{MAX_NAME_LENGTH}} [deleted {ws_id}]",
                 "slug": None,
             },
         )
+        await tx.teammember.delete_many(where={"teamId": ws_id})
+        await tx.teaminvite.delete_many(where={"teamId": ws_id})
+        await tx.apikey.delete_many(where={"teamId": ws_id})
+        await tx.integrationcredential.delete_many(where={"teamId": ws_id})
         await revoke_api_keys(tx, {"teamIdRestriction": ws_id})
 
 
@@ -550,6 +555,14 @@ async def list_team_members(ws_id: str) -> list[TeamMemberResponse]:
         include={"User": True},
     )
     return [TeamMemberResponse.from_db(m) for m in members]
+
+
+async def is_member_of_team(ws_id: str, user_id: str) -> bool:
+    """Return True if the user is an active member of the workspace."""
+    member = await prisma.teammember.find_unique(
+        where={"teamId_userId": {"teamId": ws_id, "userId": user_id}}
+    )
+    return bool(member and member.status == "ACTIVE")
 
 
 async def is_admin_of_team(ws_id: str, user_id: str) -> bool:

@@ -1,7 +1,6 @@
 "use client";
 
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
@@ -20,6 +19,7 @@ import { RunDetailCard } from "../RunDetailCard/RunDetailCard";
 import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { SelectedViewLayout } from "../SelectedViewLayout";
 import { SelectedScheduleActions } from "./components/SelectedScheduleActions/SelectedScheduleActions";
+import { SkippedRunsNotice } from "./components/SkippedRunsNotice/SkippedRunsNotice";
 import { useSelectedScheduleView } from "./useSelectedScheduleView";
 
 interface Props {
@@ -37,7 +37,7 @@ export function SelectedScheduleView({
   onSelectRun,
   banner,
 }: Props) {
-  const { schedule, unavailable, isLoading, error } = useSelectedScheduleView(
+  const { schedule, unavailable, error } = useSelectedScheduleView(
     agent.graph_id,
     scheduleId,
     agent.organization_id ?? null,
@@ -85,7 +85,9 @@ export function SelectedScheduleView({
     );
   }
 
-  if (isLoading && !schedule) {
+  // Until the list holds the schedule: while it loads, while it is read again
+  // after the schedule was made, and before the page drops one that is gone.
+  if (!schedule) {
     return <LoadingSelectedContent agent={agent} />;
   }
 
@@ -98,86 +100,84 @@ export function SelectedScheduleView({
               <RunDetailHeader
                 agent={agent}
                 run={undefined}
-                scheduleRecurrence={
-                  schedule
-                    ? `${humanizeCronExpression(schedule.cron || "")} · ${getTimezoneDisplayName(scheduleTimezone)}`
-                    : undefined
-                }
+                scheduleRecurrence={`${humanizeCronExpression(schedule.cron || "")} · ${getTimezoneDisplayName(scheduleTimezone)}`}
               />
-              {schedule && !isLgScreenUp ? (
+              {!isLgScreenUp ? (
                 <div className="mt-4">
                   <SelectedScheduleActions
                     agent={agent}
                     scheduleId={schedule.id}
                     schedule={schedule}
                     canDelete={schedule.user_id === user?.id}
-                    onDeleted={() => onScheduleDeleted?.(schedule.id)}
+                    onDeleted={onScheduleDeleted}
                     onSelectRun={onSelectRun}
                   />
                 </div>
               ) : null}
             </div>
 
+            {schedule.skipped_runs ? (
+              <SkippedRunsNotice
+                skippedRuns={schedule.skipped_runs}
+                timezone={viewerTimezone}
+                forExpert={Boolean(schedule.expert_id)}
+              />
+            ) : null}
+
             {/* Schedule Section */}
             <div id="schedule" className="scroll-mt-4">
               <RunDetailCard title="Schedule">
-                {isLoading || !schedule ? (
-                  <div className="text-foreground-tertiary">
-                    <LoadingSpinner />
+                <div className="relative flex flex-col gap-8">
+                  <div className="flex flex-col gap-1.5">
+                    <Text variant="large" weight="medium">
+                      Name
+                    </Text>
+                    <Text variant="body">{schedule.name}</Text>
                   </div>
-                ) : (
-                  <div className="relative flex flex-col gap-8">
-                    <div className="flex flex-col gap-1.5">
-                      <Text variant="large" weight="medium">
-                        Name
+                  <div className="flex flex-col gap-1.5">
+                    <Text variant="large" weight="medium">
+                      Recurrence
+                    </Text>
+                    <div className="flex items-center gap-3">
+                      <Text variant="body" as="span">
+                        {humanizeCronExpression(schedule.cron)}
+                      </Text>{" "}
+                      <Text variant="body" as="span" tone="muted">
+                        •
+                      </Text>{" "}
+                      <Text variant="body" as="span" tone="muted">
+                        {getTimezoneDisplayName(scheduleTimezone)}
                       </Text>
-                      <Text variant="body">{schedule.name}</Text>
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      <Text variant="large" weight="medium">
-                        Recurrence
-                      </Text>
-                      <div className="flex items-center gap-3">
-                        <Text variant="body" as="span">
-                          {humanizeCronExpression(schedule.cron)}
-                        </Text>{" "}
-                        <Text variant="body" as="span" tone="muted">
-                          •
-                        </Text>{" "}
-                        <Text variant="body" as="span" tone="muted">
-                          {getTimezoneDisplayName(scheduleTimezone)}
-                        </Text>
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      <Text variant="large" weight="medium">
-                        Next run
-                      </Text>
-                      <div className="flex items-center gap-3">
-                        <Text variant="body" as="span">
-                          {formatInTimezone(
-                            schedule.next_run_time,
-                            viewerTimezone,
-                            {
-                              year: "numeric",
-                              month: "long",
-                              day: "numeric",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                              hour12: false,
-                            },
-                          )}
-                        </Text>{" "}
-                        <Text variant="body" as="span" tone="muted">
-                          •
-                        </Text>{" "}
-                        <Text variant="body" as="span" tone="muted">
-                          {getTimezoneDisplayName(viewerTimezone)}
-                        </Text>
-                      </div>
                     </div>
                   </div>
-                )}
+                  <div className="flex flex-col gap-1.5">
+                    <Text variant="large" weight="medium">
+                      Next run
+                    </Text>
+                    <div className="flex items-center gap-3">
+                      <Text variant="body" as="span">
+                        {formatInTimezone(
+                          schedule.next_run_time,
+                          viewerTimezone,
+                          {
+                            year: "numeric",
+                            month: "long",
+                            day: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            hour12: false,
+                          },
+                        )}
+                      </Text>{" "}
+                      <Text variant="body" as="span" tone="muted">
+                        •
+                      </Text>{" "}
+                      <Text variant="body" as="span" tone="muted">
+                        {getTimezoneDisplayName(viewerTimezone)}
+                      </Text>
+                    </div>
+                  </div>
+                </div>
               </RunDetailCard>
             </div>
 
@@ -187,8 +187,8 @@ export function SelectedScheduleView({
                 <div className="relative">
                   <AgentInputsReadOnly
                     agent={agent}
-                    inputs={schedule?.input_data}
-                    credentialInputs={schedule?.input_credentials}
+                    inputs={schedule.input_data}
+                    credentialInputs={schedule.input_credentials}
                   />
                 </div>
               </RunDetailCard>
@@ -196,14 +196,14 @@ export function SelectedScheduleView({
           </div>
         </SelectedViewLayout>
       </div>
-      {schedule && isLgScreenUp ? (
+      {isLgScreenUp ? (
         <div className="max-w-[3.75rem] flex-shrink-0">
           <SelectedScheduleActions
             agent={agent}
             scheduleId={schedule.id}
             schedule={schedule}
             canDelete={schedule.user_id === user?.id}
-            onDeleted={() => onScheduleDeleted?.(schedule.id)}
+            onDeleted={onScheduleDeleted}
             onSelectRun={onSelectRun}
           />
         </div>

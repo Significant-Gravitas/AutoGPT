@@ -79,7 +79,7 @@ class TestDraftStreamer:
     async def test_sends_preview_with_stable_nonzero_draft_id(self):
         adapter = _adapter(drafts=True)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 2
@@ -95,7 +95,7 @@ class TestDraftStreamer:
     async def test_updates_are_throttled(self):
         adapter = _adapter(drafts=True)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 100.5]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 100.5]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 1
@@ -104,7 +104,7 @@ class TestDraftStreamer:
     async def test_unchanged_or_empty_text_is_skipped(self):
         adapter = _adapter(drafts=True)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0, 300.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0, 300.0]):
             await draft.update("   ")
             await draft.update("hello")
             await draft.update("hello ")  # same after strip
@@ -115,7 +115,7 @@ class TestDraftStreamer:
         adapter = _adapter(drafts=True)
         adapter.send_stream_draft = AsyncMock(return_value=StreamDraftOutcome.STOPPED)
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 1
@@ -131,7 +131,7 @@ class TestDraftStreamer:
         draft = DraftStreamer(adapter, "42")
         # Second call is only 0.1s later — it would be throttled if the SKIP
         # had advanced _last_sent_at, but it must go through.
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 100.1]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 100.1]):
             await draft.update("too-long-preview")
             await draft.update("shorter now")
         assert adapter.send_stream_draft.await_count == 2
@@ -141,7 +141,7 @@ class TestDraftStreamer:
         adapter = _adapter(drafts=True)
         adapter.send_stream_draft = AsyncMock(side_effect=RuntimeError("boom"))
         draft = DraftStreamer(adapter, "42")
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[100.0, 200.0]):
+        with patch(f"{_MODULE}.monotonic", side_effect=[100.0, 200.0]):
             await draft.update("hello")
             await draft.update("hello world")
         assert adapter.send_stream_draft.await_count == 1

@@ -115,7 +115,7 @@ async def test_refresh_idle_credentials_refreshes_each_candidate(mocker):
     )
     refresh = mocker.patch.object(manager, "refresh_if_needed", AsyncMock())
 
-    with patch("backend.integrations.creds_manager.time.time", return_value=1_000):
+    with patch("backend.integrations.creds_manager.time", return_value=1_000):
         await manager.refresh_idle_credentials()
 
     get_candidates.assert_awaited_once_with(1_000 - 14 * 86_400)
@@ -172,7 +172,10 @@ async def test_idle_sweep_maintains_unused_credentials_and_recovers_after_failur
     )
     stored = {original.id: original}
     handler = GitHubOAuthHandler("client", "secret", "https://example.com/callback")
-    clock = mocker.patch("time.time", return_value=now)
+    clock = mocker.patch("backend.integrations.creds_manager.time", return_value=now)
+    mocker.patch("backend.data.user.time", new=clock)
+    mocker.patch("backend.integrations.oauth.base.time", new=clock)
+    mocker.patch("backend.integrations.oauth.github.time", new=clock)
     mocker.patch(
         "backend.data.user.has_live_resource_access", AsyncMock(return_value=True)
     )

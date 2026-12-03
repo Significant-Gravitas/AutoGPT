@@ -11,11 +11,7 @@ from autogpt_libs.auth.jwt_utils import parse_jwt_token_async
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from starlette.middleware.cors import CORSMiddleware
 
-from backend.api.conn_manager import (
-    ConnectionManager,
-    _is_ws_close_race,
-    accept_once,
-)
+from backend.api.conn_manager import ConnectionManager, _is_ws_close_race, accept_once
 from backend.api.model import (
     WSAuthenticateRequest,
     WSMessage,
@@ -444,8 +440,11 @@ async def websocket_router(
     finally:
         # Always release subscription pumps + Redis connections, regardless of how
         # the loop exited — otherwise non-WebSocketDisconnect failures leak both.
-        await manager.disconnect_socket(websocket, user_id=user_id)
-        update_websocket_connections(user_id, -1)
+        try:
+            await manager.disconnect_socket(websocket, user_id=user_id)
+        finally:
+            # Also when the disconnect raises the server's shutdown cancel.
+            update_websocket_connections(user_id, -1)
 
 
 async def _handle_request(
@@ -476,6 +475,13 @@ async def _handle_request(
             websocket,
             message,
             "Invalid message data. Refer to the API schema",
+            retryable=False,
+        )
+    except HTTPException:
+        await _answer_failure(
+            websocket,
+            message,
+            "Subscription not available for this account",
             retryable=False,
         )
     except ValueError as e:

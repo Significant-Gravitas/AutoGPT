@@ -11,8 +11,8 @@ a confirmed forget is ``recall_forget.retract``, with the guarantees and
 limits ``graphiti/AGENTS.md`` lists.
 """
 
-import asyncio
 import logging
+from asyncio import sleep
 from datetime import datetime, timezone
 from typing import Any
 
@@ -353,7 +353,7 @@ async def _retract_once_more_if_busy(
     result = await retract(scope, uuids, hard=hard)
     if not any(f.code == MemoryForgetFailureCode.BUSY for f in result.failures):
         return result
-    await asyncio.sleep(_BUSY_RETRY_SECONDS)
+    await sleep(_BUSY_RETRY_SECONDS)
     return await retract(scope, uuids, hard=hard)
 
 

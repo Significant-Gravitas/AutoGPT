@@ -139,7 +139,7 @@ export function EmptyTasks({
                 <Button
                   variant="primary"
                   size="large"
-                  className="inline-flex w-[19.75rem]"
+                  className="inline-flex w-full max-w-[19.75rem]"
                 >
                   Setup your task
                 </Button>
@@ -175,7 +175,7 @@ export function EmptyTasks({
             `This workflow is not yet published. Once it is published, You can publish your workflow by clicking the "Publish" button in the workflow editor.`}
         </ShowMoreText>
         <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-20">
+          <div className="flex flex-wrap items-center gap-x-20 gap-y-4">
             <div className="flex flex-col gap-0">
               <Text variant="body" weight="medium">
                 Workflow created on
@@ -195,7 +195,7 @@ export function EmptyTasks({
               </div>
             ) : null}
           </div>
-          <div className="mt-4 flex items-center gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2 lg:flex-nowrap">
             <Button variant="secondary" size="small" asChild>
               <Link
                 href={getBuilderHref({

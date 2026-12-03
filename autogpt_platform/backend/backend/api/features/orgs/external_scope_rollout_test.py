@@ -1,5 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI, HTTPException, Security
@@ -37,6 +37,7 @@ async def test_external_auth_acts_in_the_personal_default_team_only(
     credential_type, enabled, org, team, status, monkeypatch, mocker
 ):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", str(enabled).lower())
+    mocker.patch.object(middleware, "holds_membership", AsyncMock(return_value=True))
     default = AsyncMock(return_value=("personal", "default-team"))
     mocker.patch.object(org_rollout, "get_user_default_team", default)
     mocker.patch.object(org_db, "get_user_default_team", default)
@@ -157,7 +158,8 @@ async def test_invalid_api_key_stays_unauthorized_before_rollout(mocker):
     ) as client:
         response = await client.get("/resource", headers={"X-API-Key": "invalid-key"})
     assert response.status_code == 401
-    validation.assert_awaited_once_with("invalid-key")
+    validation.assert_awaited_once_with("invalid-key", before_verify=ANY)
+    assert callable(validation.await_args.kwargs["before_verify"])
     gate.assert_not_awaited()
 
 
@@ -210,7 +212,9 @@ async def test_v2_tenant_is_the_personal_default_team_only(
 ):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", str(enabled).lower())
     v2_membership.teammember.find_unique = AsyncMock(
-        return_value=MagicMock(status="ACTIVE", Team=MagicMock(orgId=org or "personal"))
+        return_value=MagicMock(
+            status="ACTIVE", Team=MagicMock(orgId=org or "personal", archivedAt=None)
+        )
     )
     credential = _v2_credential(org, team)
 

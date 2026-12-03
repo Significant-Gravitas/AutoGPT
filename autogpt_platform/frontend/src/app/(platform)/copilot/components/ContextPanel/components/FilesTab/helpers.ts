@@ -89,34 +89,47 @@ function triggerDownload(blob: Blob, filename: string): void {
 export async function downloadFilesAsZip(
   entries: ZipEntry[],
   deps: DownloadZipDeps = {},
-): Promise<void> {
+): Promise<string[]> {
   const save = deps.save ?? triggerDownload;
+  if (entries.length === 0) {
+    throw new Error("No files could be downloaded.");
+  }
   const zip = new JSZip();
   const used = new Set<string>();
-  let added = 0;
+  const failed: string[] = [];
   for (const entry of entries) {
-    const sourceUrl = fileDownloadUrl(entry.id);
-    const res = deps.fetchImpl
-      ? await deps.fetchImpl(sourceUrl)
-      : await fetchArtifactResource({
-          id: entry.id,
-          title: entry.name,
-          mimeType: null,
-          sourceUrl,
-          origin: "agent",
-          organizationId: entry.organizationId ?? null,
-          teamId: entry.teamId ?? null,
-        });
-    if (!res.ok) continue;
     let name = entry.name || entry.id;
+    let content: Blob;
+    try {
+      const sourceUrl = fileDownloadUrl(entry.id);
+      const res = deps.fetchImpl
+        ? await deps.fetchImpl(sourceUrl)
+        : await fetchArtifactResource({
+            id: entry.id,
+            title: entry.name,
+            mimeType: null,
+            sourceUrl,
+            origin: "agent",
+            organizationId: entry.organizationId ?? null,
+            teamId: entry.teamId ?? null,
+          });
+      if (!res.ok) {
+        failed.push(name);
+        continue;
+      }
+      content = await res.blob();
+    } catch {
+      failed.push(name);
+      continue;
+    }
     while (used.has(name)) name = `${entry.id.slice(0, 8)}-${name}`;
     used.add(name);
-    zip.file(name, await res.blob());
-    added++;
+    zip.file(name, content);
   }
-  if (added === 0) {
+  if (used.size === 0) {
     throw new Error("No files could be downloaded.");
   }
   const blob = await zip.generateAsync({ type: "blob" });
   save(blob, "workspace-files.zip");
+  return failed;
 }

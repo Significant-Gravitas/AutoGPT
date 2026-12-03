@@ -1650,6 +1650,46 @@ def test_mcp_credential_combine_same_server():
     )
 
 
+def test_mcp_credential_combine_collects_server_urls_without_pairwise_comparison():
+    """Combining many blocks on one MCP host must not compare each server URL
+    with every URL collected before it."""
+    from backend.data.model import CredentialsFieldInfo, CredentialsType
+    from backend.integrations.providers import ProviderName
+
+    comparisons = 0
+
+    class CountingURL(str):
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return str.__eq__(self, other)
+
+        __hash__ = str.__hash__
+
+    oauth2_types: frozenset[CredentialsType] = frozenset(["oauth2"])
+    url_count = 2_000
+    fields = [
+        (
+            CredentialsFieldInfo(
+                credentials_provider=frozenset([ProviderName.MCP]),
+                credentials_types=oauth2_types,
+                credentials_scopes=None,
+                discriminator="server_url",
+                discriminator_values={CountingURL(f"https://mcp.example.com/{i}")},
+            ),
+            (f"node-{i}", "credentials"),
+        )
+        for i in range(url_count)
+    ]
+
+    combined = CredentialsFieldInfo.combine(*fields)
+
+    ((info, keys),) = combined.values()
+    assert len(info.discriminator_values) == url_count
+    assert len(keys) == url_count
+    assert comparisons < url_count
+
+
 def test_mcp_credential_combine_no_discriminator_values():
     """MCP credential fields without discriminator_values should be merged
     into a single entry (backwards compat for blocks without server_url set)."""
@@ -4225,6 +4265,21 @@ def test_autopilot_codex_credentials_slot_is_not_required():
     graph = _graph_with([_node("n1", AUTOPILOT_BLOCK_ID, {"prompt": "hi"})])
 
     assert _slots(graph) == {"codex_oauth2_credentials": ({"codex"}, {"oauth2"}, False)}
+
+
+# Some saved MCP Tool steps carry `credentials_optional`; others don't.
+@pytest.mark.parametrize(
+    "metadata", [{}, {"credentials_optional": True}], ids=["unmarked", "marked"]
+)
+def test_a_run_need_not_name_an_mcp_tool_steps_credential(metadata: dict):
+    """Its server often needs none, and the step says when it does, so a run
+    form must not wait for a credential that may not exist."""
+    node = _node("n1", MCPToolBlock().id, {"server_url": "https://mcp.example/mcp"})
+    node.metadata = metadata
+
+    slots = _slots(_graph_with([node]))
+
+    assert [required for _, _, required in slots.values()] == [False]
 
 
 def test_codex_transport_node_merges_with_autopilot_codex_slot():

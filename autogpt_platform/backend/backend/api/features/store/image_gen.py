@@ -4,20 +4,22 @@ import io
 import logging
 import re
 import unicodedata
+from collections.abc import Awaitable
 from enum import Enum
+from typing import TypeGuard
 
+import httpx
 from fastapi import HTTPException
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from prisma.models import AgentGraph
 from replicate.client import Client as ReplicateClient
+from replicate.client import RetryTransport
 from replicate.exceptions import ReplicateError
 from replicate.helpers import FileOutput
 
 from backend.data.graph import GraphBaseMeta
-from backend.data.model import CredentialsMetaInput, ProviderName
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_helpers import incr_with_ttl
-from backend.integrations.credentials_store import ideogram_credentials
 from backend.monitoring.instrumentation import record_rate_limit_hit
 from backend.util.request import Requests
 from backend.util.settings import Settings
@@ -27,6 +29,23 @@ settings = Settings()
 # Per-user cap on agent thumbnails generated with the platform's provider key.
 # Documented in docs/platform/rate-limits.md: update it with any change here.
 DAILY_LIMIT = 25
+# Replicate bills this model per output megapixel; thumbnails are 1 MP.
+THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-9b"
+THUMBNAIL_TIMEOUT_SECONDS = 120
+REPLICATE_API = "https://api.replicate.com/v1"
+# The generated file is about 0.3 MB; anything near this is not a thumbnail.
+MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024
+_POLL_SECONDS = 0.5
+_RUNNING_STATUSES = ("starting", "processing")
+# GET requests (the polls) that meet one of these are sent again, after the
+# wait Retry-After names or a backoff; the thumbnail deadline bounds the total.
+_RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
+_RETRY_MAX_ATTEMPTS = 5
+# A poll that loses its connection mid-answer, and a cancel that fails, are
+# tried this many times in all; the deadline (10 s for a cancel) bounds them.
+_POLL_ATTEMPTS = 3
+_CANCEL_ATTEMPTS = 3
+_CANCEL_BACKOFF_SECONDS = 0.5
 
 
 class ImageSize(str, Enum):
@@ -48,7 +67,7 @@ async def generate_agent_image(
     if it cannot be checked.
     """
     if settings.config.use_agent_image_generation_v2:
-        if not ideogram_credentials.api_key.get_secret_value():
+        if not settings.secrets.replicate_api_key:
             return generate_local_agent_image(agent)
         await _reserve_generation(user_id)
         image = await _generate_agent_image_v2(graph=agent)
@@ -57,7 +76,10 @@ async def generate_agent_image(
             return generate_local_agent_image(agent)
         await _reserve_generation(user_id)
         image = await _generate_agent_image_v1(agent=agent)
-    return await asyncio.to_thread(_as_jpeg, image)
+    try:
+        return await asyncio.to_thread(_as_jpeg, image)
+    except Exception as exc:
+        raise RuntimeError("The generated thumbnail is not a readable image") from exc
 
 
 async def _reserve_generation(user_id: str) -> None:
@@ -237,23 +259,10 @@ def generate_local_agent_image(agent: GraphBaseMeta | AgentGraph) -> io.BytesIO:
 
 async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.BytesIO:
     """
-    Generate an image for an agent using Ideogram model.
+    Generate an image for an agent with FLUX.2 Klein on Replicate.
     Returns:
         io.BytesIO: The image bytes in the provider's original format.
     """
-    if not ideogram_credentials.api_key:
-        raise ValueError("Missing Ideogram API key")
-
-    from backend.blocks.ideogram import (
-        AspectRatio,
-        ColorPalettePreset,
-        IdeogramModelBlock,
-        IdeogramModelName,
-        MagicPromptOption,
-        StyleType,
-        UpscaleOption,
-    )
-
     name = graph.name
     description = f"{name} ({graph.description})" if graph.description else name
 
@@ -271,39 +280,153 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
         "prioritizing clear visual storytelling and thematic clarity above all else."
     )
 
-    custom_colors = [
-        "#000030",
-        "#1C0C47",
-        "#9900FF",
-        "#4285F4",
-        "#FFFFFF",
-    ]
-
-    # Run the Ideogram model block with the specified parameters
-    url = await IdeogramModelBlock().run_once(
-        IdeogramModelBlock.Input(
-            credentials=CredentialsMetaInput(
-                id=ideogram_credentials.id,
-                provider=ProviderName.IDEOGRAM,
-                title=ideogram_credentials.title,
-                type=ideogram_credentials.type,
-            ),
-            prompt=prompt,
-            ideogram_model_name=IdeogramModelName.V3,
-            aspect_ratio=AspectRatio.ASPECT_16_9,
-            magic_prompt_option=MagicPromptOption.OFF,
-            style_type=StyleType.AUTO,
-            upscale=UpscaleOption.NO_UPSCALE,
-            color_palette_name=ColorPalettePreset.NONE,
-            custom_color_palette=custom_colors,
-            seed=None,
-            negative_prompt=None,
-        ),
-        "result",
-        credentials=ideogram_credentials,
+    auth = {"Authorization": f"Bearer {settings.secrets.replicate_api_key}"}
+    # Plain HTTP, not the replicate SDK: for official models Replicate answers
+    # with "version": null, which replicate 1.x can't parse.
+    transport = RetryTransport(
+        _thumbnail_transport(),
+        max_attempts=_RETRY_MAX_ATTEMPTS,
+        backoff_factor=0.5,
+        retry_status_codes=_RETRY_STATUS_CODES,
     )
-    response = await Requests().get(url)
-    return io.BytesIO(response.content)
+    async with httpx.AsyncClient(transport=transport, timeout=30) as http:
+        prediction: dict | None = None
+        try:
+            async with _thumbnail_deadline():
+                # A timeout while this call is still in flight leaves a
+                # prediction we never learn the id of, so it can't be cancelled.
+                # That costs one thumbnail (about $0.015) at most; we accept it.
+                prediction = await _replicate_json(
+                    http.post(
+                        f"{REPLICATE_API}/models/{THUMBNAIL_MODEL}/predictions",
+                        headers=auth,
+                        json={
+                            "input": {
+                                "prompt": prompt,
+                                "aspect_ratio": "16:9",
+                                "output_megapixels": "1",
+                                "output_format": "jpg",
+                                "output_quality": 90,
+                            }
+                        },
+                    )
+                )
+                while prediction.get("status") in _RUNNING_STATUSES:
+                    await asyncio.sleep(_POLL_SECONDS)
+                    prediction = await _poll(http, prediction["id"], auth)
+                if prediction.get("status") != "succeeded":
+                    raise RuntimeError(
+                        f"{THUMBNAIL_MODEL} prediction {prediction.get('status')}: "
+                        f"{prediction.get('error')}"
+                    )
+                output = prediction.get("output")
+                if isinstance(output, list) and output:
+                    output = output[0]
+                if not _is_https_url(output):
+                    raise RuntimeError(
+                        f"Unexpected output from {THUMBNAIL_MODEL}: {output!r}"
+                    )
+                return io.BytesIO(await _download(output))
+        finally:
+            if prediction is not None and prediction.get("status") in _RUNNING_STATUSES:
+                await _cancel_prediction(http, prediction["id"], auth)
+
+
+async def _poll(
+    http: httpx.AsyncClient, prediction_id: str, auth: dict[str, str]
+) -> dict:
+    for attempt in range(1, _POLL_ATTEMPTS + 1):
+        try:
+            return await _replicate_json(
+                http.get(f"{REPLICATE_API}/predictions/{prediction_id}", headers=auth)
+            )
+        except (httpx.ReadError, httpx.RemoteProtocolError):
+            if attempt == _POLL_ATTEMPTS:
+                raise
+            await asyncio.sleep(_POLL_SECONDS)
+    raise AssertionError("unreachable")
+
+
+async def _download(url: str) -> bytes:
+    """Fetch the file from Replicate's storage provider; Requests checks the
+    address. A failure is ours, not the caller's, so it is not a ValueError."""
+    try:
+        # The picture is already paid for, so a throttled download is retried.
+        response = await Requests(
+            max_response_bytes=MAX_THUMBNAIL_BYTES, retry_max_attempts=3
+        ).get(url)
+    except Exception as exc:
+        raise RuntimeError(f"Could not download the {THUMBNAIL_MODEL} output") from exc
+    return response.content
+
+
+async def _replicate_json(request: Awaitable[httpx.Response]) -> dict:
+    response = await request
+    response.raise_for_status()
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise RuntimeError(f"Replicate sent no JSON ({response.status_code})") from exc
+    if not isinstance(body, dict):
+        raise RuntimeError(f"Unexpected answer from Replicate: {body!r}")
+    return body
+
+
+def _is_https_url(output: object) -> TypeGuard[str]:
+    if not isinstance(output, str):
+        return False
+    try:
+        return httpx.URL(output).scheme == "https"
+    except httpx.InvalidURL:
+        return False
+
+
+def _thumbnail_transport() -> httpx.AsyncHTTPTransport:
+    # Retries a failed connect; RetryTransport above it retries the answers.
+    return httpx.AsyncHTTPTransport(retries=2)
+
+
+def _thumbnail_deadline() -> asyncio.Timeout:
+    return asyncio.timeout(THUMBNAIL_TIMEOUT_SECONDS)
+
+
+async def _cancel_prediction(
+    http: httpx.AsyncClient, prediction_id: str, auth: dict[str, str]
+) -> None:
+    """Stop a prediction nobody waits for any more, so it is not billed.
+
+    A cancel is safe to repeat, so a throttled, failing or unreachable one is
+    sent again; the shared transport retries only GETs, not this POST."""
+    url = f"{REPLICATE_API}/predictions/{prediction_id}/cancel"
+    try:
+        async with asyncio.timeout(10):
+            for attempt in range(1, _CANCEL_ATTEMPTS + 1):
+                try:
+                    response = await http.post(url, headers=auth)
+                except httpx.TransportError:
+                    if attempt == _CANCEL_ATTEMPTS:
+                        raise
+                    await asyncio.sleep(_CANCEL_BACKOFF_SECONDS * attempt)
+                    continue
+                if (
+                    response.status_code in _RETRY_STATUS_CODES
+                    and attempt < _CANCEL_ATTEMPTS
+                ):
+                    await asyncio.sleep(_retry_after(response, attempt))
+                    continue
+                response.raise_for_status()
+                return
+    except Exception:
+        logger.warning(
+            "Could not cancel thumbnail prediction %s", prediction_id, exc_info=True
+        )
+
+
+def _retry_after(response: httpx.Response, attempt: int) -> float:
+    retry_after = response.headers.get("Retry-After", "").strip()
+    if retry_after.isdigit():
+        return float(retry_after)
+    return _CANCEL_BACKOFF_SECONDS * attempt
 
 
 async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.BytesIO:
@@ -317,9 +440,6 @@ async def _generate_agent_image_v1(agent: GraphBaseMeta | AgentGraph) -> io.Byte
         io.BytesIO: The generated image as bytes
     """
     try:
-        if not settings.secrets.replicate_api_key:
-            raise ValueError("Missing Replicate API key in settings")
-
         # Construct prompt from agent details
         prompt = (
             "Create a visually engaging app store thumbnail for the AI agent "

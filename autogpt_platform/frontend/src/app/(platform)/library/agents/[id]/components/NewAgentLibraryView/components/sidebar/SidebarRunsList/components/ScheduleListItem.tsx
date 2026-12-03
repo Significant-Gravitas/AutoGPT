@@ -50,6 +50,7 @@ export function ScheduleListItem({
           onRunCreated={onRunCreated}
         />
       }
+      testID={`library-schedule-item-${schedule.id}`}
     />
   );
 }

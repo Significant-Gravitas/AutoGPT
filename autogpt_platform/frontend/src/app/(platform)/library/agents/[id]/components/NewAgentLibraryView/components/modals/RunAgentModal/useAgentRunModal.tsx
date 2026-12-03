@@ -26,7 +26,12 @@ import {
   useState,
 } from "react";
 import { getVisibleFields } from "../AgentInputsReadOnly/helpers";
-import { withCalendarDates } from "../RunAgentInputs/helpers";
+import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  readFormValues,
+  withCalendarDates,
+} from "../RunAgentInputs/helpers";
 import { showExecutionErrorToast } from "./errorHelpers";
 import { getLibraryAgentScopeRequest } from "./helpers";
 import {
@@ -49,6 +54,11 @@ interface UseAgentRunModalCallbacks {
   initialInputValues?: Record<string, any>;
   initialTriggerConfigValues?: Record<string, any>;
   initialInputCredentials?: Record<string, any>;
+  /** The host opens and closes the form itself. */
+  controlled?: { isOpen: boolean; set: (open: boolean) => void };
+  /** The form repeats a run: an optional credential it starts without is one
+   *  the run went without, so nothing fills it. */
+  keepsSkippedCredentials?: boolean;
 }
 
 export function useAgentRunModal(
@@ -57,7 +67,13 @@ export function useAgentRunModal(
 ) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpenHere, setIsOpenHere] = useState(false);
+  const controlled = callbacks?.controlled;
+  const isOpen = controlled ? controlled.isOpen : isOpenHere;
+  function setIsOpen(open: boolean) {
+    if (controlled) controlled.set(open);
+    else setIsOpenHere(open);
+  }
   const [inputValues, setInputValues] = useState<Record<string, any>>(() =>
     withCalendarDates(agent.input_schema, callbacks?.initialInputValues),
   );
@@ -87,7 +103,18 @@ export function useAgentRunModal(
   // The keys the form started fields on while the steps' keys were unknown
   const provisionalCreds = useRef<Record<string, string>>({});
   // The fields the user set, to a key or to none: the form leaves them alone
-  const [userFields, setUserFields] = useState<string[]>([]);
+  const [userFields, setUserFields] = useState<string[]>(getSkippedFields);
+
+  // The optional credential fields a repeated run went without
+  function getSkippedFields() {
+    if (!callbacks?.keepsSkippedCredentials) return [];
+    const schema = agent.credentials_input_schema;
+    const required = (schema?.required as string[] | undefined) ?? [];
+    return Object.keys(schema?.properties ?? {}).filter(
+      (key) =>
+        !required.includes(key) && !callbacks.initialInputCredentials?.[key],
+    );
+  }
 
   // Determine the default run type based on agent capabilities
   const defaultRunType: RunVariant = agent.trigger_setup_info
@@ -103,7 +130,7 @@ export function useAgentRunModal(
     );
     setInputCredentials(callbacks?.initialInputCredentials || {});
     provisionalCreds.current = {};
-    setUserFields([]);
+    setUserFields(getSkippedFields());
     setTriggerConfigValues(
       withCalendarDates(
         agent.trigger_setup_info?.config_schema,
@@ -347,7 +374,12 @@ export function useAgentRunModal(
       values: Record<string, any>,
     ) => {
       const required = (schema?.required as string[]) || [];
-      return required.filter((field) => !isFilled(values[field]));
+      // A number's text that reads as no number, such as 1e309, is missing
+      // too: it would be sent as the field's default, or not at all.
+      const noNumber = emptyRequiredNumbers(schema, values);
+      return required.filter(
+        (field) => !isFilled(values[field]) || noNumber.includes(field),
+      );
     };
 
     const missing = [
@@ -395,11 +427,7 @@ export function useAgentRunModal(
         : [],
     );
 
-    toast({
-      title: "⚠️ Missing required inputs",
-      description: `Please provide: ${allMissingFields.map((k) => `"${k}"`).join(", ")}`,
-      variant: "destructive",
-    });
+    toast(missingInputsToast(allMissingFields));
   }, [
     missingInputs,
     toast,
@@ -414,6 +442,7 @@ export function useAgentRunModal(
       notifyMissingRequirements();
       return;
     }
+    const inputs = readFormValues(agentInputSchema, inputValues);
 
     if (
       defaultRunType === "automatic-trigger" ||
@@ -434,8 +463,11 @@ export function useAgentRunModal(
           description: presetDescription || `Trigger for ${agent.name}`,
           graph_id: agent.graph_id,
           graph_version: agent.graph_version,
-          trigger_config: triggerConfigValues,
-          constant_inputs: inputValues,
+          trigger_config: readFormValues(
+            triggerConfigSchema,
+            triggerConfigValues,
+          ),
+          constant_inputs: inputs,
           agent_credentials: inputCredentials,
         },
       });
@@ -448,7 +480,7 @@ export function useAgentRunModal(
         graphId: agent.graph_id,
         graphVersion: agent.graph_version,
         data: {
-          inputs: inputValues,
+          inputs,
           credentials_inputs: validCredentials,
           source: "library",
         },
@@ -457,7 +489,9 @@ export function useAgentRunModal(
   }, [
     allRequiredInputsAreSet,
     defaultRunType,
+    agentInputSchema,
     inputValues,
+    triggerConfigSchema,
     triggerConfigValues,
     inputCredentials,
     agent,
@@ -474,13 +508,13 @@ export function useAgentRunModal(
       graphId: agent.graph_id,
       graphVersion: agent.graph_version,
       data: {
-        inputs: inputValues,
+        inputs: readFormValues(agentInputSchema, inputValues),
         credentials_inputs: {},
         source: "library",
         dry_run: true,
       },
     });
-  }, [agent, inputValues, executeGraphMutation]);
+  }, [agent, agentInputSchema, inputValues, executeGraphMutation]);
 
   const hasInputFields = useMemo(() => {
     return (
@@ -502,6 +536,7 @@ export function useAgentRunModal(
     handleCredentialChange,
     handleCredentialAutoSelect,
     clearedFields,
+    scheduleInputs: readFormValues(agentInputSchema, inputValues),
     scheduleCredentials: getScheduleCredentials({
       properties: credentialProperties,
       requiredFields: requiredCredentialFields,

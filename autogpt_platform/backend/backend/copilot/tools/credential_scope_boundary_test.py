@@ -43,6 +43,7 @@ def storage(mocker: pytest_mock.MockFixture):
     # The real grant checks, with the expert's live tenancy granted: the
     # snapshot reads the credentials of the expert's own organization.
     expert_data = SimpleNamespace(
+        seeded_expert_credential_ids=grants.seeded_expert_credential_ids,
         resolve_private_expert_tenancy=AsyncMock(
             return_value=(EXPERT_ORG_ID, "expert-team")
         ),

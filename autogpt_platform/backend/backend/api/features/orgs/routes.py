@@ -8,7 +8,7 @@ from typing import IO, Annotated
 
 from autogpt_libs.auth import get_user_id, requires_org_permission, requires_user
 from autogpt_libs.auth.models import RequestContext
-from autogpt_libs.auth.permissions import OrgAction
+from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, Depends, HTTPException, Query, Security, UploadFile
 from fastapi.responses import StreamingResponse
 
@@ -373,9 +373,15 @@ async def update_member(
     ],
 ) -> OrgMemberResponse:
     await require_org_collaboration(ctx.user_id)
+    _verify_org_path(ctx, org_id)
+    if request.is_billing_manager is not None and not check_org_permission(
+        ctx, OrgAction.MANAGE_BILLING
+    ):
+        raise HTTPException(
+            403, detail=f"Missing org permission: {OrgAction.MANAGE_BILLING.value}"
+        )
     if uid == ctx.user_id:
         raise HTTPException(400, detail="You cannot change your own organization role")
-    _verify_org_path(ctx, org_id)
     return await org_db.update_org_member(
         org_id=org_id,
         user_id=uid,

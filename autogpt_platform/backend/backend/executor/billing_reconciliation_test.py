@@ -702,7 +702,7 @@ async def test_charge_node_usage_leaves_the_baseline_alone_when_refused(
 
 TOKENS_MODEL = "claude-haiku-4-5-20251001"
 # OpenRouter models bill the provider's reported cost (COST_USD).
-COST_USD_MODEL = "x-ai/grok-4"
+COST_USD_MODEL = "moonshotai/kimi-k3"
 COST_USD_MODEL_WITHOUT_A_RATE = "z-ai/glm-5"
 ESTIMATED_INPUT = 1_000_000
 

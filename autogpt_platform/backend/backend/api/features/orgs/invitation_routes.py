@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from autogpt_libs.auth import get_user_id, requires_org_permission, requires_user
 from autogpt_libs.auth.models import RequestContext
-from autogpt_libs.auth.permissions import OrgAction
+from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Query, Security
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
@@ -47,6 +47,10 @@ PERSONAL_ORG_INVITE_REFUSED = (
 PERSONAL_ORG_JOIN_REFUSED = (
     "This invitation is to a personal organization, which has a single "
     "member. Ask the sender to invite you to a team organization."
+)
+BILLING_INVITE_LAPSED = (
+    "The sender of this invitation can no longer make you a billing manager. "
+    "Ask an owner to invite you again."
 )
 
 
@@ -123,6 +127,12 @@ async def create_invitation(
     ],
 ) -> InvitationCreateResponse:
     _verify_org_path(ctx, org_id)
+    if request.is_billing_manager and not check_org_permission(
+        ctx, OrgAction.MANAGE_BILLING
+    ):
+        raise HTTPException(
+            403, detail=f"Missing org permission: {OrgAction.MANAGE_BILLING.value}"
+        )
     await require_org_collaboration(ctx.user_id)
     await check_invitation_rate(org_id)
     return await _create_invitation_locked(org_id, request, ctx.user_id)
@@ -430,6 +440,10 @@ async def accept_invitation(
         # transaction's isolation.
         await check_membership_count(tx, user_id, joining_org_id=invitation.orgId)
         await lock_org_membership(tx, invitation.orgId, user_id)
+        if invitation.isBillingManager:
+            await lock_org_membership(tx, invitation.orgId, invitation.invitedByUserId)
+            if not await _inviter_may_grant_billing(invitation, client=tx):
+                raise HTTPException(409, detail=BILLING_INVITE_LAPSED)
         org = await tx.organization.find_first(
             where={"id": invitation.orgId, "deletedAt": None}
         )
@@ -575,6 +589,20 @@ async def accept_invitation(
     if already_member:
         raise HTTPException(409, detail="This user is already a member")
     return {"orgId": invitation.orgId, "message": "Invitation accepted"}
+
+
+async def _inviter_may_grant_billing(
+    invitation: OrgInvitation, *, client: Prisma | None = None
+) -> bool:
+    """Whether the invitation's sender holds MANAGE_BILLING in its org right now."""
+    inviter = await (client or prisma).orgmember.find_first(
+        where={
+            "orgId": invitation.orgId,
+            "userId": invitation.invitedByUserId,
+            "status": "ACTIVE",
+        }
+    )
+    return inviter is not None and (inviter.isOwner or inviter.isBillingManager)
 
 
 @router.post(

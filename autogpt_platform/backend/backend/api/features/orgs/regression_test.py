@@ -1069,6 +1069,8 @@ class TestRegressionLibraryAgents:
         mock_original.settings.sensitive_action_safe_mode = False
         candidate = _make_library_agent_row()
         candidate.agentGraphVersion = GRAPH_VERSION
+        candidate.organizationId = None
+        candidate.teamId = None
         self.mock_library_actions.find_unique = AsyncMock(
             side_effect=[candidate, candidate]
         )
@@ -1085,7 +1087,7 @@ class TestRegressionLibraryAgents:
 
         with (
             patch(
-                "backend.api.features.library.db.get_library_agent",
+                "backend.api.features.library.db.graph_db.get_graph",
                 new_callable=AsyncMock,
                 return_value=mock_original,
             ),
@@ -1112,7 +1114,13 @@ class TestRegressionLibraryAgents:
         # fork_graph must be called with the caller's user_id. With no active
         # org/team passed to fork_library_agent, both tenancy kwargs are None.
         mock_fork.assert_called_once_with(
-            GRAPH_ID, GRAPH_VERSION, USER_ID, organization_id=None, team_id=None
+            GRAPH_ID,
+            GRAPH_VERSION,
+            USER_ID,
+            organization_id=None,
+            team_id=None,
+            source_organization_id=None,
+            source_team_id=None,
         )
         # create_library_agent must use the caller's user_id
         assert mock_create_lib.call_args.args[1] == USER_ID
@@ -1281,6 +1289,8 @@ class TestRegressionStore:
 
         mock_submission = MagicMock()
         mock_submission.StoreListing = mock_listing_obj
+        mock_submission.organizationId = None
+        mock_submission.teamId = None
         mock_submission.id = STORE_LISTING_VERSION_ID
         mock_submission.name = "Test"
         mock_submission.version = 1
@@ -1317,7 +1327,11 @@ class TestRegressionStore:
         )
 
         # The initial graph lookup must include userId
-        self.mock_agent_graph_actions.find_first.assert_called_once()
+        assert self.mock_agent_graph_actions.find_first.call_count == 2
+        assert all(
+            call.kwargs["where"]["userId"] == USER_ID
+            for call in self.mock_agent_graph_actions.find_first.call_args_list
+        )
         graph_where = self.mock_agent_graph_actions.find_first.call_args.kwargs.get(
             "where",
             self.mock_agent_graph_actions.find_first.call_args[1].get("where"),
@@ -1913,13 +1927,6 @@ class TestPR11RealtimeTenancy:
             )
             assert result is None
 
-    @pytest.mark.asyncio
-    async def test_session_ids_are_globally_unique(self):
-        """Document assumption: ChatSession IDs are UUIDs, no re-keying
-        needed."""
-        # Verified by schema inspection: ChatSession.id uses @default(uuid())
-        assert True
-
 
 class TestPR14APIKeyTenancy:
     """PR14: API keys scoped to org context."""
@@ -2188,6 +2195,8 @@ class TestPR15MarketplaceOrg:
         mock_submission.StoreListing.id = "listing-1"
         mock_submission.StoreListing.owningUserId = USER_ID
         mock_submission.StoreListing.owningOrgId = "org-1"
+        mock_submission.organizationId = "org-1"
+        mock_submission.teamId = None
         mock_submission.StoreListing.slug = SLUG
         mock_submission.id = STORE_LISTING_VERSION_ID
         mock_submission.name = "Test"

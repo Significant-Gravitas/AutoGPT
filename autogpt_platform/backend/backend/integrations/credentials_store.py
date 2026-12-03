@@ -874,6 +874,18 @@ class CredentialsSnapshot:
             self._loaded = asyncio.ensure_future(self._by_id())
         return (await asyncio.shield(self._loaded)).get(credentials_id)
 
+    @property
+    def failed(self) -> bool:
+        """Whether a lookup loaded the credentials and the load raised: the
+        store, or the call to it, couldn't be read."""
+        loaded = self._loaded
+        return (
+            loaded is not None
+            and loaded.done()
+            and not loaded.cancelled()
+            and loaded.exception() is not None
+        )
+
     async def _by_id(self) -> dict[str, Credentials]:
         by_id: dict[str, Credentials] = {}
         for credentials in await self._load():

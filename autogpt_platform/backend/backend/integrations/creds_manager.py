@@ -1,11 +1,11 @@
 import logging
 import os
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from copy import copy
 from datetime import datetime
 from functools import partial
+from time import time
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from autogpt_libs.utils.synchronize import AsyncRedisKeyedMutex
@@ -306,7 +306,7 @@ class IntegrationCredentialsManager:
 
     async def refresh_idle_credentials(self) -> None:
         """Maintain unused refresh grants after 14 days of access-token expiry."""
-        refresh_before = int(time.time()) - 14 * 24 * 60 * 60
+        refresh_before = int(time()) - 14 * 24 * 60 * 60
         candidates = await self.store.db_manager.get_near_expiry_oauth_credentials(
             refresh_before
         )

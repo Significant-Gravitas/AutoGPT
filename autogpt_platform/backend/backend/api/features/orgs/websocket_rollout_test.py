@@ -218,6 +218,7 @@ async def test_router_reports_rollout_rejection_and_still_accepts_heartbeat(mock
     assert response["method"] == WSMethod.ERROR.value
     assert response["success"] is False
     assert response["error"] == "Subscription not available for this account"
+    assert response["retryable"] is False
     websocket.send_json.assert_awaited_once_with(
         {
             "method": WSMethod.HEARTBEAT.value,

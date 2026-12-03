@@ -35,7 +35,12 @@ from backend.data.notifications import (
 )
 from backend.notifications.renderer import EmailUrls, RenderedEmail, build_urls, render
 from backend.util.exceptions import MissingConfigError
-from backend.util.settings import AppEnvironment, BehaveAs, Settings
+from backend.util.settings import (
+    POSTMARK_DEFAULT_API_URL,
+    AppEnvironment,
+    BehaveAs,
+    Settings,
+)
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -63,17 +68,23 @@ class EmailSender:
         self._http_client: httpx.AsyncClient | None = None
         self.server_token = settings.secrets.postmark_server_api_token
         if self.server_token:
+            api_url = _postmark_api_url()
             self.postmark = TypedPostmarkClient(
                 server_token=self.server_token,
                 # postmarker defaults to no timeout, which hands `requests` an
                 # unbounded wait. Every send occupies a thread-pool worker, so a
                 # hung Postmark call would otherwise exhaust the pool.
                 timeout=POSTMARK_TIMEOUT_SECONDS,
+                root_api_url=api_url,
             )
             self.postmark_lookups = TypedPostmarkClient(
                 server_token=settings.secrets.postmark_server_api_token,
                 timeout=SUPPRESSION_LOOKUP_TIMEOUT_SECONDS,
+                root_api_url=api_url,
             )
+            # A redirect would carry the server token to wherever it points.
+            for client in (self.postmark, self.postmark_lookups):
+                client.session.max_redirects = 0
         elif _is_hosted_production():
             raise MissingConfigError(
                 "POSTMARK_SERVER_API_TOKEN is not set. Production (APP_ENV=prod, "
@@ -282,6 +293,24 @@ def _is_hosted_production() -> bool:
         settings.config.app_env == AppEnvironment.PRODUCTION
         and settings.config.behave_as == BehaveAs.CLOUD
     )
+
+
+def _postmark_api_url() -> str:
+    """Where both Postmark clients send. Hosted production sends only to
+    Postmark itself: any other root, https or not, would be handed the server
+    token and every reset and verification link, so the notification service
+    refuses to start. Other installs may name a relay or a fake."""
+    api_url = settings.config.postmark_api_url
+    if api_url == POSTMARK_DEFAULT_API_URL:
+        return api_url
+    if _is_hosted_production():
+        raise MissingConfigError(
+            f"POSTMARK_API_URL must be Postmark's own API ({POSTMARK_DEFAULT_API_URL})"
+            " in production (APP_ENV=prod, BEHAVE_AS=cloud): any other root would"
+            " be sent the server token and every auth email. Unset it."
+        )
+    logger.warning(f"Postmark API requests go to {api_url}, not Postmark")
+    return api_url
 
 
 def _suppress_preview_email(user_email: str) -> bool:

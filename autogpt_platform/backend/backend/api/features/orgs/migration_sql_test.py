@@ -2,9 +2,20 @@ import re
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from backend.data.db import prisma
 from backend.data.org_migration import ensure_personal_org
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def server():
+    await prisma.connect()
+    try:
+        yield None
+    finally:
+        await prisma.disconnect()
+
 
 _SEARCH_PATH_FUNCTIONS = {
     "sync_library_agent_scope_key",

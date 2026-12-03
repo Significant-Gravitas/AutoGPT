@@ -24,6 +24,7 @@ does not re-verify org membership.
 
 import asyncio
 import logging
+import os
 from collections.abc import Collection
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar, copy_context
@@ -41,13 +42,15 @@ from autogpt_libs.auth.permissions import (
 from prisma import Prisma
 from prisma.models import OrgMember, TeamMember
 
-from backend.data.db import CONN_LIMIT, DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
+from backend.data.db import DATABASE_URL, HTTP_TIMEOUT, add_param, prisma
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.retry import conn_retry
 
 logger = logging.getLogger(__name__)
 LIVE_ACTION_TRANSACTION_TIMEOUT = timedelta(minutes=31)
-LIVE_REQUEST_TRANSACTION_LIMIT = max(1, min(2, int(CONN_LIMIT or 5) - 1))
+LIVE_REQUEST_TRANSACTION_LIMIT = max(
+    1, min(2, int(os.getenv("DB_CONNECTION_LIMIT") or 5) - 1)
+)
 LIVE_TRANSACTION_LEASE_CLASS_LIMIT = 3
 LIVE_TRANSACTION_LEASE_POOL_LIMIT = LIVE_TRANSACTION_LEASE_CLASS_LIMIT * 3 + 3
 LIVE_LEASE_ACQUISITION_TIMEOUT_SECONDS = 5.0

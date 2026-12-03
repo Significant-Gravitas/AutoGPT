@@ -1,4 +1,6 @@
+import asyncio
 import io
+import json
 from collections import Counter
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
@@ -7,12 +9,13 @@ import httpx
 import pytest
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
+from replicate.helpers import FileOutput
 
 from backend.api.features.library import db as library_db
 from backend.api.features.store import image_gen, local_media, media, routes
-from backend.blocks.ideogram import TEST_CREDENTIALS, IdeogramModelBlock
 from backend.data.graph import GraphBaseMeta
+from backend.util.request import ResponseTooLargeError
 from backend.util.settings import Settings
 
 
@@ -59,7 +62,7 @@ def generated_media_io(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(settings.config, "platform_base_url", "")
     monkeypatch.setattr(image_gen, "settings", settings)
-    monkeypatch.setattr(image_gen, "ideogram_credentials", TEST_CREDENTIALS)
+    monkeypatch.setattr(settings.secrets, "replicate_api_key", "test-key")
     monkeypatch.setattr(media, "Settings", lambda: settings)
     monkeypatch.setattr(local_media, "Settings", lambda: settings)
 
@@ -112,17 +115,120 @@ def graph_and_library_update(monkeypatch):
     return graph, update
 
 
+def deadlines_that_never_pass_alone(monkeypatch) -> list[asyncio.Timeout]:
+    """Thumbnail deadlines with no real-time limit; a test passes one by hand."""
+    deadlines = []
+
+    def deadline():
+        deadlines.append(asyncio.timeout(None))
+        return deadlines[-1]
+
+    monkeypatch.setattr(image_gen, "_thumbnail_deadline", deadline)
+    return deadlines
+
+
+def pass_deadline(deadlines: list[asyncio.Timeout]) -> None:
+    deadlines[-1].reschedule(asyncio.get_running_loop().time())
+
+
+PICTURE_URL = "https://outputs.example-storage.com/p1/out.png"
+
+
+class FakeReplicate:
+    """Replicate's HTTP API as it answers for official models: no version."""
+
+    def __init__(self, picture=b"", status="succeeded", output=(PICTURE_URL,)):
+        self.picture = picture
+        self.status = status
+        self.output = list(output) if isinstance(output, tuple) else output
+        self.stuck = False
+        self.cancel_fails = False
+        self.create_body: bytes | None = None
+        self.create_status = 201
+        self.poll_drops = 0
+        self.cancel_errors: list[int] = []
+        self.poll_errors: list[int] = []
+        self.always_unavailable = False
+        self.failed_polls = 0
+        self.download_error: Exception | None = None
+        self.creates: list[tuple[str, dict]] = []
+        self.cancels = 0
+        self.downloads: list[str] = []
+        self.polls = 0
+        self.deadlines: list[asyncio.Timeout] = []
+        self.transport = httpx.MockTransport(self.answer)
+        self.transport.aclose = AsyncMock()
+
+    def prediction(self, status, **fields):
+        return {"id": "p1", "version": None, "status": status, "error": None, **fields}
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        assert request.url.host == "api.replicate.com"
+        assert request.headers["Authorization"] == "Bearer test-key"
+        if path.startswith("/v1/models/") and path.endswith("/predictions"):
+            model = path.removeprefix("/v1/models/").removesuffix("/predictions")
+            self.creates.append((model, json.loads(request.content)["input"]))
+            if self.create_body is not None:
+                return httpx.Response(201, content=self.create_body)
+            if self.create_status != 201:
+                return httpx.Response(self.create_status, headers={"Retry-After": "0"})
+            return httpx.Response(201, json=self.prediction("starting"))
+        if path == "/v1/predictions/p1":
+            if self.always_unavailable or self.poll_errors:
+                self.failed_polls += 1
+                status = 503 if self.always_unavailable else self.poll_errors.pop(0)
+                return httpx.Response(status, headers={"Retry-After": "0"})
+            if self.poll_drops:
+                self.poll_drops -= 1
+                raise httpx.RemoteProtocolError("Server disconnected")
+            self.polls += 1
+            if self.stuck and self.polls == 3:
+                pass_deadline(self.deadlines)
+            if self.stuck or self.polls < 2:
+                return httpx.Response(200, json=self.prediction("processing"))
+            error = "out of memory" if self.status == "failed" else None
+            prediction = self.prediction(self.status, output=self.output, error=error)
+            return httpx.Response(200, json=prediction)
+        if path == "/v1/predictions/p1/cancel":
+            self.cancels += 1
+            if self.cancel_fails:
+                raise httpx.ConnectError("Replicate is down")
+            if self.cancel_errors:
+                status = self.cancel_errors.pop(0)
+                return httpx.Response(status, headers={"Retry-After": "0"})
+            return httpx.Response(200, json=self.prediction("canceled"))
+        return httpx.Response(404)
+
+    async def download(self, url: str) -> httpx.Response:
+        self.downloads.append(url)
+        if self.download_error:
+            raise self.download_error
+        return httpx.Response(200, content=self.picture)
+
+
+def use_fake_replicate(monkeypatch, *args, **kwargs) -> FakeReplicate:
+    fake = FakeReplicate(*args, **kwargs)
+    fake.deadlines = deadlines_that_never_pass_alone(monkeypatch)
+    monkeypatch.setattr(image_gen, "_thumbnail_transport", lambda: fake.transport)
+    monkeypatch.setattr(image_gen, "_POLL_SECONDS", 0)
+    monkeypatch.setattr(image_gen, "_CANCEL_BACKOFF_SECONDS", 0)
+    requests = Mock(get=AsyncMock(side_effect=fake.download))
+    fake.requests_class = Mock(return_value=requests)
+    monkeypatch.setattr(image_gen, "Requests", fake.requests_class)
+    return fake
+
+
 @pytest.fixture
-def ideogram_response(monkeypatch, provider_format, mode):
+def klein_response(monkeypatch, provider_format, mode):
     source = io.BytesIO()
     color = (255, 0, 0, 0) if mode == "RGBA" else "red"
     Image.new(mode, (16, 12), color).save(source, format=provider_format)
     source_bytes = source.getvalue()
-    generate = AsyncMock(return_value="https://ideogram.example/generated.png")
-    monkeypatch.setattr(IdeogramModelBlock, "run_once", generate)
-    download = AsyncMock(return_value=httpx.Response(200, content=source_bytes))
-    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=Mock(get=download)))
-    return source_bytes, generate, download
+    fake = use_fake_replicate(monkeypatch, source_bytes)
+    v1_client = Mock()
+    monkeypatch.setattr(image_gen, "ReplicateClient", Mock(return_value=v1_client))
+    return source_bytes, fake, v1_client
 
 
 @pytest.mark.parametrize("caller", ["marketplace", "library"])
@@ -133,7 +239,7 @@ def ideogram_response(monkeypatch, provider_format, mode):
 async def test_generated_thumbnail_upload_and_reuse(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     caller,
     bucket,
     provider_format,
@@ -142,7 +248,7 @@ async def test_generated_thumbnail_upload_and_reuse(
     settings, objects, scanner = generated_media_io
     settings.config.media_gcs_bucket_name = bucket
     graph, update = graph_and_library_update
-    source_bytes, generate, download = ideogram_response
+    source_bytes, fake, _ = klein_response
     expected_path = "users/test-user/images/agent_graph-1.jpeg"
     expected_url = (
         f"https://storage.googleapis.com/{bucket}/{expected_path}"
@@ -173,8 +279,18 @@ async def test_generated_thumbnail_upload_and_reuse(
                 data={"imageUrl": expected_url},
             )
 
-    generate.assert_awaited_once()
-    download.assert_awaited_once()
+    [(model, model_input)] = fake.creates
+    assert model == "black-forest-labs/flux-2-klein-9b"
+    assert fake.cancels == 0
+    assert fake.downloads == [PICTURE_URL]
+    fake.requests_class.assert_called_once_with(
+        max_response_bytes=10 * 1024 * 1024, retry_max_attempts=3
+    )
+    fake.transport.aclose.assert_awaited_once()
+    assert model_input["aspect_ratio"] == "16:9"
+    assert model_input["output_megapixels"] == "1"
+    assert model_input["output_format"] == "jpg"
+    assert f'"{graph.name}"' in model_input["prompt"]
     if bucket:
         uploaded, content_type = objects[expected_path]
         assert content_type == "image/jpeg"
@@ -198,15 +314,9 @@ async def test_invalid_generated_image_is_not_uploaded(
 ):
     _, objects, scanner = generated_media_io
     graph, _ = graph_and_library_update
-    monkeypatch.setattr(
-        IdeogramModelBlock,
-        "run_once",
-        AsyncMock(return_value="https://ideogram.example/image.png"),
-    )
-    download = AsyncMock(return_value=httpx.Response(200, content=payload))
-    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=Mock(get=download)))
+    use_fake_replicate(monkeypatch, payload)
 
-    with pytest.raises(UnidentifiedImageError):
+    with pytest.raises(RuntimeError):
         await routes.generate_image(
             graph.id, user_id="test-user", ctx=_ctx("test-user")
         )
@@ -238,7 +348,7 @@ async def test_flux_still_requests_and_preserves_jpeg(
 async def test_generate_image_regenerates_when_the_existence_check_fails(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     monkeypatch,
     provider_format,
     mode,
@@ -246,7 +356,7 @@ async def test_generate_image_regenerates_when_the_existence_check_fails(
     settings, _, _ = generated_media_io
     settings.config.media_gcs_bucket_name = "test-bucket"
     graph, _ = graph_and_library_update
-    _, generate, _ = ideogram_response
+    _, fake, _ = klein_response
     monkeypatch.setattr(
         media, "check_media_exists", AsyncMock(side_effect=RuntimeError("GCS is down"))
     )
@@ -255,16 +365,16 @@ async def test_generate_image_regenerates_when_the_existence_check_fails(
         graph.id, user_id="test-user", ctx=_ctx("test-user")
     )
 
-    generate.assert_awaited_once()
+    assert len(fake.creates) == 1
     assert result.image_url.endswith("users/test-user/images/agent_graph-1.jpeg")
 
 
-@pytest.mark.parametrize("use_v2", [True, False], ids=["ideogram", "replicate"])
+@pytest.mark.parametrize("use_v2", [True, False], ids=["klein", "flux-1.1-pro"])
 @pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
 async def test_generated_images_stop_at_each_users_daily_limit(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     monkeypatch,
     provider_format,
     mode,
@@ -273,14 +383,14 @@ async def test_generated_images_stop_at_each_users_daily_limit(
     settings, _, _ = generated_media_io
     settings.config.use_agent_image_generation_v2 = use_v2
     _, update = graph_and_library_update
-    _, ideogram, _ = ideogram_response
-    replicate = Mock(return_value="https://replicate.example/image.png")
-    monkeypatch.setattr(image_gen.settings.secrets, "replicate_api_key", "test-key")
-    monkeypatch.setattr(
-        image_gen, "ReplicateClient", Mock(return_value=Mock(run=replicate))
-    )
-    generate = ideogram if use_v2 else replicate
+    source_bytes, fake, client = klein_response
+    client.run = Mock(return_value="https://replicate.example/image.png")
+    download = AsyncMock(return_value=httpx.Response(200, content=source_bytes))
+    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=Mock(get=download)))
     monkeypatch.setattr(image_gen, "DAILY_LIMIT", 3)
+
+    def generations():
+        return len(fake.creates) if use_v2 else client.run.call_count
 
     results = [
         await library_db.add_generated_agent_image(
@@ -294,28 +404,28 @@ async def test_generated_images_stop_at_each_users_daily_limit(
     ]
 
     assert [result is not None for result in results] == [True] * 3 + [False] * 2
-    assert generate.call_count == update.await_count == 3
+    assert generations() == update.await_count == 3
     with pytest.raises(HTTPException) as exc_info:
         await routes.generate_image(
             "graph-4", user_id="test-user", ctx=_ctx("test-user")
         )
     assert exc_info.value.status_code == 429
-    assert generate.call_count == 3
+    assert generations() == 3
     await routes.generate_image("graph-4", user_id="other-user", ctx=_ctx("other-user"))
-    assert generate.call_count == 4
+    assert generations() == 4
 
 
 @pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
 async def test_no_image_is_generated_when_the_limit_cannot_be_checked(
     generated_media_io,
     graph_and_library_update,
-    ideogram_response,
+    klein_response,
     monkeypatch,
     provider_format,
     mode,
 ):
     graph, update = graph_and_library_update
-    _, generate, _ = ideogram_response
+    _, fake, _ = klein_response
     monkeypatch.setattr(
         image_gen, "get_redis_async", AsyncMock(side_effect=ConnectionError)
     )
@@ -330,5 +440,226 @@ async def test_no_image_is_generated_when_the_limit_cannot_be_checked(
             graph.id, user_id="test-user", ctx=_ctx("test-user")
         )
     assert exc_info.value.status_code == 503
-    generate.assert_not_awaited()
+    assert not fake.creates
     update.assert_not_awaited()
+
+
+@pytest.mark.parametrize("use_v2", [True, False], ids=["v2", "v1"])
+@pytest.mark.parametrize("provider_format,mode", [("PNG", "RGB")])
+async def test_no_replicate_call_without_a_replicate_key(
+    generated_media_io,
+    graph_and_library_update,
+    klein_response,
+    monkeypatch,
+    provider_format,
+    mode,
+    use_v2,
+):
+    settings, objects, _ = generated_media_io
+    settings.config.use_agent_image_generation_v2 = use_v2
+    monkeypatch.setattr(settings.secrets, "replicate_api_key", "")
+    graph, update = graph_and_library_update
+    source_bytes, fake, client = klein_response
+    client.run.return_value = [
+        Mock(spec=FileOutput, read=Mock(return_value=source_bytes))
+    ]
+
+    result = await library_db.add_generated_agent_image(
+        graph, "test-user", "library-agent-1", _org("test-user"), None
+    )
+
+    assert result is not None
+    response = await routes.generate_image(
+        graph.id, user_id="test-user", ctx=_ctx("test-user")
+    )
+    assert response.image_url
+    assert not fake.creates
+    client.run.assert_not_called()
+    update.assert_awaited_once()
+    assert not objects
+    monkeypatch.setattr(settings.secrets, "replicate_api_key", "test-key")
+    monkeypatch.setattr(image_gen, "DAILY_LIMIT", 1)
+    await image_gen.generate_agent_image(graph, "test-user")
+    assert (len(fake.creates), client.run.call_count) == ((1, 0) if use_v2 else (0, 1))
+
+
+@pytest.mark.parametrize("cancel_fails", [False, True])
+async def test_a_stuck_prediction_gives_up_and_is_cancelled(
+    generated_media_io, graph_and_library_update, monkeypatch, cancel_fails
+):
+    graph, update = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch)
+    fake.stuck = True
+    fake.cancel_fails = cancel_fails
+
+    result = await library_db.add_generated_agent_image(
+        graph, "test-user", "library-agent-1", _org("test-user"), None
+    )
+
+    sends = image_gen._CANCEL_ATTEMPTS if cancel_fails else 1
+    assert result is None
+    assert fake.cancels == sends
+    fake.polls = 0
+    with pytest.raises(TimeoutError):
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
+    assert fake.cancels == 2 * sends
+    assert fake.transport.aclose.await_count == 2
+    assert not fake.downloads
+    update.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "status,output",
+    [
+        ("succeeded", "not a file"),
+        ("succeeded", "http://example.com/out.png"),
+        ("succeeded", "https://[::1/out.png"),
+        ("succeeded", []),
+        ("failed", None),
+        ("aborted", None),
+    ],
+    ids=["not-a-file", "not-https", "invalid-url", "no-output", "failed", "unknown"],
+)
+async def test_a_prediction_without_a_picture_uploads_nothing(
+    generated_media_io, graph_and_library_update, monkeypatch, status, output
+):
+    _, objects, scanner = generated_media_io
+    graph, update = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch, status=status, output=output)
+
+    result = await library_db.add_generated_agent_image(
+        graph, "test-user", "library-agent-1", _org("test-user"), None
+    )
+
+    assert result is None
+    with pytest.raises(RuntimeError):
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
+    assert fake.cancels == 0
+    assert not fake.downloads
+    update.assert_not_awaited()
+    scanner.assert_not_awaited()
+    assert not objects
+
+
+async def test_a_throttled_or_failing_poll_is_sent_again(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch, _png())
+    fake.poll_errors = [429, 503, 500]
+
+    result = await routes.generate_image(
+        graph.id, user_id="test-user", ctx=_ctx("test-user")
+    )
+
+    assert result.image_url.endswith("agent_graph-1.jpeg")
+    assert fake.failed_polls == 3
+    assert fake.downloads == [PICTURE_URL]
+    assert fake.cancels == 0
+
+
+async def test_a_poll_that_keeps_failing_gives_up_and_is_cancelled(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, update = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch)
+    fake.always_unavailable = True
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
+
+    assert fake.failed_polls == image_gen._RETRY_MAX_ATTEMPTS
+    assert fake.cancels == 1
+    assert not fake.downloads
+
+
+@pytest.mark.parametrize(
+    "problem", ["no-json", "download-too-large", "download-blocked"]
+)
+async def test_a_provider_failure_is_a_server_error_not_a_bad_request(
+    generated_media_io, graph_and_library_update, monkeypatch, problem
+):
+    _, objects, _ = generated_media_io
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch, _png())
+    if problem == "no-json":
+        fake.create_body = b"<html>Bad gateway</html>"
+    elif problem == "download-too-large":
+        fake.download_error = ResponseTooLargeError("over 10 MB")
+    else:
+        fake.download_error = ValueError("Access to blocked IP")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
+
+    assert not isinstance(exc_info.value, ValueError)
+    assert not objects
+
+
+async def test_a_throttled_cancel_is_sent_again(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch)
+    fake.stuck = True
+    fake.cancel_errors = [429, 503]
+
+    with pytest.raises(TimeoutError):
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
+
+    assert fake.cancels == 3
+    assert not fake.cancel_errors
+
+
+async def test_a_dropped_poll_connection_is_tried_again(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch, _png())
+    fake.poll_drops = image_gen._POLL_ATTEMPTS - 1
+
+    result = await routes.generate_image(
+        graph.id, user_id="test-user", ctx=_ctx("test-user")
+    )
+
+    assert result.image_url.endswith("agent_graph-1.jpeg")
+    assert fake.poll_drops == 0
+    assert fake.downloads == [PICTURE_URL]
+
+
+async def test_a_failed_create_is_not_sent_twice(
+    generated_media_io, graph_and_library_update, monkeypatch
+):
+    graph, _ = graph_and_library_update
+    fake = use_fake_replicate(monkeypatch)
+    fake.create_status = 503
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
+
+    assert len(fake.creates) == 1
+    assert fake.cancels == 0
+    assert fake.polls == fake.failed_polls == 0
+
+
+def test_a_failed_connect_is_tried_again():
+    transport = image_gen._thumbnail_transport()
+    assert transport._pool._retries == 2
+
+
+def _png() -> bytes:
+    picture = io.BytesIO()
+    Image.new("RGB", (16, 12), "red").save(picture, format="PNG")
+    return picture.getvalue()

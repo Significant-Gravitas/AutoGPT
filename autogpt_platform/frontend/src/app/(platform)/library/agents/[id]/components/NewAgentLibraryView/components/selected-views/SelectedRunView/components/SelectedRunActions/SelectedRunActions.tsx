@@ -5,8 +5,7 @@ import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner
 import { AgentActionsDropdown } from "../../../AgentActionsDropdown";
 import { SelectedActionsWrap } from "../../../SelectedActionsWrap";
 import { ShareRunButton } from "../../../ShareRunButton/ShareRunButton";
-import { CreateTemplateModal } from "../CreateTemplateModal/CreateTemplateModal";
-import { useSelectedRunActions } from "./useSelectedRunActions";
+import type { useSelectedRunActions } from "./useSelectedRunActions";
 import {
   Album01Icon,
   CornerLeftUpIcon,
@@ -19,35 +18,31 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 type Props = {
   agent: LibraryAgent;
   run: GraphExecution | undefined;
-  onSelectRun?: (id: string) => void;
+  // From the run's view, which renders the dialogs these buttons open
+  actions: ReturnType<typeof useSelectedRunActions>;
   onClearSelectedRun?: () => void;
 };
 
 export function SelectedRunActions({
   agent,
   run,
-  onSelectRun,
+  actions,
   onClearSelectedRun,
 }: Props) {
   const {
     canRunManually,
     handleRunAgain,
+    isOpeningRerunForm,
     handleStopRun,
     isRunningAgain,
     canStop,
     isStopping,
     openInBuilderHref,
-    handleCreateTemplate,
-    isCreateTemplateModalOpen,
     setIsCreateTemplateModalOpen,
-  } = useSelectedRunActions({
-    agentGraphId: agent.graph_id,
-    run: run,
-    agent: agent,
-    onSelectRun: onSelectRun,
-  });
+  } = actions;
 
   const isRunning = run?.status === "RUNNING";
+  const isRerunBusy = isRunningAgain || isOpeningRerunForm;
 
   if (!run || !agent) return null;
 
@@ -59,9 +54,9 @@ export function SelectedRunActions({
           size="icon"
           aria-label="Rerun task"
           onClick={handleRunAgain}
-          disabled={isRunningAgain}
+          disabled={isRerunBusy}
         >
-          {isRunningAgain ? (
+          {isRerunBusy ? (
             <LoadingSpinner size="small" />
           ) : (
             <div className="relative flex flex-col items-center justify-center">
@@ -111,23 +106,15 @@ export function SelectedRunActions({
         teamId={run.team_id ?? agent.team_id ?? null}
       />
       {canRunManually && (
-        <>
-          <Button
-            variant="icon"
-            size="icon"
-            aria-label="Save task as template"
-            onClick={() => setIsCreateTemplateModalOpen(true)}
-            title="Create template"
-          >
-            <Icon icon={Album01Icon} size={18} />
-          </Button>
-          <CreateTemplateModal
-            isOpen={isCreateTemplateModalOpen}
-            onClose={() => setIsCreateTemplateModalOpen(false)}
-            onCreate={handleCreateTemplate}
-            run={run}
-          />
-        </>
+        <Button
+          variant="icon"
+          size="icon"
+          aria-label="Save task as template"
+          onClick={() => setIsCreateTemplateModalOpen(true)}
+          title="Create template"
+        >
+          <Icon icon={Album01Icon} size={18} />
+        </Button>
       )}
       <AgentActionsDropdown
         agent={agent}

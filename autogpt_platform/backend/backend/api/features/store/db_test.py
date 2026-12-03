@@ -126,6 +126,35 @@ async def test_public_agent_download_requires_publishable_version(mocker):
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sorted_by", "order"),
+    [
+        (
+            db.StoreAgentsSortOptions.NAME,
+            [{"agent_name": "asc"}, {"listing_id": "asc"}],
+        ),
+        (
+            db.StoreAgentsSortOptions.RATING,
+            [{"rating": "desc"}, {"listing_id": "asc"}],
+        ),
+        (None, []),
+    ],
+)
+async def test_get_store_agents_breaks_sort_ties_by_listing_id(
+    mocker, sorted_by, order
+):
+    mock_store_agent = mocker.patch("prisma.models.StoreAgent.prisma")
+    mock_store_agent.return_value.find_many = AsyncMock(return_value=[])
+    mock_store_agent.return_value.count = AsyncMock(return_value=0)
+
+    await db.get_store_agents(sorted_by=sorted_by, page=2, page_size=100)
+
+    find_kwargs = mock_store_agent.return_value.find_many.call_args.kwargs
+    assert find_kwargs["order"] == order
+    assert find_kwargs["skip"] == 100
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_agent_details(mocker):
     # Mock data - StoreAgent view already contains the active version data
@@ -1669,7 +1698,34 @@ async def test_edit_store_submission_blocks_cross_org(mocker):
             sub_heading="Find test agents fast",
             organization_id="org-A",
         )
-    mock_client.update.assert_not_called()
+    mock_client.update_many.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_edit_store_submission_refuses_one_reviewed_since_its_check(mocker):
+    """The write requires PENDING itself, so a verdict that lands after the
+    status read stands."""
+    from backend.api.features.store import exceptions as store_exceptions
+
+    mock_client = AsyncMock()
+    mock_client.find_first.return_value = _submission_version(owning_org_id=None)
+    mock_client.update_many.return_value = 0
+    mocker.patch.object(
+        prisma.models.StoreListingVersion, "prisma", return_value=mock_client
+    )
+
+    with pytest.raises(store_exceptions.InvalidOperationError):
+        await db.edit_store_submission(
+            user_id="user-1",
+            store_listing_version_id="slv-1",
+            name="New Name",
+            sub_heading="Find test agents fast",
+        )
+    where = mock_client.update_many.call_args.kwargs["where"]
+    assert where == {
+        "id": "slv-1",
+        "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
+    }
 
 
 def _patch_submission_stats(mocker):

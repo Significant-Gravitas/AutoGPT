@@ -43,7 +43,7 @@ async def test_refresh_candidate_expiry_boundaries(
     )
     database = mocker.patch("backend.data.user.prisma")
     database.integrationcredential.find_many = AsyncMock(return_value=[row])
-    mocker.patch("time.time", return_value=2_000_000)
+    mocker.patch("backend.data.user.time", return_value=2_000_000)
     mocker.patch(
         "backend.data.user.has_live_resource_access", AsyncMock(return_value=True)
     )

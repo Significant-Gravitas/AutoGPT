@@ -1,3 +1,4 @@
+import type { StoreSubmission } from "@/app/api/__generated__/models/storeSubmission";
 import {
   useGetV2GetSpecificAgent,
   useGetV2ListMySubmissions,
@@ -12,7 +13,6 @@ import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { okData } from "@/app/api/helpers";
-import type { StoreSubmission } from "@/app/api/__generated__/models/storeSubmission";
 import * as React from "react";
 import { useState } from "react";
 import {
@@ -95,7 +95,7 @@ export function useMarketplaceUpdate({ agent }: UseMarketplaceUpdateProps) {
 
   // Check if marketplace has a newer version than user's current version
   const marketplaceUpdateInfo = React.useMemo(() => {
-    const storeAgent = okData(storeAgentData) as any;
+    const storeAgent = okData(storeAgentData);
 
     if (!agent || isSubmissionsLoading) {
       return {
@@ -108,9 +108,8 @@ export function useMarketplaceUpdate({ agent }: UseMarketplaceUpdateProps) {
 
     const isUserCreator = !!(agent?.can_access_graph && user?.id);
 
-    const submissionsResponse = okData(submissionsData) as any;
     const agentSubmissions =
-      submissionsResponse?.submissions?.filter(
+      okData(submissionsData)?.submissions.filter(
         (submission: StoreSubmission) =>
           submission.graph_id === agent.graph_id &&
           (submission.organization_id ?? null) === organizationId &&
@@ -120,9 +119,7 @@ export function useMarketplaceUpdate({ agent }: UseMarketplaceUpdateProps) {
     const highestSubmittedVersion =
       agentSubmissions.length > 0
         ? Math.max(
-            ...agentSubmissions.map(
-              (submission: StoreSubmission) => submission.graph_version,
-            ),
+            ...agentSubmissions.map((submission) => submission.graph_version),
           )
         : 0;
 
@@ -139,12 +136,8 @@ export function useMarketplaceUpdate({ agent }: UseMarketplaceUpdateProps) {
     }
 
     const latestMarketplaceVersion =
-      storeAgent.agentGraphVersions?.length > 0
-        ? Math.max(
-            ...storeAgent.agentGraphVersions.map((v: string) =>
-              parseInt(v, 10),
-            ),
-          )
+      storeAgent.graph_versions.length > 0
+        ? Math.max(...storeAgent.graph_versions.map((v) => parseInt(v, 10)))
         : undefined;
 
     const hasPublishUpdate =

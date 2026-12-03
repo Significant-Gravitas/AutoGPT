@@ -85,7 +85,7 @@ sqlalchemy = "^2.0.40"
 strenum = "^0.4.9"
 stripe = "^11.5.0"
 tenacity = "^9.1.4"
-todoist-api-python = "^2.1.7"
+todoist-api-python = "^4.0.0"
 tweepy = "^4.16.0"
 typesafe-sdk = "0.6.0"
 uvicorn = { extras = ["standard"], version = ">=0.40,<0.54" }
@@ -182,6 +182,9 @@ omit = [
     "backend/api/features/onboarding_dump/brain_dump_eval.py",
     "backend/api/features/onboarding_dump/brain_dump_gate_eval.py",
     "backend/api/features/onboarding_dump/eval_corpus.py",
+    # Source checks: CI runs them in their own job without coverage, so the
+    # test shards would report every line of them as missed.
+    "backend/util/architecture*_test.py",
 ]
 
 [tool.pytest-watcher]

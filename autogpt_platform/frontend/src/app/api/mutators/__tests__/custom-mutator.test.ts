@@ -60,9 +60,27 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import * as Sentry from "@sentry/nextjs";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 
+const validateSession = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+
+vi.mock("@/lib/auth/hooks/useAuthStore", () => ({
+  useAuthStore: { getState: () => ({ validateSession }) },
+}));
+
 const mockIsClientSide = vi.mocked(environment.isClientSide);
 const mockGetSystemHeaders = vi.mocked(getSystemHeaders);
 const mockGetTraceData = vi.mocked(Sentry.getTraceData);
+
+// A JSON response as fetch returns it, new for every request since a body
+// can be read only once.
+function jsonResponse(
+  body: unknown,
+  init: { status?: number; statusText?: string } = {},
+) {
+  return new Response(JSON.stringify(body), {
+    ...init,
+    headers: { "content-type": "application/json" },
+  });
+}
 
 describe("customMutator — impersonation header", () => {
   beforeEach(() => {
@@ -71,12 +89,7 @@ describe("customMutator — impersonation header", () => {
     mockGetSystemHeaders.mockReturnValue({});
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: () => Promise.resolve({}),
-      }),
+      vi.fn(async () => jsonResponse({})),
     );
   });
 
@@ -147,12 +160,7 @@ describe("customMutator — Sentry trace propagation", () => {
     mockGetTraceData.mockReturnValue({});
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: () => Promise.resolve({}),
-      }),
+      vi.fn(async () => jsonResponse({})),
     );
   });
 
@@ -241,6 +249,7 @@ describe("customMutator — response body handling", () => {
     // forwards it. Calling .json() on the empty body would throw — verify we
     // short-circuit and return null instead.
     const jsonSpy = vi.fn();
+    const textSpy = vi.fn();
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -248,6 +257,7 @@ describe("customMutator — response body handling", () => {
         status: 204,
         headers: new Headers({ "content-type": "application/json" }),
         json: jsonSpy,
+        text: textSpy,
       }),
     );
 
@@ -260,10 +270,12 @@ describe("customMutator — response body handling", () => {
     expect(result.status).toBe(204);
     expect(result.data).toBeNull();
     expect(jsonSpy).not.toHaveBeenCalled();
+    expect(textSpy).not.toHaveBeenCalled();
   });
 
   it("returns null data when Content-Length is 0", async () => {
     const jsonSpy = vi.fn();
+    const textSpy = vi.fn();
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -274,6 +286,7 @@ describe("customMutator — response body handling", () => {
           "content-length": "0",
         }),
         json: jsonSpy,
+        text: textSpy,
       }),
     );
 
@@ -285,17 +298,13 @@ describe("customMutator — response body handling", () => {
 
     expect(result.data).toBeNull();
     expect(jsonSpy).not.toHaveBeenCalled();
+    expect(textSpy).not.toHaveBeenCalled();
   });
 
   it("still parses JSON body for non-empty 200 responses", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: () => Promise.resolve({ ok: true }),
-      }),
+      vi.fn(async () => jsonResponse({ ok: true })),
     );
 
     const result = await customMutator<{
@@ -305,6 +314,31 @@ describe("customMutator — response body handling", () => {
     }>("/api/foo", { method: "GET" });
 
     expect(result.data).toEqual({ ok: true });
+  });
+
+  it("keeps every digit of an integer beyond 2^53, and other numbers as numbers", async () => {
+    // As the backend writes it: a JavaScript literal would already be rounded.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            '{"inputs":{"n":9007199254740993},"outputs":{"out":[-9223372036854775808,42,1.5]}}',
+            { headers: { "content-type": "application/json" } },
+          ),
+      ),
+    );
+
+    const result = await customMutator<{
+      data: unknown;
+      status: number;
+      headers: Headers;
+    }>("/api/graphs/graph-1/executions/run-1", { method: "GET" });
+
+    expect(result.data).toEqual({
+      inputs: { n: "9007199254740993" },
+      outputs: { out: ["-9223372036854775808", 42, 1.5] },
+    });
   });
 
   it.each([
@@ -378,13 +412,9 @@ describe("customMutator validation errors", () => {
   ])("formats response %j as a readable message", async (body, message) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: false,
-        status: 422,
-        statusText: "Unprocessable Entity",
-        headers: new Headers({ "content-type": "application/json" }),
-        json: async () => body,
-      }),
+      vi.fn(async () =>
+        jsonResponse(body, { status: 422, statusText: "Unprocessable Entity" }),
+      ),
     );
 
     await expect(
@@ -412,12 +442,7 @@ describe("customMutator — response dates", () => {
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: () => Promise.resolve(execution),
-      }),
+      vi.fn(async () => jsonResponse(execution)),
     );
 
     const res = await customMutator<{
@@ -543,13 +568,7 @@ describe("customMutator — banned account", () => {
   function respondWith(status: number, body: unknown) {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: false,
-        status,
-        statusText: "",
-        headers: new Headers({ "content-type": "application/json" }),
-        json: () => Promise.resolve(body),
-      }),
+      vi.fn(async () => jsonResponse(body, { status })),
     );
   }
 
@@ -574,6 +593,23 @@ describe("customMutator — banned account", () => {
       "This account is closed.",
     );
     expect(replace).toHaveBeenCalledWith("/account-closed");
+  });
+
+  it("checks a session that has ended with the auth backend", async () => {
+    respondWith(401, {
+      detail: {
+        code: "session_revoked",
+        message: "Your session has ended. Please sign in again.",
+      },
+    });
+
+    await expect(customMutator("/api/foo", { method: "GET" })).rejects.toThrow(
+      "Your session has ended. Please sign in again.",
+    );
+    await vi.waitFor(() =>
+      expect(validateSession).toHaveBeenCalledWith({ force: true }),
+    );
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it.each([

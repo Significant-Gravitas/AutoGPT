@@ -21,6 +21,7 @@ export function PublishToMarketplace({ flowID, flowVersion }: Props) {
     usePublishToMarketplace({ flowID, flowVersion });
 
   const isDisabled = !flowID || flowVersion === null;
+  const publishLabel = "Publish to Marketplace";
 
   return (
     <>
@@ -29,13 +30,15 @@ export function PublishToMarketplace({ flowID, flowVersion }: Props) {
           <Button
             variant="outline"
             size="icon"
+            aria-label={publishLabel}
+            withTooltip={false}
             onClick={handlePublishToMarketplace}
             disabled={isDisabled}
           >
             <Icon icon={Share01Icon} className="size-4" />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Publish to Marketplace</TooltipContent>
+        <TooltipContent>{publishLabel}</TooltipContent>
       </Tooltip>
 
       <PublishAgentModal

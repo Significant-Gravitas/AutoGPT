@@ -2,6 +2,7 @@ import { getOrgContextHeaders } from "@/services/org-team/headers";
 import { IMPERSONATION_HEADER_NAME } from "@/lib/constants";
 import { handleRefusedAccount } from "@/lib/auth/account-banned";
 import { getWebSocketToken } from "@/lib/auth/actions";
+import { parseExactJSON } from "@/lib/exact-json";
 import { ImpersonationState } from "@/lib/impersonation";
 import { getDatafastAttribution } from "@/services/analytics/datafast-attribution";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
@@ -1133,7 +1134,7 @@ export default class BackendAPI {
   }
 
   private _handleWSMessage(event: MessageEvent): void {
-    const message: WebsocketMessage = JSON.parse(event.data);
+    const message = parseExactJSON(event.data) as WebsocketMessage;
 
     if (message.method === "node_execution_event") {
       message.data = parseNodeExecutionResultTimestamps(message.data);

@@ -374,6 +374,10 @@ async def _fallback_store_agent_search(
             order_by.append({"agent_name": "asc"})
         elif sorted_by == StoreAgentsSortOptions.UPDATED_AT:
             order_by.append({"updated_at": "desc"})
+        if order_by:
+            # Listings can share a sort value; the unique listing_id makes the
+            # order total, so paging never repeats or skips an agent.
+            order_by.append({"listing_id": "asc"})
 
         db_agents, total = await asyncio.gather(
             prisma.models.StoreAgent.prisma().find_many(

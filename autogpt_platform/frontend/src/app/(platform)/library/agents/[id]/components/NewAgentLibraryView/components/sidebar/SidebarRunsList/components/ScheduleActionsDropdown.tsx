@@ -28,6 +28,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { refetchSchedulesAfterDelete } from "../../../../helpers";
 
 interface Props {
   agent: LibraryAgent;
@@ -51,10 +52,10 @@ export function ScheduleActionsDropdown({
     schedule.organization_id ?? agent.organization_id ?? null;
   const teamId = schedule.team_id ?? agent.team_id ?? null;
 
-  const { mutateAsync: deleteSchedule, isPending: isDeleting } =
-    useDeleteV1DeleteExecutionSchedule({
-      request: getTenantRequestInit(organizationId, teamId),
-    });
+  const [isDeleting, setIsDeleting] = useState(false);
+  const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
+    request: getTenantRequestInit(organizationId, teamId),
+  });
 
   const { mutateAsync: executeAgent, isPending: isRunning } =
     usePostV1ExecuteGraphAgent({
@@ -62,15 +63,22 @@ export function ScheduleActionsDropdown({
     });
 
   async function handleDelete() {
+    setIsDeleting(true);
     try {
       await deleteSchedule({ scheduleId: schedule.id });
 
       toast({ title: "Schedule deleted" });
+      // The other lists; the workflow's own is read again before the
+      // selection moves on.
+      invalidateAllScheduleQueries(queryClient);
+      await refetchSchedulesAfterDelete({
+        queryClient,
+        graphID: agent.graph_id,
+        deletedScheduleID: schedule.id,
+      });
+
       setShowDeleteDialog(false);
-
       onDeleted?.();
-
-      invalidateAllScheduleQueries(queryClient, agent.graph_id);
     } catch (error: unknown) {
       toast({
         title: "Failed to delete schedule",
@@ -80,6 +88,8 @@ export function ScheduleActionsDropdown({
             : "An unexpected error occurred.",
         variant: "destructive",
       });
+    } finally {
+      setIsDeleting(false);
     }
   }
 

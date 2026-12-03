@@ -389,7 +389,13 @@ export function ArtifactContent(props: Props) {
   return (
     <Suspense fallback={<ArtifactSkeleton />}>
       <ArtifactContentLoader
-        key={artifactContentCacheKey(props.artifact, ownerId)}
+        key={artifactContentCacheKey(
+          {
+            ...props.artifact,
+            id: props.artifact.documentId ?? props.artifact.id,
+          },
+          ownerId,
+        )}
         {...props}
       />
     </Suspense>

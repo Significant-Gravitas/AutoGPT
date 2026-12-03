@@ -760,8 +760,11 @@ class OAuthFlow:
             refresh_token=tokens.get("refresh_token", refresh),
         )
 
-    async def revoke_tokens(self) -> None:
+    async def revoke_tokens(self) -> bool:
         """Revoke both token types remotely before deleting local credentials.
+        Says whether there was a sign-in to revoke: with none kept for this
+        deployment nothing is sent, and the caller must not say that a
+        sign-in was revoked.
 
         The desktop shim is a public client, so it sends the well-known client
         id with an empty secret. Any HTTP or keychain read error aborts before
@@ -799,6 +802,7 @@ class OAuthFlow:
                     resp.raise_for_status()
             self._ensure_scope()
             await self.token_store.clear_tokens()
+            return bool(access or refresh)
 
     @staticmethod
     def _generate_pkce_pair() -> tuple[str, str]:

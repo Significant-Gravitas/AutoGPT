@@ -537,7 +537,9 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
         artifactPanel: {
           ...state.artifactPanel,
           isOpen: true,
-          activeArtifact: documentId ? { ...scopedRef, documentId } : scopedRef,
+          activeArtifact: documentId
+            ? { ...scopedRef, documentId, sourceUrl: activeArtifact!.sourceUrl }
+            : scopedRef,
           history,
           mode: "artifact",
           // A document opened over the computer face takes the panel; the

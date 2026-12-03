@@ -44,7 +44,7 @@ PRE_FLIGHT = 5
 # A token-priced model, and an OpenRouter one priced by provider cost.
 PRICED_MODELS = [
     pytest.param(LLMModel.CLAUDE_4_5_HAIKU, anthropic_credentials, id="tokens"),
-    pytest.param(LLMModel("x-ai/grok-4"), open_router_credentials, id="cost-usd"),
+    pytest.param(LLMModel.KIMI_K3, open_router_credentials, id="cost-usd"),
 ]
 
 

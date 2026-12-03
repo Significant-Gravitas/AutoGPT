@@ -1233,7 +1233,7 @@ class TestTableBackedCredentials:
             ]
         )
         mocker.patch("backend.data.user.prisma", mock_prisma)
-        mocker.patch("time.time", return_value=2_000_000)
+        mocker.patch("backend.data.user.time", return_value=2_000_000)
 
         mocker.patch(
             "backend.data.user.has_live_resource_access", AsyncMock(return_value=True)

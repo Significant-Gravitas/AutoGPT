@@ -354,6 +354,32 @@ async def test_websocket_router_invalid_method(
     )
 
 
+@pytest.mark.asyncio
+async def test_a_socket_cancelled_at_shutdown_still_stops_counting(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
+) -> None:
+    """At shutdown the socket's handler is cancelled, and its disconnect
+    raises that cancel again once the socket's streams have stopped; the
+    socket is still taken off the count of open ones."""
+    mocker.patch(
+        "backend.api.ws_api.authenticate_websocket", return_value=DEFAULT_USER_ID
+    )
+    counted = mocker.patch("backend.api.ws_api.update_websocket_connections")
+    mock_websocket.receive_text.side_effect = asyncio.CancelledError()
+    mock_manager.disconnect_socket.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await websocket_router(
+            cast(WebSocket, mock_websocket), cast(ConnectionManager, mock_manager)
+        )
+
+    mock_manager.disconnect_socket.assert_awaited_once()
+    assert counted.call_args_list == [
+        mocker.call(DEFAULT_USER_ID, 1),
+        mocker.call(DEFAULT_USER_ID, -1),
+    ]
+
+
 async def _reply_to(
     request: str, mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
 ) -> WSRequestFailed:
