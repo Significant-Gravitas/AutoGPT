@@ -37,7 +37,7 @@ from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
 from backend.api.features.local_executor.gating import is_local_executor_enabled
 from backend.blocks.desktop._api import DesktopStream
-from backend.copilot import active_turns
+from backend.copilot import active_turns, auto_routing
 from backend.copilot import service as chat_service
 from backend.copilot import stream_registry, turn_queue
 from backend.copilot.active_turns import (
@@ -625,6 +625,11 @@ class CreateSessionRequest(BaseModel):
     execution_target: ExecutionTargetRequest = Field(
         default_factory=CloudExecutionTargetRequest
     )
+    # The first message of a new chat with Otto, sent so automatic routing
+    # (``Flag.COPILOT_AUTO_ROUTING``) can open the chat with the expert it
+    # belongs to instead. Ignored while the flag is off and for any chat that
+    # is not a plain cloud chat with Otto.
+    route_message: str | None = Field(default=None, max_length=4000)
 
     @model_validator(mode="after")
     def builder_sessions_use_cloud_execution(self) -> "CreateSessionRequest":
@@ -1256,6 +1261,35 @@ async def set_default_chat_transport(
     return ChatTransportsResponse(transports=transports)
 
 
+def _may_auto_route(request: CreateSessionRequest) -> bool:
+    """Only a plain cloud chat with Otto, opened by its first message."""
+    return bool(
+        request.route_message
+        and request.route_message.strip()
+        and request.expert_id is None
+        and not request.expert_kickoff
+        and request.builder_graph_id is None
+        and not request.dry_run
+        and request.execution_target.kind == "cloud"
+    )
+
+
+async def _auto_routed_expert_id(
+    user_id: str, message: str, client_session_id: str | None
+) -> str | None:
+    """The expert automatic routing opens this chat with, or None for Otto."""
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
+        return None
+    if client_session_id is not None:
+        # A retry after a lost response adopts what the first attempt made;
+        # a second pick could disagree and conflict with it.
+        existing = await get_chat_session_metadata(client_session_id, user_id)
+        if existing is not None:
+            return existing.expert_id if existing.metadata.auto_routed else None
+    expert = await auto_routing.pick_expert(user_id, message)
+    return expert.id if expert is not None else None
+
+
 async def _new_session_expert(user_id: str, expert_id: str | None) -> Expert | None:
     if expert_id is None:
         return None
@@ -1348,7 +1382,7 @@ async def create_session(
 ) -> CreateSessionResponse:
     """Create (or get-or-create) a chat session.
 
-    Four modes, selected by the request body:
+    Five modes, selected by the request body:
 
     - Default: create a fresh session for the user. ``dry_run=True`` forces
       run_capability and run_agent calls to use dry-run simulation.
@@ -1365,6 +1399,10 @@ async def create_session(
     - Client-named: when ``session_id`` is set, a plain or expert create
       adopts the session that id already names, so a retry after a lost
       response never leaves an empty session behind.
+    - Automatic routing: with ``Flag.COPILOT_AUTO_ROUTING`` on, a plain
+      chat with Otto that carries its first message in ``route_message``
+      is opened with the expert Jev picks for it instead (see
+      ``copilot/auto_routing.py``), and says so in ``metadata.auto_routed``.
 
     Args:
         user_id: The authenticated user ID parsed from the JWT (required).
@@ -1404,6 +1442,14 @@ async def create_session(
             status_code=422,
             detail="builder_graph_id and expert_id are mutually exclusive",
         )
+
+    auto_routed = False
+    if _may_auto_route(request):
+        routed_expert_id = await _auto_routed_expert_id(
+            user_id, request.route_message or "", client_session_id
+        )
+        if routed_expert_id is not None:
+            expert_id, auto_routed = routed_expert_id, True
 
     # The expert and the connection don't depend on each other, so they are
     # looked up side by side. Both lookups end before either is acted on, and
@@ -1497,6 +1543,7 @@ async def create_session(
                     llm_credential_id=llm_credential_id,
                     expert_id=expert_id,
                     autopilot_mode=autopilot_mode,
+                    auto_routed=auto_routed,
                 )
             else:
                 session = await create_chat_session(
@@ -1508,6 +1555,7 @@ async def create_session(
                     llm_credential_id=llm_credential_id,
                     expert_id=expert_id,
                     autopilot_mode=autopilot_mode,
+                    auto_routed=auto_routed,
                 )
         except SessionIdConflictError as e:
             raise HTTPException(

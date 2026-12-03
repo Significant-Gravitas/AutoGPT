@@ -216,6 +216,13 @@ interface CopilotUIState {
   initialPrompt: string | null;
   setInitialPrompt: (prompt: string | null) => void;
 
+  /** Set while the app sends a stashed prompt for the user (a workflow
+   *  import, "Keep it with Otto"): that chat opens where it was asked to,
+   *  since automatic routing judges only what the user typed. Cleared by the
+   *  create that reads it, and by the sender once its send settles. */
+  skipNextAutoRoute: boolean;
+  setSkipNextAutoRoute: (skip: boolean) => void;
+
   /** Text of a message that never went out. Unlike `initialPrompt`, the
    *  composer adds it to whatever the user has typed since. */
   recoveredDraft: string | null;
@@ -356,6 +363,8 @@ let _computerOverClosedPanel = false;
 export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   initialPrompt: null,
   setInitialPrompt: (prompt) => set({ initialPrompt: prompt }),
+  skipNextAutoRoute: false,
+  setSkipNextAutoRoute: (skip) => set({ skipNextAutoRoute: skip }),
 
   recoveredDraft: null,
   restoreDraft: (text) =>
