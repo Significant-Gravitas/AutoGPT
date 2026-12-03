@@ -28,9 +28,12 @@ export function CallChoice({
   return (
     <div className="flex w-full flex-col items-center gap-5">
       <CallAura levels={null} isActive={false} />
-      <Text variant="body" tone="muted" align="center" className="max-w-md">
-        Talk it through with Otto on a short call, or type if you&apos;d rather.
-      </Text>
+      {canCall && (
+        <Text variant="body" tone="muted" align="center" className="max-w-md">
+          Talk it through with Otto on a short call, or type if you&apos;d
+          rather.
+        </Text>
+      )}
       {check ?? (
         <div className="flex flex-wrap items-center justify-center gap-3">
           {canCall && (

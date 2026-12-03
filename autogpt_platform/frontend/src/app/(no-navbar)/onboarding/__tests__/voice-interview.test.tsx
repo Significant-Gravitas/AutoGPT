@@ -983,6 +983,7 @@ describe("onboarding interview by voice: opening", () => {
     expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Call in/ })).toBeNull();
     expect(screen.queryByText(/You can call Otto again/)).toBeNull();
+    expect(screen.queryByText(/Talk it through with Otto/)).toBeNull();
 
     // No wait runs out: it stays that way.
     await passTime(2 * 3600 * 1000);
