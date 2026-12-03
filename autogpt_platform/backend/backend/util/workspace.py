@@ -420,6 +420,9 @@ class WorkspaceManager:
                 if retries > 0 and rename_on_conflict:
                     # Another write took the free name after we looked.
                     free = await self._free_path(requested_path)
+                    require_storable_file_attributes(
+                        posixpath.basename(free), free, mime_type
+                    )
                     return await _persist_db_record(
                         free, posixpath.basename(free), None, retries - 1
                     )

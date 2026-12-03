@@ -638,6 +638,44 @@ async def test_write_file_refuses_an_over_long_attribute_before_storing(
 
 
 @pytest.mark.asyncio
+async def test_write_file_refuses_a_renamed_retry_over_the_name_limit(
+    manager, mock_storage, mock_db
+):
+    """A racer takes ``(9)``, so the retry's ``(10)`` is one character over."""
+    stem = "a" * 247
+    mock_db.get_workspace_file_by_path.return_value = _make_workspace_file()
+    mock_db.list_workspace_files = AsyncMock(
+        side_effect=[
+            [_make_workspace_file(path=f"/{stem} ({n}).txt") for n in range(1, last)]
+            for last in (9, 10)
+        ]
+    )
+    mock_db.create_workspace_file.side_effect = _unique_violation()
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch(
+            "backend.util.workspace.get_workspace_storage_limit_bytes",
+            return_value=250 * 1024 * 1024,
+        ),
+        pytest.raises(FileAttributeTooLongError),
+    ):
+        await manager.write_file(
+            filename=f"{stem}.txt", content=b"x", rename_on_conflict=True
+        )
+
+    assert [
+        len(c.kwargs["name"]) for c in mock_db.create_workspace_file.call_args_list
+    ] == [255]
+    mock_storage.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_write_file_stores_attributes_at_their_limit(
     manager, mock_storage, mock_db
 ):
