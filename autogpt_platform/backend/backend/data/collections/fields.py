@@ -85,6 +85,10 @@ class FieldSet:
                 field = self.add(
                     CollectionField(name=name.strip(), type=infer_type(value))
                 )
+            if field.formula:
+                raise CollectionError(
+                    f"'{field.name}' is worked out by its formula, so it can't be written"
+                )
             row[field.name] = self._coerce(field, value)
         return row
 
@@ -171,6 +175,8 @@ def check_key_field(fields: FieldSet, name: str) -> str:
     field = fields.require(name)
     if field.type is FieldType.LINK:
         raise CollectionError(f"'{field.name}' is a link field, which can't be the key")
+    if field.formula:
+        raise CollectionError(f"'{field.name}' is a formula, which can't be the key")
     return field.name
 
 

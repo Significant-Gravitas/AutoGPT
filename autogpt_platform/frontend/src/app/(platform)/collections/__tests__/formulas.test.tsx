@@ -1,0 +1,119 @@
+import { server } from "@/mocks/mock-server";
+import { render, screen, within } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { expect, test, vi } from "vitest";
+import CollectionViewPage from "../[id]/page";
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  useToast: () => ({ toast: vi.fn(), dismiss: vi.fn() }),
+}));
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useParams: () => ({ id: "deals" }),
+  usePathname: () => "/collections/deals",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/feature-flags/use-get-flag")
+  >()),
+  useGetFlag: (flag: string) => flag === "collections",
+  useFlagStatus: (flag: string) => ({
+    enabled: flag === "collections",
+    ready: true,
+    answered: true,
+  }),
+}));
+
+const API = "/api/proxy/api/collections/deals";
+const WEIGHTED = "amount * probability";
+
+function serve({ recomputing }: { recomputing: boolean }) {
+  server.use(
+    http.get(API, () =>
+      HttpResponse.json({
+        collection: {
+          id: "deals",
+          name: "Deals",
+          fields: [
+            { name: "deal", type: "text" },
+            { name: "amount", type: "number" },
+            { name: "probability", type: "number" },
+            { name: "weighted", type: "number", formula: WEIGHTED },
+          ],
+          key_field: "deal",
+          title_field: null,
+          revision: 4,
+          row_count: 1,
+          updated_at: "2026-11-21T12:00:00Z",
+          recomputing,
+        },
+        limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
+      }),
+    ),
+    http.get(`${API}/rows`, () =>
+      HttpResponse.json({
+        rows: [
+          {
+            id: "r1",
+            key: "Annual",
+            values: {
+              deal: "Annual",
+              amount: 1000,
+              probability: 0.25,
+              weighted: 250,
+            },
+            pending: {},
+            manual_fields: [],
+            written_by: "otto",
+            revision: 2,
+            created_at: "2026-11-20T09:00:00Z",
+            updated_at: "2026-11-21T09:00:00Z",
+          },
+        ],
+        total: 1,
+      }),
+    ),
+    http.get(`${API}/rules`, () => HttpResponse.json([])),
+  );
+}
+
+test("a formula's cell shows its value and expression but doesn't edit", async () => {
+  serve({ recomputing: false });
+  render(<CollectionViewPage />);
+
+  const table = within(await screen.findByRole("table"));
+  expect(await table.findByText("250")).toBeDefined();
+  expect(table.getByTitle(`= ${WEIGHTED}`)).toBeDefined();
+  expect(
+    table.queryByRole("button", { name: "Edit weighted of Annual" }),
+  ).toBeNull();
+  expect(
+    table.getByRole("button", { name: "Edit amount of Annual" }),
+  ).toBeDefined();
+  expect(screen.getByText(`Number = ${WEIGHTED}`)).toBeDefined();
+  expect(screen.queryByRole("status")).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Add row" }));
+  const form = within(screen.getByRole("form", { name: "New row" }));
+  expect(form.getByLabelText("amount")).toBeDefined();
+  expect(form.queryByLabelText("weighted")).toBeNull();
+});
+
+test("a collection recomputing a changed formula says so", async () => {
+  serve({ recomputing: true });
+  render(<CollectionViewPage />);
+
+  expect(
+    (await screen.findByRole("status")).textContent?.startsWith(
+      "A changed formula is being worked out again",
+    ),
+  ).toBe(true);
+});

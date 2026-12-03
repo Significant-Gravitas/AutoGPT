@@ -203,6 +203,8 @@ class _CollectionSourced(BaseModel):
     collection_name: str
     # Rules on the collection that stopped themselves, shown as a notice.
     paused_rules: list[PausedRule] = Field(default_factory=list)
+    # A changed formula is being worked out again; some values are the old ones.
+    recomputing: bool = False
 
 
 class PageTableColumn(BaseModel):
@@ -213,6 +215,8 @@ class PageTableColumn(BaseModel):
     # A link column's target collection, which its picker searches.
     target: str | None = None
     many: bool = False
+    # Worked out from other fields, so its cells don't edit.
+    formula: str | None = None
 
 
 class PageButton(BaseModel):

@@ -360,3 +360,23 @@ test("a section whose collection has a paused rule says why and links to switch 
       .getAttribute("href"),
   ).toBe("/collections/ideas");
 });
+
+test("a section whose collection is recomputing a formula says so", async () => {
+  serve();
+  const [board, ...rest] = page().sections;
+  server.use(
+    http.get("/api/proxy/api/pages/:pageID", () =>
+      HttpResponse.json({
+        ...page(),
+        sections: [{ ...board, recomputing: true }, ...rest],
+      }),
+    ),
+  );
+  render(<PageViewPage />);
+
+  expect(
+    (await screen.findByRole("status")).textContent?.startsWith(
+      "A changed formula is being worked out again",
+    ),
+  ).toBe(true);
+});

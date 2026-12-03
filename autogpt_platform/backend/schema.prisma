@@ -1553,6 +1553,8 @@ model Collection {
   revision Int     @default(1)
   // Rules switched on and not paused; a write flags its changes for them only when above 0.
   activeRules Int  @default(0)
+  // A changed formula is being worked out again for every row.
+  recomputing Boolean @default(false)
 
   Rows    CollectionRow[]
   Changes CollectionRowChange[]

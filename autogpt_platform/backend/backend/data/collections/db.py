@@ -15,7 +15,7 @@ from prisma.models import AgentGraph, Collection, CollectionRow
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.json import SafeJson
 
-from . import history, links, notes, rules, titles
+from . import computed, history, links, notes, rules, titles
 from .fields import (
     FieldSet,
     check_field_name,
@@ -136,6 +136,7 @@ async def write_rows(
         locked = await _lock(tx, user_id, collection, create=create)
         cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked))
+        formulas = await computed.formulas(tx, user_id, locked, fields)
         key_field = _key_field(fields, locked.keyField)
         if match_on_key and key_field is None:
             raise CollectionError(
@@ -180,6 +181,7 @@ async def write_rows(
                         fields,
                         key=key,
                         cause=cause,
+                        formulas=formulas,
                     )
                     if merged.changed
                     else existing
@@ -200,10 +202,12 @@ async def write_rows(
                 key,
                 step,
                 cause=cause,
+                formulas=formulas,
             )
             count += 1
             result.added += 1
             written.append(created)
+        await formulas.finish(writer, cause)
         locked = await _store_fields(tx, locked, fields)
     result.collection = _info(locked, count)
     result.rows = await _with_links(user_id, written, fields.fields)
@@ -226,6 +230,7 @@ async def update_row(
         locked = await _lock(tx, user_id, collection, create=False)
         cause = await rules.cause_of_write(tx, user_id, run, session)
         fields = FieldSet(_fields(locked))
+        formulas = await computed.formulas(tx, user_id, locked, fields)
         row = await _one(tx, locked, key=key, row_id=row_id)
         coerced = await links.resolve(
             tx,
@@ -242,8 +247,17 @@ async def update_row(
             new_key = key_text(merged.state.data.get(key_field)) if key_field else None
             await _refuse_duplicate_key(tx, locked, new_key, row.id)
             saved = await _save(
-                tx, locked, row, merged.state, writer, fields, key=new_key, cause=cause
+                tx,
+                locked,
+                row,
+                merged.state,
+                writer,
+                fields,
+                key=new_key,
+                cause=cause,
+                formulas=formulas,
             )
+        await formulas.finish(writer, cause)
         await _store_fields(tx, locked, fields)
     return (await _with_links(user_id, [saved], fields.fields))[0]
 
@@ -505,9 +519,18 @@ async def add_row(
             raise CollectionError(
                 f"'{locked.name}' holds the most rows a collection takes ({MAX_ROWS:,})"
             )
+        formulas = await computed.formulas(tx, user_id, locked, fields)
         created = await _insert(
-            tx, locked, new_row(coerced, by_person=True), OWNER, fields, key, None
+            tx,
+            locked,
+            new_row(coerced, by_person=True),
+            OWNER,
+            fields,
+            key,
+            None,
+            formulas=formulas,
         )
+        await formulas.finish(OWNER)
         await _store_fields(tx, locked, fields)
     return (await _with_links(user_id, [created], fields.fields))[0]
 
@@ -542,7 +565,11 @@ async def edit_row(
         key_field = _key_field(fields, locked.keyField)
         key = key_text(merged.state.data.get(key_field)) if key_field else None
         await _refuse_duplicate_key(tx, locked, key, row.id)
-        saved = await _save(tx, locked, row, merged.state, OWNER, fields, key=key)
+        formulas = await computed.formulas(tx, user_id, locked, fields)
+        saved = await _save(
+            tx, locked, row, merged.state, OWNER, fields, key=key, formulas=formulas
+        )
+        await formulas.finish(OWNER)
         await _store_fields(tx, locked, fields)
     return (await _with_links(user_id, [saved], fields.fields))[0]
 
@@ -566,9 +593,19 @@ async def accept_pending_values(
             key_field = _key_field(fields, locked.keyField)
             key = key_text(merged.state.data.get(key_field)) if key_field else None
             await _refuse_duplicate_key(tx, locked, key, row.id)
+            formulas = await computed.formulas(tx, user_id, locked, fields)
             saved = await _save(
-                tx, locked, row, merged.state, OWNER, fields, key=key, accepted=True
+                tx,
+                locked,
+                row,
+                merged.state,
+                OWNER,
+                fields,
+                key=key,
+                accepted=True,
+                formulas=formulas,
             )
+            await formulas.finish(OWNER)
     return (await _with_links(user_id, [saved], fields.fields))[0]
 
 
@@ -588,9 +625,19 @@ async def keep_pending_values(
         fields = FieldSet(_fields(locked))
         saved = row
         if merged.changed:
+            formulas = await computed.formulas(tx, user_id, locked, fields)
             saved = await _save(
-                tx, locked, row, merged.state, OWNER, fields, key=row.key, kept=True
+                tx,
+                locked,
+                row,
+                merged.state,
+                OWNER,
+                fields,
+                key=row.key,
+                kept=True,
+                formulas=formulas,
             )
+            await formulas.finish(OWNER)
     return (await _with_links(user_id, [saved], fields.fields))[0]
 
 
@@ -601,6 +648,16 @@ async def delete_collection(user_id: str, collection: str) -> bool:
             found = await _lock(tx, user_id, collection, create=False)
         except CollectionNotFoundError:
             return False
+        reading = [
+            r
+            for r in await computed.readers_of(tx, user_id, found.id)
+            if r.id != found.id
+        ]
+        if reading:
+            raise CollectionError(
+                f"A formula in {', '.join(repr(r.name) for r in reading)} is worked "
+                f"out from '{found.name}'; change it first"
+            )
         pointing = await links.linked_from(tx, user_id, found.id)
         if pointing:
             raise CollectionError(
@@ -623,6 +680,8 @@ async def change_schema(
             await _refuse_taken_name(tx, user_id, change.rename)
         updated = await apply_schema_change(tx, locked, change, user_id)
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
+    if change.recomputes():
+        await computed.recompute(user_id, updated.id)
     return _info(updated, count)
 
 
@@ -698,6 +757,8 @@ async def _create(
             )
         )
     key = check_key_field(fields, key_field) if key_field else None
+    if any(spec.formula for spec in specs):
+        await computed.check_change(tx, user_id, collection_id, clean, fields)
     return await Collection.prisma(tx).create(
         data={
             "id": collection_id,
@@ -784,7 +845,9 @@ async def _insert(
     write_id: str | None,
     *,
     cause: RuleCause = NO_CAUSE,
+    formulas: computed.Formulas,
 ) -> CollectionRow:
+    state = state.model_copy(update={"data": await formulas.row(None, state.data)})
     check_row_size(state.data)
     created = await CollectionRow.prisma(tx).create(
         data={
@@ -802,6 +865,7 @@ async def _insert(
     )
     await links.sync(tx, created, fields.fields)
     await history.created(tx, created, locked, cause)
+    formulas.saved(None, created)
     return created
 
 
@@ -816,8 +880,10 @@ async def _save(
     key: str | None,
     accepted: bool = False,
     cause: RuleCause = NO_CAUSE,
+    formulas: computed.Formulas,
     kept: bool = False,
 ) -> CollectionRow:
+    state = state.model_copy(update={"data": await formulas.row(row.id, state.data)})
     check_row_size(state.data)
     saved = await CollectionRow.prisma(tx).update(
         where={"id": row.id},
@@ -835,6 +901,7 @@ async def _save(
     assert saved is not None
     await links.sync(tx, saved, fields.fields)
     await history.saved(tx, row, saved, locked, cause, accepted=accepted, kept=kept)
+    formulas.saved(row, saved)
     return saved
 
 
@@ -1005,6 +1072,7 @@ def _info(row: Collection, count: int) -> CollectionInfo:
         revision=row.revision,
         row_count=count,
         updated_at=row.updatedAt,
+        recomputing=row.recomputing,
     )
 
 

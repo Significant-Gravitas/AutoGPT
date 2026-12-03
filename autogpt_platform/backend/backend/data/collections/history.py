@@ -169,6 +169,20 @@ async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChan
     return await _with_runs(user_id, [_change(c) for c in found])
 
 
+async def computed(
+    tx: Any,
+    before: CollectionRow,
+    after: CollectionRow,
+    collection: Collection,
+    writer: Writer,
+    cause: RuleCause,
+) -> None:
+    """A row's formulas changed by a write to a row it reads."""
+    changed = await _diff(tx, _data(before.data), _data(after.data), collection)
+    if changed:
+        await _record(tx, after, collection, writer, "changed", changed, cause)
+
+
 async def _record(
     tx: Any,
     row: CollectionRow,

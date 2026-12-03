@@ -26,6 +26,7 @@ class RowSource(Protocol):
     key_field: str | None
     # Whether the owner may edit, add and delete rows through a page.
     writable: bool
+    recomputing: bool
 
     async def query(self, user_id: str, query: RowQuery) -> RowPage: ...
 
@@ -60,6 +61,7 @@ class CollectionRowSource:
         self.fields = info.fields
         self.key_field = info.key_field
         self.writable = True
+        self.recomputing = info.recomputing
 
     async def query(self, user_id: str, query: RowQuery) -> RowPage:
         return await collections_db().query_rows(user_id, self.id, query)

@@ -10,6 +10,8 @@ import NextLink from "next/link";
 import { useParams } from "next/navigation";
 import { getExportCollectionUrl } from "@/app/api/__generated__/endpoints/collections/collections";
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
+import { RecomputingNote } from "../components/RecomputingNote";
+import { columnsOf } from "../components/RowView/helpers";
 import { FieldsPanel } from "./components/FieldsPanel/FieldsPanel";
 import { RulesPanel } from "./components/RulesPanel/RulesPanel";
 import { COLLECTIONS_LIST_HREF, useCollectionView } from "./useCollectionView";
@@ -85,16 +87,10 @@ function CollectionView() {
           </Button>
         </div>
       </header>
+      {collection.recomputing ? <RecomputingNote /> : null}
       <CollectionTable
         collectionID={collection.id}
-        columns={collection.fields.map((field) => ({
-          field: field.name,
-          type: field.type,
-          options: field.options,
-          unit: field.unit,
-          target: field.target,
-          many: field.many,
-        }))}
+        columns={columnsOf(collection.fields)}
         rows={view.rows}
         total={view.total}
         waiting={view.waiting}

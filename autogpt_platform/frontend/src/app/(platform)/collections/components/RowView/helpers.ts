@@ -24,6 +24,7 @@ export function columnsOf(fields: CollectionField[]): TableColumn[] {
     unit: field.unit,
     target: field.target,
     many: field.many,
+    formula: field.formula,
   }));
 }
 

@@ -19,6 +19,8 @@ MAX_FIELD_NAME_CHARS = 60
 MAX_CONDITIONS = 3
 MAX_QUERY_LIMIT = 200
 MAX_LINK_FIELDS = 5
+MAX_FORMULA_CHARS = 300
+MAX_FORMULAS = 10
 # Targets in one cell of a link field that takes many.
 MAX_LINK_TARGETS = 20
 MAX_NOTE_CHARS = 4_000
@@ -57,6 +59,10 @@ class CollectionField(BaseModel):
     target: str | None = None
     many: bool = False
     owns: bool = False
+    # A formula field's expression; its type is the type the expression gives.
+    formula: str | None = None
+    # The collections a formula reads through a link or a roll-up.
+    reads: list[str] = Field(default_factory=list)
 
 
 class FieldSpec(BaseModel):
@@ -77,6 +83,12 @@ class FieldSpec(BaseModel):
     owns: bool = Field(
         default=False,
         description="link: its rows belong to the row they link to and go with it.",
+    )
+    formula: str | None = Field(
+        default=None,
+        max_length=MAX_FORMULA_CHARS,
+        description="Works the field out from others, like amount * probability; "
+        "its type is the type the formula gives.",
     )
 
 
@@ -113,6 +125,8 @@ class CollectionInfo(BaseModel):
     revision: int
     row_count: int = 0
     updated_at: datetime
+    # A changed formula is being worked out again for every row.
+    recomputing: bool = False
 
 
 class LinkRef(BaseModel):
