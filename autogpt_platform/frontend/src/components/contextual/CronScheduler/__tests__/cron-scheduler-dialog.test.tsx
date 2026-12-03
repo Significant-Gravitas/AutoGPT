@@ -49,6 +49,53 @@ describe("CronExpressionDialog", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0 * * * *");
   });
 
+  test.each([
+    ["@every 45m", "45"],
+    ["@every 60m", "60"],
+    ["*/45,0 * * * *", "*/45,0 * * * *"],
+    ["0-59/45 * * * *", "0-59/45 * * * *"],
+    ["*/45 * * * *", "At minutes 00, 45 of every hour"],
+  ])("reopening and saving preserves %s", async (expression, label) => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression={expression}
+      />,
+    );
+    if (expression.startsWith("@every")) {
+      expect(
+        (await screen.findByRole<HTMLInputElement>("spinbutton")).value,
+      ).toBe(label);
+    } else {
+      expect(await screen.findByText(label)).toBeDefined();
+    }
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expression);
+  });
+
+  test("replaces a saved calendar rule only after the user chooses a new cadence", async () => {
+    const user = userEvent.setup();
+    const props = {
+      open: true,
+      setOpen: vi.fn(),
+      onSubmit: vi.fn(),
+      defaultCronExpression: "*/45,0 * * * *",
+    };
+    const { rerender } = render(<CronExpressionDialog {...props} />);
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Custom" }));
+    const field = screen.getByRole("spinbutton");
+    await user.clear(field);
+    await user.type(field, "45");
+    rerender(<CronExpressionDialog {...props} />);
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(props.onSubmit).toHaveBeenCalledExactlyOnceWith("@every 45m");
+  });
+
   test("flags a prefilled out-of-range interval when it opens", async () => {
     render(
       <CronExpressionDialog

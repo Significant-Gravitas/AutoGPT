@@ -184,7 +184,7 @@ from backend.util.clients import (
     get_scheduler_client,
 )
 from backend.util.cloud_storage import cleanup_expired_files_async
-from backend.util.cron import check_cron_fires, validate_cron
+from backend.util.cron import check_cron_fires, graph_schedule_trigger, validate_cron
 from backend.util.exceptions import (
     BlockDisabledError,
     ConflictError,
@@ -3003,10 +3003,16 @@ def _as_json(args: dict[str, Any]) -> str:
 
 
 def _fires_alike(stored: BaseTrigger, built: BaseTrigger) -> bool:
-    """Whether two cron triggers from ``_build_trigger``, which sets no start,
-    end or jitter, fire at the same times. Triggers have no equality of their
-    own, and a field's ignores a range's step (``0-30/5`` equals ``0-30/10``),
-    so each field's text is compared, with the timezone."""
+    """Whether two workflow schedule triggers fire at the same times.
+
+    A cron field compares equal even when its step differs (``0-30/5`` and
+    ``0-30/10``), so compare the field text."""
+    if isinstance(stored, IntervalTrigger) and isinstance(built, IntervalTrigger):
+        return (
+            stored.interval == built.interval
+            and stored.start_date == built.start_date
+            and str(stored.timezone) == str(built.timezone)
+        )
     return (
         isinstance(stored, CronTrigger)
         and isinstance(built, CronTrigger)
@@ -3863,7 +3869,7 @@ class Scheduler(AppService):
         expert_id: Optional[str] = None,
         schedule_id: Optional[str] = None,
     ) -> GraphExecutionJobInfo:
-        """Create a recurring agent schedule.
+        """Create a recurring workflow schedule from Unix cron or @every Nm.
 
         *schedule_id* is the caller's key for this create, sent again with a
         retry, and becomes the schedule's id: a create sent again after its
@@ -3883,7 +3889,7 @@ class Scheduler(AppService):
             )
 
         user_timezone = _resolve_timezone(user_timezone, user_id)
-        trigger = _build_trigger(cron=cron, run_at=None, user_timezone=user_timezone)
+        trigger = graph_schedule_trigger(cron, user_timezone)
         job_args = GraphExecutionJobArgs(
             schedule_id=schedule_id or str(uuid.uuid4()),
             user_id=user_id,
@@ -3955,7 +3961,7 @@ class Scheduler(AppService):
         return GraphExecutionJobInfo.from_db(job_args, job)
 
     def _replayed_graph_schedule(
-        self, job_args: GraphExecutionJobArgs, trigger: CronTrigger | DateTrigger
+        self, job_args: GraphExecutionJobArgs, trigger: BaseTrigger
     ) -> GraphExecutionJobInfo | None:
         """The schedule an earlier attempt at this create made under its key,
         or None when there is none yet.
@@ -4216,10 +4222,8 @@ class Scheduler(AppService):
                 if name:
                     changes["name"] = job_args.agent_name
                 if cron is not None or user_timezone:
-                    trigger = _build_trigger(
-                        cron=job_args.cron,
-                        run_at=None,
-                        user_timezone=user_timezone or info.timezone,
+                    trigger = graph_schedule_trigger(
+                        job_args.cron, user_timezone or info.timezone
                     )
                     changes["trigger"] = trigger
                     if job.next_run_time is not None:

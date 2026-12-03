@@ -9,6 +9,7 @@ import {
 export interface CustomIntervalDraft {
   value: string;
   unit: CustomIntervalUnit;
+  fixedMinutes?: boolean;
 }
 
 interface Args {

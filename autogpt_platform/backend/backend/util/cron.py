@@ -1,10 +1,13 @@
 """Limits every user-supplied cron meets before it reaches APScheduler, and the
 day-of-week renumbering it needs to fire on the days Unix cron means."""
 
+import re
 from collections.abc import Callable
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 MAX_CRON_LENGTH = 200
 # The rarest cron that fires at all (Feb 29 on one weekday) can go 40 years between runs.
@@ -14,6 +17,34 @@ _UNIX_DAY_NAMES = {
     name: day
     for day, name in enumerate(["sun", "mon", "tue", "wed", "thu", "fri", "sat"])
 }
+
+
+def minute_interval_trigger(
+    expression: str, user_timezone: str
+) -> IntervalTrigger | None:
+    """Workflow schedules use @every Nm for elapsed minutes across hour boundaries."""
+    if not expression.startswith("@every"):
+        return None
+    match = re.fullmatch(r"@every ([1-9]|[1-5][0-9]|60)m", expression)
+    if not match:
+        raise ValueError("Minute intervals must use @every Nm with N from 1 to 60")
+    # A stable UTC anchor keeps the same phase across retries, edits and DST.
+    return IntervalTrigger(
+        minutes=int(match[1]),
+        start_date=datetime(1970, 1, 1, tzinfo=timezone.utc),
+        timezone=user_timezone,
+    )
+
+
+def graph_schedule_trigger(
+    cron: str, user_timezone: str
+) -> CronTrigger | IntervalTrigger:
+    try:
+        return minute_interval_trigger(cron, user_timezone) or validate_cron(
+            cron, user_timezone
+        )
+    except ZoneInfoNotFoundError as e:
+        raise ValueError(f"Unknown timezone {user_timezone!r}") from e
 
 
 def validate_cron(cron: str, timezone: str | tzinfo) -> CronTrigger:

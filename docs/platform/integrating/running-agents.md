@@ -432,7 +432,12 @@ curl -s "$AUTOGPT_API_URL/files/1d458946-1b77-4e62-b13f-67fd5b1ce100/download" \
 
 ## Run on a schedule
 
-Schedules run a graph on a cron expression (needs **Write Schedule** and **Run Agent**). Note that schedules take the **graph ID**, not the library agent ID:
+Creating a schedule requires **Write Schedule**, **Run Agent**, and the **graph ID**. Both the create request and the list response use the `cron` field for two schedule formats.
+
+- A five-field Unix cron expression gives the local calendar times to run. For example, `*/45 * * * *` runs at minutes 00 and 45 of each hour.
+- `@every Nm` gives a fixed interval of 1 to 60 minutes. For `@every 45m`, a run at 09:45 UTC is followed by one at 10:30 UTC. When reading schedules, handle this format before passing other values to a cron parser.
+
+To schedule a daily run at 09:00 in London, send the following request.
 
 ```bash
 curl -s -X POST "$AUTOGPT_API_URL/schedules" \

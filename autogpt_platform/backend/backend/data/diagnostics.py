@@ -29,6 +29,7 @@ from backend.util.clients import (
     get_scheduler_client,
     read_schedules,
 )
+from backend.util.cron import minute_interval_trigger
 
 logger = logging.getLogger(__name__)
 
@@ -463,6 +464,15 @@ def _calculate_total_runs(
 
     for schedule in schedules:
         try:
+            interval = minute_interval_trigger(schedule.cron, "UTC")
+            if interval is not None:
+                # Count ticks in (start_time, end_time], like the cron iterator.
+                step = interval.interval
+                total_runs += (end_time - interval.start_date) // step - (
+                    start_time - interval.start_date
+                ) // step
+                continue
+
             # Create cron iterator
             iter = croniter(schedule.cron, start_time)
 

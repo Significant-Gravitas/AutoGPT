@@ -30,7 +30,7 @@ export function useCronSchedulerDialog({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.user?.id);
-  const [cronExpression, setCronExpression] = useState<string>("");
+  const [cronExpression, setCronExpression] = useState(defaultCronExpression);
   const [scheduleName, setScheduleName] = useState<string>("");
   const [scheduleNameError, setScheduleNameError] = useState<string>("");
 
@@ -67,12 +67,6 @@ export function useCronSchedulerDialog({
         },
       },
     });
-
-  useEffect(() => {
-    if (open) {
-      setCronExpression(defaultCronExpression);
-    }
-  }, [open, defaultCronExpression]);
 
   useEffect(() => {
     if (open) {

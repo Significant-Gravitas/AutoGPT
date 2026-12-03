@@ -10,6 +10,22 @@ import {
 } from "./cron-expression-utils";
 
 describe("humanizeCronExpression", () => {
+  it("distinguishes elapsed minutes from a cron step within each hour", () => {
+    expect(humanizeCronExpression("@every 45m")).toBe("Every 45 minutes");
+    expect(humanizeCronExpression("*/45 * * * *")).toBe(
+      "At minutes 00, 45 of every hour",
+    );
+  });
+
+  it.each(["0-59/45 * * * *", "*/45,0 * * * *", "10-40/15 * * * *"])(
+    "shows the original calendar rule for a compound minute field: %s",
+    (expression) => {
+      expect(humanizeCronExpression(expression)).toBe(
+        `Cron Expression: ${expression}`,
+      );
+    },
+  );
+
   it("renders comma-separated weekdays", () => {
     expect(humanizeCronExpression("0 9 * * 1,3,5")).toBe(
       "Every Monday, Wednesday, Friday at 09:00",
@@ -72,7 +88,9 @@ describe("makeCronExpression custom interval (#15275)", () => {
 
   it.each([
     ["minutes", 1, "*/1 * * * *"],
-    ["minutes", 59, "*/59 * * * *"],
+    ["minutes", 15, "*/15 * * * *"],
+    ["minutes", 45, "@every 45m"],
+    ["minutes", 59, "@every 59m"],
     ["minutes", 60, "0 * * * *"],
     ["hours", 23, "0 */23 * * *"],
     ["hours", 24, "0 0 * * *"],
