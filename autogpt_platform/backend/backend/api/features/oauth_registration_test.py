@@ -1,5 +1,5 @@
-"""Who may register an OAuth client: nobody unless the instance enables it, and
-then only a public client that asks for no more than the MCP server's
+"""Who may register an OAuth client: anyone, unless the instance turns it off,
+but only as a public client that asks for no more than the MCP server's
 permissions and sends users to an https site, the loopback interface or a
 desktop app, under a name its sites back up."""
 
@@ -27,8 +27,8 @@ CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 async def test_registration_is_on_unless_the_instance_turns_it_off(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """MCP clients such as Cursor register themselves to sign in, so it's on
-    wherever the MCP server is; an operator can still turn it off."""
+    """MCP clients register themselves to sign in, so it's on wherever the MCP
+    server is; an operator can still turn it off."""
     assert Config.model_fields["oauth_dynamic_client_registration"].default is True
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", False
