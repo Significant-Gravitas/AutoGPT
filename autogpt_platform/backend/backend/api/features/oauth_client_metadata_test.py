@@ -314,7 +314,11 @@ async def test_a_refusal_stands_for_a_while(
 async def test_a_remembered_refusal_is_given_without_fetching_or_counting(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    fetch = _patch_lookup(monkeypatch, enabled=True, stored=_app(owner_id=None))
+    """Even over a stored copy marked fresh while the host was down, as a
+    lookup at the same time can leave it."""
+    fetch = _patch_lookup(
+        monkeypatch, enabled=True, stored=_app(owner_id=None), fresh=True
+    )
     monkeypatch.setattr(
         oauth_client_metadata,
         "recent_refusal",

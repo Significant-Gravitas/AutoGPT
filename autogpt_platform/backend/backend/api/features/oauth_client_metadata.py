@@ -169,10 +169,12 @@ async def find_metadata_document_client(
         return app
     if redirect_host_blocked(client_id):
         raise ClientMetadataError("the client's host is blocked")
-    if app and await still_fresh(client_id):
-        return app
+    # A refusal comes first: two lookups at once can leave one, and a stored
+    # copy marked fresh by the other while the host was down.
     if refusal := await recent_refusal(client_id):
         raise ClientMetadataError(refusal)
+    if app and await still_fresh(client_id):
+        return app
     if not app:
         await _count_new_client(user_id)
     try:

@@ -132,6 +132,11 @@ async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
         "oauth_client_id_metadata_documents",
         True,
     )
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
     app = (await _app_info_app(None, REGISTERED)).model_copy(
         update={"client_id": client_id}
     )
