@@ -65,6 +65,7 @@ export function retirements(keys: Jwk[], now: Date): Retirement[] {
       (key) =>
         key.alg !== SIGNING_ALG &&
         isLive(key, now) &&
+        // Already set to retire then: done, which lets rotationDue settle.
         key.expiresAt?.getTime() !== expiresAt.getTime(),
     )
     .map((key) => ({ key, expiresAt }));

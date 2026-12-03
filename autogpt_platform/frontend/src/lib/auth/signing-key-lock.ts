@@ -7,6 +7,9 @@ const LOCK_NAME = "better-auth:signing-key-rotation";
  * process at a time makes or retires signing keys. Without it, every instance
  * a deploy starts would make its own key, and the backend refuses new key IDs
  * for 30 s after each fetch of the key set.
+ *
+ * The lock holds one connection from the shared auth pool while `fn` reads and
+ * writes keys through others from the same pool.
  */
 export async function withSigningKeyLock<T>(fn: () => Promise<T>): Promise<T> {
   const client = await authDbPool.connect();

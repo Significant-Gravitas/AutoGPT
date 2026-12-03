@@ -285,7 +285,7 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     expect(algOf(await instance.sign())).toBe("RS256");
   });
 
-  it("refuses to sign on a fresh install while the lock fails, rather than let each request make a key", async () => {
+  it("refuses to sign on a fresh install while the lock fails, rather than let each request make a key, and recovers on the next request", async () => {
     lock.state.failing = true;
     const instances = [await startThisRelease(), await startThisRelease()];
 
@@ -302,8 +302,8 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     );
     expect(db.UserAuthJwks).toHaveLength(0);
 
+    // No retry delay when nothing can sign: the very next request rotates.
     lock.state.failing = false;
-    advance(60 * 1000);
     const tokens = await Promise.all(
       instances.map((instance) => instance.sign()),
     );
@@ -318,7 +318,11 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     const firstKid = decodeProtectedHeader(firstToken).kid;
     const expiry = Date.now() + 90 * DAY_MS;
 
-    vi.setSystemTime(new Date(expiry - SUCCESSOR_LEAD_MS + 1000));
+    vi.setSystemTime(new Date(expiry - SUCCESSOR_LEAD_MS - 1000));
+    expect(decodeProtectedHeader(await instance.sign()).kid).toBe(firstKid);
+    expect(rsaKeys(await instance.publishedKeys())).toHaveLength(1);
+
+    advance(2000);
     expect(decodeProtectedHeader(await instance.sign()).kid).toBe(firstKid);
     expect(rsaKeys(await instance.publishedKeys())).toHaveLength(2);
 

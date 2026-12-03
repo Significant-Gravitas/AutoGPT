@@ -13,9 +13,8 @@ class AuthConfigError(ValueError):
     pass
 
 
-# The platform auth service signs with RS256 (RSA-3072). ES256 is accepted only
-# for tokens its retired P-256 key signed before the switch, which the service
-# keeps publishing for a day; drop it once every deployment has switched.
+# RS256 is what the platform auth service signs with. ES256 verifies tokens from
+# a P-256 key some deployments still publish; remove it once none do.
 DEFAULT_JWT_JWKS_ALGORITHMS = "RS256,ES256"
 
 

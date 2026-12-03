@@ -56,13 +56,18 @@ export async function readSigningKeys(
   ctx: GenericEndpointContext,
 ): Promise<Jwk[]> {
   const keys = await loadKeys(ctx);
-  if (!rotationDue(keys, new Date())) return forBetterAuth(keys, new Date());
-  const rotated = await rotateOnce(ctx);
-  const now = new Date();
-  const shown = forBetterAuth(rotated ?? keys, now);
+  const readAt = new Date();
+  const current = forBetterAuth(keys, readAt);
+  if (!rotationDue(keys, readAt)) return current;
+
+  const rotated = await rotateOnce(ctx, canSign(current, readAt));
+  // Read the clock again: a key the rotation just made can only be live from
+  // its own creation, which is after `readAt`.
+  const rotatedAt = new Date();
+  const shown = forBetterAuth(rotated ?? keys, rotatedAt);
   // With no key that can sign, Better Auth would make one itself, outside the
   // lock, in every request at once. Fail this request instead; it's retried.
-  if (!shown.some((key) => isLive(key, now))) {
+  if (!canSign(shown, rotatedAt)) {
     throw new APIError("SERVICE_UNAVAILABLE", {
       code: "SIGNING_KEY_UNAVAILABLE",
       message: "Signing in is temporarily unavailable. Try again shortly.",
@@ -71,12 +76,18 @@ export async function readSigningKeys(
   return shown;
 }
 
-function rotateOnce(ctx: GenericEndpointContext) {
-  if (Date.now() < retryAfter) return Promise.resolve(null);
+function canSign(keys: Jwk[], at: Date) {
+  return keys.some((key) => isLive(key, at));
+}
+
+// The retry delay only spares the database while a key can still sign; with
+// none, every request needs the rotation, so it tries again at once.
+function rotateOnce(ctx: GenericEndpointContext, hasSigner: boolean) {
+  if (hasSigner && Date.now() < retryAfter) return Promise.resolve(null);
   rotation ??= rotate(ctx)
     .catch((error: unknown) => {
       retryAfter = Date.now() + RETRY_DELAY_MS;
-      console.warn("Signing key rotation failed; trying again in a minute.");
+      console.warn("Signing key rotation failed; it will be tried again.");
       Sentry.captureException(error, {
         tags: { context: "auth-signing-key-rotation" },
       });
