@@ -1,0 +1,56 @@
+name: AutoGPT Platform - Auto-publish Skills Catalog
+
+# A catalog change merged to dev goes live in dev and production within
+# minutes, without a deploy or a release. Each environment publishes it with
+# the code it runs: dev with dev, production with its latest platform release.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "autogpt_platform/catalog/**"
+  # Publishes dev's catalog again, e.g. after a failed run.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+jobs:
+  resolve:
+    name: Find the code production runs
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    outputs:
+      production_sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - name: Find the latest platform release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 50 --json tagName \
+            --jq '[.[] | select(.tagName | startswith("autogpt-platform-"))][0].tagName // ""')
+          [[ -n "$TAG" ]] || { echo "::error::No autogpt-platform-* release found" >&2; exit 1; }
+          SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$(jq -rn --arg t "$TAG" '$t | @uri')" --jq .sha)
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not resolve $TAG to a commit" >&2; exit 1; }
+          echo "Production runs $TAG ($SHA)"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  publish-dev:
+    name: Publish to dev
+    if: github.ref == 'refs/heads/dev'
+    uses: $/.github/workflows/platform-skills-catalog-publish.yml
+    with:
+      environment: develop
+      code_ref: ${{ github.sha }}
+      catalog_ref: ${{ github.sha }}
+
+  publish-production:
+    name: Publish to production
+    needs: resolve
+    uses: $/.github/workflows/platform-skills-catalog-publish.yml
+    with:
+      environment: production
+      code_ref: ${{ needs.resolve.outputs.production_sha }}
+      catalog_ref: ${{ github.sha }}

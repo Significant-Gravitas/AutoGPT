@@ -83,9 +83,16 @@ mode changes before refreshing the hashes.
 
 ## Publishing
 
-Every deploy of the AutoGPT backend runs its `publish-skills-catalog` command right
-after database migrations, and that command publishes this folder as of the
-deployed commit. The next deploy of each environment picks up a merged change.
+Merging a change to this folder on `dev` publishes it to dev and production within
+minutes, without a deploy or a release (`.github/workflows/platform-skills-catalog-auto-publish.yml`).
+Each environment's own code runs the publish: dev's code on dev, the latest platform
+release on production. Deploys publish too: a dev deploy publishes the catalog
+at its commit, and a production release publishes `dev`'s catalog, so a release
+never rolls a published change back.
+
+A change that needs code production doesn't run yet, such as a new expert-file
+field, fails production's checks and changes nothing there until the release
+that brings the code. Land that code first.
 
 - New or changed packages become immutable, content-addressed marketplace
   versions. An unchanged package is a no-op.
