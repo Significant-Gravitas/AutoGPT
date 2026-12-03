@@ -2,6 +2,8 @@
 
 import json
 import logging
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -18,6 +20,7 @@ from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
 from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, _starts_a_paid_run
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
     META_KEY_REQUIRED_SCOPES,
@@ -31,6 +34,7 @@ from backend.api.external.v2.mcp_server import (
     protected_resource_metadata,
 )
 from backend.api.external.v2.mcp_tenancy import TENANTED_ARGS
+from backend.api.external.v2.mcp_tool_hints import MCP_TOOL_HINTS
 from backend.api.external.v2.rate_limit import file_upload_limiter
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import gate_active
@@ -159,6 +163,23 @@ def test_the_protected_resource_document_answers_where_clients_look():
     ), f"nothing on the root app answers {derived.path}"
 
 
+def test_the_docs_list_every_permission_a_client_asks_for():
+    """A client asks for every permission in `mcp_scopes()`, and the consent
+    page refuses an app that isn't allowed one. So an app registered from the
+    docs stops signing in the day a tool needs a permission they leave out:
+    add it to the docs, and to every registered MCP app, before that ships."""
+    docs = Path(__file__).parents[6] / "docs/platform/integrating/mcp-server.md"
+    listed = re.search(
+        r"every permission the server's tools need: ([^.]+)\.",
+        docs.read_text(encoding="utf-8"),
+    )
+
+    assert listed, "the MCP server docs no longer list the permissions"
+    assert sorted(re.split(r", | and ", listed.group(1))) == sorted(
+        scope.replace("_", " ").title() for scope in mcp_scopes()
+    )
+
+
 async def test_a_rejected_tool_call_is_an_error_not_a_successful_denial(
     mocker: pytest_mock.MockFixture,
 ) -> None:
@@ -226,6 +247,36 @@ async def test_tools_list_leaves_out_tools_the_caller_has_no_scope_for(
     listed = {t.name for t in result.root.tools}
     assert listed == {name for name, perms in exposed.items() if perms <= granted}
     assert listed < set(exposed)
+
+
+async def test_tools_list_states_every_tools_title_and_hints(
+    mocker: pytest_mock.MockerFixture,
+):
+    """Directory reviews read these from tools/list, so each hint goes on the
+    wire, `false` included, rather than being left for a client to default."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    wire = result.model_dump(by_alias=True, mode="json", exclude_none=True)
+    listed = {tool["name"]: tool for tool in wire["tools"]}
+    assert set(listed) == set(MCP_TOOL_HINTS)
+    for name, tool in listed.items():
+        hints = MCP_TOOL_HINTS[name]
+        assert tool["title"] == hints.title
+        assert tool["annotations"] == hints.model_dump(exclude_none=True)
+        assert set(tool["annotations"]) >= {
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        }
 
 
 def test_exposed_tools_declare_permissions_as_a_sequence():

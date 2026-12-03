@@ -28,6 +28,8 @@ import { useShallow } from "zustand/react/shallow";
 import { BookOpen01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { cn } from "@/lib/utils";
 
 export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
   const outputsLabel = "Workflow Outputs";
@@ -149,7 +151,12 @@ export const AgentOutputs = ({ flowID }: { flowID: string | null }) => {
             {outputs.length > 0 && <OutputActions items={actionItems} />}
           </div>
         </SheetHeader>
-        <div className="flex-grow overflow-y-auto px-2 py-2">
+        <div
+          className={cn(
+            "flex-grow overflow-y-auto px-2 py-2",
+            HIDDEN_FROM_REPLAY,
+          )}
+        >
           <ScrollArea className="h-full overflow-auto pr-4">
             <div className="space-y-6">
               {outputs && outputs.length > 0 ? (
