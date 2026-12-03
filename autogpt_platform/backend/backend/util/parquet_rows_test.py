@@ -40,6 +40,11 @@ def test_a_table_over_the_cell_limit_is_refused():
         read_parquet_rows(_parquet(pd.DataFrame({"a": [0] * (MAX_PARQUET_CELLS + 1)})))
 
 
+def test_an_unreadable_file_is_refused_with_the_readers_reason():
+    with pytest.raises(ValueError, match="magic bytes"):
+        read_parquet_rows(b"not parquet at all")
+
+
 def test_a_read_past_its_time_limit_is_refused(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(parquet_rows, "PARQUET_READ_TIMEOUT_SECONDS", 0.001)
 

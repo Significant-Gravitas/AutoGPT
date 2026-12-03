@@ -154,6 +154,7 @@ def _data_in_use() -> int:
 
 if __name__ == "__main__":
     code = _child_main()
+    # os._exit skips interpreter cleanup, which would otherwise flush these.
     sys.stdout.flush()
     sys.stderr.flush()
     # Skip teardown: pyarrow's thread pool can wait forever at exit on a worker
