@@ -21,6 +21,32 @@ export interface SignInFailure {
 }
 
 export const NO_APP_SESSION_CODE = "NO_APP_SESSION";
+// The provider refused or failed before the server was asked.
+export const PROVIDER_ERROR_CODE = "PROVIDER_ERROR";
+
+export type SocialProvider = "apple" | "google" | "microsoft";
+
+/** The `idToken` the auth service's /sign-in/social takes. */
+export interface IdTokenSignIn {
+  token: string;
+  nonce?: string;
+  user?: { name: { firstName?: string; lastName?: string } };
+}
+
+/**
+ * Apple's sign-in body. Apple gives the name on the first consent only, so
+ * it goes along when there is one.
+ */
+export function appleIdTokenSignIn(
+  token: string,
+  nonce: string,
+  fullName: { givenName?: string | null; familyName?: string | null } | null,
+): IdTokenSignIn {
+  const firstName = fullName?.givenName?.trim() || undefined;
+  const lastName = fullName?.familyName?.trim() || undefined;
+  if (!firstName && !lastName) return { token, nonce };
+  return { token, nonce, user: { name: { firstName, lastName } } };
+}
 
 const SESSION_COOKIE = "better-auth.session_token";
 
