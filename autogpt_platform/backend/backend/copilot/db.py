@@ -635,6 +635,7 @@ async def add_chat_message(
     *,
     message_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    author_user_id: str | None = None,
 ) -> ChatMessage:
     """Add a message to a chat session.
 
@@ -673,6 +674,8 @@ async def add_chat_message(
         data["functionCall"] = SafeJson(function_call)
     if metadata is not None:
         data["metadata"] = SafeJson(metadata)
+    if author_user_id is not None:
+        data["Author"] = {"connect": {"id": author_user_id}}
 
     # Run message create and session timestamp update in parallel for lower latency
     _, message = await asyncio.gather(
@@ -778,6 +781,8 @@ async def add_chat_messages_batch(
                     # written here by a turn never survived the insert.
                     if msg.get("metadata") is not None:
                         data["metadata"] = SafeJson(msg["metadata"])
+                    if msg.get("author_user_id") is not None:
+                        data["authorUserId"] = msg["author_user_id"]
 
                     messages_data.append(data)
 
@@ -914,7 +919,7 @@ async def get_user_chat_sessions(
     # "id" breaks ties: without a total order, LIMIT/OFFSET paging can skip or
     # repeat a row when two sessions share an updatedAt.
     ordering = (
-        '"isPinned" DESC, "updatedAt" DESC, "id" DESC'
+        f'{_PINNED_FOR_VIEWER_SQL} DESC, "updatedAt" DESC, "id" DESC'
         if pinned_first
         else '"updatedAt" DESC, "id" DESC'
     )
@@ -925,7 +930,7 @@ async def get_user_chat_sessions(
         + f"LIMIT ${len(params) - 1} OFFSET ${len(params)}"
     )
     sessions = await db.query_raw_with_schema(query, *params, model=PrismaChatSession)
-    return [ChatSessionInfo.from_db(s) for s in sessions]
+    return [_as_seen_by(ChatSessionInfo.from_db(s), user_id) for s in sessions]
 
 
 async def get_user_session_count(
@@ -1014,7 +1019,7 @@ async def get_user_chat_session_groups(
     )
     return _group_newest_sessions(
         {row["expertId"]: row["total"] for row in totals},
-        [ChatSessionInfo.from_db(row) for row in rows],
+        [_as_seen_by(ChatSessionInfo.from_db(row), user_id) for row in rows],
         min_per_group,
         fill_to,
     )
@@ -1044,7 +1049,7 @@ def _visible_sessions_where(
 
     params: list[Any] = [user_id]
     conditions = [
-        '"userId" = $1',
+        _OWN_OR_JOINED_SQL,
         _EXCLUDE_DREAM_SESSIONS_SQL,
         EXCLUDE_ARCHIVED_SESSIONS_SQL,
     ]
@@ -1077,8 +1082,29 @@ def _visible_sessions_where(
     elif experts_only:
         conditions.append('"expertId" IS NOT NULL')
     if pinned is not None:
-        conditions.append('"isPinned"' if pinned else 'NOT "isPinned"')
+        conditions.append(
+            _PINNED_FOR_VIEWER_SQL if pinned else f"NOT {_PINNED_FOR_VIEWER_SQL}"
+        )
     return " AND ".join(conditions), params
+
+
+# The chats a person lists ($1 is their id): the ones they created, and the
+# multiplayer chats they are in now. ARRAY(...) runs once, so both sides stay
+# index lookups (userId, then the primary key) instead of a per-row check.
+_OWN_OR_JOINED_SQL = (
+    '("userId" = $1 OR "id" = ANY(ARRAY('
+    'SELECT "sessionId" FROM {schema_prefix}"ChatSessionParticipant" '
+    'WHERE "userId" = $1 AND "leftAt" IS NULL)))'
+)
+# A pin is its creator's: in someone else's list the chat is not pinned.
+_PINNED_FOR_VIEWER_SQL = '("isPinned" AND "userId" = $1)'
+
+
+def _as_seen_by(session: ChatSessionInfo, user_id: str) -> ChatSessionInfo:
+    """*session* as *user_id* lists it: only its creator sees their pin."""
+    if session.user_id != user_id and session.is_pinned:
+        return session.model_copy(update={"is_pinned": False})
+    return session
 
 
 def _group_newest_sessions(
@@ -1208,7 +1234,7 @@ _SESSION_INFO_COLUMNS = (
     '"successfulAgentRuns", "successfulAgentSchedules", "metadata", '
     '"totalPromptTokens", "totalCompletionTokens", "chatStatus", '
     '"organizationId", "teamId", "isPinned", "expertId", "visibility", '
-    '"isShared", "autoShareExecutions"'
+    '"isShared", "autoShareExecutions", "isMultiplayer"'
 )
 
 

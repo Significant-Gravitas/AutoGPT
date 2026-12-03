@@ -1123,6 +1123,7 @@ async def _schedule_chat_turn_locked(
                 role="user" if is_user_message else "assistant",
                 content=message,
                 metadata=message_metadata,
+                author_user_id=(user_id or None) if is_user_message else None,
             )
             is_duplicate = (
                 await append_and_save_message(

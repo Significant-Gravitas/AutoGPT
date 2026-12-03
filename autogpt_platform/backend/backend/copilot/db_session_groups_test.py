@@ -49,6 +49,7 @@ def _row(session_id: str, expert_id: str | None, minutes_ago: int):
         totalCompletionTokens=0,
         chatStatus="idle",
         isPinned=False,
+        isMultiplayer=False,
         isShared=False,
         shareToken=None,
         sharedAt=None,
@@ -90,7 +91,7 @@ async def test_both_reads_apply_the_same_visibility_rules_as_the_list():
         assert _ORG_SCOPE in query
         assert '("teamId" IS NULL OR "teamId" = ANY($3::text[]))' in query
         assert 'OR "expertId" IS NOT NULL' not in query
-        assert 'AND NOT "isPinned"' in query
+        assert 'AND NOT ("isPinned" AND "userId" = $1)' in query
     assert 'GROUP BY "expertId"' in totals_call.args[0]
     assert totals_call.args[1:] == ("u1", "org-1", ["team-1"])
     assert (
@@ -171,7 +172,11 @@ async def test_every_group_keeps_its_minimum_past_the_budget():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "pinned, condition", [(True, 'AND "isPinned"'), (False, 'AND NOT "isPinned"')]
+    "pinned, condition",
+    [
+        (True, 'AND ("isPinned" AND "userId" = $1)'),
+        (False, 'AND NOT ("isPinned" AND "userId" = $1)'),
+    ],
 )
 async def test_list_and_count_can_keep_only_pinned_or_only_unpinned(pinned, condition):
     raw = AsyncMock(return_value=[])
@@ -193,8 +198,8 @@ async def test_list_and_count_keep_pinned_and_unpinned_by_default():
         await get_user_session_count("u1")
 
     for call in raw.await_args_list:
-        assert 'AND "isPinned"' not in call.args[0]
-        assert 'NOT "isPinned"' not in call.args[0]
+        assert 'AND ("isPinned"' not in call.args[0]
+        assert 'NOT ("isPinned"' not in call.args[0]
 
 
 # ---------- Against the real database ----------

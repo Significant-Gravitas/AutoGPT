@@ -44,6 +44,7 @@ import backend.api.features.builder.routes
 import backend.api.features.chat.at_reset as chat_at_reset
 import backend.api.features.chat.continuation as chat_continuation
 import backend.api.features.chat.feedback as chat_feedback
+import backend.api.features.chat.participants as chat_participants
 import backend.api.features.chat.routes as chat_routes
 import backend.api.features.chat.share as chat_share
 import backend.api.features.chat.speech as chat_speech
@@ -630,6 +631,11 @@ app.include_router(
 app.include_router(
     chat_share.owner_router,
     tags=["v2", "chat", "share"],
+    prefix="/api/chat",
+)
+app.include_router(
+    chat_participants.router,
+    tags=["v2", "chat", "participants"],
     prefix="/api/chat",
 )
 app.include_router(

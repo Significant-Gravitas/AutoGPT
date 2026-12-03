@@ -380,14 +380,19 @@ async def _validate_and_get_session(
     user_id: str,
     ctx: auth.RequestContext | None = None,
     access: ResourceAccess = "view",
+    *,
+    participants: bool = False,
 ) -> ChatSessionInfo:
     """Validate session exists and belongs to user.
 
     Returns metadata-only — callers needing the message history must use
     ``get_chat_session`` directly. Bypassing the message-loading path
     avoids a multi-KB cache deserialisation per ownership check.
+    ``participants`` also lets in anyone in a multiplayer chat.
     """
-    session = await get_chat_session_metadata(session_id, user_id)
+    session = await get_chat_session_metadata(
+        session_id, user_id, participants=participants
+    )
     if not session:
         raise NotFoundError(f"Session {session_id} not found.")
     if ctx is not None:
@@ -449,6 +454,8 @@ async def _live_chat_session_action(
     session: ChatSessionInfo,
     user_id: str,
     access: Literal["view", "create", "execute", "delete"],
+    *,
+    participants: bool = False,
 ) -> AsyncIterator[LiveResourceLeaseGuard]:
     try:
         async with live_resource_lease(
@@ -464,6 +471,7 @@ async def _live_chat_session_action(
                 user_id,
                 session.organization_id,
                 session.team_id,
+                participants=participants,
             )
             yield allowed
     except LiveResourceAccessRevoked as exc:
@@ -489,6 +497,7 @@ async def _chat_session_scope_is_live(
                 user_id,
                 session.organization_id,
                 session.team_id,
+                participants=True,
             )
             return True
     except (LiveResourceAccessRevoked, NotFoundError):
@@ -500,7 +509,9 @@ async def _live_chat_session_delivery(
     session: ChatSessionInfo,
     user_id: str,
 ) -> AsyncIterator[None]:
-    async with _live_chat_session_action(session, user_id, "view") as guard:
+    async with _live_chat_session_action(
+        session, user_id, "view", participants=True
+    ) as guard:
         delivery_task = asyncio.current_task()
         assert delivery_task is not None
 
@@ -822,6 +833,8 @@ class SessionDetailResponse(BaseModel):
     expert_id: str | None = None
     organization_id: str | None = None
     team_id: str | None = None
+    # Several people talk in it; ``user_id`` stays the person who created it.
+    is_multiplayer: bool = False
     # From the background-task record, not the transcript page: a child's
     # outcome, and whether a parent still has a continuation to come.
     background_outcome: str | None = None
@@ -839,6 +852,7 @@ class SessionSummaryResponse(BaseModel):
     is_processing: bool
     source_platform: str | None = None
     is_pinned: bool = False
+    is_multiplayer: bool = False
     expert_id: str | None = None
     organization_id: str | None = None
     team_id: str | None = None
@@ -1327,6 +1341,7 @@ def _session_summary(
         is_processing=session.session_id in running,
         source_platform=session.metadata.source_platform,
         is_pinned=session.is_pinned,
+        is_multiplayer=session.is_multiplayer,
         expert_id=session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
@@ -1893,7 +1908,13 @@ async def disconnect_session_stream(
     backend releases XREAD listeners immediately rather than waiting for
     the 5-10 s timeout.
     """
-    session = await _validate_and_get_session(session_id, user_id, ctx)
+    session = await _validate_and_get_session(
+        session_id, user_id, ctx, participants=True
+    )
+    # The listeners are the whole chat's, so one person switching away from a
+    # multiplayer chat must not cut the others off; theirs end on a timeout.
+    if session.is_multiplayer:
+        return Response(status_code=204)
     async with _live_chat_session_action(session, user_id, "view"):
         await stream_registry.disconnect_all_listeners(session_id)
     return Response(status_code=204)
@@ -2126,13 +2147,16 @@ async def get_session(
     Supports cursor-based pagination via ``limit`` and ``before_sequence``.
     When no pagination params are provided, returns the most recent messages.
     """
-    session = await _validate_and_get_session(session_id, user_id, ctx)
-    async with _live_chat_session_action(session, user_id, "view"):
+    session = await _validate_and_get_session(
+        session_id, user_id, ctx, participants=True
+    )
+    async with _live_chat_session_action(session, user_id, "view", participants=True):
+        # Keyed to the chat's creator: this person's own access is checked.
         page = await get_chat_messages_paginated(
             session_id,
             limit,
             before_sequence,
-            user_id=user_id,
+            user_id=session.user_id,
             organization_id=ctx.org_id,
             team_id=session.team_id,
         )
@@ -2152,8 +2176,12 @@ async def get_session(
     background = BackgroundSessionState()
     if before_sequence is None:
         (active_session, last_message_id), background = await asyncio.gather(
-            stream_registry.get_active_session(session_id, user_id),
-            background_task_db().get_session_background_state(session_id, user_id),
+            stream_registry.get_active_session(
+                session_id, user_id, shared=session.is_multiplayer
+            ),
+            background_task_db().get_session_background_state(
+                session_id, session.user_id
+            ),
         )
         if active_session:
             active_stream_info = ActiveStreamInfo(
@@ -2167,7 +2195,7 @@ async def get_session(
             # executor crashed mid-turn or a fresh admit is racing this
             # read.  ``_try_release_orphan_running`` age-gates the
             # cleanup so an in-flight ``dispatch_turn`` isn't stomped.
-            if await _try_release_orphan_running(session_id, user_id):
+            if await _try_release_orphan_running(session_id, session.user_id):
                 page.session.chat_status = CHAT_STATUS_IDLE
 
     # Skip session metadata on "load more" — frontend only needs messages
@@ -2187,6 +2215,7 @@ async def get_session(
             expert_id=page.session.expert_id,
             organization_id=page.session.organization_id,
             team_id=page.session.team_id,
+            is_multiplayer=page.session.is_multiplayer,
         )
 
     total_prompt = sum(u.prompt_tokens for u in page.session.usage)
@@ -2208,6 +2237,7 @@ async def get_session(
         expert_id=page.session.expert_id,
         organization_id=page.session.organization_id,
         team_id=page.session.team_id,
+        is_multiplayer=page.session.is_multiplayer,
         background_outcome=background.outcome,
         background_pending=background.pending,
     )
@@ -3461,13 +3491,18 @@ async def resume_session_stream(
     when nothing is running: the AI SDK's parser cannot continue a block it
     did not see start.
     """
-    session = await _validate_and_get_session(session_id, user_id, ctx)
+    session = await _validate_and_get_session(
+        session_id, user_id, ctx, participants=True
+    )
     _refuse_archived_session(session)
+    shared = session.is_multiplayer
     if turn is not None:
-        async with _live_chat_session_action(session, user_id, "view"):
+        async with _live_chat_session_action(
+            session, user_id, "view", participants=True
+        ):
             try:
                 subscriber_queue = await stream_registry.subscribe_to_turn(
-                    session_id, user_id, turn, after
+                    session_id, user_id, turn, after, shared=shared
                 )
             except stream_registry.TurnStreamTrimmed as trimmed:
                 return _resume_refusal(409, "trimmed", trimmed.checkpoint)
@@ -3477,15 +3512,16 @@ async def resume_session_stream(
                 session_id, subscriber_queue, session, user_id, cursor=True
             )
 
-    async with _live_chat_session_action(session, user_id, "view"):
+    async with _live_chat_session_action(session, user_id, "view", participants=True):
         active_session, _latest_backend_id = await stream_registry.get_active_session(
-            session_id, user_id
+            session_id, user_id, shared=shared
         )
         subscriber_queue = (
             await stream_registry.subscribe_to_session(
                 session_id=session_id,
                 user_id=user_id,
                 last_message_id="0-0",
+                shared=shared,
             )
             if active_session
             else None

@@ -24,7 +24,13 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr
 
-from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
+from backend.data.db_accessors import (
+    chat_db,
+    chat_db_is_local,
+    chat_participants_db,
+    experts_db,
+    library_db,
+)
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
 from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
@@ -410,6 +416,10 @@ class ChatMessage(BaseModel):
     session_id: str | None = None
     metadata: dict | None = None
 
+    # Who wrote this user message in a multiplayer chat. None means the
+    # chat's creator, and it is always None on Otto's and tool rows.
+    author_user_id: str | None = None
+
     @staticmethod
     def from_db(prisma_message: PrismaChatMessage) -> "ChatMessage":
         """Convert a Prisma ChatMessage to a Pydantic ChatMessage."""
@@ -436,6 +446,7 @@ class ChatMessage(BaseModel):
             ),
             llm_credential_id=prisma_message.llmCredentialId,
             trace_id=prisma_message.traceId,
+            author_user_id=prisma_message.authorUserId,
         )
 
 
@@ -548,6 +559,8 @@ class ChatSessionInfo(BaseModel):
     expert_id: str | None = None
     # Set when that expert was reset: the chat is kept but closed.
     archived_at: datetime | None = None
+    # Several people talk in this chat; see ChatSessionParticipant.
+    is_multiplayer: bool = False
 
     @property
     def dry_run(self) -> bool:
@@ -602,6 +615,7 @@ class ChatSessionInfo(BaseModel):
             is_pinned=prisma_session.isPinned,
             expert_id=prisma_session.expertId,
             archived_at=prisma_session.archivedAt,
+            is_multiplayer=prisma_session.isMultiplayer,
         )
 
 
@@ -998,6 +1012,8 @@ async def invalidate_session_cache(session_id: str) -> None:
 async def get_chat_session(
     session_id: str,
     user_id: str | None = None,
+    *,
+    participants: bool = False,
 ) -> ChatSession | None:
     """Get a chat session by ID.
 
@@ -1008,18 +1024,21 @@ async def get_chat_session(
         session_id: The session ID to fetch.
         user_id: If provided, validates that the session belongs to this user.
             If None, ownership is not validated (admin/system access).
+        participants: Also return a multiplayer chat to anyone in it, not
+            only to its creator.
     """
     # Try cache first
     try:
         session = await _get_session_from_cache(session_id)
-        if session:
-            # Verify user ownership if user_id was provided for validation
-            if user_id is not None and session.user_id != user_id:
-                logger.warning(
-                    f"Session {session_id} user id mismatch: {session.user_id} != {user_id}"
-                )
-                return None
+        # A copy cached before people were added still says it is only its
+        # creator's, so for anyone else that "no" is the database's to give.
+        if session and (
+            user_id is None
+            or await may_read_chat(session, user_id, participants=participants)
+        ):
             return session
+        if session and not participants:
+            return None
     except RedisError:
         logger.warning(f"Cache error for session {session_id}, trying database")
     except Exception as e:
@@ -1033,11 +1052,9 @@ async def get_chat_session(
         logger.warning(f"Session {session_id} not found in cache or database")
         return None
 
-    # Verify user ownership if user_id was provided for validation
-    if user_id is not None and session.user_id != user_id:
-        logger.warning(
-            f"Session {session_id} user id mismatch: {session.user_id} != {user_id}"
-        )
+    if user_id is not None and not await may_read_chat(
+        session, user_id, participants=participants
+    ):
         return None
 
     # Cache the session from DB
@@ -1053,6 +1070,8 @@ async def get_chat_session(
 async def get_chat_session_metadata(
     session_id: str,
     user_id: str | None = None,
+    *,
+    participants: bool = False,
 ) -> ChatSessionInfo | None:
     """Get chat session metadata only (no messages).
 
@@ -1060,18 +1079,40 @@ async def get_chat_session_metadata(
     which stores the full session and would deserialize the entire message
     history just to read ``user_id``. Use this for ownership/existence
     checks; use ``get_chat_session`` when the message history is actually
-    needed.
+    needed. ``participants`` also returns a multiplayer chat to anyone in it.
     """
     session_meta = await chat_db().get_chat_session_metadata(session_id)
     if session_meta is None:
         return None
-    if user_id is not None and session_meta.user_id != user_id:
-        logger.warning(
-            f"Session {session_id} user id mismatch: "
-            f"{session_meta.user_id} != {user_id}"
-        )
+    if user_id is not None and not await may_read_chat(
+        session_meta, user_id, participants=participants
+    ):
         return None
     return session_meta
+
+
+async def may_read_chat(
+    session: ChatSessionInfo, user_id: str, *, participants: bool
+) -> bool:
+    """Whether *user_id* may read *session*: its creator always, and, when
+    the caller allows ``participants``, anyone in it if it is multiplayer.
+
+    This is only the chat's own check. Callers still check the person's live
+    access to the chat's org and team, which is what ends the access of
+    someone who leaves the org while still listed in the chat.
+    """
+    if session.user_id == user_id:
+        return True
+    if participants and session.is_multiplayer:
+        if await chat_participants_db().is_chat_participant(
+            session.session_id, user_id
+        ):
+            return True
+    logger.warning(
+        f"Session {session.session_id} user id mismatch: "
+        f"{session.user_id} != {user_id}"
+    )
+    return False
 
 
 async def _get_session_from_cache(session_id: str) -> ChatSession | None:
@@ -1366,6 +1407,7 @@ async def _save_session_to_db(
                     "llm_credential_id": msg.llm_credential_id,
                     "trace_id": msg.trace_id,
                     "metadata": msg.metadata,
+                    "author_user_id": msg.author_user_id,
                 }
             )
         logger.info(

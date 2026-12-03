@@ -6115,7 +6115,9 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
-    mock_session = MagicMock(organization_id="test-org", team_id="test-team")
+    mock_session = MagicMock(
+        organization_id="test-org", team_id="test-team", is_multiplayer=False
+    )
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
         new_callable=AsyncMock,
@@ -6131,6 +6133,27 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
 
     assert response.status_code == 204
     mock_disconnect.assert_awaited_once_with("sess-1")
+
+
+def test_disconnect_stream_leaves_the_others_in_a_multiplayer_chat_connected(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=MagicMock(
+            organization_id="test-org", team_id="test-team", is_multiplayer=True
+        ),
+    )
+    mock_disconnect = mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.disconnect_all_listeners",
+        new_callable=AsyncMock,
+    )
+
+    response = client.delete("/sessions/sess-1/stream")
+
+    assert response.status_code == 204
+    mock_disconnect.assert_not_awaited()
 
 
 def test_disconnect_stream_returns_404_when_session_missing(

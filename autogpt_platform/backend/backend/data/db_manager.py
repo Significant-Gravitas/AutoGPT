@@ -76,6 +76,7 @@ from backend.api.features.store.embeddings import backfill_missing_embeddings
 from backend.blocks import get_blocks
 from backend.copilot import background_task_db
 from backend.copilot import db as chat_db
+from backend.copilot import participants_db as chat_participants_db
 from backend.copilot.executor.utils import schedule_turn_if_live
 from backend.copilot.scheduled_chats.forget import forget_scheduled_chat
 from backend.copilot.scheduled_chats.service import record_scheduled_run
@@ -962,6 +963,7 @@ class DatabaseManager(AppService):
     # tool-pair boundary expansion + visibility guarantees apply uniformly
     # across the LLM-context and UI scroll paths.
     get_chat_session_metadata = _(chat_db.get_chat_session_metadata)
+    is_chat_participant = _(chat_participants_db.is_chat_participant)
     get_chat_messages_paginated = _(chat_db.get_chat_messages_paginated)
     create_chat_session = _(chat_db.create_chat_session)
     claim_chat_session = _(chat_db.claim_chat_session)
@@ -1625,6 +1627,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ CoPilot Chat Sessions ============ #
     get_chat_session_metadata = d.get_chat_session_metadata
+    is_chat_participant = d.is_chat_participant
     get_background_task = d.get_background_task
     get_session_background_state = d.get_session_background_state
     create_background_task = d.create_background_task
