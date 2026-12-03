@@ -44,8 +44,9 @@ def test_with_nothing_configured_the_bundled_catalog_is_published(
 
     assert source.root == BUNDLED_CATALOG
     assert source.repository == BUNDLED_REPOSITORY
-    # The commit checked out, or the marker where nothing can name one.
-    assert re.fullmatch(r"[0-9a-f]{40}|bundled", source.revision)
+    # The commit checked out or built from (SENTRY_RELEASE may abbreviate
+    # it), or the marker where nothing can name one.
+    assert re.fullmatch(r"[0-9a-f]{7,40}|bundled", source.revision)
     release = load_release(source.root)
     assert release.packages and release.experts
 
