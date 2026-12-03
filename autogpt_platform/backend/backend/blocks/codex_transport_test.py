@@ -68,12 +68,15 @@ def test_openai_api_costs_are_model_specific():
 @pytest.mark.parametrize(
     "model, short_usd, long_usd",
     [
-        (CodexModel.GPT5_6_LUNA, 0.0544 + 0.12, 0.1092 + 0.18),
-        (CodexModel.GPT5_6_TERRA, 0.544 + 1.2, 1.092 + 1.8),
+        # Sol: $5/$30 up to 272K input tokens, OpenAI's $10/$45 above.
         (CodexModel.GPT5_6_SOL, 1.36 + 3.0, 2.73 + 4.5),
+        # Terra: $2/$12 up to 272K, OpenAI's $4/$18 above.
+        (CodexModel.GPT5_6_TERRA, 0.544 + 1.2, 1.092 + 1.8),
+        # Luna: $0.20/$1.20 up to 272K, OpenAI's $0.40/$1.80 above.
+        (CodexModel.GPT5_6_LUNA, 0.0544 + 0.12, 0.1092 + 0.18),
     ],
 )
-def test_openai_api_prompts_over_272k_bill_at_the_long_context_rate(
+def test_openai_api_prompts_over_272k_never_bill_below_the_long_context_price(
     model, short_usd, long_usd
 ):
     at_threshold = CodeGenerationBlock._compute_token_usd(model, 272_000, 100_000)
