@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any
 
+from backend.blocks import get_block
 from backend.blocks._base import BlockType
 from backend.data.dynamic_fields import (
     DICT_SPLIT,
@@ -89,6 +90,17 @@ class AgentValidator:
                     f"This block may have been deprecated, removed, or "
                     f"the ID is incorrect. Please use a valid block from "
                     f"the blocks library."
+                )
+                valid = False
+                continue
+
+            # Saving a workflow refuses a switched-off block, so say which
+            # block to use instead while the agent can still be changed.
+            if (block := get_block(str(block_id))) is not None and block.disabled:
+                self.add_error(
+                    f"Node '{node_id}' uses block_id '{block_id}', which is "
+                    f"switched off, so the workflow can't be saved with it. "
+                    f"{block.disabled_message()}"
                 )
                 valid = False
 
