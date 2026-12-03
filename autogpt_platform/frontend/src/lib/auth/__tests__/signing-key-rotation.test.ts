@@ -312,6 +312,30 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     expect(db.UserAuthJwks).toHaveLength(1);
   });
 
+  it("keeps publishing an expired key for its grace period while no key can sign", async () => {
+    const instance = await startThisRelease();
+    const firstKid = decodeProtectedHeader(await instance.sign()).kid;
+    const expiry = Date.now() + 90 * DAY_MS;
+    lock.state.failing = true;
+
+    vi.setSystemTime(new Date(expiry - 10 * 60 * 1000));
+    const lastToken = await instance.sign();
+    vi.setSystemTime(new Date(expiry + 30 * 60 * 1000));
+
+    const keys = await instance.publishedKeys();
+    expect(keys.keys.map((key) => key.kid)).toEqual([firstKid]);
+    expect(await backendAccepts(lastToken, keys)).toBe(true);
+    await expect(instance.sign()).rejects.toThrow();
+    expect(db.UserAuthJwks).toHaveLength(1);
+
+    lock.state.failing = false;
+    const token = await instance.sign();
+    expect(decodeProtectedHeader(token).kid).not.toBe(firstKid);
+    expect(await backendAccepts(token, await instance.publishedKeys())).toBe(
+      true,
+    );
+  });
+
   it("replaces the key ahead of its 90-day expiry the same way", async () => {
     const instance = await startThisRelease();
     const firstToken = await instance.sign();

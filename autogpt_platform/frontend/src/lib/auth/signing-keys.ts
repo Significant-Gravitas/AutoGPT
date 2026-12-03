@@ -30,17 +30,26 @@ const ROTATION_INTERVAL_SECONDS = 90 * 24 * 60 * 60;
 // this much later rather than on every request.
 const RETRY_DELAY_MS = 60 * 1000;
 
-/**
- * The jwt plugin's key options, shared by auth.ts and mintServiceToken so user
- * and service tokens always sign with the same key.
- */
-export const SIGNING_KEY_OPTIONS = {
+// What a new key looks like. The rotation makes keys with these alone, so its
+// writes skip the refusal below.
+const KEY_OPTIONS = {
   jwks: {
     keyPairConfig: { alg: SIGNING_ALG, modulusLength: MODULUS_LENGTH },
     rotationInterval: ROTATION_INTERVAL_SECONDS,
     gracePeriod: RETIRED_KEY_GRACE_SECONDS,
   },
-  adapter: { getJwks: readSigningKeys },
+} satisfies JwtOptions;
+
+/**
+ * The jwt plugin's key options, shared by auth.ts and mintServiceToken so user
+ * and service tokens always sign with the same key.
+ */
+export const SIGNING_KEY_OPTIONS = {
+  ...KEY_OPTIONS,
+  adapter: {
+    getJwks: readSigningKeys,
+    createJwk: refuseKeyOutsideRotation,
+  },
 } satisfies JwtOptions;
 
 let rotation: Promise<Jwk[] | null> | null = null;
@@ -63,17 +72,20 @@ export async function readSigningKeys(
   const rotated = await rotateOnce(ctx, canSign(current, readAt));
   // Read the clock again: a key the rotation just made can only be live from
   // its own creation, which is after `readAt`.
-  const rotatedAt = new Date();
-  const shown = forBetterAuth(rotated ?? keys, rotatedAt);
-  // With no key that can sign, Better Auth would make one itself, outside the
-  // lock, in every request at once. Fail this request instead; it's retried.
-  if (!canSign(shown, rotatedAt)) {
-    throw new APIError("SERVICE_UNAVAILABLE", {
-      code: "SIGNING_KEY_UNAVAILABLE",
-      message: "Signing in is temporarily unavailable. Try again shortly.",
-    });
-  }
-  return shown;
+  return forBetterAuth(rotated ?? keys, new Date());
+}
+
+/**
+ * Better Auth makes a key itself when it finds none to sign with, or none at
+ * all to publish. Every process would do that at once, outside the lock, so
+ * refuse: the request fails and is retried, and only the rotation makes keys.
+ * Keys that can no longer sign stay published meanwhile.
+ */
+async function refuseKeyOutsideRotation(): Promise<Jwk> {
+  throw new APIError("SERVICE_UNAVAILABLE", {
+    code: "SIGNING_KEY_UNAVAILABLE",
+    message: "Signing in is temporarily unavailable. Try again shortly.",
+  });
 }
 
 function canSign(keys: Jwk[], at: Date) {
@@ -113,7 +125,7 @@ function rotate(ctx: GenericEndpointContext) {
 async function replaceKeys(ctx: GenericEndpointContext) {
   let keys = await loadKeys(ctx);
   if (needsNewKey(keys, new Date())) {
-    await createJwk(ctx, SIGNING_KEY_OPTIONS);
+    await createJwk(ctx, KEY_OPTIONS);
     keys = await loadKeys(ctx);
   }
   for (const { key, expiresAt } of retirements(keys, new Date())) {
