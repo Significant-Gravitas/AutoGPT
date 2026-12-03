@@ -16,6 +16,7 @@ interface GoTrueUser {
   id: string;
   encryptedPassword: string;
   updatedAt: number;
+  passwordChangedAt?: number;
 }
 
 /**
@@ -49,7 +50,10 @@ function fakeDatabase(initial: {
               userId: credential.userId,
               goTruePassword: user.encryptedPassword,
               writtenAfterCutover: credential.updatedAt >= cutover,
-              goTrueChangedAfterCutover: user.updatedAt > cutover,
+              goTrueRowUpdatedAfterCutover: user.updatedAt > cutover,
+              hasLatePasswordChange:
+                text.includes("auth.audit_log_entries") &&
+                (user.passwordChangedAt ?? 0) > cutover,
             },
           ];
         });
@@ -66,7 +70,9 @@ function fakeDatabase(initial: {
           return {
             ...credential,
             password: passwords[index],
-            updatedAt: Date.now(),
+            updatedAt: text.includes('"updatedAt"')
+              ? Date.now()
+              : credential.updatedAt,
           };
         });
         return { rows: [], rowCount };
@@ -87,6 +93,7 @@ function fakeDatabase(initial: {
 
   return {
     client,
+    users,
     passwordOf: (userID: string) =>
       credentials.find((c) => c.userId === userID)?.password,
     sessionsOf: (userID: string) => sessions.filter((s) => s.userId === userID),
@@ -114,6 +121,7 @@ const USERS: GoTrueUser[] = [
     id: "gotrue-after-cutover",
     encryptedPassword: "late",
     updatedAt: AFTER_CUTOVER,
+    passwordChangedAt: AFTER_CUTOVER,
   },
 ];
 
@@ -148,15 +156,15 @@ describe("syncChangedPasswords", () => {
   it("copies a GoTrue reset made before the cutover and revokes that user's sessions", async () => {
     const db = scenario();
 
-    const result = await syncChangedPasswords(db.client, ALL, CUTOVER);
+    const result = await syncChangedPasswords(db.client, ALL, CUTOVER, true);
 
     expect(db.passwordOf("reset-before-cutover")).toBe("new");
     expect(db.sessionsOf("reset-before-cutover")).toHaveLength(0);
     expect(result).toEqual({
-      passwordsSynced: 1,
+      credentialsSynced: 1,
       credentialsRemoved: 1,
-      removedCredentialUserIDs: ["gotrue-after-cutover"],
-      keptBetterAuthPasswords: 1,
+      credentialsNeedingReview: 0,
+      keptBetterAuthCredentials: 1,
       sessionsRevoked: 2,
     });
   });
@@ -164,7 +172,7 @@ describe("syncChangedPasswords", () => {
   it("keeps a password Better Auth wrote after the cutover, even when GoTrue's row is newer", async () => {
     const db = scenario();
 
-    await syncChangedPasswords(db.client, ALL, CUTOVER);
+    await syncChangedPasswords(db.client, ALL, CUTOVER, true);
 
     expect(db.passwordOf("changed-in-ba")).toBe("better-auth");
     expect(db.sessionsOf("changed-in-ba")).toHaveLength(1);
@@ -173,10 +181,33 @@ describe("syncChangedPasswords", () => {
   it("deletes the credential and signs the user out when GoTrue changed after the cutover", async () => {
     const db = scenario();
 
-    await syncChangedPasswords(db.client, ALL, CUTOVER);
+    await syncChangedPasswords(db.client, ALL, CUTOVER, true);
 
     expect(db.passwordOf("gotrue-after-cutover")).toBeUndefined();
     expect(db.sessionsOf("gotrue-after-cutover")).toHaveLength(0);
+  });
+
+  it("leaves an ambiguous credential and session intact without a password audit event", async () => {
+    const db = scenario();
+    const result = await syncChangedPasswords(db.client, ALL, CUTOVER, false);
+
+    expect(result.credentialsNeedingReview).toBe(1);
+    expect(db.passwordOf("gotrue-after-cutover")).toBe("copied");
+    expect(db.sessionsOf("gotrue-after-cutover")).toHaveLength(1);
+  });
+
+  it("still recognizes a migrated credential when GoTrue changes the password after a sweep", async () => {
+    const db = scenario();
+    await syncChangedPasswords(db.client, ALL, CUTOVER, true);
+
+    const user = db.users.find((u) => u.id === "reset-before-cutover")!;
+    user.encryptedPassword = "changed-after-sweep";
+    user.updatedAt = LATER_STILL;
+    user.passwordChangedAt = LATER_STILL;
+
+    const result = await syncChangedPasswords(db.client, ALL, CUTOVER, true);
+    expect(result.credentialsRemoved).toBe(1);
+    expect(db.passwordOf(user.id)).toBeUndefined();
   });
 
   it("writes the hash it read, not one changed after the read", async () => {
@@ -185,19 +216,19 @@ describe("syncChangedPasswords", () => {
       if (user) user.encryptedPassword = "changed-mid-sweep";
     });
 
-    await syncChangedPasswords(db.client, ALL, CUTOVER);
+    await syncChangedPasswords(db.client, ALL, CUTOVER, true);
 
     expect(db.passwordOf("reset-before-cutover")).toBe("new");
   });
 
   it("is idempotent: a second run changes nothing", async () => {
     const db = scenario();
-    await syncChangedPasswords(db.client, ALL, CUTOVER);
+    await syncChangedPasswords(db.client, ALL, CUTOVER, true);
 
-    const second = await syncChangedPasswords(db.client, ALL, CUTOVER);
+    const second = await syncChangedPasswords(db.client, ALL, CUTOVER, true);
 
     expect(second).toMatchObject({
-      passwordsSynced: 0,
+      credentialsSynced: 0,
       credentialsRemoved: 0,
       sessionsRevoked: 0,
     });
@@ -220,6 +251,8 @@ describe("parseCutoverAt", () => {
       "2026-07-20",
       "yesterday",
       "2026-13-45T99:00:00Z",
+      "2026-02-30T09:00:00Z",
+      "2026-04-31T09:00:00+04:00",
       "2027-01-01T00:00:00Z",
     ]) {
       expect(parseCutoverAt(raw, NOW)).toBeNull();

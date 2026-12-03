@@ -693,8 +693,18 @@ three things changed:
       applies to a *live* cutover, where Supabase kept accepting signups
       while the new stack was already running. It is a re-runnable sweep for
       those stragglers; if you stopped the stack to upgrade, skip it.
+
+      Set `SUPABASE_AUTH_CUTOVER_AT` to when the frontend switched to Better
+      Auth. Use an ISO timestamp with a time zone. Without a valid timestamp,
+      the sweep copies user records and OAuth identities, and skips passwords.
+      If it reports credentials that need review, check the GoTrue auth audit
+      logs privately before resetting those passwords in Better Auth.
+
       ```sh
-      cd frontend && DATABASE_URL=postgresql://postgres:<password>@localhost:5432/postgres npx tsx scripts/migrate-supabase-auth.ts
+      cd frontend
+      DATABASE_URL='postgresql://postgres:<password>@localhost:5432/postgres' \
+        SUPABASE_AUTH_CUTOVER_AT='2026-07-20T09:00:00Z' \
+        npx tsx scripts/migrate-supabase-auth.ts
       ```
 
 A fresh install (empty database) needs none of this.

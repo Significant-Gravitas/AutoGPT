@@ -3,7 +3,8 @@ interface ChangedCredentialRow {
   userId: string;
   goTruePassword: string;
   writtenAfterCutover: boolean;
-  goTrueChangedAfterCutover: boolean;
+  goTrueRowUpdatedAfterCutover: boolean;
+  hasLatePasswordChange: boolean;
 }
 
 /** The subset of a pg client the sweep needs — injectable for tests. */
@@ -23,8 +24,17 @@ const ISO_WITH_ZONE =
  * else returns null and the sweep leaves passwords alone.
  */
 export function parseCutoverAt(raw: string | undefined, now = new Date()) {
-  if (!raw || !ISO_WITH_ZONE.test(raw.trim())) return null;
-  const cutover = new Date(raw.trim());
+  const timestamp = raw?.trim();
+  if (!timestamp || !ISO_WITH_ZONE.test(timestamp)) return null;
+  const date = timestamp.slice(0, 10);
+  const calendarDay = new Date(date + "T00:00:00Z");
+  if (
+    Number.isNaN(calendarDay.getTime()) ||
+    !calendarDay.toISOString().startsWith(date)
+  ) {
+    return null;
+  }
+  const cutover = new Date(timestamp);
   if (Number.isNaN(cutover.getTime()) || cutover > now) return null;
   return cutover;
 }
@@ -38,10 +48,10 @@ export function parseCutoverAt(raw: string | undefined, now = new Date()) {
  *     it is kept.
  *   - Otherwise, GoTrue's row last changed at or before the cutover: GoTrue's
  *     hash is the user's latest trusted password and is copied over.
- *   - Otherwise GoTrue changed after the cutover, which cannot be told apart
- *     from someone with the old password touching the GoTrue row. Neither
- *     hash is trusted: the credential is deleted, so the user must reset
- *     their password (their OAuth accounts stay).
+ *   - A GoTrue audit event records a password change after cutover: remove
+ *     the migrated credential and require a reset in Better Auth.
+ *   - A newer GoTrue user row without that evidence needs operator review.
+ *     Sign-ins and profile updates can also change the row timestamp.
  *
  * Users whose credential is synced or deleted lose their Better Auth
  * sessions. Comparisons are in UTC. Both rows are locked for the caller's
@@ -53,15 +63,25 @@ export async function syncChangedPasswords(
   client: SweepClient,
   userIDs: string[],
   cutover: Date,
+  hasAuditLog: boolean,
 ) {
+  const latePasswordChanges = hasAuditLog
+    ? `SELECT DISTINCT payload->>'actor_id' AS user_id
+       FROM auth.audit_log_entries
+       WHERE payload->>'action' = 'user_updated_password'
+         AND payload->>'actor_id' = ANY(($1::uuid[])::text[])
+         AND created_at > $2::timestamptz`
+    : "SELECT NULL::text AS user_id WHERE false";
   const { rows } = await client.query(
     `SELECT a.id, a."userId", u.encrypted_password AS "goTruePassword",
        COALESCE((a."updatedAt" AT TIME ZONE 'UTC') >= $2::timestamptz, true)
          AS "writtenAfterCutover",
        COALESCE(u.updated_at > $2::timestamptz, true)
-         AS "goTrueChangedAfterCutover"
+         AS "goTrueRowUpdatedAfterCutover",
+       (late.user_id IS NOT NULL) AS "hasLatePasswordChange"
      FROM platform."UserAuthAccount" a
      JOIN auth.users u ON a."userId" = u.id::text
+     LEFT JOIN (${latePasswordChanges}) late ON late.user_id = u.id::text
      WHERE u.id = ANY($1::uuid[])
        AND a."providerId" = 'credential'
        AND a."accountId" = a."userId"
@@ -73,20 +93,24 @@ export async function syncChangedPasswords(
   );
 
   const open = rows.filter((row) => !row.writtenAfterCutover);
-  const toSync = open.filter((row) => !row.goTrueChangedAfterCutover);
-  const toRemove = open.filter((row) => row.goTrueChangedAfterCutover);
-  const keptBetterAuthPasswords = rows.length - open.length;
+  const toSync = open.filter(
+    (row) => !row.goTrueRowUpdatedAfterCutover && !row.hasLatePasswordChange,
+  );
+  const toRemove = open.filter((row) => row.hasLatePasswordChange);
+  const credentialsNeedingReview =
+    open.length - toSync.length - toRemove.length;
+  const keptBetterAuthCredentials = rows.length - open.length;
 
-  let passwordsSynced = 0;
+  let credentialsSynced = 0;
   if (toSync.length > 0) {
     const synced = await client.query(
       `UPDATE platform."UserAuthAccount" a
-       SET password = s.password, "updatedAt" = now() AT TIME ZONE 'UTC'
+       SET password = s.password
        FROM unnest($1::text[], $2::text[]) AS s(id, password)
        WHERE a.id = s.id`,
       [toSync.map((row) => row.id), toSync.map((row) => row.goTruePassword)],
     );
-    passwordsSynced = synced.rowCount ?? 0;
+    credentialsSynced = synced.rowCount ?? 0;
   }
 
   let credentialsRemoved = 0;
@@ -99,19 +123,20 @@ export async function syncChangedPasswords(
   }
 
   let sessionsRevoked = 0;
-  if (open.length > 0) {
+  const affectedUsers = [...toSync, ...toRemove].map((row) => row.userId);
+  if (affectedUsers.length > 0) {
     const revoked = await client.query(
       `DELETE FROM platform."UserAuthSession" WHERE "userId" = ANY($1::text[])`,
-      [open.map((row) => row.userId)],
+      [affectedUsers],
     );
     sessionsRevoked = revoked.rowCount ?? 0;
   }
 
   return {
-    passwordsSynced,
+    credentialsSynced,
     credentialsRemoved,
-    removedCredentialUserIDs: toRemove.map((row) => row.userId),
-    keptBetterAuthPasswords,
+    credentialsNeedingReview,
+    keptBetterAuthCredentials,
     sessionsRevoked,
   };
 }

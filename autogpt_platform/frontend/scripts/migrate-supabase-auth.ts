@@ -27,9 +27,9 @@
  * SUPABASE_AUTH_CUTOVER_AT is when the frontend switched to Better Auth, as
  * an ISO timestamp with a zone. GoTrue changes after it are not trusted, so
  * passwords are only copied from GoTrue rows last changed at or before it,
- * and a password reset in GoTrue before the cutover also reaches Better Auth
- * (see syncChangedPasswords for the rules, including when a credential is
- * deleted to force a reset). Without it, or if it does not parse, no
+ * and a password reset in GoTrue before the cutover also reaches Better Auth.
+ * Confirmed late password changes require a Better Auth reset. Ambiguous
+ * cases stay in place for operator review. Without it, or if it does not parse, no
  * passwords are copied or synced; identities and OAuth accounts still are.
  *
  * Idempotent: every insert is guarded (ON CONFLICT DO NOTHING / NOT EXISTS)
@@ -95,6 +95,8 @@ async function main() {
     }
 
     const hasIdentities = await tableExists(pool, "auth.identities");
+    const hasAuditLog =
+      cutover !== null && (await tableExists(pool, "auth.audit_log_entries"));
     // GoTrue added identities.provider_id (the provider's user id) in newer
     // versions; older schemas only carry it inside identity_data->>'sub'.
     const providerAccountIdExpr =
@@ -113,9 +115,10 @@ async function main() {
     let usersInserted = 0;
     let credentialAccounts = 0;
     let oauthAccounts = 0;
-    let passwordsSynced = 0;
+    let credentialsSynced = 0;
     let credentialsRemoved = 0;
-    let keptBetterAuthPasswords = 0;
+    let credentialsNeedingReview = 0;
+    let keptBetterAuthCredentials = 0;
     let sessionsRevoked = 0;
 
     for (;;) {
@@ -203,22 +206,14 @@ async function main() {
 
         // 2b) Credentials copied earlier whose GoTrue password has changed.
         const syncRes = cutover
-          ? await syncChangedPasswords(client, ids, cutover)
+          ? await syncChangedPasswords(client, ids, cutover, hasAuditLog)
           : {
-              passwordsSynced: 0,
+              credentialsSynced: 0,
               credentialsRemoved: 0,
-              removedCredentialUserIDs: [],
-              keptBetterAuthPasswords: 0,
+              credentialsNeedingReview: 0,
+              keptBetterAuthCredentials: 0,
               sessionsRevoked: 0,
             };
-        if (syncRes.removedCredentialUserIDs.length > 0) {
-          console.warn(
-            "removed credentials changed in GoTrue after the cutover; these " +
-              "users must reset their password: " +
-              syncRes.removedCredentialUserIDs.join(", "),
-          );
-        }
-
         // 3) OAuth identities -> platform."UserAuthAccount". provider 'email' is the
         //    GoTrue-internal credential identity and is skipped (handled
         //    above); only providers Better Auth is configured for migrate.
@@ -254,18 +249,19 @@ async function main() {
         usersInserted += userRes.rowCount ?? 0;
         credentialAccounts += credRes.rowCount ?? 0;
         oauthAccounts += oauthRes.rowCount ?? 0;
-        passwordsSynced += syncRes.passwordsSynced;
+        credentialsSynced += syncRes.credentialsSynced;
         credentialsRemoved += syncRes.credentialsRemoved;
-        keptBetterAuthPasswords += syncRes.keptBetterAuthPasswords;
+        credentialsNeedingReview += syncRes.credentialsNeedingReview;
+        keptBetterAuthCredentials += syncRes.keptBetterAuthCredentials;
         sessionsRevoked += syncRes.sessionsRevoked;
         console.log(
           `processed ${processed} users ` +
             `(+${userRes.rowCount ?? 0} users, ` +
             `+${credRes.rowCount ?? 0} credential accounts, ` +
             `+${oauthRes.rowCount ?? 0} oauth accounts, ` +
-            `${syncRes.passwordsSynced} passwords synced from GoTrue, ` +
+            `${syncRes.credentialsSynced} passwords synced from GoTrue, ` +
             `${syncRes.credentialsRemoved} credentials removed, ` +
-            `${syncRes.keptBetterAuthPasswords} kept as changed in Better Auth, ` +
+            `${syncRes.keptBetterAuthCredentials} kept as changed in Better Auth, ` +
             `${syncRes.sessionsRevoked} sessions revoked)`,
         );
       } catch (error) {
@@ -281,11 +277,17 @@ async function main() {
         `${usersInserted} users migrated, ` +
         `${credentialAccounts} credential accounts, ` +
         `${oauthAccounts} oauth accounts, ` +
-        `${passwordsSynced} passwords synced from GoTrue, ` +
+        `${credentialsSynced} passwords synced from GoTrue, ` +
         `${credentialsRemoved} credentials removed for a password reset, ` +
         `${sessionsRevoked} sessions revoked, ` +
-        `${keptBetterAuthPasswords} passwords kept as changed in Better Auth`,
+        `${keptBetterAuthCredentials} passwords kept as changed in Better Auth`,
     );
+    if (credentialsNeedingReview > 0) {
+      console.warn(
+        `${credentialsNeedingReview} credentials need review. Check the GoTrue auth audit logs privately before resetting them in Better Auth.`,
+      );
+      process.exitCode = 1;
+    }
   } finally {
     await pool.end();
   }
