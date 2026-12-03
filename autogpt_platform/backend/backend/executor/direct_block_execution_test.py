@@ -74,6 +74,19 @@ class _Allocates(_Block):
         yield "size", len(bytearray(input_data["bytes"]))
 
 
+class _FillsMemory(_Block):
+    """Holds small objects until its memory limit refuses one, so the limit leaves
+    it next to nothing to answer with."""
+
+    id = name = "fills-memory"
+
+    async def execute(self, input_data, **kwargs):
+        held = None
+        while True:
+            held = (held, bytearray(64))
+        yield "never", None
+
+
 class _Outputs(_Block):
     id = name = "outputs"
 
@@ -114,6 +127,7 @@ _BLOCKS = {
         _Computes,
         _Fails,
         _Allocates,
+        _FillsMemory,
         _Outputs,
         _StartsAHelper,
         _ReportsItsOOMScore,
@@ -327,6 +341,13 @@ async def test_a_run_past_its_memory_limit_is_refused(run_parent):
         await run_block_in_child(_Allocates(), {"bytes": 256 * 2**20})
 
     assert await run_block_in_child(_Allocates(), {"bytes": 2**20}) == {"size": [2**20]}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the memory limit is Linux-only")
+@pytest.mark.asyncio
+async def test_a_run_that_fills_its_memory_limit_is_refused(run_parent):
+    with pytest.raises(BlockExecutionError, match="more than 64 MB of memory"):
+        await run_block_in_child(_FillsMemory(), {})
 
 
 @pytest.mark.asyncio

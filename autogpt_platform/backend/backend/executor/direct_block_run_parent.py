@@ -156,11 +156,14 @@ def _run(conn: socket.socket, budget: float) -> NoReturn:  # pragma: no cover
     try:
         signal.signal(signal.SIGALRM, signal.SIG_DFL)
         signal.alarm(math.ceil(budget) + _ALARM_GRACE_SECONDS)
+        # Built before the block runs: one that uses up its memory leaves none for it.
+        out_of_memory = _out_of_memory_answer()
         _limit_memory()
         _prefer_for_oom_kill()
         incoming = conn.makefile("rb")
         _, size = FRAME_HEADER.unpack(incoming.read(FRAME_HEADER.size))
-        conn.sendall(asyncio.run(_answer_until_cancelled(incoming.read(size))))
+        request = incoming.read(size)
+        conn.sendall(asyncio.run(_answer_until_cancelled(request, out_of_memory)))
     except BaseException:
         pass  # Cancelled at its deadline, or the server stopped waiting.
     finally:
@@ -170,26 +173,30 @@ def _run(conn: socket.socket, budget: float) -> NoReturn:  # pragma: no cover
 
 
 # Runs in a forked process, which coverage doesn't measure.
-async def _answer_until_cancelled(request: bytes) -> bytes:  # pragma: no cover
+async def _answer_until_cancelled(
+    request: bytes, out_of_memory: bytes
+) -> bytes:  # pragma: no cover
     # The run parent's SIGTERM at the deadline cancels the block where it awaits.
-    task = asyncio.ensure_future(_answer(request))
+    task = asyncio.ensure_future(_answer(request, out_of_memory))
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
     return await task
 
 
-async def _answer(request: bytes) -> bytes:
+async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
+    """*out_of_memory* is the answer for a block that ran out, built in advance."""
     try:
         block_id, input_data, execute_kwargs = pickle.loads(request)
         block = get_blocks()[block_id]()
         outputs = await _collect(block.execute(input_data, **execute_kwargs))
         body = _OUTPUTS.dump_json(outputs, by_alias=True)
     except Exception as error:
-        if _ran_out_of_memory(error):
-            limit = DIRECT_BLOCK_EXECUTION_MEMORY_LIMIT // 2**20
-            return _failure(
-                f"The block used more than {limit} MB of memory.", value_error=True
-            )
-        return _failure(str(error), isinstance(error, ValueError))
+        try:
+            if _ran_out_of_memory(error):
+                return out_of_memory
+            return _failure(str(error), isinstance(error, ValueError))
+        except MemoryError:
+            # The error's traceback still holds what the block allocated.
+            return out_of_memory
     if len(body) > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
         limit = DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE // 2**20
         return _failure(
@@ -203,6 +210,11 @@ async def _answer(request: bytes) -> bytes:
 def _failure(message: str, value_error: bool) -> bytes:
     body = json.dumps({"message": message, "value_error": value_error}).encode()
     return FRAME_HEADER.pack(FAILED, len(body)) + body
+
+
+def _out_of_memory_answer() -> bytes:
+    limit = DIRECT_BLOCK_EXECUTION_MEMORY_LIMIT // 2**20
+    return _failure(f"The block used more than {limit} MB of memory.", value_error=True)
 
 
 def _ran_out_of_memory(error: Exception) -> bool:

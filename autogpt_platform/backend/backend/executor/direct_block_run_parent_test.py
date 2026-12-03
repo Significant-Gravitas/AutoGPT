@@ -71,6 +71,18 @@ async def test_a_block_that_ran_out_of_memory_gets_the_memory_refusal():
     }
 
 
+@pytest.mark.asyncio
+async def test_the_memory_refusal_survives_running_out_while_checking_the_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(direct_block_run_parent, "_ran_out_of_memory", _runs_out)
+
+    kind, body = await _answer_to(("out-of-memory", {}, {}))
+
+    assert kind == FAILED
+    assert body["message"] == "The block used more than 1024 MB of memory."
+
+
 def test_the_module_imports_where_there_is_no_resource_module(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -84,6 +96,12 @@ def test_the_module_imports_where_there_is_no_resource_module(
 
 
 async def _answer_to(request: tuple) -> tuple[bytes, object]:
-    answer = await _answer(pickle.dumps(request))
+    answer = await _answer(
+        pickle.dumps(request), direct_block_run_parent._out_of_memory_answer()
+    )
     kind, size = FRAME_HEADER.unpack(answer[: FRAME_HEADER.size])
     return kind, json.loads(answer[FRAME_HEADER.size :][:size])
+
+
+def _runs_out(error: Exception) -> bool:
+    raise MemoryError()
