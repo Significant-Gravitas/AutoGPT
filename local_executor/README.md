@@ -264,7 +264,8 @@ It leaves these on purpose:
 | The logs, the audit log among them | `%LOCALAPPDATA%\autogpt-local-executor\logs` | Delete the folder. |
 | A config file, if you wrote one | `%APPDATA%\autogpt-local-executor\config.toml` | Delete the file. |
 | The value this computer's ID is made from, and what computer use's driver keeps | `%USERPROFILE%\.autogpt-local-executor` | Delete the folder. With it kept, the platform knows the app, installed again, as the same computer. |
-| The audit log's key | Credential Manager, Windows Credentials, among the entries for `autogpt-local-executor`: the one whose user name is `audit_key` | Remove that entry alone. Any other entry there is a sign-in the app left alone, for an address it was never started for: deleting it ends nothing at AutoGPT, and leaves nothing here to end it with ([Removing it](#removing-it) says how to end one first). |
+| The audit log's key | Credential Manager, Windows Credentials, among the entries for `autogpt-local-executor`: the one whose user name is `audit_key` | Remove that entry. An entry there whose user name is neither that nor `recording_key` (the next row) is a sign-in the app left alone, for an address it was never started for: deleting it ends nothing at AutoGPT, and leaves nothing here to end it with ([Removing it](#removing-it) says how to end one first). |
+| The key that recordings are kept under, where there is one: recording is a design preview that the app does not turn on | The same place: the entry whose user name is `recording_key` | Remove that entry. |
 | The log of what Setup and the updater did | `%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log` | Delete the file. |
 
 Linux keeps the command. macOS has no app yet.
