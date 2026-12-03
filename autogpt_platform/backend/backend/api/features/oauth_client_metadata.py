@@ -102,8 +102,8 @@ def metadata_documents_enabled() -> bool:
 
 def is_metadata_document_client_id(client_id: str) -> bool:
     """Whether a client ID is a metadata document's URL: https, with a host
-    spelled the way a browser reaches it and a path, and no fragment,
-    credentials or dot segments."""
+    spelled the way a browser reaches it, in lowercase, and a path, and no
+    fragment, credentials or dot segments."""
     # The fetch, like a browser, reads a backslash as a slash, and urlsplit
     # doesn't, so the host every check sees could differ from the one fetched.
     if len(client_id) > MAX_URL_LENGTH or any(
@@ -120,6 +120,10 @@ def is_metadata_document_client_id(client_id: str) -> bool:
         parts.scheme == "https"
         and bool(host)
         and is_canonical_host(host or "")
+        # urlsplit hands back the scheme and host lowercased. The ID is the
+        # client's identity, so as written they must already be: in another
+        # casing, the same document would be another client.
+        and client_id.startswith(f"https://{parts.netloc.lower()}")
         and parts.path not in ("", "/")
         and not parts.fragment
         and parts.username is None

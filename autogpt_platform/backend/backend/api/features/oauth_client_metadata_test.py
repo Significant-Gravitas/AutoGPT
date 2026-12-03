@@ -60,6 +60,10 @@ def test_an_https_url_with_a_path_is_a_metadata_document_client_id(client_id: st
         "https://agents.example/client\x00.json",
         # Not a URL urlsplit can read.
         "https://[agents.example/client.json",
+        # Another casing of the same URL, which would be another client.
+        "https://Agents.Example/client.json",
+        "HTTPS://agents.example/client.json",
+        "https://[2001:DB8::1]/client.json",
     ],
 )
 def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):
