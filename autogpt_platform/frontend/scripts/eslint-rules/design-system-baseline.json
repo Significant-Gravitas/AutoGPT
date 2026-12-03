@@ -250,6 +250,9 @@
   "src/app/(platform)/library/components/SharedWithTeamsSection/SharedWithTeamsSection.tsx": {
     "no-restyle": 2
   },
+  "src/app/(platform)/marketplace/components/AgentInfo/AgentInfo.tsx": {
+    "no-colour-functions": 1
+  },
   "src/app/(platform)/raise/components/JobTitleStep/JobTitleStep.tsx": {
     "no-restyle": 1
   },

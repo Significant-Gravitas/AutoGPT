@@ -240,6 +240,12 @@ async def test_saved_worker_after_reload_and_scope_mismatch(owner_orgs, monkeypa
     monkeypatch.setattr(
         scheduler, "get_chat_session", AsyncMock(return_value=created[0])
     )
+    monkeypatch.setattr(
+        scheduler,
+        "get_chat_session_metadata",
+        AsyncMock(return_value=SimpleNamespace(archived_at=None)),
+    )
+    monkeypatch.setattr(scheduler, "_self_delete_copilot_turn_schedule", AsyncMock())
     await scheduler._execute_copilot_turn(**payload)
     assert delivered.await_count == 2
     await scheduler._execute_copilot_turn(**(payload | {"organization_id": orgs[0]}))

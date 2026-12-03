@@ -8,7 +8,6 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo } from "react";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -143,18 +142,8 @@ export function useSessionList({ enabled = true }: Args = {}) {
     filters: { mutationKey: SESSION_DELETE_MUTATION_KEY, status: "pending" },
     select: (mutation) => (mutation.state.variables as { id: string }).id,
   });
-  // `query.data` and `deletingIds` keep their identity while nothing in them
-  // changes (structural sharing), so a refetch that returns the same sessions
-  // hands the lists the same array and every memoised row skips its render.
-  // Kept with the compiler on: the recent-chats sidebar that reads this list
-  // is outside the compiled folders, and its row-render tests expect a
-  // refetch of the same sessions to leave every row alone.
-  const sessions = useMemo(
-    () =>
-      flattenSessions(query.data).filter(
-        (session) => !deletingIds.includes(session.id),
-      ),
-    [query.data, deletingIds],
+  const sessions = flattenSessions(query.data).filter(
+    (session) => !deletingIds.includes(session.id),
   );
 
   return {
