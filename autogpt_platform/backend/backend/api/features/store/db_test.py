@@ -1890,6 +1890,25 @@ async def _review(is_approved: bool):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "schedule,expected", [("bad cron", None), ("0 9 * * fri-mon", "0 9 * * fri-mon")]
+)
+async def test_approval_copies_only_valid_recommended_schedules(
+    mocker, review_mocks, schedule, expected
+):
+    submission = review_mocks.version.model_copy(
+        update={"recommendedScheduleCron": schedule}
+    )
+    graph_db = prisma.models.AgentGraph.prisma()
+
+    await db._approve_direct_submission(mocker.MagicMock(), submission)
+
+    assert (
+        graph_db.update.await_args.kwargs["data"]["recommendedScheduleCron"] == expected
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_dependency_conflict_stops_the_parent_review(mocker, review_mocks):
     graph = review_mocks.version.AgentGraph
     children = [
