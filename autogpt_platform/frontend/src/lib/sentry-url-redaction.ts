@@ -149,7 +149,7 @@ const QUERY_ATTRIBUTES = new Set([
 ]);
 const HEADER_ATTRIBUTE_PREFIX = "http.request.header.";
 const ROUTER_STATE_HEADER = /next[-_]router[-_]state[-_]tree$/i;
-const QUERY_IN_TEXT = /\?\S+/g;
+const QUERY_IN_TEXT = /[?#](?:[^\s"'<>)]|["'](?=[\w&=]))+/g;
 const QUERY_VALUE = /=[^&]*/g;
 
 function redactQuery(query: string) {

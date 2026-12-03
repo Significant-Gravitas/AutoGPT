@@ -41,6 +41,7 @@ const CORS = {
 
 let page = "";
 let clients: PostHog[] = [];
+let lifecycleListeners: Parameters<typeof window.addEventListener>[] = [];
 
 beforeEach(() => {
   page = window.location.href;
@@ -49,6 +50,10 @@ beforeEach(() => {
 afterEach(async () => {
   await Promise.all(clients.map((client) => client.shutdown()));
   clients = [];
+  for (const listener of lifecycleListeners) {
+    window.removeEventListener(...listener);
+  }
+  lifecycleListeners = [];
   vi.restoreAllMocks();
   window.history.replaceState({}, "", page);
   window.localStorage.clear();
@@ -62,6 +67,7 @@ afterEach(async () => {
 function startPostHog(config: Partial<PostHogConfig>) {
   const client = new PostHog();
   clients.push(client);
+  const listen = vi.spyOn(window, "addEventListener");
   client.init("phc_test", {
     ...CONFIG,
     api_host: HOST,
@@ -69,6 +75,12 @@ function startPostHog(config: Partial<PostHogConfig>) {
     loaded: maskStoredLandingBeforeFlags,
     before_send: [maskStoredLandingOnCapture(client), scrubURLSecrets],
   });
+  lifecycleListeners.push(
+    ...listen.mock.calls.filter(([type]) =>
+      ["beforeunload", "pagehide", "pageshow", "unload"].includes(type),
+    ),
+  );
+  listen.mockRestore();
   return client;
 }
 
@@ -249,12 +261,7 @@ test.each([
 
     // As the app's page view tracker sends it.
     client.capture("$pageview", { $current_url: window.location.href });
-    // An earlier test's client still answers the unload below.
-    const ownEvents = () =>
-      eventsIn(sent).filter(
-        (event) => event.properties.distinct_id === client.get_distinct_id(),
-      );
-    const sentEvents = () => ownEvents().map((event) => event.event);
+    const sentEvents = () => eventsIn(sent).map((event) => event.event);
     await vi.waitFor(
       () => {
         expect(sentEvents()).toContain("$pageview");
@@ -268,7 +275,7 @@ test.each([
     });
 
     const masked = `${origin}${route}${REDACTED}`;
-    for (const event of ownEvents()) {
+    for (const event of eventsIn(sent)) {
       expect(event.properties).toMatchObject({
         $current_url: masked,
         $pathname: `${route}${REDACTED}`,

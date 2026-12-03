@@ -159,6 +159,10 @@ describe("a failed request the request logger reports", () => {
           page: `${location.origin}/share/${SHARE_MARKER}`,
           nested: { call: `/api/proxy/api/public/shared/${SHARE_MARKER}` },
           note: `opened /link/${LINK_MARKER}?platform=discord`,
+          link: `opened '/link/${LINK_MARKER}'`,
+          json: JSON.stringify({
+            href: `${location.origin}/share/chat/${SHARE_MARKER}#access_token=${RESET_MARKER}`,
+          }),
         },
       },
     });
@@ -169,6 +173,10 @@ describe("a failed request the request logger reports", () => {
       page: `${location.origin}/share/${R}`,
       nested: { call: `/api/proxy/api/public/shared/${R}` },
       note: `opened /link/${R}?platform=${R}`,
+      link: `opened '/link/${R}'`,
+      json: JSON.stringify({
+        href: `${location.origin}/share/chat/${R}#access_token=${R}`,
+      }),
     });
   });
 });
