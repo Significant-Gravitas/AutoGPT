@@ -63,4 +63,23 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
     await waitFor(() => expect(result.current.name).toBe("Watcher preset-2"));
     expect(result.current.triggerConfig).toEqual({ repo: "owner/repo" });
   });
+
+  test("takes the stored inputs when it returns before another preset loads", async () => {
+    const { reads, release } = respondWithPresets({ answered: 1 });
+    try {
+      const { result, rerender } = renderView(useView, {
+        presetId: "preset-1",
+      });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+
+      act(() => result.current.setName("Renamed"));
+      rerender({ presetId: "preset-2" });
+      await waitFor(() => expect(reads()).toBe(2));
+      rerender({ presetId: "preset-1" });
+
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+    } finally {
+      release();
+    }
+  });
 });

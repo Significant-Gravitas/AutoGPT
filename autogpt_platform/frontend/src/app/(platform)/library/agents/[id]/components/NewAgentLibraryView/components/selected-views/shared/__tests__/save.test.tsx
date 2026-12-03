@@ -79,50 +79,65 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
       }),
     );
     respondWithPresets();
-    const { result, rerender } = renderView(useView, { presetId: "preset-1" });
-    await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+    // A failed step must not leave the save waiting through teardown.
+    try {
+      const { result, rerender } = renderView(useView, {
+        presetId: "preset-1",
+      });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
 
-    act(() => result.current.setName("Saved"));
-    act(() => result.current.handleSaveChanges());
-    rerender({ presetId: "preset-2" });
-    await waitFor(() => expect(result.current.name).toBe("Watcher preset-2"));
+      act(() => result.current.setName("Saved"));
+      act(() => result.current.handleSaveChanges());
+      rerender({ presetId: "preset-2" });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-2"));
 
-    finish();
-    await saveFinished();
+      finish();
+      await saveFinished();
 
-    expect(result.current.name).toBe("Watcher preset-2");
+      expect(result.current.name).toBe("Watcher preset-2");
+    } finally {
+      finish();
+    }
   });
 
   test("keeps the saved values when a schema arrives before the refetch", async () => {
     storeSavedNames();
     const { release } = respondWithPresets({ answered: 1 });
-    const { result, rerender } = renderView(useView, { presetId: "preset-1" });
-    await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+    try {
+      const { result, rerender } = renderView(useView, {
+        presetId: "preset-1",
+      });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
 
-    act(() => result.current.setName("Saved"));
-    act(() => result.current.handleSaveChanges());
-    await saveFinished();
-    rerender({ presetId: "preset-1", inputSchema: INPUT_SCHEMA });
+      act(() => result.current.setName("Saved"));
+      act(() => result.current.handleSaveChanges());
+      await saveFinished();
+      rerender({ presetId: "preset-1", inputSchema: INPUT_SCHEMA });
 
-    expect(result.current.name).toBe("Saved");
-    release();
+      expect(result.current.name).toBe("Saved");
+    } finally {
+      release();
+    }
   });
 
   test("sends a name changed back before the refetch on the next save", async () => {
     const { sent } = storeSavedNames();
     const { release } = respondWithPresets({ answered: 1 });
-    const { result } = renderView(useView, { presetId: "preset-1" });
-    await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
+    try {
+      const { result } = renderView(useView, { presetId: "preset-1" });
+      await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
 
-    act(() => result.current.setName("Saved"));
-    act(() => result.current.handleSaveChanges());
-    await saveFinished();
+      act(() => result.current.setName("Saved"));
+      act(() => result.current.handleSaveChanges());
+      await saveFinished();
 
-    act(() => result.current.setName("Watcher preset-1"));
-    act(() => result.current.handleSaveChanges());
-    await waitFor(() => expect(sent).toHaveLength(2));
+      act(() => result.current.setName("Watcher preset-1"));
+      act(() => result.current.handleSaveChanges());
+      await waitFor(() => expect(sent).toHaveLength(2));
 
-    expect(sent[1].name).toBe("Watcher preset-1");
-    release();
+      expect(sent[1].name).toBe("Watcher preset-1");
+    } finally {
+      release();
+    }
   });
 });

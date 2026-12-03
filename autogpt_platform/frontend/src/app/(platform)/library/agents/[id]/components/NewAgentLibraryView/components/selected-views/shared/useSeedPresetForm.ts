@@ -47,7 +47,14 @@ export function useSeedPresetForm({
   });
 
   useEffect(() => {
-    if (!preset || key === null || key === seededKey.current) return;
+    // While another preset loads, forget the last one, so going back to it
+    // shows what is stored. A re-read keeps `preset` set, so it never lands
+    // here.
+    if (!preset) {
+      seededKey.current = null;
+      return;
+    }
+    if (key === null || key === seededKey.current) return;
     seededKey.current = key;
     latestSeed.current(preset);
   }, [key, preset]);
