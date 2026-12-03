@@ -25799,7 +25799,7 @@
         "properties": {
           "client_id": {
             "type": "string",
-            "maxLength": 100,
+            "maxLength": 2048,
             "title": "Client Id",
             "description": "Client identifier"
           },
