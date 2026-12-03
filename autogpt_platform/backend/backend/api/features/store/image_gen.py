@@ -28,7 +28,7 @@ settings = Settings()
 # Documented in docs/platform/rate-limits.md: update it with any change here.
 DAILY_LIMIT = 25
 # Replicate bills this model per output megapixel; thumbnails are 1 MP.
-THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-4b"
+THUMBNAIL_MODEL = "black-forest-labs/flux-2-klein-9b"
 THUMBNAIL_TIMEOUT_SECONDS = 120
 REPLICATE_API = "https://api.replicate.com/v1"
 # The generated file is about 0.3 MB; anything near this is not a thumbnail.
@@ -146,7 +146,7 @@ async def _generate_agent_image_v2(graph: GraphBaseMeta | AgentGraph) -> io.Byte
             async with _thumbnail_deadline():
                 # A timeout while this call is still in flight leaves a
                 # prediction we never learn the id of, so it can't be cancelled.
-                # That costs one thumbnail (about $0.001) at most; we accept it.
+                # That costs one thumbnail (about $0.015) at most; we accept it.
                 prediction = await _replicate_json(
                     http.post(
                         f"{REPLICATE_API}/models/{THUMBNAIL_MODEL}/predictions",

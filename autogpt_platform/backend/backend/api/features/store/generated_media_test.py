@@ -233,7 +233,7 @@ async def test_generated_thumbnail_upload_and_reuse(
             )
 
     [(model, model_input)] = fake.creates
-    assert model == "black-forest-labs/flux-2-klein-4b"
+    assert model == "black-forest-labs/flux-2-klein-9b"
     assert fake.cancels == 0
     assert fake.downloads == [PICTURE_URL]
     fake.requests_class.assert_called_once_with(
