@@ -9,6 +9,7 @@ import { useAutoRoutedChip } from "./useAutoRoutedChip";
 interface Props {
   expertName: string | null;
   messages: UIMessage[];
+  hasMoreMessages: boolean;
   status: ChatStatus;
   onStop: () => Promise<unknown>;
 }
@@ -16,11 +17,13 @@ interface Props {
 export function AutoRoutedChip({
   expertName,
   messages,
+  hasMoreMessages,
   status,
   onStop,
 }: Props) {
   const { canKeepWithOtto, isKeeping, keepWithOtto } = useAutoRoutedChip({
     messages,
+    hasMoreMessages,
     status,
     onStop,
   });

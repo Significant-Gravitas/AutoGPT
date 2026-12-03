@@ -167,6 +167,7 @@ function ChatHostView({
         <AutoRoutedChip
           expertName={expertIdentity?.name ?? null}
           messages={messages}
+          hasMoreMessages={hasMoreMessages}
           status={status}
           onStop={stop}
         />

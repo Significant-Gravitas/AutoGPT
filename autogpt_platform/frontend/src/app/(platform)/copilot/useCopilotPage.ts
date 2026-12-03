@@ -532,6 +532,9 @@ function useCopilotPageChat(
     }
     if (takeIntroAwaitingFollowup()) {
       trackBrainDump("intro_followup_sent", { chars: trimmed.length });
+      // A reply to Otto's onboarding intro is meant for Otto; the new chat's
+      // create takes the flag, so it is set only when there will be one.
+      if (!sessionId) useCopilotUIStore.getState().setSkipNextAutoRoute(true);
     }
 
     let heldForLocalSettle = false;

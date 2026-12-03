@@ -16,14 +16,17 @@ import {
   streamSseResponse,
   type StreamHold,
 } from "@/tests/integrations/copilot-sse";
-import { screen, waitFor } from "@testing-library/react";
+import { act, renderHook, screen, waitFor } from "@testing-library/react";
+import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoRoutedChip } from "../components/AutoRoutedChip/useAutoRoutedChip";
 import { useCopilotUIStore } from "../store";
 import {
   renderHost,
   resetChatRuntimes,
+  SessionKeyedHost,
   TEST_BACKEND_BASE_URL,
   typeAndSend,
 } from "./sse-helpers";
@@ -94,12 +97,22 @@ interface Backend {
 }
 
 /** A server that routes a create to Maria when asked to judge it, and opens
- *  a plain chat with Otto otherwise. Renders the new-chat host on top of it:
- *  the session read is registered after `renderHost`, whose own would win. */
+ *  a plain chat with Otto otherwise, and renders the chat host on it. */
 function renderOnRoutingBackend({
   holdExpertReply,
-}: { holdExpertReply?: StreamHold } = {}): Backend {
-  const backend: Backend = { creates: [], sends: {}, cancels: [] };
+  openAt,
+  hasMoreMessages = false,
+}: {
+  holdExpertReply?: StreamHold;
+  /** Open an existing routed chat at this URL instead of a new chat. */
+  openAt?: string;
+  hasMoreMessages?: boolean;
+} = {}): Backend {
+  const backend: Backend = {
+    creates: [],
+    sends: openAt ? { [EXPERT_CHAT]: [MESSAGE] } : {},
+    cancels: [],
+  };
   const autoRouted = (id: string) => id === EXPERT_CHAT;
   server.use(
     getGetV2ListChatTransportsMockHandler200({
@@ -137,29 +150,38 @@ function renderOnRoutingBackend({
       });
     }),
   );
-  renderHost({ newChat: true });
+  const sessionResponse = getGetV2GetSessionMockHandler200(({ params }) => {
+    const id = String(params.sessionId);
+    return {
+      id,
+      created_at: "2026-12-03T00:00:00Z",
+      updated_at: "2026-12-03T00:00:00Z",
+      user_id: "test-user",
+      chat_status: "idle",
+      messages: (backend.sends[id] ?? []).map((content, sequence) => ({
+        role: "user",
+        content,
+        sequence,
+      })),
+      has_more_messages: autoRouted(id) && hasMoreMessages,
+      oldest_sequence: null,
+      active_stream: null,
+      metadata: { dry_run: false, auto_routed: autoRouted(id) },
+      expert_id: autoRouted(id) ? maria.id : null,
+      background_pending: false,
+    };
+  });
+  if (openAt) {
+    renderHost({
+      ui: <SessionKeyedHost />,
+      searchParams: openAt,
+      rememberUrl: true,
+      sessionResponse,
+    });
+  } else {
+    renderHost({ newChat: true, sessionResponse });
+  }
   server.use(
-    getGetV2GetSessionMockHandler200(({ params }) => {
-      const id = String(params.sessionId);
-      return {
-        id,
-        created_at: "2026-12-03T00:00:00Z",
-        updated_at: "2026-12-03T00:00:00Z",
-        user_id: "test-user",
-        chat_status: "idle",
-        messages: (backend.sends[id] ?? []).map((content, sequence) => ({
-          role: "user",
-          content,
-          sequence,
-        })),
-        has_more_messages: false,
-        oldest_sequence: null,
-        active_stream: null,
-        metadata: { dry_run: false, auto_routed: autoRouted(id) },
-        expert_id: autoRouted(id) ? maria.id : null,
-        background_pending: false,
-      };
-    }),
     http.post(
       `${TEST_BACKEND_BASE_URL}/api/chat/sessions/:sessionId/stream`,
       async ({ request, params }) => {
@@ -259,6 +281,22 @@ describe("automatic routing from a new chat with Otto", () => {
     release();
   });
 
+  it("offers no way back while older messages are not loaded", async () => {
+    renderOnRoutingBackend({
+      openAt: `?sessionId=${EXPERT_CHAT}`,
+      hasMoreMessages: true,
+    });
+
+    expect(
+      await screen.findByText("Otto sent this to Maria", undefined, {
+        timeout: 5000,
+      }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: /keep it with otto/i }),
+    ).toBeNull();
+  });
+
   it("offers no way back once the user has carried on with the expert", async () => {
     const backend = renderOnRoutingBackend();
     await typeAndSend(MESSAGE);
@@ -277,5 +315,39 @@ describe("automatic routing from a new chat with Otto", () => {
       ).toBeNull(),
     );
     expect(screen.getByText("Otto sent this to Maria")).toBeDefined();
+  });
+});
+
+describe("Keep it with Otto from a routed chat opened through the expert's link", () => {
+  it("leaves the expert's id behind, so the new chat is Otto's", async () => {
+    const urls: string[] = [];
+    const onStop = vi.fn(async () => null);
+    const { result } = renderHook(
+      () =>
+        useAutoRoutedChip({
+          messages: [
+            {
+              id: "opening",
+              role: "user",
+              parts: [{ type: "text", text: MESSAGE }],
+            },
+          ],
+          hasMoreMessages: false,
+          status: "ready",
+          onStop,
+        }),
+      {
+        wrapper: withNuqsTestingAdapter({
+          searchParams: `?sessionId=${EXPERT_CHAT}&expertId=${maria.id}`,
+          onUrlUpdate: ({ queryString }) => urls.push(queryString),
+        }),
+      },
+    );
+
+    await act(() => result.current.keepWithOtto());
+
+    await waitFor(() => expect(urls.at(-1)).toBe(""));
+    expect(sessionStorage.getItem("importWorkflowPrompt")).toBe(MESSAGE);
+    expect(onStop).not.toHaveBeenCalled();
   });
 });

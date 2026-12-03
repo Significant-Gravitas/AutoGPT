@@ -1443,14 +1443,6 @@ async def create_session(
             detail="builder_graph_id and expert_id are mutually exclusive",
         )
 
-    auto_routed = False
-    if _may_auto_route(request):
-        routed_expert_id = await _auto_routed_expert_id(
-            user_id, request.route_message or "", client_session_id
-        )
-        if routed_expert_id is not None:
-            expert_id, auto_routed = routed_expert_id, True
-
     # The expert and the connection don't depend on each other, so they are
     # looked up side by side. Both lookups end before either is acted on, and
     # the expert's failures come first: a failed lookup, then a missing or
@@ -1470,6 +1462,17 @@ async def create_session(
 
     if llm_auth_provider == "platform":
         await enforce_payment_paywall(user_id)
+
+    # After the paywall and the connection checks, so a refused create never
+    # pays for a pick. The pick comes from the user's own active roster, and
+    # the create below checks the expert's ownership again.
+    auto_routed = False
+    if _may_auto_route(request):
+        routed_expert_id = await _auto_routed_expert_id(
+            user_id, request.route_message or "", client_session_id
+        )
+        if routed_expert_id is not None:
+            expert_id, auto_routed = routed_expert_id, True
 
     logger.info(
         f"Creating session with user_id: "
@@ -1531,9 +1534,12 @@ async def create_session(
             autopilot_mode=autopilot_mode,
         )
     else:
-        try:
+
+        async def create_cloud_session(
+            scoped_expert_id: str | None, routed: bool
+        ) -> ChatSession:
             if client_session_id:
-                session = await get_or_create_client_chat_session(
+                return await get_or_create_client_chat_session(
                     user_id,
                     client_session_id,
                     dry_run=dry_run,
@@ -1541,22 +1547,35 @@ async def create_session(
                     team_id=ctx.team_id,
                     llm_auth_provider=llm_auth_provider,
                     llm_credential_id=llm_credential_id,
-                    expert_id=expert_id,
+                    expert_id=scoped_expert_id,
                     autopilot_mode=autopilot_mode,
-                    auto_routed=auto_routed,
+                    auto_routed=routed,
                 )
-            else:
-                session = await create_chat_session(
-                    user_id,
-                    dry_run=dry_run,
-                    organization_id=ctx.org_id,
-                    team_id=ctx.team_id,
-                    llm_auth_provider=llm_auth_provider,
-                    llm_credential_id=llm_credential_id,
-                    expert_id=expert_id,
-                    autopilot_mode=autopilot_mode,
-                    auto_routed=auto_routed,
-                )
+            return await create_chat_session(
+                user_id,
+                dry_run=dry_run,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+                llm_auth_provider=llm_auth_provider,
+                llm_credential_id=llm_credential_id,
+                expert_id=scoped_expert_id,
+                autopilot_mode=autopilot_mode,
+                auto_routed=routed,
+            )
+
+        try:
+            try:
+                session = await create_cloud_session(expert_id, auto_routed)
+            except (
+                experts_db.ExpertNotFoundError,
+                experts_db.ExpertPrivateTenancyNotFoundError,
+            ):
+                if not auto_routed:
+                    raise
+                # The user wrote to Otto: an expert who can't take the chat
+                # right now leaves it with him instead of failing the send.
+                logger.warning("Auto routing: picked expert unavailable; kept")
+                session = await create_cloud_session(None, False)
         except SessionIdConflictError as e:
             raise HTTPException(
                 status_code=409, detail="Session id already in use"

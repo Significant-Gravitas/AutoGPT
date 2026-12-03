@@ -7442,6 +7442,62 @@ def test_auto_routing_only_judges_a_plain_chat_with_otto(
     pick.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        lambda: chat_routes.experts_db.ExpertNotFoundError("expert-1"),
+        lambda: chat_routes.experts_db.ExpertPrivateTenancyNotFoundError("user"),
+    ],
+)
+def test_auto_routing_keeps_it_with_otto_when_the_expert_cannot_take_it(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+    unavailable,
+) -> None:
+    """The user wrote to Otto, so an expert archived since the pick (or a
+    workspace not set up yet) must not fail the send."""
+    create = _mock_create_chat_session(mocker)
+    fake_create = create.side_effect
+
+    async def _expert_unavailable(*args, **kwargs):
+        if kwargs.get("expert_id") is not None:
+            raise unavailable()
+        return await fake_create(*args, **kwargs)
+
+    create.side_effect = _expert_unavailable
+    _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["expert_id"] is None
+    assert response.json()["metadata"]["auto_routed"] is False
+    assert create.await_count == 2
+
+
+def test_auto_routing_never_judges_a_create_the_paywall_refuses(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """The pick is paid for, so a refused create must not reach it."""
+    _mock_create_chat_session(mocker)
+    mocker.patch.object(
+        chat_routes,
+        "enforce_payment_paywall",
+        new=AsyncMock(side_effect=fastapi.HTTPException(status_code=402)),
+    )
+    pick = _auto_routing(mocker, picks=_make_expert("expert-1"))
+
+    response = client.post(
+        "/sessions", json={"route_message": "Draft this week's newsletter"}
+    )
+
+    assert response.status_code == 402
+    pick.assert_not_awaited()
+
+
 def test_a_retried_routed_create_adopts_the_chat_it_made(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
