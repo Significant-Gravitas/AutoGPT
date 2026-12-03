@@ -82,6 +82,7 @@ from backend.copilot.segments import Segment, stamp_segment
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
 from backend.copilot.learning.capture import capture_chat_turn, find_initiating_user_row
+from backend.copilot.multiplayer_prompt import multiplayer_supplement
 from backend.copilot.sdk.cli_prelaunch import CLIPrelaunch
 from backend.copilot.sdk.codex_compat_gateway import (
     GATEWAY_REFUSED_CODE,
@@ -5343,7 +5344,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             (``backend/copilot/load_test.py``).
     """
     if session is None:
-        session = await get_chat_session(session_id, user_id)
+        session = await get_chat_session(session_id, user_id, participants=True)
 
     if not session:
         raise NotFoundError(
@@ -5766,7 +5767,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             with contextlib.suppress(BaseException):
                 e2b_sandbox = await e2b_task
             raise
-        graphiti_enabled = _graphiti_enabled(user_id)
+        graphiti_enabled = _graphiti_enabled(user_id, session)
         e2b_sandbox = await e2b_task
         setup_failure: StreamError | None = None
         if e2b_refusal is not None:
@@ -5859,6 +5860,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             + auto_mode_supplement
             + builder_session_suffix
             + expert_session_suffix
+            + await multiplayer_supplement(session, user_id)
         )
 
         transcript_content = _restore.transcript_content
@@ -7778,10 +7780,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 return
 
 
-def _graphiti_enabled(user_id: str | None) -> bool:
-    """Memory is on for every signed-in user. The setup reads it without
-    waiting for a first turn's recall (``_fetch_graphiti_context``)."""
-    return bool(user_id)
+def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
+    """Memory is on for every signed-in user, except in a multiplayer chat,
+    where one person's memory would reach everyone in it and the others'
+    words would land in theirs. The setup reads it without waiting for a
+    first turn's recall (``_fetch_graphiti_context``)."""
+    return bool(user_id) and not session.is_multiplayer
 
 
 async def _fetch_graphiti_context(
@@ -7799,7 +7803,7 @@ async def _fetch_graphiti_context(
     never stored in the user's message. Skips the fetch on follow-up turns
     (history > 1 message) and when the user is anonymous.
     """
-    if not _graphiti_enabled(user_id):
+    if not _graphiti_enabled(user_id, session):
         return False, ""
     if not (user_id and len(session.messages) <= 1):
         return True, ""

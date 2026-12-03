@@ -306,8 +306,10 @@ async def queue_user_message(
     ) as allowed:
         if not allowed:
             raise LiveResourceAccessRevoked("workspace_access_revoked")
+        # Its sender may be anyone in a multiplayer chat; the chat route
+        # only queues a message onto its own sender's running turn.
         await require_exact_chat_session_scope(
-            session_id, user_id, organization_id, team_id
+            session_id, user_id, organization_id, team_id, participants=True
         )
 
         resolved_file_ids: list[str] = []

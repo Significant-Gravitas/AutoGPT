@@ -23,6 +23,7 @@ from backend.copilot.graphiti.memory_model import (
     MemoryForgetFailure,
     MemoryForgetFailureCode,
 )
+from backend.copilot.graphiti.multiplayer import MULTIPLAYER_MEMORY_OFF
 from backend.copilot.graphiti.recall import (
     FORGOTTEN_FACT,
     fact_status,
@@ -145,6 +146,11 @@ class MemoryForgetSearchTool(BaseTool):
         if not user_id:
             return ErrorResponse(
                 message="Authentication required.",
+                session_id=session.session_id,
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
             )
 
@@ -285,6 +291,11 @@ class MemoryForgetConfirmTool(BaseTool):
         if not user_id:
             return ErrorResponse(
                 message="Authentication required.",
+                session_id=session.session_id,
+            )
+        if session.is_multiplayer:
+            return ErrorResponse(
+                message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
             )
 

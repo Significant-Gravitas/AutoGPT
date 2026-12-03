@@ -215,6 +215,8 @@ model User {
   AnalyticsMetrics     AnalyticsMetrics[]
   UserBalance          UserBalance?
   ChatSessions         ChatSession[]
+  ChatParticipations   ChatSessionParticipant[]
+  ChatMessagesAuthored ChatMessage[]            @relation("ChatMessageAuthor")
   ChatMessageFeedback  ChatMessageFeedback[]
   UserBriefings        UserBriefing[]
   ActivityEvents       ActivityEvent[]
@@ -1019,6 +1021,12 @@ model ChatSession {
   SharedChatFiles  SharedChatFile[]
   ChatLinkedShares ChatLinkedShare[]
 
+  // A chat several people talk in: everyone in ChatSessionParticipant can
+  // read it and message Otto, and each turn runs as whoever sent it.
+  // userId stays the person who created it. Set once, never cleared.
+  isMultiplayer Boolean                  @default(false)
+  Participants  ChatSessionParticipant[]
+
   // Single compound index covers (a) the cap-count (count by userId +
   // chatStatus), (b) the queue-list ORDER BY updatedAt asc, AND (c) the
   // sidebar list (find_many WHERE userId ORDER BY updatedAt desc).
@@ -1148,9 +1156,40 @@ model ChatMessage {
   // Generic so future per-row state can land here without a migration.
   metadata Json?
 
+  // Who sent a user row, so a chat several people share can say who asked.
+  // Null on assistant/tool rows and on rows written before this column, where
+  // the session's creator is the author.
+  authorUserId String?
+  Author       User?   @relation("ChatMessageAuthor", fields: [authorUserId], references: [id], onDelete: SetNull)
+
   Feedback ChatMessageFeedback[]
 
   @@unique([sessionId, sequence])
+}
+
+enum ChatParticipantRole {
+  OWNER
+  MEMBER
+}
+
+// A person in a multiplayer chat (ChatSession.isMultiplayer). The creator has
+// an OWNER row; everyone they or another member add gets a MEMBER row and
+// reads the whole chat, because Otto's context is the whole chat. Leaving or
+// being removed sets leftAt; the row stays so history keeps who said what.
+model ChatSessionParticipant {
+  id        String      @id @default(uuid())
+  sessionId String
+  Session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId    String
+  User      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  role          ChatParticipantRole @default(MEMBER)
+  addedByUserId String?
+  joinedAt      DateTime            @default(now())
+  leftAt        DateTime?
+
+  @@unique([sessionId, userId])
+  @@index([userId, leftAt])
 }
 
 // A user's rating of an AutoPilot reply: thumbs up/down from the message

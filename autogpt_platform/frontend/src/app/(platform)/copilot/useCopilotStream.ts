@@ -377,6 +377,13 @@ export function useCopilotStream({
           keepSendMemory = true;
           restoreUnsentSend();
         },
+        // A kickoff is no one's message to hand back; it keeps its old path.
+        onConflict: kickoffExpertId
+          ? undefined
+          : () => {
+              keepSendMemory = true;
+              restoreUnsentSend();
+            },
         isUserStoppingRef,
       });
       // A turn that failed before answering can leave its echo as the newest

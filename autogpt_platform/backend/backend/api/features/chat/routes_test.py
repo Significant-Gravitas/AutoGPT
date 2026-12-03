@@ -396,10 +396,12 @@ def _mock_stream_internals(
     # (session.organization_id / session.team_id), so the stub must carry
     # both — None exercises the legacy ctx-fallback path.
     mock_session = mocker.MagicMock(
+        user_id=TEST_USER_ID,
         organization_id=None,
         team_id=None,
         expert_id=None,
         archived_at=None,
+        is_multiplayer=False,
     )
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
@@ -752,6 +754,8 @@ def test_stream_chat_queues_an_impersonated_turn_as_impersonated(
     row, so the row has to say an admin sent it."""
     app.dependency_overrides[get_jwt_payload] = mock_jwt_admin["get_jwt_payload"]
     mocks = _mock_stream_internals(mocker)
+    # The admin acts as the chat's own creator.
+    chat_routes._validate_and_get_session.return_value.user_id = target_user_id
     _mock_rate_limits_for_an_unseeded_user(mocker)
     mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy")
     queue = mocker.patch.object(
@@ -766,6 +770,36 @@ def test_stream_chat_queues_an_impersonated_turn_as_impersonated(
 
     assert queue.await_args.kwargs["user_id"] == target_user_id
     assert queue.await_args.kwargs["impersonated"] is True
+
+
+def test_stream_chat_takes_the_chats_slot_in_its_creators_name(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    _mock_rate_limits_for_an_unseeded_user(mocker)
+    chat_routes._validate_and_get_session.return_value.user_id = "the-creator"
+
+    client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert mocks.enqueue.await_args.kwargs["slot_user_id"] == "the-creator"
+    assert mocks.enqueue.await_args.kwargs["user_id"] == TEST_USER_ID
+
+
+def test_stream_chat_refuses_someone_elses_turn_at_the_creators_cap_instead_of_queueing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    _mock_rate_limits_for_an_unseeded_user(mocker)
+    chat_routes._validate_and_get_session.return_value.user_id = "the-creator"
+    mocks.enqueue.side_effect = chat_routes.ConcurrentTurnLimitError("busy", cap=5)
+    queue = mocker.patch.object(
+        chat_routes.turn_queue, "try_enqueue_turn", new_callable=AsyncMock
+    )
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert response.status_code == 429
+    queue.assert_not_awaited()
 
 
 def test_stream_chat_a_turn_queued_behind_the_running_cap_is_sent_as_queued(
@@ -6115,7 +6149,9 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
 ) -> None:
-    mock_session = MagicMock(organization_id="test-org", team_id="test-team")
+    mock_session = MagicMock(
+        organization_id="test-org", team_id="test-team", is_multiplayer=False
+    )
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
         new_callable=AsyncMock,
@@ -6131,6 +6167,27 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
 
     assert response.status_code == 204
     mock_disconnect.assert_awaited_once_with("sess-1")
+
+
+def test_disconnect_stream_leaves_the_others_in_a_multiplayer_chat_connected(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=MagicMock(
+            organization_id="test-org", team_id="test-team", is_multiplayer=True
+        ),
+    )
+    mock_disconnect = mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.disconnect_all_listeners",
+        new_callable=AsyncMock,
+    )
+
+    response = client.delete("/sessions/sess-1/stream")
+
+    assert response.status_code == 204
+    mock_disconnect.assert_not_awaited()
 
 
 def test_disconnect_stream_returns_404_when_session_missing(

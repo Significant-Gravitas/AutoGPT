@@ -10,6 +10,7 @@ interface Session {
   source_platform?: string | null;
   is_processing?: boolean | null;
   is_pinned?: boolean | null;
+  is_multiplayer?: boolean | null;
   updated_at: string;
 }
 
@@ -79,6 +80,21 @@ describe("RecentChatItem — display", () => {
       }),
     );
     expect(screen.getByAltText("Discord")).toBeDefined();
+  });
+
+  it("marks a chat other people are in, and only that one", () => {
+    const { unmount } = renderItem(
+      makeProps({ session: { ...baseSession, is_multiplayer: true } }),
+    );
+    expect(
+      screen.getByRole("img", { name: "Shared with other people" }),
+    ).toBeDefined();
+    unmount();
+
+    renderItem(makeProps());
+    expect(
+      screen.queryByRole("img", { name: "Shared with other people" }),
+    ).toBeNull();
   });
 });
 

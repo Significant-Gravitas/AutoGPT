@@ -62,6 +62,7 @@ import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
+import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
 
@@ -138,6 +139,8 @@ interface Props {
   /** Hosts that already name the thread (e.g. the expert chat drawer)
    *  turn the floating identity chip off. */
   showThreadHeader?: boolean;
+  /** Who wrote what, in a multiplayer chat: names other people's messages. */
+  authors?: ChatAuthors | null;
 }
 
 // Max consecutive auto-triggered loads where the container remains
@@ -305,6 +308,7 @@ export function ChatMessagesContainer({
   floatingControls,
   variant = "default",
   showThreadHeader = true,
+  authors = null,
 }: Props) {
   const isCompact = variant === "compact";
   const messages = useMemo(
@@ -504,6 +508,7 @@ export function ChatMessagesContainer({
       !isMidTurnSegmentRow(message) &&
       (!nextRow || nextRow.role === "user");
     const showsTurnStats = isLastInTurn && !isCurrentlyStreaming;
+    const turnStat = turnStats?.get(message.id);
 
     return (
       <MessageRow
@@ -515,7 +520,7 @@ export function ChatMessagesContainer({
         isLatestTurn={isLastRow}
         isTurnSettled={!isLastRow || isTurnSettled}
         isTurnSettling={isLastRow && isTurnBusy}
-        turnStat={turnStats?.get(message.id)}
+        turnStat={turnStat}
         turnMessages={
           showsTurnStats
             ? turnMessagesForRow(messages, message, messageIndexById)
@@ -538,6 +543,11 @@ export function ChatMessagesContainer({
         teamId={teamId ?? null}
         onRetry={isLastAssistant ? onRetry : undefined}
         expert={isLastAssistant ? expertIdentity : undefined}
+        authorLabel={
+          message.role === "user"
+            ? getAuthorLabel(turnStat?.authorUserId, authors)
+            : null
+        }
       />
     );
   }

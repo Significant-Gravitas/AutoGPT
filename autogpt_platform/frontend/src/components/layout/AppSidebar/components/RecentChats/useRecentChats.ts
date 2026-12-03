@@ -32,6 +32,7 @@ export interface RecentChatSession {
   source_platform?: string | null;
   is_processing?: boolean | null;
   is_pinned?: boolean | null;
+  is_multiplayer?: boolean | null;
   updated_at: string;
   organization_id?: string | null;
   team_id?: string | null;

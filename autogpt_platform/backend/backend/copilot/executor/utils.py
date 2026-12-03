@@ -769,8 +769,11 @@ async def dispatch_turn(
         # tree's node count, so anything that can raise between there and the
         # finally must be covered by ``release_turn``.
         permissions = _narrow_permissions(permissions, envelope)
-        if user_id and not await chat_db().record_chat_session_turn(
-            session_id, user_id, turn_id
+        # The chat's turn record and stream are its slot holder's, which is the
+        # creator even when someone else in a multiplayer chat sent this turn.
+        slot_user_id = slot.user_id or user_id
+        if slot_user_id and not await chat_db().record_chat_session_turn(
+            session_id, slot_user_id, turn_id
         ):
             # Stop already released this slot; rollback must not release its successor.
             slot.keep()
@@ -778,10 +781,11 @@ async def dispatch_turn(
         registration_started = True
         await stream_registry.create_session(
             session_id=session_id,
-            user_id=user_id,
+            user_id=slot_user_id,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
             turn_id=turn_id,
+            actor_user_id=user_id if user_id != slot_user_id else None,
         )
         await enqueue_copilot_turn(
             session_id=session_id,
@@ -998,7 +1002,11 @@ async def schedule_chat_turn(
     permissions: CopilotPermissions | None = None,
     request_arrival_at: float = 0.0,
     impersonated: bool = False,
+    slot_user_id: str | None = None,
 ) -> str | None:
+    """``slot_user_id`` is the chat's creator when someone else in a
+    multiplayer chat sends: the chat's running slot is theirs, while the
+    turn runs as ``user_id``."""
     async with live_resource_access_barrier(
         user_id, organization_id, team_id, "execute"
     ) as allowed:
@@ -1007,6 +1015,7 @@ async def schedule_chat_turn(
         return await _schedule_chat_turn_locked(
             session_id=session_id,
             user_id=user_id,
+            slot_user_id=slot_user_id,
             message=message,
             message_id=message_id,
             message_metadata=message_metadata,
@@ -1035,6 +1044,7 @@ async def _schedule_chat_turn_locked(
     *,
     session_id: str,
     user_id: str,
+    slot_user_id: str | None = None,
     message: str,
     message_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
@@ -1100,7 +1110,7 @@ async def _schedule_chat_turn_locked(
         # display stripper would take the user's own text with it.
         message = VOICE_TURN_PREFIX + strip_server_injected_tags(message)
 
-    async with acquire_turn_slot(user_id, session_id) as slot:
+    async with acquire_turn_slot(slot_user_id or user_id, session_id) as slot:
         if (message_already_persisted or require_fresh_slot) and not slot.admitted:
             return None
         if user_id and not slot.admitted:
@@ -1123,6 +1133,7 @@ async def _schedule_chat_turn_locked(
                 role="user" if is_user_message else "assistant",
                 content=message,
                 metadata=message_metadata,
+                author_user_id=(user_id or None) if is_user_message else None,
             )
             is_duplicate = (
                 await append_and_save_message(

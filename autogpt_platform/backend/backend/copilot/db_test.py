@@ -85,6 +85,7 @@ def _make_session(
         metadata={},
         chatStatus="idle",
         isPinned=False,
+        isMultiplayer=False,
         # Sharing fields added by the chat-sharing PR — even with
         # ``model_construct`` Pydantic v2 still validates required
         # non-optional columns, so the mock needs them explicitly.
@@ -851,7 +852,7 @@ async def test_get_user_chat_sessions_orders_pinned_first():
         await get_user_chat_sessions("user-abc", limit=10, offset=0)
 
     query = raw.call_args.args[0]
-    assert 'ORDER BY "isPinned" DESC, "updatedAt" DESC' in query
+    assert 'ORDER BY ("isPinned" AND "userId" = $1) DESC, "updatedAt" DESC' in query
 
 
 # ---------- exact org-home session scope ----------
@@ -976,7 +977,7 @@ async def test_get_user_chat_sessions_can_order_by_strict_recency():
 
     query = raw.call_args.args[0]
     assert 'ORDER BY "updatedAt" DESC' in query
-    assert 'ORDER BY "isPinned"' not in query
+    assert 'ORDER BY ("isPinned"' not in query
 
 
 # NOTE: previously this file had a separate suite for ``db.get_chat_session``
@@ -1023,6 +1024,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             totalPromptTokens=0,
             totalCompletionTokens=0,
             isPinned=False,
+            isMultiplayer=False,
             isShared=False,
             shareToken=None,
             sharedAt=None,
@@ -1042,6 +1044,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             totalPromptTokens=0,
             totalCompletionTokens=0,
             isPinned=False,
+            isMultiplayer=False,
             isShared=False,
             shareToken=None,
             sharedAt=None,

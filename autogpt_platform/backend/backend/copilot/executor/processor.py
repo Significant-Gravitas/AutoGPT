@@ -871,7 +871,12 @@ class CoPilotProcessor:
             except Exception:
                 log.warning("Failed to publish setup status chunk")
 
-            session = await get_chat_session(entry.session_id, entry.user_id)
+            # The turn runs as whoever sent it, who in a multiplayer chat may
+            # be someone in it other than its creator. ``participants`` also
+            # takes the multiplayer flag from the database, not a cached copy.
+            session = await get_chat_session(
+                entry.session_id, entry.user_id, participants=True
+            )
             if session is None:
                 raise RuntimeError("copilot_session_not_found")
             # Known once the session is: a workflow's AutoPilot block opens an

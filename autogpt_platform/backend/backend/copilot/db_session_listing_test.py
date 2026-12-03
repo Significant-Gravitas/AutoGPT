@@ -59,6 +59,7 @@ def _make_prisma_session(session_id: str = "sess-1") -> PrismaChatSession:
         totalCompletionTokens=0,
         chatStatus="idle",
         isPinned=False,
+        isMultiplayer=False,
         isShared=False,
         shareToken=None,
         sharedAt=None,

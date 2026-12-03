@@ -245,7 +245,7 @@ async def test_queue_user_message_holds_workspace_lease_through_redis_push(
     monkeypatch.setattr(
         helpers_module,
         "require_exact_chat_session_scope",
-        AsyncMock(side_effect=lambda *_args: assert_lease_active(state)),
+        AsyncMock(side_effect=lambda *_args, **_kwargs: assert_lease_active(state)),
     )
     monkeypatch.setattr(
         helpers_module, "push_pending_message", AsyncMock(side_effect=push)

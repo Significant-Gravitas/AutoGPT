@@ -241,14 +241,29 @@ async def require_exact_chat_session_scope(
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
+    *,
+    participants: bool = False,
 ) -> None:
+    """Raise unless the chat is still *user_id*'s, in this org and team.
+
+    ``participants`` also accepts anyone in a multiplayer chat, for the reads
+    and turns they share; what stays its creator's leaves it off.
+    """
     session = await chat_db().get_chat_session_metadata(session_id)
-    if session is None or (
-        session.user_id,
-        session.organization_id,
-        session.team_id,
-    ) != (user_id, organization_id, team_id):
+    if session is None or (session.organization_id, session.team_id) != (
+        organization_id,
+        team_id,
+    ):
         raise LiveResourceAccessRevoked("workspace_access_revoked")
+    if session.user_id == user_id:
+        return
+    if (
+        participants
+        and session.is_multiplayer
+        and await chat_participants_db().is_chat_participant(session_id, user_id)
+    ):
+        return
+    raise LiveResourceAccessRevoked("workspace_access_revoked")
 
 
 @asynccontextmanager
@@ -414,6 +429,16 @@ def chat_db():
         chat_db = get_database_manager_async_client()
 
     return chat_db
+
+
+def chat_participants_db():
+    if db.is_connected():
+        from backend.copilot import participants_db as _participants_db
+
+        return _participants_db
+    from backend.util.clients import get_database_manager_async_client
+
+    return get_database_manager_async_client()
 
 
 def chat_db_is_local() -> bool:
