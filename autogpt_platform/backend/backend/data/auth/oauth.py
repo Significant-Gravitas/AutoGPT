@@ -553,9 +553,9 @@ def _is_app_scheme(scheme: str) -> bool:
 
 
 def validate_redirect_uri(app: OAuthApplicationInfo, redirect_uri: str) -> bool:
-    """Validate that a redirect URI is safe and registered: exactly, or, on the
-    loopback interface, on any port (RFC 8252 §7.3), as a native app listens
-    wherever it can. Claude Code's metadata document lists its loopback
+    """Validate that a redirect URI is safe and registered: exactly, or, for
+    http on the loopback interface, on any port (RFC 8252 §7.3), as a native
+    app listens wherever it can. Claude Code's metadata document lists its loopback
     redirects without one."""
     if not is_safe_oauth_redirect_uri(redirect_uri):
         return False
