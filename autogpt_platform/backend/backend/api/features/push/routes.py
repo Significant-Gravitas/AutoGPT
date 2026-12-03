@@ -7,6 +7,7 @@ from starlette.status import (
     HTTP_204_NO_CONTENT,
     HTTP_400_BAD_REQUEST,
     HTTP_401_UNAUTHORIZED,
+    HTTP_409_CONFLICT,
 )
 
 from backend.api.features.push.model import (
@@ -18,6 +19,7 @@ from backend.api.features.push.model import (
 )
 from backend.api.session_auth import SESSION_TOKEN_RENEWAL_REQUIRED
 from backend.data.mobile_push_device import (
+    PushTokenInUseError,
     delete_mobile_push_device,
     register_mobile_push_device,
 )
@@ -99,9 +101,15 @@ async def register_mobile_device(
             user_id=user_id,
             auth_session_id=auth_session_id,
             expo_push_token=body.expo_push_token,
+            install_id=body.install_id,
             platform=body.platform,
             app_version=body.app_version,
             show_previews=body.show_previews,
+        )
+    except PushTokenInUseError:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="This phone is registered to another account.",
         )
     except ValueError as e:
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=str(e))

@@ -1,5 +1,6 @@
 """Tests for the mobile push device registry."""
 
+import hashlib
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -10,6 +11,7 @@ import pytest
 
 from backend.data.mobile_push_device import (
     MAX_DEVICES_PER_USER,
+    PushTokenInUseError,
     delete_mobile_push_device,
     delete_mobile_push_devices_by_token,
     get_deliverable_mobile_push_devices,
@@ -23,6 +25,8 @@ SESSION_A = "session-a"
 SESSION_B = "session-b"
 EXPIRED_SESSION_A = "expired-session-a"
 IMPERSONATED_SESSION_A = "impersonated-session-a"
+INSTALL_A = "install-a-0123456789abcdef0123456789"
+INSTALL_B = "install-b-0123456789abcdef0123456789"
 
 MIGRATION = (
     Path(__file__).parents[2]
@@ -149,22 +153,94 @@ def devices(mocker) -> FakeDevices:
     return fake_devices
 
 
-@pytest.mark.asyncio
-async def test_registering_a_token_moves_it_to_the_new_account(devices):
-    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
-    await register_mobile_push_device(USER_B, SESSION_B, TOKEN, "ios", "0.3.0", True)
+def _hash(install_id: str) -> str:
+    return hashlib.sha256(install_id.encode()).hexdigest()
 
-    assert await get_deliverable_mobile_push_devices(USER_A) == []
-    assert [
-        d.expo_push_token for d in await get_deliverable_mobile_push_devices(USER_B)
-    ] == [TOKEN]
+
+async def _tokens_of(user_id: str) -> list[str]:
+    return [
+        d.expo_push_token for d in await get_deliverable_mobile_push_devices(user_id)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_same_install_moves_the_token_to_the_new_account(devices):
+    # Signing out offline leaves the old session live on the server; the
+    # install id proves the new account is on the same phone.
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
+    await register_mobile_push_device(
+        USER_B, SESSION_B, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
+
+    assert await _tokens_of(USER_A) == []
+    assert await _tokens_of(USER_B) == [TOKEN]
     assert devices.rows[TOKEN].authSessionId == SESSION_B
+
+
+@pytest.mark.asyncio
+async def test_another_account_cannot_take_a_token_without_the_install_id(devices):
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
+
+    with pytest.raises(PushTokenInUseError):
+        await register_mobile_push_device(
+            USER_B, SESSION_B, TOKEN, INSTALL_B, "ios", "0.3.0", True
+        )
+
+    assert await _tokens_of(USER_A) == [TOKEN]
+    assert await _tokens_of(USER_B) == []
+    assert devices.rows[TOKEN].userId == USER_A
+
+
+@pytest.mark.asyncio
+async def test_a_token_whose_session_expired_can_be_taken_over(devices):
+    await register_mobile_push_device(
+        USER_A, EXPIRED_SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
+    devices.sessions[EXPIRED_SESSION_A].expiresAt = datetime.now(
+        timezone.utc
+    ) - timedelta(minutes=1)
+
+    await register_mobile_push_device(
+        USER_B, SESSION_B, TOKEN, INSTALL_B, "ios", "0.3.0", True
+    )
+
+    assert await _tokens_of(USER_B) == [TOKEN]
+    assert devices.rows[TOKEN].installIdHash == _hash(INSTALL_B)
+
+
+@pytest.mark.asyncio
+async def test_the_same_account_can_register_from_a_new_install(devices):
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
+
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_B, "ios", "0.3.0", True
+    )
+
+    assert await _tokens_of(USER_A) == [TOKEN]
+    assert devices.rows[TOKEN].installIdHash == _hash(INSTALL_B)
+
+
+@pytest.mark.asyncio
+async def test_the_install_id_is_stored_only_as_a_hash(devices):
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
+
+    row = devices.rows[TOKEN]
+    assert row.installIdHash == _hash(INSTALL_A)
+    assert all(INSTALL_A not in str(value) for value in vars(row).values())
 
 
 @pytest.mark.asyncio
 async def test_an_expired_session_receives_nothing(devices):
     await register_mobile_push_device(
-        USER_A, EXPIRED_SESSION_A, TOKEN, "android", None, True
+        USER_A, EXPIRED_SESSION_A, TOKEN, INSTALL_A, "android", None, True
     )
     devices.sessions[EXPIRED_SESSION_A].expiresAt = datetime.now(
         timezone.utc
@@ -176,7 +252,9 @@ async def test_an_expired_session_receives_nothing(devices):
 
 @pytest.mark.asyncio
 async def test_a_session_later_marked_impersonated_receives_nothing(devices):
-    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
     devices.sessions[SESSION_A].impersonatedBy = "admin-1"
 
     assert TOKEN in devices.rows
@@ -187,7 +265,9 @@ async def test_a_session_later_marked_impersonated_receives_nothing(devices):
 async def test_registration_locks_the_account_before_counting(devices):
     # Without the lock, parallel registrations could each count below the
     # cap and all insert.
-    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
 
     assert devices.events == [
         (
@@ -203,7 +283,7 @@ async def test_registration_locks_the_account_before_counting(devices):
 async def test_an_impersonated_session_cannot_register(devices):
     with pytest.raises(ValueError):
         await register_mobile_push_device(
-            USER_A, IMPERSONATED_SESSION_A, TOKEN, "ios", "0.3.0", True
+            USER_A, IMPERSONATED_SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
         )
 
     assert devices.rows == {}
@@ -213,7 +293,7 @@ async def test_an_impersonated_session_cannot_register(devices):
 async def test_another_users_session_cannot_register(devices):
     with pytest.raises(ValueError):
         await register_mobile_push_device(
-            USER_A, SESSION_B, TOKEN, "ios", "0.3.0", True
+            USER_A, SESSION_B, TOKEN, INSTALL_A, "ios", "0.3.0", True
         )
 
     assert devices.rows == {}
@@ -228,7 +308,7 @@ async def test_an_unknown_or_ended_session_cannot_register(devices):
     for session_id in (SESSION_A, "no-such-session"):
         with pytest.raises(ValueError):
             await register_mobile_push_device(
-                USER_A, session_id, TOKEN, "ios", "0.3.0", True
+                USER_A, session_id, TOKEN, INSTALL_A, "ios", "0.3.0", True
             )
 
     assert devices.rows == {}
@@ -254,29 +334,31 @@ def test_deleting_the_auth_session_removes_the_device():
 async def test_the_eleventh_device_is_refused(devices):
     for i in range(MAX_DEVICES_PER_USER):
         await register_mobile_push_device(
-            USER_A, SESSION_A, f"token-{i}", "ios", "0.3.0", True
+            USER_A, SESSION_A, f"token-{i}", INSTALL_A, "ios", "0.3.0", True
         )
 
     with pytest.raises(ValueError, match="limit"):
         await register_mobile_push_device(
-            USER_A, SESSION_A, "token-new", "ios", "0.3.0", True
+            USER_A, SESSION_A, "token-new", INSTALL_A, "ios", "0.3.0", True
         )
 
     # Refreshing a phone already registered is never refused.
     await register_mobile_push_device(
-        USER_A, SESSION_A, "token-0", "ios", "0.3.1", False
+        USER_A, SESSION_A, "token-0", INSTALL_A, "ios", "0.3.1", False
     )
     assert len(devices.rows) == MAX_DEVICES_PER_USER
 
 
 @pytest.mark.asyncio
 async def test_registering_again_updates_previews_and_clears_failures(devices):
-    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
     devices.rows[TOKEN].failCount = 3
     devices.rows[TOKEN].lastFailedAt = datetime.now(timezone.utc)
 
     device = await register_mobile_push_device(
-        USER_A, SESSION_A, TOKEN, "ios", "0.3.1", False
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.1", False
     )
 
     assert device.show_previews is False
@@ -286,7 +368,9 @@ async def test_registering_again_updates_previews_and_clears_failures(devices):
 
 @pytest.mark.asyncio
 async def test_unregistering_removes_only_the_callers_device(devices):
-    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+    await register_mobile_push_device(
+        USER_A, SESSION_A, TOKEN, INSTALL_A, "ios", "0.3.0", True
+    )
 
     await delete_mobile_push_device(USER_B, TOKEN)
     assert TOKEN in devices.rows
@@ -299,7 +383,7 @@ async def test_unregistering_removes_only_the_callers_device(devices):
 async def test_dead_tokens_are_deleted_and_counted(devices):
     for token in ("token-1", "token-2", "token-3"):
         await register_mobile_push_device(
-            USER_A, SESSION_A, token, "ios", "0.3.0", True
+            USER_A, SESSION_A, token, INSTALL_A, "ios", "0.3.0", True
         )
 
     assert await delete_mobile_push_devices_by_token(["token-1", "token-3"]) == 2
