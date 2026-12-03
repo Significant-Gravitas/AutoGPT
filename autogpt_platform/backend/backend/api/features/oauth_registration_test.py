@@ -207,6 +207,24 @@ METADATA = "invalid_client_metadata"
             },
             METADATA,
         ),
+        # Up to a third of a name's letters can be ones it doesn't know.
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "Cla"
+                "\N{LATIN SMALL LETTER U BAR}\N{LATIN SMALL LETTER D WITH TAIL}e",
+            },
+            METADATA,
+        ),
+        (
+            {
+                "redirect_uris": [WEBSITE],
+                "client_name": "An\N{LATIN SMALL LETTER T WITH RETROFLEX HOOK}"
+                "\N{LATIN SMALL LETTER H WITH HOOK}"
+                "\N{LATIN SMALL LETTER R WITH FISHHOOK}opic",
+            },
+            METADATA,
+        ),
         (
             {
                 "redirect_uris": [CLAUDE_CALLBACK, WEBSITE],
