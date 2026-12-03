@@ -1,4 +1,3 @@
-// No native calls, so tests can load this without a phone.
 import { homeLinkTarget } from "../home/helpers";
 
 /** The `data` every push from the backend carries. */
@@ -32,9 +31,14 @@ export function pushTarget(data: unknown, currentAccount: string | null): PushTa
   return homeLinkTarget(push.href) ?? { kind: "home" };
 }
 
-/** A push about the chat already on screen would only repeat it. */
-export function showsInForeground(data: unknown, pathname: string) {
+/** Hidden when it is another account's, or about the chat already on screen. */
+export function showsInForeground(
+  data: unknown,
+  pathname: string,
+  currentAccount: string | null,
+) {
   const push = parsePushData(data);
-  const target = push ? homeLinkTarget(push.href) : null;
+  if (!push || !currentAccount || push.account !== currentAccount) return false;
+  const target = homeLinkTarget(push.href);
   return !(target?.kind === "chat" && pathname === `/chat/${target.sessionID}`);
 }

@@ -2,11 +2,12 @@ import * as Notifications from "expo-notifications";
 import { AndroidImportance } from "expo-notifications";
 import { Platform } from "react-native";
 
+import { currentUserID } from "@/lib/auth/nativeSession";
+
 import { showsInForeground } from "./pushHelpers";
 
 let chatOnScreen: string | null = null;
 
-/** The path of the chat on screen, or null; the chat screen sets it while focused. */
 export function setForegroundPathname(pathname: string | null) {
   chatOnScreen = pathname;
 }
@@ -21,6 +22,7 @@ if (Platform.OS !== "web") {
       const show = showsInForeground(
         notification.request.content.data,
         foregroundPathname(),
+        currentUserID(),
       );
       return {
         shouldShowBanner: show,

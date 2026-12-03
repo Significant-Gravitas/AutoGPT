@@ -34,7 +34,6 @@ export default function ChatScreen() {
   const colors = useColors();
   const hasFiles = sessionID !== null && detail !== undefined;
 
-  // A push about this chat would only repeat what is on screen.
   useFocusEffect(() => {
     setForegroundPathname(`/chat/${sessionId}`);
     return () => setForegroundPathname(null);

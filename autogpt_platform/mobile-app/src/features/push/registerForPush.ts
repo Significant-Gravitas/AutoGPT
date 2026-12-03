@@ -16,6 +16,8 @@ interface RegisterOptions {
   devicePushToken?: Notifications.DevicePushToken;
 }
 
+let timesTurnedOff = 0;
+
 export async function pushStatus(): Promise<PushStatus> {
   if (!canPush()) return "unavailable";
   try {
@@ -34,6 +36,7 @@ export async function registerForPush({
 }: RegisterOptions): Promise<PushStatus> {
   if (!canPush()) return "unavailable";
   if (!prompt && isPushOff()) return "off";
+  const turnedOffBefore = timesTurnedOff;
   try {
     // Android 13 shows the permission prompt only once a channel exists.
     await setUpChannels();
@@ -44,12 +47,19 @@ export async function registerForPush({
     if (!permission.granted) {
       return permission.status === "denied" ? "denied" : "off";
     }
+    const token = await expoPushToken(devicePushToken);
     await registerDevice({
-      expo_push_token: await expoPushToken(devicePushToken),
+      expo_push_token: token,
       platform: Platform.OS === "ios" ? "ios" : "android",
       app_version: Constants.expoConfig?.version ?? null,
       show_previews: showPreviews(),
     });
+    // Turned off while this registration was in flight: its removal may have
+    // reached the server first.
+    if (timesTurnedOff !== turnedOffBefore) {
+      await removeDevice(token);
+      return "off";
+    }
   } catch {
     return "off";
   }
@@ -59,6 +69,7 @@ export async function registerForPush({
 
 /** Never throws: the switch is saved off even when the server can't be told. */
 export async function turnPushOff() {
+  timesTurnedOff += 1;
   savePushOff(true);
   if (!canPush()) return;
   try {
@@ -69,7 +80,12 @@ export async function turnPushOff() {
 }
 
 function canPush() {
-  return Device.isDevice && Platform.OS !== "web";
+  if (!Device.isDevice || Platform.OS === "web") return false;
+  return Platform.OS !== "android" || hasFirebaseConfig();
+}
+
+function hasFirebaseConfig() {
+  return Boolean(Constants.expoConfig?.android?.googleServicesFile);
 }
 
 async function expoPushToken(devicePushToken?: Notifications.DevicePushToken) {

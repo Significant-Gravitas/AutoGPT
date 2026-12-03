@@ -18,7 +18,7 @@
     "expo": "~58.0.23",
     "expo-audio": "~58.0.12",
     "expo-clipboard": "~58.0.4",
-    "expo-constants": "~58.0.15",
+    "expo-constants": "~58.0.16",
     "expo-crypto": "~58.0.7",
     "expo-device": "~58.0.5",
     "expo-document-picker": "~58.0.5",

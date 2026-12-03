@@ -51,7 +51,6 @@ export function usePushGroup() {
       await turnPushOff();
       return "off";
     });
-    // Allowed, yet the phone couldn't be registered: say why the switch went back.
     if (isOn && next === "off") {
       setIsTurnOnFailed(true);
       // The line is a live region, which only Android reads out.

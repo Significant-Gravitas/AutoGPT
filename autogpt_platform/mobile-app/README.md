@@ -63,7 +63,7 @@ On iOS the system asks before every sign-in whether the app may use the web app'
 Push needs a development or store build on a real phone. A simulator gets no push token, so the app shows no push settings there.
 
 - **iOS:** run `eas credentials` and add an APNs key for the app.
-- **Android (not done yet, required):** Android push goes through Firebase, and the repo has no Firebase setup. Until someone does these steps, push works on iOS only, and on Android the switch won't stay on.
+- **Android (not done yet, required):** Android push goes through Firebase, and the repo has no Firebase setup. Until someone does these steps, push works on iOS only: on Android the app hides the push sheet and the Push group, and never asks for permission. They appear once `googleServicesFile` is set.
   1. Create or pick the Firebase project for `co.agpt.autogpt.app` and download its `google-services.json`.
   2. Add `"googleServicesFile": "./google-services.json"` under `expo.android` in `app.json`. Don't add it before the file exists: a path to a missing file breaks Android builds.
   3. Get the file to EAS builds. The two usual ways are to commit it next to `app.json`, or to upload it as a file environment variable in EAS and point `googleServicesFile` at that variable (which then means an `app.config` file, since `app.json` can't read variables). Check Expo's guide at https://docs.expo.dev/push-notifications/fcm-credentials/ before choosing.

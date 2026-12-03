@@ -36,9 +36,14 @@ it("sends a workflow's review link to the web", () => {
 });
 
 it("stays quiet for the chat on screen and shows everything else", () => {
-  expect(showsInForeground(reply, `/chat/${SESSION}`)).toBe(false);
-  expect(showsInForeground(reply, "/")).toBe(true);
-  expect(showsInForeground(reply, "/chat/another")).toBe(true);
-  expect(showsInForeground(approval, `/chat/${SESSION}`)).toBe(true);
-  expect(showsInForeground(null, "/")).toBe(true);
+  expect(showsInForeground(reply, `/chat/${SESSION}`, "a")).toBe(false);
+  expect(showsInForeground(reply, "/", "a")).toBe(true);
+  expect(showsInForeground(reply, "/chat/another", "a")).toBe(true);
+  expect(showsInForeground(approval, `/chat/${SESSION}`, "a")).toBe(true);
+});
+
+it("stays quiet for a push that is not the signed-in account's", () => {
+  expect(showsInForeground(reply, "/", "b")).toBe(false);
+  expect(showsInForeground(reply, "/", null)).toBe(false);
+  expect(showsInForeground(null, "/", "a")).toBe(false);
 });

@@ -9,7 +9,6 @@ import { useMountEffect } from "@/lib/useMountEffect";
 import { pushTarget } from "./pushHelpers";
 import { registerForPush } from "./registerForPush";
 
-/** Keeps this phone registered and opens what was tapped. Renders nothing. */
 export function PushGate() {
   useMountEffect(() => {
     refresh();
@@ -19,9 +18,16 @@ export function PushGate() {
     const tokens = Notifications.addPushTokenListener((devicePushToken) => {
       void registerForPush({ prompt: false, devicePushToken });
     });
-    const taps = Notifications.addNotificationResponseReceivedListener(openTapped);
+    let lastOpened: string | null = null;
+    function openOnce(response: Notifications.NotificationResponse) {
+      const identifier = response.notification.request.identifier;
+      if (identifier === lastOpened) return;
+      lastOpened = identifier;
+      openTapped(response);
+    }
+    const taps = Notifications.addNotificationResponseReceivedListener(openOnce);
     const launch = Notifications.getLastNotificationResponse();
-    if (launch) openTapped(launch);
+    if (launch) openOnce(launch);
     return () => {
       appState.remove();
       tokens.remove();
@@ -31,14 +37,12 @@ export function PushGate() {
   return null;
 }
 
-// The newest registration owns a token, so the phone in hand keeps reclaiming its own.
 function refresh() {
   Notifications.setBadgeCountAsync(0).catch(() => undefined);
   void registerForPush({ prompt: false });
 }
 
 function openTapped(response: Notifications.NotificationResponse) {
-  // Handled once: the next mount, after signing in again, must not reopen it.
   Notifications.clearLastNotificationResponse();
   const target = pushTarget(response.notification.request.content.data, currentUserID());
   if (target.kind === "home") {

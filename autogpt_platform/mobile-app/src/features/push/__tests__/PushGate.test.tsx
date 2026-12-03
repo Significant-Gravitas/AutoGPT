@@ -1,13 +1,15 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react-native";
+import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 
-import { registerDevice } from "@/lib/api/push";
+import { registerDevice, removeDevice } from "@/lib/api/push";
 import { currentUserID } from "@/lib/auth/nativeSession";
 
 import { PushGate } from "../PushGate";
 import { savePushOff } from "../pushState";
+import { pushStatus, turnPushOff } from "../registerForPush";
 
 const SESSION = "0b6f3c1e-5d2a-4c8b-9f1e-2a3b4c5d6e7f";
 const TOKEN = "ExponentPushToken[phone]";
@@ -20,7 +22,11 @@ jest.mock("expo-secure-store", () => ({
 }));
 jest.mock("expo-device", () => ({ isDevice: true }));
 jest.mock("expo-constants", () => ({
-  expoConfig: { version: "0.3.0", extra: { eas: { projectId: "project" } } },
+  expoConfig: {
+    version: "0.3.0",
+    extra: { eas: { projectId: "project" } },
+    android: {},
+  },
 }));
 jest.mock("expo-router", () => ({
   router: { push: jest.fn(), navigate: jest.fn() },
@@ -45,15 +51,27 @@ jest.mock("@/lib/api/push", () => ({
 jest.mock("@/lib/auth/nativeSession", () => ({ currentUserID: jest.fn() }));
 
 const notifications = jest.mocked(Notifications);
+const foregroundHandler = notifications.setNotificationHandler.mock.calls[0][0]!;
+const androidConfig = Constants.expoConfig!.android!;
 
 let tap: (response: Notifications.NotificationResponse) => void;
 let rollToken: (token: Notifications.DevicePushToken) => void;
 let foreground: () => void;
 
-function responseFor(data: Record<string, unknown>) {
+function responseFor(data: Record<string, unknown>, identifier = "push-1") {
   return {
-    notification: { request: { content: { data } } },
+    notification: { request: { identifier, content: { data } } },
   } as unknown as Notifications.NotificationResponse;
+}
+
+function notificationFor(data: Record<string, unknown>) {
+  return responseFor(data).notification;
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 const reply = {
@@ -64,6 +82,7 @@ const reply = {
 
 beforeEach(() => {
   mockStore.clear();
+  delete androidConfig.googleServicesFile;
   jest.mocked(currentUserID).mockReturnValue("user-1");
   notifications.getPermissionsAsync.mockResolvedValue({
     granted: true,
@@ -114,7 +133,8 @@ it("does not ask the system for permission by itself", async () => {
     expires: "never",
   } as Notifications.NotificationPermissionsStatus);
   await render(<PushGate />);
-  await waitFor(() => expect(notifications.getPermissionsAsync).toHaveBeenCalled());
+  await settle();
+  expect(notifications.getPermissionsAsync).toHaveBeenCalled();
   expect(notifications.requestPermissionsAsync).not.toHaveBeenCalled();
   expect(registerDevice).not.toHaveBeenCalled();
 });
@@ -146,6 +166,76 @@ it("opens the tapped notification that launched the app", async () => {
   await render(<PushGate />);
   expect(router.push).toHaveBeenCalledWith(`/chat/${SESSION}`);
   expect(notifications.clearLastNotificationResponse).toHaveBeenCalled();
+});
+
+it("opens a cold-launch tap once when it also reaches the listener", async () => {
+  const launch = responseFor(reply, "launch-1");
+  notifications.getLastNotificationResponse.mockReturnValue(launch);
+  await render(<PushGate />);
+  await act(async () => tap(launch));
+  expect(router.push).toHaveBeenCalledTimes(1);
+
+  await act(async () => tap(responseFor(reply, "later-2")));
+  expect(router.push).toHaveBeenCalledTimes(2);
+});
+
+it("takes the phone off the server when push is turned off mid-registration", async () => {
+  let finishRegistering: () => void = () => {};
+  jest.mocked(registerDevice).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishRegistering = () => resolve(undefined);
+    }),
+  );
+  await render(<PushGate />);
+  await waitFor(() => expect(registerDevice).toHaveBeenCalledTimes(1));
+
+  await act(async () => turnPushOff());
+  expect(removeDevice).toHaveBeenCalledTimes(1);
+  await act(async () => finishRegistering());
+
+  await waitFor(() => expect(removeDevice).toHaveBeenCalledTimes(2));
+  expect(removeDevice).toHaveBeenLastCalledWith(TOKEN);
+  expect(
+    jest.mocked(removeDevice).mock.invocationCallOrder[1],
+  ).toBeGreaterThan(jest.mocked(registerDevice).mock.invocationCallOrder[0]);
+});
+
+it("hides another account's push while the app is open", async () => {
+  const own = await foregroundHandler.handleNotification(notificationFor(reply));
+  expect(own).toMatchObject({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true });
+
+  jest.mocked(currentUserID).mockReturnValue("user-2");
+  const other = await foregroundHandler.handleNotification(notificationFor(reply));
+  expect(other).toMatchObject({
+    shouldShowBanner: false,
+    shouldShowList: false,
+    shouldPlaySound: false,
+  });
+
+  jest.mocked(currentUserID).mockReturnValue(null);
+  const signedOut = await foregroundHandler.handleNotification(notificationFor(reply));
+  expect(signedOut).toMatchObject({ shouldShowBanner: false, shouldShowList: false });
+});
+
+it("offers no push on Android until Firebase is set up", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  await expect(pushStatus()).resolves.toBe("unavailable");
+  await render(<PushGate />);
+  await settle();
+  expect(notifications.getPermissionsAsync).not.toHaveBeenCalled();
+  expect(notifications.requestPermissionsAsync).not.toHaveBeenCalled();
+  expect(registerDevice).not.toHaveBeenCalled();
+});
+
+it("registers on Android once Firebase is set up", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  androidConfig.googleServicesFile = "./google-services.json";
+  await expect(pushStatus()).resolves.toBe("on");
+  await render(<PushGate />);
+  await waitFor(() => expect(registerDevice).toHaveBeenCalledTimes(1));
+  expect(registerDevice).toHaveBeenCalledWith(
+    expect.objectContaining({ platform: "android", expo_push_token: TOKEN }),
+  );
 });
 
 it("registers again when the token rolls", async () => {
