@@ -5,6 +5,7 @@ Complements the ``test_mock`` harness in each block (run by
 and the request body Create Post builds.
 """
 
+import asyncio
 import json
 import runpy
 from datetime import datetime, timedelta, timezone
@@ -157,10 +158,11 @@ async def test_post_id_is_escaped_into_one_path_segment():
 
 
 @pytest.mark.asyncio
-async def test_empty_post_id_is_rejected():
+@pytest.mark.parametrize("post_id", [" ", ".", ".."])
+async def test_empty_or_dot_post_id_is_rejected(post_id: str):
     client, request = client_with(FakeResponse(200, {"data": {}}))
     with pytest.raises(ValueError, match="post ID"):
-        await client.get_post(" ")
+        await client.cancel_post(post_id)
     request.assert_not_awaited()
 
 
@@ -177,6 +179,14 @@ async def test_write_without_a_response_is_an_unknown_outcome():
     client, request = client_with(FakeResponse(200, {}))
     request.side_effect = aiohttp.ServerDisconnectedError()
     with pytest.raises(PostOnceUnknownOutcomeError, match="before retrying"):
+        await client.create_post({"targets": []})
+
+
+@pytest.mark.asyncio
+async def test_write_timeout_names_the_timeout():
+    client, request = client_with(FakeResponse(200, {}))
+    request.side_effect = asyncio.TimeoutError()
+    with pytest.raises(PostOnceUnknownOutcomeError, match=r"no response: TimeoutError"):
         await client.create_post({"targets": []})
 
 

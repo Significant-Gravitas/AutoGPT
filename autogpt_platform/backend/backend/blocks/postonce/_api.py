@@ -84,7 +84,10 @@ class PostOnceClient:
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             if is_write:
                 raise _unknown_outcome(
-                    method, path, f"no response: {error}", 0
+                    method,
+                    path,
+                    f"no response: {str(error) or type(error).__name__}",
+                    0,
                 ) from error
             raise
         if is_write and response.status >= 500:
@@ -112,7 +115,7 @@ class PostOnceClient:
 def _post_path(post_id: str) -> str:
     """Path of one post, with the ID escaped so it cannot reach another route."""
     post_id = post_id.strip()
-    if not post_id:
+    if post_id in ("", ".", ".."):
         raise ValueError("Give a PostOnce post ID")
     return f"/posts/{quote(post_id, safe='')}"
 
