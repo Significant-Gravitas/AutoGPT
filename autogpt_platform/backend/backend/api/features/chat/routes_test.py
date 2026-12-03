@@ -7526,3 +7526,45 @@ def test_a_retried_routed_create_adopts_the_chat_it_made(
     assert second.json()["metadata"]["auto_routed"] is True
     pick.assert_awaited_once()
     create.assert_awaited_once()
+
+
+def test_a_routed_create_that_lost_a_race_adopts_the_chat_that_won(
+    mocker: pytest_mock.MockerFixture,
+    test_user_id: str,
+) -> None:
+    """A retry sent while the first attempt still waited on Jev picked Otto;
+    the first attempt then opened the chat with the expert. The retry takes
+    that chat instead of answering 409."""
+    store, create = _in_memory_session_store(mocker)
+
+    async def _metadata(session_id: str, user_id: str | None = None):
+        session = store.get(session_id)
+        return session if session and session.user_id == user_id else None
+
+    mocker.patch.object(chat_routes, "get_chat_session_metadata", side_effect=_metadata)
+    session_id = "0b8f3c1e-2d4a-4f6b-9c1d-3e5f7a9b1c98"
+
+    async def _first_attempt_lands(user_id: str, message: str):
+        # What the first attempt persisted while this one was picking.
+        store[session_id] = ChatSession.new(
+            user_id,
+            dry_run=False,
+            session_id=session_id,
+            expert_id="expert-1",
+            auto_routed=True,
+        )
+        return None
+
+    pick = _auto_routing(mocker)
+    pick.side_effect = _first_attempt_lands
+
+    response = client.post(
+        "/sessions",
+        json={"session_id": session_id, "route_message": "Draft the newsletter"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == session_id
+    assert response.json()["expert_id"] == "expert-1"
+    assert response.json()["metadata"]["auto_routed"] is True
+    create.assert_not_awaited()

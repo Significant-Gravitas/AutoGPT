@@ -3,14 +3,14 @@
 import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
-import type { ChatStatus, UIMessage } from "ai";
+import type { UIMessage } from "ai";
 import { useAutoRoutedChip } from "./useAutoRoutedChip";
 
 interface Props {
   expertName: string | null;
   messages: UIMessage[];
   hasMoreMessages: boolean;
-  status: ChatStatus;
+  isExpertWorking: boolean;
   onStop: () => Promise<unknown>;
 }
 
@@ -18,13 +18,13 @@ export function AutoRoutedChip({
   expertName,
   messages,
   hasMoreMessages,
-  status,
+  isExpertWorking,
   onStop,
 }: Props) {
   const { canKeepWithOtto, isKeeping, keepWithOtto } = useAutoRoutedChip({
     messages,
     hasMoreMessages,
-    status,
+    isExpertWorking,
     onStop,
   });
 

@@ -333,7 +333,7 @@ describe("Keep it with Otto from a routed chat opened through the expert's link"
             },
           ],
           hasMoreMessages: false,
-          status: "ready",
+          isExpertWorking: false,
           onStop,
         }),
       {

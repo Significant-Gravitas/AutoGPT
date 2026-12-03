@@ -1290,6 +1290,26 @@ async def _auto_routed_expert_id(
     return expert.id if expert is not None else None
 
 
+async def _adoptable_routed_session(
+    user_id: str, client_session_id: str | None
+) -> tuple[str | None, bool] | None:
+    """The recipient a racing attempt of this same routed create already
+    chose, as ``(expert_id, auto_routed)``, or None when there is none.
+
+    A retry sent while the first attempt still waited on Jev picks on its
+    own; when the two picks differ, the slower insert conflicts. Both asked
+    for this chat, so the one that landed wins.
+    """
+    if client_session_id is None:
+        return None
+    existing = await get_chat_session_metadata(client_session_id, user_id)
+    if existing is None:
+        return None
+    if existing.expert_id is not None and not existing.metadata.auto_routed:
+        return None
+    return existing.expert_id, existing.metadata.auto_routed
+
+
 async def _new_session_expert(user_id: str, expert_id: str | None) -> Expert | None:
     if expert_id is None:
         return None
@@ -1467,7 +1487,8 @@ async def create_session(
     # pays for a pick. The pick comes from the user's own active roster, and
     # the create below checks the expert's ownership again.
     auto_routed = False
-    if _may_auto_route(request):
+    may_auto_route = _may_auto_route(request)
+    if may_auto_route:
         routed_expert_id = await _auto_routed_expert_id(
             user_id, request.route_message or "", client_session_id
         )
@@ -1576,6 +1597,15 @@ async def create_session(
                 # right now leaves it with him instead of failing the send.
                 logger.warning("Auto routing: picked expert unavailable; kept")
                 session = await create_cloud_session(None, False)
+            except SessionIdConflictError:
+                adopted = (
+                    await _adoptable_routed_session(user_id, client_session_id)
+                    if may_auto_route
+                    else None
+                )
+                if adopted is None:
+                    raise
+                session = await create_cloud_session(*adopted)
         except SessionIdConflictError as e:
             raise HTTPException(
                 status_code=409, detail="Session id already in use"

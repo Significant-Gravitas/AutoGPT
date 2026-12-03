@@ -168,7 +168,14 @@ function ChatHostView({
           expertName={expertIdentity?.name ?? null}
           messages={messages}
           hasMoreMessages={hasMoreMessages}
-          status={status}
+          isExpertWorking={
+            status === "streaming" ||
+            status === "submitted" ||
+            isReconnecting ||
+            isRestoringActiveSession ||
+            sessionChatStatus === "running" ||
+            sessionChatStatus === "queued"
+          }
           onStop={stop}
         />
       ) : null}

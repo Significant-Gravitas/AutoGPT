@@ -1,5 +1,5 @@
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
-import type { ChatStatus, UIMessage } from "ai";
+import type { UIMessage } from "ai";
 import { parseAsString, useQueryStates } from "nuqs";
 import { useState } from "react";
 import { readOpeningMessage } from "./helpers";
@@ -8,14 +8,16 @@ interface Args {
   messages: UIMessage[];
   /** Older messages exist that this page has not loaded. */
   hasMoreMessages: boolean;
-  status: ChatStatus;
+  /** The expert may still be working: streaming here, reconnecting to a
+   *  turn, or a turn the server reports as running. */
+  isExpertWorking: boolean;
   onStop: () => Promise<unknown>;
 }
 
 export function useAutoRoutedChip({
   messages,
   hasMoreMessages,
-  status,
+  isExpertWorking,
   onStop,
 }: Args) {
   const [, setChatParams] = useQueryStates({
@@ -34,9 +36,7 @@ export function useAutoRoutedChip({
     setIsKeeping(true);
     // The expert's reply is no longer wanted; stop paying for it. A failed
     // stop still moves the message, and says so itself.
-    if (status === "streaming" || status === "submitted") {
-      await onStop().catch(() => null);
-    }
+    if (isExpertWorking) await onStop().catch(() => null);
     // The new chat's host sends the stashed message, unrouted.
     stashCopilotPrompt({ prompt: opening.text, autosubmit: true });
     // A chat reached from the expert's own link carries their id; the new
