@@ -19,6 +19,8 @@ import { WaitingSection } from "./WaitingSection";
 interface Props {
   section: PageSection;
   live?: PageLive;
+  /** A saved page's id; absent in a preview. */
+  pageID?: string;
   editing?: PageEditing;
   isFirst: boolean;
   isLast: boolean;
@@ -27,6 +29,7 @@ interface Props {
 export function PageSectionView({
   section,
   live,
+  pageID,
   editing,
   isFirst,
   isLast,
@@ -40,7 +43,12 @@ export function PageSectionView({
       isLast={isLast}
       tone={section.kind === "text" ? section.tone : null}
     >
-      <SectionBody section={section} live={live} editing={editing} />
+      <SectionBody
+        section={section}
+        live={live}
+        pageID={pageID}
+        editing={editing}
+      />
     </SectionFrame>
   );
 }
@@ -48,8 +56,9 @@ export function PageSectionView({
 function SectionBody({
   section,
   live,
+  pageID,
   editing,
-}: Pick<Props, "section" | "live" | "editing">): ReactNode {
+}: Pick<Props, "section" | "live" | "pageID" | "editing">): ReactNode {
   switch (section.kind) {
     case "text":
       return (
@@ -64,7 +73,9 @@ function SectionBody({
     case "quick_runs":
       return <QuickRunsSection section={section} live={live} />;
     case "latest_result":
-      return <LatestResultSection section={section} live={live} />;
+      return (
+        <LatestResultSection section={section} live={live} pageID={pageID} />
+      );
     case "recent_runs":
       return <RecentRunsSection section={section} />;
     case "run_history":

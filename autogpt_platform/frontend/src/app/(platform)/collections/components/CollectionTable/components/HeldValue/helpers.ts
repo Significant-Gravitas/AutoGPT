@@ -125,6 +125,7 @@ export function chosenText(held: Held, label: string, used: boolean) {
 function writerName(from: HeldFrom) {
   if (from.writer_name) return from.writer_name;
   if (from.writer === "otto") return "Otto";
+  if (from.writer === "import") return "Your import";
   if (from.writer.startsWith("expert:")) return "Your expert";
   return "A workflow";
 }

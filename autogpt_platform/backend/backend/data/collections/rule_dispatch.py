@@ -23,7 +23,7 @@ from backend.data.db import query_raw_with_schema, transaction
 
 from . import files, history, links, rules
 from .fields import FieldSet, stored_fields
-from .model import FieldType, RuleRan, rule_writer
+from .model import IMPORTED, FieldType, RuleRan, rule_writer
 from .rule_model import (
     MAX_FAILED_STARTS,
     USER_HOURLY_RULE_RUNS,
@@ -131,8 +131,11 @@ async def rule_start_failed(fire_id: str, reason: str) -> None:
 
 def matches(rule: CollectionRule, change: CollectionRowChange) -> bool:
     """Whether *change* is the event *rule* waits for; a rule never fires on a
-    change its own run made. A change too deep to fire is never flagged."""
+    change its own run made, nor on an import's. A change too deep to fire is
+    never flagged."""
     if change.rowId is None or change.causeRuleId == rule.id:
+        return False
+    if change.writer == IMPORTED:
         return False
     if rule.event == "row_added":
         return change.kind == "created"

@@ -9,7 +9,7 @@ from prisma.models import (
     LibraryAgent,
 )
 
-from .model import OTTO, OWNER, CollectionRowRecord, Writer
+from .model import IMPORTED, OTTO, OWNER, CollectionRowRecord, Writer
 
 
 async def name_held(user_id: str, rows: list[CollectionRowRecord]) -> None:
@@ -45,7 +45,7 @@ async def library_entries(user_id: str, runs: list[str]) -> dict[str, str]:
 
 
 async def writer_names(user_id: str, writers: list[Writer]) -> dict[Writer, str]:
-    named: dict[Writer, str] = {OWNER: "You", OTTO: "Otto"}
+    named: dict[Writer, str] = {OWNER: "You", IMPORTED: "Your import", OTTO: "Otto"}
     experts = [w.removeprefix("expert:") for w in writers if w.startswith("expert:")]
     rules = [w.removeprefix("rule:") for w in writers if w.startswith("rule:")]
     graphs = [w.removeprefix("workflow:") for w in writers if w.startswith("workflow:")]

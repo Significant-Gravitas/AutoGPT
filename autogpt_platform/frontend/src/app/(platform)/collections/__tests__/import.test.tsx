@@ -1,0 +1,275 @@
+import { server } from "@/mocks/mock-server";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { beforeEach, expect, test, vi } from "vitest";
+import { LatestResultSection } from "../../pages/components/Page/components/LatestResultSection";
+import { ImportCSV } from "../components/ImportCSV/ImportCSV";
+import { KeepTable } from "../components/KeepTable/KeepTable";
+
+const toast = vi.hoisted(() => vi.fn());
+const push = vi.hoisted(() => vi.fn());
+const flags = vi.hoisted(() => ({ collections: true }));
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  useToast: () => ({ toast, dismiss: vi.fn() }),
+}));
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => ({ push, replace: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/pages",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/feature-flags/use-get-flag")
+  >()),
+  useGetFlag: (flag: string) => flag === "collections" && flags.collections,
+}));
+
+const API = "/api/proxy/api";
+const FILE = "invoice,supplier,amount\nINV-1,Oko,$40\nINV-2,Oko,$15\n";
+const CREATED = {
+  id: "c-new",
+  name: "invoices",
+  fields: [],
+  key_field: "invoice",
+  revision: 1,
+  row_count: 2,
+  updated_at: "2026-11-30T12:00:00Z",
+};
+
+beforeEach(() => {
+  flags.collections = true;
+  toast.mockClear();
+  push.mockClear();
+});
+
+function previewOf(collectionID: string | null) {
+  return {
+    columns: [
+      {
+        name: "invoice",
+        type: "text",
+        options: [],
+        field: collectionID ? "invoice" : null,
+      },
+      { name: "supplier", type: "text", options: [], field: null },
+      { name: "amount", type: "number", unit: "$", options: [], field: null },
+    ],
+    rows: [
+      { invoice: "INV-1", supplier: "Oko", amount: "$40" },
+      { invoice: "INV-2", supplier: "Oko", amount: "$15" },
+    ],
+    total: 2,
+    key_candidates: ["invoice", "amount"],
+    key_field: collectionID ? "invoice" : null,
+  };
+}
+
+function serveImport(sent: { previewFor?: string | null; settings?: unknown }) {
+  server.use(
+    http.post(`${API}/collections/import/preview`, async ({ request }) => {
+      const form = await request.formData();
+      sent.previewFor = (form.get("collection_id") as string | null) ?? null;
+      return HttpResponse.json(previewOf(sent.previewFor));
+    }),
+    http.post(`${API}/collections/import`, async ({ request }) => {
+      const form = await request.formData();
+      sent.settings = JSON.parse(String(form.get("settings")));
+      return HttpResponse.json({
+        collection: CREATED,
+        added: 1,
+        updated: 1,
+        held: 0,
+        skipped: 1,
+        skipped_rows: [{ line: 4, reason: "It has no invoice" }],
+      });
+    }),
+  );
+}
+
+async function chooseFile() {
+  await userEvent.upload(
+    screen.getByLabelText("Choose a CSV file"),
+    new File([FILE], "invoices.csv", { type: "text/csv" }),
+  );
+  return await screen.findByRole("dialog");
+}
+
+test("a file becomes a new collection with the types and key the person picked", async () => {
+  const sent: { previewFor?: string | null; settings?: unknown } = {};
+  serveImport(sent);
+  render(<ImportCSV />);
+
+  const dialog = await chooseFile();
+  await within(dialog).findByText("invoices.csv: 2 rows.");
+  expect(sent.previewFor).toBeNull();
+  await userEvent.click(within(dialog).getByLabelText("Type of supplier"));
+  await userEvent.click(await screen.findByRole("option", { name: "Select" }));
+  await userEvent.click(within(dialog).getByLabelText("Each row is named by"));
+  await userEvent.click(await screen.findByRole("option", { name: "invoice" }));
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Import 2 rows" }),
+  );
+
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/collections/c-new"));
+  expect(sent.settings).toEqual({
+    name: "invoices",
+    key: "invoice",
+    columns: [{ name: "supplier", type: "select" }],
+  });
+  expect(toast).toHaveBeenCalledWith({
+    title: "Imported into invoices",
+    description:
+      "1 row added, 1 row updated, 1 row skipped (line 4: It has no invoice).",
+  });
+});
+
+test("into an existing collection, its own fields keep their types and no key is asked", async () => {
+  const sent: { previewFor?: string | null; settings?: unknown } = {};
+  serveImport(sent);
+  render(<ImportCSV collectionID="invoices" collectionName="Invoices" />);
+
+  const dialog = await chooseFile();
+  await within(dialog).findByText(/Rows whose invoice matches a row here/);
+  expect(sent.previewFor).toBe("invoices");
+  expect(within(dialog).getByText("New fields: supplier, amount")).toBeTruthy();
+  expect(within(dialog).queryByLabelText("Type of invoice")).toBeNull();
+  expect(within(dialog).queryByLabelText("Each row is named by")).toBeNull();
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Import 2 rows" }),
+  );
+
+  await waitFor(() =>
+    expect(sent.settings).toEqual({ collection_id: "invoices" }),
+  );
+  expect(push).not.toHaveBeenCalled();
+});
+
+test("a table Otto showed is kept under the name the person gives it", async () => {
+  let body: unknown;
+  server.use(
+    http.post(`${API}/collections/keep`, async ({ request }) => {
+      body = await request.json();
+      return HttpResponse.json({
+        collection: { ...CREATED, name: "Suppliers" },
+        added: 2,
+      });
+    }),
+  );
+  render(
+    <KeepTable
+      source={{
+        kind: "shown",
+        title: "Suppliers",
+        columns: ["Supplier", "Spend"],
+        rows: [
+          ["Oko", "$1,200"],
+          ["Lumen", "$340"],
+        ],
+      }}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Keep as a collection" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByLabelText("Collection name")).toHaveProperty(
+    "value",
+    "Suppliers",
+  );
+  await userEvent.click(within(dialog).getByRole("button", { name: "Keep" }));
+
+  await waitFor(() =>
+    expect(body).toEqual({
+      name: "Suppliers",
+      columns: ["Supplier", "Spend"],
+      rows: [
+        ["Oko", "$1,200"],
+        ["Lumen", "$340"],
+      ],
+    }),
+  );
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith({
+      title: "Kept as Suppliers",
+      description: "2 rows. Find it under Pages, in Collections.",
+    }),
+  );
+});
+
+const SECTION = {
+  kind: "latest_result" as const,
+  index: 2,
+  library_agent_id: "lib-1",
+  workflow_name: "Month end",
+  run_id: "run-1",
+  run_status: "COMPLETED" as const,
+  blocks: [
+    {
+      type: "table" as const,
+      title: "Invoices · 20 of 25 rows",
+      columns: ["Invoice"],
+      rows: [["INV-1"]],
+    },
+  ],
+};
+const LIVE = { pageKey: "p1", onRunStarted: vi.fn(), onReviewed: vi.fn() };
+
+test("a page's result table is kept from the run the page shows", async () => {
+  let sent: { path?: string; body?: unknown } = {};
+  server.use(
+    http.post(
+      `${API}/pages/:pageID/sections/:index/keep`,
+      async ({ request }) => {
+        sent = {
+          path: new URL(request.url).pathname,
+          body: await request.json(),
+        };
+        return HttpResponse.json({ collection: CREATED, added: 25 });
+      },
+    ),
+  );
+  render(<LatestResultSection section={SECTION} live={LIVE} pageID="p1" />);
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Keep as a collection" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Keep" }));
+
+  await waitFor(() =>
+    expect(sent).toEqual({
+      path: "/api/proxy/api/pages/p1/sections/2/keep",
+      body: { name: "Invoices", block: 0, run_id: "run-1" },
+    }),
+  );
+});
+
+test("without the collections flag, or in a page preview, nothing offers to keep a table", async () => {
+  render(<LatestResultSection section={SECTION} live={LIVE} />);
+  await screen.findByText("INV-1");
+  expect(
+    screen.queryByRole("button", { name: "Keep as a collection" }),
+  ).toBeNull();
+
+  flags.collections = false;
+  render(
+    <KeepTable source={{ kind: "shown", columns: ["a"], rows: [["1"]] }} />,
+  );
+  expect(
+    screen.queryByRole("button", { name: "Keep as a collection" }),
+  ).toBeNull();
+});

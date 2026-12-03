@@ -1,0 +1,186 @@
+"""Getting rows in against a real Postgres: a CSV file into a new collection or
+an existing one, and a shown table kept as a collection."""
+
+import uuid
+from unittest.mock import patch
+
+import pytest
+
+from backend.data.user import get_or_create_user
+from backend.util.test import SpinTestServer
+
+from . import db, importing
+from .import_model import ImportColumnChoice, ImportSettings
+from .model import OTTO, CollectionError, FieldSpec, FieldType, RowQuery
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+INVOICES = b"""invoice,supplier,amount,status,paid
+INV-1,Oko Studio,"$1,200",Booked,yes
+INV-2,Lumen Forklift Lease,$340,Open,no
+INV-3,Oko Studio,$90,Booked,
+INV-4,Nordkai Customs,$15,Open,no
+"""
+
+
+@pytest.fixture
+async def user_id(server: SpinTestServer) -> str:
+    user = await get_or_create_user(
+        {
+            "sub": str(uuid.uuid4()),
+            "email": f"import-{uuid.uuid4().hex[:8]}@example.com",
+            "name": "Ines",
+        }
+    )
+    return user.id
+
+
+async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
+    user_id: str,
+) -> None:
+    preview = await importing.preview(user_id, INVOICES, None)
+
+    assert [(c.name, c.type) for c in preview.columns] == [
+        ("invoice", FieldType.TEXT),
+        ("supplier", FieldType.TEXT),
+        ("amount", FieldType.NUMBER),
+        ("status", FieldType.SELECT),
+        ("paid", FieldType.CHECKBOX),
+    ]
+    assert preview.total == 4
+    assert preview.rows[0]["amount"] == "$1,200"
+    assert preview.key_candidates == ["invoice", "amount"]
+
+
+async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
+    user_id: str,
+) -> None:
+    result = await importing.import_csv(
+        user_id,
+        INVOICES,
+        ImportSettings(
+            name="Invoices",
+            columns=[ImportColumnChoice(name="supplier", type=FieldType.SELECT)],
+            key="invoice",
+        ),
+    )
+
+    assert (result.added, result.skipped, result.stopped) == (4, 0, None)
+    info = result.collection
+    assert info.key_field == "invoice"
+    types = {f.name: f.type for f in info.fields}
+    assert types["supplier"] is FieldType.SELECT
+    assert types["amount"] is FieldType.NUMBER
+    rows = await db.query_rows(user_id, info.id, RowQuery(limit=10))
+    by_key = {r.values["invoice"]: r.values for r in rows.rows}
+    assert by_key["INV-1"]["amount"] == 1200
+    assert by_key["INV-1"]["paid"] is True
+    assert "paid" not in by_key["INV-3"]
+
+
+async def test_a_key_with_a_repeated_value_is_refused_before_anything_is_made(
+    user_id: str,
+) -> None:
+    with pytest.raises(CollectionError, match="empty or repeated"):
+        await importing.import_csv(
+            user_id, INVOICES, ImportSettings(name="Invoices", key="supplier")
+        )
+
+    assert await db.get_collection(user_id, "Invoices") is None
+
+
+async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
+    user_id: str,
+) -> None:
+    created = await db.create_collection(
+        user_id,
+        "Invoices",
+        [
+            FieldSpec(name="invoice", type=FieldType.TEXT),
+            FieldSpec(name="amount", type=FieldType.NUMBER),
+            FieldSpec(name="note", type=FieldType.TEXT),
+        ],
+        key_field="invoice",
+    )
+    await db.write_rows(
+        user_id,
+        created.id,
+        [
+            {"invoice": "INV-1", "amount": 1, "note": "checked"},
+            {"invoice": "INV-2", "amount": 2},
+        ],
+        writer=OTTO,
+    )
+    rows = await db.query_rows(user_id, created.id, RowQuery(limit=10))
+    second = next(r for r in rows.rows if r.values["invoice"] == "INV-2")
+    await db.edit_row(
+        user_id, created.id, second.id, {"amount": 222}, based_on=second.revision
+    )
+    file = b"invoice,amount,note,city\nINV-1,10,,Leiden\nINV-2,20,,\nINV-9,90,new,Delft\n,5,no key,\n"
+
+    preview = await importing.preview(user_id, file, created.id)
+    assert preview.key_field == "invoice"
+    assert [c.field for c in preview.columns] == ["invoice", "amount", "note", None]
+
+    result = await importing.import_csv(
+        user_id, file, ImportSettings(collection_id=created.id)
+    )
+
+    assert (result.added, result.updated, result.held) == (1, 2, 1)
+    assert result.skipped == 1
+    assert result.skipped_rows[0].line == 5
+    assert "invoice" in result.skipped_rows[0].reason
+    rows = await db.query_rows(user_id, created.id, RowQuery(limit=10))
+    by_key = {r.values["invoice"]: r for r in rows.rows}
+    assert by_key["INV-1"].values == {
+        "invoice": "INV-1",
+        "amount": 10,
+        "note": "checked",
+        "city": "Leiden",
+    }
+    assert by_key["INV-2"].values["amount"] == 222
+    assert by_key["INV-2"].pending == {"amount": 20}
+    held = by_key["INV-2"].pending_from["amount"]
+    assert (held.writer, held.writer_name) == ("import", "Your import")
+    assert by_key["INV-9"].values["city"] == "Delft"
+    history = await db.collection_history(user_id, created.id, writer="import")
+    assert {c.row_title for c in history.changes} == {"INV-1", "INV-2", "INV-9"}
+    assert ("import", "Your import") in {(w.writer, w.label) for w in history.writers}
+
+
+async def test_a_full_collection_stops_the_import_and_keeps_the_batches_before_it(
+    user_id: str,
+) -> None:
+    file = b"name\n" + b"".join(f"row {i}\n".encode() for i in range(5))
+    with (
+        patch.object(importing, "IMPORT_BATCH", 2),
+        patch("backend.data.collections.limits.MAX_ROWS", 3),
+    ):
+        result = await importing.import_csv(user_id, file, ImportSettings(name="Names"))
+
+    assert result.added == 2
+    assert result.stopped is not None and "holds the most rows" in result.stopped
+    rows = await db.query_rows(user_id, result.collection.id, RowQuery(limit=10))
+    assert len(rows.rows) == 2
+
+
+async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
+    user_id: str,
+) -> None:
+    result = await importing.keep_table(
+        user_id,
+        "Suppliers",
+        ["Supplier", "Spend", "Site"],
+        [
+            ["Oko Studio", "$1,200", "https://oko.example"],
+            ["Lumen", "$340", "https://lumen.example"],
+        ],
+    )
+
+    types = {f.name: f.type for f in result.collection.fields}
+    assert types == {
+        "Supplier": FieldType.TEXT,
+        "Spend": FieldType.NUMBER,
+        "Site": FieldType.URL,
+    }
+    assert result.added == 2
