@@ -227,8 +227,8 @@ export function getMicrosoftLoginProvider() {
     // The ID token's claims. A sign-in that connects Microsoft 365 too asks
     // for the data scopes in its own request (connect-at-sign-in.ts).
     scope: ["openid", "profile", "email"],
-    // Only the redirect flow, which microsoft-sign-up-policy.ts guards, signs
-    // in. An ID token handed straight to /sign-in/social would skip it.
+    // Only the redirect flow signs a browser in. With a client of its own,
+    // the installed app sends an ID token instead (microsoft-native-sign-in.ts).
     disableIdTokenSignIn: true,
     // Name and email only: the Graph photo would sit in the user row and in
     // every session cookie.
