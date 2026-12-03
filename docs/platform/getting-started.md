@@ -18,6 +18,9 @@ to do it:
   service with Docker Compose. Use it to develop AutoGPT, or to run each
   service in its own container.
 
+To use AutoGPT without hosting it yourself, see the
+[hosted plans and pricing](https://agpt.co/pricing/).
+
 {% hint style="warning" %}
 **DO NOT FOLLOW ANY OUTSIDE TUTORIALS AS THEY WILL LIKELY BE OUT OF DATE**
 {% endhint %}
@@ -690,8 +693,21 @@ three things changed:
       applies to a *live* cutover, where Supabase kept accepting signups
       while the new stack was already running. It is a re-runnable sweep for
       those stragglers; if you stopped the stack to upgrade, skip it.
+
+      Set `SUPABASE_AUTH_CUTOVER_AT` to when the frontend switched to Better
+      Auth. Use an ISO timestamp with a time zone. Verify that the earlier
+      bulk migration ran with the Postgres session set to UTC. Its stored
+      credential timestamps carry no time zone. If you cannot verify UTC,
+      leave the cutover variable unset. Without a valid cutover timestamp,
+      the sweep copies user records and OAuth identities and skips passwords.
+      If it reports credentials that need review, check the GoTrue auth audit
+      logs privately before resetting those passwords in Better Auth.
+
       ```sh
-      cd frontend && DATABASE_URL=postgresql://postgres:<password>@localhost:5432/postgres npx tsx scripts/migrate-supabase-auth.ts
+      cd frontend
+      DATABASE_URL='postgresql://postgres:<password>@localhost:5432/postgres' \
+        SUPABASE_AUTH_CUTOVER_AT='<actual-cutover-timestamp-with-zone>' \
+        npx tsx scripts/migrate-supabase-auth.ts
       ```
 
 A fresh install (empty database) needs none of this.
