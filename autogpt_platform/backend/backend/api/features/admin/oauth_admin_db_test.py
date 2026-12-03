@@ -376,6 +376,44 @@ async def test_taking_a_redirect_uri_away_drops_the_codes_waiting_there(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_next_save_drops_a_code_left_at_a_removed_redirect_uri(
+    api: httpx.AsyncClient, admin_id: str
+):
+    """An update that removes an address changes the app's row before it drops
+    the codes waiting there. If that drop fails, the address is gone and its
+    code can still be exchanged. The row is written directly here to leave
+    exactly that; the next save of anything drops the code."""
+    removed, kept = "https://zapier.com/callback", "https://zapier.com/v2/callback"
+    app = (
+        await api.post(
+            "/admin/apps", json={**_NEW_APP, "redirect_uris": [removed, kept]}
+        )
+    ).json()
+    waiting = {
+        "applicationId": app["id"],
+        "userId": admin_id,
+        "scopes": ["READ_GRAPH"],
+        "expiresAt": datetime.now(UTC) + timedelta(minutes=10),
+    }
+    at_removed = await OAuthAuthorizationCode.prisma().create(
+        data={**waiting, "code": uuid.uuid4().hex, "redirectUri": removed}
+    )
+    at_kept = await OAuthAuthorizationCode.prisma().create(
+        data={**waiting, "code": uuid.uuid4().hex, "redirectUri": kept}
+    )
+    await OAuthApplication.prisma().update(
+        where={"id": app["id"]}, data={"redirectUris": {"set": [kept]}}
+    )
+
+    renamed = await api.patch(f"/admin/apps/{app['id']}", json={"name": "Zapier 2"})
+
+    assert renamed.status_code == 200
+    codes = OAuthAuthorizationCode.prisma()
+    assert await codes.find_unique(where={"id": at_removed.id}) is None
+    assert await codes.find_unique(where={"id": at_kept.id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_adding_a_scope_ends_no_grant(api: httpx.AsyncClient, admin_id: str):
     app = (await api.post("/admin/apps", json=_NEW_APP)).json()
     grant = await _grant(app["id"], admin_id, ["EXECUTE_GRAPH", "READ_GRAPH"])
@@ -445,6 +483,32 @@ async def test_delete_removes_the_app_and_a_second_delete_is_a_404(
     assert await OAuthAccessToken.prisma().count(where=held) == 0
     assert await OAuthRefreshToken.prisma().count(where=held) == 0
     assert await OAuthAuthorizationCode.prisma().count(where=held) == 0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_deleting_an_app_removes_its_logo_file(
+    api: httpx.AsyncClient, mocker: pytest_mock.MockerFixture
+):
+    """The logo is a file in the media bucket: deleting the row can't reach
+    it, and afterwards nothing knows where it is."""
+    created = (await api.post("/admin/apps", json=_NEW_APP)).json()
+    logo = (
+        "https://storage.googleapis.com/media/"
+        f"oauth-apps/{created['id']}/logo/logo.png"
+    )
+    await OAuthApplication.prisma().update(
+        where={"id": created["id"]}, data={"logoUrl": logo}
+    )
+    remove_logo = mocker.patch.object(
+        oauth_admin_db, "_delete_app_current_logo_file", new_callable=AsyncMock
+    )
+
+    deleted = await api.delete(f"/admin/apps/{created['id']}")
+
+    assert deleted.status_code == 204
+    remove_logo.assert_awaited_once()
+    removed_for = remove_logo.await_args.args[0]
+    assert (removed_for.id, removed_for.logo_url) == (created["id"], logo)
 
 
 @pytest.mark.asyncio(loop_scope="session")

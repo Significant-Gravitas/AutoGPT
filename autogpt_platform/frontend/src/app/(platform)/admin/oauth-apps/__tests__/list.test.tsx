@@ -105,6 +105,48 @@ describe("OAuth apps list", () => {
     });
   });
 
+  test("shows a search as pending until its results are on screen", async () => {
+    serve();
+    let asked = false;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      getGetV2ListOauthAppsMockHandler200(async ({ request }) => {
+        const search = new URL(request.url).searchParams.get("search");
+        if (search === null) return listOf([makeApp({ name: "Alpha" })]);
+        if (search !== "desk") return listOf([]);
+        asked = true;
+        await held;
+        return listOf([makeApp({ id: "app-2", name: "Desktop helper" })]);
+      }),
+    );
+
+    try {
+      render(await OAuthAppsPage());
+      await screen.findByRole("listitem", { name: "Alpha" });
+      expect(screen.queryByRole("status", { name: "Searching" })).toBeNull();
+
+      await userEvent.type(
+        screen.getByRole("searchbox", { name: "Search apps" }),
+        "desk",
+      );
+      await waitFor(() => expect(asked).toBe(true));
+
+      expect(screen.getByRole("status", { name: "Searching" })).toBeDefined();
+    } finally {
+      answer();
+    }
+
+    expect(
+      await screen.findByRole("listitem", { name: "Desktop helper" }),
+    ).toBeDefined();
+    await waitFor(() => {
+      expect(screen.queryByRole("status", { name: "Searching" })).toBeNull();
+    });
+  });
+
   test("names the search when nothing matches it", async () => {
     serve();
     server.use(

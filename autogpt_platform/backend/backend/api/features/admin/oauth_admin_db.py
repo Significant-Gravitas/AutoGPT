@@ -28,6 +28,8 @@ from backend.api.features.admin.oauth_admin_models import (
     RegisteredOAuthApp,
     UpdateOAuthAppRequest,
 )
+from backend.api.features.oauth import _delete_app_current_logo_file
+from backend.data.auth.oauth import OAuthApplicationInfo
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.models import Pagination
 
@@ -105,7 +107,9 @@ async def update_oauth_app(
 ) -> AdminOAuthApp:
     """Change only the fields the request sent. Taking a scope away also ends
     every grant that carries it, and taking a redirect URI away drops the
-    codes waiting to be exchanged there."""
+    codes waiting to be exchanged there. Both clean-ups go by what the app
+    allows and run after every change, so any later save finishes one that
+    was cut short."""
     sent = request.model_fields_set
     data: OAuthApplicationUpdateInput = {}
     if "name" in sent and request.name is not None:
@@ -126,19 +130,16 @@ async def update_oauth_app(
     )
     if row is None:
         raise NotFoundError(f"OAuth app {app_id} not found")
-    # Again, for a sign-in that finished while the app still allowed more; and
-    # after every change, not only one to the scopes, so that any later save
-    # finishes a clean-up that was cut short.
+    # Again, for a sign-in that finished while the app still allowed more.
     await _end_grants_beyond(app_id, row.scopes)
-    if "redirect_uris" in sent:
-        # A code waiting to be exchanged at an address just removed.
-        await OAuthAuthorizationCode.prisma().delete_many(
-            where={
-                "applicationId": app_id,
-                "usedAt": None,
-                "redirectUri": {"not_in": row.redirectUris},
-            }
-        )
+    # A code waiting to be exchanged at an address the app no longer lists.
+    await OAuthAuthorizationCode.prisma().delete_many(
+        where={
+            "applicationId": app_id,
+            "usedAt": None,
+            "redirectUri": {"not_in": row.redirectUris},
+        }
+    )
     return to_admin_oauth_app(row)
 
 
@@ -194,12 +195,16 @@ async def _end_grants_beyond(app_id: str, allowed: list[APIKeyPermission]) -> No
 
 
 async def delete_oauth_app(app_id: str) -> AdminOAuthApp:
-    """Delete an app with its codes and tokens; returns the app as it was."""
+    """Delete an app with its codes, tokens and logo file; returns the app as
+    it was."""
     row = await OAuthApplication.prisma().delete(
         where={"id": app_id}, include={"Owner": True}
     )
     if row is None:
         raise NotFoundError(f"OAuth app {app_id} not found")
+    # The cascade can't reach the logo in the media bucket, and with the row
+    # gone nothing else knows where it is.
+    await _delete_app_current_logo_file(OAuthApplicationInfo.from_db(row))
     return to_admin_oauth_app(row)
 
 

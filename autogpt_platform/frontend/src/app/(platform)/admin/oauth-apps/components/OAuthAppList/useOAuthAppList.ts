@@ -47,7 +47,11 @@ export function useOAuthAppList() {
     totalPages,
     goToPage,
     isLoading: query.isLoading || isAwaitingPage,
-    isSearching: query.isFetching && searchText.trim() !== search,
+    // From the first keystroke until the rows on screen are the new ones:
+    // through the debounce, then while the previous results are still shown.
+    isSearching:
+      searchText.trim() !== search ||
+      (query.isFetching && query.isPlaceholderData),
     error: query.error,
     retry: query.refetch,
     isEmpty:
