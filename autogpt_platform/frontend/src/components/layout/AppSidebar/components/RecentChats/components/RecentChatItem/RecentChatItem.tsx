@@ -163,41 +163,40 @@ export const RecentChatItem = memo(function RecentChatItem({
     );
   }
 
+  const chatLink = (
+    <SidebarMenuButton
+      asChild
+      isActive={isActive}
+      variant="chat"
+      className="max-md:h-11"
+    >
+      <Link href={`/home?sessionId=${session.id}`}>
+        {session.is_processing ? (
+          <LoadingSpinner
+            size="small"
+            tone="brand-strong"
+            className="size-4 shrink-0"
+          />
+        ) : hasPlatformLogo ? (
+          <ChatOriginIcon sourcePlatform={session.source_platform} />
+        ) : null}
+        <OverflowText value={title} overflow="fade" tooltip={false} inherit />
+        <ChatLinkLoader />
+      </Link>
+    </SidebarMenuButton>
+  );
+
   return (
     <SidebarMenuItem>
-      <Tooltip delayDuration={DETAILS_DELAY}>
-        <TooltipTrigger asChild>
-          <SidebarMenuButton
-            asChild
-            isActive={isActive}
-            variant="chat"
-            className="max-md:h-11"
-          >
-            <Link href={`/home?sessionId=${session.id}`}>
-              {session.is_processing ? (
-                <LoadingSpinner
-                  size="small"
-                  tone="brand-strong"
-                  className="size-4 shrink-0"
-                />
-              ) : hasPlatformLogo ? (
-                <ChatOriginIcon sourcePlatform={session.source_platform} />
-              ) : null}
-              <OverflowText
-                value={title}
-                overflow="fade"
-                tooltip={false}
-                inherit
-              />
-              <ChatLinkLoader />
-            </Link>
-          </SidebarMenuButton>
-        </TooltipTrigger>
-        {/* Tooltips never show on a phone, and one per chat slows the sheet. */}
-        {isMobile ? null : (
+      {/* Tooltips never show on a phone, and one per chat slows the sheet. */}
+      {isMobile ? (
+        chatLink
+      ) : (
+        <Tooltip delayDuration={DETAILS_DELAY}>
+          <TooltipTrigger asChild>{chatLink}</TooltipTrigger>
           <TooltipPortal>
             <TooltipContent variant="card" side="right" sideOffset={12}>
-              <Text variant="body" as="p" tone="base">
+              <Text variant="body" as="p" tone="base" className="break-words">
                 {title}
               </Text>
               <Text variant="small" as="p" tone="muted">
@@ -205,8 +204,8 @@ export const RecentChatItem = memo(function RecentChatItem({
               </Text>
             </TooltipContent>
           </TooltipPortal>
-        )}
-      </Tooltip>
+        </Tooltip>
+      )}
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>

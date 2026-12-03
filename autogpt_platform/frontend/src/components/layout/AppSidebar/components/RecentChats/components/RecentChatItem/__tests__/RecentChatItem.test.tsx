@@ -276,6 +276,12 @@ describe("a chat's title in the sidebar", () => {
 
     const card = await screen.findByRole("tooltip");
     expect(card.textContent).toContain("Plan the launch");
-    expect(card.textContent).toMatch(/Jun 30/);
+    // Formatted as the row formats it, whatever the runner's locale.
+    expect(card.textContent).toContain(
+      new Date("2026-06-30T12:00:00Z").toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
   });
 });

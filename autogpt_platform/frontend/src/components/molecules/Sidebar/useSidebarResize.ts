@@ -65,7 +65,14 @@ export function useSidebarResize({
   const [limits, setLimits] = React.useState<SidebarResizeLimits>();
 
   React.useEffect(() => {
-    if (!enabled || !wrapperRef.current) return;
+    if (!enabled) {
+      // Turned off mid-drag (the window shrank to a phone's width): drop the
+      // drag, or its width would outlive it.
+      drag.current = null;
+      setDragWidth(null);
+      return;
+    }
+    if (!wrapperRef.current) return;
     setLimits(readResizeLimits(wrapperRef.current));
   }, [enabled]);
 
@@ -165,10 +172,9 @@ export function useSidebarResize({
 
   function getValueNow() {
     if (!limits) return undefined;
+    if (dragWidth !== null) return Math.round(dragWidth);
     if (!open) return limits.rail;
-    return Math.round(
-      dragWidth ?? clamp(width ?? limits.base, limits.min, limits.max),
-    );
+    return Math.round(clamp(width ?? limits.base, limits.min, limits.max));
   }
 
   const context: SidebarResizeContextValue | null = enabled
