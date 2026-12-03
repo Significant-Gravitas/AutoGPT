@@ -3,6 +3,7 @@ import { runWithAdapter } from "@better-auth/core/context";
 import * as Sentry from "@sentry/nextjs";
 import { APIError } from "better-auth/api";
 import { createJwk, type Jwk, type JwtOptions } from "better-auth/plugins/jwt";
+import { runAfterResponse } from "./background-tasks";
 import { withSigningKeyLock } from "./signing-key-lock";
 import {
   forBetterAuth,
@@ -69,10 +70,22 @@ export async function readSigningKeys(
   const current = forBetterAuth(keys, readAt);
   if (!rotationDue(keys, readAt)) return current;
 
-  const rotated = await rotateOnce(ctx, canSign(current, readAt));
+  if (canSign(current, readAt)) {
+    // A key can sign, so no request waits on the lock: the rotation finishes
+    // after the response, and a later read sees what it did.
+    runAfterResponse(rotateOnce(ctx, true));
+    return current;
+  }
+  // Nothing can sign, so this request needs the rotation.
+  const rotated = await rotateOnce(ctx, false);
   // Read the clock again: a key the rotation just made can only be live from
   // its own creation, which is after `readAt`.
   return forBetterAuth(rotated ?? keys, new Date());
+}
+
+/** Settles when a rotation running in this process, if any, has finished. */
+export function settledRotation() {
+  return rotation ?? Promise.resolve(null);
 }
 
 /**

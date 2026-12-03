@@ -68,22 +68,30 @@ let db: { UserAuthJwks: KeyRow[] } & Record<string, unknown[]>;
 interface Instance {
   sign: () => Promise<string>;
   publishedKeys: () => Promise<JSONWebKeySet>;
+  // Waits out a rotation the last read started after its response.
+  settle: () => Promise<unknown>;
 }
 
 // A frontend process running this release: its own copy of the module state.
 async function startThisRelease(): Promise<Instance> {
   vi.resetModules();
-  const { SIGNING_KEY_OPTIONS } = await import("../signing-keys");
-  return startInstance(SIGNING_KEY_OPTIONS);
+  const { SIGNING_KEY_OPTIONS, settledRotation } = await import(
+    "../signing-keys"
+  );
+  return startInstance(SIGNING_KEY_OPTIONS, settledRotation);
 }
 
 // A frontend process still running the release before this one.
 async function startPreviousRelease(): Promise<Instance> {
-  return startInstance({ jwks: { keyPairConfig: { alg: "ES256" } } });
+  return startInstance(
+    { jwks: { keyPairConfig: { alg: "ES256" } } },
+    async () => null,
+  );
 }
 
 async function startInstance(
   keyOptions: Record<string, unknown>,
+  settle: () => Promise<unknown>,
 ): Promise<Instance> {
   const { betterAuth } = await import("better-auth");
   const { memoryAdapter } = await import("better-auth/adapters/memory");
@@ -109,6 +117,7 @@ async function startInstance(
     async publishedKeys() {
       return (await auth.api.getJwks()) as JSONWebKeySet;
     },
+    settle,
   };
 }
 
@@ -175,8 +184,13 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
   it("publishes the new key first, then signs with it, then drops the old one a day later", async () => {
     const oldToken = await seedLegacyKey();
     const instance = await startThisRelease();
+    await instance.publishedKeys();
+    await instance.settle();
 
     const firstKeys = await instance.publishedKeys();
+    expect(db.UserAuthJwks).toContainEqual(
+      expect.objectContaining({ alg: "ES256", crv: "P-256" }),
+    );
     expect(firstKeys.keys).toHaveLength(2);
     expect(firstKeys.keys).toContainEqual(
       expect.objectContaining({ kty: "EC", crv: "P-256", alg: "ES256" }),
@@ -215,7 +229,9 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
   it("lets a process still on the previous release keep going without making another P-256 key", async () => {
     await seedLegacyKey();
     const previous = await startPreviousRelease();
-    await (await startThisRelease()).publishedKeys();
+    const next = await startThisRelease();
+    await next.publishedKeys();
+    await next.settle();
 
     expect(algOf(await previous.sign())).toBe("ES256");
     advance(ACTIVATION_DELAY_MS);
@@ -243,9 +259,28 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
         instance.sign(),
       ]),
     );
+    await Promise.all(instances.map((instance) => instance.settle()));
 
     expect(rsaKeys(await instances[0].publishedKeys())).toHaveLength(1);
     expect(db.UserAuthJwks).toHaveLength(2);
+  });
+
+  it("doesn't make token requests wait on the lock while a key can sign", async () => {
+    await seedLegacyKey();
+    const instance = await startThisRelease();
+    const releaseLock = await lock.acquire();
+
+    const token = await Promise.race([
+      instance.sign(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("waited on the lock")), 5000),
+      ),
+    ]);
+
+    expect(algOf(token)).toBe("ES256");
+    releaseLock();
+    await instance.settle();
+    expect(rsaKeys(await instance.publishedKeys())).toHaveLength(1);
   });
 
   it("signs with RSA-3072 from the first token on a fresh install", async () => {
@@ -269,17 +304,20 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     const instance = await startThisRelease();
 
     const token = await instance.sign();
+    await instance.settle();
     lock.state.failing = false;
 
     expect(algOf(token)).toBe("ES256");
     expect(await backendAccepts(token, await instance.publishedKeys())).toBe(
       true,
     );
+    await instance.settle();
     expect(captureException).toHaveBeenCalledTimes(1);
     expect(rsaKeys(await instance.publishedKeys())).toHaveLength(0);
 
     advance(60 * 1000);
     await instance.publishedKeys();
+    await instance.settle();
     advance(ACTIVATION_DELAY_MS);
 
     expect(algOf(await instance.sign())).toBe("RS256");
@@ -320,6 +358,7 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
 
     vi.setSystemTime(new Date(expiry - 10 * 60 * 1000));
     const lastToken = await instance.sign();
+    await instance.settle();
     vi.setSystemTime(new Date(expiry + 30 * 60 * 1000));
 
     const keys = await instance.publishedKeys();
@@ -343,10 +382,12 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     lock.state.failing = true;
     vi.setSystemTime(new Date(expiry - SUCCESSOR_LEAD_MS + 1000));
     await instance.sign();
+    await instance.settle();
 
     lock.state.failing = false;
     vi.setSystemTime(new Date(expiry - 60 * 1000));
     expect(decodeProtectedHeader(await instance.sign()).kid).toBe(firstKid);
+    await instance.settle();
     expect(rsaKeys(await instance.publishedKeys())).toHaveLength(2);
 
     advance(61 * 1000);
@@ -369,6 +410,7 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
 
     advance(2000);
     expect(decodeProtectedHeader(await instance.sign()).kid).toBe(firstKid);
+    await instance.settle();
     expect(rsaKeys(await instance.publishedKeys())).toHaveLength(2);
 
     advance(ACTIVATION_DELAY_MS);
