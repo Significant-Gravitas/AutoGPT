@@ -409,6 +409,8 @@ class TestRecoveryEnqueue:
             "do work",
             False,
             permissions=CopilotPermissions(tools=["web_fetch"], tools_exclude=False),
+            organization_id=ctx.organization_id,
+            team_id=ctx.team_id,
         )
 
     @pytest.mark.asyncio
@@ -622,6 +624,8 @@ async def test_a_recovered_turn_starts_like_any_turn_under_the_blocks_filter():
             "resume",
             dry_run=False,
             permissions=CopilotPermissions(tools=["web_fetch"], tools_exclude=False),
+            organization_id="run-org",
+            team_id="run-team",
         )
     call = schedule_turn.await_args
     assert call is not None

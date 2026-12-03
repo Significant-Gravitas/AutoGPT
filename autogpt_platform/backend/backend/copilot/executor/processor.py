@@ -885,8 +885,8 @@ class CoPilotProcessor:
                 try:
                     pause = await refusal_for(entry.user_id)
                     if pause is not None:
-                        # Billed to the tenancy the turn runs under (as
-                        # streamed below), decided when the turn starts.
+                        # An expert session bills its own pair; any other
+                        # bills the entry's, fixed when the turn was queued.
                         is_expert_session = session.expert_id is not None
                         credit_turn = await bill_to_credits(
                             user_id=entry.user_id,

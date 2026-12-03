@@ -621,6 +621,40 @@ def test_stream_chat_turn_is_not_impersonated_by_default(
     assert mocks.enqueue.await_args.kwargs["impersonated"] is False
 
 
+def test_stream_chat_acts_in_the_default_org_once_the_chats_owner_has_left(
+    mocker: pytest_mock.MockerFixture,
+    orgs: MagicMock,
+    test_user_id: str,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    # The turn's tenancy is resolved against THIS user's membership; left
+    # unset, user_id would be a truthy mock nothing checks.
+    mocks.session.user_id = test_user_id
+    mocks.session.organization_id = "org-1"
+    mocks.session.team_id = "team-1"
+    orgs.is_active_member.return_value = False
+
+    response = client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert response.status_code == 200
+    kwargs = mocks.enqueue.await_args.kwargs
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("personal-org", None)
+    orgs.is_active_member.assert_awaited_once_with(test_user_id, "org-1", "team-1")
+    orgs.resolve_default_tenancy.assert_awaited_once_with(test_user_id)
+
+
+@pytest.fixture
+def orgs(mocker: pytest_mock.MockerFixture) -> MagicMock:
+    """The membership a chat's organization is kept by. Not autouse: a session
+    holding no organization never reaches this read."""
+    store = MagicMock(
+        is_active_member=AsyncMock(return_value=True),
+        resolve_default_tenancy=AsyncMock(return_value=("personal-org", None)),
+    )
+    mocker.patch("backend.copilot.model.orgs_db", return_value=store)
+    return store
+
+
 def test_stream_chat_marks_a_turn_an_impersonating_admin_starts(
     mocker: pytest_mock.MockerFixture,
     mock_jwt_admin,

@@ -788,6 +788,8 @@ class AutoPilotBlock(Block):
                     effective_prompt,
                     input_data.dry_run or execution_context.dry_run,
                     permissions=_with_inherited_permissions(permissions),
+                    organization_id=execution_context.organization_id,
+                    team_id=execution_context.team_id,
                 )
             except asyncio.CancelledError:
                 # Task cancelled during recovery — still yield the error
@@ -980,6 +982,8 @@ async def _enqueue_for_recovery(
     dry_run: bool,
     *,
     permissions: "CopilotPermissions | None",
+    organization_id: str | None,
+    team_id: str | None,
 ) -> None:
     """Re-run an orphaned sub-agent session so a fresh executor picks it up.
 
@@ -1023,11 +1027,11 @@ async def _enqueue_for_recovery(
                     turn_id=str(uuid.uuid4()),
                     message=message,
                     tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
-                    # Still the block's turn: it may run on credits as the first
-                    # did, paid from the same tenancy.
                     tool_name=_AUTOPILOT_TOOL_NAME,
-                    organization_id=session.organization_id,
-                    team_id=session.team_id,
+                    # The run's own pair, fixed when the run was queued; the
+                    # chat's is resolved per turn in the executor.
+                    organization_id=organization_id,
+                    team_id=team_id,
                     llm_auth_provider=session.metadata.llm_auth_provider,
                     llm_credential_id=session.metadata.llm_credential_id,
                     # The same filter ``execute_copilot`` gave the first run.

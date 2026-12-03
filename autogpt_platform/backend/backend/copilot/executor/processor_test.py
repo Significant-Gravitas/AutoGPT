@@ -1405,6 +1405,9 @@ async def test_a_turn_acts_in_the_default_org_once_its_owner_leaves_the_chats() 
         "personal-org",
         None,
     )
+    # The two channels are deliberately separate: the row moves, the entry
+    # keeps the pair it was queued with, which is what the charge reads.
+    assert driver_kwargs["organization_id"] == "entry-org"
     orgs_store.is_active_member.assert_awaited_once_with(
         "user-1", "session-org", "session-team"
     )

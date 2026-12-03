@@ -108,6 +108,39 @@ def test_keep_going_starts_a_continuation_turn(chat):
     chat.publish.assert_awaited_once()
 
 
+def test_keep_going_acts_in_the_default_org_once_its_owner_has_left(
+    chat, orgs, test_user_id: str
+):
+    session = _session()
+    # The turn's tenancy is resolved against THIS user's membership; left
+    # unset, user_id would be a truthy mock nothing checks.
+    session.user_id = test_user_id
+    session.organization_id = "org-1"
+    session.team_id = "team-1"
+    chat.session.return_value = session
+    orgs.is_active_member.return_value = False
+
+    response = client.post(URL, json={"model": "standard"})
+
+    assert response.status_code == 202
+    kwargs = chat.schedule.await_args.kwargs
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("personal-org", None)
+    orgs.is_active_member.assert_awaited_once_with(test_user_id, "org-1", "team-1")
+    orgs.resolve_default_tenancy.assert_awaited_once_with(test_user_id)
+
+
+@pytest.fixture
+def orgs(mocker: pytest_mock.MockerFixture) -> MagicMock:
+    """The membership a chat's organization is kept by. Not autouse: a session
+    holding no organization never reaches this read."""
+    store = MagicMock(
+        is_active_member=AsyncMock(return_value=True),
+        resolve_default_tenancy=AsyncMock(return_value=("personal-org", None)),
+    )
+    mocker.patch("backend.copilot.model.orgs_db", return_value=store)
+    return store
+
+
 def test_body_is_optional(chat):
     assert client.post(URL).status_code == 202
     assert chat.schedule.await_args.kwargs["model"] is None
