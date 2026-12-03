@@ -75,12 +75,15 @@ credentials in traced requests or application output.
 The [backend workflow](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/workflows/platform-backend-ci.yml)
 and [frontend workflow](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/workflows/platform-frontend-ci.yml)
 define the shard matrix. CI divides the backend and frontend integration suites into disjoint parallel
-shards. Backend shards select data, copilot, and util/executor paths; the
-remainder uses normal workspace discovery excluding those paths, including new
+shards. Backend shards select the data, copilot, copilot-sdk, util, executor
+and api paths (`.github/scripts/backend_test_shard.py`); the remainder uses normal workspace discovery excluding those paths, including new
 top-level test files and directories. All shards explicitly load the backend's
 pytest configuration. Backend shards use real PostgreSQL, RabbitMQ, and Redis,
 with an isolated database, virtual host, and Redis cluster for each shard.
 Each shard pays its own service-startup cost, so adding shards also multiplies setup work.
+The source checks in `backend/util/architecture*_test.py` run in no shard: they
+read the code and start nothing, so one `test (static)` job runs them once, on
+one Python version, with no services and no coverage.
 
 ### Caching
 

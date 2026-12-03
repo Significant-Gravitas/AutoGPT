@@ -22,6 +22,10 @@ const INPUT_BLOCKS = {
 // Runs start INCOMPLETE, then QUEUED, so wait for a status a run ends in.
 const RUN_ENDED = /^(COMPLETED|FAILED|TERMINATED)$/;
 
+// Marks a setting the workflow stores as a bare JSON integer, written out
+// digit for digit: a JavaScript number would round one past 2^53.
+const EXACT_INTEGER = "@integer:";
+
 export interface TypedInput {
   name: string;
   kind: keyof typeof INPUT_BLOCKS;
@@ -74,7 +78,11 @@ export async function createTypedInputsAgent(
     })),
   };
   const created = await page.request.post("/api/proxy/api/graphs", {
-    data: { source: "upload", graph },
+    headers: { "Content-Type": "application/json" },
+    data: JSON.stringify({ source: "upload", graph }).replace(
+      new RegExp(`"${EXACT_INTEGER}(-?\\d+)"`, "g"),
+      "$1",
+    ),
   });
   expect(created.ok(), `creating the workflow: ${created.status()}`).toBe(true);
   const { id: graphID } = (await created.json()) as { id: string };
@@ -86,6 +94,11 @@ export async function createTypedInputsAgent(
   );
   const { id: libraryAgentID } = (await library.json()) as { id: string };
   return { graphID, libraryAgentID };
+}
+
+/** A block setting the workflow stores as the integer these digits write. */
+export function exactInteger(digits: string) {
+  return `${EXACT_INTEGER}${digits}`;
 }
 
 function node(
@@ -254,11 +267,37 @@ export async function waitForRunToEnd(page: Page, agent: Agent, runID: string) {
 }
 
 async function readRun(page: Page, agent: Agent, runID: string) {
+  return JSON.parse(await readRunText(page, agent, runID)) as Run;
+}
+
+async function readRunText(page: Page, agent: Agent, runID: string) {
   const response = await page.request.get(
     `/api/proxy/api/graphs/${agent.graphID}/executions/${runID}`,
   );
   expect(response.ok(), `reading the run: ${response.status()}`).toBe(true);
-  return (await response.json()) as Run;
+  return response.text();
+}
+
+/**
+ * Each named output of a run as the run's JSON writes it, when the output is
+ * one integer: its digits bare, or in quotes if the workflow got text. Read
+ * from the text, since JSON.parse would round an integer past 2^53.
+ */
+export async function readIntegerOutputs(
+  page: Page,
+  agent: Agent,
+  runID: string,
+  names: string[],
+) {
+  const text = await readRunText(page, agent, runID);
+  return Object.fromEntries(
+    names.map((name) => [
+      name,
+      new RegExp(
+        `"${escapeRegExp(name)}":\\s*\\[\\s*(-?\\d+|"-?\\d+")\\s*\\]`,
+      ).exec(text)?.[1],
+    ]),
+  );
 }
 
 // The run view's Output tab shows each output as an item: its label, and the
