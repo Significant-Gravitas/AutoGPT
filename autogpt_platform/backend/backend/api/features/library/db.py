@@ -1862,22 +1862,6 @@ async def update_folder(
     )
 
 
-def _check_folder_write(
-    model: type[pydantic.BaseModel], **supplied: Optional[str]
-) -> None:
-    """Hold a folder write to its own request model's rules, whichever caller
-    makes it, so a field added to that model is checked here too."""
-    try:
-        model(**supplied)
-    except pydantic.ValidationError as e:
-        raise FolderValidationError(
-            "; ".join(
-                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-                for error in bounded_validation_errors(e)
-            )
-        ) from None
-
-
 async def move_folder(
     folder_id: str,
     user_id: str,
@@ -1939,6 +1923,22 @@ async def move_folder(
         agent_count=len(folder.LibraryAgents) if folder.LibraryAgents else 0,
         subfolder_count=len(folder.Children) if folder.Children else 0,
     )
+
+
+def _check_folder_write(
+    model: type[pydantic.BaseModel], **supplied: Optional[str]
+) -> None:
+    """Hold a folder write to its own request model's rules, whichever caller
+    makes it, so a field added to that model is checked here too."""
+    try:
+        model(**supplied)
+    except pydantic.ValidationError as e:
+        raise FolderValidationError(
+            "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                for error in bounded_validation_errors(e)
+            )
+        ) from None
 
 
 async def _is_descendant_of(

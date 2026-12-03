@@ -8,8 +8,15 @@ import prisma.models
 import pytest
 
 from backend.api.features.library import db as library_db
+from backend.api.features.library import model as library_model
 from backend.api.features.library.exceptions import FolderValidationError
 from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
+
+WRITER_MODELS = {
+    "create": library_model.FolderCreateRequest,
+    "update": library_model.FolderUpdateRequest,
+    "move": library_model.FolderMoveRequest,
+}
 
 _TOO_LONG_NAME = "n" * (MAX_NAME_LENGTH + 1)
 _TOO_LONG_ID = "p" * (MAX_ID_LENGTH + 1)
@@ -61,6 +68,29 @@ async def test_a_value_the_request_model_refuses_is_refused_before_any_query(
 async def test_values_at_the_bounds_are_written(writer: str):
     with _queries(write=_Reached()), pytest.raises(_Reached):
         await _write(writer, **AT_BOUNDS[writer])
+
+
+@pytest.mark.parametrize("writer, model", WRITER_MODELS.items())
+def test_every_field_the_model_declares_is_covered_at_its_own_write(
+    writer: str, model: type
+):
+    """A field a request model gains has to reach this file, so the claim that the
+    write checks what the model declares cannot go stale behind the call site."""
+    refused = {field for named, field, _ in REFUSED.values() if named == writer}
+    assert refused == set(model.model_fields)
+    assert set(AT_BOUNDS[writer]) == set(model.model_fields)
+
+
+@pytest.mark.parametrize(
+    "writer, supplied",
+    [("update", {"color": "#A1b2C3"}), ("create", {"name": "Folder"})],
+    ids=["update: colour alone", "create: name alone"],
+)
+async def test_a_write_supplying_a_subset_of_its_fields_is_written(
+    writer: str, supplied: dict[str, str]
+):
+    with _queries(write=_Reached()), pytest.raises(_Reached):
+        await _write(writer, **supplied)
 
 
 async def _write(writer: str, **supplied: str):
