@@ -1,7 +1,7 @@
 {
   "atoms/AutoGPTLogo": "Use for the AutoGPT brand mark. AutoGPTLogo has the gradient icon and dark wordmark; AutoGPTLogoWhite uses currentColor for dark backgrounds. hideText drops the wordmark.",
-  "atoms/Avatar": "Use for a person's picture; AvatarFallback shows a generated marble. Not for experts or workflows (use ExpertAvatar or WorkflowAvatar).",
-  "atoms/Badge": "Use for a static status or label pill: success, error, warning, info tints or solid, secondary, destructive, outline chips. Not for a run state (use RunStatusBadge).",
+  "atoms/Avatar": "Use for a person's picture, sized with h- and w- classes (no size prop); AvatarFallback takes the name as children to seed its generated marble. Not for experts or workflows (use ExpertAvatar or WorkflowAvatar).",
+  "atoms/Badge": "Use for a static status or label pill. Tints (success, error, warning, info) take size small or medium; chips (solid, secondary, destructive, outline) take default, tiny or tiny-normal. Not for a run state (use RunStatusBadge).",
   "atoms/Button": "Use for every action button: icon-only sizes with automatic tooltip, loading, and as NextLink for navigation. The compact variants are legacy (CompactButton); not in new code.",
   "atoms/Calendar": "Use for an inline month-grid date picker with month and year dropdowns. Not for a form field (use DateInput or DateTimeInput).",
   "atoms/Card": "Use for a shadowed or bordered content box with header, title, description, content and footer parts.",

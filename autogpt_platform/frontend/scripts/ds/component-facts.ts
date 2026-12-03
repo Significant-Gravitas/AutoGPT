@@ -51,6 +51,8 @@ export interface Unit {
   /** The folder, or the loose file. */
   path: string;
   hasStory: boolean;
+  /** A usage guide, `Folder.md`, sits in the folder. */
+  hasGuide: boolean;
 }
 
 export interface ComponentFacts {
@@ -58,6 +60,9 @@ export interface ComponentFacts {
   /** Compound parts, used as `Name.Part`. */
   parts: ComponentFacts[];
   axes: [string, string[]][];
+  /** Each style prop's literal options in any props type, for checking the
+   *  guides: `axes` drops a prop that is not a literal in all of them. */
+  guideAxes: [string, string[]][];
 }
 
 export interface FileFacts {
@@ -85,7 +90,8 @@ export function isSource(file: string) {
 
 function folderUnit(tier: string, name: string, path: string): Unit {
   const hasStory = readdirSync(path).some((file) => STORY.test(file));
-  return { key: `${tier}/${name}`, tier, name, path, hasStory };
+  const hasGuide = existsSync(join(path, `${name}.md`));
+  return { key: `${tier}/${name}`, tier, name, path, hasStory, hasGuide };
 }
 
 function fileUnit(tier: string, dir: string, file: string): Unit {
@@ -101,6 +107,7 @@ function fileUnit(tier: string, dir: string, file: string): Unit {
     name,
     path: join(dir, file),
     hasStory,
+    hasGuide: false,
   };
 }
 
@@ -165,7 +172,12 @@ function partsOf(
       const part = checker.getTypeOfSymbolAtLocation(prop, node);
       if (!isCallable(part)) return [];
       return [
-        { name: prop.name, parts: [], axes: axesOf(checker, part, node) },
+        {
+          name: prop.name,
+          parts: [],
+          axes: axesOf(checker, part, node),
+          guideAxes: axesOf(checker, part, node, false),
+        },
       ];
     })
     .sort((a, b) => byName(a.name, b.name));
@@ -209,8 +221,14 @@ function propsTypes(checker: ts.TypeChecker, type: ts.Type, node: ts.Node) {
   });
 }
 
-/** Each style prop whose type is literals in every props type. */
-function axesOf(checker: ts.TypeChecker, type: ts.Type, node: ts.Node) {
+/** Each style prop whose type is literals in every props type, or with
+ *  `strict` false in any of them. */
+function axesOf(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  node: ts.Node,
+  strict = true,
+) {
   const props = propsTypes(checker, type, node);
   return STYLE_AXES.flatMap((axis): [string, string[]][] => {
     const options = new Set<string>();
@@ -223,7 +241,8 @@ function axesOf(checker: ts.TypeChecker, type: ts.Type, node: ts.Node) {
           checker.getTypeOfSymbolAtLocation(symbol, node),
         ),
       );
-      if (!read) return [];
+      if (!read && strict) return [];
+      if (!read) continue;
       read.forEach((option) => options.add(option));
     }
     return options.size > 0 ? [[axis, [...options].sort(byName)]] : [];
@@ -264,6 +283,7 @@ function fileFacts(
         name,
         parts,
         axes: axesOf(checker, type, source),
+        guideAxes: axesOf(checker, type, source, false),
       });
     else if (listValues && !isContext(parts)) values.push(name);
   }
