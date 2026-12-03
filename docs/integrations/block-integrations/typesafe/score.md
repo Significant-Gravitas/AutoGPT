@@ -1,7 +1,16 @@
+---
+description: Score evidence on a concrete, ordered scale with TypeSafe Jev.
+layout:
+  description:
+    visible: false
+---
+
 # Typesafe Score
 <!-- MANUAL: file_description -->
 Score evidence on a concrete, ordered scale with TypeSafe Jev.
 <!-- END MANUAL -->
+
+[TypeSafe on AutoGPT](https://agpt.co/integrations/typesafe/)
 
 ## Jev Score
 
