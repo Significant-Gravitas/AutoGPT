@@ -121,6 +121,10 @@ class CatalogModel(BaseModel):
     provider: str = Field(pattern=_NAME_PATTERN)  # FK by CatalogProvider.name
     creator: str | None = Field(default=None, pattern=_NAME_PATTERN)
     context_window: int = Field(gt=0)
+    # The largest prompt the blocks send, when it is below the window: the
+    # provider bills a longer prompt at a long-context rate above this
+    # model's credits (OpenAI above 272K input tokens). None: the window.
+    max_input_tokens: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
     price_tier: Literal[1, 2, 3] = 1
     is_enabled: bool = True
@@ -146,6 +150,15 @@ class CatalogModel(BaseModel):
     supports_reasoning: bool = False
     supports_parallel_tool_calls: bool = False
     cost: CatalogModelCost | None = None
+
+    @model_validator(mode="after")
+    def _max_input_tokens_within_window(self) -> "CatalogModel":
+        if (
+            self.max_input_tokens is not None
+            and self.max_input_tokens > self.context_window
+        ):
+            raise ValueError("max_input_tokens must not exceed context_window")
+        return self
 
 
 class CatalogPayload(BaseModel):

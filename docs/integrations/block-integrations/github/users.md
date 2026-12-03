@@ -1,7 +1,16 @@
+---
+description: Look up a GitHub user's public profile, or the profile of the account your credentials belong to.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Users
 <!-- MANUAL: file_description -->
 A block for looking up a GitHub user's public profile, or the profile of the account the supplied credentials belong to.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Get User Info
 
