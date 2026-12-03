@@ -1,6 +1,7 @@
 """Every MCP tool is listed with a title and hints that match what it does."""
 
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from prisma.enums import APIKeyPermission
@@ -75,15 +76,24 @@ def test_a_tool_is_read_only_exactly_when_it_needs_only_read_permissions():
     drive it, or its hints say less than it does.
 
     The arguments a call adds permissions for count, so a tool is held to the
-    most it can do with every argument it advertises set.
+    most it can do with any value its arguments allow.
     """
     for name, tool in _exposed().items():
-        needed = {*_permissions_with_every_argument(tool)}
+        _, required = tool.allow_external_use
+        needed = set(required or []) | _what_arguments_add(tool)
         reads_only = needed <= READ_PERMISSIONS
         assert MCP_TOOL_HINTS[name].readOnlyHint is reads_only, (
             f"{name} needs {sorted(p.value for p in needed)} but is listed "
             f"readOnlyHint={MCP_TOOL_HINTS[name].readOnlyHint}"
         )
+
+
+def test_a_tool_an_argument_makes_write_a_file_is_not_idempotent():
+    """Every workspace write stores the file under a new ID, so a retry changes
+    what is stored again."""
+    for name, tool in _exposed().items():
+        if APIKeyPermission.WRITE_FILES in _what_arguments_add(tool):
+            assert MCP_TOOL_HINTS[name].idempotentHint is False, name
 
 
 def test_a_tool_that_deletes_or_changes_by_name_is_destructive():
@@ -93,32 +103,49 @@ def test_a_tool_that_deletes_or_changes_by_name_is_destructive():
 
 
 def test_a_tool_missing_from_the_table_gets_the_most_cautious_hints():
-    hints = tool_hints("a_tool_nobody_classified")
+    hints = tool_hints("run_agent_nobody_classified")
 
-    assert hints.title == "a_tool_nobody_classified"
+    # Not the tool's name, which can say agent or graph.
+    assert hints.title == "AutoGPT tool"
     assert hints.readOnlyHint is False
     assert hints.destructiveHint is True
     assert hints.idempotentHint is False
     assert hints.openWorldHint is True
 
 
-def _permissions_with_every_argument(tool: BaseTool) -> list[APIKeyPermission]:
-    _, required = tool.allow_external_use
+def _what_arguments_add(tool: BaseTool) -> set[APIKeyPermission]:
+    """The permissions any of the tool's argument sets adds to its own."""
+    return {
+        permission
+        for args in _argument_sets(tool)
+        for permission in tool.external_permissions(args)
+    }
+
+
+def _argument_sets(tool: BaseTool) -> Iterator[dict[str, Any]]:
+    """Every argument the tool advertises set, then each argument through
+    every value it may take."""
     properties = input_schema(tool)["properties"]
-    args = {arg: _a_value_for(spec) for arg, spec in properties.items()}
-    return [*(required or []), *tool.external_permissions(args)]
+    choices = {arg: _values_for(spec) for arg, spec in properties.items()}
+    every_argument = {arg: values[0] for arg, values in choices.items()}
+    yield every_argument
+    for arg, values in choices.items():
+        for value in values[1:]:
+            yield {**every_argument, arg: value}
 
 
-def _a_value_for(spec: dict[str, Any]) -> Any:
-    """A set, non-empty value of the argument's type."""
+def _values_for(spec: dict[str, Any]) -> list[Any]:
+    """Each value the schema lists, or a set, non-empty value of its type."""
+    if enum := spec.get("enum"):
+        return list(enum)
     match spec.get("type"):
         case "boolean":
-            return True
+            return [True, False]
         case "integer" | "number":
-            return 1
+            return [1]
         case "array":
-            return ["x"]
+            return [["x"]]
         case "object":
-            return {"x": "x"}
+            return [{"x": "x"}]
         case _:
-            return "x"
+            return ["x"]

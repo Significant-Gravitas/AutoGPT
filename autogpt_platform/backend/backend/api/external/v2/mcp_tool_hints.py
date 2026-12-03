@@ -24,14 +24,18 @@ from mcp.types import ToolAnnotations
 def tool_hints(name: str) -> ToolAnnotations:
     """The title and hints a tool is listed with.
 
-    A tool missing from the table gets the most cautious hints rather than
-    taking the MCP server down; `mcp_tool_hints_test.py` keeps one from
-    shipping.
+    A tool missing from the table gets the most cautious hints, and a title
+    that isn't its name, which can say agent or graph, rather than taking the
+    MCP server down; `mcp_tool_hints_test.py` keeps one from shipping.
     """
     if hints := MCP_TOOL_HINTS.get(name):
         return hints
     return _hints(
-        name, read_only=False, destructive=True, idempotent=False, open_world=True
+        "AutoGPT tool",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+        open_world=True,
     )
 
 
@@ -80,19 +84,20 @@ MCP_TOOL_HINTS: dict[str, ToolAnnotations] = {
     # The public web
     "web_search": _read("Search the web", open_world=True),
     "web_fetch": _read("Fetch a web page", open_world=True),
-    # `write_graph_to` and `write_to` save the result over a workspace file
+    # `write_graph_to` and `write_to` save the result over a workspace file,
+    # under a new file ID each time
     "find_library_agent": _hints(
         "Find workflows in your library",
         read_only=False,
         destructive=True,
-        idempotent=True,
+        idempotent=False,
         open_world=False,
     ),
     "fix_agent_graph": _hints(
         "Fix a workflow's JSON",
         read_only=False,
         destructive=True,
-        idempotent=True,
+        idempotent=False,
         open_world=False,
     ),
     # Each call saves a new workflow, whatever ID the JSON carries
@@ -126,13 +131,14 @@ MCP_TOOL_HINTS: dict[str, ToolAnnotations] = {
         idempotent=False,
         open_world=True,
     ),
-    # Change or delete what exists
+    # Change or delete what exists. Replacing an active workflow's version can
+    # deregister a webhook its old version's trigger held with its service.
     "edit_agent": _hints(
         "Edit a workflow",
         read_only=False,
         destructive=True,
         idempotent=False,
-        open_world=False,
+        open_world=True,
     ),
     "update_folder": _hints(
         "Update a library folder",
