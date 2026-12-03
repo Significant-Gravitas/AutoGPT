@@ -23,6 +23,7 @@ from backend.copilot.capabilities.sources import EAGER_CORE
 from backend.copilot.context import set_execution_context
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.prompting import SHARED_TOOL_NOTES
+from backend.copilot.tool_display import tool_display_context
 from backend.copilot.tools import (
     DEFERRED_TOOL_NAMES,
     TOOL_GROUPS,
@@ -1004,6 +1005,7 @@ async def test_resume_mcp_review_replays_the_approved_call():
     out = MCPToolOutputResponse(
         message="done", server_url="u", tool_name="delete_thing"
     )
+    names: list[str] = []
     with (
         patch("backend.copilot.tools.resume_capability.review_db", return_value=db),
         patch("backend.copilot.tools.continue_run_block.review_db", return_value=db),
@@ -1011,6 +1013,7 @@ async def test_resume_mcp_review_replays_the_approved_call():
             "backend.copilot.tools.resume_capability.RunMCPToolTool._execute",
             AsyncMock(return_value=out),
         ) as run,
+        tool_display_context(names.append),
     ):
         result = await ResumeCapabilityTool()._execute(
             USER, session, review_id=review_id
@@ -1018,6 +1021,8 @@ async def test_resume_mcp_review_replays_the_approved_call():
     assert result is out
     assert run.await_args.kwargs["tool_arguments"] == arguments
     db.delete_review_by_node_exec_id.assert_awaited_once_with(review_id, USER)
+    # The chat names the resumed call as run_capability names it.
+    assert names == ["mcp.example.com: delete_thing"]
 
 
 async def test_resume_mcp_review_reopens_when_overrides_change_a_write():

@@ -12,7 +12,7 @@ anything per-install (retirement records live in the DB, see
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -121,6 +121,10 @@ class CatalogModel(BaseModel):
     provider: str = Field(pattern=_NAME_PATTERN)  # FK by CatalogProvider.name
     creator: str | None = Field(default=None, pattern=_NAME_PATTERN)
     context_window: int = Field(gt=0)
+    # The largest prompt the blocks send, when it is below the window: the
+    # provider bills a longer prompt at a long-context rate above this
+    # model's credits (OpenAI above 272K input tokens). None: the window.
+    max_input_tokens: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
     price_tier: Literal[1, 2, 3] = 1
     is_enabled: bool = True
@@ -132,14 +136,29 @@ class CatalogModel(BaseModel):
     # picker hides); visibility="HIDDEN" still SERVES when explicitly
     # routed — the pre-launch testing state.
     visibility: ModelVisibility = "GA"
-    # Standing replacement pointer: pre-fills the retirement CLI's
-    # replacement and is the hook for future runtime failover.
+    # Standing replacement pointer. A block given this model while it is
+    # switched off runs, and is billed for, the fallback instead, when the
+    # fallback is enabled and from the same provider; it also pre-fills the
+    # retirement CLI's replacement.
     fallback_model_slug: str | None = Field(default=None, pattern=_SLUG_PATTERN)
+    # The day (UTC) the provider stops serving a switched-off model. Until
+    # then a block given it runs the model itself; from that day on, the
+    # fallback. Without a date the fallback applies at once.
+    shutdown_at: date | None = None
     supports_tools: bool = False
     supports_json_output: bool = False
     supports_reasoning: bool = False
     supports_parallel_tool_calls: bool = False
     cost: CatalogModelCost | None = None
+
+    @model_validator(mode="after")
+    def _max_input_tokens_within_window(self) -> "CatalogModel":
+        if (
+            self.max_input_tokens is not None
+            and self.max_input_tokens > self.context_window
+        ):
+            raise ValueError("max_input_tokens must not exceed context_window")
+        return self
 
 
 class CatalogPayload(BaseModel):
