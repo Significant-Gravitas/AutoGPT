@@ -65,8 +65,8 @@ class AsyncRedisNotificationEventBus(AsyncRedisEventBus[NotificationEvent]):
         # the task survives until completion.
         _hold(asyncio.create_task(_safe_send_push(event.user_id, event.payload)))
         # The phone push runs beside it, so neither Web Push's debounce nor
-        # its failures hold it back.
-        if payload.get("type") == "copilot_completion":
+        # its failures hold it back. A turn the person stopped is not news.
+        if payload.get("type") == "copilot_completion" and not payload.get("cancelled"):
             _hold(
                 asyncio.create_task(
                     push_chat_finished(

@@ -1,5 +1,6 @@
 """Tests for the mobile push device registry."""
 
+import logging
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -171,6 +172,36 @@ async def test_registering_a_token_moves_it_to_the_new_account(devices):
         d.expo_push_token for d in await get_deliverable_mobile_push_devices(USER_B)
     ] == [TOKEN]
     assert devices.rows[TOKEN].authSessionId == SESSION_B
+
+
+@pytest.mark.asyncio
+async def test_a_token_that_moves_account_is_logged_without_the_token(devices, caplog):
+    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="backend.data.mobile_push_device"):
+        await register_mobile_push_device(
+            USER_B, SESSION_B, TOKEN, "ios", "0.3.0", True
+        )
+
+    (record,) = caplog.records
+    assert record.levelno == logging.INFO
+    line = record.getMessage()
+    assert USER_A in line and USER_B in line
+    assert devices.rows[TOKEN].id in line
+    assert "phone-1" not in line
+
+
+@pytest.mark.asyncio
+async def test_registering_again_on_the_same_account_logs_nothing(devices, caplog):
+    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+
+    with caplog.at_level(logging.INFO, logger="backend.data.mobile_push_device"):
+        await register_mobile_push_device(
+            USER_A, SESSION_A, TOKEN, "ios", "0.3.0", False
+        )
+
+    assert caplog.records == []
 
 
 @pytest.mark.asyncio

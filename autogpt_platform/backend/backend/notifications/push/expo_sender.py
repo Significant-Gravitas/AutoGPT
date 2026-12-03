@@ -34,8 +34,6 @@ HTTP_TIMEOUT_SECONDS = 10.0
 # Waits before the second and third attempt after a 429 or 5xx.
 RETRY_WAITS = (1, 4)
 DEVICE_NOT_REGISTERED = "DeviceNotRegistered"
-# Enough of a push token to tell phones apart in logs.
-_TOKEN_LOG_CHARS = 24
 
 
 async def send_to_user(user_id: str, message: PushMessage) -> int:
@@ -160,11 +158,11 @@ def _read_tickets(
         if ticket.get("status") == "ok" and ticket.get("id"):
             accepted[ticket["id"]] = token
         elif _error_of(ticket) == DEVICE_NOT_REGISTERED:
-            logger.info(f"Expo push token gone, removing: {token[:_TOKEN_LOG_CHARS]}")
+            logger.info(f"Expo push token gone, removing device {device.id}")
             dead_tokens.append(token)
         else:
             logger.warning(
-                f"Expo refused push to {token[:_TOKEN_LOG_CHARS]}: {_error_of(ticket)}"
+                f"Expo refused push to device {device.id}: {_error_of(ticket)}"
             )
 
 

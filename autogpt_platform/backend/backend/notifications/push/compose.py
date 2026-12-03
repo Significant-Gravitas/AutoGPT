@@ -22,6 +22,7 @@ _FENCED_CODE = re.compile(r"(```|~~~).*?(\1|\Z)", re.DOTALL)
 _IMAGE = re.compile(r"!\[[^\[\]]*\]\([^()]*\)")
 _LINK = re.compile(r"\[([^\[\]]*)\]\([^()]*\)")
 _TABLE_ROW = re.compile(r"^[ \t]*\|.*$", re.MULTILINE)
+_RULE = re.compile(r"^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$", re.MULTILINE)
 _LINE_MARKER = re.compile(
     r"^[ \t]*(?:#{1,6}[ \t]*|>[ \t]*|[-*+][ \t]+|\d+[.)][ \t]+)+", re.MULTILINE
 )
@@ -49,6 +50,7 @@ def plain_preview(markdown: str, limit: int = BODY_LIMIT) -> str:
     text = _IMAGE.sub(" ", text)
     text = _LINK.sub(r"\1", text)
     text = _TABLE_ROW.sub(" ", text)
+    text = _RULE.sub(" ", text)
     text = _LINE_MARKER.sub("", text)
     text = _INLINE_MARKUP.sub("", text)
     text = _WHITESPACE.sub(" ", text).strip()

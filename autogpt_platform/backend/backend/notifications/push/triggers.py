@@ -68,6 +68,10 @@ async def _load_reply_context(
     if page is None:
         return None
     session = page.session
+    # Subtasks, sub-sessions, the AutoPilot block and scheduled runs are opened
+    # by automations; a routine run that finishes must not ring the phone.
+    if session.metadata.origin == "automation":
+        return None
     sender_name = AUTOPILOT_NAME
     if session.expert_id:
         # Archived experts count as gone, the way Home treats them.

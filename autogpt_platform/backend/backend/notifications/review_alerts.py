@@ -83,14 +83,7 @@ async def sync_awaiting_review(
             count=len(waiting),
             since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
         )
-        # Read before raising, which overwrites the stored count. A resolved
-        # condition counts from 0, so raising it again rings the phone again.
-        existing = await alerts_db.get_alert_condition(user_id, cause_key)
-        previous_count = (
-            existing.data.get("count", 0)
-            if existing and existing.status in LIVE_STATUSES
-            else 0
-        )
+        previous_count = await _previous_count(user_id, cause_key)
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
@@ -107,3 +100,23 @@ async def sync_awaiting_review(
             f"Could not sync the awaiting-review alert for user {user_id} {scope}",
             exc_info=True,
         )
+
+
+async def _previous_count(user_id: str, cause_key: str) -> int:
+    """The count the live alert last held, read before raising overwrites it.
+
+    A resolved condition counts from 0, so raising it again rings the phone
+    again. A failed read also counts from 0: it may ring the phone once more,
+    but must not stop the email alert from being raised.
+    """
+    try:
+        existing = await alerts_db.get_alert_condition(user_id, cause_key)
+    except Exception:
+        logger.warning(
+            f"Could not read the awaiting-review alert {cause_key} for user {user_id}",
+            exc_info=True,
+        )
+        return 0
+    if existing and existing.status in LIVE_STATUSES:
+        return existing.data.get("count", 0)
+    return 0

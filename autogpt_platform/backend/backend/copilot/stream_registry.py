@@ -1334,6 +1334,7 @@ async def mark_session_completed(
                             event="session_completed",
                             session_id=session_id,
                             status=status,
+                            cancelled=error_message == CANCELLED_MESSAGE,
                         ),
                     )
                 )

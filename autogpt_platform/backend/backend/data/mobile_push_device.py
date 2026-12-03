@@ -1,5 +1,6 @@
 """CRUD operations for phones registered for mobile push (MobilePushDevice)."""
 
+import logging
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -9,6 +10,8 @@ from prisma.types import AuthSessionWhereInput
 from pydantic import BaseModel
 
 from backend.data.db import transaction
+
+logger = logging.getLogger(__name__)
 
 # Cap on phones per user, so one account cannot register unbounded tokens to
 # amplify outbound pushes. A person rarely has more than two or three.
@@ -114,7 +117,8 @@ async def _register(
             }
         )
         current = await devices.find_unique(where={"expoPushToken": expo_push_token})
-        is_new_for_user = current is None or current.userId != user_id
+        previous_owner = current.userId if current else None
+        is_new_for_user = previous_owner != user_id
         if (
             is_new_for_user
             and await devices.count(where={"userId": user_id}) >= MAX_DEVICES_PER_USER
@@ -143,7 +147,11 @@ async def _register(
                 },
             },
         )
-        return MobilePushDeviceDTO.from_db(row)
+    if previous_owner is not None and previous_owner != user_id:
+        logger.info(
+            f"Push device {row.id} moved from user {previous_owner} to user {user_id}"
+        )
+    return MobilePushDeviceDTO.from_db(row)
 
 
 async def get_deliverable_mobile_push_devices(

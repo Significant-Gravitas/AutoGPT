@@ -9,7 +9,12 @@ from prisma.enums import AlertCause, AlertConditionStatus
 from backend.api.features.experts.models import ExpertIdentity
 from backend.api.model import CopilotCompletionPayload, NotificationPayload
 from backend.copilot.db import PaginatedMessages
-from backend.copilot.model import ChatMessage, ChatSessionInfo, PendingQuestion
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSessionInfo,
+    ChatSessionOrigin,
+    PendingQuestion,
+)
 from backend.data import notification_bus
 from backend.data.alerts import AlertConditionDTO
 from backend.data.notification_bus import (
@@ -167,6 +172,7 @@ def _chat(
     expert_id: str | None = None,
     question: str | None = None,
     messages: list[ChatMessage] | None = None,
+    origin: ChatSessionOrigin | None = "interactive",
 ) -> PaginatedMessages:
     session = ChatSessionInfo(
         session_id=SESSION,
@@ -176,6 +182,7 @@ def _chat(
         updated_at=NOW,
         expert_id=expert_id,
     )
+    session.metadata.origin = origin
     if question:
         session.metadata.pending_question = PendingQuestion(text=question, asked_at=NOW)
     return PaginatedMessages(
@@ -202,7 +209,7 @@ def chat(mocker):
 
 
 def _finished(
-    status: Literal["completed", "failed"] = "completed"
+    status: Literal["completed", "failed"] = "completed", *, cancelled: bool = False
 ) -> NotificationEvent:
     return NotificationEvent(
         user_id=USER,
@@ -211,6 +218,7 @@ def _finished(
             event="session_completed",
             session_id=SESSION,
             status=status,
+            cancelled=cancelled,
         ),
     )
 
@@ -341,6 +349,64 @@ async def test_a_failing_web_push_does_not_stop_the_phone_push(chat, sent, web_p
     web_push.side_effect = RuntimeError("Web Push down")
     chat.chats.get_chat_messages_paginated.return_value = _chat(
         messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished("failed"))
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.body == "Something went wrong. Open the chat to try again."
+
+
+@pytest.mark.asyncio
+async def test_a_session_an_automation_opened_sends_nothing(chat, sent, web_push):
+    """Subtasks, sub-sessions, the AutoPilot block and scheduled runs finish
+    like any chat, but a routine run must not ring the phone."""
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        origin="automation",
+        messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    assert sent == []
+    web_push.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", ["interactive", None], ids=["own", "legacy"])
+async def test_a_persons_own_chat_still_sends(chat, sent, web_push, origin):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        origin=origin,
+        messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.body == "Done."
+
+
+@pytest.mark.asyncio
+async def test_a_turn_the_person_stopped_sends_nothing(chat, sent, web_push):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        messages=[ChatMessage(role="assistant", content="Half a reply", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished("failed", cancelled=True))
+    await _settle()
+
+    assert sent == []
+    chat.chats.get_chat_messages_paginated.assert_not_awaited()
+    web_push.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_failed_sends_the_failure_sentence(chat, sent, web_push):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        messages=[ChatMessage(role="assistant", content="Half a reply", sequence=1)],
     )
 
     await AsyncRedisNotificationEventBus().publish(_finished("failed"))

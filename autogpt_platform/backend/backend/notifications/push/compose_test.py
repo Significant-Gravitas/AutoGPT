@@ -47,6 +47,7 @@ def _cause() -> AwaitingReviewCause:
         ("```py\nprint(1)\n```", ""),
         ("![chart](https://x.co/c.png) Sales `rose` _fast_.", "Sales rose fast."),
         ("> Quoted\n1. first\n2. second", "Quoted first second"),
+        ("Done.\n\n---\n\nNext steps\n***\n_ _ _\nEnd", "Done. Next steps End"),
     ],
 )
 def test_plain_preview(markdown, expected):
@@ -64,16 +65,16 @@ def test_plain_preview_keeps_short_text_whole():
     assert plain_preview("Short and sweet.", limit=16) == "Short and sweet."
 
 
-# Each of these took over a second before the patterns stopped backtracking.
+# Text that makes a backtracking pattern take seconds; the first three once did.
 @pytest.mark.parametrize(
     "markdown",
-    ["[" * 20000, "![" * 10000, "\n" * 20000 + "x"],
-    ids=["brackets", "image-brackets", "blank-lines"],
+    ["[" * 20000, "![" * 10000, "\n" * 20000 + "x", "- " * 10000 + "x"],
+    ids=["brackets", "image-brackets", "blank-lines", "rule-dashes"],
 )
 def test_plain_preview_stays_fast_on_hostile_text(markdown):
-    started = time.perf_counter()
+    started = time.thread_time()
     plain_preview(markdown)
-    assert time.perf_counter() - started < 0.5
+    assert time.thread_time() - started < 0.5
 
 
 def test_plain_preview_of_a_long_reply_matches_its_start():

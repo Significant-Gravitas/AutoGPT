@@ -3,7 +3,11 @@ from typing import Annotated, Literal
 import pydantic
 
 ExpoPushToken = Annotated[
-    str, pydantic.Field(pattern=r"^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,200}\]$")
+    str,
+    pydantic.Field(
+        max_length=256,
+        pattern=r"^Expo(nent)?PushToken\[[A-Za-z0-9_-]{10,200}\]$",
+    ),
 ]
 
 

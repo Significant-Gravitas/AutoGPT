@@ -32846,6 +32846,7 @@
         "properties": {
           "expo_push_token": {
             "type": "string",
+            "maxLength": 256,
             "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
             "title": "Expo Push Token"
           }
@@ -32858,6 +32859,7 @@
         "properties": {
           "expo_push_token": {
             "type": "string",
+            "maxLength": 256,
             "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
             "title": "Expo Push Token"
           },

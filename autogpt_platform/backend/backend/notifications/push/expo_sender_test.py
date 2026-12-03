@@ -1,6 +1,7 @@
 """Tests for mobile push delivery through Expo and the receipt check."""
 
 import json
+import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from unittest.mock import AsyncMock, MagicMock, call
@@ -166,6 +167,31 @@ async def test_time_sensitive_and_grouping_fields_reach_expo(
     assert sent["collapseId"] == "cause-1"
     assert sent["badge"] == 3
     assert sent["interruptionLevel"] == "time-sensitive"
+
+
+async def test_ticket_logs_name_the_device_not_its_token(
+    access_token, db, redis, expo, caplog
+):
+    db.get_deliverable_mobile_push_devices.return_value = [_device(0), _device(1)]
+    expo(
+        lambda _: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"status": "error", "details": {"error": "DeviceNotRegistered"}},
+                    {"status": "error", "details": {"error": "MessageRateExceeded"}},
+                ]
+            },
+        )
+    )
+
+    with caplog.at_level(logging.INFO, logger=expo_sender.__name__):
+        await expo_sender.send_to_user(USER_ID, _message())
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert any("device-0" in line for line in lines)
+    assert any("device-1" in line for line in lines)
+    assert not any("ExponentPushToken" in line for line in lines)
 
 
 async def test_a_dead_token_in_the_ticket_is_removed(access_token, db, redis, expo):
