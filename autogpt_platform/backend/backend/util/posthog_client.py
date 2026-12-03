@@ -292,6 +292,13 @@ def capture_anonymous(
         )
 
 
+def flush(timeout: float) -> None:
+    """Send what the shared client holds, waiting at most *timeout* seconds, for a
+    process that ends without running its ``atexit`` hooks."""
+    if _client is not None:
+        _client.flush(timeout_seconds=timeout)
+
+
 def _shutdown() -> None:
     if _client is not None:
         _client.flush()

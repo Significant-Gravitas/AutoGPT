@@ -169,9 +169,13 @@ def _run(conn: socket.socket, budget: float) -> NoReturn:  # pragma: no cover
     except BaseException:
         pass  # Cancelled at its deadline, or the server stopped waiting.
     finally:
-        sentry_sdk.flush(timeout=2)
-        # Exiting closes the socket, which tells the server this process is gone.
-        os._exit(0)
+        try:
+            # os._exit skips atexit, where both clients send what they still hold.
+            sentry_sdk.flush(timeout=2)
+            posthog_client.flush(timeout=2)
+        finally:
+            # Exiting closes the socket, which tells the server this process is gone.
+            os._exit(0)
 
 
 # Runs in a forked process, which coverage doesn't measure.

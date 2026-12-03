@@ -4,15 +4,19 @@ running at its deadline and kills it if it outlasts the cancel."""
 import asyncio
 import errno
 import gc
+import gzip
 import json
 import os
 import signal
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Awaitable
 
 import pytest
+from posthog import Posthog
 
 from backend.blocks._base import Block
 from backend.data.execution import ExecutionContext
@@ -28,8 +32,10 @@ from backend.executor.direct_block_execution import (
 )
 from backend.util import posthog_client
 from backend.util.exceptions import BlockExecutionError, BlockUnknownError
+from backend.util.posthog_events import PostHogEvent
 
 _POSTHOG_SESSION = "01890c1e-7a3b-7c4d-8e5f-0123456789ab"
+_EVENT = next(iter(PostHogEvent))
 
 
 class _Block:
@@ -126,6 +132,14 @@ class _ListsItems(_Block):
         yield "items", [{"n": n, "v": "value"} for n in range(input_data["items"])]
 
 
+class _CapturesAnEvent(_Block):
+    id = name = "captures-an-event"
+
+    async def execute(self, input_data, **kwargs):
+        posthog_client.capture("user-a", _EVENT)
+        yield "captured", True
+
+
 class _ReportsItsAttribution(_Block):
     id = name = "reports-its-attribution"
 
@@ -154,6 +168,7 @@ _BLOCKS = {
         _ReportsItsOOMScore,
         _ReportsItsAttribution,
         _ListsItems,
+        _CapturesAnEvent,
     )
 }
 
@@ -179,6 +194,28 @@ def run_parent_with_late_alarms(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def run_parent_with_room_for_large_answers(monkeypatch: pytest.MonkeyPatch):
     yield from _run_parent(monkeypatch, 512 * 2**20, 32 * 2**20)
+
+
+@pytest.fixture
+def run_parent_with_posthog(monkeypatch: pytest.MonkeyPatch):
+    """A run parent whose runs send PostHog events to a server of the test's own,
+    and the request bodies that server receives."""
+    received: list[bytes] = []
+    server = HTTPServer(("127.0.0.1", 0), _recorder(received))
+    host = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(posthog_client, "_client", None)
+    monkeypatch.setattr(posthog_client, "_initialized", False)
+    monkeypatch.setattr(
+        posthog_client, "new_posthog_client", lambda: Posthog("phc_test", host=host)
+    )
+    runs = _run_parent(monkeypatch)
+    next(runs)
+    # Served from a thread started after the fork, which the run parent must not copy.
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield received
+    server.shutdown()
+    server.server_close()
+    next(runs, None)
 
 
 @pytest.fixture
@@ -283,6 +320,15 @@ async def test_a_large_answer_reaches_the_caller_without_stalling_its_loop(
     decoding = time.monotonic() - started
 
     assert min(stalls) < decoding / 2
+
+
+@pytest.mark.asyncio
+async def test_a_run_sends_the_posthog_events_it_captured_before_it_exits(
+    run_parent_with_posthog,
+):
+    await run_block_in_child(_CapturesAnEvent(), {})
+
+    assert any(_EVENT.value.encode() in body for body in run_parent_with_posthog)
 
 
 @pytest.mark.asyncio
@@ -500,6 +546,24 @@ async def _longest_stall_during(work: Awaitable[bytes]) -> tuple[bytes, float]:
         await asyncio.gather(beating, return_exceptions=True)
     # A stall that ends the work ends before the beat can measure it.
     return result, max(longest, time.monotonic() - last)
+
+
+def _recorder(received: list[bytes]) -> type[BaseHTTPRequestHandler]:
+    class _Records(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            received.append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    return _Records
 
 
 def _running(pid: int) -> bool:
