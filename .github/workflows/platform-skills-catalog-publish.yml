@@ -7,9 +7,9 @@ name: AutoGPT Platform - Publish Skills Catalog
 # catalog is a no-op.
 #
 # The catalog and the code are separate inputs. Production publishes dev's
-# catalog with the code of its release, so content ships without a release and
-# a release cut from an older dev never rolls it back. A catalog that needs
-# code an environment doesn't run yet fails the publisher's checks and changes
+# catalog with the code it runs, so content ships without a release and a
+# release cut from an older dev never rolls it back. A catalog that needs code
+# an environment doesn't run yet fails the publisher's checks and changes
 # nothing; that environment's next deploy publishes it.
 on:
   workflow_call:
@@ -23,7 +23,10 @@ on:
         required: true
         type: string
       catalog_ref:
-        description: Commit whose autogpt_platform/catalog is published
+        description: >-
+          Ref whose autogpt_platform/catalog is published. A branch is read
+          when the job starts, under the publish lock, so a run that starts
+          late still publishes the newest catalog.
         required: true
         type: string
 

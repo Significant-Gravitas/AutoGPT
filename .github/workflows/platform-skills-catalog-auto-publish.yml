@@ -2,7 +2,7 @@ name: AutoGPT Platform - Auto-publish Skills Catalog
 
 # A catalog change merged to dev goes live in dev and production within
 # minutes, without a deploy or a release. Each environment publishes it with
-# the code it runs: dev with dev, production with its latest platform release.
+# the code it runs: dev with dev, production with the commit it last deployed.
 on:
   push:
     branches: [dev]
@@ -17,34 +17,72 @@ permissions:
 cache-mode: none
 
 jobs:
+  # A push that also changes code outside the catalog starts the dev deploy,
+  # which publishes after its migrations. Publishing here as well could run
+  # ahead of them.
+  dev-deploy:
+    name: Check whether this push deploys dev
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    outputs:
+      deploys: ${{ steps.check.outputs.deploys }}
+    steps:
+      - name: Look for changes outside the catalog
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          DEPLOYS=false
+          # The first 300 files, as the deploy's path filter reads them. If
+          # the comparison fails, dev is published here.
+          if [[ "$EVENT" == push ]] &&
+            gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename' |
+            grep '^autogpt_platform/' | grep -qv '^autogpt_platform/catalog/'; then
+            DEPLOYS=true
+          fi
+          echo "deploys=$DEPLOYS" >> "$GITHUB_OUTPUT"
+
   resolve:
     name: Find the code production runs
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     outputs:
-      production_sha: ${{ steps.release.outputs.sha }}
+      production_sha: ${{ steps.deploy.outputs.sha }}
     steps:
-      - name: Find the latest platform release
-        id: release
+      # The newest production deploy that started a rollout, whatever it
+      # deployed: a release, a prerelease or a ref run by hand.
+      - name: Find the last production rollout
+        id: deploy
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 50 --json tagName \
-            --jq '[.[] | select(.tagName | startswith("autogpt-platform-"))][0].tagName // ""')
-          [[ -n "$TAG" ]] || { echo "::error::No autogpt-platform-* release found" >&2; exit 1; }
-          SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$(jq -rn --arg t "$TAG" '$t | @uri')" --jq .sha)
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not resolve $TAG to a commit" >&2; exit 1; }
-          echo "Production runs $TAG ($SHA)"
+          SHA=""
+          for RUN in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-autogpt-deploy-prod.yml/runs?per_page=30" \
+            --jq '.workflow_runs[] | "\(.id):\(.head_sha)"'); do
+            ROLLED_OUT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${RUN%%:*}/jobs" \
+              --jq '[.jobs[] | select(.name == "trigger" and .conclusion == "success")] | length')
+            if [[ "$ROLLED_OUT" == 1 ]]; then
+              SHA=${RUN#*:}
+              break
+            fi
+          done
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No production rollout in the last 30 deploy runs" >&2; exit 1; }
+          echo "Production runs $SHA"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
   publish-dev:
     name: Publish to dev
-    if: github.ref == 'refs/heads/dev'
+    needs: dev-deploy
+    if: needs.dev-deploy.outputs.deploys == 'false'
     uses: $/.github/workflows/platform-skills-catalog-publish.yml
     with:
       environment: develop
       code_ref: ${{ github.sha }}
-      catalog_ref: ${{ github.sha }}
+      catalog_ref: dev
 
   publish-production:
     name: Publish to production
@@ -53,4 +91,4 @@ jobs:
     with:
       environment: production
       code_ref: ${{ needs.resolve.outputs.production_sha }}
-      catalog_ref: ${{ github.sha }}
+      catalog_ref: dev

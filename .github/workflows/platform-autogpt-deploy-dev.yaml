@@ -87,10 +87,13 @@ jobs:
           DATABASE_URL: ${{ secrets.BACKEND_DATABASE_URL }}
           DIRECT_URL: ${{ secrets.BACKEND_DATABASE_URL }}
 
-  # The catalog at the deployed commit, so a preview taking over Dev brings
-  # its own. After the migrations and never in the deploy's way: ``trigger``
-  # waits on ``migrate`` only, so a catalog that cannot be published fails
-  # this job visibly while the backend keeps serving the previous catalog.
+  # A push publishes dev's newest catalog, read under the publish lock, so a
+  # deploy that finishes late can't republish an older one. A dispatch
+  # publishes the catalog at the deployed commit, so a preview taking over Dev
+  # brings its own. After the migrations and never in the deploy's way:
+  # ``trigger`` waits on ``migrate`` only, so a catalog that cannot be
+  # published fails this job visibly while the backend keeps serving the
+  # previous catalog.
   publish-skills:
     needs: migrate
     name: Publish skills catalog
@@ -98,7 +101,7 @@ jobs:
     with:
       environment: develop
       code_ref: ${{ needs.migrate.outputs.sha }}
-      catalog_ref: ${{ needs.migrate.outputs.sha }}
+      catalog_ref: ${{ github.event_name == 'push' && 'dev' || needs.migrate.outputs.sha }}
 
   trigger:
     needs: migrate
