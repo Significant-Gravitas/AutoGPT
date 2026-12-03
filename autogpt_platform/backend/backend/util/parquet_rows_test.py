@@ -119,6 +119,26 @@ def test_the_child_refuses_rows_over_its_json_limit(monkeypatch: pytest.MonkeyPa
     assert stdout.getvalue() == b""
 
 
+def test_the_child_exits_without_interpreter_teardown():
+    # Teardown can hang in pyarrow's thread pool, so the child must be gone before atexit runs.
+    probe = (
+        "import atexit, runpy, sys;"
+        "atexit.register(sys.stderr.write, 'teardown ran');"
+        "runpy.run_module('backend.util.parquet_rows', run_name='__main__')"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe],
+        input=_parquet(pd.DataFrame({"a": [1, 2]})),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert done.returncode == parquet_rows._EXIT_OK
+    assert json.loads(done.stdout) == {"columns": ["a"], "data": [[1], [2]]}
+    assert b"teardown ran" not in done.stderr
+
+
 def _child_in_process(
     monkeypatch: pytest.MonkeyPatch, content: bytes
 ) -> tuple[list[int], io.BytesIO]:

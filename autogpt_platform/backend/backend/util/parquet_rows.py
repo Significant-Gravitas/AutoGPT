@@ -153,4 +153,9 @@ def _data_in_use() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(_child_main())
+    code = _child_main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Skip teardown: pyarrow's thread pool can wait forever at exit on a worker
+    # that needs the GIL to release the read's buffer.
+    os._exit(code)
