@@ -30,7 +30,7 @@ SERVICE_FIELD = "service"
 SERVICE = "autogpt-platform"
 
 SandboxSource = Literal["copilot", "block"]
-SandboxUse = Literal["shell", "desktop", "code", "claude_code"]
+SandboxUse = Literal["shell", "desktop", "code", "claude_code", "atomcode"]
 MountState = Literal["attached", "none"]
 
 
