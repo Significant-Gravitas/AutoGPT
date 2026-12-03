@@ -6446,7 +6446,7 @@
     },
     {
       "key": "coding-expert",
-      "sha256": "00720fdaef3d988aa36195d31c86115c4bc59f3736c386cd58096ec2d040cfe7",
+      "sha256": "c66c9c768fd4ed88053fc3ec6540b74a73fa3a8eb0d63f78e1115ff949b1fa77",
       "skills": [
         "coding-getting-started",
         "ship-feature-from-spec",
@@ -6934,7 +6934,7 @@
     },
     {
       "key": "text-to-cad-expert",
-      "sha256": "17e6a5734b1cd6f2a52ad09b0288f4642456ba788cb3ef37de104850be74580a",
+      "sha256": "0c8005055b0c77f87517ed71baef587c23bfdfb709cb41f9b25df4f971766d05",
       "skills": [
         "cad-getting-started",
         "model-a-part-from-text",
