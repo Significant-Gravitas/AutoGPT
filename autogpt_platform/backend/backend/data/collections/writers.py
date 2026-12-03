@@ -1,7 +1,13 @@
 """Writers named the way the owner knows them: a workflow by its name, an
 expert by theirs, and the library entry a run opens under."""
 
-from prisma.models import AgentGraph, AgentGraphExecution, Expert, LibraryAgent
+from prisma.models import (
+    AgentGraph,
+    AgentGraphExecution,
+    CollectionRule,
+    Expert,
+    LibraryAgent,
+)
 
 from .model import OTTO, OWNER, CollectionRowRecord, Writer
 
@@ -41,18 +47,29 @@ async def library_entries(user_id: str, runs: list[str]) -> dict[str, str]:
 async def writer_names(user_id: str, writers: list[Writer]) -> dict[Writer, str]:
     named: dict[Writer, str] = {OWNER: "You", OTTO: "Otto"}
     experts = [w.removeprefix("expert:") for w in writers if w.startswith("expert:")]
+    rules = [w.removeprefix("rule:") for w in writers if w.startswith("rule:")]
     graphs = [w.removeprefix("workflow:") for w in writers if w.startswith("workflow:")]
     if experts:
         for expert in await Expert.prisma().find_many(
             where={"id": {"in": experts}, "ownerUserId": user_id}
         ):
             named[f"expert:{expert.id}"] = expert.name
+    if rules:
+        for rule in await CollectionRule.prisma().find_many(
+            where={"id": {"in": rules}, "userId": user_id}
+        ):
+            named[f"rule:{rule.id}"] = f"The rule \u201c{rule.name}\u201d"
     if graphs:
         for graph in await AgentGraph.prisma().find_many(
             where={"id": {"in": graphs}}, order={"version": "desc"}, distinct=["id"]
         ):
             named[f"workflow:{graph.id}"] = graph.name or "A workflow"
-    return {
-        w: named.get(w) or ("Your expert" if w.startswith("expert:") else "A workflow")
-        for w in writers
-    }
+    return {w: named.get(w) or _unnamed(w) for w in writers}
+
+
+def _unnamed(writer: Writer) -> str:
+    if writer.startswith("expert:"):
+        return "Your expert"
+    if writer.startswith("rule:"):
+        return "A rule"
+    return "A workflow"

@@ -61,10 +61,15 @@ export function changeSource(change: RowChange) {
 }
 
 /** One line per field a change touched, or one line for the whole row. */
-export function changeLines(change: RowChange, columns: TableColumn[]) {
-  const who = writerLabel(change.writer);
+export function changeLines(
+  change: RowChange,
+  columns: TableColumn[],
+  who = writerLabel(change.writer),
+) {
   if (change.kind === "deleted") return [`${who} deleted ${change.row_title}`];
   if (change.kind === "created") return [`${who} added ${change.row_title}`];
+  if (change.kind === "restored")
+    return [`${who} restored ${change.row_title}`];
   if (change.ran)
     return [
       `The rule \u201c${change.ran.rule}\u201d ran ${change.ran.workflow}`,
@@ -84,6 +89,10 @@ export function changeLines(change: RowChange, columns: TableColumn[]) {
     if (change.kind === "link_cleared") {
       return `${field} no longer links to ${was}, which was deleted`;
     }
+    if (change.kind === "relinked") {
+      return `${field} links to ${now} again, which was restored`;
+    }
+    if (change.kind === "put_back") return `${who} put ${field} back to ${now}`;
     return `${who} changed ${field} from ${was} to ${now}`;
   });
 }

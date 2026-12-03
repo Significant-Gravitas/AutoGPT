@@ -7,6 +7,7 @@ import type { RelatedRows } from "@/app/api/__generated__/models/relatedRows";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useRowWrites } from "../CollectionTable/useRowWrites";
+import { useTakeBack } from "../TakeBack/useTakeBack";
 import { columnsOf } from "./helpers";
 
 interface Args {
@@ -24,6 +25,7 @@ export function useRowView({ collectionID, rowID, onOpenRow }: Args) {
     query: { retry: false, select: okData },
   });
   const writes = useRowWrites(collectionID);
+  const takeBack = useTakeBack(collectionID);
   const add = useAddCollectionRow();
   const info = collection.data?.collection;
   const columns = info ? columnsOf(info.fields) : [];
@@ -52,6 +54,7 @@ export function useRowView({ collectionID, rowID, onOpenRow }: Args) {
     isLoading: collection.isLoading || detail.isLoading,
     isMissing: collection.isError || detail.isError,
     writes,
+    takeBack,
     addRelated,
     isAdding: add.isPending,
   };

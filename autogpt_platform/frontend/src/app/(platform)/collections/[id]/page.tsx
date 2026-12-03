@@ -12,7 +12,9 @@ import { getExportCollectionUrl } from "@/app/api/__generated__/endpoints/collec
 import { CollectionTable } from "../components/CollectionTable/CollectionTable";
 import { RecomputingNote } from "../components/RecomputingNote";
 import { columnsOf } from "../components/RowView/helpers";
+import { DeletedRowsPanel } from "./components/DeletedRowsPanel/DeletedRowsPanel";
 import { FieldsPanel } from "./components/FieldsPanel/FieldsPanel";
+import { HistoryPanel } from "./components/HistoryPanel/HistoryPanel";
 import { RulesPanel } from "./components/RulesPanel/RulesPanel";
 import { COLLECTIONS_LIST_HREF, useCollectionView } from "./useCollectionView";
 
@@ -97,8 +99,16 @@ function CollectionView() {
         waiting={view.waiting}
         readOnly={false}
       />
+      <DeletedRowsPanel
+        collectionID={collection.id}
+        kept={collection.deleted_rows ?? 0}
+      />
       <FieldsPanel collectionID={collection.id} fields={collection.fields} />
       <RulesPanel collectionID={collection.id} />
+      <HistoryPanel
+        collectionID={collection.id}
+        columns={columnsOf(collection.fields)}
+      />
       <Dialog
         controlled={{
           isOpen: view.confirmingDelete,

@@ -2403,6 +2403,15 @@ def run_collection_rules():
     run_async(start_rule_runs())
 
 
+def purge_collection_trash():
+    """Delete for good the collection rows deleted more than 30 days ago."""
+
+    async def _purge():
+        return await get_database_manager_async_client().purge_collection_trash()
+
+    run_async(_purge())
+
+
 def cleanup_auth_ip_events():
     """Delete sign-up and sign-in IP records past their retention."""
 
@@ -3419,6 +3428,17 @@ class Scheduler(AppService):
                 id="run_collection_rules",
                 trigger="interval",
                 seconds=RULE_DISPATCH_SECONDS,
+                replace_existing=True,
+                max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # COLLECTION TRASH — deleted rows past their 30 days, hourly.
+            system_jobs.add_job(
+                purge_collection_trash,
+                id="purge_collection_trash",
+                trigger="interval",
+                hours=1,
                 replace_existing=True,
                 max_instances=1,
                 jobstore=Jobstores.EXECUTION.value,

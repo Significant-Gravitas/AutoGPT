@@ -33,6 +33,8 @@ MAX_NOTES_PER_ROW = 200
 # is at most the old and new of one row.
 MAX_CHANGES_PER_ROW = 100
 # The record a deleted row leaves on its collection lasts this long.
+# A deleted row is kept this long, with the rows that went with it, and so is the
+# record of its deletion.
 DELETED_RECORD_DAYS = 30
 
 Option = Annotated[str, Field(min_length=1, max_length=100)]
@@ -140,6 +142,8 @@ class CollectionInfo(BaseModel):
     title_field: str | None = None
     revision: int
     row_count: int = 0
+    # Deleted rows still kept, which count toward the limit.
+    deleted_rows: int = 0
     updated_at: datetime
     # A changed formula is being worked out again for every row.
     recomputing: bool = False
@@ -192,6 +196,10 @@ ChangeKind = Literal[
     "link_cleared",
     "deleted",
     "rule_ran",
+    "restored",
+    # A link a delete cleared, back on a restore.
+    "relinked",
+    "put_back",
 ]
 
 
@@ -206,6 +214,9 @@ class FieldChange(BaseModel):
     # The values as the row stores them, where old and new show them otherwise
     # (a link's titles for its row ids, a file's names for its references).
     stored: StoredChange | None = None
+
+    def stored_or_shown(self) -> StoredChange:
+        return self.stored or StoredChange(old=self.old, new=self.new)
 
 
 class RuleRan(BaseModel):
@@ -229,6 +240,12 @@ class RowChange(BaseModel):
     run_id: str | None = None
     session_id: str | None = None
     library_agent_id: str | None = None
+    # Fields whose cell still holds what this change wrote, so it can be put back.
+    can_put_back: list[str] = Field(default_factory=list)
+    # A deletion whose row is still kept, so it can be restored.
+    restorable: bool = False
+    # The row is no longer in the collection: deleted, kept or not.
+    row_gone: bool = False
 
 
 class RowNote(BaseModel):

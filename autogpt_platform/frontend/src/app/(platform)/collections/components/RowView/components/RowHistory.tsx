@@ -1,4 +1,5 @@
 import type { RowChange } from "@/app/api/__generated__/models/rowChange";
+import { Button } from "@/components/atoms/Button/Button";
 import { Link } from "@/components/atoms/Link/Link";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Text } from "@/components/atoms/Text/Text";
@@ -8,9 +9,11 @@ import { changeLines, changeSource } from "../helpers";
 interface Props {
   changes: RowChange[];
   columns: TableColumn[];
+  /** Absent where the row is only shown, not edited. */
+  onPutBack?(changeID: string): void;
 }
 
-export function RowHistory({ changes, columns }: Props) {
+export function RowHistory({ changes, columns, onPutBack }: Props) {
   return (
     <section aria-label="History" className="flex flex-col gap-2">
       <Text variant="body" weight="medium">
@@ -28,7 +31,18 @@ export function RowHistory({ changes, columns }: Props) {
               <Text variant="small" tone="secondary">
                 <RelativeTime date={change.at} />
               </Text>
-              <SourceLink change={change} />
+              <div className="flex flex-wrap items-center gap-3">
+                <SourceLink change={change} />
+                {onPutBack && change.can_put_back?.length ? (
+                  <Button
+                    size="inline"
+                    variant="link"
+                    onClick={() => onPutBack(change.id)}
+                  >
+                    Put it back
+                  </Button>
+                ) : null}
+              </div>
             </li>
           ))}
         </ol>

@@ -111,7 +111,7 @@ async def test_every_change_a_run_makes_names_the_run(
     await db.delete_rows(user_id, "Deals", keys=["Annual plan"], writer=writer, run=run)
 
     (deleted,) = await CollectionRowChange.prisma().find_many(
-        where={"collectionId": deals}
+        where={"collectionId": deals, "kind": "deleted"}
     )
     assert [(c.kind, c.run_id, c.library_agent_id) for c in history] == [
         ("changed", run, workflow.library_agent_id),

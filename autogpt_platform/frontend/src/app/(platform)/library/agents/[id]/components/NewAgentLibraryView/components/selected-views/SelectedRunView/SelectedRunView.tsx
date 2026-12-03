@@ -13,6 +13,7 @@ import {
   ScrollableTabsList,
   ScrollableTabsTrigger,
 } from "@/components/molecules/ScrollableTabs/ScrollableTabs";
+import { RunCollectionRows } from "@/app/(platform)/collections/components/RunCollectionRows/RunCollectionRows";
 import { PendingReviewsList } from "@/components/organisms/PendingReviewsList/PendingReviewsList";
 import { usePendingReviewsForExecution } from "@/hooks/usePendingReviews";
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
@@ -119,6 +120,7 @@ export function SelectedRunView({
               )}
 
             {run ? <RunFailures run={run} /> : null}
+            {run ? <RunCollectionRows runID={runId} /> : null}
 
             <ScrollableTabs
               defaultValue={withReviews ? "reviews" : "output"}

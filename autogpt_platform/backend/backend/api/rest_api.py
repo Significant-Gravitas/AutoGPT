@@ -43,6 +43,7 @@ import backend.api.features.chat.feedback as chat_feedback
 import backend.api.features.chat.routes as chat_routes
 import backend.api.features.chat.share as chat_share
 import backend.api.features.chat.speech as chat_speech
+import backend.api.features.collections.history_routes as collection_history_routes
 import backend.api.features.collections.routes as collections_routes
 import backend.api.features.collections.rule_routes as collection_rule_routes
 import backend.api.features.desktop_preview
@@ -554,6 +555,7 @@ app.include_router(home_routes.router, prefix="/api")
 app.include_router(pages_routes.router, prefix="/api")
 app.include_router(collections_routes.router, prefix="/api")
 app.include_router(collection_rule_routes.router, prefix="/api")
+app.include_router(collection_history_routes.router, prefix="/api")
 app.include_router(feature_flags_routes.router, prefix="/api")
 app.include_router(platform_config_routes.router, prefix="/api")
 app.include_router(anthropic_relay_routes.router, prefix="/api")
