@@ -223,6 +223,15 @@ class TestMsgTokens:
 class TestEstimateTokenCount:
     """Test the estimate_token_count function with conversations containing tool calls."""
 
+    def test_text_that_spells_a_special_token_is_counted(self):
+        """tiktoken raises on special-token text by default; users and tool
+        output can write it, so it counts as plain text."""
+        plain = [{"role": "user", "content": "say please"}]
+        spelled = [{"role": "user", "content": "say <|endoftext|> please"}]
+
+        assert estimate_token_count(spelled) > estimate_token_count(plain)
+        assert estimate_token_count_str("<|endoftext|>") > 1
+
     def test_conversation_with_tool_calls(self):
         """Test token counting for a complete conversation with tool calls."""
         conversation = [
@@ -412,6 +421,11 @@ class TestTruncateMiddleTokens:
         result = _truncate_middle_tokens(short_text, enc, max_tok=100)
 
         assert result == short_text
+
+    def test_truncates_text_that_spells_a_special_token(self, enc):
+        result = _truncate_middle_tokens("<|endoftext|> " * 200, enc, max_tok=20)
+
+        assert "…" in result
 
 
 class TestEnsureToolPairsIntact:
@@ -929,6 +943,34 @@ class TestCompressContext:
         # Should have an error since we can't get below 100 tokens
         assert result.error is not None
         assert result.was_compacted is True
+
+    @pytest.mark.asyncio
+    async def test_trim_to_fit_keeps_cutting_until_the_prompt_fits(self, monkeypatch):
+        """When a cut lands short of what was asked, the trim cuts again
+        instead of leaving the rest to the cap loop, which halves the prompt.
+        Each cut here takes only half the tokens asked for."""
+        from backend.util import prompt as prompt_module
+
+        real_shorten = prompt_module._shorten_message_by
+
+        def half_shorten(msg: dict, enc, tokens: int) -> bool:
+            return real_shorten(msg, enc, tokens // 2)
+
+        monkeypatch.setattr(prompt_module, "_shorten_message_by", half_shorten)
+        messages = [{"role": "user", "content": "word" + " word" * 1_999}]
+
+        result = await compress_context(
+            messages,
+            target_tokens=1_000,
+            model="gpt-4o",
+            client=None,
+            reserve=0,
+            start_cap=1_000,
+            trim_to_fit=True,
+        )
+
+        assert result.error is None
+        assert 990 <= result.token_count <= 1_000
 
     @pytest.mark.asyncio
     async def test_empty_messages(self):

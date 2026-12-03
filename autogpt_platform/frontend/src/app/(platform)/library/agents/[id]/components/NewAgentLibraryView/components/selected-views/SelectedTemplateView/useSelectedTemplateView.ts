@@ -9,6 +9,7 @@ import {
   usePostV2ExecuteAPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -16,19 +17,34 @@ import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  readFormValues,
+  withCalendarDates,
+} from "../../modals/RunAgentInputs/helpers";
+import {
   mergePresetInputs,
   splitPresetInputs,
 } from "../SelectedTriggerView/helpers";
 
+type TriggerConfigSchema = NonNullable<
+  LibraryAgent["trigger_setup_info"]
+>["config_schema"];
+
 type Args = {
   templateId: string;
   graphId: string;
+  // The schemas the form shows, so a stored date is read as the day it shows.
+  inputSchema?: LibraryAgent["input_schema"];
+  triggerConfigSchema?: TriggerConfigSchema;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
 };
 
 export function useSelectedTemplateView({
   templateId,
   graphId,
+  inputSchema,
+  triggerConfigSchema,
   onRunCreated,
 }: Args) {
   const { toast } = useToast();
@@ -43,10 +59,12 @@ export function useSelectedTemplateView({
 
   const [name, setName] = useState<string>("");
   const [description, setDescription] = useState<string>("");
-  const [inputs, setInputs] = useState<Record<string, any>>({});
+  const [inputs, setInputs] = useState<Record<string, unknown>>({});
   // A detached triggered preset is filed here, so its inputs can carry the
   // trigger node's mask; keep the key so saving re-nests under the same one.
-  const [triggerConfig, setTriggerConfig] = useState<Record<string, any>>({});
+  const [triggerConfig, setTriggerConfig] = useState<Record<string, unknown>>(
+    {},
+  );
   const [maskKey, setMaskKey] = useState<string | null>(null);
   const [credentials, setCredentials] = useState<
     Record<string, CredentialsMetaInput>
@@ -56,10 +74,14 @@ export function useSelectedTemplateView({
     if (query.data) {
       setName(query.data.name || "");
       setDescription(query.data.description || "");
-      applyPresetInputs(query.data.inputs);
+      applyPresetInputs({
+        presetInputs: query.data.inputs,
+        inputSchema,
+        triggerConfigSchema,
+      });
       setCredentials(query.data.credentials || {});
     }
-  }, [query.data]);
+  }, [query.data, inputSchema, triggerConfigSchema]);
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
     mutation: {
@@ -112,10 +134,32 @@ export function useSelectedTemplateView({
     },
   });
 
+  // The inputs to store or send, read as `readFormValues` reads a form's;
+  // null, once the user is asked for it, if a required number was left
+  // empty. `mergedOver` is what they are merged over, if anything.
+  function readInputs(mergedOver?: Record<string, unknown>) {
+    const missing = [
+      ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+    ];
+    if (missing.length > 0) {
+      toast(missingInputsToast(missing));
+      return null;
+    }
+    return mergePresetInputs({
+      inputs: readFormValues(inputSchema, inputs, mergedOver),
+      // A trigger's config is sent whole, under its mask key, so nothing of
+      // the stored config is merged back into it.
+      triggerConfig: readFormValues(triggerConfigSchema, triggerConfig),
+      maskKey,
+    });
+  }
+
   function handleSaveChanges() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    const storedInputs = readInputs();
+    if (!storedInputs) return;
 
     const updateData: LibraryAgentPresetUpdatable = {};
     if (name !== (query.data.name || "")) {
@@ -147,7 +191,12 @@ export function useSelectedTemplateView({
   function handleStartTask() {
     if (!query.data) return;
 
-    const storedInputs = mergePresetInputs({ inputs, triggerConfig, maskKey });
+    // The backend merges what a task is started with over what the template
+    // stores, so an emptied input it stores must be sent to clear it.
+    const storedInputs = readInputs(
+      splitPresetInputs(query.data.inputs).inputs,
+    );
+    if (!storedInputs) return;
 
     const inputsChanged =
       JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
@@ -174,10 +223,16 @@ export function useSelectedTemplateView({
     setTriggerConfig((prev) => ({ ...prev, [key]: value }));
   }
 
-  function applyPresetInputs(presetInputs: Record<string, any> | undefined) {
-    const split = splitPresetInputs(presetInputs);
-    setInputs(split.inputs);
-    setTriggerConfig(split.triggerConfig);
+  function applyPresetInputs(args: {
+    presetInputs: Record<string, unknown> | undefined;
+    inputSchema: Args["inputSchema"];
+    triggerConfigSchema: Args["triggerConfigSchema"];
+  }) {
+    const split = splitPresetInputs(args.presetInputs);
+    setInputs(withCalendarDates(args.inputSchema, split.inputs));
+    setTriggerConfig(
+      withCalendarDates(args.triggerConfigSchema, split.triggerConfig),
+    );
     setMaskKey(split.maskKey);
   }
 
@@ -194,10 +249,14 @@ export function useSelectedTemplateView({
     if (updateMutation.isSuccess && query.data) {
       setName(query.data.name || "");
       setDescription(query.data.description || "");
-      applyPresetInputs(query.data.inputs);
+      applyPresetInputs({
+        presetInputs: query.data.inputs,
+        inputSchema,
+        triggerConfigSchema,
+      });
       setCredentials(query.data.credentials || {});
     }
-  }, [updateMutation.isSuccess, query.data]);
+  }, [updateMutation.isSuccess, query.data, inputSchema, triggerConfigSchema]);
 
   return {
     template: query.data,
