@@ -225,10 +225,19 @@ configure_backend_cors_origin() {
 
 configure_account_registration() {
   normalize_toggle AUTH_ALLOW_NEW_ACCOUNTS true
-  # The frontend ignores blank allowlist entries, so a value of only spaces and
-  # commas leaves signup open.
-  local allowlist_entries="${AUTH_SIGNUP_ALLOWLIST:-}"
-  allowlist_entries="${allowlist_entries//[[:space:],]/}"
+  # The frontend splits the allowlist on commas and drops entries that
+  # JavaScript's trim() empties, so remove commas and every character trim()
+  # strips; anything left is a real entry. Multibyte characters are removed as
+  # their exact UTF-8 bytes, so the result does not depend on the locale.
+  local allowlist_entries="${AUTH_SIGNUP_ALLOWLIST:-}" ascii_whitespace=$' \t\n\v\f\r' unicode_whitespace
+  allowlist_entries="${allowlist_entries//[,${ascii_whitespace}]/}"
+  for unicode_whitespace in \
+    $'\xc2\xa0' $'\xe1\x9a\x80' $'\xe2\x80\x80' $'\xe2\x80\x81' $'\xe2\x80\x82' \
+    $'\xe2\x80\x83' $'\xe2\x80\x84' $'\xe2\x80\x85' $'\xe2\x80\x86' $'\xe2\x80\x87' \
+    $'\xe2\x80\x88' $'\xe2\x80\x89' $'\xe2\x80\x8a' $'\xe2\x80\xa8' $'\xe2\x80\xa9' \
+    $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80' $'\xef\xbb\xbf'; do
+    allowlist_entries="${allowlist_entries//"${unicode_whitespace}"/}"
+  done
   if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true && -n "${allowlist_entries}" ]]; then
     log "account registration is limited to the addresses in AUTH_SIGNUP_ALLOWLIST"
     log "after signup, run 'docker exec <container> autogpt-admin promote <email>', set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
