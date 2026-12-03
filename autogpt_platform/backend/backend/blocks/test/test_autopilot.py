@@ -21,7 +21,11 @@ from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.data.execution import ExecutionContext
 
 
-def _make_context(user_id: str = "test-user-123") -> ExecutionContext:
+def _make_context(
+    user_id: str = "test-user-123",
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> ExecutionContext:
     """Helper to build an ExecutionContext for tests."""
     return ExecutionContext(
         user_id=user_id,
@@ -30,6 +34,8 @@ def _make_context(user_id: str = "test-user-123") -> ExecutionContext:
         graph_version=1,
         node_id="node-1",
         node_exec_id="nexec-1",
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -394,7 +400,9 @@ class TestRecoveryEnqueue:
             tools=["web_fetch"],
             tools_exclude=False,
         )
-        ctx = _make_context()
+        # A real pair, so the assertion below pins the run's tenancy instead of
+        # passing for a call site that hardcoded two Nones.
+        ctx = _make_context(organization_id="run-org", team_id="run-team")
 
         with patch("backend.blocks.autopilot._enqueue_for_recovery") as mock_enqueue:
             mock_enqueue.return_value = None
