@@ -6375,7 +6375,7 @@
       "get": {
         "tags": ["collections"],
         "summary": "Export Collection",
-        "description": "Every row as CSV, one column per field, in the collection's order.",
+        "description": "Every row as CSV, one column per field, in the collection's order,\nstreamed a page at a time.",
         "operationId": "export_collection",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -6533,11 +6533,25 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 5000,
+              "maximum": 20000,
               "minimum": 0,
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 1024 },
+                { "type": "null" }
+              ],
+              "description": "The previous page's next_cursor.",
+              "title": "Cursor"
+            },
+            "description": "The previous page's next_cursor."
           },
           {
             "name": "limit",
@@ -36330,6 +36344,11 @@
             "title": "Rows"
           },
           "total": { "type": "integer", "title": "Total" },
+          "next_cursor": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Next Cursor",
+            "description": "Where the rows route's next page starts."
+          },
           "waiting": { "type": "integer", "title": "Waiting", "default": 0 },
           "filter": {
             "items": { "$ref": "#/components/schemas/Condition" },
@@ -39890,6 +39909,11 @@
             "title": "Rows"
           },
           "total": { "type": "integer", "title": "Total" },
+          "next_cursor": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Next Cursor",
+            "description": "The next page's cursor; None on the last page."
+          },
           "waiting": { "type": "integer", "title": "Waiting", "default": 0 }
         },
         "type": "object",

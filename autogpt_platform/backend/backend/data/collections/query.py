@@ -5,6 +5,7 @@ bound parameter; the SQL text holds nothing a design, a block input or a
 person typed.
 """
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -89,13 +90,22 @@ def order_clause(fields: FieldSet, sort: Sort | None, params: Params) -> str:
     tie = 'r."createdAt" DESC, r."id" ASC'
     if sort is None:
         return tie
+    expr, _ = sort_expr(fields, sort, params)
+    direction = "DESC" if sort.direction == "desc" else "ASC"
+    return f"{expr} {direction} NULLS LAST, {tie}"
+
+
+def sort_expr(fields: FieldSet, sort: Sort, params: Params) -> tuple[str, str]:
+    """The value rows are sorted by, and the type a cursor's copy of it is read as."""
     field = fields.require(sort.field)
     if field.type in (FieldType.LINK, FieldType.FILE):
         raise CollectionError(
             f"Rows can't be sorted by a {field.type.value} field ('{field.name}')"
         )
-    direction = "DESC" if sort.direction == "desc" else "ASC"
-    return f"{_sortable(field, params)} {direction} NULLS LAST, {tie}"
+    cast = {FieldType.NUMBER: "numeric", FieldType.CHECKBOX: "boolean"}.get(
+        field.type, "text"
+    )
+    return _sortable(field, params), cast
 
 
 def aggregate_expr(fields: FieldSet, aggregate: Aggregate, params: Params) -> str:
@@ -159,12 +169,16 @@ def _equals(field: CollectionField, value: Any, params: Params) -> str:
         raise CollectionError(
             f"A file field filters by empty or not_empty only ('{field.name}')"
         )
+    if field.type is FieldType.CHECKBOX:
+        # Containment, which the GIN index on data serves; an empty box is unticked.
+        ticked = _holds(field.name, True, params)
+        return ticked if _value(field, value) else f"NOT {ticked}"
+    if field.type is FieldType.SELECT:
+        # Stored options are spelled as declared, so containment matches as before.
+        return _holds(field.name, _one_option(field, value), params)
     name = params.add(field.name)
     if field.type is FieldType.NUMBER:
         return f"{_number(name)} = {params.add(str(_value(field, value)))}::numeric"
-    if field.type is FieldType.CHECKBOX:
-        flag = "true" if _value(field, value) else "false"
-        return f"{_bool(name)} = {params.add(flag)}::boolean"
     if field.type is FieldType.DATE:
         day = _value(field, value)
         if len(day) == 10:
@@ -263,6 +277,10 @@ def _links_to(field: CollectionField, value: Any, params: Params) -> str:
         f'WHERE l."fromRowId" = r."id" AND l."field" = {params.add(field.name)} '
         f'AND (t."id" = {text} OR lower(t."key") = lower({text}){by_title}))'
     )
+
+
+def _holds(field: str, value: Any, params: Params) -> str:
+    return f'(r."data" @> {params.add(json.dumps({field: value}))}::jsonb)'
 
 
 def _has_option(name: str, option: str, params: Params) -> str:

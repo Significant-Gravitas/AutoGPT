@@ -5,7 +5,6 @@ import type { Sort } from "@/app/api/__generated__/models/sort";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
-import { cn } from "@/lib/utils";
 import { useState } from "react";
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import { useRowButtons } from "../RowButtons/useRowButtons";
@@ -14,13 +13,9 @@ import { useRowSheet } from "../RowSheet/useRowSheet";
 import { DeleteOwnedDialog } from "./components/DeleteOwnedDialog";
 import { HeldDot } from "./components/HeldValue/HeldValue";
 import { TableRowView } from "./components/TableRowView";
+import { ColumnHeader } from "./components/ColumnHeader";
 import { NewRowForm } from "./components/NewRowForm";
-import {
-  isNumeric,
-  type TableColumn,
-  type TableRow,
-  waitingText,
-} from "./helpers";
+import { type TableColumn, type TableRow, waitingText } from "./helpers";
 import { useCollectionTable } from "./useCollectionTable";
 
 interface Props {
@@ -28,6 +23,8 @@ interface Props {
   columns: TableColumn[];
   rows: TableRow[];
   total: number;
+  /** Where the rows after the given ones start. */
+  nextCursor?: string | null;
   /** Held values across the rows, before this table's own narrowing. */
   waiting?: number;
   filter?: Condition[];
@@ -43,6 +40,7 @@ export function CollectionTable({
   columns,
   rows,
   total,
+  nextCursor = null,
   waiting = 0,
   filter = [],
   sort = null,
@@ -55,6 +53,7 @@ export function CollectionTable({
     columns,
     rows,
     total,
+    nextCursor,
     waiting,
     filter,
     sort,
@@ -134,23 +133,12 @@ export function CollectionTable({
           <thead className="bg-gradient-to-b from-surface-muted to-surface-hover/50">
             <tr>
               {columns.map((column) => (
-                <th
+                <ColumnHeader
                   key={column.field}
-                  scope="col"
-                  className={cn(
-                    "px-4 py-2.5 font-normal whitespace-nowrap",
-                    isNumeric(column) && "text-right",
-                  )}
-                >
-                  <Text
-                    as="span"
-                    variant="small"
-                    weight="medium"
-                    tone="secondary"
-                  >
-                    {column.field}
-                  </Text>
-                </th>
+                  column={column}
+                  sort={table.sort}
+                  onSort={table.sortBy}
+                />
               ))}
               {hasActions ? (
                 <th scope="col" className="w-10 px-2">
@@ -198,9 +186,23 @@ export function CollectionTable({
         {table.announcement}
       </div>
       {table.total > table.rows.length ? (
-        <Text variant="small" tone="secondary">
-          {table.rows.length} of {table.total.toLocaleString("en-US")} rows
-        </Text>
+        <div className="flex items-center gap-3">
+          <Text variant="small" tone="secondary">
+            {table.rows.length.toLocaleString("en-US")} of{" "}
+            {table.total.toLocaleString("en-US")} rows
+          </Text>
+          {table.hasMore ? (
+            <Button
+              size="xs"
+              shape="sharp"
+              variant="outline"
+              loading={table.isNarrowing}
+              onClick={() => table.loadMore()}
+            >
+              Load more
+            </Button>
+          ) : null}
+        </div>
       ) : null}
       {readOnly ? null : <DeleteOwnedDialog columns={columns} table={table} />}
       {readOnly ? null : (
