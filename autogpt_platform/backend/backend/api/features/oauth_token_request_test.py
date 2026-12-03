@@ -5,6 +5,7 @@ import base64
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import quote_plus
 
 import httpx
 import pytest
@@ -118,6 +119,28 @@ async def test_a_basic_client_id_repeated_in_the_body_is_one_way(
 
     validate.assert_awaited_once()
     assert validate.await_args.args[:2] == ("some-client", "the-secret")
+
+
+async def test_basic_credentials_are_form_decoded(
+    mocker: pytest_mock.MockerFixture,
+):
+    """RFC 6749 §2.3.1: a client form-encodes its id and secret before joining
+    them, so a colon or a plus inside one reaches the check as the client
+    registered it."""
+    validate = mocker.patch(
+        "backend.api.features.oauth.validate_client_credentials",
+        new_callable=AsyncMock,
+        side_effect=InvalidClientError("Invalid client_secret"),
+    )
+    client_id, client_secret = "client:1+%", "s3cret:+ /%"
+    pair = f"{quote_plus(client_id)}:{quote_plus(client_secret)}"
+
+    await _post_token(
+        CODE_GRANT, authorization="Basic " + base64.b64encode(pair.encode()).decode()
+    )
+
+    validate.assert_awaited_once()
+    assert validate.await_args.args[:2] == (client_id, client_secret)
 
 
 @pytest.mark.parametrize(
