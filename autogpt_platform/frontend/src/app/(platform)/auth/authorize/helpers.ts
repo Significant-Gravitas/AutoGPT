@@ -19,6 +19,13 @@ export function destinationOf(redirectURI: string) {
   }
 }
 
+// A limit, or a service that's down, is a moment's wait, not a missing app.
+export function appInfoErrorTitle(status: number | undefined) {
+  if (status === 400) return "Invalid Request";
+  if (status === 429 || status === 503) return "Try Again Shortly";
+  return "Application Not Found";
+}
+
 // Any program on the device can listen on a loopback port or take an app's
 // link, so a verified name proves nothing about who gets the user back.
 export function staysOnThisDevice(redirectURI: string) {

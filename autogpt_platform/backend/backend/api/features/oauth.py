@@ -458,7 +458,8 @@ async def authorize(
                 f"Allowed: {', '.join(s.value for s in app.scopes)}",
             )
         # An app with no owner stops with the setting that admits its kind, and
-        # gets only what the MCP tools need now, which can be less than before.
+        # gets only what the MCP tools need, which can be fewer permissions
+        # than its row holds.
         if refusal := open_client_refusal(app):
             return _error_redirect_url(
                 request.redirect_uri,

@@ -23,6 +23,7 @@ from backend.api.features.oauth_client_metadata import (
     ClientMetadataDocument,
     ClientMetadataError,
     DocumentUnreachable,
+    client_host,
     find_metadata_document_client,
     is_metadata_document_client_id,
     is_verified_client_host,
@@ -34,6 +35,11 @@ from backend.util.request import UnresolvableHostError
 CLIENT_ID = "https://agents.example/oauth/client.json"
 USER = "user-1"
 CALLBACK = "https://agents.example/oauth/callback"
+
+
+def _document_from(**members: Any) -> ClientMetadataDocument:
+    base: dict[str, Any] = {"client_id": CLIENT_ID, "redirect_uris": [CALLBACK]}
+    return ClientMetadataDocument(**{**base, **members})
 
 
 @pytest.mark.parametrize(
@@ -170,7 +176,7 @@ async def test_the_document_is_fetched_and_the_client_stored(
     save = AsyncMock(return_value=_app(owner_id=None))
     mark = AsyncMock()
     monkeypatch.setattr(oauth_client_metadata, "save_metadata_document_client", save)
-    monkeypatch.setattr(oauth_client_metadata, "_mark_fresh", mark)
+    monkeypatch.setattr(oauth_client_metadata, "mark_fresh", mark)
 
     await find_metadata_document_client(CLIENT_ID, USER)
 
@@ -219,7 +225,7 @@ async def test_only_a_client_id_no_row_has_yet_counts_against_the_user(
     monkeypatch.setattr(
         oauth_client_metadata, "save_metadata_document_client", AsyncMock()
     )
-    monkeypatch.setattr(oauth_client_metadata, "_mark_fresh", AsyncMock())
+    monkeypatch.setattr(oauth_client_metadata, "mark_fresh", AsyncMock())
 
     await find_metadata_document_client(CLIENT_ID, USER)
 
@@ -260,6 +266,71 @@ async def test_a_new_client_that_cant_be_counted_is_refused(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize(
+    "refusal, fetched, reason",
+    [
+        (
+            ClientMetadataError("the document answered HTTP 404"),
+            None,
+            "the document answered HTTP 404",
+        ),
+        (
+            None,
+            (_document_from(token_endpoint_auth_method="client_secret_basic"), 600),
+            "only public clients can use one",
+        ),
+    ],
+)
+async def test_a_refusal_stands_for_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: bool,
+    refusal: Optional[ClientMetadataError],
+    fetched: Optional[tuple[ClientMetadataDocument, int]],
+    reason: str,
+):
+    """A document that breaks the rules, or a host that refuses it, isn't
+    fetched again for each request until the refusal runs out."""
+    fetch = _patch_lookup(
+        monkeypatch,
+        enabled=True,
+        stored=_app(owner_id=None) if stored else None,
+        fetched=fetched,
+    )
+    fetch.side_effect = refusal
+    remember = AsyncMock()
+    monkeypatch.setattr(oauth_client_metadata, "remember_refusal", remember)
+
+    with pytest.raises(ClientMetadataError):
+        await find_metadata_document_client(CLIENT_ID, USER)
+
+    remember.assert_awaited_once()
+    client_id, remembered, seconds = remember.await_args.args
+    assert (client_id, seconds) == (CLIENT_ID, oauth_client_metadata.MIN_CACHE_SECONDS)
+    assert remembered.startswith(reason)
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_refusal_is_given_without_fetching_or_counting(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    fetch = _patch_lookup(monkeypatch, enabled=True, stored=_app(owner_id=None))
+    monkeypatch.setattr(
+        oauth_client_metadata,
+        "recent_refusal",
+        AsyncMock(return_value="the document answered HTTP 404"),
+    )
+    count = AsyncMock()
+    monkeypatch.setattr(oauth_client_metadata, "_count_new_client", count)
+
+    with pytest.raises(ClientMetadataError, match="answered HTTP 404"):
+        await find_metadata_document_client(CLIENT_ID, USER)
+
+    fetch.assert_not_awaited()
+    count.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_stored_document_stands_in_while_its_host_is_down(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -269,10 +340,14 @@ async def test_a_stored_document_stands_in_while_its_host_is_down(
     fetch = _patch_lookup(monkeypatch, enabled=True, stored=stored)
     fetch.side_effect = DocumentUnreachable("the host timed out")
     mark = AsyncMock()
-    monkeypatch.setattr(oauth_client_metadata, "_mark_fresh", mark)
+    monkeypatch.setattr(oauth_client_metadata, "mark_fresh", mark)
+    remember = AsyncMock()
+    monkeypatch.setattr(oauth_client_metadata, "remember_refusal", remember)
 
     assert await find_metadata_document_client(CLIENT_ID, USER) is stored
     mark.assert_awaited_once_with(CLIENT_ID, oauth_client_metadata.MIN_CACHE_SECONDS)
+    # A host that's down hasn't refused anything.
+    remember.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -467,8 +542,22 @@ def test_an_app_with_no_owner_stops_with_the_setting_for_its_kind(
         ("agents.example", False),
     ],
 )
-def test_only_listed_hosts_are_verified(host: str, verified: bool):
+def test_only_listed_hosts_are_verified(
+    monkeypatch: pytest.MonkeyPatch, host: str, verified: bool
+):
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
+
     assert is_verified_client_host(host) == verified
+
+
+def test_an_app_with_an_owner_has_no_client_host_whatever_its_id():
+    """Only a client a document identifies is shown by its host."""
+    assert client_host(_app(owner_id=None)) == "agents.example"
+    assert client_host(_app(owner_id="owner")) is None
 
 
 def _document(**members: Any) -> ClientMetadataDocument:
@@ -510,8 +599,12 @@ def _patch_lookup(
         oauth_client_metadata, "get_oauth_application", AsyncMock(return_value=stored)
     )
     monkeypatch.setattr(
-        oauth_client_metadata, "_still_fresh", AsyncMock(return_value=fresh)
+        oauth_client_metadata, "still_fresh", AsyncMock(return_value=fresh)
     )
+    monkeypatch.setattr(
+        oauth_client_metadata, "recent_refusal", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(oauth_client_metadata, "remember_refusal", AsyncMock())
     fetch = AsyncMock(return_value=fetched)
     monkeypatch.setattr(oauth_client_metadata, "_fetch", fetch)
     monkeypatch.setattr(oauth_client_metadata, "_count_new_client", AsyncMock())

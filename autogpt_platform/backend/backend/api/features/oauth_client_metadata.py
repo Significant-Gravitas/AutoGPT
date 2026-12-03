@@ -12,7 +12,6 @@ itself, and its row follows the document each time it's fetched.
 """
 
 import asyncio
-import hashlib
 import logging
 import re
 from typing import Optional
@@ -23,6 +22,12 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.features.oauth_client_metadata_cache import (
+    mark_fresh,
+    recent_refusal,
+    remember_refusal,
+    still_fresh,
+)
 from backend.api.features.oauth_client_policy import (
     on_domain,
     redirect_host_blocked,
@@ -41,7 +46,6 @@ from backend.data.auth.oauth import (
     is_canonical_host,
     save_metadata_document_client,
 )
-from backend.data.redis_client import get_redis_async
 from backend.util.request import Requests, UnresolvableHostError
 from backend.util.settings import Settings
 from backend.util.text_limits import (
@@ -61,7 +65,6 @@ MAX_DOCUMENT_REDIRECT_URIS = 20
 # bounds so that a client can't make every sign-in fetch it again.
 MIN_CACHE_SECONDS = 300
 MAX_CACHE_SECONDS = 86_400
-REDIS_TIMEOUT_SECONDS = 2
 
 # Per user, then across everyone: a client ID no row has yet costs a fetch from
 # its host and can leave a row behind, as a registration does.
@@ -127,10 +130,11 @@ def is_metadata_document_client_id(client_id: str) -> bool:
 
 
 def client_host(app: OAuthApplicationInfo) -> Optional[str]:
-    """The host a metadata-document client's ID is on, which identifies it."""
-    if not is_metadata_document_client_id(app.client_id):
+    """The host a metadata-document client's ID is on, which identifies it. An
+    app with an owner isn't identified by a document, whatever its ID."""
+    if app.owner_id is not None or not is_metadata_document_client_id(app.client_id):
         return None
-    return (urlsplit(app.client_id).hostname or "").lower() or None
+    return _host_of(app.client_id)
 
 
 def is_verified_client_host(host: str) -> bool:
@@ -165,22 +169,22 @@ async def find_metadata_document_client(
         return app
     if redirect_host_blocked(client_id):
         raise ClientMetadataError("the client's host is blocked")
-    if app and await _still_fresh(client_id):
+    if app and await still_fresh(client_id):
         return app
+    if refusal := await recent_refusal(client_id):
+        raise ClientMetadataError(refusal)
     if not app:
         await _count_new_client(user_id)
     try:
-        document, max_age = await _fetch(client_id)
+        document, max_age = await _fetch_usable(client_id)
     except DocumentUnreachable as e:
         if not app:
             raise
         # The copy in use stands in while the host is down, for a while, so
         # each sign-in doesn't wait on the host again.
         logger.warning(f"Using the stored metadata document of {client_id}: {e}")
-        await _mark_fresh(client_id, MIN_CACHE_SECONDS)
+        await mark_fresh(client_id, MIN_CACHE_SECONDS)
         return app
-    if problem := _document_problem(document, client_id):
-        raise ClientMetadataError(problem)
     app = await save_metadata_document_client(
         client_id=client_id,
         name=_name(document, client_id),
@@ -188,9 +192,25 @@ async def find_metadata_document_client(
         grant_types=document.grant_types,
         scopes=[APIKeyPermission(s) for s in mcp_scopes()],
     )
-    await _mark_fresh(client_id, max_age)
+    await mark_fresh(client_id, max_age)
     logger.info(f"OAuth client {client_id} identified by its metadata document")
     return app
+
+
+async def _fetch_usable(client_id: str) -> tuple[ClientMetadataDocument, int]:
+    """The document, checked, and how long to reuse it. A refusal stands for
+    a while, so a document that breaks the rules, or a host that refuses it,
+    isn't fetched again for each request; a host that's down isn't a refusal."""
+    try:
+        document, max_age = await _fetch(client_id)
+        if problem := _document_problem(document, client_id):
+            raise ClientMetadataError(problem)
+    except DocumentUnreachable:
+        raise
+    except ClientMetadataError as e:
+        await remember_refusal(client_id, str(e), MIN_CACHE_SECONDS)
+        raise
+    return document, max_age
 
 
 async def _count_new_client(user_id: str) -> None:
@@ -288,40 +308,14 @@ def _name(document: ClientMetadataDocument, client_id: str) -> str:
     name = (document.client_name or "").strip()
     if 0 < len(name) <= MAX_CLIENT_NAME_LENGTH:
         return name
-    return urlsplit(client_id).hostname or client_id
+    return _host_of(client_id) or client_id
+
+
+def _host_of(client_id: str) -> Optional[str]:
+    return (urlsplit(client_id).hostname or "").lower() or None
 
 
 def _cache_seconds(cache_control: str) -> int:
     match = re.search(r"max-age=(\d{1,9})", cache_control)
     seconds = int(match.group(1)) if match else MIN_CACHE_SECONDS
     return max(MIN_CACHE_SECONDS, min(MAX_CACHE_SECONDS, seconds))
-
-
-def _fresh_key(client_id: str) -> str:
-    return f"oauth:cimd:fresh:{hashlib.sha256(client_id.encode()).hexdigest()}"
-
-
-async def _still_fresh(client_id: str) -> bool:
-    """Whether the stored copy of the document is recent enough to use. When
-    Redis can't say, the document is fetched again."""
-    try:
-        redis = await get_redis_async()
-        return bool(
-            await asyncio.wait_for(
-                redis.exists(_fresh_key(client_id)), timeout=REDIS_TIMEOUT_SECONDS
-            )
-        )
-    except Exception as e:
-        logger.warning(f"Couldn't read a client metadata document's freshness: {e}")
-        return False
-
-
-async def _mark_fresh(client_id: str, seconds: int) -> None:
-    try:
-        redis = await get_redis_async()
-        await asyncio.wait_for(
-            redis.set(_fresh_key(client_id), "1", ex=seconds),
-            timeout=REDIS_TIMEOUT_SECONDS,
-        )
-    except Exception as e:
-        logger.warning(f"Couldn't record a client metadata document's freshness: {e}")

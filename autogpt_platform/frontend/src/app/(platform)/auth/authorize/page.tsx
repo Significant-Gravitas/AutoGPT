@@ -20,7 +20,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { ClientIdentity } from "./components/ClientIdentity";
 import { LocalAppNotice } from "./components/LocalAppNotice";
 import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
-import { staysOnThisDevice } from "./helpers";
+import { appInfoErrorTitle, staysOnThisDevice } from "./helpers";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -167,12 +167,10 @@ export default function AuthorizePage() {
 
   // Unknown app or unregistered redirect_uri: never send the user to it
   if (error || !appInfo) {
-    const redirectRejected = error instanceof ApiError && error.status === 400;
+    const status = error instanceof ApiError ? error.status : undefined;
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
-        <AuthCard
-          title={redirectRejected ? "Invalid Request" : "Application Not Found"}
-        >
+        <AuthCard title={appInfoErrorTitle(status)}>
           <ErrorCard
             context="application"
             responseError={

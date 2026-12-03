@@ -144,12 +144,11 @@ describe("IntegrationSetupWizardPage", () => {
   );
 
   test.each([
-    { redirect: "http://localhost:3118/callback", warns: true },
-    { redirect: "https://localhost:3118/callback", warns: true },
-    { redirect: "https://claude.ai/oauth/callback", warns: false },
+    { redirect: "http://localhost:3118/callback" },
+    { redirect: "https://localhost:3118/callback" },
   ])(
-    "warns that any program here could claim a verified client sending the user to $redirect: $warns",
-    async ({ redirect, warns }) => {
+    "warns that any program here could claim a verified client sending the user to $redirect",
+    async ({ redirect }) => {
       openWith({
         providers: btoa(JSON.stringify([{ provider: "github" }])),
         redirect_uri: redirect,
@@ -166,14 +165,31 @@ describe("IntegrationSetupWizardPage", () => {
 
       render(<IntegrationSetupWizardPage />);
 
-      await screen.findByRole("button", { name: "Cancel" });
-      const notice = screen.queryByRole("alert");
-      expect(notice !== null).toBe(warns);
-      expect(notice?.textContent ?? "").toContain(
-        warns ? "Any program on this computer" : "",
-      );
+      const notice = await screen.findByRole("alert");
+      expect(notice.textContent).toContain("Any program on this computer");
     },
   );
+
+  test("gives no warning for a verified client sending the user to its website", async () => {
+    openWith({
+      providers: btoa(JSON.stringify([{ provider: "github" }])),
+      redirect_uri: "https://claude.ai/oauth/callback",
+    });
+    server.use(
+      getGetOauthGetOauthAppInfoMockHandler200({
+        name: "Claude",
+        scopes: ["IDENTITY"],
+        self_registered: true,
+        client_host: "claude.ai",
+        verified: true,
+      }),
+    );
+
+    render(<IntegrationSetupWizardPage />);
+
+    await screen.findByRole("button", { name: "Cancel" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 
   test("encodes the client id in the app-info request", async () => {
     let requested: URL | undefined;

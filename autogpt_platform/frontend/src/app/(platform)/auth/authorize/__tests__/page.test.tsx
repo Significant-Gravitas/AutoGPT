@@ -133,6 +133,23 @@ describe("AuthorizePage", () => {
     });
   });
 
+  test.each([429, 503])(
+    "asks the user to try again shortly when app info answers %i",
+    async (status) => {
+      openWith(REGISTERED);
+      server.use(
+        http.get("/api/proxy/api/oauth/app/*", () =>
+          HttpResponse.json({ detail: "Try again shortly." }, { status }),
+        ),
+      );
+
+      render(<AuthorizePage />);
+
+      expect(await screen.findByText("Try Again Shortly")).toBeDefined();
+      expect(screen.queryByText("Application Not Found")).toBeNull();
+    },
+  );
+
   test("stays on the page when the backend refuses the denial", async () => {
     openWith(REGISTERED);
     serveAppInfo();
