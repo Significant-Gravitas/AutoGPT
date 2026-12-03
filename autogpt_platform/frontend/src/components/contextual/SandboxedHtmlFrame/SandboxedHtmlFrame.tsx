@@ -28,8 +28,13 @@ function BlobFrame({ html, title, className }: Props) {
   const [src, setSrc] = useState<string | null>(null);
 
   useMountEffect(() => {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const fallbackBase = template.content.querySelector("base[href]")
+      ? ""
+      : `<base href="${window.location.origin}/">`;
     const url = URL.createObjectURL(
-      new Blob([wrapWithHeadInjection(html, NO_REFERRER_META)], {
+      new Blob([wrapWithHeadInjection(html, NO_REFERRER_META + fallbackBase)], {
         type: "text/html;charset=utf-8",
       }),
     );

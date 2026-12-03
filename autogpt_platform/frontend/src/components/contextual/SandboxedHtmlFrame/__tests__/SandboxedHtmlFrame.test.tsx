@@ -41,6 +41,7 @@ describe("SandboxedHtmlFrame", () => {
 
     const document = await frames.readFrame(iframe);
     expect(document).toContain('<meta name="referrer" content="no-referrer">');
+    expect(document).toContain(`<base href="${window.location.origin}/">`);
     expect(document).toContain("fetch(document.baseURI)");
     expect(document).not.toContain(SHARE_TOKEN);
     expect(document).not.toContain("/share/chat");
@@ -55,8 +56,26 @@ describe("SandboxedHtmlFrame", () => {
       await screen.findByTitle("Preview"),
     );
     expect(document).toBe(
-      '<!doctype html><html><head><meta name="referrer" content="no-referrer"></head><body><h1>Hi</h1></body></html>',
+      `<!doctype html><html><head><meta name="referrer" content="no-referrer"><base href="${window.location.origin}/"></head><body><h1>Hi</h1></body></html>`,
     );
+  });
+
+  it("preserves a base URL set by the artifact", async () => {
+    const frames = captureFrameDocuments();
+    const base = '<base href="https://cdn.example.com/assets/">';
+
+    render(
+      <SandboxedHtmlFrame
+        html={`<head>${base}</head><img src="photo.png">`}
+        title="Preview"
+      />,
+    );
+
+    const document = await frames.readFrame(
+      await screen.findByTitle("Preview"),
+    );
+    expect(document).toContain(base);
+    expect(document).not.toContain(window.location.origin);
   });
 
   it("revokes the old blob URL when the HTML changes and on unmount", async () => {

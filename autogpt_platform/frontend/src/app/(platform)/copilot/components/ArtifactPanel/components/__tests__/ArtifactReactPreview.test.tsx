@@ -54,7 +54,7 @@ describe("ArtifactReactPreview", () => {
     expect(iframe.getAttribute("src")).toMatch(/^blob:/);
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(await frames.readFrame(iframe)).toBe(
-      '<html><head><meta name="referrer" content="no-referrer"></head><body>preview</body></html>',
+      `<html><head><meta name="referrer" content="no-referrer"><base href="${window.location.origin}/"></head><body>preview</body></html>`,
     );
   });
 
