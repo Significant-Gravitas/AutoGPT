@@ -1,7 +1,16 @@
+---
+description: Automate a browser with Stagehand and Browserbase to act on web pages, extract structured data and find suggested actions.
+layout:
+  description:
+    visible: false
+---
+
 # Stagehand Blocks
 <!-- MANUAL: file_description -->
 Blocks for AI-powered browser automation using Stagehand and Browserbase.
 <!-- END MANUAL -->
+
+[Stagehand on AutoGPT](https://agpt.co/integrations/stagehand/)
 
 ## Stagehand Act
 

@@ -20,6 +20,7 @@ import os
 import shutil
 import string
 import tempfile
+from asyncio import sleep
 
 from openai import AsyncOpenAI
 from pydantic import BaseModel
@@ -168,7 +169,7 @@ async def _transcribe_one(
                     e,
                 )
                 if attempt < MAX_ATTEMPTS - 1:
-                    await asyncio.sleep(2**attempt)
+                    await sleep(2**attempt)
     raise TranscriptionFailedError(str(last_error))
 
 
