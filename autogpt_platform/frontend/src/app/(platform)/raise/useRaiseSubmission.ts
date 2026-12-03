@@ -15,6 +15,7 @@ import {
 import {
   clearDraft,
   getExpertLimitCode,
+  readDraftSnapshot,
   type RaiseDraft,
   type RaiseKit,
 } from "./helpers";
@@ -34,6 +35,7 @@ export function useRaiseSubmission(userId: string) {
     if (submitLatch.current) return;
     submitLatch.current = true;
     setIsLocked(true);
+    const draftSnapshot = readDraftSnapshot();
     const activeUserId = useAuthStore.getState().user?.id;
     let accountChanged = false;
     const stopWatchingAccount = useAuthStore.subscribe(({ user }) => {
@@ -53,6 +55,7 @@ export function useRaiseSubmission(userId: string) {
           attachments: toRaiseAttachments(kit.attachments),
         },
       });
+      clearDraft(userId, draftSnapshot);
       if (accountChanged) return;
       const result = response.data as RaiseResult;
       if (result.failed_attachments?.length) {
@@ -64,7 +67,6 @@ export function useRaiseSubmission(userId: string) {
           ),
         });
       }
-      clearDraft(userId);
       // The copilot page only fires the kickoff for an expert it finds in the
       // roster, and the sidebar keeps that roster cached, so refresh it before
       // handing over or the new expert is treated as unknown and the kickoff

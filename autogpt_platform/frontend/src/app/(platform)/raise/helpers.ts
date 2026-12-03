@@ -127,9 +127,8 @@ export const EMPTY_DRAFT: RaiseDraft = {
 };
 
 export function loadDraft(userId: string): RaiseDraft {
-  if (typeof window === "undefined") return EMPTY_DRAFT;
   try {
-    const raw = window.sessionStorage.getItem(RAISE_DRAFT_STORAGE_KEY);
+    const raw = readDraftSnapshot();
     if (!raw) return EMPTY_DRAFT;
     const { role, ownerId, ...parsed } = JSON.parse(raw) as StoredDraft;
     if (!isDraftOwner(ownerId, userId)) {
@@ -217,12 +216,22 @@ export function saveDraft(userId: string, draft: RaiseDraft) {
   }
 }
 
-export function clearDraft(ownerId?: string) {
+export function readDraftSnapshot() {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(RAISE_DRAFT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearDraft(ownerId?: string, snapshot?: string | null) {
   try {
     if (ownerId !== undefined) {
-      const raw = window.sessionStorage.getItem(RAISE_DRAFT_STORAGE_KEY);
+      const raw = readDraftSnapshot();
       if (
         !raw ||
+        (snapshot !== undefined && raw !== snapshot) ||
         !isDraftOwner((JSON.parse(raw) as StoredDraft).ownerId, ownerId)
       ) {
         return;

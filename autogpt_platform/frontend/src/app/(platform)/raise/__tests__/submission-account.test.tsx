@@ -87,3 +87,35 @@ it("does not apply a result after the browser changes accounts", async () => {
   expect(loadDraft(next.id).name).toBe("Next account's draft");
   expect(result.current.isSubmitting).toBe(false);
 });
+
+it("clears the submitted draft when creation succeeds after the session expires", async () => {
+  createExpert.mockImplementation(async () => {
+    useAuthStore.setState({ user: null });
+    return {
+      data: { expert: { id: "created-expert" }, failed_attachments: [] },
+    };
+  });
+  const { result } = renderSubmission();
+
+  await act(() => result.current.finish(draft, kit));
+
+  expect(loadDraft(owner.id)).toBe(EMPTY_DRAFT);
+  expect(push).not.toHaveBeenCalled();
+});
+
+it("keeps a newer draft saved before the earlier submission returns", async () => {
+  createExpert.mockImplementation(async () => {
+    useAuthStore.setState({ user: null });
+    useAuthStore.setState({ user: owner });
+    saveDraft(owner.id, { ...draft, name: "New draft" });
+    return {
+      data: { expert: { id: "created-expert" }, failed_attachments: [] },
+    };
+  });
+  const { result } = renderSubmission();
+
+  await act(() => result.current.finish(draft, kit));
+
+  expect(loadDraft(owner.id).name).toBe("New draft");
+  expect(push).not.toHaveBeenCalled();
+});
