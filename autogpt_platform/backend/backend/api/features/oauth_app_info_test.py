@@ -197,6 +197,32 @@ async def test_a_metadata_document_that_cant_be_used_says_why():
     assert "isn't the URL" in error.value.detail
 
 
+@pytest.mark.asyncio
+async def test_approving_a_client_whose_document_cant_be_used_says_why():
+    """Approve gets the reason the consent page showed, and no redirect to a
+    URI the document no longer vouches for."""
+    client_id = "https://agents.example/oauth/client.json"
+    find = AsyncMock(side_effect=ClientMetadataError("its client_id isn't the URL"))
+    request = oauth.AuthorizeRequest(
+        client_id=client_id,
+        redirect_uri=REGISTERED,
+        scopes=[APIKeyPermission.READ_GRAPH.value],
+        state="state-1",
+        response_type="code",
+        # RFC 7636 appendix B: a valid S256 challenge.
+        code_challenge="E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        code_challenge_method="S256",
+    )
+
+    with patch.object(oauth, "find_metadata_document_client", find), pytest.raises(
+        HTTPException
+    ) as error:
+        await oauth.authorize(request=request, user_id="user")
+
+    assert error.value.status_code == 400
+    assert error.value.detail == "Invalid OAuth client: its client_id isn't the URL"
+
+
 def _allow_registration(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", enabled

@@ -112,6 +112,10 @@ def test_a_redirect_uri_the_browser_would_handle_itself_is_unsafe(uri: str):
         ("http://localhost/callback", "http://localhost:3118/callback?x=1", False),
         # Not on the loopback interface, the port counts.
         ("https://agents.example/cb", "https://agents.example:8443/cb", False),
+        # Nor for https: only an http loopback redirect drops its port.
+        ("https://localhost/callback", "https://localhost:1234/callback", False),
+        # A stored redirect that can't be read matches nothing.
+        ("http://[::1/callback", "http://[::1]:50211/callback", False),
     ],
 )
 def test_a_loopback_redirect_matches_on_any_port(

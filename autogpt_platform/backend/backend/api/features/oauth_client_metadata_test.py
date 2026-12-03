@@ -57,6 +57,8 @@ def test_an_https_url_with_a_path_is_a_metadata_document_client_id(client_id: st
         "https://agents.example/\\claude.ai/client.json",
         "https://agents.example/client .json",
         "https://agents.example/client\x00.json",
+        # Not a URL urlsplit can read.
+        "https://[agents.example/client.json",
     ],
 )
 def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):
