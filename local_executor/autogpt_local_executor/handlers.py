@@ -160,6 +160,7 @@ from .recording import (
 )
 from .recording.consent import CONSENT_TOKEN_TTL_SECONDS
 from .recording.crypto import RecordingCipher
+from .task_ends import cancel_and_wait
 
 logger = logging.getLogger(__name__)
 
@@ -4006,13 +4007,8 @@ class RecordingHandler:
                 if self._consume_task.done():
                     break
                 await asyncio.sleep(0)
-            if not self._consume_task.done():
-                self._consume_task.cancel()
-            try:
-                await self._consume_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._consume_task = None
+            consuming, self._consume_task = self._consume_task, None
+            await cancel_and_wait(consuming)
 
         session.stop()
         self._active_recording_id = None

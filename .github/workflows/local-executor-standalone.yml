@@ -131,8 +131,12 @@ jobs:
       # machine needs them as a person's desktop has them.
       - name: Install the libraries the driver links to (Linux)
         if: runner.os == 'Linux'
+        # A mirror in the middle of a sync gives a list that isn't the size
+        # its index says, and the refresh fails for it: the lists that were
+        # there are kept, and they name these three libraries too. So a
+        # refresh that failed is said and not fatal. The install decides.
         run: |
-          sudo apt-get update
+          sudo apt-get update || echo "::warning::The package lists could not all be refreshed. Installing with the lists there are."
           sudo apt-get install --yes --no-install-recommends libx11-6 libxi6 libxkbcommon0
 
       - name: Run the build (Linux, and in images with no Python)
