@@ -89,6 +89,11 @@ from backend.api.features.experts.routines import enable_routine as enable_routi
 from backend.api.features.experts.routines import get_routine as get_routine
 from backend.api.features.experts.routines import install_routines
 from backend.api.features.experts.routines import list_routines as list_routines
+from backend.api.features.experts.visibility import (
+    TEMPLATE_ROWS,
+    template_visible,
+    visible_templates,
+)
 from backend.api.features.experts.workflow_chain import (
     build_workflow_chain,
     integration_providers,
@@ -307,6 +312,8 @@ def _to_model(
         boundaries=row.boundaries,
         protected_soul_rules=list(PROTECTED_SOUL_RULES),
         is_template=row.isTemplate,
+        is_draft=row.isDraft,
+        access_flag=row.accessFlag,
         source_template_id=row.sourceTemplateId,
         is_archived=row.isArchived,
         workflows=[_to_workflow_ref(w) for w in row.Workflows or []],
@@ -390,7 +397,21 @@ async def _latest_runs(
 async def list_templates(
     search_query: str | None = None,
     category: str | None = None,
+    *,
+    user_id: str | None = None,
 ) -> list[Expert]:
+    """The roster templates *user_id* may see; None is a signed-out caller."""
+    return await visible_templates(
+        await list_all_templates(search_query, category), user_id
+    )
+
+
+async def list_all_templates(
+    search_query: str | None = None,
+    category: str | None = None,
+) -> list[Expert]:
+    """Every template, drafts and flagged ones included: only for a cache that
+    every user shares, and that filters each read with ``visible_templates``."""
     rows = await prisma.models.Expert.prisma().find_many(
         where=_template_where(search_query, category),
         include=_TEMPLATE_WORKFLOW_INCLUDE,
@@ -398,19 +419,27 @@ async def list_templates(
     return [_to_model(row) for row in rows]
 
 
-async def get_template(template_id: str) -> Expert | None:
+async def get_template(template_id: str, user_id: str | None = None) -> Expert | None:
     """One live roster template, read by id rather than found in the roster."""
-    row = await prisma.models.Expert.prisma().find_first(
-        where={"id": template_id, "isTemplate": True, "isArchived": False},
-        include=_TEMPLATE_WORKFLOW_INCLUDE,
-    )
+    row = await _visible_template(template_id, user_id, _TEMPLATE_WORKFLOW_INCLUDE)
     return _to_model(row) if row else None
+
+
+async def _visible_template(
+    template_id: str, user_id: str | None, include: prisma.types.ExpertInclude
+) -> prisma.models.Expert | None:
+    row = await prisma.models.Expert.prisma().find_first(
+        where={"id": template_id, **TEMPLATE_ROWS}, include=include
+    )
+    if row is None or not await template_visible(row.isDraft, row.accessFlag, user_id):
+        return None
+    return row
 
 
 def _template_where(
     search_query: str | None, category: str | None
 ) -> prisma.types.ExpertWhereInput:
-    where: prisma.types.ExpertWhereInput = {"isTemplate": True, "isArchived": False}
+    where: prisma.types.ExpertWhereInput = {**TEMPLATE_ROWS}
     if category:
         # Not `category_filter_values`: with the canonical-category setting
         # on, that one hides uncategorised experts from the unfiltered roster.
@@ -1119,10 +1148,7 @@ async def _hire_expert_impl(
     surface: HireSurface | None,
     via: HireVia | None = None,
 ) -> HireResult:
-    template = await prisma.models.Expert.prisma().find_first(
-        where={"id": template_id, "isTemplate": True, "isArchived": False},
-        include=_WORKFLOW_INCLUDE,
-    )
+    template = await _visible_template(template_id, user_id, _WORKFLOW_INCLUDE)
     if template is None:
         raise ExpertTemplateNotFoundError(template_id)
 

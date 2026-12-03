@@ -191,6 +191,10 @@ class Flag(str, Enum):
     # a cohort before it reaches everyone.
     CHAT_CONNECTION_UPSELL = "chat-connection-upsell"
 
+    # Shows roster experts the catalog ships as `status: draft`, so the team
+    # can hire and try one before it launches. Default off; target it at staff.
+    EXPERT_DRAFTS = "expert-drafts"
+
 
 def initialize_feature_flags() -> None:
     """Start the PostHog flag client and load its definitions."""
@@ -657,6 +661,14 @@ async def evaluate_feature_flag(
     value alone.
     """
     return await _evaluate_boolean_flag(flag_key.value, user_id, default)
+
+
+async def is_flag_key_enabled(flag_key: str, user_id: str) -> bool:
+    """:func:`is_feature_enabled` for a key that comes from data rather than
+    from ``Flag``, such as a roster expert's access flag; off unless PostHog
+    serves it as true."""
+    enabled, _ = await _evaluate_boolean_flag(flag_key, user_id)
+    return enabled
 
 
 async def _evaluate_boolean_flag(

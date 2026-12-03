@@ -64,12 +64,14 @@ class RoutedModel(BaseModel):
 
 def roster_experts(names: list[str] | None = None) -> list[Expert]:
     """The catalog roster as hired copies, from ``autogpt_platform/catalog``
-    unless ``SKILLS_CATALOG_PATH`` or a configured ref names another."""
+    unless ``SKILLS_CATALOG_PATH`` or a configured ref names another. Drafts
+    are left out until they launch."""
     wanted = {n.lower() for n in names} if names else None
     return [
         roster_expert(entry)
         for entry in load_roster(catalog_checkout().root)
-        if wanted is None or entry["name"].lower() in wanted
+        if not entry.get("is_draft")
+        and (wanted is None or entry["name"].lower() in wanted)
     ]
 
 

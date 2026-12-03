@@ -27,8 +27,10 @@ from backend.api.features.experts import experts_db, raise_attachments
 from backend.api.features.experts import reset as expert_reset
 from backend.api.features.experts import routine_jobs, routines, scheduling, seed
 from backend.api.features.experts import setup as expert_setup
+from backend.api.features.experts import visibility
 from backend.api.features.experts.models import (
     EXPERT_DAY_ONE_MAX_ITEMS,
+    Expert,
     ExpertBundledSkill,
     ExpertDayOneItem,
     ExpertSoulFieldsPatch,
@@ -70,6 +72,7 @@ from backend.executor import utils as execution_utils
 from backend.util.background import _background_tasks
 from backend.util.clients import get_database_manager_async_client
 from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoundError
+from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
 from backend.util.test import SpinTestServer
@@ -2216,6 +2219,8 @@ async def test_hire_existing_team_expert_fails_closed():
         voicePreferences=None,
         boundaries=None,
         toolProfile=None,
+        isDraft=False,
+        accessFlag=None,
         Workflows=[],
     )
     shared = SimpleNamespace(
@@ -2269,6 +2274,8 @@ async def test_hire_raced_org_expert_fails_closed():
         voicePreferences=None,
         boundaries=None,
         toolProfile=None,
+        isDraft=False,
+        accessFlag=None,
         Workflows=[],
     )
     raced = SimpleNamespace(
@@ -3847,7 +3854,10 @@ async def test_roster_preload_counts_and_scheduled_cadences(
         name, preloads = entry["name"], entry["preloads"]
         assert preloads == [] or 2 <= len(preloads) <= 4, name
         for preload in preloads:
-            assert preload["slug"] in available, (name, preload["slug"])
+            assert entry.get("is_draft") or preload["slug"] in available, (
+                name,
+                preload["slug"],
+            )
             if preload["cron"] is not None:
                 reviewed = UNATTENDED_SAFE_PRELOADS.get(preload["slug"], set())
                 assert preload["cron"] in reviewed, (name, preload)
@@ -6283,6 +6293,45 @@ async def test_get_template_reads_one_live_template_and_nothing_else(
     assert found is not None and found.name == live.name and found.is_template
     assert await experts_db.get_template(retired.id) is None
     assert await experts_db.get_template(hired.expert.id) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_hidden_templates_reach_only_staff_and_their_cohort(
+    server: SpinTestServer, test_user
+):
+    """A draft and a flagged template are off the roster, unreadable and
+    unhirable until the user has the flag, and never shown signed out. The
+    hire carries neither column, so it keeps working once they are hidden."""
+    suffix = uuid.uuid4().hex[:8]
+    draft = await _template(f"Dana {suffix}", isDraft=True)
+    cohort = await _template(f"Cora {suffix}", accessFlag=f"beta-{suffix}")
+    hidden = {draft.id, cohort.id}
+    on: set[str] = set()
+
+    async def roster(user_id: str | None) -> dict[str, Expert]:
+        return {t.id: t for t in await experts_db.list_templates(user_id=user_id)}
+
+    with patch.object(
+        visibility,
+        "is_flag_key_enabled",
+        AsyncMock(side_effect=lambda key, user_id: key in on),
+    ):
+        assert hidden.isdisjoint(await roster(test_user.id))
+        assert await experts_db.get_template(draft.id, test_user.id) is None
+        with pytest.raises(experts_db.ExpertTemplateNotFoundError):
+            await experts_db.hire_expert(test_user.id, draft.id, None)
+
+        on.update({Flag.EXPERT_DRAFTS.value, f"beta-{suffix}"})
+        listed = await roster(test_user.id)
+        assert hidden <= listed.keys() and listed[draft.id].is_draft
+        assert hidden.isdisjoint(await roster(None))
+        hired = await experts_db.hire_expert(test_user.id, draft.id, None)
+
+        on.clear()
+        expert = await experts_db.get_expert(test_user.id, hired.expert.id)
+    row = await prisma.models.Expert.prisma().find_unique(where={"id": hired.expert.id})
+    assert expert is not None and not expert.is_draft
+    assert row is not None and not row.isDraft and row.accessFlag is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

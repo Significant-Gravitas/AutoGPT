@@ -68,8 +68,8 @@ must include the relevant catalogue entry when choosing an immutable version.
 
 ## Expert files
 
-Each expert is one YAML file, `experts/<key>.yml`, with all of these fields and
-no others:
+Each expert is one YAML file, `experts/<key>.yml`, with all of these fields
+except the optional ones, and no others:
 
 | Field | Type and limits |
 | --- | --- |
@@ -86,6 +86,8 @@ no others:
 | `preloads` | list of `{slug, cron}`; cron is a string or null; slugs unique |
 | `routines` | list of `{key, title, prompt, crons, asks, session_mode}`; `key` uses the same pattern as expert keys and is unique; `crons` and `asks` are lists of strings; `session_mode` is `THREAD` or `FRESH` |
 | `skills` | ordered list of unique catalogue package slugs |
+| `status` | optional; `live` (the default) or `draft`, which only staff see |
+| `access_flag` | optional; a PostHog flag key (letters, digits, `-` and `_`) or null; only users that flag is on for see the expert |
 
 `python tools/check.py` enforces this schema; `python tools/release.py check`
 binds each file's bytes and `skills` into the manifest.

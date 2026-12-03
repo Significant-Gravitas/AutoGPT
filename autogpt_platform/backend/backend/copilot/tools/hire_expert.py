@@ -113,7 +113,7 @@ class HireExpertTool(BaseTool):
         if isinstance(handoff, str):
             return ErrorResponse(message=handoff, session_id=session_id)
 
-        template = await _find_template(template_id.strip())
+        template = await _find_template(template_id.strip(), user_id)
         if template is None:
             return ErrorResponse(
                 message=(
@@ -168,8 +168,8 @@ def _preview(template: Expert, name: str) -> ExpertChangePreview:
     )
 
 
-async def _find_template(template_id: str) -> Expert | None:
-    templates = await experts_db().list_templates()
+async def _find_template(template_id: str, user_id: str) -> Expert | None:
+    templates = await experts_db().list_templates(user_id=user_id)
     return next((t for t in templates if t.id == template_id), None)
 
 
