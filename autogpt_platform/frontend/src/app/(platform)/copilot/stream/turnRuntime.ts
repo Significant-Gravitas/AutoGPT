@@ -21,8 +21,11 @@ import { appendErrorMarker, seedTurnLog, type PersistedRow } from "./turnLog";
 import { diffRows, formatDiffs, sha256Hex } from "./turnShadow";
 import {
   checkpointOf,
+  chipKey,
   closeBlocks,
   FROZEN_NOTE,
+  gapBeforePrompt,
+  gapBeforeTurn,
   gapSegment,
   hasOpenParts,
   INTERRUPTED_MARKER,
@@ -66,13 +69,16 @@ const QUEUED_POLL_MS = 10_000;
 const WAKE_REREAD_MS = 30_000;
 // A phone often wakes before its network does.
 const REREAD_RETRY_MS = [2_000, 4_000, 8_000];
+// How long a stopped turn waits for its last rows once a read finds them
+// unsaved; the engine saves them a couple of seconds after the turn's end.
+const STOPPED_ROWS_WAIT_MS = 10_000;
 // The backend marks a queued turn running a moment before its stream exists;
 // past this, the stream is not coming.
 const QUEUE_START_GRACE_MS = 2 * 60_000;
 const FINISH_PROBE_MS = 500;
 // A server-started continuation (engine switch, approval wake) is dispatched
 // after the turn ends; its meta can lag the finish by a few seconds.
-const CONTINUATION_PROBES = 8;
+export const CONTINUATION_PROBES = 8;
 const SETTLE_PROBES = 3;
 const MAX_RESYNCS_PER_TURN = 1;
 // Resyncing on an orphan tool output, which the backend does persist, would
@@ -172,6 +178,12 @@ type ConnectionEnd =
   | { kind: "failed"; error: unknown }
   | { kind: "denied"; error: CopilotAuthError };
 
+/** A lost send's check, held until the session can show whether it arrived. */
+interface PendingCheck {
+  lost: Lost;
+  end: ConnectionEnd;
+}
+
 interface QueueWatch {
   timer: ReturnType<typeof setTimeout> | null;
   claimedAt: number | null;
@@ -182,6 +194,8 @@ interface TurnBookkeeping {
   reportedErrors: number;
   resyncs: number;
   sawModeChange: boolean;
+  /** When a read first found a stopped turn's last rows unsaved. */
+  awaitingRowsSince: number | null;
 }
 
 /**
@@ -208,13 +222,13 @@ export class TurnRuntime {
   // A resync or an expiry is rebuilding the turn; it reconnects when done.
   private recovering = false;
   // A send whose stream ended before naming its turn, while hidden or offline.
-  private unresolvedPost: { lost: Lost; end: ConnectionEnd } | null = null;
+  private unresolvedPost: PendingCheck | null = null;
   // Lost sends, with no row yet, that the next view showing nothing running
   // decides: a turn ran when their check came due (another's may hold them
   // queued), or their check's retry gave way to another retry.
-  private sendsBehindTurn: { lost: Lost; end: ConnectionEnd }[] = [];
+  private sendsBehindTurn: PendingCheck[] = [];
   // The lost send whose check waits on `retryTimer`, if a check set it.
-  private retryingSend: { lost: Lost; end: ConnectionEnd } | null = null;
+  private retryingSend: PendingCheck | null = null;
   // Lost sends whose check no verdict, stop or give-up has ended, and those
   // of them reading the session now (`droppedChecks`).
   private checks = new Set<Lost>();
@@ -243,6 +257,17 @@ export class TurnRuntime {
   private boundFetchSession: (() => Promise<SessionView | null>) | null = null;
   private disposed = false;
   private probes = 0;
+  // The server's word that a turn ended can come while a read is out that
+  // was taken before that end; one more read is owed once it settles.
+  // Every path that ends a probe, a rebuild, an expiry, an ended turn's
+  // connection or a re-read with a view calls settleOwedReread(). A re-read
+  // whose tries all fail leaves a word said before its last try owed until
+  // the next of those settles; one said during it gets tries of its own.
+  private readClock = 0;
+  // The latest start of a read that came back with a view.
+  private readCoveredAt = 0;
+  private rereadOwedAt = 0;
+  private rereading = false;
   private hiddenAt: number | null = null;
   private rereadTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -297,30 +322,67 @@ export class TurnRuntime {
 
   /** POST a new turn: the prompt shows at once, and the turn follows it. */
   async send(input: SendInput, model: CopilotLlmModel | undefined) {
-    if (this.isPostPending()) return;
+    const message = userMessage(`local:${uuidv4({})}`, input);
+    await this.postPrompt(message, model, null);
+  }
+
+  /**
+   * Send again the message no check could confirm, under the `message_id` its
+   * first request named, so the server keeps one copy if it got both. Returns
+   * that message, or null when there is none to send now.
+   */
+  resendUnconfirmed(model: CopilotLlmModel | undefined) {
+    const error = this.error;
+    if (!(error instanceof UnconfirmedSendError)) return null;
+    // A later send still waiting on its answer goes first.
+    if (this.isPostPending()) return null;
+    const prompt = this.resendablePrompt(error.prompt);
+    if (!prompt) return null;
+    this.segments.splice(this.segments.indexOf(prompt), 1);
+    // With the model chosen now, as any send is, not the first request's.
+    // The send's end reaches the chat through onEnd; nobody awaits this.
+    this.postPrompt(prompt.message, model, prompt.clientMessageId).catch(
+      () => {},
+    );
+    return prompt.message;
+  }
+
+  private async postPrompt(
+    message: UIMessage,
+    model: CopilotLlmModel | undefined,
+    clientMessageId: string | null,
+  ) {
+    // One request at a time: a send dropped here would be lost, so its
+    // caller hears of it and keeps the message.
+    if (this.isPostPending()) throw new SendInFlightError();
     this.stopped = false;
     this.suppressAttach = false;
     this.queueDeclined = false;
     this.error = null;
     this.providerFailure = null;
-    const message = userMessage(`local:${uuidv4({})}`, input);
     const body = streamRequestBody(this.sessionId, message, model);
+    if (clientMessageId) body.message_id = clientMessageId;
     this.claimTail(this.nextSequence());
-    this.segments.push(userSegment(message, "sent", this.rowIdOf(body)));
-    this.emitNow();
-    await this.open("post", null, this.streamUrl(), {
+    this.segments.push(
+      userSegment(message, "sent", this.rowIdOf(body), body.message_id),
+    );
+    const posted = this.open("post", null, this.streamUrl(), {
       method: "POST",
       body: JSON.stringify(body),
       extraHeaders: { "Content-Type": "application/json" },
       prompt: message.id,
     });
+    // Drawn with its request open, so the render that shows the prompt also
+    // reads the send as in flight: the page queues a send made after it.
+    this.emitNow();
+    await posted;
   }
 
   /** Stop following the turn: abort, mark it stopped, and let the persisted marker reconcile into it. */
   stop() {
     const running = this.runningTurn();
     this.abortConnections();
-    this.clearRetry();
+    this.clearRetry({ keepCheck: false });
     this.stopped = true;
     this.suppressAttach = true;
     this.queueDeclined = true;
@@ -341,6 +403,8 @@ export class TurnRuntime {
       }));
     }
     this.emitNow();
+    // No end-of-turn read follows a stop to cover a word owed meanwhile.
+    this.settleOwedReread();
   }
 
   /** Promoted follow-ups; a drained row in the turn with the same text stands in for one. */
@@ -348,7 +412,7 @@ export class TurnRuntime {
     if (entries.length === 0) return;
     this.claimTail(this.nextSequence());
     for (const entry of entries) {
-      const key = `pending-chip-${entry.id}`;
+      const key = chipKey(entry.id);
       if (this.segments.some((s) => s.key === key)) continue;
       this.segments.push(
         userSegment(userMessage(key, { text: entry.text }), "chip"),
@@ -398,8 +462,17 @@ export class TurnRuntime {
       this.settleTail(view, rows);
       this.decideSendsBehindTurn();
     }
+    this.dropConfirmedError();
     this.followQueue(view);
     this.emitNow();
+  }
+
+  // A prompt reported as unconfirmed that the session now holds was sent.
+  private dropConfirmedError() {
+    const error = this.error;
+    if (!(error instanceof UnconfirmedSendError)) return;
+    const prompt = this.segments.find((s) => s.key === error.prompt);
+    if (prompt?.kind === "user" && prompt.sequence !== null) this.error = null;
   }
 
   // ── Connection ─────────────────────────────────────────────────────────
@@ -413,7 +486,7 @@ export class TurnRuntime {
     const running = this.runningTurn();
     if (!running?.log.turnId || running.frozen || this.recovering) return;
     if (this.slot && Date.now() - this.slot.lastFrameAt < LIVENESS_MS) return;
-    this.clearRetry();
+    this.clearRetry({ keepCheck: true });
     this.resume(running);
   }
 
@@ -435,10 +508,44 @@ export class TurnRuntime {
     void this.probe(last?.log.turnId ?? null, CONTINUATION_PROBES, true);
   }
 
+  /**
+   * The server says a turn in the chat ended, maybe another tab's or
+   * device's, or the live connection is back and may have missed one: an
+   * idle chat reads the session again. A turn this tab follows or just
+   * finished reads it anyway.
+   */
+  rereadIfIdle() {
+    if (this.disposed) return;
+    // Busy, with a read out or a turn or send of its own: the word is owed,
+    // and a read that starts after it, such as the turn's own end-of-turn
+    // read, covers it.
+    if (
+      this.recovering ||
+      this.probes > 0 ||
+      this.rereading ||
+      !this.isIdle()
+    ) {
+      this.rereadOwedAt = ++this.readClock;
+      return;
+    }
+    void this.reread();
+  }
+
+  // A read that started after the server's word covers it; otherwise the
+  // owed read happens now, if the chat is still idle.
+  private settleOwedReread() {
+    if (this.disposed || this.probes > 0 || this.recovering || this.rereading)
+      return;
+    if (!this.rereadOwedAt) return;
+    const owed = this.rereadOwedAt > this.readCoveredAt;
+    this.rereadOwedAt = 0;
+    if (owed) this.rereadIfIdle();
+  }
+
   dispose() {
     this.disposed = true;
     this.abortConnections();
-    this.clearRetry();
+    this.clearRetry({ keepCheck: false });
     this.checks.clear();
     this.reveal.dispose();
     this.endQueueWatch();
@@ -705,7 +812,12 @@ export class TurnRuntime {
     this.emit();
     if (conn.closedByClient) return;
     const seg = conn.turnId ? this.turnFor(conn.turnId) : null;
-    if (seg && (seg.ended || seg.stopped || seg.frozen)) return;
+    if (seg && (seg.ended || seg.stopped || seg.frozen)) {
+      // The turn's end-of-turn read can land while its response is still
+      // open, which keeps a word owed then waiting for this close.
+      this.settleOwedReread();
+      return;
+    }
     if (end.kind === "denied") {
       this.giveUp(end.error);
       return;
@@ -783,7 +895,7 @@ export class TurnRuntime {
       this.deps.toast(ANOMALY_TOAST);
     }
     const delay = BACKOFF_MS[this.failures - 1] ?? ANOMALY_RETRY_MS;
-    this.clearRetry();
+    this.clearRetry({ keepCheck: true });
     this.retryingSend = check;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -807,6 +919,8 @@ export class TurnRuntime {
     }
     this.emitNow();
     this.handlers.onError?.(this.error, null);
+    // No turn ran, so no end-of-turn read will cover a word owed meanwhile.
+    this.settleOwedReread();
   }
 
   // The first refusal may be a token that expired in flight; refused again,
@@ -837,7 +951,7 @@ export class TurnRuntime {
   private giveUp(error: Error) {
     const running = this.runningTurn();
     this.abortConnections();
-    this.clearRetry();
+    this.clearRetry({ keepCheck: false });
     this.unresolvedPost = null;
     this.sendsBehindTurn = [];
     this.checks.clear();
@@ -924,12 +1038,8 @@ export class TurnRuntime {
     if (ended()) return;
     this.checks.delete(lost);
     this.resetFailures();
-    if (this.sendInDoubt(lost, end)) {
-      this.error =
-        end.kind === "failed" && end.error instanceof Error
-          ? end.error
-          : new Error(lost.syntheticError ?? "The connection closed early.");
-    }
+    if (this.sendInDoubt(lost, end))
+      this.error = lostSendError(lost, end, this.resendablePrompt(lost.prompt));
     this.emitNow();
   }
 
@@ -951,6 +1061,15 @@ export class TurnRuntime {
     return (
       prompt.sequence !== null || this.segments[index + 1]?.kind === "turn"
     );
+  }
+
+  // The prompt Send again would post: still without its row, and with the
+  // `message_id` its first request named. A fresh id would let the server
+  // keep a second copy if it took the first.
+  private resendablePrompt(key: string | null) {
+    const prompt = this.segments.find((s) => s.key === key);
+    if (prompt?.kind !== "user" || prompt.sequence !== null) return null;
+    return prompt.clientMessageId === null ? null : prompt;
   }
 
   // With nothing running, the session shows whether each send that
@@ -980,7 +1099,9 @@ export class TurnRuntime {
       answered?.role === "user" ? this.takeUnwrittenPrompts(view, rows) : [];
     // Rows another tab (or the server) persisted between the tail and this turn.
     const gap =
-      this.ownedFrom === null ? null : gapSegment(this.segments, start, rows);
+      this.ownedFrom === null
+        ? null
+        : gapBeforeTurn(this.segments, start, rows, windowStart(view, rows));
     if (gap) this.segments.push(gap);
     this.claimTail(start);
     const seg = newTurnSegment(
@@ -1042,6 +1163,7 @@ export class TurnRuntime {
       // checks read again, and retry while reads fail.
       if (!read && !this.runningTurn() && !this.isPostPending())
         this.decideSendsBehindTurn();
+      this.settleOwedReread();
     }
   }
 
@@ -1186,12 +1308,15 @@ export class TurnRuntime {
     this.emitNow();
     this.handlers.onTurnEnd?.({ expired: true });
     this.observe(view);
+    // The rebuild's read settled while this turn still ran here, so a word
+    // said during that read is still owed.
+    this.settleOwedReread();
   }
 
   // Show the persisted rows with a note, and poll until the turn is over.
   private async freeze(key: string) {
     this.abortSlot();
-    this.clearRetry();
+    this.clearRetry({ keepCheck: true });
     const view = await this.fetchView();
     this.updateTurn(key, (seg) => {
       const persisted = view
@@ -1235,8 +1360,11 @@ export class TurnRuntime {
     const persisted = turnRows(this.segments, this.ownedFrom, seg, rows);
     if (!persisted) return;
     // The session GET returns a window; a turn starting before it waits.
-    const windowStart = rows[0]?.sequence ?? Infinity;
-    if (view.has_more_messages !== false && windowStart > persisted.start) {
+    const firstRowSequence = rows[0]?.sequence ?? Infinity;
+    if (
+      view.has_more_messages !== false &&
+      firstRowSequence > persisted.start
+    ) {
       const ownUserTexts = new Set(
         seg.log.rows.filter((r) => r.role === "user").map((r) => r.content),
       );
@@ -1266,7 +1394,11 @@ export class TurnRuntime {
         diffs: formatDiffs(drift),
       });
     }
-    this.updateTurn(seg.key, (s) => reconcileTurn(s, persisted));
+    const reconciled = reconcileTurn(seg, persisted);
+    // A slow Stop's end is said before the turn's last rows are saved; the
+    // turn waits for them, so the rows after it have a known place.
+    if (!this.holdsForStoppedRows(seg, reconciled))
+      this.updateTurn(seg.key, () => reconciled);
     const index = this.segments.findIndex((s) => s.key === seg.key);
     const prompt = this.segments[index - 1];
     const row = rows.find((r) => r.sequence === persisted.start - 1);
@@ -1276,6 +1408,7 @@ export class TurnRuntime {
       row?.role === "user"
     ) {
       this.segments[index - 1] = withPromptRow(prompt, row);
+      this.placeGapBefore(index - 1, view, rows);
     }
   }
 
@@ -1297,16 +1430,35 @@ export class TurnRuntime {
         this.ownedFrom,
       );
       const row = locatePrompt(last, rows, floor);
-      if (row)
+      if (row) {
         this.segments[this.segments.length - 1] = withPromptRow(last, row);
-      else placed = false;
+        this.placeGapBefore(this.segments.length - 1, view, rows);
+      } else placed = false;
     }
     const gap =
       this.ownedFrom === null || !placed
         ? null
-        : gapSegment(this.segments, Infinity, rows);
+        : gapSegment(this.segments, Infinity, rows, windowStart(view, rows));
     if (gap) this.segments.push(gap);
     this.putBack(unwritten);
+  }
+
+  // A prompt sent from a tab that had not read another tab's or device's
+  // turn takes its row after that turn's; once it has its row, that turn
+  // shows above it.
+  private placeGapBefore(
+    index: number,
+    view: SessionView,
+    rows: readonly PersistedRow[],
+  ) {
+    const gap = gapBeforePrompt(
+      this.segments,
+      index,
+      this.ownedFrom,
+      rows,
+      windowStart(view, rows),
+    );
+    if (gap) this.segments.splice(index, 0, gap);
   }
 
   /**
@@ -1319,18 +1471,12 @@ export class TurnRuntime {
     rows: readonly PersistedRow[],
   ) {
     // A window that starts past a prompt's place can't show it has no row.
-    const windowStart =
-      view.has_more_messages === false
-        ? -Infinity
-        : (rows[0]?.sequence ?? Infinity);
+    const start = windowStart(view, rows);
     const taken: UserSegment[] = [];
     for (;;) {
       const index = this.segments.length - 1;
       const last = this.segments[index];
-      if (
-        last?.kind !== "user" ||
-        !this.isUnwritten(last, index, rows, windowStart)
-      )
+      if (last?.kind !== "user" || !this.isUnwritten(last, index, rows, start))
         break;
       taken.unshift(last);
       this.segments.pop();
@@ -1362,7 +1508,9 @@ export class TurnRuntime {
   }
 
   // The backend keys a send's row on the session's user and the send's
-  // `message_id`; a kickoff's row takes the expert's id instead.
+  // `message_id`; a kickoff's row takes the expert's id instead. The session
+  // route serves only its owner, so the first view's `user_id` is every
+  // send's; a session other users can open would need the viewer's id.
   private rowIdOf(body: { message_id: string; expert_kickoff: boolean }) {
     if (!this.userId || body.expert_kickoff) return null;
     return persistedPromptId(this.userId, this.sessionId, body.message_id);
@@ -1463,20 +1611,63 @@ export class TurnRuntime {
 
   // Another tab, device or the server may have moved an idle chat on meanwhile.
   private async reread(attempt = 0) {
+    // One read at a time, whatever asks for it (a word, a wake, a retry):
+    // a later ask is owed and read once this one lands.
+    if (this.rereading) {
+      this.rereadOwedAt = ++this.readClock;
+      return;
+    }
     if (this.rereadTimer) clearTimeout(this.rereadTimer);
     this.rereadTimer = null;
-    const view = await this.fetchView();
+    // One read at a time, so an older answer can't land after a newer one.
+    this.rereading = true;
+    const asked = this.readClock;
+    let view: SessionView | null;
+    try {
+      view = await this.fetchView();
+    } finally {
+      this.rereading = false;
+    }
     if (this.disposed) return;
     if (view) {
       this.observe(view);
-      return;
+      this.settleOwedReread();
+      // A stopped turn whose last rows are not saved yet is read again on a
+      // failed read's schedule; an owed read that just started does it instead.
+      if (this.rereading || !this.awaitsStoppedRows()) return;
     }
     const delay = REREAD_RETRY_MS[attempt];
-    if (delay === undefined) return;
+    if (delay === undefined) {
+      // The tries are spent; a word said during the last one, which failed,
+      // had no read of its own, so it gets tries of its own.
+      if (!view && this.rereadOwedAt > asked) this.settleOwedReread();
+      return;
+    }
     this.rereadTimer = setTimeout(() => {
       this.rereadTimer = null;
-      if (this.isIdle()) void this.reread(attempt + 1);
+      if (this.isIdle() && !this.rereading) void this.reread(attempt + 1);
     }, delay);
+  }
+
+  // The latest turn was stopped, and a read found its last rows unsaved not
+  // long ago.
+  private awaitsStoppedRows() {
+    const last = this.segments.findLast(
+      (s): s is TurnSegment => s.kind === "turn",
+    );
+    if (!last?.stopped || last.reconciled) return false;
+    const since = this.turns.get(last.key)?.awaitingRowsSince ?? null;
+    return since !== null && Date.now() - since < STOPPED_ROWS_WAIT_MS;
+  }
+
+  // A stopped turn with a row on screen the session has not saved waits for
+  // it, for a while: a stop that saves no marker never saves that row.
+  private holdsForStoppedRows(seg: TurnSegment, reconciled: TurnSegment) {
+    if (!seg.stopped || reconciled.log.rows.every((r) => r.sequence !== null))
+      return false;
+    const book = this.bookkeeping(seg.key);
+    book.awaitingRowsSince ??= Date.now();
+    return Date.now() - book.awaitingRowsSince < STOPPED_ROWS_WAIT_MS;
   }
 
   private ensureTicking() {
@@ -1511,7 +1702,7 @@ export class TurnRuntime {
     if (slot.turnId === null)
       this.findLostTurn(slot, {
         kind: "failed",
-        error: new UnconfirmedSendError(),
+        error: new UnconfirmedSendError(slot.prompt),
       });
     else this.retry(slot);
     return true;
@@ -1532,12 +1723,17 @@ export class TurnRuntime {
       clearTimeout(timer);
       if (this.notice === "catching-up") this.notice = null;
       this.emit();
+      this.settleOwedReread();
     }
   }
 
   private async fetchView() {
+    const started = ++this.readClock;
     try {
-      return await (this.boundFetchSession ?? this.deps.fetchSession)();
+      const view = await (this.boundFetchSession ?? this.deps.fetchSession)();
+      // Only a read that came back covers a word said before it started.
+      if (view) this.readCoveredAt = Math.max(this.readCoveredAt, started);
+      return view;
     } catch {
       return null;
     }
@@ -1552,7 +1748,9 @@ export class TurnRuntime {
     return null;
   }
 
-  private isPostPending() {
+  /** A send's request is open and has named no turn yet: a send now is
+   *  refused with `SendInFlightError`. */
+  isPostPending() {
     return this.slot?.kind === "post" && this.slot.turnId === null;
   }
 
@@ -1589,6 +1787,7 @@ export class TurnRuntime {
         reportedErrors: 0,
         resyncs: 0,
         sawModeChange: false,
+        awaitingRowsSince: null,
       };
       this.turns.set(key, book);
     }
@@ -1622,12 +1821,13 @@ export class TurnRuntime {
     }
   }
 
-  private clearRetry() {
+  // Stops the retry timer. With `keepCheck` the check it carried still decides
+  // its send, from the list; without it, that send's recovery is over.
+  private clearRetry({ keepCheck }: { keepCheck: boolean }) {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    // A cancelled check still decides its send; a stop or a give-up then
-    // drops the list as well.
-    if (this.retryingSend) this.sendsBehindTurn.push(this.retryingSend);
+    if (keepCheck && this.retryingSend)
+      this.sendsBehindTurn.push(this.retryingSend);
     this.retryingSend = null;
   }
 
@@ -1767,6 +1967,14 @@ function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+// The first sequence a view can show anything about: its rows are a window
+// onto the session unless it says there are no more.
+function windowStart(view: SessionView, rows: readonly PersistedRow[]) {
+  return view.has_more_messages === false
+    ? -Infinity
+    : (rows[0]?.sequence ?? Infinity);
+}
+
 // JSON stays as sent, since the error handler reads its detail; a proxy's
 // HTML page or an empty body is replaced by words.
 function refusalText({ status, body }: { status: number; body: unknown }) {
@@ -1833,11 +2041,52 @@ export class MessageTooLongError extends SendRefusedError {
   }
 }
 
-/** A send whose connection went silent, and that the session has no row for. */
+// The error for a send no check found a row for. A network error offers Send
+// again, as a silent request does, while its prompt can still be sent again
+// (`resendable`); the resend reuses the first `message_id`.
+function lostSendError(
+  lost: Lost,
+  end: ConnectionEnd,
+  resendable: UserSegment | null,
+): Error {
+  if (end.kind !== "failed" || !(end.error instanceof Error))
+    return new Error(lost.syntheticError ?? "The connection closed early.");
+  if (end.error.name === "TypeError" && resendable)
+    return new DroppedSendError(resendable.key, end.error);
+  return end.error;
+}
+
+/**
+ * A send whose connection went silent, and that the session has no row for;
+ * Send again posts it under its first id.
+ */
 export class UnconfirmedSendError extends Error {
-  constructor() {
-    super("The connection stalled before the server confirmed your message.");
+  /** `prompt`: the key of the message whose request was lost. */
+  constructor(
+    readonly prompt: string | null = null,
+    message = "The connection stalled before the server confirmed your message.",
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
     this.name = "UnconfirmedSendError";
+  }
+}
+
+/** The same, for a send whose request failed on the network, as when offline. */
+export class DroppedSendError extends UnconfirmedSendError {
+  constructor(prompt: string | null, cause: Error) {
+    super(prompt, cause.message, { cause });
+    this.name = "DroppedSendError";
+  }
+}
+
+/** A send while another still waits on its answer, refused rather than lost. */
+export class SendInFlightError extends Error {
+  constructor() {
+    super(
+      "Another message is still being sent. Send this one again in a moment.",
+    );
+    this.name = "SendInFlightError";
   }
 }
 

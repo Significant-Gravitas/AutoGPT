@@ -369,7 +369,7 @@ async def test_versioned_write_has_no_unlocked_fallback(workspace, fake_learning
     busy.release = AsyncMock()
     with patch(
         "backend.copilot.tools.skills.AsyncClusterLock", return_value=busy
-    ), patch("backend.copilot.tools.skills.asyncio.sleep", AsyncMock()):
+    ), patch("backend.copilot.tools.skills.sleep", AsyncMock()):
         # The ordinary path keeps its best-effort behaviour...
         await store_user_skill(
             USER, name="deploy-notes", description="d", body="## Steps\n1. go on\n"
