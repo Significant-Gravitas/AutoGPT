@@ -657,10 +657,11 @@ def _build_catalog() -> CatalogPayload:
                 price_tier=1,
                 # Released 2024-12-05 and still served (OpenRouter via Bedrock,
                 # checked 2026-12-03), but switched off as too old to offer.
-                # Mistral Large 4 is newer and cheaper: $0.70/$2.10 per 1M vs
-                # $0.80/$3.20.
+                # Mistral Large 3 is newer, cheaper and, like Nova Pro, does not
+                # reason: $0.50/$1.50 per 1M vs $0.80/$3.20. (Mistral Large 4
+                # reasons by default, billing hidden output tokens.)
                 is_enabled=False,
-                fallback_model_slug="mistralai/mistral-large-4-0",
+                fallback_model_slug="mistralai/mistral-large-2512",
                 cost=CatalogModelCost(run_credits=1),
             ),
             CatalogModel(

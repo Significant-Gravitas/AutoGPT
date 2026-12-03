@@ -201,15 +201,16 @@ def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
 SWITCHED_OFF_FOR_AGE: dict[str, str] = {
     "amazon/nova-micro-v1": "mistralai/ministral-8b-2512",
     "amazon/nova-lite-v1": "mistralai/ministral-14b-2512",
-    "amazon/nova-pro-v1": "mistralai/mistral-large-4-0",
+    "amazon/nova-pro-v1": "mistralai/mistral-large-2512",
     "gryphe/mythomax-l2-13b": "mistralai/ministral-8b-2512",
 }
 
 
 @pytest.mark.parametrize("slug", sorted(SWITCHED_OFF_FOR_AGE))
 def test_models_switched_off_for_age_run_their_fallback(slug: str):
-    """Off in the block picker and refused by the copilot; a block given one
-    runs its fallback from today, on the same OpenRouter credentials."""
+    """Off in the block picker; a block given one runs its fallback from
+    today, on the same OpenRouter credentials. (The copilot's refusal of a
+    switched-off model is tested in its own tests.)"""
     by_slug = {m.slug: m for m in CATALOG.models}
     replacement = SWITCHED_OFF_FOR_AGE[slug]
 
