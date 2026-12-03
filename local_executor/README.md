@@ -206,10 +206,24 @@ way, so that `autogpt-shim` names one install.
 ### Removing it
 
 `autogpt-shim revoke` signs this computer out of AutoGPT: run it first if
-you won't use the shim here again. `autogpt-shim uninstall` stops the
-autostart service and removes its entry, if you set one up. Stop a shim you
-started yourself as well. Then remove the install. One the script made, on
-macOS and Linux:
+you won't use the shim here again, while the shim is still installed. It
+signs out of the one AutoGPT its settings name. So run it once for each
+AutoGPT this computer signed in to, with the settings that sign-in was made
+with, which go before the command (`autogpt-shim --platform-url <address>
+revoke`, with the same `--platform-oauth-url` if one was given, or
+`autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
+time: where no sign-in is kept for those settings, it says that nothing was
+revoked, and nothing is left to revoke or to delete for them. Go on when
+each has given one of those two answers. A revoke that failed gives
+neither: it keeps its sign-in to be tried again, and the steps after this
+one take away the command that tries it.
+
+`autogpt-shim uninstall` stops the autostart service and removes its entry,
+if you set one up. Stop a shim you started yourself as well. On Windows, if
+you used the tray program, turn **Start at login** off in its menu and
+choose **Quit**: the entry is the tray program's own, which `uninstall`
+leaves, and Windows won't remove a folder a program runs from. Then remove
+the install. One the script made, on macOS and Linux:
 
 ```bash
 rm -f ~/.local/bin/autogpt-shim
@@ -243,18 +257,40 @@ One made with pipx: `pipx uninstall autogpt-local-executor`.
 Two things stay after any of these, and a later install uses them again:
 
 - `~/.autogpt-local-executor/` (`%USERPROFILE%\.autogpt-local-executor\` on
-  Windows), which holds the value this computer's ID is made from. With it
+  Windows), or the folder `AUTOGPT_SHIM_FALLBACK_DIR` names if you set that,
+  which holds the value this computer's ID is made from. With it
   kept, the platform knows a reinstalled shim as the same computer. Its
   `cua-driver/` folder holds what computer use's driver keeps: the
-  profiles of the browsers it opened for an agent
+  profiles of the browsers it opened for an agent, and with them any site
+  that was signed in to there
   ([COMPUTER_USE.md](docs/COMPUTER_USE.md#if-you-use-cua-driver-yourself)).
 - The audit log's key, in your system's keychain under the name
-  `autogpt-local-executor`.
+  `autogpt-local-executor`. The sign-in is kept under the same name, and
+  `autogpt-shim revoke` is what removes it: without that step it stays too.
 
-To leave nothing behind, delete that folder, and delete the keychain entry
-with your system's own tool: Keychain Access on macOS, Credential Manager on
-Windows (or `cmdkey /delete:autogpt-local-executor`), and on Linux whichever
-app shows your keyring (Passwords and Keys, KWallet Manager).
+To leave nothing behind, delete that folder, and delete what the keychain
+holds under that name with your system's own tool: Keychain Access on macOS,
+Credential Manager on Windows, and on Linux whichever app shows your keyring
+(Passwords and Keys, KWallet Manager). On Windows there can be several
+entries: `autogpt-local-executor`, and one or more whose names end with
+`@autogpt-local-executor`. Which of them holds a sign-in changes as the
+shim writes to them, so delete every one:
+`cmdkey /list | findstr autogpt-local-executor` shows them, and
+`cmdkey /delete:<name>` removes each, `<name>` being what follows
+`target=` in its line.
+
+Deleting a sign-in from the keychain removes this computer's copy of it
+and nothing else: AutoGPT goes on accepting it until it runs out, and
+without the copy there is nothing left here to revoke it with. That is why
+the revokes come first, before the shim is removed: delete an entry only
+when the revoke for its sign-in has answered `Tokens revoked.` One that
+fails keeps the sign-in where it can, so that it can be tried again.
+
+Entries named `access_token` and `refresh_token` are from a release that
+kept one sign-in for every AutoGPT. `revoke` doesn't reach them, and the
+shim never uses or removes them: end that authorization at the AutoGPT it
+was made with before deleting them
+([OAUTH_FLOW.md](docs/OAUTH_FLOW.md#deployment-bound-credentials)).
 
 ### Running it
 
@@ -266,6 +302,14 @@ autogpt-shim auth
 # Keep the paired machine online. This opens an outbound control connection;
 # the platform's new-chat flow lets you browse and select a folder per chat.
 autogpt-shim start
+
+# Whether this computer is connected right now, and if not, why.
+autogpt-shim status
+
+# Close the connection and its chats, and make none until `resume`, across
+# restarts. The daemon keeps running, so `resume` needs nothing started.
+autogpt-shim pause
+autogpt-shim resume
 
 # High-risk capabilities are explicit start-command opt-ins:
 autogpt-shim start --enable-shell
@@ -280,6 +324,67 @@ autogpt-shim \
 # refuses this flag with EX_CONFIG because capture + interpretation aren't yet
 # safe to expose end to end.
 ```
+
+### In the tray (Windows)
+
+On Windows the download holds a second program, `autogpt-tray.exe`, beside
+`autogpt-shim.exe`. It puts an icon in the notification area that shows
+whether this computer is connected, and when a chat is using it, and it
+runs the connection from a menu: no terminal stays open.
+
+```powershell
+& "$env:LOCALAPPDATA\autogpt-local-executor\autogpt-shim\autogpt-tray.exe"
+```
+
+It takes `--config`, `--platform-url` and `--platform-oauth-url`, as
+`autogpt-shim` does, for a platform other than the hosted one. A
+configuration that names one chat's session (`session_id`) is not run
+from the tray, which could neither show nor pause it: the tray program
+says a setting keeps it from starting. Use `autogpt-shim start` for that.
+
+| Icon | Means |
+|---|---|
+| Green disc | Connected. |
+| Grey ring | Not connected: not signed in, connecting, or stopped. The tooltip and the menu's first line say which, and why. |
+| Amber disc with two bars | Paused. |
+| Red disc with a white centre | A chat is using this computer: one of its requests is being handled, or was in the last ten seconds. |
+
+The menu has **Sign in** or **Sign out** (the browser opens, as for
+`autogpt-shim auth`), **Pause** or **Resume**, **Computer use** (asks
+before it is turned on, and starts the connection again with it),
+**Open logs**, **Start at login** and **Quit**. Quit stops the connection
+the tray program started, too, and whatever a chat still had running. An
+app that was opened on this computer for you stays open. The shell stays a
+command-line setting: the menu has no entry for it. Where computer use is
+on in the config file or the environment, its entry is ticked and can't be
+turned off from the menu.
+
+The tray program runs `autogpt-shim start` itself, with no window, and
+starts it again when it exits to be started again. So it is the tray
+program or the autostart service, never both:
+
+- When the tray program starts, it stops and removes a task that
+  `autogpt-shim install` set up, and turns its own **Start at login** on
+  in the task's place. Start at login is an entry of your account's own
+  (Task Manager lists it under Startup apps), which starts the tray
+  program, and with it the connection. A task that was installed for
+  another AutoGPT address (`install` with `--platform-url` or `--config`,
+  for a platform of your own) is not this program's to replace, and stays.
+- While a daemon you started another way has the connection (a terminal's
+  `autogpt-shim start`), the tray program starts none: it shows that
+  daemon's state, and its Pause works on it. Computer use shows what that
+  daemon runs with and can't be changed from the menu, and Quit leaves it
+  running: stop it where you started it.
+- A second `autogpt-tray.exe` does nothing and exits: one runs for an
+  account. `autogpt-tray.exe --quit` asks the one that runs to quit.
+
+To go back to the service, turn Start at login off in the menu, quit, and
+run `autogpt-shim install`. Before [updating](#updating), quit the tray
+program: Windows won't replace a folder a program runs from.
+[Removing it](#removing-it) says what to do first.
+
+macOS and Linux have no tray program yet: run `autogpt-shim start` there,
+or set up the autostart service.
 
 ### For development
 
