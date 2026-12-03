@@ -1,8 +1,6 @@
 import logging
-from datetime import date, datetime, timezone
 from enum import Enum
 
-from pydantic import field_validator
 from stagehand import AsyncStagehand
 from stagehand.types.session_act_params import Options as ActOptions
 
@@ -45,22 +43,9 @@ class StagehandRecommendedLLMModel(str, Enum):
     # OpenAI
     GPT6_1_TERRA = "gpt-6.1-terra"
     GPT6_LUNA = "gpt-6-luna"
-    # OpenAI shuts these down on 2027-01-14 (``_RETIRING_MODELS``). Listed
-    # until then, so saved nodes, and Otto's edits of them, keep them.
-    GPT41 = "gpt-4.1-2025-04-14"
-    GPT41_MINI = "gpt-4.1-mini-2025-04-14"
 
     # Anthropic
     CLAUDE_4_6_SONNET = "claude-sonnet-4-6"
-
-    def runs_as(self) -> "StagehandRecommendedLLMModel":
-        """The model a node set to this one runs: its replacement from its
-        shutdown date, itself before then and for any current model."""
-        scheduled = _RETIRING_MODELS.get(self)
-        if scheduled is None:
-            return self
-        replacement, shutdown_at = scheduled
-        return replacement if _today() >= shutdown_at else self
 
     @property
     def provider_name(self) -> str:
@@ -99,33 +84,16 @@ class StagehandRecommendedLLMModel(str, Enum):
         return MODEL_METADATA[LLMModel(self.value)].max_output_tokens
 
 
-# Models this block offered that their provider has retired, and what a node
-# saved on one runs on. Anthropic retires Claude Sonnet 4.5 on 2026-11-30;
-# Sonnet 4.6, this block's default, costs the same.
+# Models this block offered that their provider has retired or shuts down,
+# and what a node saved on one runs on. Anthropic retired Claude Sonnet 4.5
+# on 2026-11-30; Sonnet 4.6, this block's default, costs the same. OpenAI
+# shuts GPT-4.1 and GPT-4.1 mini down on 2027-01-14; each moves to the
+# nearest GPT-6 tier, which costs less, and keeps the node's OpenAI key.
 _RETIRED_MODELS: dict[str, StagehandRecommendedLLMModel] = {
     LLMModel.CLAUDE_4_5_SONNET.value: StagehandRecommendedLLMModel.CLAUDE_4_6_SONNET,
+    LLMModel.GPT41.value: StagehandRecommendedLLMModel.GPT6_1_TERRA,
+    LLMModel.GPT41_MINI.value: StagehandRecommendedLLMModel.GPT6_LUNA,
 }
-
-# Models this block still lists that their provider shuts down on a date, what
-# a node set to one runs on from that date, and the date. OpenAI shuts GPT-4.1
-# and GPT-4.1 mini down on 2027-01-14; each moves to the nearest GPT-6 tier,
-# which costs less. Until then a node runs as it was saved.
-_RETIRING_MODELS: dict[
-    StagehandRecommendedLLMModel, tuple[StagehandRecommendedLLMModel, date]
-] = {
-    StagehandRecommendedLLMModel.GPT41: (
-        StagehandRecommendedLLMModel.GPT6_1_TERRA,
-        date(2027, 1, 14),
-    ),
-    StagehandRecommendedLLMModel.GPT41_MINI: (
-        StagehandRecommendedLLMModel.GPT6_LUNA,
-        date(2027, 1, 14),
-    ),
-}
-
-
-def _today() -> date:
-    return datetime.now(timezone.utc).date()
 
 
 def _replacement_for(value: object) -> StagehandRecommendedLLMModel | None:
@@ -148,13 +116,6 @@ class _StagehandInput(BlockSchemaInput):
         if replacement is not None:
             data = {**data, "model": replacement.value}
         return super().validate_data(data, exclude_fields=exclude_fields)
-
-    @field_validator("model", mode="after", check_fields=False)
-    @classmethod
-    def _run_on_a_current_model(
-        cls, model: StagehandRecommendedLLMModel
-    ) -> StagehandRecommendedLLMModel:
-        return model.runs_as()
 
 
 class StagehandObserveBlock(Block):

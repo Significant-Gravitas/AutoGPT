@@ -17,9 +17,6 @@ import scripts.backfill_store_sub_headings as store_sub_headings_backfill
 from backend.blocks.codex import RETIRED_CODEX_MODELS, CodeGenerationBlock, CodexModel
 from backend.blocks.stagehand.blocks import _RETIRED_MODELS as RETIRED_STAGEHAND_MODELS
 from backend.blocks.stagehand.blocks import (
-    _RETIRING_MODELS as RETIRING_STAGEHAND_MODELS,
-)
-from backend.blocks.stagehand.blocks import (
     StagehandObserveBlock,
     StagehandRecommendedLLMModel,
 )
@@ -42,15 +39,10 @@ def _models_named_in_code() -> dict[str, str]:
         **{
             f"Stagehand option {model.name}": model.value
             for model in StagehandRecommendedLLMModel
-            if model not in RETIRING_STAGEHAND_MODELS
         },
         **{
             f"Stagehand replacement for {retired}": model.value
             for retired, model in RETIRED_STAGEHAND_MODELS.items()
-        },
-        **{
-            f"Stagehand replacement for {retiring.value}": model.value
-            for retiring, (model, _) in RETIRING_STAGEHAND_MODELS.items()
         },
         "Stagehand default": _block_default(StagehandObserveBlock, "model"),
         **{f"Codex option {model.name}": model.value for model in CodexModel},

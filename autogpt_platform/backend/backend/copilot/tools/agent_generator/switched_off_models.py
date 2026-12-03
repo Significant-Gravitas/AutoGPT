@@ -6,10 +6,12 @@ keep validating, but no new work may start on one."""
 import json
 from collections import deque
 from collections.abc import Iterable, Sequence
+from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.blocks import get_block
 from backend.data.llm_registry.llm_models import (
     LLMModel,
     is_switched_off,
@@ -173,6 +175,31 @@ def offered_fallback(model: Any, offered: set[str]) -> str | None:
     ):
         return None
     return scheduled[0].value
+
+
+def block_replacement(block_id: Any, model: Any, offered: set[str]) -> str | None:
+    """The model a block with a model list of its own runs in place of
+    *model*, a value that list no longer offers: what the block's model enum
+    reads a saved retired value as (Stagehand's ``_RETIRED_MODELS``, Code
+    Generation's ``RETIRED_CODEX_MODELS``). None when the block reads it as
+    nothing it offers, or its model field is the shared ``LLMModel``, whose
+    retired values the catalog's fallbacks cover."""
+    if not isinstance(block_id, str) or not isinstance(model, str) or model in offered:
+        return None
+    block = get_block(block_id)
+    field = block.input_schema.model_fields.get("model") if block else None
+    model_type = field.annotation if field else None
+    if (
+        not isinstance(model_type, type)
+        or not issubclass(model_type, Enum)
+        or model_type is LLMModel
+    ):
+        return None
+    try:
+        runs = model_type(model).value
+    except ValueError:
+        return None
+    return runs if runs in offered and not is_switched_off(runs) else None
 
 
 def live_default(default: str, choices: Sequence[str]) -> str:
