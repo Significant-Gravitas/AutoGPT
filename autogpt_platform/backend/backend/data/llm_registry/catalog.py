@@ -1453,8 +1453,8 @@ def _build_catalog() -> CatalogPayload:
                 context_window=262144,
                 max_output_tokens=262144,
                 price_tier=2,
-                # Live OpenRouter rate as of 2026-10-19: $0.65/$3.41 per 1M.
-                # Flagged by scripts/check_openrouter_prices.py.
+                # Credits from OpenRouter's headline rate as of 2026-10-19:
+                # $0.65/$3.41 per 1M. Flagged by scripts/check_openrouter_prices.py.
                 cost=CatalogModelCost(
                     run_credits=2,
                     input_credits_per_1m=97.5,
