@@ -42,7 +42,7 @@ from backend.data.execution import (
 )
 from backend.data.graph import GraphModel, missing_inputs, unknown_inputs
 from backend.data.model import CredentialsMetaInput
-from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH
+from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH, WORKFLOW_SCHEDULE_FORMAT
 from backend.executor import utils as execution_utils
 from backend.executor.utils import is_credential_validation_error_message
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
@@ -320,12 +320,12 @@ class RunAgentTool(BaseTool):
                 },
                 "schedule_name": {
                     "type": "string",
-                    "description": "Name for scheduled execution. Providing this triggers scheduling mode (also requires cron).",
+                    "description": "Schedule name. Use with cron to schedule a run.",
                     "title": "Schedule",
                 },
                 "cron": {
                     "type": "string",
-                    "description": "Cron expression (min hour day month weekday).",
+                    "description": WORKFLOW_SCHEDULE_FORMAT,
                     "title": "Repeats",
                     "format": "cron",
                 },

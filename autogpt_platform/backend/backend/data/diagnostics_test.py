@@ -360,6 +360,13 @@ def test_calculate_total_runs_basic():
     assert result == 3  # 01:00, 02:00, 03:00
 
 
+def test_calculate_total_runs_fixed_interval_across_the_hour():
+    start = datetime(2026, 12, 3, 9, 45, tzinfo=timezone.utc)
+    schedule = MagicMock(cron="@every 45m")
+    assert _calculate_total_runs([schedule], start, start + timedelta(minutes=44)) == 0
+    assert _calculate_total_runs([schedule], start, start + timedelta(minutes=45)) == 1
+
+
 def test_calculate_total_runs_invalid_cron():
     """Test that invalid cron expressions are skipped."""
     now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)

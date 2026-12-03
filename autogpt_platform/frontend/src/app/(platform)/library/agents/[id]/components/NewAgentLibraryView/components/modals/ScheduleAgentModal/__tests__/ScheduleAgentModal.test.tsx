@@ -62,9 +62,9 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     ["Minutes", "60", "0 * * * *"],
     ["Hours", "24", "0 0 * * *"],
     ["Days", "30", "0 9 */30 * *"],
-    ["Minutes", "45", "*/45 * * * *"],
+    ["Minutes", "45", "@every 45m"],
   ] as const)(
-    "every %s %s sends %s, a cron the scheduler accepts",
+    "every %s %s sends %s, a schedule the scheduler accepts",
     async (unit, value, cron) => {
       const user = userEvent.setup();
       const crons = captureSentCrons();
@@ -79,6 +79,26 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     },
   );
 
+  test.each(["*/45,0 * * * *", "0-59/45 * * * *", "0 9 * * 1-5"])(
+    "submits the original recommended cron %s when timing is untouched",
+    async (expression) => {
+      const user = userEvent.setup();
+      const crons = captureSentCrons();
+      render(
+        <ScheduleAgentModal
+          isOpen
+          onClose={vi.fn()}
+          agent={{ ...agent, recommended_schedule_cron: expression }}
+          inputValues={{}}
+          inputCredentials={{}}
+        />,
+      );
+      expect(await screen.findByText(expression)).toBeDefined();
+      await user.click(scheduleButton());
+      await waitFor(() => expect(crons).toEqual([expression]));
+    },
+  );
+
   test("keeps the field as typed after it is cleared", async () => {
     const user = userEvent.setup();
     const crons = captureSentCrons();
@@ -90,7 +110,7 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     expect(field.value).toBe("45");
     await user.click(scheduleButton());
 
-    await waitFor(() => expect(crons).toEqual(["*/45 * * * *"]));
+    await waitFor(() => expect(crons).toEqual(["@every 45m"]));
   });
 
   test("flags an interval above the unit's range as it is typed, without rewriting it, and sends nothing until it is fixed", async () => {

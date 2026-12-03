@@ -47,9 +47,9 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
 
   const { toast } = useToast();
   const [cronExpression, setCronExpression] = useState<string>("");
-  const [scheduleName, setScheduleName] = useState<string>(
-    props.mode === "with-name" ? props.defaultScheduleName || "" : "",
-  );
+  const defaultName =
+    props.mode === "with-name" ? props.defaultScheduleName || "" : "";
+  const [scheduleName, setScheduleName] = useState(defaultName);
 
   // Get user's timezone
   const userTimezone = useUserTimezone();
@@ -57,13 +57,8 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
 
   // Reset state when dialog opens
   useEffect(() => {
-    if (open) {
-      const defaultName =
-        props.mode === "with-name" ? props.defaultScheduleName || "" : "";
-      setScheduleName(defaultName);
-      setCronExpression(defaultCronExpression);
-    }
-  }, [open, props, defaultCronExpression]);
+    if (open) setScheduleName(defaultName);
+  }, [open, defaultName]);
 
   const handleDone = () => {
     if (props.mode === "with-name" && !scheduleName.trim()) {

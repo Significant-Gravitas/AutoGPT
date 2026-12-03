@@ -26,6 +26,7 @@ from pydantic import (
 import backend.blocks._base as block_types
 from backend.data.credential_scope import scope_error
 from backend.data.model import CredentialsMetaInput
+from backend.data.schedule import WORKFLOW_SCHEDULE_FORMAT
 from backend.util.text_limits import (
     MAX_CRON_LENGTH,
     MAX_DESCRIPTION_LENGTH,
@@ -426,8 +427,10 @@ class AgentRunSchedule(BaseModel):
     name: str
     graph_id: str
     graph_version: int
-    cron: str = Field(description="Cron expression for the schedule")
-    timezone: str = Field(description="Timezone the cron expression is read in")
+    cron: str = Field(description=WORKFLOW_SCHEDULE_FORMAT)
+    timezone: str = Field(
+        description="IANA timezone for calendar schedules and local run times"
+    )
     inputs: dict[str, Any] = Field(description="Input values for each scheduled run")
     next_run_time: Optional[datetime]
 
@@ -458,7 +461,7 @@ class AgentRunScheduleCreateRequest(BaseModel):
     )
     cron: str = Field(
         max_length=MAX_CRON_LENGTH,
-        description="Cron expression (e.g., '0 9 * * *' for 9am daily)",
+        description=WORKFLOW_SCHEDULE_FORMAT,
     )
     inputs: dict[str, Any] = Field(
         default_factory=dict, description="Input values for each scheduled run"
@@ -1770,7 +1773,7 @@ class MarketplaceAgentSubmissionCreateRequest(BaseModel):
     recommended_schedule_cron: Optional[str] = Field(
         default=None,
         max_length=MAX_CRON_LENGTH,
-        description="Recommended cron schedule",
+        description=WORKFLOW_SCHEDULE_FORMAT,
     )
 
 
@@ -1809,7 +1812,7 @@ class MarketplaceAgentSubmissionEditRequest(BaseModel):
     recommended_schedule_cron: Optional[str] = Field(
         default=None,
         max_length=MAX_CRON_LENGTH,
-        description="Recommended cron schedule",
+        description=WORKFLOW_SCHEDULE_FORMAT,
     )
     instructions: Optional[str] = Field(
         default=None,
