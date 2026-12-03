@@ -229,6 +229,8 @@ class _RunParent:
             except TimeoutError:
                 await _wait_for_exit(reader)
                 raise
+            # The caller's slot lasts until the process is gone, Sentry flush included.
+            await _wait_for_exit(reader)
         finally:
             writer.close()
         answer = json.loads(body)
@@ -274,13 +276,13 @@ async def _read_answer(reader: asyncio.StreamReader) -> tuple[bytes, bytes]:
 
 
 async def _wait_for_exit(reader: asyncio.StreamReader) -> None:
-    # The run parent ends the run at its deadline; its socket ends with it.
+    # The run's socket closes as its process exits, at its deadline if not before.
     try:
         async with asyncio.timeout(DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS):
             while await reader.read(2**16):
                 pass
     except (TimeoutError, ConnectionError):
-        logger.warning("A direct block run's process outlived its deadline")
+        logger.warning("A direct block run's process did not exit in time")
 
 
 def _has_exited(pid: int) -> bool:

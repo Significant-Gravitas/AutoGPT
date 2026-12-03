@@ -158,13 +158,14 @@ def _run(conn: socket.socket, budget: float) -> NoReturn:  # pragma: no cover
         signal.alarm(math.ceil(budget) + _ALARM_GRACE_SECONDS)
         _limit_memory()
         _prefer_for_oom_kill()
-        with conn, conn.makefile("rb") as incoming:
-            _, size = FRAME_HEADER.unpack(incoming.read(FRAME_HEADER.size))
-            conn.sendall(asyncio.run(_answer_until_cancelled(incoming.read(size))))
+        incoming = conn.makefile("rb")
+        _, size = FRAME_HEADER.unpack(incoming.read(FRAME_HEADER.size))
+        conn.sendall(asyncio.run(_answer_until_cancelled(incoming.read(size))))
     except BaseException:
         pass  # Cancelled at its deadline, or the server stopped waiting.
     finally:
         sentry_sdk.flush(timeout=2)
+        # Exiting closes the socket, which tells the server this process is gone.
         os._exit(0)
 
 

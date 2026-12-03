@@ -138,6 +138,12 @@ def run_parent_whose_first_fork_fails(monkeypatch: pytest.MonkeyPatch):
     yield from _run_parent(monkeypatch)
 
 
+@pytest.fixture
+def run_parent_whose_runs_flush_slowly(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(direct_block_run_parent, "sentry_sdk", _FlushesSlowly())
+    yield from _run_parent(monkeypatch)
+
+
 def _run_parent(monkeypatch: pytest.MonkeyPatch):
     # Set before the fork: the run parent and its children see the process as it is now.
     monkeypatch.setattr(direct_block_run_parent, "get_blocks", lambda: _BLOCKS)
@@ -176,6 +182,24 @@ async def test_the_run_parent_outlives_a_run_it_has_reaped(run_parent):
     await asyncio.sleep(2.5)
 
     assert run_parent.running()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the run's /proc entry")
+@pytest.mark.asyncio
+async def test_a_run_returns_only_once_its_process_has_exited(
+    run_parent_whose_runs_flush_slowly, monkeypatch: pytest.MonkeyPatch
+):
+    # The caller frees the run's slot when this returns, so the process must be gone.
+    monkeypatch.setattr(
+        direct_block_execution, "DIRECT_BLOCK_EXECUTION_KILL_WAIT_SECONDS", 10
+    )
+
+    outputs = await run_block_in_child(
+        _ReportsItsProcess(), {}, execution_context=_context()
+    )
+
+    (pid,) = outputs["pid"]
+    assert await _exits(pid, within=1)
 
 
 @pytest.mark.asyncio
@@ -361,6 +385,24 @@ def _running(pid: int) -> bool:
         return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
     except FileNotFoundError:
         return False
+
+
+async def _exits(pid: int, within: float) -> bool:
+    # Its socket closes as the kernel ends the process, a moment before it is a zombie.
+    give_up = time.monotonic() + within
+    while _running(pid):
+        if time.monotonic() > give_up:
+            return False
+        await asyncio.sleep(0.01)
+    return True
+
+
+class _FlushesSlowly:
+    """Sentry as a run's process sees it with events still to send: the flush keeps
+    the process alive 4 seconds after it has answered."""
+
+    def flush(self, timeout: float) -> None:
+        time.sleep(4)
 
 
 class _ForksAfterOneFailure:
