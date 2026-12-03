@@ -16,7 +16,7 @@ export interface Held {
   theirs: string;
   mine: string;
   isShort: boolean;
-  /** "wrote" and "after you set", or a link's "linked this to". */
+  /** "wrote" and "after you set", a link's "linked this to", a file's "attached". */
   verbs: { wrote: string; set: string };
 }
 
@@ -43,6 +43,12 @@ function heldVerbs(column: TableColumn, theirs: string, mine: string) {
     return {
       wrote: theirs ? "linked this to" : "removed the link",
       set: mine ? "after you chose" : "after you removed it",
+    };
+  }
+  if (column.type === "file") {
+    return {
+      wrote: theirs ? "attached" : "cleared this",
+      set: mine ? "after you attached" : "after you cleared it",
     };
   }
   return {

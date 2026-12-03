@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
+    MAX_FILES_PER_CELL,
     MAX_LINK_FIELDS,
     MAX_LINK_TARGETS,
     MAX_OPTIONS,
@@ -140,6 +141,8 @@ def coerce(field: CollectionField, value: Any) -> Any:
         return None
     if field.type is FieldType.LINK:
         return _link_refs(field, value)
+    if field.type is FieldType.FILE:
+        return _file_refs(value)
     if field.type is FieldType.MULTI_SELECT:
         items = value if isinstance(value, list) else [value]
         return [_option(item) for item in items if item is not None]
@@ -147,6 +150,10 @@ def coerce(field: CollectionField, value: Any) -> Any:
 
 
 def infer_type(value: Any) -> FieldType:
+    if _is_file_ref(value) or (
+        isinstance(value, list) and value and all(_is_file_ref(v) for v in value)
+    ):
+        return FieldType.FILE
     if isinstance(value, bool):
         return FieldType.CHECKBOX
     if isinstance(value, (int, float)):
@@ -173,8 +180,10 @@ def check_field_name(name: str) -> None:
 def check_key_field(fields: FieldSet, name: str) -> str:
     """The key field's canonical name; a row's key is its own value, never a link."""
     field = fields.require(name)
-    if field.type is FieldType.LINK:
-        raise CollectionError(f"'{field.name}' is a link field, which can't be the key")
+    if field.type in (FieldType.LINK, FieldType.FILE):
+        raise CollectionError(
+            f"'{field.name}' is a {field.type.value} field, which can't be the key"
+        )
     if field.formula:
         raise CollectionError(f"'{field.name}' is a formula, which can't be the key")
     return field.name
@@ -287,6 +296,39 @@ def _link_ref(value: Any) -> str:
         raise ValueError("a row's key or id is at most 200 characters")
     return text
 
+
+def _file_refs(value: Any) -> list[dict[str, Any]]:
+    """Each file as {"file_id"}, or the stored reference when given one back;
+    the store checks every new id against the owner's files."""
+    items = value if isinstance(value, list) else [value]
+    refs: dict[str, dict[str, Any]] = {}
+    for item in items:
+        if item is None:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("file_id"), str):
+            refs[item["file_id"]] = {k: item[k] for k in _FILE_KEYS if k in item}
+            continue
+        if not isinstance(item, str) or not _is_file_ref(item):
+            raise ValueError(
+                f"'{_short(item)}' is not a file; name one of the user's files as "
+                "workspace://<file id>"
+            )
+        raw = item.strip().removeprefix("workspace://").split("#", 1)[0]
+        if not raw or raw.startswith("/"):
+            raise ValueError(
+                f"'{_short(item)}' names a file by its path; use workspace://<file id>"
+            )
+        refs.setdefault(raw, {"file_id": raw})
+    if len(refs) > MAX_FILES_PER_CELL:
+        raise ValueError(f"a file field holds at most {MAX_FILES_PER_CELL} files")
+    return list(refs.values())
+
+
+def _is_file_ref(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().startswith("workspace://")
+
+
+_FILE_KEYS = ("file_id", "name", "mime", "size")
 
 _COERCERS = {
     FieldType.TEXT: _text,

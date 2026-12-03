@@ -4,6 +4,7 @@ import type { FieldType } from "@/app/api/__generated__/models/fieldType";
 import type { LinkRef } from "@/app/api/__generated__/models/linkRef";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
 import { withUnit } from "@/lib/number-unit";
+import { fileRefs } from "./components/FileCell/helpers";
 
 export type TableColumn = PageTableColumn;
 export type TableRow = CollectionRowRecord;
@@ -26,6 +27,11 @@ export function linkedRows(row: TableRow, field: string): LinkRef[] {
 export function cellText(column: TableColumn, value: unknown): string {
   if (value === null || value === undefined || value === "") return "";
   if (column.type === "checkbox") return value ? "Yes" : "No";
+  if (column.type === "file") {
+    return fileRefs(value)
+      .map((ref) => ref.name)
+      .join(", ");
+  }
   if (Array.isArray(value)) return value.map(String).join(", ");
   if (column.type === "number" && typeof value === "number") {
     return withUnit(

@@ -90,8 +90,10 @@ def order_clause(fields: FieldSet, sort: Sort | None, params: Params) -> str:
     if sort is None:
         return tie
     field = fields.require(sort.field)
-    if field.type is FieldType.LINK:
-        raise CollectionError(f"Rows can't be sorted by a link field ('{field.name}')")
+    if field.type in (FieldType.LINK, FieldType.FILE):
+        raise CollectionError(
+            f"Rows can't be sorted by a {field.type.value} field ('{field.name}')"
+        )
     direction = "DESC" if sort.direction == "desc" else "ASC"
     return f"{_sortable(field, params)} {direction} NULLS LAST, {tie}"
 
@@ -153,6 +155,10 @@ def _condition(fields: FieldSet, condition: Condition, params: Params) -> str:
 def _equals(field: CollectionField, value: Any, params: Params) -> str:
     if field.type is FieldType.LINK:
         return _links_to(field, value, params)
+    if field.type is FieldType.FILE:
+        raise CollectionError(
+            f"A file field filters by empty or not_empty only ('{field.name}')"
+        )
     name = params.add(field.name)
     if field.type is FieldType.NUMBER:
         return f"{_number(name)} = {params.add(str(_value(field, value)))}::numeric"
@@ -225,7 +231,7 @@ def _day_count(op: str, value: Any) -> int:
 
 
 def _is_empty(field: CollectionField, name: str) -> str:
-    if field.type is FieldType.LINK:
+    if field.type in (FieldType.LINK, FieldType.FILE):
         return (
             f"coalesce(r.\"data\" -> {name}, 'null'::jsonb) "
             "IN ('null'::jsonb, '[]'::jsonb)"

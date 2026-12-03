@@ -59,6 +59,7 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
                   row={row}
                   title={section.card_title}
                   fields={section.card_fields}
+                  image={section.image_field}
                   buttons={section.buttons ?? []}
                   actions={board.buttons}
                   canRun={canEdit}

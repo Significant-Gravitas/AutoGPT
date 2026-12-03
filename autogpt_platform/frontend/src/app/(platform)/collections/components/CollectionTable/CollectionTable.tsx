@@ -121,7 +121,9 @@ export function CollectionTable({
       </div>
       {adding ? (
         <NewRowForm
-          columns={columns.filter((column) => !column.formula)}
+          columns={columns.filter(
+            (column) => !column.formula && column.type !== "file",
+          )}
           onAdd={table.addRow}
           onCancel={() => setAdding(false)}
         />

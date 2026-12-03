@@ -1,3 +1,4 @@
+import type { FileRef } from "@/app/api/__generated__/models/fileRef";
 import { getWebSocketToken } from "@/lib/auth/actions";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
@@ -157,6 +158,20 @@ export async function uploadFileDirect(
       overwrite: "true",
       ...(sessionID ? { session_id: sessionID } : {}),
     },
+  });
+  if (!res.ok) throw await uploadError(res);
+  return res.json();
+}
+
+/** A file for a collection's file field, stored in the owner's files under a
+ *  folder named for the collection; a same-named file is kept beside it. */
+export async function uploadCollectionFileDirect(
+  collectionID: string,
+  file: File,
+): Promise<FileRef> {
+  const res = await postFileToBackend({
+    path: `/api/collections/${encodeURIComponent(collectionID)}/files`,
+    file,
   });
   if (!res.ok) throw await uploadError(res);
   return res.json();

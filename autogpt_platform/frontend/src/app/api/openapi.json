@@ -6409,6 +6409,58 @@
         }
       }
     },
+    "/api/collections/{collection_id}/files": {
+      "post": {
+        "tags": ["collections"],
+        "summary": "Upload File",
+        "description": "A file for a row's file field, stored in the owner's files under a folder\nnamed for the collection; the row holds a reference to it.",
+        "operationId": "upload_collection_file",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "collection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "title": "Collection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_collection_file"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FileRef" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/collections/{collection_id}/rows": {
       "get": {
         "tags": ["collections"],
@@ -24376,6 +24428,14 @@
         "required": ["file", "recording_id", "part_index"],
         "title": "Body_upload_brain_dump_part"
       },
+      "Body_upload_collection_file": {
+        "properties": {
+          "file": { "type": "string", "format": "binary", "title": "File" }
+        },
+        "type": "object",
+        "required": ["file"],
+        "title": "Body_upload_collection_file"
+      },
       "BotAnalyticsSummary": {
         "properties": {
           "platform": {
@@ -30618,9 +30678,23 @@
           "checkbox",
           "url",
           "email",
-          "link"
+          "link",
+          "file"
         ],
         "title": "FieldType"
+      },
+      "FileRef": {
+        "properties": {
+          "file_id": { "type": "string", "title": "File Id" },
+          "name": { "type": "string", "title": "Name" },
+          "mime": { "type": "string", "title": "Mime" },
+          "size": { "type": "integer", "title": "Size" },
+          "removed": { "type": "boolean", "title": "Removed", "default": false }
+        },
+        "type": "object",
+        "required": ["file_id", "name", "mime", "size"],
+        "title": "FileRef",
+        "description": "One file in a file cell: a reference to the owner's workspace file."
       },
       "FinalizeRequest": {
         "properties": {
@@ -36058,6 +36132,10 @@
             "type": "array",
             "title": "Card Fields"
           },
+          "image_field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Image Field"
+          },
           "columns": {
             "items": { "$ref": "#/components/schemas/BoardColumn" },
             "type": "array",
@@ -36113,6 +36191,10 @@
             "items": { "$ref": "#/components/schemas/PageTableColumn" },
             "type": "array",
             "title": "Card Fields"
+          },
+          "image_field": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Image Field"
           },
           "rows": {
             "items": { "$ref": "#/components/schemas/CollectionRowRecord" },

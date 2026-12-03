@@ -12,6 +12,7 @@ from backend.data.collections.model import (
     MAX_COLLECTIONS_PER_USER,
     MAX_CONDITIONS,
     MAX_FIELDS,
+    MAX_FILES_PER_CELL,
     MAX_FORMULA_CHARS,
     MAX_FORMULAS,
     MAX_ROW_BYTES,
@@ -497,12 +498,17 @@ def catalogue() -> dict[str, Any]:
             "rows_per_call": MAX_ROWS_PER_CALL,
             "formulas": MAX_FORMULAS,
             "formula_chars": MAX_FORMULA_CHARS,
+            "files_per_cell": MAX_FILES_PER_CELL,
         },
         "notes": [
             "Dates are 2026-11-22 or 2026-11-22T14:00:00Z; last_days and "
             "next_days take a number of days as value.",
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
+            "A file field holds files from the user's files: write each as "
+            "workspace://<file id>, as tools and workflows return them; a row reads "
+            "back with each file's file_id, name and removed. Clearing one leaves "
+            "the file in their files.",
             "A field with a formula is worked out on every write and stored, so it "
             "filters, sorts and sums like its type; nothing writes it. "
             + FORMULA_ALLOWED,

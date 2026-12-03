@@ -86,6 +86,10 @@ class CollectionBoardSection(_OnCollection):
     )
     card_title: FieldName
     card_fields: list[FieldName] = Field(default_factory=list, max_length=2)
+    image_field: FieldName | None = Field(
+        default=None,
+        description="A file field: its first image is the card's picture.",
+    )
     filter: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
     editable: bool = True
     buttons: list[RowButton] = Field(default_factory=list, max_length=2)
@@ -96,6 +100,10 @@ class CollectionCardsSection(_OnCollection):
     title: Medium | None = None
     card_title: FieldName
     card_fields: list[FieldName] = Field(default_factory=list, max_length=4)
+    image_field: FieldName | None = Field(
+        default=None,
+        description="A file field: its first image is the card's picture.",
+    )
     filter: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
     sort: Sort | None = None
     limit: int = Field(default=12, ge=3, le=24)
@@ -174,6 +182,7 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
             problems.append(
                 f"a board groups by a select field; '{section.group_by}' is not one"
             )
+        problems += _image_field(section.image_field, names)
         return problems + _button_fields(section.buttons, names)
     if isinstance(section, CollectionCardsSection):
         named = [
@@ -183,7 +192,11 @@ def collection_problems(section: Any, collection: CollectionInfo) -> list[str]:
         ]
         if section.sort:
             named.append(section.sort.field)
-        return _missing(named, names) + _button_fields(section.buttons, names)
+        return (
+            _missing(named, names)
+            + _image_field(section.image_field, names)
+            + _button_fields(section.buttons, names)
+        )
     if isinstance(section, CollectionChartSection):
         problems = _missing([c.field for c in section.filter], names)
         if names.get(section.group_by.casefold()) not in (
@@ -236,3 +249,9 @@ def _missing(named: list[str], names: dict[str, FieldType]) -> list[str]:
         for n in named
         if n.casefold() not in names
     ]
+
+
+def _image_field(name: str | None, names: dict[str, FieldType]) -> list[str]:
+    if name is None or names.get(name.casefold()) is FieldType.FILE:
+        return []
+    return [f"a card's picture comes from a file field; '{name}' is not one"]

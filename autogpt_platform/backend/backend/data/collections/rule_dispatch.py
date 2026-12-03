@@ -21,9 +21,9 @@ from prisma.models import (
 
 from backend.data.db import query_raw_with_schema, transaction
 
-from . import history, links, rules
+from . import files, history, links, rules
 from .fields import FieldSet, stored_fields
-from .model import RuleRan, rule_writer
+from .model import FieldType, RuleRan, rule_writer
 from .rule_model import (
     MAX_FAILED_STARTS,
     USER_HOURLY_RULE_RUNS,
@@ -237,7 +237,10 @@ async def _inputs(rule: CollectionRule, row: CollectionRow) -> dict[str, Any]:
             values[name] = hops.get(row.id, {}).get(source)
             continue
         field = fields.find(source)
-        values[name] = data.get(field.name) if field else None
+        value = data.get(field.name) if field else None
+        if field is not None and field.type is FieldType.FILE:
+            value = files.first_reference(value)
+        values[name] = value
     return values
 
 

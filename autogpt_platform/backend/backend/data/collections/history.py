@@ -255,6 +255,8 @@ def _shown(field: CollectionField | None, value: Any, named: dict[str, str]) -> 
     if _is_link(field) and value is not None:
         shown = [named.get(i, titles.UNTITLED) for i in _ids(value)]
         return shown if isinstance(value, list) else (shown[0] if shown else None)
+    if field is not None and field.type is FieldType.FILE and isinstance(value, list):
+        return [str(ref.get("name", "")) for ref in value if isinstance(ref, dict)]
     return value
 
 
