@@ -19,8 +19,10 @@ interface Drag {
   // The pointer that started it; other pointers on the handle are ignored.
   pointerId: number;
   startX: number;
-  // Where the pointer took hold, measured from the sidebar's own edge.
-  grabOffset: number;
+  // The sidebar's width when the pointer took hold.
+  startWidth: number;
+  // 1 when dragging right widens it; -1 for a sidebar on the right.
+  direction: 1 | -1;
   limits: SidebarResizeLimits;
   moved: boolean;
   width: number | undefined;
@@ -48,6 +50,11 @@ export interface SidebarResizeContextValue {
 
 export const SidebarResizeContext =
   React.createContext<SidebarResizeContextValue | null>(null);
+
+// The handle sits inside the sidebar, which carries its side.
+export function isRightSide(handle: HTMLElement) {
+  return handle.closest("[data-side]")?.getAttribute("data-side") === "right";
+}
 
 function persistWidth(width: number) {
   document.cookie = `${SIDEBAR_WIDTH_COOKIE_NAME}=${width}; path=/; max-age=${COOKIE_MAX_AGE}`;
@@ -106,7 +113,8 @@ export function useSidebarResize({
     drag.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
-      grabOffset: event.clientX - (getRenderedWidth() ?? settled),
+      startWidth: getRenderedWidth() ?? settled,
+      direction: isRightSide(event.currentTarget) ? -1 : 1,
       limits: current,
       moved: false,
       width: undefined,
@@ -124,7 +132,7 @@ export function useSidebarResize({
     }
     current.moved = true;
     const next = clamp(
-      event.clientX - current.grabOffset,
+      current.startWidth + current.direction * (event.clientX - current.startX),
       current.limits.rail,
       current.limits.max,
     );

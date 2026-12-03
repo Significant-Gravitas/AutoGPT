@@ -157,8 +157,9 @@ const SidebarProvider = React.forwardRef<
 
     function setWrapperRef(node: HTMLDivElement | null) {
       resize.wrapperRef.current = node;
-      if (typeof ref === "function") ref(node);
-      else if (ref) ref.current = node;
+      // A callback ref may hand back its own cleanup; pass it on to React.
+      if (typeof ref === "function") return ref(node);
+      if (ref) ref.current = node;
     }
 
     const providedWidth =

@@ -28,9 +28,15 @@ interface Options {
   resizable?: boolean;
   defaultOpen?: boolean;
   defaultWidth?: number;
+  side?: "left" | "right";
 }
 
-function load({ resizable = true, defaultOpen, defaultWidth }: Options = {}) {
+function load({
+  resizable = true,
+  defaultOpen,
+  defaultWidth,
+  side,
+}: Options = {}) {
   return render(
     <SidebarProvider
       resizable={resizable}
@@ -38,7 +44,7 @@ function load({ resizable = true, defaultOpen, defaultWidth }: Options = {}) {
       defaultWidth={defaultWidth}
       style={TOKENS}
     >
-      <Sidebar collapsible="icon">
+      <Sidebar collapsible="icon" side={side}>
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton>
@@ -176,6 +182,15 @@ describe("a resizable sidebar", () => {
 
     expect(sidebarState()).toBe("collapsed");
     expect(widthCookie()).toBeUndefined();
+  });
+
+  it("widens a sidebar on the right when its edge is dragged left", () => {
+    load({ side: "right" });
+
+    dragTo(800, 760);
+    release(760);
+
+    expect(widthCookie()).toBe(332);
   });
 
   it("never goes wider than the widest width", () => {

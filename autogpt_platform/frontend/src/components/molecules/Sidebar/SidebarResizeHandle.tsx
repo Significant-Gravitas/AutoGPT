@@ -10,7 +10,10 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { isKey } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
-import type { SidebarResizeContextValue } from "./useSidebarResize";
+import {
+  isRightSide,
+  type SidebarResizeContextValue,
+} from "./useSidebarResize";
 
 // Pixels one arrow-key press moves the edge.
 const KEYBOARD_STEP = 16;
@@ -68,14 +71,18 @@ export function SidebarResizeHandle({ resize, toggle, className }: Props) {
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    // The arrow that points away from the sidebar widens it.
+    const towardRight = isRightSide(event.currentTarget)
+      ? -KEYBOARD_STEP
+      : KEYBOARD_STEP;
     if (isKey(event, "ArrowLeft")) {
       event.preventDefault();
-      resize.resizeBy(-KEYBOARD_STEP);
+      resize.resizeBy(-towardRight);
       return;
     }
     if (isKey(event, "ArrowRight")) {
       event.preventDefault();
-      resize.resizeBy(KEYBOARD_STEP);
+      resize.resizeBy(towardRight);
       return;
     }
     if (isKey(event, "Enter", " ")) {
