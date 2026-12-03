@@ -53,14 +53,14 @@ export const FRAGMENT_LINK_INTERCEPTOR_SCRIPT = `<script>
     var href = a.getAttribute('href');
     if (!href) return;
     e.preventDefault();
-    if (href === '#') {
+    window.location.hash = href;
+    var id;
+    try { id = decodeURIComponent(href.slice(1)); } catch (_) { id = href.slice(1); }
+    var target = document.getElementById(id);
+    if (!id || (!target && id.toLowerCase() === 'top')) {
       window.scrollTo(0, 0);
       return;
     }
-    var id;
-    try { id = decodeURIComponent(href.slice(1)); } catch (_) { id = href.slice(1); }
-    if (!id) return;
-    var target = document.getElementById(id);
     if (!target) return;
     if (typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });

@@ -72,6 +72,7 @@ describe("FRAGMENT_LINK_INTERCEPTOR_SCRIPT", () => {
   });
 
   afterEach(() => {
+    window.history.replaceState({}, "", window.location.pathname);
     if (cleanup) cleanup();
     cleanup = null;
     document.body.innerHTML = "";
@@ -122,25 +123,29 @@ describe("FRAGMENT_LINK_INTERCEPTOR_SCRIPT", () => {
     expect(observed.defaulted).toBe(true);
   });
 
-  it("scrolls a bare '#' link to the top without navigating", () => {
-    document.body.innerHTML = `<a id="top" href="#">Back to top</a>`;
-    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-    const observed = installWithObserver();
+  it.each(["#", "#top"])(
+    "scrolls %s to the top without leaving the frame",
+    (href) => {
+      document.body.innerHTML = `<a id="nav-link" href="${href}">Back to top</a>`;
+      const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+      const observed = installWithObserver();
 
-    document.getElementById("top")!.click();
+      document.getElementById("nav-link")!.click();
 
-    expect(observed.defaulted).toBe(true);
-    expect(scroll).toHaveBeenCalledWith(0, 0);
-    scroll.mockRestore();
-  });
+      expect(observed.defaulted).toBe(true);
+      expect(scroll).toHaveBeenCalledWith(0, 0);
+      scroll.mockRestore();
+    },
+  );
 
-  it("stays in the iframe when the target does not exist", () => {
-    document.body.innerHTML = `<a id="dangle" href="#missing">Nowhere</a>`;
+  it("updates the frame's hash when a link has no matching element", () => {
+    document.body.innerHTML = `<a id="dangle" href="#/about">About</a>`;
     const observed = installWithObserver();
 
     document.getElementById("dangle")!.click();
 
     expect(observed.defaulted).toBe(true);
+    expect(window.location.hash).toBe("#/about");
   });
 
   it("does not intercept non-fragment links", () => {
