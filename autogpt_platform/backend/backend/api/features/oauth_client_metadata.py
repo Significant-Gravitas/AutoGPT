@@ -34,6 +34,7 @@ from backend.api.features.oauth_registration import (
 from backend.data.auth.oauth import (
     OAuthApplicationInfo,
     get_oauth_application,
+    is_canonical_host,
     save_metadata_document_client,
 )
 from backend.data.redis_client import get_redis_async
@@ -84,7 +85,8 @@ def metadata_documents_enabled() -> bool:
 
 def is_metadata_document_client_id(client_id: str) -> bool:
     """Whether a client ID is a metadata document's URL: https, with a host
-    and a path, and no fragment, credentials or dot segments."""
+    spelled the way a browser reaches it and a path, and no fragment,
+    credentials or dot segments."""
     if len(client_id) > MAX_URL_LENGTH:
         return False
     try:
@@ -96,6 +98,7 @@ def is_metadata_document_client_id(client_id: str) -> bool:
     return (
         parts.scheme == "https"
         and bool(host)
+        and is_canonical_host(host or "")
         and parts.path not in ("", "/")
         and not parts.fragment
         and parts.username is None

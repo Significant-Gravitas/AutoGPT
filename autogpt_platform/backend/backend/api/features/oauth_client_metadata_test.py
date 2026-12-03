@@ -50,6 +50,9 @@ def test_an_https_url_with_a_path_is_a_metadata_document_client_id(client_id: st
         "https://user:pass@agents.example/client.json",
         "https://agents.example/oauth/../client.json",
         "https:///client.json",
+        # Spellings of a host the blocklist would miss.
+        "https://agents.example./client.json",
+        "https://%61gents.example/client.json",
     ],
 )
 def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):
