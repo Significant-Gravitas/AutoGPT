@@ -10,6 +10,7 @@ import httpx
 import pytest
 import pytest_mock
 
+from backend.api.features import oauth_registration
 from backend.api.rest_api import app
 from backend.data.auth.oauth import InvalidClientError, InvalidGrantError
 
@@ -190,6 +191,55 @@ async def test_a_refused_refresh_is_an_invalid_grant(
         "error_description": "Invalid grant: Refresh token has expired",
         "detail": "Invalid grant: Refresh token has expired",
     }
+
+
+@pytest.mark.parametrize(
+    "registration_on, error",
+    [
+        pytest.param(False, "unauthorized_client", id="registration off"),
+        pytest.param(True, "invalid_grant", id="registration on"),
+    ],
+)
+async def test_a_self_registered_client_stops_when_registration_is_off(
+    mocker: pytest_mock.MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    registration_on: bool,
+    error: str,
+):
+    """Turning registration off stops the clients that registered while it
+    was on, with the code that says this client may not use the grant."""
+    monkeypatch.setattr(
+        oauth_registration.settings.config,
+        "oauth_dynamic_client_registration",
+        registration_on,
+    )
+    mocker.patch(
+        "backend.api.features.oauth.validate_client_credentials",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(
+            id="app-2",
+            client_id="self-registered",
+            name="MCP client",
+            owner_id=None,
+            grant_types=["authorization_code", "refresh_token"],
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.oauth.refresh_tokens",
+        new_callable=AsyncMock,
+        side_effect=InvalidGrantError("Refresh token has expired"),
+    )
+
+    response = await _post_token(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": "the-refresh-token",
+            "client_id": "self-registered",
+        }
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"] == error
 
 
 async def _post_token(

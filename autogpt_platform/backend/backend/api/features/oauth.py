@@ -665,12 +665,11 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
     # Turning the setting off stops every self-registered client, not only
     # new registrations.
     if app.owner_id is None and not registration_enabled():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "unauthorized_client: this server no longer accepts "
-                "self-registered applications"
-            ),
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            "unauthorized_client: this server no longer accepts "
+            "self-registered applications",
         )
 
     # Handle authorization_code grant

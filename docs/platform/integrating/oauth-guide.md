@@ -437,7 +437,7 @@ Content-Type: application/json
 | `invalid_redirect_uri` | Redirect URI not registered | Register URI with platform admin. The user sees an error and is not redirected, so no callback arrives |
 | `invalid_scope` | Requested scope not allowed | Check allowed scopes for your app |
 | `invalid_grant` | Code expired or already used, or a refresh token expired or revoked | Authorization codes are single-use. On a refused refresh, sign the user in again |
-| `unauthorized_client` | The app isn't registered for that grant type | Use a grant the app was registered for |
+| `unauthorized_client` | The app isn't registered for that grant type, or it registered itself and the instance has since turned registration off | Use a grant the app was registered for. A self-registered client can't sign in again until registration is back on |
 | `invalid_request` | The client authenticated both with HTTP Basic and in the body | Send the credentials one way |
 | `access_denied` | User denied authorization | Handle gracefully in your UI |
 
