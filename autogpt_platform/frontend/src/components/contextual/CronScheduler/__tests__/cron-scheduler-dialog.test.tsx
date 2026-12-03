@@ -88,6 +88,34 @@ describe("CronExpressionDialog", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expression);
   });
 
+  test.each([
+    ["30 * * * *", "Every Hour"],
+    ["5 8 * * *", "Daily"],
+    ["5 8 * * 1,4", "Weekly"],
+    ["5 8 2,19 * *", "Monthly"],
+    ["5 8 1 3,11 *", "Yearly"],
+    ["*/15 * * * *", "Minutes"],
+    ["0 */6 * * *", "Hours"],
+    ["5 8 */3 * *", "Days"],
+  ])(
+    "opens %s for editing and saves its original cadence",
+    async (expression, label) => {
+      const onSubmit = vi.fn();
+      render(
+        <CronExpressionDialog
+          open
+          setOpen={vi.fn()}
+          onSubmit={onSubmit}
+          defaultCronExpression={expression}
+        />,
+      );
+
+      expect(await screen.findByText(label)).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expression);
+    },
+  );
+
   test("replaces a saved calendar rule only after the user chooses a new cadence", async () => {
     const user = userEvent.setup();
     const props = {

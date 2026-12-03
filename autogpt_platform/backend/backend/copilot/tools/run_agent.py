@@ -320,7 +320,7 @@ class RunAgentTool(BaseTool):
                 },
                 "schedule_name": {
                     "type": "string",
-                    "description": "Name for scheduled execution. Providing this triggers scheduling mode (also requires cron).",
+                    "description": "Schedule name. Use with cron to schedule a run.",
                     "title": "Schedule",
                 },
                 "cron": {
