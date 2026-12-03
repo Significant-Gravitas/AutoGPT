@@ -69,6 +69,7 @@ def _build_catalog() -> CatalogPayload:
             CatalogCreator(name="inclusionai", display_name="InclusionAI"),
             CatalogCreator(name="meta", display_name="Meta"),
             CatalogCreator(name="microsoft", display_name="Microsoft"),
+            CatalogCreator(name="minimax", display_name="MiniMax"),
             CatalogCreator(name="mistral-ai", display_name="Mistral AI"),
             CatalogCreator(name="moonshot-ai", display_name="Moonshot AI"),
             CatalogCreator(name="nous-research", display_name="Nous Research"),
