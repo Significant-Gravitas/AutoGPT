@@ -18,7 +18,7 @@ AutoGPT runs a [Model Context Protocol](https://modelcontextprotocol.io) server 
 It is `$AUTOGPT_API_URL/mcp/`. Keep the trailing slash: without it the server redirects, and some clients don't follow redirects.
 
 * **Transport:** Streamable HTTP. Tool calls don't depend on each other: you pass the IDs from one result into the next call.
-* **Authentication:** an [API key](authentication.md#create-an-api-key) sent as `Authorization: Bearer agpt_...`. OAuth access tokens work too.
+* **Authentication:** an [API key](authentication.md#create-an-api-key) sent as `Authorization: Bearer agpt_...`. OAuth access tokens work too, and a client can [sign in with OAuth](#sign-in-with-oauth) itself.
 * **Tools:** the server only lists the tools the key's permissions allow. Give the key exactly the powers you want the assistant to have.
 
 {% hint style="info" %}
@@ -181,6 +181,26 @@ On version 1 of the SDK, import `httpx` instead of `httpx2`. [Call the tools fro
 
 Any other client that supports Streamable HTTP works the same way: point it at the URL and send the `Authorization` header.
 
+## Sign in with OAuth
+
+A client that supports MCP's OAuth sign-in can connect without an API key, given the client ID and secret of a [registered OAuth application](oauth-guide.md#prerequisites). The client finds AutoGPT's consent page and token endpoint from the server itself, opens the consent page in your browser, and keeps the tokens it gets.
+
+Register the application with:
+
+* the redirect URI the client listens on. Claude Code uses `http://localhost:<port>/callback`, with the port you give it as `--callback-port`.
+* every permission the server's tools need: Read Credits, Read Files, Read Library, Read Run, Read Schedule, Run Agent, Use Tools, Write Files, Write Graph, Write Library and Write Schedule. A client asks for all of them, and the consent page refuses an application that isn't allowed one.
+
+With Claude Code:
+
+```bash
+claude mcp add --transport http --scope user autogpt "$AUTOGPT_API_URL/mcp/" \
+  --client-id "$AUTOGPT_CLIENT_ID" --client-secret --callback-port 8765
+```
+
+It asks for the client secret. Then run `/mcp` in Claude Code and pick the server to sign in.
+
+A self-hosted instance can also let clients register themselves, so they sign in with no client ID at all: set `OAUTH_DYNAMIC_CLIENT_REGISTRATION=true` for the backend. A client registered that way has no secret and must use PKCE, and its redirect URIs must be `http` on `localhost`, `127.0.0.1` or `[::1]`, on any port. It can ask only for the permissions the [tools](#tools) need, and gets all of them if it names none. The consent page tells the user AutoGPT hasn't reviewed it. AutoGPT Cloud doesn't allow this yet.
+
 ## Tools
 
 | Tool | What it does | Permissions it needs |
@@ -207,6 +227,15 @@ Any other client that supports Streamable HTTP works the same way: point it at t
 | `search_feature_requests` | Find existing AutoGPT feature requests. | Use Tools |
 
 The tools a key can't use don't appear in its tool list at all. If an assistant says a tool is missing, add the permission to a new key and reconnect.
+
+Each tool is listed with a title and four hints about what it does, which clients such as Claude and ChatGPT use to decide when to ask you before a call:
+
+* `readOnlyHint`: the tool changes nothing.
+* `destructiveHint`: it can change or delete something that already exists. `run_agent` counts, because a run does whatever the agent's blocks do.
+* `idempotentHint`: repeating the same call changes nothing further.
+* `openWorldHint`: it reaches the public web or a service outside your AutoGPT account, such as a webhook trigger's service or whatever a run calls.
+
+`find_library_agent` and `fix_agent_graph` are listed as changing something, because `write_graph_to` and `write_to` save their result over a file in your workspace.
 
 ## Call the tools from code
 
@@ -310,5 +339,6 @@ It prints `COMPLETED {'greeting': ['Hello, Ada!']}`. Change the name and inputs 
 * A request to the server can be up to 10 MB, like any other API request, so `write_workspace_file` takes up to about 7 MB as `content_base64` (base64 adds a third). Upload a larger file with [`POST /files/upload`](running-agents.md), then use it by its ID.
 * A tool's result is at most 100,000 characters. A longer one is cut in the middle, and `… (omitted N chars)…` marks the cut. `read_workspace_file` with `offset` or `length` returns at most 60,000 bytes of text a call, and its `message` says which characters it read, so continue from the last one.
 * Runs started over MCP are ordinary runs: they show up in the app and in `GET /runs`, and they cost the same.
+* Where PostHog is configured, as on AutoGPT Cloud, the server records each `initialize`, tool list and tool call for your account: which tool, whether it worked, how long it took and which client called it. It never records a call's arguments, its result or an error message.
 * On a self-hosted instance, `search_docs` returns results only after the instance has indexed its documentation, and `web_search` needs OpenRouter credentials configured on the instance.
-* The server doesn't support dynamic client registration, so a client's "sign in" or "authenticate" option won't work with it. Configure the API key header instead.
+* Unless the instance lets clients register themselves, a client can only [sign in with OAuth](#sign-in-with-oauth) when you give it a registered application's client ID. Otherwise, configure the API key header.

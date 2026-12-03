@@ -1,4 +1,8 @@
-"""The permissions the MCP server's tools can require."""
+"""The permissions the MCP server's tools can require.
+
+Kept out of the MCP server so OAuth client registration can read them: the
+server imports the OAuth metadata, which imports client registration.
+"""
 
 from backend.copilot.tools import TOOL_REGISTRY
 
