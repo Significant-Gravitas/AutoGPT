@@ -13,6 +13,7 @@ from backend.api.features.oauth_metadata import oauth_issuer
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
+OTHER = "https://other.example/callback"
 UNREGISTERED = "https://evil.example/collect"
 
 
@@ -31,11 +32,12 @@ async def test_an_error_found_before_the_redirect_uri_checks_out_is_not_redirect
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_to_a_blocked_host_is_refused_without_redirecting(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("redirect_uri", [REGISTERED, OTHER])
+async def test_an_app_that_sends_users_to_a_blocked_host_is_refused_without_redirecting(
+    monkeypatch: pytest.MonkeyPatch, redirect_uri: str
 ):
-    """Blocking a host stops every sign-in that would send the user there, an
-    app registered with it included."""
+    """Blocking a host stops every sign-in of an app that sends users there,
+    through any of its redirect URIs, so none ends at a /token that refuses it."""
     monkeypatch.setattr(
         oauth_client_policy.settings.config,
         "oauth_blocked_client_hosts",
@@ -43,10 +45,10 @@ async def test_a_redirect_to_a_blocked_host_is_refused_without_redirecting(
     )
 
     with pytest.raises(HTTPException) as error:
-        await _authorize("active", REGISTERED, response_type="code")
+        await _authorize("active", redirect_uri, response_type="code")
 
     assert error.value.status_code == 400
-    assert error.value.detail == "Invalid redirect_uri"
+    assert error.value.detail == "Invalid or inactive OAuth client"
 
 
 @pytest.mark.asyncio
@@ -263,7 +265,7 @@ def _app(*, is_active: bool) -> OAuthApplicationInfo:
         id="app-123",
         name="Test app",
         client_id="client-123",
-        redirect_uris=[REGISTERED],
+        redirect_uris=[REGISTERED, OTHER],
         grant_types=["authorization_code"],
         scopes=[APIKeyPermission.READ_GRAPH],
         owner_id="owner",

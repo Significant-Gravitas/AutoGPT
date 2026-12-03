@@ -230,17 +230,15 @@ async def get_oauth_app_info(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"The application's metadata document can't be used: {e}",
         ) from e
-    # An app with no owner stops with the setting that admits it, so the pages
-    # don't offer a sign-in that /authorize would refuse.
-    if not app or not app.is_active or open_client_refusal(app):
+    # An app with no owner stops with the setting that admits it, and a blocked
+    # app stops everywhere, so the pages don't offer a sign-in that /authorize
+    # or /token would refuse.
+    if not app or not app.is_active or open_client_refusal(app) or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
         )
-    if redirect_uri is not None and (
-        not validate_redirect_uri(app, redirect_uri)
-        or redirect_host_blocked(redirect_uri)
-    ):
+    if redirect_uri is not None and not validate_redirect_uri(app, redirect_uri):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="redirect_uri is not registered for this application",
@@ -323,19 +321,26 @@ async def _get_valid_authorization_app(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid OAuth client: {e}",
         ) from e
-    if not app or not app.is_active:
+    if not app or not app.is_active or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or inactive OAuth client",
         )
-    if not validate_redirect_uri(app, redirect_uri) or redirect_host_blocked(
-        redirect_uri
-    ):
+    if not validate_redirect_uri(app, redirect_uri):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid redirect_uri",
         )
     return app
+
+
+def _blocked(app: OAuthApplicationInfo) -> bool:
+    """Whether the blocklist cuts the app off: it sends users to a blocked
+    host, or its metadata document is on one. App info, /authorize and /token
+    all ask, through any of its redirect URIs, so no sign-in starts that
+    /token would refuse."""
+    document = [app.client_id] if client_host(app) else []
+    return any(redirect_host_blocked(uri) for uri in [*app.redirect_uris, *document])
 
 
 @router.post("/authorize")
@@ -727,8 +732,7 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
     # Blocking a host cuts off the apps that send users there, and a client
     # identified by a document on it: no new access tokens, so the ones they
     # hold run out within the hour.
-    document = [app.client_id] if client_host(app) else []
-    if any(redirect_host_blocked(uri) for uri in [*app.redirect_uris, *document]):
+    if _blocked(app):
         raise _TokenError(
             status.HTTP_400_BAD_REQUEST,
             "unauthorized_client",
