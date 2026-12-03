@@ -576,7 +576,7 @@ async def test_deny_accepts_any_state_authorize_accepts(
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "field, length",
-    [("client_id", 101), ("redirect_uri", 2049), ("state", MAX_STATE_LENGTH + 1)],
+    [("client_id", 2049), ("redirect_uri", 2049), ("state", MAX_STATE_LENGTH + 1)],
 )
 async def test_deny_authorization_refuses_oversized_fields(
     client: httpx.AsyncClient,

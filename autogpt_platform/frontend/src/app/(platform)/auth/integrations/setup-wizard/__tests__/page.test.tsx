@@ -145,6 +145,7 @@ describe("IntegrationSetupWizardPage", () => {
 
   test.each([
     { redirect: "http://localhost:3118/callback", warns: true },
+    { redirect: "https://localhost:3118/callback", warns: true },
     { redirect: "https://claude.ai/oauth/callback", warns: false },
   ])(
     "warns that any program here could claim a verified client sending the user to $redirect: $warns",

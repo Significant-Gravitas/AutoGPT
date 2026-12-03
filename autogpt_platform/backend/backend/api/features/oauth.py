@@ -92,7 +92,7 @@ from backend.data.auth.oauth import (
     validate_scopes,
 )
 from backend.util.settings import Settings
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_URL_LENGTH
+from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.virus_scanner import scan_content_safe
 
 settings = Settings()
@@ -302,7 +302,8 @@ class AuthorizeResponse(BaseModel):
 class DenyAuthorizeRequest(BaseModel):
     """OAuth 2.0 authorization denial request."""
 
-    client_id: str = Field(description="Client identifier", max_length=MAX_ID_LENGTH)
+    # A metadata document's URL is a client ID too.
+    client_id: str = Field(description="Client identifier", max_length=MAX_URL_LENGTH)
     redirect_uri: str = Field(description="Redirect URI", max_length=MAX_URL_LENGTH)
     # It goes back to the client on the redirect URL. Approve's bound: the
     # consent page sends Deny the same state.

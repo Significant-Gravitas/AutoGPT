@@ -51,6 +51,17 @@ async def test_an_app_that_sends_users_to_a_blocked_host_is_refused_without_redi
     assert error.value.detail == "Invalid or inactive OAuth client"
 
 
+def test_deny_takes_a_client_id_as_long_as_a_metadata_documents_url():
+    """The consent page offers Deny to a client whose ID is a document's URL."""
+    client_id = "https://agents.example/" + "a" * 200 + "/client.json"
+
+    request = oauth.DenyAuthorizeRequest(
+        client_id=client_id, redirect_uri=REGISTERED, state="state-1"
+    )
+
+    assert request.client_id == client_id
+
+
 @pytest.mark.asyncio
 async def test_an_unexpected_failure_before_the_check_is_not_redirected():
     failing_lookup = AsyncMock(side_effect=RuntimeError("database unavailable"))

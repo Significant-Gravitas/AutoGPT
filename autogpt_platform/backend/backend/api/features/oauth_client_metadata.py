@@ -218,12 +218,15 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
         max_response_bytes=MAX_DOCUMENT_BYTES,
     )
     try:
-        response = await requests.get(
-            client_id,
-            allow_redirects=False,
-            timeout=FETCH_TIMEOUT_SECONDS,
-            headers={"Accept": "application/json"},
-        )
+        # Requests' own timeout starts after it has looked the host up, so this
+        # one bounds the lookup too.
+        async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
+            response = await requests.get(
+                client_id,
+                allow_redirects=False,
+                timeout=FETCH_TIMEOUT_SECONDS,
+                headers={"Accept": "application/json"},
+            )
     except UnresolvableHostError as e:
         # A name that doesn't resolve is the host's failure, like a timeout.
         raise DocumentUnreachable(

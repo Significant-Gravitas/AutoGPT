@@ -2,6 +2,7 @@
 client IDs are documents, which documents are used, and how one is fetched
 from whatever URL the person starting a sign-in names."""
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -294,6 +295,26 @@ async def test_any_other_failed_fetch_is_refused(
 
     with pytest.raises(ClientMetadataError):
         await find_metadata_document_client(CLIENT_ID, USER)
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_outlasts_its_time_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Requests' own timeout doesn't cover looking the host up, so the whole
+    fetch has one, and a stored copy can stand in when it runs out."""
+
+    class _SlowRequests(_FakeRequests):
+        async def get(self, url: str, **kwargs: Any) -> SimpleNamespace:
+            await asyncio.sleep(30)
+            return self.response
+
+    fake = _SlowRequests(_response(200, _document().model_dump_json().encode()))
+    monkeypatch.setattr(oauth_client_metadata, "Requests", fake)
+    monkeypatch.setattr(oauth_client_metadata, "FETCH_TIMEOUT_SECONDS", 0.05)
+
+    with pytest.raises(DocumentUnreachable):
+        await oauth_client_metadata._fetch(CLIENT_ID)
 
 
 @pytest.mark.asyncio

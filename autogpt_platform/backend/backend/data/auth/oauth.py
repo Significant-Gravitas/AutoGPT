@@ -25,6 +25,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from prisma.enums import APIKeyPermission as APIPermission
+from prisma.errors import UniqueViolationError
 from prisma.models import OAuthAccessToken as PrismaOAuthAccessToken
 from prisma.models import OAuthApplication as PrismaOAuthApplication
 from prisma.models import OAuthAuthorizationCode as PrismaOAuthAuthorizationCode
@@ -435,26 +436,35 @@ async def save_metadata_document_client(
 ) -> OAuthApplicationInfo:
     """Store a client that identifies itself with a Client ID Metadata
     Document: its client ID is the document's URL, it has no owner and no
-    secret, and its row follows the document each time it's fetched."""
-    app = await PrismaOAuthApplication.prisma().upsert(
-        where={"clientId": client_id},
+    secret, and its row follows the document each time it's fetched. An app
+    with an owner under the same client ID, which an admin can register while
+    the document is being fetched, is left as it is and returned."""
+    updated = await PrismaOAuthApplication.prisma().update_many(
+        where={"clientId": client_id, "ownerId": None},
         data={
-            "create": {
-                "id": str(uuid.uuid4()),
-                "clientId": client_id,
-                "name": name,
-                "redirectUris": redirect_uris,
-                "grantTypes": grant_types,
-                "scopes": scopes,
-                "isPublic": True,
-            },
-            "update": {
-                "name": name,
-                "redirectUris": redirect_uris,
-                "grantTypes": grant_types,
-                "scopes": scopes,
-            },
+            "name": name,
+            "redirectUris": redirect_uris,
+            "grantTypes": grant_types,
+            "scopes": scopes,
         },
+    )
+    if not updated:
+        try:
+            await PrismaOAuthApplication.prisma().create(
+                data={
+                    "id": str(uuid.uuid4()),
+                    "clientId": client_id,
+                    "name": name,
+                    "redirectUris": redirect_uris,
+                    "grantTypes": grant_types,
+                    "scopes": scopes,
+                    "isPublic": True,
+                }
+            )
+        except UniqueViolationError:
+            pass  # Created meanwhile: an admin's app, or another fetch's row.
+    app = await PrismaOAuthApplication.prisma().find_unique_or_raise(
+        where={"clientId": client_id}
     )
     return OAuthApplicationInfo.from_db(app)
 

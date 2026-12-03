@@ -295,6 +295,11 @@ describe("AuthorizePage", () => {
       warning: "Any app on this device",
       named: "claude://",
     },
+    {
+      redirect: "https://localhost:3118/callback",
+      warning: "Any program on this computer",
+      named: "localhost:3118",
+    },
   ])(
     "warns that any program here could claim a verified client signing in through $named",
     async ({ redirect, warning, named }) => {
