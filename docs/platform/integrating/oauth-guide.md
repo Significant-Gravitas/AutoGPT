@@ -42,6 +42,8 @@ Before integrating, you need an OAuth application registered with AutoGPT Platfo
 - **Client Secret** - Secret key for authenticating your application (keep this secure!)
 - **Registered Redirect URIs** - URLs where users will be redirected after authorization
 
+A self-hosted instance with `OAUTH_DYNAMIC_CLIENT_REGISTRATION=true` also lets a client register itself at `POST /api/oauth/register` ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)), as MCP clients do. Such a client is public: it gets no secret, omits `client_secret` when it redeems a code, and must use `S256` PKCE. Its redirect URIs must be `http` on the loopback interface, on any port, and it can request only the permissions the [MCP server's tools](mcp-server.md#tools) need: a `scope` with any other is refused, and a client that names none gets all of those. A registration that goes 30 days without an authorization or a token is deleted, and the client registers again. The instance's `/.well-known/oauth-authorization-server` document lists the registration endpoint when it is on.
+
 ## OAuth Flow
 
 The OAuth flow is technically the same whether you're using it for API access, SSO, or both. The main difference is which scopes you request.
@@ -435,7 +437,7 @@ Content-Type: application/json
 | `invalid_redirect_uri` | Redirect URI not registered | Register URI with platform admin. The user sees an error and is not redirected, so no callback arrives |
 | `invalid_scope` | Requested scope not allowed | Check allowed scopes for your app |
 | `invalid_grant` | Code expired or already used, or a refresh token expired or revoked | Authorization codes are single-use. On a refused refresh, sign the user in again |
-| `unauthorized_client` | The app isn't registered for that grant type | Use a grant the app was registered for |
+| `unauthorized_client` | The app isn't registered for that grant type, or it registered itself and the instance has since turned registration off | Use a grant the app was registered for. A self-registered client can't sign in again until registration is back on |
 | `invalid_request` | The client authenticated both with HTTP Basic and in the body | Send the credentials one way |
 | `access_denied` | User denied authorization | Handle gracefully in your UI |
 

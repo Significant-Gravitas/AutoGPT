@@ -20,6 +20,7 @@ from prisma.enums import APIKeyPermission
 from starlette.routing import Match
 
 from backend.api.external.v2.mcp_calls import TOOL_LIMITERS, _starts_a_paid_run
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import (
     EXTERNAL_USE_EXCLUSIONS,
     META_KEY_REQUIRED_SCOPES,
@@ -30,7 +31,6 @@ from backend.api.external.v2.mcp_server import (
     _create_tool_handler,
     acts_on_resources,
     create_mcp_server,
-    mcp_scopes,
     protected_resource_metadata,
 )
 from backend.api.external.v2.mcp_tenancy import TENANTED_ARGS

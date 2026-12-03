@@ -353,6 +353,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/internal/anthropic-relay/v1/messages/count_tokens",
     "POST /api/internal/oauth/introspect",
     "POST /api/internal/oauth/revoke",
+    "POST /api/internal/oauth/register",
     "POST /api/internal/oauth/token",
     "GET /api/internal/platform-config",
     "GET /api/internal/public/shared/chats/{share_token}",
