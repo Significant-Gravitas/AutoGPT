@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import {
   CancelCircleIcon,
@@ -17,6 +17,7 @@ import {
 } from "@/components/molecules/Dialog/components/DialogPrimitives";
 import { Label } from "@/components/atoms/Label/Label";
 import { Textarea } from "@/components/atoms/Textarea/Textarea";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import type { StoreSubmissionAdminView } from "@/app/api/__generated__/models/storeSubmissionAdminView";
 import { useRouter } from "next/navigation";
 import {
@@ -32,28 +33,43 @@ export function ApproveRejectButtons({
   const router = useRouter();
   const [isApproveDialogOpen, setIsApproveDialogOpen] = useState(false);
   const [isRejectDialogOpen, setIsRejectDialogOpen] = useState(false);
+  const [isReviewing, startReview] = useTransition();
 
   const isApproved = version.status === "APPROVED";
 
-  const handleApproveSubmit = async (formData: FormData) => {
+  function handleApproveSubmit(formData: FormData) {
     setIsApproveDialogOpen(false);
-    try {
-      await approveAgent(formData);
-      router.refresh(); // Refresh the current route
-    } catch (error) {
-      console.error("Error approving agent:", error);
-    }
-  };
+    submit(formData, approveAgent);
+  }
 
-  const handleRejectSubmit = async (formData: FormData) => {
+  function handleRejectSubmit(formData: FormData) {
     setIsRejectDialogOpen(false);
-    try {
-      await rejectAgent(formData);
-      router.refresh(); // Refresh the current route
-    } catch (error) {
-      console.error("Error rejecting agent:", error);
-    }
-  };
+    submit(formData, rejectAgent);
+  }
+
+  function submit(formData: FormData, review: typeof approveAgent) {
+    startReview(async () => {
+      try {
+        const result = await review(formData);
+        if (result.conflict) {
+          toast({
+            title: "The submission changed during review",
+            description:
+              "Check the updated submission before reviewing it again.",
+            variant: "destructive",
+          });
+        }
+      } catch {
+        toast({
+          title: "Could not save the review",
+          description: "Check the latest submission and try again.",
+          variant: "destructive",
+        });
+      } finally {
+        startReview(() => router.refresh());
+      }
+    });
+  }
 
   return (
     <>
@@ -62,6 +78,7 @@ export function ApproveRejectButtons({
           size="xs"
           shape="sharp"
           variant="secondary"
+          disabled={isReviewing}
           onClick={(e) => {
             e.stopPropagation();
             setIsApproveDialogOpen(true);
@@ -81,6 +98,7 @@ export function ApproveRejectButtons({
         size="xs"
         shape="sharp"
         variant="secondary"
+        disabled={isReviewing}
         onClick={(e) => {
           e.stopPropagation();
           setIsRejectDialogOpen(true);

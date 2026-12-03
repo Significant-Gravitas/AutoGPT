@@ -286,18 +286,28 @@ async def test_approval_refuses_a_submission_replaced_during_review(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_approval_refuses_a_submission_edited_during_review(server, monkeypatch):
+@pytest.mark.parametrize("changes_summary_only", [False, True])
+async def test_approval_refuses_a_submission_edited_during_review(
+    server, monkeypatch, changes_summary_only
+):
     tag = uuid4().hex[:12]
     owner = await seed_creator(tag, avatar_url="")
     graph_id = f"graph-{tag}"
     try:
         live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
         get_sub_graphs = store_db.get_sub_graphs
+        versions = prisma.models.StoreListingVersion.prisma()
 
         async def edit_after_review_read(graph):
-            await store_db.edit_store_submission(
-                owner, pending, name="Edited", sub_heading="Edited"
-            )
+            if changes_summary_only:
+                await versions.update(
+                    where={"id": pending},
+                    data={"changesSummary": "Updated release notes"},
+                )
+            else:
+                await store_db.edit_store_submission(
+                    owner, pending, name="Edited", sub_heading="Edited"
+                )
             return await get_sub_graphs(graph)
 
         monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
@@ -306,15 +316,18 @@ async def test_approval_refuses_a_submission_edited_during_review(server, monkey
             with pytest.raises(ConflictError, match="changed during review"):
                 await approve(pending, owner)
 
-        versions = prisma.models.StoreListingVersion.prisma()
         edited = await versions.find_unique_or_raise(where={"id": pending})
-        assert (edited.submissionStatus, edited.name) == (PENDING, "Edited")
+        assert edited.submissionStatus == PENDING
+        if changes_summary_only:
+            assert edited.changesSummary == "Updated release notes"
+        else:
+            assert edited.name == "Edited"
         page = await store_db.get_store_agent_details(owner, graph_id)
         assert page.active_version_id == live
 
         await approve(pending, owner)
         page = await store_db.get_store_agent_details(owner, graph_id)
-        assert (page.active_version_id, page.agent_name) == (pending, "Edited")
+        assert (page.active_version_id, page.agent_name) == (pending, edited.name)
     finally:
         await clean_up(owner, [graph_id])
 

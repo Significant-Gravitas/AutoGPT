@@ -1686,6 +1686,7 @@ async def _record_submission_review(
                 "name": submission.name,
                 "subHeading": submission.subHeading,
                 "description": submission.description,
+                "changesSummary": submission.changesSummary,
                 "instructions": submission.instructions,
                 "categories": {"equals": submission.categories},
                 "imageUrls": {"equals": submission.imageUrls},
