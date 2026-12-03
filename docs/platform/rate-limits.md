@@ -299,7 +299,7 @@ Running one block directly, through v1's `POST /blocks/{block_id}/execute` or th
 
 ### MCP clients registering themselves
 
-On an install that lets MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) (`OAUTH_DYNAMIC_CLIENT_REGISTRATION=true`; off by default, and not on AutoGPT Cloud), registrations at `POST /api/oauth/register` are limited:
+MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
 
 | Limit                     | Counted per       |
 | ------------------------- | ----------------- |
