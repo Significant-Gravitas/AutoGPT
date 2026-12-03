@@ -1,17 +1,8 @@
-import {
-  useAcceptCollectionRowValues,
-  useAddCollectionRow,
-  useDeleteCollectionRow,
-  useEditCollectionRow,
-  useKeepCollectionRowValues,
-  useListCollectionRows,
-} from "@/app/api/__generated__/endpoints/collections/collections";
+import { useListCollectionRows } from "@/app/api/__generated__/endpoints/collections/collections";
 import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { Sort } from "@/app/api/__generated__/models/sort";
 import { okData } from "@/app/api/helpers";
-import { useToast } from "@/components/molecules/Toast/use-toast";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData } from "@tanstack/react-query";
 import { useState } from "react";
 import { chosenText, heldOf } from "./components/HeldValue/helpers";
 import {
@@ -21,6 +12,7 @@ import {
   type TableRow,
   whereParam,
 } from "./helpers";
+import { useRowWrites } from "./useRowWrites";
 
 interface Args {
   collectionID: string;
@@ -45,8 +37,7 @@ export function useCollectionTable({
   const [chips, setChips] = useState<string[]>([]);
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [announcement, setAnnouncement] = useState("");
-  const queryClient = useQueryClient();
-  const { toast } = useToast();
+  const writes = useRowWrites(collectionID);
   const chipField = chipColumn(columns);
   const narrowed = Boolean(search.trim()) || chips.length > 0 || waitingOnly;
 
@@ -69,51 +60,10 @@ export function useCollectionTable({
     },
   );
 
-  function refresh() {
-    return queryClient.invalidateQueries({
-      predicate: (query) => {
-        const key = query.queryKey[0];
-        return (
-          typeof key === "string" &&
-          (key.startsWith("/api/pages") || key.startsWith("/api/collections"))
-        );
-      },
-    });
-  }
-
-  function onWriteError(error: unknown) {
-    if (error instanceof ApiError && error.status === 409) {
-      toast({
-        title: "This row changed since you opened it",
-        description: "It shows the new values now.",
-      });
-    } else {
-      toast({
-        title: "Couldn't save that",
-        description: error instanceof Error ? error.message : undefined,
-        variant: "destructive",
-      });
-    }
-    refresh();
-  }
-
-  const mutation = { onSuccess: refresh, onError: onWriteError };
-  const edit = useEditCollectionRow({ mutation });
-  const add = useAddCollectionRow({ mutation });
-  const remove = useDeleteCollectionRow({ mutation });
-  const accept = useAcceptCollectionRowValues({ mutation });
-  const keep = useKeepCollectionRowValues({ mutation });
-
   async function choose(row: TableRow, column: TableColumn, use: boolean) {
     const held = heldOf(column, row);
-    const write = use ? accept : keep;
-    const landed = await settled(
-      write.mutateAsync({
-        collectionId: collectionID,
-        rowId: row.id,
-        data: { fields: [column.field], based_on: row.revision },
-      }),
-    );
+    const write = use ? writes.acceptPending : writes.keepMine;
+    const landed = await write(row, column.field);
     if (landed && held) {
       const label = `${column.field} of ${rowLabel(columns, row)}`;
       setAnnouncement(chosenText(held, label, use));
@@ -130,6 +80,7 @@ export function useCollectionTable({
   }
 
   return {
+    ...writes,
     search,
     setSearch,
     chips,
@@ -142,31 +93,6 @@ export function useCollectionTable({
     total: narrowed ? (narrowedRows.data?.total ?? 0) : total,
     waiting: narrowed ? (narrowedRows.data?.waiting ?? 0) : waiting,
     isNarrowing: narrowed && narrowedRows.isFetching,
-    isSaving:
-      edit.isPending ||
-      add.isPending ||
-      remove.isPending ||
-      accept.isPending ||
-      keep.isPending,
-    saveCell(row: TableRow, field: string, value: unknown) {
-      return settled(
-        edit.mutateAsync({
-          collectionId: collectionID,
-          rowId: row.id,
-          data: { values: { [field]: value }, based_on: row.revision },
-        }),
-      );
-    },
-    addRow(values: Record<string, unknown>) {
-      return settled(
-        add.mutateAsync({ collectionId: collectionID, data: { values } }),
-      );
-    },
-    deleteRow(row: TableRow) {
-      return settled(
-        remove.mutateAsync({ collectionId: collectionID, rowId: row.id }),
-      );
-    },
     acceptPending(row: TableRow, column: TableColumn) {
       return choose(row, column, true);
     },
@@ -174,14 +100,4 @@ export function useCollectionTable({
       return choose(row, column, false);
     },
   };
-}
-
-/** Whether the write landed; a refusal has already been shown as a toast. */
-async function settled(write: Promise<unknown>) {
-  try {
-    await write;
-    return true;
-  } catch {
-    return false;
-  }
 }

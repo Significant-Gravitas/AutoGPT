@@ -27,7 +27,7 @@ from .model import (
     WriteResult,
     workflow_writer,
 )
-from .schema import SchemaChange
+from .schema import FieldRename, SchemaChange
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -514,3 +514,23 @@ async def test_dropping_a_field_drops_its_held_value_and_where_it_came_from(
     assert (stored.pending, stored.pendingFrom) == ({}, {})
     page = await db.query_rows(user_id, collection, RowQuery(waiting_only=True))
     assert (page.total, page.waiting) == (0, 0)
+
+
+async def test_renaming_a_field_moves_its_held_value_and_where_it_came_from(
+    user_id: str,
+):
+    collection = await _invoices(user_id)
+    row = (await _upsert(user_id, {"invoice_no": "INV-5", "amount": 1})).rows[0]
+    await db.edit_row(user_id, collection, row.id, {"amount": 2}, based_on=1)
+    await _upsert(user_id, {"invoice_no": "INV-5", "amount": 3})
+
+    await db.change_schema(
+        user_id,
+        collection,
+        SchemaChange(rename_fields=[FieldRename(field="amount", to="total")]),
+    )
+
+    after = await db.get_row(user_id, collection, key="INV-5")
+    assert after is not None
+    assert after.pending == {"total": 3}
+    assert after.pending_from["total"].writer == INTAKE

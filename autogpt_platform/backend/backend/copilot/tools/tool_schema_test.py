@@ -343,8 +343,11 @@ from ._test_data import make_session
 # The tool then renamed to collection, -1:
 #     tree                                        88,061
 #     + headroom                       +300       88,361
+# Its collection views (SECRT-3756) then named the board, cards and chart, +20:
+#     tree                                        88,081
+#     + headroom                       +300       88,381
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 88_361
+_CHAR_BUDGET = 88_381
 
 
 @pytest.fixture(scope="module")
@@ -603,8 +606,11 @@ def test_total_schema_char_budget() -> None:
 # The tool then renamed to collection, -1:
 #     tree                                        79,726
 #     + headroom                       +300       80,026
+# Its collection views (SECRT-3756) then named the board, cards and chart, +20:
+#     tree                                        79,746
+#     + headroom                       +300       80,046
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 80_026
+_SESSION_WIRE_BUDGET = 80_046
 
 
 def test_largest_declared_session_wire_budget() -> None:
