@@ -10,10 +10,7 @@ import { getPostHogBaseProperties } from "@/services/analytics/posthog-base-prop
 import { capturePostHogEvent } from "@/services/analytics/posthog-capture";
 import { PageEvent } from "@/services/analytics/posthog-events";
 import { markImpersonatedEvent } from "@/services/analytics/posthog-request-context";
-import {
-  maskRecordedAttribute,
-  maskRecordedRequest,
-} from "@/services/analytics/posthog-replay-masking";
+import { maskRecordedAttribute } from "@/services/analytics/posthog-replay-masking";
 import {
   maskStoredLandingBeforeFlags,
   maskStoredLandingOnCapture,
@@ -32,6 +29,7 @@ import {
   getConsentGatedConfig,
 } from "./posthog-consent";
 import { getPostHogClientHosts } from "./posthog-proxy";
+import { maskCapturedNetworkRequest } from "./posthog-replay";
 
 export function PostHogProvider({ children }: { children: ReactNode }) {
   const isPostHogEnabled = environment.isPostHogEnabled();
@@ -62,8 +60,11 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
         ...getConsentGatedConfig(),
         loaded: maskStoredLandingBeforeFlags,
         session_recording: {
-          maskCapturedNetworkRequestFn: maskRecordedRequest,
+          maskCapturedNetworkRequestFn: maskCapturedNetworkRequest,
           maskAttributeFn: maskRecordedAttribute,
+          // A custom mask takes the place of PostHog's own body scrubbing,
+          // so bodies stay off whatever the project's capture setting says.
+          recordBody: false,
         },
         before_send: [
           maskStoredLandingOnCapture(posthog),

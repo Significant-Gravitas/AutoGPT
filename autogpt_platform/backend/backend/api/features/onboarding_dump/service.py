@@ -10,12 +10,13 @@ takes it (``storage.AUDIO_RETENTION``).
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 
 from fastapi import BackgroundTasks, HTTPException
 from prisma import Json
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from backend.api.features.experts.experts_db import list_templates
 from backend.api.features.experts.models import Expert
@@ -23,6 +24,7 @@ from backend.api.features.onboarding_dump import (
     db,
     intro,
     otto_reply,
+    plan_context,
     plan_job,
     prompts,
     quality,
@@ -33,6 +35,7 @@ from backend.api.features.onboarding_dump import (
 )
 from backend.api.features.onboarding_dump.models import (
     AUDIO_FILE_EXTENSIONS,
+    INTERVIEW_RECORDING_PREFIX,
     RECORDING_FILENAME_PREFIX,
     ExpertRecommendations,
     FinalizeResponse,
@@ -47,6 +50,8 @@ from backend.api.features.onboarding_dump.rate_limit import (
 )
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.copilot.db import user_has_any_session
+from backend.copilot.graphiti.ingest import enqueue_conversation_turn
+from backend.copilot.model import ONBOARDING_INTERVIEW_KIND
 from backend.data.onboarding import (
     format_brain_dump_for_extraction,
     get_user_onboarding,
@@ -248,12 +253,107 @@ async def finalize_voice_dump(
     )
 
 
+class TypedTake(BaseModel):
+    """A typed take's answer, and whether this call judged it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    response: FinalizeResponse
+    # This call claimed the take and ran the quality gate on it. False when
+    # the answer is the row's as it stands: another call's claim, or a take
+    # already moving.
+    judged: bool
+
+
 async def finalize_typed_dump(
     user_id: str,
     recording_id: str,
     text: str,
     background_tasks: BackgroundTasks,
+    *,
+    memory_words: str | None = None,
 ) -> FinalizeResponse:
+    return (
+        await finalize_typed_take(
+            user_id, recording_id, text, background_tasks, memory_words=memory_words
+        )
+    ).response
+
+
+async def give_up_unrun_take(user_id: str, recording_id: str, error_code: str) -> bool:
+    """Mark *recording_id*'s take failed with *error_code* while no pipeline
+    has run it: still ``recording_uploaded``, or ``transcribed`` with its
+    jobs not started. A take the pipeline has moved on, or another take on
+    the row, is left as it is. True when the take was given up."""
+    for expected in (BrainDumpStatus.transcribed, BrainDumpStatus.recording_uploaded):
+        if await db.claim_transition(
+            user_id,
+            recording_id,
+            expected=expected,
+            new=BrainDumpStatus.failed,
+            errorCode=error_code,
+            errorReason=None,
+        ):
+            return True
+    return False
+
+
+async def give_up_retired_take(
+    user_id: str, recording_id: str, error_code: str
+) -> bool:
+    """Mark *recording_id*'s take failed with *error_code* in any status
+    short of a finished one, the pipeline's own included: for a take a
+    start-over retired, which the new interview's take replaces however far
+    the pipeline got. Its jobs write nothing once it is failed
+    (``db.owns_dump``) or off the row. True when the take was given up."""
+    for expected in (
+        BrainDumpStatus.extracting,
+        BrainDumpStatus.transcribed,
+        BrainDumpStatus.transcribing,
+        BrainDumpStatus.recording_uploaded,
+    ):
+        if await db.claim_transition(
+            user_id,
+            recording_id,
+            expected=expected,
+            new=BrainDumpStatus.failed,
+            errorCode=error_code,
+            errorReason=None,
+        ):
+            return True
+    return False
+
+
+async def reopen_unjudged_take(user_id: str, recording_id: str) -> bool:
+    """Put a take whose row was claimed and left ``transcribed`` with no
+    answer back where a finalize claims it again, so its words are judged
+    rather than read as a ruling. True when the row held that take there."""
+    return await db.claim_transition(
+        user_id,
+        recording_id,
+        expected=BrainDumpStatus.transcribed,
+        new=BrainDumpStatus.recording_uploaded,
+    )
+
+
+async def finalize_typed_take(
+    user_id: str,
+    recording_id: str,
+    text: str,
+    background_tasks: BackgroundTasks,
+    *,
+    input_mode: BrainDumpInputMode = BrainDumpInputMode.typed,
+    call_take: bool = False,
+    memory_words: str | None = None,
+) -> TypedTake:
+    """A take of words with no recording to transcribe, through the
+    pipeline, as *input_mode*: ``typed`` for typing, ``voice`` for a call's
+    words, which the quality gate judges as speech and every answer reports
+    as spoken. *call_take* says it is a voice call's, made by the call's
+    hand-off, which may displace another call's take still being processed
+    (``db.call_take_displaces``). *memory_words* is what an interview's
+    take writes to the memory graph where that is not *text* itself
+    (``_run_background_jobs``)."""
     # Same idempotency contract as the voice path: a repeated submit must
     # not reset the row or queue a second extraction and greeting on top
     # of the pair already running.
@@ -269,11 +369,14 @@ async def finalize_typed_dump(
             BrainDumpStatus.completed,
         )
     ):
-        return _pipeline_response(
-            existing.status, existing.transcript, existing.inputMode
+        return TypedTake(
+            response=_pipeline_response(
+                existing.status, existing.transcript, existing.inputMode
+            ),
+            judged=False,
         )
 
-    await db.start_dump(user_id, recording_id, BrainDumpInputMode.typed)
+    await db.start_dump(user_id, recording_id, input_mode, call_take=call_take)
     # Same reasoning as the voice path: only the caller that wins this
     # transition queues the extraction and greeting pair.
     claimed = await db.claim_transition(
@@ -290,28 +393,33 @@ async def finalize_typed_dump(
         # falling through to the tasks below.
         current = await db.get_dump(user_id)
         if current is None:
-            return FinalizeResponse(
-                status=BrainDumpStatus.failed, input_mode=BrainDumpInputMode.typed
+            response = FinalizeResponse(
+                status=BrainDumpStatus.failed, input_mode=input_mode
             )
-        if current.recordingId != recording_id:
-            return FinalizeResponse(
+        elif current.recordingId != recording_id:
+            response = FinalizeResponse(
                 status=BrainDumpStatus.failed,
-                input_mode=BrainDumpInputMode.typed,
+                input_mode=input_mode,
                 error_code="superseded",
             )
-        return _pipeline_response(current.status, current.transcript, current.inputMode)
+        else:
+            response = _pipeline_response(
+                current.status, current.transcript, current.inputMode
+            )
+        return TypedTake(response=response, judged=False)
 
     await _admit_processing(user_id, recording_id)
     # Typed dumps skip transcription but not the gate: a keyboard can
     # produce "asdf asdf asdf" just as easily as a silent mic produces a
     # hallucinated transcript. Only the claim winner reaches this point,
     # so concurrent retries never run duplicate quality checks.
-    rejection = await quality.check_transcript_quality(
-        text, input_mode=BrainDumpInputMode.typed
-    )
+    rejection = await quality.check_transcript_quality(text, input_mode=input_mode)
     if rejection is not None:
-        return await _quality_rejection(
-            user_id, recording_id, rejection, text, BrainDumpInputMode.typed
+        return TypedTake(
+            response=await _quality_rejection(
+                user_id, recording_id, rejection, text, input_mode
+            ),
+            judged=True,
         )
 
     background_tasks.add_task(
@@ -319,11 +427,63 @@ async def finalize_typed_dump(
         user_id,
         recording_id,
         text.strip(),
-        BrainDumpInputMode.typed,
+        input_mode,
+        memory_words=memory_words,
     )
-    return _pipeline_response(
-        BrainDumpStatus.transcribed, text.strip(), BrainDumpInputMode.typed
+    return TypedTake(
+        response=_pipeline_response(
+            BrainDumpStatus.transcribed, text.strip(), input_mode
+        ),
+        judged=True,
     )
+
+
+async def rerun_corrected_take(
+    user_id: str,
+    recording_id: str,
+    text: str,
+    background_tasks: BackgroundTasks,
+    *,
+    input_mode: BrainDumpInputMode,
+    mark_corrected: Callable[[], Awaitable[bool]],
+    corrections: str | None = None,
+) -> FinalizeResponse | None:
+    """Run the pipeline again on a finished take's corrected words *text*:
+    the take keeps its id, its words are replaced and its plan cleared
+    (``db.reopen_for_correction``), and its jobs are queued on
+    *background_tasks*. The words were judged already, so the quality gate
+    does not judge them again. The memory graph holds the take's words from
+    its first hand-off and any correction before, so only *corrections*,
+    what the person newly stated in their edits, goes to it.
+
+    The spend is admitted against the personalization budget before
+    anything is written, so a refusal changes nothing; then
+    *mark_corrected* counts the correction, atomically and only while the
+    interview has corrections left. None when it has none left, or the row
+    no longer holds the take ``completed``.
+
+    Raises:
+        HTTPException: 429 over the personalization budget, 503 while it
+            cannot be read.
+    """
+    await enforce_personalization_budget(user_id)
+    if not await mark_corrected():
+        return None
+    words = text.strip()
+    if not await db.reopen_for_correction(user_id, recording_id, words):
+        return None
+    logger.info(
+        f"Brain dump take for user {user_id} corrected; the pipeline runs again"
+    )
+    background_tasks.add_task(
+        _run_background_jobs,
+        user_id,
+        recording_id,
+        words,
+        input_mode,
+        memory_words=corrections or "",
+    )
+    return _pipeline_response(BrainDumpStatus.transcribed, words, input_mode)
 
 
 async def _delete_recordings(audio_paths: list[str | None]) -> None:
@@ -415,8 +575,11 @@ async def _run_background_jobs(
     recording_id: str,
     transcript: str,
     input_mode: BrainDumpInputMode,
+    *,
+    memory_words: str | None = None,
 ) -> None:
-    """Run the plan's jobs, the understanding and the provider picks side by side.
+    """Run the plan's jobs, the understanding, the provider picks and, for an
+    interview's take, its memory job side by side.
 
     Snapshot the signup context before extraction updates it; recommendations
     read the current transcript directly.
@@ -430,20 +593,27 @@ async def _run_background_jobs(
     Only the plan's jobs end the plan step's wait (``_run_plan_jobs``). The
     understanding and the provider picks each write their own column, read
     after the trial, so the step does not wait on either.
+
+    *memory_words* is what the memory job writes: the transcript when
+    omitted, the person's edits alone on a corrected re-run.
     """
     try:
-        claimed = await db.update_dump(
-            user_id, recording_id, status=BrainDumpStatus.extracting
+        claimed = await db.claim_transition(
+            user_id,
+            recording_id,
+            expected=BrainDumpStatus.transcribed,
+            new=BrainDumpStatus.extracting,
         )
     except Exception as e:  # background task, nowhere to raise
         logger.error("Brain dump completion failed for user %s: %s", user_id, e)
         await db.mark_failed(user_id, recording_id, "understanding_failed")
         return
     if not claimed:
-        # A newer take owns the row. Its row writes would all no-op, but the
-        # business understanding is shared user context with no recording
-        # id on it: carrying on would fold an abandoned take's transcript
-        # into the context the live take is about to write.
+        # A newer take owns the row, or this take was given up while its
+        # jobs were queued (``give_up_unrun_take``). Its row writes would all
+        # no-op, but the business understanding is shared user context with
+        # no recording id on it: carrying on would fold an abandoned take's
+        # transcript into the context the live take is about to write.
         logger.info("Brain dump take for user %s superseded; stopping", user_id)
         return
     wizard_context = await wizard_answers(user_id)
@@ -451,8 +621,30 @@ async def _run_background_jobs(
         _run_plan_jobs(user_id, recording_id, transcript, wizard_context),
         _run_understanding(user_id, recording_id, transcript, input_mode),
         _run_provider_recommendations(user_id, recording_id, transcript),
+        _run_memory(
+            user_id,
+            recording_id,
+            transcript if memory_words is None else memory_words,
+        ),
         return_exceptions=True,
     )
+
+
+async def _run_memory(user_id: str, recording_id: str, words: str) -> None:
+    """An interview's words, queued once for the memory graph: the person's
+    own, never Otto's side of the conversation. The interview's chat turns
+    write nothing to it, so this is the one place they reach it. A brain-dump
+    take writes nothing.
+
+    Never raises and never touches the dump: a failure costs the memory, not
+    the take.
+    """
+    if not recording_id.startswith(INTERVIEW_RECORDING_PREFIX) or not words.strip():
+        return
+    try:
+        await enqueue_conversation_turn(user_id, recording_id, words)
+    except Exception as e:  # background task, nowhere to raise
+        logger.warning("Brain dump memory not queued for user %s: %s", user_id, e)
 
 
 async def _run_plan_jobs(
@@ -468,17 +660,31 @@ async def _run_plan_jobs(
     marked completed: the plan step waits on that status, so it never shows
     the unranked list. The dump stays pending until the team job settles
     too, so readers do not replace an in-flight team with a fallback.
+
+    An interview's take is read back here, from its id, so the first
+    hand-off, an owed one and a corrected re-run all plan from the interview
+    as it happened and the task the person agreed to
+    (``plan_context.read_plan_context``). These jobs alone get it; with none
+    readable they plan from *transcript* alone.
     """
     started = time.monotonic()
+    context = await plan_context.read_plan_context(user_id, recording_id)
     greeting, team = await asyncio.gather(
-        _run_greeting(user_id, recording_id, transcript),
-        _run_expert_recommendations(user_id, recording_id, transcript, wizard_context),
+        _run_greeting(user_id, recording_id, transcript, context=context),
+        _run_expert_recommendations(
+            user_id, recording_id, transcript, wizard_context, context=context
+        ),
         return_exceptions=True,
     )
     if greeting is True and team is True:
         user_role, pain_points = wizard_context
         await plan_job.store_ranked_plan(
-            user_id, recording_id, transcript, user_role, pain_points
+            user_id,
+            recording_id,
+            transcript,
+            user_role,
+            pain_points,
+            context=context,
         )
     if greeting is not True:
         return
@@ -494,7 +700,13 @@ async def _run_plan_jobs(
     )
 
 
-async def _run_greeting(user_id: str, recording_id: str, transcript: str) -> bool:
+async def _run_greeting(
+    user_id: str,
+    recording_id: str,
+    transcript: str,
+    *,
+    context: plan_context.PlanContext | None = None,
+) -> bool:
     """The greeting job: what Otto heard, and the tasks under it.
 
     Anything that escapes here has no request to report to, so it marks
@@ -504,7 +716,7 @@ async def _run_greeting(user_id: str, recording_id: str, transcript: str) -> boo
     """
     started = time.monotonic()
     try:
-        greeting, prompts = await intro.generate_intro(transcript)
+        greeting, prompts = await intro.generate_intro(transcript, context=context)
         stored = await db.store_greeting(
             user_id, recording_id, greeting, [p.model_dump() for p in prompts]
         )
@@ -540,8 +752,8 @@ async def _run_understanding(
         )
         # Re-checked rather than inferred from the claim: extraction is an
         # LLM call, so the row has had seconds — minutes, for a long
-        # transcript — to change hands since.
-        if not await db.owns_dump(user_id, recording_id):
+        # transcript — to change hands since, or to be corrected.
+        if not await db.owns_dump(user_id, recording_id, transcript):
             logger.info(
                 "Brain dump take for user %s superseded; understanding not stored",
                 user_id,
@@ -560,13 +772,16 @@ async def _run_provider_recommendations(
     It writes only ``recommendedProviders`` — never the dump status — so a
     failure here can't strand the loading screen or mask a good greeting.
     ``generate_recommendations`` never raises; an empty result is stored
-    as the final answer so the client stops polling.
+    as the final answer so the client stops polling. It can outlive the
+    take's completion, so it writes only while the take still holds its
+    words: a take corrected since gets the corrected words' picks.
     """
     recommendations = await recommend.generate_recommendations(transcript)
     try:
-        await db.update_dump(
+        await db.update_take_words(
             user_id,
             recording_id,
+            transcript,
             recommendedProviders=Json([r.model_dump() for r in recommendations]),
         )
     except Exception as e:  # background task, nowhere to raise
@@ -612,6 +827,8 @@ async def _run_expert_recommendations(
     recording_id: str,
     transcript: str,
     wizard_context: tuple[str | None, list[str]],
+    *,
+    context: plan_context.PlanContext | None = None,
 ) -> bool:
     """The team job, run beside the greeting in ``_run_plan_jobs``.
 
@@ -628,6 +845,7 @@ async def _run_expert_recommendations(
         user_role=user_role,
         pain_points=pain_points,
         templates=await safe_templates(),
+        context=context,
     )
     logger.info(
         f"Brain dump team for user {user_id} took {time.monotonic() - started:.1f}s"
@@ -820,6 +1038,9 @@ def _pipeline_response(
         status=status,
         input_mode=input_mode,
         transcript_preview=(transcript or "")[:TRANSCRIPT_PREVIEW_CHARS] or None,
+        transcript_words=(
+            quality.count_words(transcript) if transcript is not None else None
+        ),
     )
 
 
@@ -925,7 +1146,11 @@ async def _retire_greeting_if_chatted(user_id: str) -> bool:
     it answers "no" and the rest of the checks decide.
     """
     try:
-        if not await user_has_any_session(user_id):
+        # The interview is what the greeting is written from, so it cannot be
+        # the session that retires it.
+        if not await user_has_any_session(
+            user_id, exclude_kinds=(ONBOARDING_INTERVIEW_KIND,)
+        ):
             return False
     except Exception as e:
         logger.warning("Brain dump greeting: session lookup failed: %s", e)

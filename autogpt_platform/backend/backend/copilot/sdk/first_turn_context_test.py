@@ -138,6 +138,10 @@ async def test_a_failed_read_the_turn_never_awaited_is_not_reported() -> None:
     nobody retrieved."""
     reported: list[str] = []
     loop = asyncio.get_running_loop()
+    # The tests share this loop: a failed task an earlier one left behind is
+    # collected here, before anything is listened for, so only this context's
+    # reads are judged below.
+    gc.collect()
     loop.set_exception_handler(lambda _, ctx: reported.append(ctx["message"]))
     try:
         context = FirstTurnContext(

@@ -302,6 +302,127 @@ async def test_queue_pending_429_after_push_when_limit_exceeded(
     ]
 
 
+# ── queue_pending_for_http: telling the caller of a queued message ──
+
+
+def _mock_a_push(
+    monkeypatch: pytest.MonkeyPatch, *, kept: bool, call_count: int = 1
+) -> None:
+    monkeypatch.setattr(
+        helpers_module,
+        "queue_user_message",
+        AsyncMock(
+            return_value=QueuePendingMessageResponse(
+                buffer_length=1 if kept else 0,
+                max_buffer_length=MAX_PENDING_MESSAGES,
+                turn_in_flight=kept,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        helpers_module, "check_pending_call_rate", AsyncMock(return_value=call_count)
+    )
+
+
+async def _queue_and_tell(on_queued: AsyncMock) -> QueuePendingMessageResponse:
+    return await queue_pending_for_http(
+        session_id="sess-1",
+        user_id="user-1",
+        message="hi",
+        context=None,
+        file_ids=None,
+        folder_ids=None,
+        expert_id=None,
+        on_queued=on_queued,
+    )
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_tells_the_caller_once_the_message_is_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_a_push(monkeypatch, kept=True)
+    on_queued = AsyncMock()
+
+    await _queue_and_tell(on_queued)
+
+    on_queued.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_tells_the_caller_of_a_message_kept_past_the_rate_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    chat_blocked_events: list[dict],
+) -> None:
+    """The 429 backs the client off; the message stays queued."""
+    _mock_a_push(monkeypatch, kept=True, call_count=PENDING_CALL_LIMIT + 1)
+    on_queued = AsyncMock()
+
+    with pytest.raises(HTTPException) as refusal:
+        await _queue_and_tell(on_queued)
+
+    assert refusal.value.status_code == 429
+    on_queued.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_tells_nothing_of_a_message_it_did_not_keep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_a_push(monkeypatch, kept=False)
+    on_queued = AsyncMock()
+
+    with pytest.raises(HTTPException) as refusal:
+        await _queue_and_tell(on_queued)
+
+    assert refusal.value.status_code == 409
+    on_queued.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landed", [True, False])
+async def test_queue_pending_tells_of_a_cancelled_push_only_when_it_landed(
+    monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    _mock_queue_claims(monkeypatch, claim_result="claimed")
+    appended = asyncio.Event()
+    published = asyncio.Event()
+    on_queued = AsyncMock()
+
+    async def push(**_: Any) -> QueuePendingMessageResponse:
+        appended.set()
+        await published.wait()
+        return QueuePendingMessageResponse(
+            buffer_length=1 if landed else 0,
+            max_buffer_length=MAX_PENDING_MESSAGES,
+            turn_in_flight=landed,
+        )
+
+    monkeypatch.setattr(helpers_module, "queue_user_message", push)
+    request = asyncio.create_task(
+        queue_pending_for_http(
+            session_id="sess-1",
+            user_id="user-1",
+            message="hi",
+            context=None,
+            file_ids=None,
+            folder_ids=None,
+            expert_id=None,
+            client_message_id="scoped-msg-1",
+            on_queued=on_queued,
+        )
+    )
+    await appended.wait()
+    request.cancel()
+    await asyncio.sleep(0)
+    published.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    assert on_queued.await_count == (1 if landed else 0)
+
+
 # ── queue_pending_for_http: client message id (SECRT-2695) ──────────
 
 
