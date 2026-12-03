@@ -383,6 +383,15 @@ class TestPreviewTimeLimits:
         db.hire_expert.assert_not_called()
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_full_team_can_still_rehire_an_expert_it_holds(self):
+        """Re-hiring a held expert takes no new slot, as the hire's own
+        transaction knows, so a full team may still retry its setup."""
+        with _env(active_count=ACTIVE_EXPERT_LIMIT, held_template=_template()) as db:
+            resp = await _hire(make_session(_USER), template_id="tpl-scout")
+        assert isinstance(resp, ExpertChangeProposedResponse)
+        db.count_active_experts.assert_not_called()
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_lifetime_raised_limit_surfaces_at_preview(self):
         with _env(raised_count=LIFETIME_RAISED_EXPERT_LIMIT) as db:
             resp = await _raise(make_session(_USER), **_CHARTER)
