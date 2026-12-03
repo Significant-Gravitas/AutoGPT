@@ -94,7 +94,7 @@
   "organisms/DeleteAccountFlow": "Use for the two-step delete-account dialog: an optional exit reason, then the final confirm.",
   "organisms/FeedbackPrompts": "Use for in-product feedback asks (work check, Otto mistake, NPS, trial cancel, abandoned checkout, top-up); useFeedbackPrompt claims a showing and saves answers.",
   "organisms/FloatingReviewsPanel": "Use in the builder for a floating Reviews Pending button that opens a run's pending reviews. Not for an inline list (use PendingReviewsList).",
-  "organisms/Message": "Use for one chat message: content, markdown response, actions and branch switching. Not for the scrolling thread (use Conversation).",
+  "organisms/Message": "Use for one chat message with markdown, actions and branch switching. External link confirmations hide the full URL from session replay.",
   "organisms/NeedsAttentionList": "Use for the self-fetching Needs your attention list of all pending reviews, with approve and decline. Not for one run's reviews (use PendingReviewsList).",
   "organisms/PendingReviewCard": "Use for one human-in-the-loop review's payload, editable when allowed, with an auto-approve toggle. Not for approve and reject (use PendingReviewsList).",
   "organisms/PendingReviewsList": "Use for a run's pending reviews grouped by node, with edit, approve and reject. Not for the builder popup (use FloatingReviewsPanel) or home (use NeedsAttentionList).",
