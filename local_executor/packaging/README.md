@@ -10,6 +10,9 @@ release ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
   with the shim, the packages it needs and a Python to run them. The
   build script adds computer use's driver to it.
 - `standalone/entry.py` — the program's entry point.
+- `standalone/tray_entry.py` — the entry point of the tray program, which
+  the Windows build holds as a second, windowed program in the same
+  folder (`autogpt-tray.exe`). The other builds hold none.
 - `standalone/requirements.in` and `requirements.txt` — everything that
   goes into a build or makes it, pinned by hash. The command that
   resolves the pins again is at the top of `requirements.in`.

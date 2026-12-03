@@ -65,6 +65,11 @@ RELEASE_FILE = "autogpt-shim-release.txt"
 # a tag, and is not printed.
 _RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 
+# The tray program's file in a build, beside `autogpt-shim` (tray/). It is a
+# windowed program, with no command line of the shim's: for a command it
+# starts the shim beside it.
+TRAY_NAME = "autogpt-tray"
+
 # Kept for as long as the process runs (_keep_bundled_libraries_findable).
 _dll_directories: list[Any] = []
 
@@ -103,8 +108,28 @@ def shim_command() -> list[str]:
     """The command that starts this shim again, for its arguments to
     follow."""
     if is_packaged():
-        return [sys.executable]
+        return [_beside("autogpt-shim") if _is_the_tray() else sys.executable]
     return [sys.executable, "-m", "autogpt_local_executor"]
+
+
+def tray_command() -> list[str]:
+    """The command that starts the tray program, for its arguments to
+    follow: what an entry that starts it at login names."""
+    if is_packaged():
+        return [sys.executable if _is_the_tray() else _beside(TRAY_NAME)]
+    return [sys.executable, "-m", "autogpt_local_executor.tray"]
+
+
+def _is_the_tray() -> bool:
+    """Whether this process is the build's tray program."""
+    name = os.path.splitext(os.path.basename(sys.executable))[0]
+    return is_packaged() and name.lower() == TRAY_NAME
+
+
+def _beside(name: str) -> str:
+    """The build's program `name`, in the folder this one is in."""
+    folder, this = os.path.split(sys.executable)
+    return os.path.join(folder, name + os.path.splitext(this)[1])
 
 
 def script(name: str) -> str:
@@ -124,7 +149,7 @@ def script_command(name: str) -> list[str]:
     and the working folder off the script's path. A packaged shim reads
     none of those to begin with."""
     if is_packaged():
-        return [sys.executable, HELPER_OPTION, name]
+        return [*shim_command(), HELPER_OPTION, name]
     return [sys.executable, "-I", "-c", script(name)]
 
 
@@ -357,7 +382,8 @@ def _driver_start() -> int:
     with the shim's policy, in the environment the shim gives it), list its
     tools and stop it. Print what came of that, as JSON: the folders the
     driver was given for what it keeps, and its version and how many tools
-    it offers, or why it didn't start.
+    it offers, or why it didn't start. The exit code says which: 0 for a
+    driver that started, 1 for one that didn't.
 
     scripts/check_standalone.py runs this in a home folder that holds a
     cua-driver of the person's own, and holds that one's folder to what it
@@ -383,9 +409,10 @@ def _driver_start() -> int:
             "tools": len(snapshot.tools),
         }
 
-    report = {"folders": driver_state_settings(), "started": asyncio.run(start())}
+    started = asyncio.run(start())
+    report = {"folders": driver_state_settings(), "started": started}
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+    return 1 if "failed" in started else 0
 
 
 def _keychain_look() -> str:
@@ -439,6 +466,7 @@ __all__ = [
     "RELEASE_FILE",
     "SCRIPTS",
     "SELF_CHECK",
+    "TRAY_NAME",
     "is_packaged",
     "main",
     "release",
@@ -447,5 +475,6 @@ __all__ = [
     "script",
     "script_command",
     "shim_command",
+    "tray_command",
     "version_line",
 ]

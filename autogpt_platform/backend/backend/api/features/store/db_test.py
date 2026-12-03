@@ -84,6 +84,35 @@ async def test_get_store_agents(mocker):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    ("sorted_by", "order"),
+    [
+        (
+            db.StoreAgentsSortOptions.NAME,
+            [{"agent_name": "asc"}, {"listing_id": "asc"}],
+        ),
+        (
+            db.StoreAgentsSortOptions.RATING,
+            [{"rating": "desc"}, {"listing_id": "asc"}],
+        ),
+        (None, []),
+    ],
+)
+async def test_get_store_agents_breaks_sort_ties_by_listing_id(
+    mocker, sorted_by, order
+):
+    mock_store_agent = mocker.patch("prisma.models.StoreAgent.prisma")
+    mock_store_agent.return_value.find_many = AsyncMock(return_value=[])
+    mock_store_agent.return_value.count = AsyncMock(return_value=0)
+
+    await db.get_store_agents(sorted_by=sorted_by, page=2, page_size=100)
+
+    find_kwargs = mock_store_agent.return_value.find_many.call_args.kwargs
+    assert find_kwargs["order"] == order
+    assert find_kwargs["skip"] == 100
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_agent_details(mocker):
     # Mock data - StoreAgent view already contains the active version data
     mock_agent = prisma.models.StoreAgent(
@@ -1857,6 +1886,25 @@ async def _review(is_approved: bool):
         external_comments="",
         internal_comments="",
         reviewer_id="reviewer-id",
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "schedule,expected", [("bad cron", None), ("0 9 * * fri-mon", "0 9 * * fri-mon")]
+)
+async def test_approval_copies_only_valid_recommended_schedules(
+    mocker, review_mocks, schedule, expected
+):
+    submission = review_mocks.version.model_copy(
+        update={"recommendedScheduleCron": schedule}
+    )
+    graph_db = prisma.models.AgentGraph.prisma()
+
+    await db._approve_direct_submission(mocker.MagicMock(), submission)
+
+    assert (
+        graph_db.update.await_args.kwargs["data"]["recommendedScheduleCron"] == expected
     )
 
 
