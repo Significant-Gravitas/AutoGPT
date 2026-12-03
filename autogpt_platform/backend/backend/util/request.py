@@ -46,7 +46,6 @@ class HTTPServerError(Exception):
         self.body = body
 
 
-# Default User-Agent for all requests
 class UnresolvableHostError(ValueError):
     """A host with no address: its lookup failed or found none. A caller can
     tell this from a refusal, as a host that's down rather than one that's
@@ -61,6 +60,7 @@ class ResponseTooLargeError(ValueError):
         self.limit = limit
 
 
+# Default User-Agent for all requests
 DEFAULT_USER_AGENT = "AutoGPT-Platform/1.0 (https://github.com/Significant-Gravitas/AutoGPT; info@agpt.co) aiohttp"
 
 # A response is read in chunks and dropped once it passes the limit, so a

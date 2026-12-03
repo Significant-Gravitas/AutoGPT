@@ -148,7 +148,9 @@ async def test_an_mcp_client_signs_in_with_a_metadata_document(
     server advertises support, with registration off. The server fetches the
     document (stubbed here) and accepts its port-less loopback redirect on
     the port the client listens on, as it must for Claude Code."""
-    client_id = "https://agents.example/oauth/client.json"
+    # Its own URL each run, so the fresh marker the sign-in leaves in Redis
+    # belongs to no other run.
+    client_id = f"https://agents.example/{uuid.uuid4().hex}/client.json"
     monkeypatch.setattr(
         oauth_client_metadata.settings.config,
         "oauth_client_id_metadata_documents",

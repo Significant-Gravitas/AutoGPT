@@ -137,9 +137,7 @@ async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
         "oauth_verified_client_hosts",
         ["claude.ai", "chatgpt.com"],
     )
-    app = (await _app_info_app(None, REGISTERED)).model_copy(
-        update={"client_id": client_id}
-    )
+    app = (_app_info_app(None, REGISTERED)).model_copy(update={"client_id": client_id})
     find = AsyncMock(return_value=app)
 
     with patch.object(oauth, "find_metadata_document_client", find):
@@ -165,9 +163,7 @@ async def test_the_consent_page_can_look_up_a_client_whose_id_is_a_url(
         "oauth_client_id_metadata_documents",
         True,
     )
-    app = (await _app_info_app(None, REGISTERED)).model_copy(
-        update={"client_id": client_id}
-    )
+    app = (_app_info_app(None, REGISTERED)).model_copy(update={"client_id": client_id})
     find = AsyncMock(return_value=app)
     api = FastAPI()
     api.include_router(oauth.router, prefix="/api/oauth")
@@ -207,7 +203,7 @@ def _allow_registration(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
     )
 
 
-async def _app_info_app(owner_id: str | None, registered: str):
+def _app_info_app(owner_id: str | None, registered: str):
     now = datetime.now(UTC)
     return OAuthApplicationInfo(
         id="app-123",

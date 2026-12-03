@@ -14,7 +14,7 @@ from starlette.routing import Match
 
 import backend.api.features.oauth
 from backend.api.external.v2.mcp_server import WELL_KNOWN_PROTECTED_RESOURCE_PATH
-from backend.api.features import oauth_client_metadata
+from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.features.oauth_metadata import WELL_KNOWN_AUTHORIZATION_SERVER_PATH
 from backend.api.rest_api import app
 
@@ -55,6 +55,10 @@ async def test_metadata_documents_are_advertised_once_enabled(
         oauth_client_metadata.settings.config,
         "oauth_client_id_metadata_documents",
         documents_on,
+    )
+    # Registration also advertises `none`, so it stays off here.
+    monkeypatch.setattr(
+        oauth_registration.settings.config, "oauth_dynamic_client_registration", False
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

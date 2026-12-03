@@ -263,7 +263,9 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
         raise DocumentUnreachable(
             "the client's metadata document couldn't be reached"
         ) from e
-    if response.status >= 500:
+    # A timeout or a rate limit is the host being unavailable too, not a
+    # refusal that every user of the client would then share.
+    if response.status >= 500 or response.status in (408, 429):
         raise DocumentUnreachable(
             f"the client's metadata document answered HTTP {response.status}"
         )

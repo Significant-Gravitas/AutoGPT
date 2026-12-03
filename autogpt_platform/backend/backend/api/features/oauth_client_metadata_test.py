@@ -37,9 +37,11 @@ USER = "user-1"
 CALLBACK = "https://agents.example/oauth/callback"
 
 
-def _document_from(**members: Any) -> ClientMetadataDocument:
-    base: dict[str, Any] = {"client_id": CLIENT_ID, "redirect_uris": [CALLBACK]}
-    return ClientMetadataDocument(**{**base, **members})
+# Here, not with the other helpers, as a parametrize below builds one.
+def _document(**members: Any) -> ClientMetadataDocument:
+    return ClientMetadataDocument(
+        **{"client_id": CLIENT_ID, "redirect_uris": [CALLBACK], **members}
+    )
 
 
 @pytest.mark.parametrize(
@@ -277,7 +279,7 @@ async def test_a_new_client_that_cant_be_counted_is_refused(
         ),
         (
             None,
-            (_document_from(token_endpoint_auth_method="client_secret_basic"), 600),
+            (_document(token_endpoint_auth_method="client_secret_basic"), 600),
             "only public clients can use one",
         ),
     ],
@@ -417,6 +419,8 @@ async def test_a_document_on_a_private_address_is_never_fetched(client_id: str):
     "status, failure, unreachable",
     [
         (503, None, True),
+        (429, None, True),
+        (408, None, True),
         (200, TimeoutError(), True),
         (200, UnresolvableHostError("Unable to resolve IP address"), True),
         (404, None, False),
@@ -562,12 +566,6 @@ def test_an_app_with_an_owner_has_no_client_host_whatever_its_id():
     """Only a client a document identifies is shown by its host."""
     assert client_host(_app(owner_id=None)) == "agents.example"
     assert client_host(_app(owner_id="owner")) is None
-
-
-def _document(**members: Any) -> ClientMetadataDocument:
-    return ClientMetadataDocument(
-        **{"client_id": CLIENT_ID, "redirect_uris": [CALLBACK], **members}
-    )
 
 
 def _app(owner_id: Optional[str], client_id: str = CLIENT_ID) -> OAuthApplicationInfo:
