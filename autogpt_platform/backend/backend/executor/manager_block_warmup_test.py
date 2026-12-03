@@ -37,7 +37,7 @@ def test_run_loads_blocks_before_taking_runs() -> None:
         ),
         patch("backend.executor.manager.start_http_server"),
         patch.object(ExecutionManager, "_update_prompt_metrics"),
-        patch("backend.executor.manager.time.sleep", side_effect=_StopRunLoop),
+        patch("backend.executor.manager.sleep", side_effect=_StopRunLoop),
         pytest.raises(_StopRunLoop),
     ):
         manager.run()

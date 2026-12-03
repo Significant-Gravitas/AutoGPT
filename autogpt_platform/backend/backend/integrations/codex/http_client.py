@@ -198,6 +198,23 @@ def parse_rate_limits(headers: Mapping[str, str]) -> CodexRateLimitsSnapshot:
     )
 
 
+def quota_spent(headers: Mapping[str, str], body: object) -> bool:
+    """Whether a ChatGPT 429 says the plan's quota is spent, rather than that
+    requests are arriving too fast.
+
+    The body says so outright (``usage_limit_reached``); failing that, a quota
+    window the headers report full says the same. The other kind of 429 clears
+    in seconds, so it is worth another attempt and this one is not.
+    """
+    if _error_object(body).get("type") == "usage_limit_reached":
+        return True
+    limits = parse_rate_limits(headers)
+    return any(
+        window is not None and window.used_percent >= 100
+        for window in (limits.primary, limits.secondary)
+    )
+
+
 def usage_limit_resets_at(headers: Mapping[str, str], body: object) -> int | None:
     """When a spent ChatGPT quota lifts, as the 429 that reports it says.
 

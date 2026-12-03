@@ -1,7 +1,16 @@
+---
+description: Send text, photos, video, audio, voice messages and documents with the Telegram Bot API, and reply to, edit or delete messages.
+layout:
+  description:
+    visible: false
+---
+
 # Telegram Blocks
 <!-- MANUAL: file_description -->
 These blocks let your agent interact with Telegram through the Bot API. They cover sending text, photos, video, audio, voice messages, and documents, as well as replying to, editing, and deleting messages. Media blocks accept URLs (passed directly to Telegram for server-side fetch), data URIs, and `workspace://` references (resolved locally and uploaded via multipart form-data). All blocks require a Telegram Bot API token obtained from [@BotFather](https://t.me/BotFather).
 <!-- END MANUAL -->
+
+[Telegram on AutoGPT](https://agpt.co/integrations/telegram/)
 
 ## Delete Telegram Message
 
