@@ -63,7 +63,8 @@ async def test_search_in_logs_finds_matching_lines_with_context():
 
 
 @pytest.mark.asyncio
-async def test_search_in_logs_stops_at_the_maximum_number_of_matches():
+async def test_search_in_logs_stops_at_the_maximum_number_of_matches(mocker):
+    mocker.patch("backend.blocks.github.ci.monotonic", _Clock().monotonic)
     check_run = {"name": "lint", "output_text": "\n".join(["a"] * MAX_MATCHED_LINES)}
 
     matched = await GithubGetCIResultsBlock.search_in_logs([check_run] * 2, ".")
@@ -73,7 +74,8 @@ async def test_search_in_logs_stops_at_the_maximum_number_of_matches():
 
 
 @pytest.mark.asyncio
-async def test_search_in_logs_truncates_long_lines_and_their_context():
+async def test_search_in_logs_truncates_long_lines_and_their_context(mocker):
+    mocker.patch("backend.blocks.github.ci.monotonic", _Clock().monotonic)
     long_line = "x" * (MAX_MATCHED_LINE_LENGTH + 1)
     check_run = {"name": "lint", "output_text": "\n".join([long_line] * 3)}
 

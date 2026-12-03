@@ -130,7 +130,7 @@ class GithubGetCIResultsBlock(Block):
             description="Line matching the search pattern with context",
         )
         matched_lines: list[MatchedLine] = SchemaField(
-            description="All lines matching the search pattern across all checks"
+            description=f"The first {MAX_MATCHED_LINES:,} lines matching the search pattern across all checks, each line and context line cut to {MAX_MATCHED_LINE_LENGTH:,} characters"
         )
         overall_status: str = SchemaField(
             description="Overall CI status (pending, success, failure)"
