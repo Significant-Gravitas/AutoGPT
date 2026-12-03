@@ -62,10 +62,13 @@
   --z-tour: 120; /* the tour's spotlight card and contextual tips */
 
   /* The app shell. The Sidebar's provider reads the widths. */
-  --shell-sidebar-width: 18.25rem; /* the app's sidebar */
+  --shell-sidebar-width: 14.5rem; /* the app's sidebar */
   --shell-sidebar-width-tour: 19rem; /* the tour's and the logged-out marketplace's */
   --shell-sidebar-width-default: 20rem; /* a provider that sets no width */
   --shell-sidebar-width-collapsed: 3rem;
+  --shell-sidebar-width-min: 10rem; /* dragged narrower than this, it settles to the icon rail */
+  --shell-sidebar-width-labels: 14rem; /* dragged narrower than this, the labels start to fade */
+  --shell-sidebar-width-max: 26rem; /* the widest it can be dragged */
   --shell-sidebar-width-mobile: 20rem;
   --shell-content-max: 80rem;
 }

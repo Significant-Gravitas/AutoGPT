@@ -72,6 +72,13 @@ What is not inside:
   Windows SmartScreen until the builds are signed
   ([Signing](#signing-not-set-up-yet) below).
 
+The Windows download also holds the tray program, `autogpt-tray.exe`: a
+windowed program, where `autogpt-shim.exe` is a console one, in the same
+folder and on the same Python. The check below starts it on the build
+machine, reads what it shows, and has it quit, and fails if a console
+window appears meanwhile. Whether its icon and menu look right is for a
+person at a Windows desktop to see: no build machine has one.
+
 `scripts/build_standalone.py` makes a build and
 `scripts/check_standalone.py` proves one
 ([Building a download yourself](#building-a-download-yourself)). Every
