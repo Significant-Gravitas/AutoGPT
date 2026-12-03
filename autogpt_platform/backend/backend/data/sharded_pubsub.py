@@ -50,6 +50,14 @@ _LAST_LOOK_S = 1.0
 # How long a failed open waits on the slot-map update before reporting the
 # loss; the owner shouldn't wait on Redis reconnect retries.
 _SLOT_MAP_WAIT_S = 5.0
+# How long a caller being cancelled, before or during a close, still waits
+# for it to end. The close's disconnects are bounded by the socket connect
+# timeout, 5 s unless set otherwise; one that hangs beyond this mustn't hold
+# a shutdown's cancel.
+_CLOSE_WAIT_S = 5.0
+# Closes in progress, each kept here until it ends: a task that nothing
+# references can be garbage-collected before it does.
+_CLOSING: set[asyncio.Task[None]] = set()
 
 
 class EventStreamLostError(Exception):
@@ -68,6 +76,7 @@ class ShardedSubscription:
         self._client = client
         self._pubsub = pubsub
         self._name = name
+        self._closing: asyncio.Task[None] | None = None
         # A failed SSUBSCRIBE or SUNSUBSCRIBE write drops the connection, and
         # redis-py's next read or command would reconnect and resubscribe
         # without a word. This runs in place of the reconnect's handshake
@@ -115,11 +124,12 @@ class ShardedSubscription:
             pubsub.connection.retry = AsyncRetry(NoBackoff(), 0, supported_errors=())
             await pubsub.ssubscribe(channel)
             while True:
+                _raise_a_dropped_cancel()
                 message = await pubsub.get_message(timeout=OPEN_TIMEOUT_S)
                 if message and message["type"] == "ssubscribe":
                     return cls(client, pubsub, channel)
         except BaseException:
-            await _close_quietly(pubsub, client)
+            await _wait_for_close(_close_in_a_task(pubsub, client))
             raise
 
     async def add(self, channel: str) -> None:
@@ -152,6 +162,7 @@ class ShardedSubscription:
         )
         try:
             while True:
+                _raise_a_dropped_cancel()
                 if live.ping_due(loop.time()):
                     await self._pubsub.ping(_LIVENESS_PING)
                     live.pinged(loop.time())
@@ -174,7 +185,18 @@ class ShardedSubscription:
             raise EventStreamLostError(f"{self._name}: {_describe(e)}") from e
 
     async def aclose(self) -> None:
-        await _close_quietly(self._pubsub, self._client)
+        """Close the connection and its client. The close runs in a task of
+        its own, so a cancel can't cut it short and leave a connection, or
+        its place in the client's pool, held; see ``_wait_for_close``.
+        Called again, this waits for the same close."""
+        if self._closing is None:
+            self._closing = _close_in_a_task(self._pubsub, self._client)
+        await _wait_for_close(self._closing)
+
+    @property
+    def closed(self) -> bool:
+        """Whether its close has ended."""
+        return self._closing is not None and self._closing.done()
 
     async def __aenter__(self) -> Self:
         return self
@@ -247,9 +269,62 @@ async def _refresh_slot_map() -> None:
         logger.debug("Could not refresh the Redis slot map", exc_info=True)
 
 
+def _raise_a_dropped_cancel() -> None:
+    """Python 3.11's ``asyncio.wait_for`` drops a cancel that lands as its
+    inner call finishes, and returns that call's result (CPython gh-86296;
+    3.12 rebuilt it). redis-py sends each command through it on a client with
+    a socket timeout. The stream's own client has none, but a reader's task
+    can await one elsewhere, and a cancel lost there leaves the task marked
+    cancelling. A loop that never ends on its own raises that cancel at its
+    next turn here, rather than reading on with nothing left to stop it.
+
+    A task that caught a cancel and went on without ``uncancel()`` looks the
+    same, so it can't keep reading either: code that reads after handling a
+    cancel of its own, as cleanup can, should read from a fresh task."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError()
+
+
+def _close_in_a_task(pubsub: AsyncPubSub, client: AsyncRedis) -> asyncio.Task[None]:
+    closing = asyncio.create_task(_close_quietly(pubsub, client))
+    _CLOSING.add(closing)
+    closing.add_done_callback(_CLOSING.discard)
+    return closing
+
+
+async def _wait_for_close(closing: asyncio.Task[None]) -> None:
+    """Wait for a close to end. A caller being cancelled, already or while
+    it waits, waits at most ``_CLOSE_WAIT_S``, so a close that hangs can't
+    hold a shutdown; the close goes on either way, and a cancel that lands
+    here is raised after."""
+    caller = asyncio.current_task()
+    if caller is not None and caller.cancelling():
+        # Already being cancelled: a later stream of a cancelled disconnect,
+        # say, or the router's finally at shutdown.
+        await asyncio.wait({closing}, timeout=_CLOSE_WAIT_S)
+        return
+    try:
+        # A close whose own task is cancelled, as at loop shutdown, reaches
+        # the caller here as a cancel too.
+        await asyncio.shield(closing)
+    except asyncio.CancelledError:
+        await asyncio.wait({closing}, timeout=_CLOSE_WAIT_S)
+        raise
+
+
 async def _close_quietly(pubsub: AsyncPubSub, client: AsyncRedis) -> None:
+    """Close the pub/sub connection, then its client, whose pool closes any
+    connection still held. A cancel of this task (the event loop shutting
+    down) doesn't skip the client: it is raised once both have been tried."""
+    cancelled: asyncio.CancelledError | None = None
     for closeable in (pubsub, client):
         try:
             await closeable.aclose()
+        except asyncio.CancelledError as e:
+            if cancelled is None:
+                cancelled = e
         except Exception:
             logger.debug("Failed to close a pub/sub connection", exc_info=True)
+    if cancelled is not None:
+        raise cancelled

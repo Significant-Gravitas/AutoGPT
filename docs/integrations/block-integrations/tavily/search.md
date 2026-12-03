@@ -1,7 +1,16 @@
+---
+description: Search the web with Tavily's AI-native search API.
+layout:
+  description:
+    visible: false
+---
+
 # Tavily Search
 <!-- MANUAL: file_description -->
 Blocks for searching the web with Tavily's AI-native search API.
 <!-- END MANUAL -->
+
+[Tavily on AutoGPT](https://agpt.co/integrations/tavily/)
 
 ## Tavily Search
 

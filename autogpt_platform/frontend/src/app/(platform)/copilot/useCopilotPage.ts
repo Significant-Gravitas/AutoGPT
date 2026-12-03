@@ -37,9 +37,13 @@ import {
   takeHeldFollowUps,
 } from "./helpers/heldFollowUps";
 import { queueFollowUpMessage } from "./helpers/queueFollowUpMessage";
+import { startReplyTiming } from "./helpers/replyTiming";
 import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
 import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
 import { useCopilotUIStore } from "./store";
+import { useChatDraftAccess } from "./components/ChatInput/useChatDraft";
+import { restoreFailedDraft } from "./components/ChatInput/useChatInput";
+import { sessionDraftKey } from "./components/SendAtReset/helpers";
 import { useChatSession } from "./useChatSession";
 import { useCopilotNotifications } from "./useCopilotNotifications";
 import { useCopilotPendingChips } from "./useCopilotPendingChips";
@@ -48,6 +52,7 @@ import { useCopilotStream } from "./useCopilotStream";
 import { useExpertKickoff } from "./useExpertKickoff";
 import { resolveExpertIdentity, useExpertMap } from "./useExpertMap";
 import { useLoadMoreMessages } from "./useLoadMoreMessages";
+import { useReplyTiming } from "./useReplyTiming";
 import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
@@ -220,6 +225,7 @@ function useCopilotPageSession() {
     sessionId,
     setSessionId,
     sessionExpertId,
+    activeExpertId,
     isAdoptingExpertSession,
     hydratedMessages,
     rawSessionMessages,
@@ -428,7 +434,7 @@ function useCopilotPageChat(
 
   // Chip state machine (peek sync + auto-continue promotion + mid-turn poll)
   // lives in a dedicated hook so this component is just glue.
-  const { queuedMessages, queueMessage } = useCopilotPendingChips({
+  const { queuedMessages, queueMessage, holdForStop } = useCopilotPendingChips({
     sessionId,
     status,
     messages,
@@ -440,7 +446,43 @@ function useCopilotPageChat(
         }),
   });
 
+  // Every follow-up queued before a Stop was either read by the stopped turn
+  // or discarded. The discarded ones go to this chat's own draft, which is
+  // still right if the user switched chats while the cancel ran. When the
+  // server can't tell which it discarded, the chips stay as they are.
+  const stoppedChatDraft = useChatDraftAccess(
+    sessionId ? sessionDraftKey(sessionId) : undefined,
+  );
+  async function stopAndGiveBackQueued() {
+    const queued = queuedMessages;
+    const settleQueue = holdForStop();
+    const discarded = await stop().catch((error: unknown) => {
+      settleQueue([]);
+      throw error;
+    });
+    settleQueue(discarded ? queuedOrDiscarded(queued, discarded) : []);
+    if (!discarded?.length) return;
+    const text = discarded.join("\n\n");
+    stoppedChatDraft.write((current) => restoreFailedDraft(current, text));
+    const one = discarded.length === 1;
+    toast({
+      title: one ? "Queued message not sent" : "Queued messages not sent",
+      description: `Stop cancels what Otto hadn't read yet. ${one ? "It's" : "They're"} back in the composer of the chat you stopped.`,
+    });
+  }
+
   useCopilotNotifications(sessionId);
+
+  const { sendMessage: sendTimedMessage } = useReplyTiming({
+    sessionId,
+    messages: displayMessages,
+    status,
+    isSettled: isLocalStreamSettled,
+    isQueued: sessionChatStatus === "queued",
+    isUserStopping,
+    streamClient: runtimeStream ? "stream-runtime" : "ai-sdk",
+    sendMessage,
+  });
 
   const {
     onSend: sendNewMessage,
@@ -449,7 +491,7 @@ function useCopilotPageChat(
     setPendingFileParts,
   } = useSendMessage({
     sessionId,
-    sendMessage,
+    sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,
   });
@@ -468,6 +510,11 @@ function useCopilotPageChat(
       (files?.length ?? 0) > 0 || (workspaceFiles?.length ?? 0) > 0;
     if (!trimmed && !hasAttachments) return;
     if (isExpertSendLocked) return;
+
+    const timing = startReplyTiming({
+      isNewChat: !sessionId,
+      isExpert: Boolean(session.activeExpertId),
+    });
 
     // Sending anything retires the greeting for good: flag it done on
     // the server (kept in the DB, just never shown again) and cache the
@@ -539,12 +586,22 @@ function useCopilotPageChat(
       // Resolve once dispatched, not when the whole answer has streamed:
       // the composer's enqueue path is waiting on this, and holding it for
       // the entire turn would lock Enter and the queue button again.
-      void sendNewMessage(message, files, workspaceFiles, metadata).catch(
-        (err: unknown) => recoverFailedDeferredSend(trimmed, [], err),
-      );
+      void sendNewMessage(
+        message,
+        files,
+        workspaceFiles,
+        metadata,
+        timing,
+      ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
       return;
     }
-    return await sendNewMessage(message, files, workspaceFiles, metadata);
+    return await sendNewMessage(
+      message,
+      files,
+      workspaceFiles,
+      metadata,
+      timing,
+    );
   }
   // One function for the host's lifetime that runs the latest `sendOrQueue`,
   // so the chat actions and the composer keep their props across flushes.
@@ -557,6 +614,20 @@ function useCopilotPageChat(
   const onStartTask = useStableCallback((message: string) =>
     sendOrQueue(message),
   );
+
+  // Only the runtime's sends go unconfirmed; one sent again starts a turn.
+  function resendUnconfirmed() {
+    if (!runtimeStream?.resendUnconfirmed()) {
+      toast({
+        title: "Message not sent again",
+        description:
+          "Another message is still sending, or this one arrived after all.",
+      });
+      return;
+    }
+    isInflightRef.current = true;
+    markUnsettled();
+  }
 
   useWorkflowImportAutoSubmit({
     onSend: sendOrQueue,
@@ -579,6 +650,7 @@ function useCopilotPageChat(
     onAdoptSession: setSessionId,
     async onKickoff(id, attemptToken) {
       const kickoffMessage = buildKickoffMessage(id, attemptToken);
+      // Untimed: nobody pressed send, the page opened an expert's first day.
       await sendNewMessage(
         kickoffMessage.text,
         undefined,
@@ -598,7 +670,7 @@ function useCopilotPageChat(
     messages: displayMessages,
     status,
     error,
-    stop,
+    stop: stopAndGiveBackQueued,
     isReconnecting,
     isFinishProbing,
     isRestoringActiveSession,
@@ -617,6 +689,7 @@ function useCopilotPageChat(
     createSession,
     onSend,
     onStartTask,
+    onResendUnconfirmed: runtimeStream ? resendUnconfirmed : undefined,
     // onEnqueue delegates to onSend, which internally routes to the queue
     // endpoint when isInflightRef.current is true.
     onEnqueue: onSend,
@@ -662,4 +735,18 @@ export function useCopilotRuntimePage() {
   const session = useCopilotPageSession();
   const stream = useCopilotRuntimeStream(session.streamArgs);
   return useCopilotPageChat(session, stream);
+}
+
+// A follow-up still being sent at the click has no chip in `queued` yet, but
+// the server may have taken it in before the Stop and discarded it.
+function queuedOrDiscarded(
+  queued: readonly string[],
+  discarded: readonly string[],
+) {
+  const late = [...discarded];
+  for (const text of queued) {
+    const index = late.indexOf(text);
+    if (index !== -1) late.splice(index, 1);
+  }
+  return [...queued, ...late];
 }
