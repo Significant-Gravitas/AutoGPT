@@ -1,7 +1,16 @@
+---
+description: Get, list and delete Exa Search Monitors, including each monitor's query, schedule, webhook and status.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Search Monitors Manage
 <!-- MANUAL: file_description -->
 Blocks for getting, listing and deleting Exa Search Monitors.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Delete Search Monitor
 

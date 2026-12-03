@@ -1,7 +1,16 @@
+---
+description: Rename, archive, unarchive or sleep a Conductor workspace, share or stop sharing its preview URL, or move it into a section.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor Manage Workspace
 <!-- MANUAL: file_description -->
 Renames, archives, unarchives or sleeps a Conductor workspace, shares or stops its public preview URL, or moves it into a section. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor Manage Workspace
 

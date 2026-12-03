@@ -3,6 +3,7 @@
 import pytest
 import yaml
 
+from backend.util import bounded_yaml
 from backend.util.bounded_yaml import (
     MAX_YAML_DEPTH,
     MAX_YAML_NODES,
@@ -100,20 +101,47 @@ def test_nesting_is_refused_once_it_passes_the_limit_before_the_rest_is_read(
         _load(unfinished, allow_anchors=allow_anchors)
 
 
+# The budget the composing tests run against: the same check as the real
+# 250,000, without composing a quarter of a million nodes per case.
+SMALL_NODE_BUDGET = 1_000
+
+
+@pytest.fixture
+def small_node_budget(monkeypatch: pytest.MonkeyPatch) -> int:
+    monkeypatch.setattr(bounded_yaml, "MAX_YAML_NODES", SMALL_NODE_BUDGET)
+    return SMALL_NODE_BUDGET
+
+
+def test_the_node_budget_is_250_000() -> None:
+    assert MAX_YAML_NODES == 250_000
+
+
 @pytest.mark.parametrize("allow_anchors", [True, False])
 def test_a_document_over_the_node_budget_is_refused_while_composing(
-    allow_anchors: bool,
+    allow_anchors: bool, small_node_budget: int
 ) -> None:
     # Never closed, so only a refusal made while composing avoids a syntax error.
-    unfinished = "[" + "1, " * (MAX_YAML_NODES + 1)
+    unfinished = "[" + "1, " * (small_node_budget + 1)
 
-    with pytest.raises(YAMLLimitError, match="more than 250,000 nodes"):
+    with pytest.raises(YAMLLimitError, match="more than 1,000 nodes"):
         _load(
             unfinished,
             allow_anchors=allow_anchors,
             max_bytes=len(unfinished) + 1,
             max_expanded_bytes=len(unfinished) * 8,
         )
+
+
+@pytest.mark.parametrize("allow_anchors", [True, False])
+def test_a_document_of_exactly_the_node_budget_parses(
+    allow_anchors: bool, small_node_budget: int
+) -> None:
+    # The list itself is one node, so this is the budget exactly.
+    items = ", ".join(["1"] * (small_node_budget - 1))
+
+    assert len(_load(f"[{items}]", allow_anchors=allow_anchors)) == (
+        small_node_budget - 1
+    )
 
 
 @pytest.mark.parametrize("allow_anchors", [True, False])

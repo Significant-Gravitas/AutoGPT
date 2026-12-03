@@ -51,6 +51,7 @@ from backend.api.external.v2.mcp_calls import (
     missing_scopes,
 )
 from backend.api.external.v2.mcp_tenancy import check_ids_in_tenant
+from backend.api.external.v2.mcp_tool_hints import tool_hints
 from backend.api.external.v2.tenancy import (
     RESOURCE_PERMISSIONS,
     resolve_credential_tenancy,
@@ -146,6 +147,7 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     # Security
     "bash_exec": "sandboxed shell on platform infrastructure",
     "start_desktop": "sandboxed desktop on platform infrastructure",
+    "desktop_browser": "drives the sandboxed desktop's browser",
     # Not yet classified for external use
     "pause_schedule": "not yet reviewed for external use",
     "resume_schedule": "not yet reviewed for external use",
@@ -514,19 +516,21 @@ def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCP
 
     Constructed directly rather than through `FastMCP.add_tool`, which derives
     the schema from the handler's signature; ours is `**kwargs` and the real
-    schema comes from the Copilot tool.
+    schema comes from the Copilot tool. The title and behaviour hints come
+    from `mcp_tool_hints`.
     """
     required_scopes = [p.value for p in required_perms]
+    hints = tool_hints(tool.name)
     return MCPTool(
         fn=_create_tool_handler(tool, required_scopes),
         name=tool.name,
-        title=None,
+        title=hints.title,
         description=tool.description,
         parameters=input_schema(tool),
         fn_metadata=_PASSTHROUGH_META,
         is_async=True,
         context_kwarg="ctx",
-        annotations=None,
+        annotations=hints,
         meta={META_KEY_REQUIRED_SCOPES: required_scopes},
     )
 
