@@ -88,6 +88,8 @@ export function CreateOrganizationDialog({
             error={slugError}
             disabled={isPending}
             maxLength={100}
+            spellCheck={false}
+            autoComplete="off"
             wrapperClassName="!mb-0"
           />
 

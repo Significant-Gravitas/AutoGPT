@@ -1,13 +1,8 @@
 "use client";
 
-import {
-  getGetV2ListUserOrganizationsQueryKey,
-  getV2ListUserOrganizations,
-  usePostV2CreateOrganization,
-} from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { usePostV2CreateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import { useOrgTeamSwitcher } from "../../OrgTeamSwitcher/useOrgTeamSwitcher";
 
@@ -15,14 +10,14 @@ export const ORG_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 
 export function slugifyOrgName(name: string): string {
   return name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 100);
+    .slice(0, 100)
+    .replace(/^-+|-+$/g, "");
 }
-
-let orgListRefreshSeq = 0;
 
 interface UseCreateOrganizationFormArgs {
   open: boolean;
@@ -41,7 +36,6 @@ export function useCreateOrganizationForm({
   const [hasSubmitted, setHasSubmitted] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
 
-  const queryClient = useQueryClient();
   const { switchOrg } = useOrgTeamSwitcher();
   const { mutateAsync: createOrganization, isPending } =
     usePostV2CreateOrganization();
@@ -133,30 +127,9 @@ export function useCreateOrganizationForm({
       }
 
       const newOrg = response.data;
-      const refreshSeq = ++orgListRefreshSeq;
       const { orgs: currentOrgs, setOrgs } = useOrgTeamStore.getState();
       setOrgs([...currentOrgs.filter((org) => org.id !== newOrg.id), newOrg]);
       switchOrg(newOrg.id);
-
-      void queryClient.invalidateQueries({
-        queryKey: getGetV2ListUserOrganizationsQueryKey(),
-      });
-      void getV2ListUserOrganizations()
-        .then((listResponse) => {
-          const storeState = useOrgTeamStore.getState();
-          if (
-            refreshSeq === orgListRefreshSeq &&
-            storeState.activeOrgID !== null &&
-            storeState.orgs.length > 0 &&
-            listResponse.status === 200 &&
-            listResponse.data.some((org) => org.id === newOrg.id)
-          ) {
-            storeState.setOrgs(listResponse.data);
-          }
-        })
-        .catch(() => {
-          // Store already includes the created org from POST /api/orgs.
-        });
 
       toast({ title: "Organization created", variant: "success" });
       resetForm();

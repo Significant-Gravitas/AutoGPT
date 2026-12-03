@@ -13,24 +13,15 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { useState } from "react";
-import {
-  CreateOrganizationDialog,
-  useAccountMenuCreateOrg,
-} from "./CreateOrganizationDialog";
+import { useAccountMenuCreateOrg } from "./CreateOrganizationDialog";
 
 export function AccountMenuOrgList() {
   const { orgs, teams, activeOrg, activeTeam, switchOrg, switchTeam } =
     useOrgTeamSwitcher();
-  const openCreateOrgFromMenu = useAccountMenuCreateOrg();
-  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const openCreateOrg = useAccountMenuCreateOrg();
 
   function handleCreateOrganization() {
-    if (openCreateOrgFromMenu) {
-      openCreateOrgFromMenu();
-      return;
-    }
-    setIsCreateDialogOpen(true);
+    openCreateOrg?.();
   }
 
   const createOrgButton = (
@@ -47,13 +38,6 @@ export function AccountMenuOrgList() {
     </button>
   );
 
-  const standaloneDialog = !openCreateOrgFromMenu && (
-    <CreateOrganizationDialog
-      open={isCreateDialogOpen}
-      onOpenChange={setIsCreateDialogOpen}
-    />
-  );
-
   if (orgs.length === 0) {
     return (
       <div className="flex flex-col gap-2 p-2">
@@ -61,7 +45,6 @@ export function AccountMenuOrgList() {
           No organizations yet
         </div>
         {createOrgButton}
-        {standaloneDialog}
       </div>
     );
   }
@@ -136,7 +119,6 @@ export function AccountMenuOrgList() {
           </div>
         </>
       )}
-      {standaloneDialog}
     </div>
   );
 }

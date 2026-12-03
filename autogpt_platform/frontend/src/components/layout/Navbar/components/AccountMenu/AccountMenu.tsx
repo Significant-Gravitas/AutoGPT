@@ -19,13 +19,6 @@ import {
 import { InitialAvatar } from "./components/InitialAvatar";
 import { getAccountMenuIcon } from "./helpers";
 
-function isInsideOrgSubmenu(event: Event): boolean {
-  return (
-    event.target instanceof Element &&
-    event.target.closest('[data-testid="account-menu-org-popover"]') !== null
-  );
-}
-
 interface Props {
   userName?: string;
   userHandle?: string;
@@ -91,11 +84,6 @@ export function AccountMenu({
         onCloseAutoFocus={(event) => {
           if (openingDialogRef.current) {
             openingDialogRef.current = false;
-            event.preventDefault();
-          }
-        }}
-        onInteractOutside={(event) => {
-          if (isInsideOrgSubmenu(event)) {
             event.preventDefault();
           }
         }}
