@@ -64,6 +64,8 @@ class World(BaseModel):
     billing_preset: str
     shown_media: str
     unshown_media: str
+    orphan_media: str
+    outsider_media: str
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -144,6 +146,16 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         personal[member][0],
         "unshown.png",
     )
+    outsider = await _user(f"outsider-{suffix}", users)
+    pointed_elsewhere = await _submission(
+        member,
+        await _workflow(member, org.id, team.id),
+        org.id,
+        "elsewhere.png",
+        media_owner=outsider,
+    )
+    # Generated workflow images take this name, not a stored UUID.
+    orphan = f"/store/submissions/media/{member}/images/agent_{member_graph.id}.jpeg"
     world = World(
         org=org.id,
         team=team.id,
@@ -175,6 +187,8 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         ).id,
         shown_media=shown,
         unshown_media=unshown,
+        orphan_media=orphan,
+        outsider_media=pointed_elsewhere,
     )
     # What team_billing made above they made as a plain member; an admin has
     # since made billing their only role in the team.
@@ -210,10 +224,16 @@ async def _workflow(user_id: str, org_id: str, team_id: str) -> graph_db.GraphMo
 
 
 async def _submission(
-    user_id: str, graph: graph_db.GraphModel, org_id: str, image: str
+    user_id: str,
+    graph: graph_db.GraphModel,
+    org_id: str,
+    image: str,
+    media_owner: str | None = None,
 ) -> str:
     """A pending submission of ``org_id``'s showing one private image of
-    ``user_id``'s; returns the path that serves that image."""
+    ``media_owner``'s, the listing owner's unless another is named; returns the
+    path that serves that image."""
+    media_owner = media_owner or user_id
     listing = await prisma.storelisting.create(
         data={
             "slug": graph.id,
@@ -231,11 +251,11 @@ async def _submission(
             "subHeading": "Summarises the week",
             "description": "",
             "categories": [],
-            "imageUrls": [submission_media.url(user_id, "images", image)],
+            "imageUrls": [submission_media.url(media_owner, "images", image)],
             "submissionStatus": "PENDING",
         }
     )
-    return f"/store/submissions/media/{user_id}/images/{image}"
+    return f"/store/submissions/media/{media_owner}/images/{image}"
 
 
 async def _run(
@@ -596,19 +616,34 @@ async def test_private_submission_media_is_read_through_the_submission_showing_i
 ):
     """Qualifying for one of an owner's submissions is not a key to the rest of
     their uploads: ``unshown_media`` sits on a listing of the same owner's in an
-    organization these readers do not share with them."""
+    organization these readers do not share with them, and ``orphan_media`` is
+    on no listing at all."""
     w = world
-    for reader, shown, unshown in (
-        (w.member, 200, 200),
-        (w.owner, 200, 404),
-        (w.admin_billing, 200, 404),
+    paths = (w.shown_media, w.unshown_media, w.orphan_media)
+    for reader, expected in (
+        (w.member, [200, 200, 200]),
+        (w.owner, [200, 404, 404]),
+        (w.admin_billing, [200, 404, 404]),
     ):
+        # One assertion over the three, so a widening shows which paths it opened.
+        statuses = [
+            (await _call(api, "GET", path, reader)).status_code for path in paths
+        ]
+        assert statuses == expected, reader
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_submission_shows_a_file_only_of_its_organizations_own_members(
+    api, world, private_media
+):
+    """A version naming a path is not by itself a claim on it: ``outsider_media``
+    is a listing of this organization's whose version names a file belonging to
+    someone who does not belong to the organization."""
+    w = world
+    for reader in (w.owner, w.admin_billing, w.member):
         assert (
-            await _call(api, "GET", w.shown_media, reader)
-        ).status_code == shown, reader
-        assert (
-            await _call(api, "GET", w.unshown_media, reader)
-        ).status_code == unshown, reader
+            await _call(api, "GET", w.outsider_media, reader)
+        ).status_code == 404, reader
 
 
 @pytest.mark.asyncio(loop_scope="session")
