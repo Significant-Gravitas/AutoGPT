@@ -17,12 +17,19 @@ FAILED_BODY = "Something went wrong. Open the chat to try again."
 APPROVAL_PRIVATE_BODY = "Something is waiting on your review"
 
 _FENCED_CODE = re.compile(r"(```|~~~).*?(\1|\Z)", re.DOTALL)
-_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-_TABLE_ROW = re.compile(r"^\s*\|.*$", re.MULTILINE)
-_LINE_MARKER = re.compile(r"^\s*(?:#{1,6}\s*|>\s*|[-*+]\s+|\d+[.)]\s+)+", re.MULTILINE)
+# Model-written text is untrusted: no pattern may scan past a character that
+# could start its next match, or a run of "[" or blank lines costs O(n²).
+_IMAGE = re.compile(r"!\[[^\[\]]*\]\([^()]*\)")
+_LINK = re.compile(r"\[([^\[\]]*)\]\([^()]*\)")
+_TABLE_ROW = re.compile(r"^[ \t]*\|.*$", re.MULTILINE)
+_LINE_MARKER = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]*|>[ \t]*|[-*+][ \t]+|\d+[.)][ \t]+)+", re.MULTILINE
+)
 _INLINE_MARKUP = re.compile(r"[*_`]")
 _WHITESPACE = re.compile(r"\s+")
+# A preview shows only the start of a reply, so the later passes read no more
+# than this many times the limit.
+_SCAN_FACTOR = 20
 
 
 class ReplyContext(BaseModel):
@@ -38,7 +45,7 @@ class ReplyContext(BaseModel):
 
 def plain_preview(markdown: str, limit: int = BODY_LIMIT) -> str:
     """Markdown as one line of plain text, at most `limit` characters."""
-    text = _FENCED_CODE.sub(" ", markdown)
+    text = _FENCED_CODE.sub(" ", markdown)[: limit * _SCAN_FACTOR]
     text = _IMAGE.sub(" ", text)
     text = _LINK.sub(r"\1", text)
     text = _TABLE_ROW.sub(" ", text)

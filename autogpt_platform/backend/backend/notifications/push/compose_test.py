@@ -1,4 +1,5 @@
 import re
+import time
 
 import pytest
 
@@ -61,6 +62,25 @@ def test_plain_preview_cuts_long_text_at_a_word():
 
 def test_plain_preview_keeps_short_text_whole():
     assert plain_preview("Short and sweet.", limit=16) == "Short and sweet."
+
+
+# Each of these took over a second before the patterns stopped backtracking.
+@pytest.mark.parametrize(
+    "markdown",
+    ["[" * 20000, "![" * 10000, "\n" * 20000 + "x"],
+    ids=["brackets", "image-brackets", "blank-lines"],
+)
+def test_plain_preview_stays_fast_on_hostile_text(markdown):
+    started = time.perf_counter()
+    plain_preview(markdown)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_plain_preview_of_a_long_reply_matches_its_start():
+    unit = "## Notes\n\n- **Item** with a [link](https://x.co/a) and `code`.\n\n"
+    long_reply = unit * (20000 // len(unit) + 1)
+    assert len(long_reply) > 20000
+    assert plain_preview(long_reply) == plain_preview(unit * 10)
 
 
 def test_completed_reply_shows_the_text():
