@@ -103,6 +103,9 @@ export function useInterviewStep() {
   const [startedStage, setStartedStage] = useState<string | null>(null);
   const [readStage, setReadStage] = useState<string | null>(null);
   const [hasAskedToFinish, setHasAskedToFinish] = useState(false);
+  // The person ended the interview before Otto closed it: it goes straight
+  // on to the plan.
+  const [isFinishingEarly, setIsFinishingEarly] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [finishFailure, setFinishFailure] = useState<StartFailure | null>(null);
   // The last finish carried the profile card's edits, so a failure of it can
@@ -433,6 +436,7 @@ export function useInterviewStep() {
     setStartedStage(null);
     setReadStage(null);
     setHasAskedToFinish(false);
+    setIsFinishingEarly(false);
     setFinishFailure(null);
   }
 
@@ -491,6 +495,7 @@ export function useInterviewStep() {
     isLeavingRef.current = true;
     setIsLeaving(true);
     setHasAskedToFinish(true);
+    setIsFinishingEarly(!isTypedOver);
     setHasEdits(!!edits);
     setFinishFailure(null);
     let path: "A" | "B" | null = null;
@@ -512,6 +517,7 @@ export function useInterviewStep() {
         if (refusal.heldBy?.callId) {
           isLeavingRef.current = false;
           setIsLeaving(false);
+          setIsFinishingEarly(false);
           showCallThatHolds(refusal.heldBy);
           return;
         }
@@ -525,6 +531,7 @@ export function useInterviewStep() {
     if (path === null) {
       isLeavingRef.current = false;
       setIsLeaving(false);
+      setIsFinishingEarly(false);
       setFinishFailure(failure ?? { kind: "failed" });
       return;
     }
@@ -698,8 +705,9 @@ export function useInterviewStep() {
   // The panel sits beside the chat on a wide screen from the first message.
   // A narrow screen shows it above the chat only once the ending is in it,
   // so it keeps its place in the tree as the screen crosses the breakpoint
-  // with an edit in progress.
-  const isEndingInPanel = endsInPanel(panelState);
+  // with an edit in progress; an interview the person ends early opens
+  // nothing on its way to the plan.
+  const isEndingInPanel = endsInPanel(panelState) && !isFinishingEarly;
   const isPanel = !isNarrow || isEndingInPanel;
 
   // The interview ends here on a narrow screen: the page goes up to the

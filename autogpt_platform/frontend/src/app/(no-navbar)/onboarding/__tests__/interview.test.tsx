@@ -2643,6 +2643,69 @@ describe("onboarding interview: the ending on a phone", () => {
 
     expect(scrollTo).not.toHaveBeenCalled();
   });
+
+  function answeredAndRunning() {
+    serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(
+      ...interviewHandlers(),
+      getGetOnboardingInterviewDetailsMockHandler200({
+        details: CLOSING_DETAILS,
+      }),
+    );
+  }
+
+  it("goes straight on from I'm done, opening no profile on the way", async () => {
+    answeredAndRunning();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post(
+        "/api/proxy/api/onboarding/brain-dump/interview/finish",
+        async () => {
+          finishCalls += 1;
+          await held;
+          return HttpResponse.json(HANDED_OFF.body);
+        },
+      ),
+    );
+
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "I'm done" }));
+    await waitFor(() => expect(finishCalls).toBe(1));
+
+    expect(
+      await screen.findByRole("button", { name: "Meet your team" }),
+    ).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("region", { name: "Your profile" })).toBeNull();
+    expect(screen.queryByText("Is this you?")).toBeNull();
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    release();
+    await expectPlanStep();
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("opens the profile when the finish from I'm done fails", async () => {
+    answeredAndRunning();
+    finishAnswers = [{ status: 500 }];
+
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "I'm done" }));
+
+    expect(await screen.findByText("Is this you?")).toBeDefined();
+    expect(screen.getByRole("button", { name: "That's me" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("onboarding interview: the ending stays once the interview is over", () => {

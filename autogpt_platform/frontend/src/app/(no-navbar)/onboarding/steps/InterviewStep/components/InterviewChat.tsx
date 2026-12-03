@@ -128,7 +128,7 @@ export function InterviewChat({
             // Start over keeps its place, and whether it is open, as the
             // ending's details come in.
             <div className="flex w-full flex-col items-center gap-3">
-              {!endsBeside && !isDetailsPending && (
+              {!endsBeside && (!isDetailsPending || isLeaving) && (
                 <Button
                   variant="primary"
                   size="large"
