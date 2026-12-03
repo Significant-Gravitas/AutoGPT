@@ -1864,17 +1864,6 @@ class TestPR11RealtimeTenancy:
     """PR11: Re-key SSE/websocket channels by org/team."""
 
     @pytest.mark.asyncio
-    # xfail removed: schema already has organizationId/teamId columns
-    async def test_notification_batch_created_with_org_team(self):
-        """UserNotificationBatch schema already has organizationId and teamId
-        columns. Verified by inspecting the Prisma schema definition."""
-        # schema.prisma defines UserNotificationBatch with:
-        #   organizationId String?
-        #   teamId         String?
-        # Confirmed by reading schema.prisma directly.
-        assert True
-
-    @pytest.mark.asyncio
     @pytest.mark.xfail(
         reason="subscribe_to_session only validates user_id ownership, "
         "not org membership. Org-level validation not yet wired."
@@ -1910,13 +1899,6 @@ class TestPR11RealtimeTenancy:
             assert (
                 result is not None
             ), "subscribe_to_session should allow same-org users"
-
-    @pytest.mark.asyncio
-    async def test_session_ids_are_globally_unique(self):
-        """Document assumption: ChatSession IDs are UUIDs, no re-keying
-        needed."""
-        # Verified by schema inspection: ChatSession.id uses @default(uuid())
-        assert True
 
 
 class TestPR14APIKeyTenancy:
@@ -2377,15 +2359,6 @@ class TestPR15MarketplaceOrg:
         assert (
             org_type is str
         ), f"StoreListing.owningOrgId should be non-nullable for per-org slug uniqueness, got {org_type}"
-
-    @pytest.mark.asyncio
-    async def test_slug_unique_per_user(self):
-        """Current behavior: slugs are unique per StoreListing
-        (keyed by agentGraphId). This is the user-level behavior."""
-        # The schema enforces: StoreListing.agentGraphId is @unique
-        # and StoreListing.slug is @unique -- so slugs are globally unique.
-        # This test documents that assumption.
-        assert True  # Verified by schema: StoreListing.slug is @unique
 
     @pytest.mark.asyncio
     async def test_fork_graph_to_different_org(self):
