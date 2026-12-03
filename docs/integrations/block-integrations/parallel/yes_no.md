@@ -1,7 +1,16 @@
+---
+description: Answer a yes/no question using current web evidence from Parallel's Decisions API, with the web sources it used.
+layout:
+  description:
+    visible: false
+---
+
 # Parallel Yes No
 <!-- MANUAL: file_description -->
 Answers typed questions about anything on the web using Parallel's Decisions API, with the web sources it used. Needs a Parallel API key from platform.parallel.ai (`PARALLEL_API_KEY`). Parallel charges $0.001 per request, however many questions it carries.
 <!-- END MANUAL -->
+
+[Parallel on AutoGPT](https://agpt.co/integrations/parallel/)
 
 ## Parallel Yes No Decision
 

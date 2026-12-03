@@ -1,7 +1,16 @@
+---
+description: Search Hacker News stories and comments through HN Search by keyword, author, date, points or linked domain, with no API key.
+layout:
+  description:
+    visible: false
+---
+
 # Hacker News Search
 <!-- MANUAL: file_description -->
 Search Hacker News stories and comments through HN Search (hn.algolia.com), the public search API that Algolia runs for Hacker News. It needs no account or API key. HN Search allows 10,000 requests an hour from one IP address, and every agent running on the same server shares that allowance.
 <!-- END MANUAL -->
+
+[Hacker News on AutoGPT](https://agpt.co/integrations/hacker-news/)
 
 ## Hacker News Search
 
