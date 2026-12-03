@@ -14,12 +14,14 @@ import unicodedata
 from typing import Optional
 from urllib.parse import urlsplit
 
-from backend.data.auth.oauth import is_loopback_host, is_safe_oauth_redirect_uri
+from backend.data.auth.oauth import (
+    is_canonical_host,
+    is_loopback_host,
+    is_safe_oauth_redirect_uri,
+)
 from backend.util.settings import Settings
 
 settings = Settings()
-
-MAX_REDIRECT_URI_LENGTH = 2000
 
 # A name that claims a well-known client may only send users to that client's
 # own sites or to an app on their device; one that claims us, to no site at
@@ -74,7 +76,8 @@ _LOOKALIKES = str.maketrans(
     }
 )
 # A capital I reads as an l, and lowercasing makes it an i, so i, l, 1 and |
-# all compare as l; 0 compares as o.
+# all compare as l; 0 compares as o. This errs toward refusing: OpenAL reads
+# as OpenAI too.
 _ASCII_LOOKALIKES = str.maketrans("i1|0", "lllo")
 _CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
@@ -82,7 +85,12 @@ _CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 def redirect_problem(uri: str) -> Optional[str]:
     """Why a client that registered or described itself can't send users to
     this URI, or None if it can."""
-    if len(uri) > MAX_REDIRECT_URI_LENGTH or not is_safe_oauth_redirect_uri(uri):
+    if not is_safe_oauth_redirect_uri(uri):
+        if _misspelled_host(uri):
+            return (
+                "write its host as a browser does: lowercase, with no trailing "
+                "dot or percent-encoding, and an IP address in its usual form"
+            )
         return "use an https URL, http on localhost, or a desktop app's link"
     if redirect_host_blocked(uri):
         return "it's blocked on this server"
@@ -129,6 +137,19 @@ def unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
     return _CLAIMED_NAMES[claims[0]][0]
 
 
+def _misspelled_host(uri: str) -> bool:
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and bool(host)
+        and not is_canonical_host(host or "")
+    )
+
+
 def _own_hosts() -> set[str]:
     """The platform's sites. Users are signed in there, so a page that acts on
     a code in its address, or sends the user onward with it, would hand the
@@ -144,8 +165,9 @@ def _own_hosts() -> set[str]:
 def _claimed_names(name: str) -> list[str]:
     """The well-known clients a name reads as. A word, or adjacent words run
     together, must spell one (Claude, Chat GPT, Auto-GPT, OpenAI), or a word
-    must start with a long one (Claudecode); one only inside a word
-    (Philanthropic) doesn't count. Otto is too common a start (Ottoman)."""
+    must start with a long one (Claudecode, and so Claudette too); one only
+    inside a word (Philanthropic) doesn't count. Otto is too common a start
+    (Ottoman)."""
     words = _words(name)
     return [
         key

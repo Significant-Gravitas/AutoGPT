@@ -5,7 +5,7 @@ export function destinationOf(redirectURI: string) {
     const url = new URL(redirectURI);
     if (url.protocol === "https:") return { kind: "website", label: url.host };
     if (url.protocol === "http:") return { kind: "computer", label: url.host };
-    const scheme = redirectURI.startsWith(`${url.protocol}//`)
+    const scheme = redirectURI.toLowerCase().startsWith(`${url.protocol}//`)
       ? `${url.protocol}//`
       : url.protocol;
     return { kind: "app", label: scheme };

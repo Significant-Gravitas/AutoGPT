@@ -277,24 +277,30 @@ def test_a_blocked_apps_link_is_refused(
     assert registration_problem(other) is None
 
 
-def test_another_spelling_of_a_blocked_address_is_refused(
+def test_a_blocked_address_is_refused_in_every_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A browser reaches 203.0.113.7 through each of these spellings too."""
+    """The blocklist refuses the address as a browser writes it, and every other
+    spelling a browser reaches it by is refused before the blocklist is read."""
     monkeypatch.setattr(
         oauth_client_policy.settings.config,
         "oauth_blocked_client_hosts",
         ["203.0.113.7"],
     )
 
+    blocked = registration_problem(
+        ClientRegistrationRequest(redirect_uris=["https://203.0.113.7/callback"])
+    )
+    assert blocked is not None
+    assert "blocked on this server" in blocked.error_description
     for uri in (
-        "https://203.0.113.7/callback",
         "https://3405803783/callback",
         "https://0xcb.0.113.7/callback",
         "https://[::ffff:cb00:7107]/callback",
     ):
         problem = registration_problem(ClientRegistrationRequest(redirect_uris=[uri]))
         assert problem is not None and problem.error == REDIRECT, uri
+        assert "write its host as a browser does" in problem.error_description, uri
 
 
 @pytest.mark.parametrize("setting", ["frontend_base_url", "platform_base_url"])

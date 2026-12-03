@@ -224,6 +224,11 @@ describe("AuthorizePage", () => {
       named: "cursor://",
       advice: "app that opens",
     },
+    {
+      redirect: "CURSOR://anysphere.cursor-mcp/oauth/callback",
+      named: "cursor://",
+      advice: "app that opens",
+    },
   ])(
     "warns that a self-registered app sends the user to $named",
     async ({ redirect, named, advice }) => {
