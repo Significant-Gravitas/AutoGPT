@@ -1,68 +1,86 @@
-# Packaging stubs
+# Packaging
 
-These are starting-point manifests for the two third-party package managers
-we plan to support post-PyPI-publish:
+## The standalone download (`standalone/`)
+
+How the companion is released: as a download that runs on a computer with
+no Python, one for each OS and processor, attached to every platform
+release ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
+
+- `standalone/autogpt-shim.spec` — what PyInstaller builds: one folder
+  with the shim, the packages it needs and a Python to run them. The
+  build script adds computer use's driver to it.
+- `standalone/entry.py` — the program's entry point.
+- `standalone/tray_entry.py` — the entry point of the tray program, which
+  the Windows build holds as a second, windowed program in the same
+  folder (`autogpt-tray.exe`). The other builds hold none.
+- `standalone/requirements.in` and `requirements.txt` — everything that
+  goes into a build or makes it, pinned by hash. The command that
+  resolves the pins again is at the top of `requirements.in`.
+- `standalone/driver.in` and `driver.txt` — cua-driver, pinned the same
+  way, at the version the package's `computer-use` extra names. Only its
+  programs go into a build, as its maker built and signed them.
+- `standalone/notices/` — the licence text of each package whose wheel
+  ships none (cua-driver, two of pyobjc's), by name and version. A build
+  stops for a package with neither.
+- `standalone/tools.in` and `tools.txt` — uv, which makes the build's
+  environment, pinned the same way.
+
+`scripts/build_standalone.py` makes a build for the computer it runs on,
+and `scripts/check_standalone.py` unpacks one and runs it. CI does both
+for every change to the companion, on each OS and processor.
+`scripts/prove_install_script.py` then installs a build with the setup
+card's own command, on Linux, macOS and Windows.
+`scripts/attach_release_downloads.py` is what the release workflow
+attaches the five builds to a platform release with, the list of their
+checksums last.
+
+## Homebrew and Scoop stubs (on hold)
+
+These are starting-point manifests for two third-party package managers:
 
 - `homebrew/autogpt-local-executor.rb` — Homebrew formula
 - `scoop/autogpt-local-executor.json` — Scoop manifest
 
-They are NOT wired up to a live tap / bucket yet — that is a repo-org-level
-decision (which GitHub org, which tap name, who has push access).
+Both install the package from PyPI, where it is not published, so they are
+on hold. They are NOT wired up to a live tap / bucket — that is a
+repo-org-level decision (which GitHub org, which tap name, who has push
+access). Either could be changed to install a release's standalone
+download instead; neither has been.
 
-Neither can be run today. Both name placeholder downloads until a release
-is on PyPI, so the Scoop manifest has never been installed from a real
-bucket, and the Homebrew formula has never been installed from a real tap.
-They were read against Scoop's and Homebrew's documentation, not run:
-installing from each, on Windows and on a Mac, is a step of the release
-([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)), before either is
-published. The Scoop manifest installs the wheel Scoop downloaded and
-checked into a virtual environment of its own; pip then fetches the
-package's dependencies from PyPI, which the manifest's `hash` doesn't cover.
+Neither can be run today. Both name placeholder downloads, so the Scoop
+manifest has never been installed from a real bucket, and the Homebrew
+formula has never been installed from a real tap. They were read against
+Scoop's and Homebrew's documentation, not run: installing from each, on
+Windows and on a Mac, is a step to take before either is published
+([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)). The Scoop manifest
+installs the wheel Scoop downloaded and checked into a virtual environment
+of its own; pip then fetches the package's dependencies from PyPI, which
+the manifest's `hash` doesn't cover.
 
-When the project is ready:
-
-1. Publish `autogpt-local-executor` to PyPI.
-2. Fill in the `PLACEHOLDER-*` `url` / `sha256` / `hash` values from the
-   live PyPI release (`scripts/update_packaging.sh` does this).
-3. Generate the Homebrew formula's `resource` blocks (see step 5 of
-   "Release flow" below). The formula does not work without them.
-4. Copy these files into the chosen tap / bucket repo.
-5. Tag a release in `autogpt-local-executor`; CI in the tap/bucket repo
-   should be wired to bump these manifests automatically on every new tag.
-
-The package is not on PyPI yet. Until its first PyPI release, install it
-from the git repository at the revision your deployment's setup card names,
-as [the README](../README.md) does:
+People install with their deployment's install script, which fetches the
+newest platform release's standalone download for their computer
+([the README](../README.md#install-alpha)). To install the package on a
+Python instead, use pipx with the main repository at the tag of the
+platform release the deployment runs, as
+[the README](../README.md#with-pipx) does:
 
 ```bash
-pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"
+pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@autogpt-platform-beta-v<version>#subdirectory=local_executor"
 ```
 
-After the first PyPI release, `pipx install autogpt-local-executor==<version>`
-works too. See the "Packaging & install" table in `docs/CROSS_PLATFORM.md`.
+A release's downloads reach people as soon as they are attached to it:
+the install scripts name no release, and take the newest
+([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md#how-the-downloads-reach-people)).
+See the "Packaging & install" table in `docs/CROSS_PLATFORM.md`.
 
-## Release flow
+## What the stubs would need after a PyPI release
 
-`.github/workflows/release.yml` in the
-`Significant-Gravitas/autogpt-local-executor` repo handles PyPI publish.
-The copy of this package in the AutoGPT monorepo (`local_executor/`) has
-no release workflow yet, so run these steps in `autogpt-local-executor`:
-
-1. Bump `version` in `pyproject.toml` to match the tag you're about to push,
-   and `SOURCE_TREE_VERSION` in `autogpt_local_executor/_version.py` with it
-   (a test checks that they match).
-2. Tag + push: `git tag v0.0.1 && git push --tags`.
-3. The workflow builds sdist + wheel, publishes to PyPI via trusted-publisher
-   OIDC (no `PYPI_API_TOKEN` secret needed — register the
-   `autogpt-local-executor` repo + the `release` workflow + the `pypi`
-   environment once at https://pypi.org/manage/account/publishing/), and
-   creates a GitHub release with the dists attached.
-4. After release lands, run `scripts/update_packaging.sh v0.0.1` locally
-   to refresh the Homebrew formula + Scoop manifest in this repo with
-   real url+sha256+version. The script fetches the published dists from
-   PyPI, computes SHAs, and edits both files in place. Running it again
-   replaces the values from the previous run.
-5. Generate the formula's `resource` blocks. This step is required:
+1. Fill in the `PLACEHOLDER-*` `url` / `sha256` / `hash` values from the
+   PyPI release: `scripts/update_packaging.sh 0.0.1`
+   fetches the published dists from PyPI, computes SHAs, and edits both
+   files in place. Running it again replaces the values from the previous
+   run.
+2. Generate the formula's `resource` blocks. This step is required:
    Homebrew installs the package with `pip --no-deps`, so without them
    pydantic, websockets, httpx, keyring and the rest are missing and
    `autogpt-shim` fails to start. It needs Homebrew:
@@ -75,9 +93,5 @@ no release workflow yet, so run these steps in `autogpt-local-executor`:
    Rust, so also add `depends_on "rust" => :build` to the formula. Redo
    this step on every release. The script warns while the formula has no
    resource blocks.
-6. Copy the rendered files into the tap / bucket repos (paths printed
+3. Copy the rendered files into the tap / bucket repos (paths printed
    by the script) and open PRs there.
-
-Once a tap / bucket exists and we're publishing regularly, steps 4 and 5
-can be moved into a separate workflow that auto-bumps the tap repo via a
-cross-repo PAT. Not worth the complexity for v0.

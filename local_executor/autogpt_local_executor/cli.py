@@ -4,7 +4,9 @@ CLI entry point — `autogpt-shim <command>`
 Commands:
     auth       Run the OAuth flow to authenticate with the AutoGPT platform
     start      Start the shim daemon (foreground)
-    status     Show connection status
+    status     Show whether this computer is connected, and the configuration
+    pause      Close the connection, and make none until `resume`
+    resume     Connect again after `pause`
     revoke     Revoke OAuth tokens and disconnect
     install    Register the shim as a per-user autostart entry
     uninstall  Stop the autostart service and remove its entry
@@ -71,6 +73,10 @@ def main() -> None:
             sys.exit(exit_code)
     elif args.command == "status":
         _cmd_status(config, args)
+    elif args.command in ("pause", "resume"):
+        exit_code = _cmd_pause(config, paused=args.command == "pause")
+        if exit_code:
+            sys.exit(exit_code)
     elif args.command == "revoke":
         exit_code = asyncio.run(_cmd_revoke(config))
         if exit_code:
@@ -106,7 +112,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="autogpt-shim",
         description="EXPERIMENTAL: AutoGPT Local PC Executor shim",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {_installed_version()}")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {_version_line()}")
     parser.add_argument(
         "--allowed-root",
         type=Path,
@@ -194,7 +200,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "`install` writes uses this, since Task Scheduler doesn't restart a program "
         "that exited; launchd and systemd do it themselves.",
     )
-    sub.add_parser("status", help="Show the configuration and autostart status")
+    sub.add_parser(
+        "status",
+        help="Show whether this computer is connected, the configuration and autostart",
+    )
+    sub.add_parser(
+        "pause",
+        help="Close this computer's connection and its chats, and make none, now or after "
+        "a restart, until `resume`. The daemon keeps running.",
+    )
+    sub.add_parser("resume", help="Connect again after `pause`")
     sub.add_parser("revoke", help="Revoke tokens and disconnect")
     sub.add_parser(
         "doctor",
@@ -251,6 +266,15 @@ def _installed_version() -> str:
     return __version__
 
 
+def _version_line() -> str:
+    """What `--version` prints after the program's name: the version, and
+    in a build made for a release the release's tag after it, since the
+    version is the same from one weekly release to the next."""
+    from . import packaged
+
+    return packaged.version_line(_installed_version())
+
+
 def _config_error_exit_code() -> int:
     """78 (EX_CONFIG), except under the LaunchAgent. launchd restarts any
     non-zero exit and a bad config fails the same way every time, so there
@@ -272,7 +296,7 @@ def _print_launchagent_stopped(fix: str) -> None:
     )
 
 
-def _build_config(args):
+def _build_config(args, *, environment: bool = True):
     from .config import load_config
 
     overrides = {}
@@ -296,7 +320,7 @@ def _build_config(args):
         overrides["enable_clipboard_read_foreign"] = True
     if getattr(args, "enable_recording", False):
         overrides["enable_recording"] = True
-    return load_config(config_path=args.config, overrides=overrides)
+    return load_config(config_path=args.config, overrides=overrides, environment=environment)
 
 
 def _cmd_auth(config) -> int:
@@ -337,15 +361,21 @@ def _cmd_auth(config) -> int:
 
 
 async def _cmd_start(config) -> int:
+    from . import local_state
     from .auth import KeychainTokenStore
     from .daemon import (
         DaemonAuthenticationError,
         DaemonPreflightError,
+        NoSignInError,
         ShimDaemon,
         resolve_machine_id,
     )
 
     daemon = None
+    # What this computer's other programs read of the machine's connection
+    # (local_state), and the reason its last word gives for the stop.
+    state = None
+    why = "crashed"
     # systemd and launchd stop the service with SIGTERM, whose default action
     # ends the process at once: no stop, no SHIM_STOP record, and a running
     # command's process group left behind. Cancel this task instead, as
@@ -360,6 +390,14 @@ async def _cmd_start(config) -> int:
         except (NotImplementedError, RuntimeError, ValueError):
             pass
     try:
+        if not (config.session_id and config.session_id.strip()):
+            # The machine's own connection, of which the platform lets one
+            # stand: a second daemon for it would end the first one's, and
+            # be ended by its next start in turn.
+            try:
+                state = local_state.DaemonState.open(config)
+            except local_state.AlreadyRunning as exc:
+                return _already_running(exc.pid)
         # The shim's own ID for this computer, unless the person set one: the
         # first start makes the value it is derived from (machine_identity).
         # Of all the commands, only this one does.
@@ -374,10 +412,14 @@ async def _cmd_start(config) -> int:
         if config.enable_hardware:
             print("Note: enable_hardware has no effect yet; no hardware access is offered.")
         print("Press Ctrl+C to stop.\n")
-        daemon = ShimDaemon(config=config, token_store=KeychainTokenStore(config))
+        daemon = ShimDaemon(
+            config=config, token_store=KeychainTokenStore(config), local_state=state
+        )
         await daemon.run()
+        why = getattr(daemon, "ended_why", None) or "ended"
     except DaemonPreflightError as exc:
         print(f"Preflight failed: {exc}", file=sys.stderr, flush=True)
+        why = "waiting" if exc.transient else "setting"
         if exc.transient:
             # It can clear on its own (audit storage that is full or not
             # mounted yet, a keychain still locked): 75 (EX_TEMPFAIL), which
@@ -396,6 +438,11 @@ async def _cmd_start(config) -> int:
         return 78
     except DaemonAuthenticationError as exc:
         print(f"Authentication failed: {exc}", file=sys.stderr, flush=True)
+        # No sign-in kept, or one the platform didn't take (a permission it
+        # lacks, an account Local PC isn't on for): "Not signed in." of the
+        # second would send a person to sign in with nothing said of why
+        # that didn't hold.
+        why = "signed_out" if isinstance(exc, NoSignInError) else "refused"
         if os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
             # The LaunchAgent's KeepAlive restarts any non-zero exit, so 77
             # would retry the rejected credentials every few seconds. Signing
@@ -406,17 +453,67 @@ async def _cmd_start(config) -> int:
     except (KeyboardInterrupt, asyncio.CancelledError):
         # On Ctrl+C, asyncio.run cancels this task; KeyboardInterrupt only
         # reaches code that runs outside the event loop.
+        why = "stopped"
         if daemon is not None:
             await daemon.stop()
         print("\nShim stopped.")
     finally:
         if sigterm_handled:
             loop.remove_signal_handler(signal.SIGTERM)
+        if state is not None:
+            state.close(why)
     return 0
 
 
+def _already_running(pid: int | None) -> int:
+    """Say that this deployment's daemon runs already, and give the exit
+    status no supervisor starts the shim again after: 78, as for a setting
+    (supervise.STOP_CODES, the systemd unit), and 0 under the LaunchAgent,
+    which restarts any other."""
+    process = f" (process {pid})" if pid else ""
+    # Only Windows has a tray program so far.
+    tray = ", which the tray program may have started" if sys.platform == "win32" else ""
+    print(
+        f"This computer's connection to AutoGPT is already kept by another "
+        f"`autogpt-shim start`{process}{tray}. Not starting a second one: the platform "
+        "keeps one connection for each computer.",
+        file=sys.stderr,
+        flush=True,
+    )
+    if os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
+        _print_launchagent_stopped("Stop the other one")
+        return 0
+    return 78
+
+
 def _cmd_status(config, args) -> None:
-    print("This shows the configuration; your service manager reports whether the daemon runs.")
+    from . import local_state
+
+    where = local_state.folder(config)
+    state = local_state.read(where)
+    if config.session_id and config.session_id.strip():
+        # Its daemon keeps no state here, and "Not running." of a session
+        # that is connected would be wrong.
+        print("This computer: a legacy session's connection is not reported here.")
+    else:
+        print(f"This computer: {local_state.describe(state)}")
+        others = 0 if state is not None and state.live else _running_for_another_address(where)
+        if others:
+            # "Not running." is said of this address alone.
+            print(
+                f"  {others} other `autogpt-shim start` {'is' if others == 1 else 'are'} "
+                "running on this computer for another AutoGPT address: `status` with "
+                "the --platform-url or --config it was started with shows it."
+            )
+        # The persistent daemon's, and said of it alone: a legacy session
+        # for the same address reads none of this, and its connection is
+        # not held back by a pause that `resume` then refuses to take away.
+        if state is not None and (state.live or state.phase == local_state.STOPPED):
+            if state.signed_in is not None:
+                print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
+            print(f"  Computer use: {'on' if state.computer_use else 'off'}")
+        if local_state.is_paused(where):
+            print("  Paused: no connection is made until `autogpt-shim resume`.")
     print(f"Configured platform: {config.platform_url}")
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
@@ -427,13 +524,89 @@ def _cmd_status(config, args) -> None:
     _print_autostart_status()
 
 
+def _cmd_pause(config, *, paused: bool) -> int:
+    """`pause` and `resume`: a file the daemon looks for (local_state), so
+    either works on a daemon whatever started it, and with none running.
+
+    Not for a legacy session, whose daemon looks for no such file: saying
+    "paused" of a connection that stays up would be worse than refusing."""
+    from . import local_state
+
+    if config.session_id and config.session_id.strip():
+        print(
+            "A legacy session (session_id) has no pause: its `autogpt-shim start` keeps "
+            "its connection until it is stopped. Stop it there, or leave session_id out "
+            "for the persistent connection, which `pause` and `resume` are for.",
+            file=sys.stderr,
+        )
+        return 1
+    where = local_state.folder(config)
+    try:
+        if paused:
+            local_state.pause(where)
+        else:
+            local_state.resume(where)
+    except OSError as exc:
+        print(
+            f"Could not {'pause' if paused else 'resume'}: {where} can't be written "
+            f"({exc.strerror or exc}).",
+            file=sys.stderr,
+        )
+        return 1
+    if not paused:
+        print("Resumed. A running `autogpt-shim start` connects again within a few seconds.")
+        return 0
+    state = local_state.read(where)
+    if state is not None and state.live:
+        # The pause is set, and the daemon takes it at its next look: said
+        # as what will be, not as done, while its state may still say
+        # `connected`.
+        print(
+            "Paused. The running `autogpt-shim start` closes its connection to AutoGPT "
+            "within a few seconds, and this computer makes none, now or after a restart, "
+            "until `autogpt-shim resume`."
+        )
+    else:
+        # Said of this AutoGPT alone: with none of its daemons running, "this
+        # computer keeps no connection" could be read of one that runs for
+        # another address, which this pause doesn't reach.
+        print(
+            f"Paused for {config.platform_url}. No `autogpt-shim start` is running for "
+            "it now; one that starts makes no connection until `autogpt-shim resume`."
+        )
+    others = _running_for_another_address(where)
+    if others:
+        print(
+            f"{others} other `autogpt-shim start` {'is' if others == 1 else 'are'} running "
+            "on this computer for another AutoGPT address, which this pause doesn't "
+            "reach: pause it with the --platform-url or --config it was started with.",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _running_for_another_address(where: Path) -> int:
+    """How many daemons run for another address than `where`'s: each has a
+    state folder of its own beside it (local_state.folder), which a pause
+    here doesn't reach."""
+    from . import local_state
+
+    try:
+        beside = [folder for folder in where.parent.iterdir() if folder != where]
+    except OSError:
+        return 0
+    return sum(
+        1 for folder in beside if (state := local_state.read(folder)) is not None and state.live
+    )
+
+
 async def _cmd_revoke(config) -> int:
     from .auth import CredentialScopeError, KeychainTokenStore, OAuthFlow, SignInBusyError
 
     store = KeychainTokenStore(config)
     flow = OAuthFlow(config=config, token_store=store)
     try:
-        await flow.revoke_tokens()
+        revoked = await flow.revoke_tokens()
     except Exception as exc:
         detail = (
             str(exc)
@@ -445,6 +618,16 @@ async def _cmd_revoke(config) -> int:
             f"where possible so you can retry. {detail}"
         )
         return 1
+    if not revoked:
+        # Not "Tokens revoked.": nothing was, and a person removing the shim
+        # takes that line as leave to delete what the keychain still holds.
+        print(
+            f"No sign-in for {config.platform_url} is kept on this computer, so nothing "
+            "was revoked. A sign-in made with other settings is kept under those: give "
+            "the same --platform-url and --platform-oauth-url, or the same --config, "
+            "before `revoke`."
+        )
+        return 0
     print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
     return 0
 
@@ -524,19 +707,27 @@ def _cmd_install(args) -> None:
     except _install.AutostartError as exc:
         print(f"Could not write the autostart entry: {exc}.", file=sys.stderr)
         sys.exit(1)
-    print(f"Wrote autostart entry: {status.target_path}")
-    print(f"Platform: {status.platform}")
+    from .doctor import _printable
+
+    def say(text: str) -> None:
+        # The entry is written by now. A path stdout's encoding can't carry
+        # (a profile folder in another alphabet, with the output piped on
+        # Windows) must not end the command in an error after that.
+        print(_printable(text))
+
+    say(f"Wrote autostart entry: {status.target_path}")
+    say(f"Platform: {status.platform}")
     if status.enable_command:
-        print("\nTo activate, run:")
-        print(f"  {status.enable_command}")
+        say("\nTo activate, run:")
+        say(f"  {status.enable_command}")
     if status.disable_command:
-        print("\nTo stop the service and remove this entry later, run:")
-        print(f"  {status.disable_command}")
+        say("\nTo stop the service and remove this entry later, run:")
+        say(f"  {status.disable_command}")
     for note in status.notes:
-        print(f"\nNote: {note}")
+        say(f"\nNote: {note}")
     carried = {field for _flag, field in _SERVICE_OPTIONS}
     for field in sorted(set(environment) - carried):
-        print(
+        say(
             f"\nNote: {environment_variable(field)} is set in this shell, but the service "
             f"doesn't get this shell's environment. Set it in {config_file} to keep it."
         )
@@ -975,7 +1166,7 @@ def _audit_export(current: Path, output: Path | None) -> int:
     with holding_log_lock(current):
         files = _audit_files(current)
         if not files:
-            print("Nothing to export — no audit logs present.")
+            print("Nothing to export: no audit logs present.")
             return 1
         # The finished archive replaces `output`, so it must not be a log being exported.
         if any(_same_file(output, path) for path in (current, *files)):
