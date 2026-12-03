@@ -17,6 +17,9 @@ rules:
       - batch-command-listener.yml
       # pull_request_target: sets CLA labels from the PR's commit statuses.
       - cla-label-sync.yml
+      # pull_request_target: comments once on PRs from people outside the
+      # team to invite them to the Discord, from the PR's metadata only.
+      - community-pr-discord-invite.yml
       # issue_comment: !deploy and !undeploy act only for org members,
       # collaborators and the batch bot (author_association, first step).
       - platform-dev-deploy-event-dispatcher.yml
