@@ -23,6 +23,7 @@ import backend.api.features.admin.diagnostics_admin_routes
 import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
+import backend.api.features.admin.oauth_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
 import backend.api.features.admin.store_admin_routes
@@ -510,6 +511,11 @@ app.include_router(
     backend.api.features.admin.memory_admin_routes.router,
     tags=["v2", "admin"],
     prefix="/api",
+)
+app.include_router(
+    backend.api.features.admin.oauth_admin_routes.router,
+    tags=["v2", "admin"],
+    prefix="/api/oauth",
 )
 app.include_router(
     backend.api.features.admin.user_admin_routes.router,

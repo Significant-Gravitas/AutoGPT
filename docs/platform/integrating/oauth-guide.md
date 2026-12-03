@@ -36,10 +36,10 @@ A separate flow that guides users through connecting third-party services (GitHu
 
 ## Prerequisites
 
-Before integrating, you need an OAuth application registered with AutoGPT Platform. For AutoGPT Cloud, contact the AutoGPT team. On a self-hosted instance, register one yourself with `poetry run oauth-tool generate-app` in `autogpt_platform/backend`, which prompts for the details and prints the SQL to add the app. Either way you get:
+Before integrating, you need an OAuth application registered with AutoGPT Platform. For AutoGPT Cloud, contact the AutoGPT team. On a self-hosted instance, an administrator registers one under **Admin › OAuth Apps** (`/admin/oauth-apps`), choosing a confidential client for a server that can keep a secret or a public one for an app that can't. Without the admin area, `poetry run oauth-tool generate-app` in `autogpt_platform/backend` prompts for the details and prints the SQL to add the app. Either way you get:
 
 - **Client ID** - Public identifier for your application
-- **Client Secret** - Secret key for authenticating your application (keep this secure!)
+- **Client Secret** - Secret key for authenticating your application (keep this secure!). Only a confidential client gets one; a public client has no secret and authenticates with PKCE alone
 - **Registered Redirect URIs** - URLs where users will be redirected after authorization
 
 A self-hosted instance with `OAUTH_DYNAMIC_CLIENT_REGISTRATION=true` also lets a client register itself at `POST /api/oauth/register` ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)), as MCP clients do. Such a client is public: it gets no secret, omits `client_secret` when it redeems a code, and must use `S256` PKCE. Its redirect URIs must be `http` on the loopback interface, on any port, and it can request only the permissions the [MCP server's tools](mcp-server.md#tools) need: a `scope` with any other is refused, and a client that names none gets all of those. A registration that goes 30 days without an authorization or a token is deleted, and the client registers again. The instance's `/.well-known/oauth-authorization-server` document lists the registration endpoint when it is on.
