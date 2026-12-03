@@ -147,7 +147,8 @@ async def setup_trigger(
     Sets up a webhook-triggered `LibraryAgentPreset` for a `LibraryAgent`.
     Returns the correspondingly created `LibraryAgentPreset` with `webhook_id` set.
     """
-    # A trigger takes its workflow's org, so it must be one the request's org sees.
+    # 404s a workflow the request's org does not see. setup_triggered_preset below
+    # resolves it by owner, so what this adds is a refusal for the caller's other orgs.
     if not await graph_db.get_graph(
         params.graph_id,
         params.graph_version,
