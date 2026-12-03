@@ -25,6 +25,7 @@ from prisma.models import (
     OAuthRefreshToken,
 )
 
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.rest_api import app as rest_app
 from backend.data import db
 from backend.data.auth import oauth as oauth_data
@@ -526,3 +527,40 @@ async def test_an_executor_row_with_a_problem_is_reported_and_left_alone(
         )
         == row
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_mcp_check_lists_an_app_only_while_a_client_can_sign_in_through_it(
+    api: httpx.AsyncClient,
+):
+    scopes = mcp_scopes()
+    created = (
+        await api.post("/admin/apps", json={**_NEW_APP, "scopes": scopes})
+    ).json()
+    listing = {
+        "id": created["id"],
+        "name": "Zapier",
+        "client_id": created["client_id"],
+    }
+
+    async def check() -> dict:
+        response = await api.get("/admin/mcp")
+        assert response.status_code == 200
+        return response.json()
+
+    async def change(**fields) -> None:
+        changed = await api.patch(f"/admin/apps/{created['id']}", json=fields)
+        assert changed.status_code == 200
+
+    usable = await check()
+    assert usable["scopes"] == scopes
+    assert listing in usable["apps"]
+
+    await change(is_active=False)
+    assert listing not in (await check())["apps"]
+
+    await change(is_active=True)
+    assert listing in (await check())["apps"]
+
+    await change(scopes=scopes[:-1])
+    assert listing not in (await check())["apps"]

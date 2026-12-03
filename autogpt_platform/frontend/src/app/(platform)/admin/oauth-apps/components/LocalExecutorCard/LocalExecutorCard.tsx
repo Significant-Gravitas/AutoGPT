@@ -8,7 +8,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import { toHttpError } from "../../helpers";
-import { CheckList } from "./components/CheckList";
+import { CheckList } from "../CheckList";
 import { getExecutorState, STATE_BADGE } from "./helpers";
 import { useLocalExecutorCard } from "./useLocalExecutorCard";
 

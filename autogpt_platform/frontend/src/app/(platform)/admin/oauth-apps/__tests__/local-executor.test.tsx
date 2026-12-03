@@ -4,6 +4,7 @@ import { http, HttpResponse } from "msw";
 
 import {
   getGetV2CheckLocalPcExecutorOauthAppMockHandler200,
+  getGetV2CheckMcpSignInMockHandler200,
   getGetV2ListOauthAppsMockHandler200,
   getPostV2RegisterLocalPcExecutorOauthAppMockHandler200,
 } from "@/app/api/__generated__/endpoints/admin/admin.msw";
@@ -17,6 +18,7 @@ import {
   listOf,
   makeApp,
   READY_CHECK,
+  READY_MCP_CHECK,
   serve,
   UNREGISTERED_CHECK,
 } from "./fixtures";
@@ -129,6 +131,7 @@ describe("Local PC sign-in card", () => {
     let registered = false;
     const posts: string[] = [];
     server.use(
+      getGetV2CheckMcpSignInMockHandler200(READY_MCP_CHECK),
       getGetV2CheckLocalPcExecutorOauthAppMockHandler200(() => check),
       getGetV2ListOauthAppsMockHandler200(() =>
         listOf(

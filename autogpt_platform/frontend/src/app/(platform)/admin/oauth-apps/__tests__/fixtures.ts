@@ -1,9 +1,11 @@
 import {
   getGetV2CheckLocalPcExecutorOauthAppMockHandler200,
+  getGetV2CheckMcpSignInMockHandler200,
   getGetV2ListOauthAppsMockHandler200,
 } from "@/app/api/__generated__/endpoints/admin/admin.msw";
 import type { AdminOAuthApp } from "@/app/api/__generated__/models/adminOAuthApp";
 import type { AdminOAuthAppList } from "@/app/api/__generated__/models/adminOAuthAppList";
+import type { MCPSignInCheck } from "@/app/api/__generated__/models/mCPSignInCheck";
 import type { RegistrationCheck } from "@/app/api/__generated__/models/registrationCheck";
 import { server } from "@/mocks/mock-server";
 
@@ -57,12 +59,39 @@ export const UNREGISTERED_CHECK: RegistrationCheck = {
   notes: [],
 };
 
+export const MCP_SERVER_URL = "https://backend.example.com/api/v2/mcp/";
+
+export const READY_MCP_CHECK: MCPSignInCheck = {
+  server_url: MCP_SERVER_URL,
+  scopes: ["READ_LIBRARY", "RUN_AGENT"],
+  apps: [{ id: "mcp-app", name: "Claude Code", client_id: "claude-code" }],
+  problems: [],
+  notes: [],
+};
+
+export const NO_MCP_APP =
+  "no registered app that is turned on may ask for every permission the MCP server's tools need";
+
+export const NO_MCP_APP_CHECK: MCPSignInCheck = {
+  ...READY_MCP_CHECK,
+  apps: [],
+  problems: [NO_MCP_APP],
+};
+
+interface Served {
+  apps?: AdminOAuthApp[];
+  check?: RegistrationCheck;
+  mcp?: MCPSignInCheck;
+}
+
 export function serve({
   apps = [],
   check = READY_CHECK,
-}: { apps?: AdminOAuthApp[]; check?: RegistrationCheck } = {}) {
+  mcp = READY_MCP_CHECK,
+}: Served = {}) {
   server.use(
     getGetV2ListOauthAppsMockHandler200(listOf(apps)),
     getGetV2CheckLocalPcExecutorOauthAppMockHandler200(check),
+    getGetV2CheckMcpSignInMockHandler200(mcp),
   );
 }

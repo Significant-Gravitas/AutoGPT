@@ -10,13 +10,18 @@ import logging
 
 from autogpt_libs.auth import requires_admin_user
 from autogpt_libs.auth.models import User as AuthUser
-from fastapi import APIRouter, Query, Security
+from fastapi import APIRouter, Query, Request, Security
 
 from backend.api.features.admin.oauth_admin_db import (
     create_oauth_app,
     delete_oauth_app,
     list_oauth_apps,
     update_oauth_app,
+)
+from backend.api.features.admin.oauth_admin_mcp import (
+    MCPSignInCheck,
+    check_mcp_sign_in,
+    publishes_sign_in_endpoints,
 )
 from backend.api.features.admin.oauth_admin_models import (
     AdminOAuthApp,
@@ -135,3 +140,12 @@ async def post_local_executor_oauth_app(
             f"(client {check.client_id})"
         )
     return LocalExecutorRegistration(**check.model_dump(), outcome=outcome)
+
+
+@router.get("/mcp", summary="Check MCP sign-in")
+async def get_mcp_sign_in(request: Request) -> MCPSignInCheck:
+    """Whether an MCP client can sign in to this deployment's MCP server with
+    OAuth, and through which apps. Changes nothing. Admin-only."""
+    return await check_mcp_sign_in(
+        endpoints_published=publishes_sign_in_endpoints(request.app)
+    )

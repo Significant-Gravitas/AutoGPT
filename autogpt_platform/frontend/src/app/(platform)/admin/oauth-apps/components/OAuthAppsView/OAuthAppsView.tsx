@@ -8,14 +8,16 @@ import { Text } from "@/components/atoms/Text/Text";
 import { DeleteOAuthAppDialog } from "../DeleteOAuthAppDialog/DeleteOAuthAppDialog";
 import { EditOAuthAppDialog } from "../EditOAuthAppDialog/EditOAuthAppDialog";
 import { LocalExecutorCard } from "../LocalExecutorCard/LocalExecutorCard";
+import { McpSignInCard } from "../McpSignInCard/McpSignInCard";
 import { OAuthAppList } from "../OAuthAppList/OAuthAppList";
 import { RegisterOAuthAppDialog } from "../RegisterOAuthAppDialog/RegisterOAuthAppDialog";
 import { useOAuthAppsView } from "./useOAuthAppsView";
 
 export function OAuthAppsView() {
   const {
-    isRegisterOpen,
-    setRegisterOpen,
+    registering,
+    openRegister,
+    closeRegister,
     editing,
     deleting,
     openEdit,
@@ -40,19 +42,19 @@ export function OAuthAppsView() {
           variant="primary"
           size="small"
           leadingIcon={PlusSignIcon}
-          onClick={() => setRegisterOpen(true)}
+          onClick={() => openRegister()}
         >
           Register app
         </Button>
       </header>
 
       <LocalExecutorCard />
+      <McpSignInCard onRegister={openRegister} />
       <OAuthAppList onEdit={openEdit} onDelete={openDelete} />
 
-      <RegisterOAuthAppDialog
-        open={isRegisterOpen}
-        onOpenChange={setRegisterOpen}
-      />
+      {registering ? (
+        <RegisterOAuthAppDialog scopes={registering} onClose={closeRegister} />
+      ) : null}
       {editing ? (
         <EditOAuthAppDialog
           key={editing.id}

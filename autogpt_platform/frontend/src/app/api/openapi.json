@@ -13645,6 +13645,28 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/oauth/admin/mcp": {
+      "get": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Check MCP sign-in",
+        "description": "Whether an MCP client can sign in to this deployment's MCP server with\nOAuth, and through which apps. Changes nothing. Admin-only.",
+        "operationId": "getV2Check mcp sign-in",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MCPSignInCheck" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/oauth/app/{client_id}": {
       "get": {
         "tags": ["oauth"],
@@ -32447,6 +32469,53 @@
         "type": "object",
         "required": ["label", "url"],
         "title": "MCPServerURLPreset"
+      },
+      "MCPSignInApp": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "client_id": { "type": "string", "title": "Client Id" }
+        },
+        "type": "object",
+        "required": ["id", "name", "client_id"],
+        "title": "MCPSignInApp",
+        "description": "A registered app an MCP client can sign in through."
+      },
+      "MCPSignInCheck": {
+        "properties": {
+          "server_url": {
+            "type": "string",
+            "title": "Server Url",
+            "description": "Where this deployment tells MCP clients its server is."
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "title": "Scopes",
+            "description": "What a client asks for: every permission a tool can need."
+          },
+          "apps": {
+            "items": { "$ref": "#/components/schemas/MCPSignInApp" },
+            "type": "array",
+            "title": "Apps",
+            "description": "Apps a client can sign in through, newest first."
+          },
+          "problems": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Problems",
+            "description": "What stops an MCP client signing in; empty when it can."
+          },
+          "notes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Notes",
+            "description": "The app nearest to usable, and what stops it, when none is."
+          }
+        },
+        "type": "object",
+        "required": ["server_url", "scopes"],
+        "title": "MCPSignInCheck"
       },
       "MCPStoreTokenRequest": {
         "properties": {

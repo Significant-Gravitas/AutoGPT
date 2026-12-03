@@ -17,6 +17,7 @@ from backend.api.features.local_executor.oauth_app import RegistrationCheck
 from backend.api.rest_api import app as rest_app
 from backend.util.exceptions import ConflictError, NotFoundError
 
+from .oauth_admin_mcp import AUTHORIZATION_SERVER_METADATA_PATH, MCPSignInCheck
 from .oauth_admin_models import RegisteredOAuthApp
 from .oauth_admin_routes import router
 
@@ -35,6 +36,7 @@ _DATA_CALLS = (
     "delete_oauth_app",
     "check_local_executor_oauth_app",
     "ensure_local_executor_oauth_app",
+    "check_mcp_sign_in",
 )
 _VALID_APP = {
     "name": "Zapier",
@@ -59,6 +61,7 @@ def setup_app_admin_auth(mock_jwt_admin):
         ("DELETE", f"/admin/apps/{_APP_ID}"),
         ("GET", "/admin/local-executor"),
         ("POST", "/admin/local-executor"),
+        ("GET", "/admin/mcp"),
     ],
 )
 def test_every_route_refuses_a_non_admin(
@@ -127,6 +130,39 @@ def test_registering_the_executor_makes_the_admin_its_owner(
         "outcome": "created",
     }
     ensure.assert_awaited_once_with(admin_user_id)
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_the_mcp_check_is_told_whether_the_app_serving_it_publishes_its_endpoints(
+    published: bool, mock_jwt_admin, mocker: pytest_mock.MockerFixture
+) -> None:
+    deployment = fastapi.FastAPI()
+    deployment.include_router(router)
+    deployment.dependency_overrides[get_jwt_payload] = mock_jwt_admin["get_jwt_payload"]
+    if published:
+        deployment.add_api_route(
+            AUTHORIZATION_SERVER_METADATA_PATH, lambda: {}, methods=["GET"]
+        )
+    check = mocker.patch(
+        f"{_MOCK_MODULE}.check_mcp_sign_in",
+        new_callable=AsyncMock,
+        return_value=MCPSignInCheck(
+            server_url="https://backend.example.com/api/v2/mcp/",
+            scopes=[APIKeyPermission.RUN_AGENT],
+        ),
+    )
+
+    response = fastapi.testclient.TestClient(deployment).get("/admin/mcp")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "server_url": "https://backend.example.com/api/v2/mcp/",
+        "scopes": ["RUN_AGENT"],
+        "apps": [],
+        "problems": [],
+        "notes": [],
+    }
+    check.assert_awaited_once_with(endpoints_published=published)
 
 
 @pytest.mark.parametrize(
