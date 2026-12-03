@@ -1,7 +1,16 @@
+---
+description: Get CI check results for a GitHub commit or pull request, including overall status, pass and fail counts, and optional log search.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub CI
 <!-- MANUAL: file_description -->
 Blocks for retrieving CI check results from commits or pull requests, including overall status, pass/fail counts, and optional log searching.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Get CI Results
 

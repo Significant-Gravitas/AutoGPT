@@ -58,6 +58,11 @@ WORK_MARKER = ".autogpt-shim-build"
 DRIVER = "cua-driver"
 DRIVER_FOLDER = Path("_internal", "cua_driver", "bin")
 
+# The tray program: a second, windowed program in the folder of a build
+# whose OS has a tray written for it (packaging/standalone/autogpt-shim.spec,
+# TRAY_NAME in autogpt_local_executor/packaged.py).
+TRAY = "autogpt-tray"
+
 # Where a build made with --release keeps the release's tag: one line of
 # text beside the packages, which the shim reads for `--version` and
 # `doctor` (RELEASE_FILE in autogpt_local_executor/packaged.py). A build
@@ -103,6 +108,12 @@ def this_target() -> str:
             f"No standalone build is made for {name}. It is made for: {sorted(TARGETS)}"
         )
     return name
+
+
+def has_tray(target: str) -> bool:
+    """Whether the build for `target` holds the tray program: Windows' does,
+    and no other yet."""
+    return target.startswith("windows-")
 
 
 def own_environment() -> dict[str, str]:
@@ -237,6 +248,8 @@ def build(python: Path, work: Path, target: str) -> Path:
     folder = work / "dist" / NAME
     if not folder.is_dir():
         raise SystemExit(f"PyInstaller left no {folder}")
+    if has_tray(target) and not (folder / f"{TRAY}.exe").is_file():
+        raise SystemExit(f"PyInstaller left no {TRAY}.exe in {folder}")
     return folder
 
 
