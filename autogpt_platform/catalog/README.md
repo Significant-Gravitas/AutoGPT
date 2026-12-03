@@ -1,4 +1,4 @@
-# skills-catalog
+# Skills catalog
 
 The complete skill packages and the whole marketplace expert roster the AutoGPT
 Platform publishes as platform-authored listings. `catalog.yml` describes each
@@ -66,7 +66,9 @@ stay within the platform's caps, nothing is hidden, and no markdown links out of
 its skill folder. It also validates every `experts/<key>.yml`: required fields and
 types, day-one limits, unique routine keys and preload slugs, canonical categories,
 bundled skills that exist in the catalog, the key matching the file name, and no
-two experts sharing a display name. The `Check catalog` workflow runs it on every PR and push to `main`.
+two experts sharing a display name. The `Skills Catalog CI` workflow
+(`.github/workflows/platform-catalog-ci.yml`) runs it on every PR that touches
+this folder, and backend CI loads the catalog with the publisher's own checks.
 
 `python tools/release.py check` also checks every package byte, file path and Git
 executable mode, catalogue metadata, every expert file's bytes, that every expert
@@ -82,9 +84,8 @@ mode changes before refreshing the hashes.
 ## Publishing
 
 Every deploy of the AutoGPT backend runs its `publish-skills-catalog` command right
-after database migrations, and that command publishes this repository's `main`.
-Merging to `main` is therefore how a change ships; the next deploy of each
-environment picks it up.
+after database migrations, and that command publishes this folder as of the
+deployed commit. The next deploy of each environment picks up a merged change.
 
 - New or changed packages become immutable, content-addressed marketplace
   versions. An unchanged package is a no-op.

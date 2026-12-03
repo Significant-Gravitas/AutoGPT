@@ -3,8 +3,8 @@
 `release.json` binds the complete catalogue and the whole expert roster to one
 release. It is not a record that an environment has applied it. Every deploy of
 the AutoGPT backend runs `publish-skills-catalog` right after database migrations,
-which publishes this repository's `main`. Validation in this repository neither
-connects to a database nor publishes a release.
+which publishes this folder as of the deployed commit. Validation in this folder
+neither connects to a database nor publishes a release.
 
 ## Schema version 2
 
@@ -113,7 +113,7 @@ an applied key must never be repurposed for different content.
 ## Publishing
 
 `publish-skills-catalog` runs on every backend deploy, right after database
-migrations, and publishes `main`:
+migrations, and publishes this folder as of the deployed commit:
 
 - New or changed packages become immutable, content-addressed marketplace
   versions.
