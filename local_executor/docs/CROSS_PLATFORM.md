@@ -146,7 +146,7 @@ These looks are part of a listing, so they share its time limit
 | Graceful terminate | `SIGTERM` | `SIGTERM` | `CTRL_BREAK_EVENT` for console apps; `TerminateProcess` for GUI apps | Shim picks per-OS in command runner. |
 | Hard kill | `SIGKILL` | `SIGKILL` | `TerminateJobObject` on the command's job, which every command that runs has | Always available. |
 | Timeout enforcement | `asyncio.timeout` + SIGTERM to the group → SIGKILL to whatever is left of it after 2s, even once the command itself has exited; a cancelled command is stopped the same way | same | `asyncio.timeout` + CTRL_BREAK → wait 2s → end the job, even once the command itself has exited; a cancelled command is stopped the same way | Common timeout sequence; per-OS signal differs. |
-| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. The job doesn't kill on close: what a command that finished started to outlive it keeps running, as on POSIX, and a program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
+| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. On Windows the job also ends what it holds when its last handle is closed, which is the shim's, for as long as the command runs: a shim that crashed, or was ended from outside, takes its commands with it (on POSIX they run on). A command that is done is let go of otherwise, the limit taken off first: what it started to outlive it keeps running, as on POSIX. A program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
 
 ### Environment variables
 
@@ -316,6 +316,44 @@ disk or a file in its place doesn't. The exception is a folder the app may
 not open yet on macOS (Files and Folders), a missing permission that exits
 78, so launchd relaunches the shim until it is granted.
 
+#### The tray program (Windows)
+
+The Windows download holds `autogpt-tray.exe`, a windowed program beside
+the console `autogpt-shim.exe` ([README](../README.md#in-the-tray-windows)).
+It keeps the daemon running as a child process, with no console window,
+by the same rules as the task's supervisor: `supervise.supervise` decides
+after each exit for both.
+
+Windows ends the daemon, and all it started, with a tray program that ends
+without having stopped it: one that crashed, or was ended from Task Manager.
+Each daemon the tray program starts is in a job of its own for that
+(`windows_jobs.end_with_this_process`). Once that daemon has ended, however
+it ended, its job is let go. A command it was running has ended with it,
+by the command's own job ([Process control & signals](#process-control--signals)). What is left is what was
+started for a person to keep: an app that computer use opened, a program a
+command started to outlive it. Those run on whatever becomes of the tray
+program, as under the task, and as on Linux and macOS: Quit, or an update,
+closes nobody's document.
+
+A job allows a program to leave that asks to (`CREATE_BREAKAWAY_FROM_JOB`),
+as a command's job does. A sign-in's command is in no such job, so the
+browser it opens never is. What the daemon that runs now has opened by
+computer use still ends with a tray program that crashed or was ended: it
+is the driver's child, and Windows can't tell it from the rest.
+
+| Dimension | Windows | Notes |
+|---|---|---|
+| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT Local PC`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. Windows runs an entry of 260 characters at most: a longer one (a long path to a config file) is refused, and said in a dialog, and a task that is registered is then left in place. |
+| One for an account | A lock file, `~/.autogpt-local-executor/tray/lock` | A second start exits 0. `--quit` asks the running one to quit, through a `stop` file beside the lock. |
+| Its daemon's logs | `%LOCALAPPDATA%\autogpt-local-executor\logs\shim.out.log` and `shim.err.log`, with its own `tray.log` | Task Scheduler keeps no output of a task's program; the tray program writes the daemon's to the files the other OSes' services use. A log past 5 MB is set aside as `<name>.1` when the tray program starts. |
+| What it shows | `~/.autogpt-local-executor/tray/status.json` | The icon, the tooltip and the menu as last drawn: what the build check reads on a desktop with nobody at it. |
+
+The tray program's menu and icon for each state are decided in
+`tray/model.py`, with no OS code, and what the program does in
+`tray/app.py`. `tray/windows.py` is the layer that draws them, through
+`Shell_NotifyIconW` and `TrackPopupMenu`, with no package added. A macOS
+menu bar and a Linux tray are each such a layer, not yet written.
+
 ### The daemon's state on this computer
 
 `autogpt-shim start` says where its connection stands in a file other
@@ -331,10 +369,16 @@ from the address the daemon connects to, so each deployment has its own.
 | `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have. |
 | `lock` | Held by the daemon for as long as it runs. |
 
-A reader believes the file only while it is younger than 10 s and the
-process that wrote it still runs. A daemon that died, or hangs, stops
-writing, and `status` then says `Not running.` whatever the file's last
-phase was. A daemon that stops on purpose writes `stopped` and why first.
+A reader believes a phase other than `stopped` only while the file is
+younger than 10 s and the process that wrote it still runs. A daemon that
+died, or hangs, stops writing, and `status` then says `Not running.`
+whatever that phase was. A daemon that stops on purpose writes `stopped`
+and why as its last word, and that is read however old it is: `status`
+gives the reason until the next start writes over it. The daemon's stop
+waits up to two seconds for a write that is under way, and up to two more
+for the last word's own. A last word that takes longer can still land
+before the process ends. Where it never does, the file keeps the phase
+before it, and goes stale as a daemon's that died.
 
 Paused, the daemon closes its connection and its chats' and makes no
 connection, and it keeps running. From the moment the pause is on, no chat
@@ -345,6 +389,13 @@ file away connects the daemon again, whatever started it: a terminal,
 launchd, systemd or the Windows task. A daemon that exited to pause would
 need its starter to start it again, and each of those does that another
 way, or (after exit 0) not at all.
+
+The pause holds for as long as the daemon can read its folder. One that
+can't tell at its start whether it is paused (a home folder that isn't up
+yet) looks five more times, a second apart, before it connects, and takes
+the pause at the first look that can tell. A folder that never answers
+holds no pause anything could set or take away, and a computer kept
+unconnected for it would be of no use until someone found out why.
 
 One daemon runs for a deployment at a time. A second `autogpt-shim start`
 finds the lock held, says which process holds it and exits 78 (0 under

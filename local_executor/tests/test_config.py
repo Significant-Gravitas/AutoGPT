@@ -55,6 +55,30 @@ def test_load_config_overrides_win(tmp_path: Path) -> None:
     assert cfg.oauth_redirect_port == 42050
 
 
+def test_the_settings_can_be_read_without_this_processs_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For working out what another start of the shim comes to: the model
+    itself reads the AUTOGPT_SHIM_* variables for every setting it is not
+    handed, so leaving them out of the layers was not enough."""
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_URL", "https://from-the-environment.example.test")
+    monkeypatch.setenv("AUTOGPT_SHIM_MAX_CONCURRENT", "3")
+    file = tmp_path / "config.toml"
+    file.write_text('display_name = "from the file"\n', encoding="utf-8")
+
+    with_it = load_config(config_path=file)
+    without = load_config(config_path=file, environment=False)
+
+    assert with_it.platform_url == "https://from-the-environment.example.test"
+    assert without.platform_url == config_module.HOSTED_PLATFORM_URL
+    default = ShimConfig.model_fields["max_concurrent"].default
+    assert (with_it.max_concurrent, without.max_concurrent) == (3, default) and default != 3
+    assert without.display_name == "from the file" and isinstance(without, ShimConfig)
+    # What is handed over still wins.
+    given = load_config(config_path=file, overrides={"platform_url": "https://given.example.test"})
+    assert given.platform_url == "https://given.example.test"
+
+
 def test_the_environment_outranks_the_config_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

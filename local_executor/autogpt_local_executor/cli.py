@@ -296,7 +296,7 @@ def _print_launchagent_stopped(fix: str) -> None:
     )
 
 
-def _build_config(args):
+def _build_config(args, *, environment: bool = True):
     from .config import load_config
 
     overrides = {}
@@ -320,7 +320,7 @@ def _build_config(args):
         overrides["enable_clipboard_read_foreign"] = True
     if getattr(args, "enable_recording", False):
         overrides["enable_recording"] = True
-    return load_config(config_path=args.config, overrides=overrides)
+    return load_config(config_path=args.config, overrides=overrides, environment=environment)
 
 
 def _cmd_auth(config) -> int:
@@ -471,9 +471,11 @@ def _already_running(pid: int | None) -> int:
     (supervise.STOP_CODES, the systemd unit), and 0 under the LaunchAgent,
     which restarts any other."""
     process = f" (process {pid})" if pid else ""
+    # Only Windows has a tray program so far.
+    tray = ", which the tray program may have started" if sys.platform == "win32" else ""
     print(
         f"This computer's connection to AutoGPT is already kept by another "
-        f"`autogpt-shim start`{process}. Not starting a second one: the platform "
+        f"`autogpt-shim start`{process}{tray}. Not starting a second one: the platform "
         "keeps one connection for each computer.",
         file=sys.stderr,
         flush=True,
@@ -495,12 +497,23 @@ def _cmd_status(config, args) -> None:
         print("This computer: a legacy session's connection is not reported here.")
     else:
         print(f"This computer: {local_state.describe(state)}")
-    if state is not None and (state.live or state.phase == local_state.STOPPED):
-        if state.signed_in is not None:
-            print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
-        print(f"  Computer use: {'on' if state.computer_use else 'off'}")
-    if local_state.is_paused(where):
-        print("  Paused: no connection is made until `autogpt-shim resume`.")
+        others = 0 if state is not None and state.live else _running_for_another_address(where)
+        if others:
+            # "Not running." is said of this address alone.
+            print(
+                f"  {others} other `autogpt-shim start` {'is' if others == 1 else 'are'} "
+                "running on this computer for another AutoGPT address: `status` with "
+                "the --platform-url or --config it was started with shows it."
+            )
+        # The persistent daemon's, and said of it alone: a legacy session
+        # for the same address reads none of this, and its connection is
+        # not held back by a pause that `resume` then refuses to take away.
+        if state is not None and (state.live or state.phase == local_state.STOPPED):
+            if state.signed_in is not None:
+                print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
+            print(f"  Computer use: {'on' if state.computer_use else 'off'}")
+        if local_state.is_paused(where):
+            print("  Paused: no connection is made until `autogpt-shim resume`.")
     print(f"Configured platform: {config.platform_url}")
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
@@ -545,9 +558,13 @@ def _cmd_pause(config, *, paused: bool) -> int:
         return 0
     state = local_state.read(where)
     if state is not None and state.live:
+        # The pause is set, and the daemon takes it at its next look: said
+        # as what will be, not as done, while its state may still say
+        # `connected`.
         print(
-            "Paused. This computer keeps no connection to AutoGPT, now or after a "
-            "restart, until `autogpt-shim resume`."
+            "Paused. The running `autogpt-shim start` closes its connection to AutoGPT "
+            "within a few seconds, and this computer makes none, now or after a restart, "
+            "until `autogpt-shim resume`."
         )
     else:
         # Said of this AutoGPT alone: with none of its daemons running, "this
@@ -561,8 +578,8 @@ def _cmd_pause(config, *, paused: bool) -> int:
     if others:
         print(
             f"{others} other `autogpt-shim start` {'is' if others == 1 else 'are'} running "
-            "on this computer for another AutoGPT address, and still connected: pause "
-            "with the --platform-url or --config it was started with.",
+            "on this computer for another AutoGPT address, which this pause doesn't "
+            "reach: pause it with the --platform-url or --config it was started with.",
             file=sys.stderr,
         )
     return 0
