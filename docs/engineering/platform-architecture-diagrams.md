@@ -5,7 +5,7 @@ Diagrams of the services in `autogpt_platform/docker-compose.platform.yml` and `
 - **Snapshot:** [`835eab3`](https://github.com/Significant-Gravitas/AutoGPT/tree/835eab3dfedacd392c73bd48cbdee6ef4187d926/autogpt_platform) on `master` (2026-12-02). Services, ports and volumes come from the two Compose files. The calls between services come from the backend and frontend code. The stack was not started; everything here comes from reading the files.
 - **How it was made:** Claude Code (Claude Opus 5.5) wrote the descriptions from the Compose files and the code. The SVG diagrams were drawn with an external tool (IceShore) and can't be regenerated from this repository. The tables are plain Markdown and can be edited.
 - **Keeping it current:** This page is not generated in CI and is not updated automatically, and code changes don't need to update it. When this page and the code disagree, the code is right. If part of it goes out of date, fix the table or delete the diagram or the page.
-- **Reading the diagrams:** in each use case diagram, **T** (for trigger) marks the call that starts the use case, and the numbers 1, 2, … mark the calls that follow, in order. The table under each diagram lists the same calls.
+- **Reading the diagrams:** in each use case diagram, **T** (for trigger) marks the call that starts the use case, and the numbers 1, 2, … label the calls that follow it. The table under each diagram lists the same calls.
 - Paths are relative to `autogpt_platform/`. Request rates and user counts are left out, because the code doesn't state them; the only counts given are for fixed timers.
 
 ## Overview
@@ -126,7 +126,7 @@ Better Auth, embedded in the `frontend`, checks sign-in against PostgreSQL.
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -154,7 +154,7 @@ Files that blocks output are scanned with ClamAV and stored in the workspace.
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -198,7 +198,7 @@ The UI connects to `/ws` on `websocket_server` and subscribes to a run (`subscri
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -224,7 +224,7 @@ A user registers a recurring run for a workflow (`POST /api/graphs/{graph_id}/sc
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -256,7 +256,7 @@ After publishing, it emits a QUEUED event to Redis (not drawn).
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -290,7 +290,7 @@ Uses Redis `claim_once` to avoid double sends.
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -321,7 +321,7 @@ Uses Redis `claim_once` to avoid double sends.
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -355,7 +355,7 @@ Conversation memory lives in FalkorDB through Graphiti.
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -397,7 +397,7 @@ A user uploads a file to the workspace (`POST /api/workspace/files/upload`, stra
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -426,7 +426,7 @@ Files attached to a message are downloaded by `rest_server` and passed to `platf
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -470,7 +470,7 @@ The user opens the link the bot issued with `/setup` and approves it on the `/li
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -494,7 +494,7 @@ A user uploads images and videos for a marketplace (store) listing (`POST /api/s
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -517,7 +517,7 @@ On `docker compose up`, the `migrate` container starts once `db` is healthy, bri
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -540,7 +540,7 @@ Afterwards it clears the Redis cache (`backend/backend/cli/publish_skills_catalo
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -562,7 +562,7 @@ If it cannot form and a node still holds data, it stops without wiping; if every
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -585,7 +585,7 @@ Email-change confirmations and other account emails take the same path (`fronten
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -613,7 +613,7 @@ Cancelling an Otto turn works the same way (`copilot_cancel`).
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -647,7 +647,7 @@ Low-balance notices go through [Sending alert emails](#sending-alert-emails) ins
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
@@ -673,7 +673,7 @@ From there it is the same as a normal run.
 
 #### Processing flow
 
-T (for trigger) is the call that starts the use case; 1, 2, … are the calls that follow, in order. The labels match the diagram.
+T (for trigger) is the call that starts the use case; 1, 2, … label the calls that follow it. The labels match the diagram.
 
 | # | From → To | Title | Port |
 |---|---|---|---|
