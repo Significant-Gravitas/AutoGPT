@@ -35,6 +35,15 @@ describe("signInErrorCopy", () => {
     },
   );
 
+  it("names Microsoft when its account isn't linked yet", () => {
+    expect(
+      signInErrorCopy(
+        { status: 403, code: "account_not_linked", message: "" },
+        "microsoft",
+      ),
+    ).toMatch(/isn't linked to this Microsoft account yet/);
+  });
+
   it("shows the server's own words for a refusal it explains", () => {
     const message = "New account registration is not allowed at this time.";
     expect(

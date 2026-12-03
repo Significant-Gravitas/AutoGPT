@@ -1,10 +1,24 @@
 import * as AppleAuthentication from "expo-apple-authentication";
 import Constants, { ExecutionEnvironment } from "expo-constants";
 import * as Crypto from "expo-crypto";
+import * as WebBrowser from "expo-web-browser";
 import { Platform } from "react-native";
 
-import { GOOGLE_IOS_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from "@/lib/env";
+import {
+  GOOGLE_IOS_CLIENT_ID,
+  GOOGLE_WEB_CLIENT_ID,
+  MICROSOFT_CLIENT_ID,
+} from "@/lib/env";
 
+import {
+  base64URL,
+  MICROSOFT_REDIRECT_URI,
+  MICROSOFT_TOKEN_URL,
+  microsoftAuthorizeURL,
+  microsoftTokenRequest,
+  parseMicrosoftReturn,
+  readIDToken,
+} from "./microsoftHelpers";
 import { signInWithIdToken } from "./nativeSession";
 import {
   appleIdTokenSignIn,
@@ -30,6 +44,9 @@ export const canSignInWithGoogle =
   !isExpoGo &&
   (Platform.OS === "android" ||
     (Platform.OS === "ios" && !!GOOGLE_IOS_CLIENT_ID));
+
+// Expo Go comes back to its own scheme, which the Microsoft client doesn't list.
+export const canSignInWithMicrosoft = !!MICROSOFT_CLIENT_ID && !isExpoGo;
 
 /**
  * Apple's sheet, then the auth service. Apple signs a hash of the nonce into
@@ -100,6 +117,71 @@ export async function signInWithGoogle(): Promise<SocialSignInResult> {
   }
   if (!idToken) return PROVIDER_ERROR;
   return signInWithIdToken("google", { token: idToken });
+}
+
+/**
+ * Microsoft's sign-in page in the browser sheet, then the auth service. The
+ * app swaps the code itself (PKCE, no secret), so the token is issued to the
+ * web's Microsoft client and the server verifies it as such. Microsoft signs
+ * a hash of the nonce into the token, as Apple does.
+ */
+export async function signInWithMicrosoft(): Promise<SocialSignInResult> {
+  const state = Crypto.randomUUID();
+  const nonce = Crypto.randomUUID();
+  // Two UUIDs: 72 characters PKCE allows, from the phone's secure random.
+  const codeVerifier = `${Crypto.randomUUID()}${Crypto.randomUUID()}`;
+  const loginURL = microsoftAuthorizeURL({
+    clientID: MICROSOFT_CLIENT_ID,
+    state,
+    nonceHash: await Crypto.digestStringAsync(
+      Crypto.CryptoDigestAlgorithm.SHA256,
+      nonce,
+    ),
+    codeChallenge: base64URL(
+      await Crypto.digestStringAsync(
+        Crypto.CryptoDigestAlgorithm.SHA256,
+        codeVerifier,
+        { encoding: Crypto.CryptoEncoding.BASE64 },
+      ),
+    ),
+  });
+  let result: WebBrowser.WebBrowserAuthSessionResult;
+  try {
+    result = await WebBrowser.openAuthSessionAsync(
+      loginURL,
+      MICROSOFT_REDIRECT_URI,
+      // No shared cookies, so the sheet asks no "wants to sign in" question
+      // on iOS and leaves no Microsoft session behind.
+      { preferEphemeralSession: true },
+    );
+  } catch {
+    return PROVIDER_ERROR;
+  }
+  if (result.type !== "success") return "cancelled";
+  const returned = parseMicrosoftReturn(result.url, state);
+  if (returned === "cancelled") return "cancelled";
+  if (!returned) return PROVIDER_ERROR;
+  const idToken = await swapMicrosoftCode(returned.code, codeVerifier);
+  if (!idToken) return PROVIDER_ERROR;
+  return signInWithIdToken("microsoft", { token: idToken, nonce });
+}
+
+async function swapMicrosoftCode(code: string, codeVerifier: string) {
+  try {
+    const response = await fetch(MICROSOFT_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: microsoftTokenRequest({
+        clientID: MICROSOFT_CLIENT_ID,
+        code,
+        codeVerifier,
+      }),
+    });
+    if (!response.ok) return null;
+    return readIDToken(await response.json());
+  } catch {
+    return null;
+  }
 }
 
 function codeOf(error: unknown) {

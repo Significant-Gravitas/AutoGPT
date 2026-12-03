@@ -246,7 +246,7 @@ describe("auth config", () => {
     });
   });
 
-  it("registers microsoft for sign-in only, letting the person pick an account", async () => {
+  it("registers microsoft for sign-in, letting the person pick an account", async () => {
     vi.stubEnv("AUTH_MICROSOFT_CLIENT_ID", "microsoft-client-id");
     vi.stubEnv("AUTH_MICROSOFT_CLIENT_SECRET", "microsoft-client-secret");
 
@@ -262,8 +262,10 @@ describe("auth config", () => {
       prompt: "select_account",
       disableDefaultScope: true,
       scope: ["openid", "profile", "email"],
-      // Only the redirect flow, which the sign-up policy guards, signs in.
-      disableIdTokenSignIn: true,
+      // A browser signs in through the redirect; only the installed app may
+      // send an ID token (microsoft-native-sign-in.test.ts).
+      disableIdTokenSignIn: false,
+      verifyIdToken: expect.any(Function),
     });
   });
 

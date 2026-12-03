@@ -7,20 +7,28 @@ import { createStyles, spacing, type, useScheme } from "@/lib/theme";
 
 import type { SignInMethod } from "../helpers";
 import { GoogleLogo } from "./GoogleLogo";
+import { MicrosoftLogo } from "./MicrosoftLogo";
 
 const BUTTON_HEIGHT = 46;
 
 interface Props {
   showApple: boolean;
   showGoogle: boolean;
+  showMicrosoft: boolean;
   pending: SignInMethod | null;
   onContinue: (provider: SocialProvider) => void;
 }
 
-export function SocialSignIn({ showApple, showGoogle, pending, onContinue }: Props) {
+export function SocialSignIn({
+  showApple,
+  showGoogle,
+  showMicrosoft,
+  pending,
+  onContinue,
+}: Props) {
   const styles = useStyles();
   const scheme = useScheme();
-  if (!showApple && !showGoogle) return null;
+  if (!showApple && !showGoogle && !showMicrosoft) return null;
 
   return (
     <>
@@ -52,6 +60,17 @@ export function SocialSignIn({ showApple, showGoogle, pending, onContinue }: Pro
           onPress={() => onContinue("google")}
           isLoading={pending === "google"}
           disabled={pending !== null && pending !== "google"}
+          fullWidth
+        />
+      ) : null}
+      {showMicrosoft ? (
+        <Button
+          label="Continue with Microsoft"
+          variant="secondary"
+          leading={<MicrosoftLogo />}
+          onPress={() => onContinue("microsoft")}
+          isLoading={pending === "microsoft"}
+          disabled={pending !== null && pending !== "microsoft"}
           fullWidth
         />
       ) : null}

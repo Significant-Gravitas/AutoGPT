@@ -11,6 +11,7 @@ export type SignInMethod = "email" | SocialProvider;
 const PROVIDER_NAMES: Record<SocialProvider, string> = {
   apple: "Apple",
   google: "Google",
+  microsoft: "Microsoft",
 };
 
 // A provider account that may not join the account already using its

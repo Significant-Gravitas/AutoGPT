@@ -28,6 +28,7 @@ export default function LoginScreen() {
     continueWith,
     canSignInWithApple,
     canSignInWithGoogle,
+    canSignInWithMicrosoft,
   } = useLoginScreen();
   const styles = useStyles();
   const colors = useColors();
@@ -87,6 +88,7 @@ export default function LoginScreen() {
         <SocialSignIn
           showApple={canSignInWithApple}
           showGoogle={canSignInWithGoogle}
+          showMicrosoft={canSignInWithMicrosoft}
           pending={pending}
           onContinue={continueWith}
         />

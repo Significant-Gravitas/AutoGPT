@@ -4,8 +4,10 @@ import { signInWithEmail } from "@/lib/auth/nativeSession";
 import {
   canSignInWithApple,
   canSignInWithGoogle,
+  canSignInWithMicrosoft,
   signInWithApple,
   signInWithGoogle,
+  signInWithMicrosoft,
   type SocialSignInResult,
 } from "@/lib/auth/socialSignIn";
 import { whenSignedOut } from "@/lib/session";
@@ -15,6 +17,7 @@ import { signInErrorCopy, type SignInMethod } from "./helpers";
 const SOCIAL_SIGN_IN = {
   apple: signInWithApple,
   google: signInWithGoogle,
+  microsoft: signInWithMicrosoft,
 };
 
 export function useLoginScreen() {
@@ -71,5 +74,6 @@ export function useLoginScreen() {
     continueWith,
     canSignInWithApple,
     canSignInWithGoogle,
+    canSignInWithMicrosoft,
   };
 }

@@ -21,10 +21,10 @@ export interface SignInFailure {
 }
 
 export const NO_APP_SESSION_CODE = "NO_APP_SESSION";
-// Apple or Google refused or failed before the server was asked.
+// The provider refused or failed before the server was asked.
 export const PROVIDER_ERROR_CODE = "PROVIDER_ERROR";
 
-export type SocialProvider = "apple" | "google";
+export type SocialProvider = "apple" | "google" | "microsoft";
 
 /** The `idToken` the auth service's /sign-in/social takes. */
 export interface IdTokenSignIn {
