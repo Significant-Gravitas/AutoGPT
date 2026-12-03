@@ -1928,9 +1928,14 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="z.ai",
                 context_window=1048576,
-                max_output_tokens=943718,
+                max_output_tokens=131072,
                 price_tier=3,
-                cost=CatalogModelCost(run_credits=5),
+                cost=CatalogModelCost(
+                    run_credits=5,
+                    input_credits_per_1m=210.0,
+                    output_credits_per_1m=660.0,
+                    cache_read_credits_per_1m=39.0,
+                ),
             ),
             # ----- OpenAI -----
             CatalogModel(
