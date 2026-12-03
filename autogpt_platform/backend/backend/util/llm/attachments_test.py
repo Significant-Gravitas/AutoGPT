@@ -1,12 +1,17 @@
 import base64
 import io
 import os
+import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from PIL import Image
 
-from backend.api.features.workspace.preview_render import RenderFailed
+from backend.api.features.workspace import preview_render
+from backend.api.features.workspace.preview_render import (
+    RenderFailed,
+    RenderUnavailable,
+)
 from backend.data.execution import ExecutionContext
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.file import MediaFileType
@@ -321,7 +326,7 @@ async def test_files_load_with_names_from_their_urls(context: ExecutionContext):
 
     with (
         patch.object(attachments, "store_media_file", stored),
-        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
+        patch.object(preview_render, "render_in_child", AsyncMock(return_value=b"1")),
     ):
         loaded = await load_attachments(
             [
@@ -360,7 +365,7 @@ async def test_files_too_large_together_are_refused(
 
     with (
         patch.object(attachments, "store_media_file", stored),
-        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
+        patch.object(preview_render, "render_in_child", AsyncMock(return_value=b"1")),
     ):
         with pytest.raises(ValueError, match="too large to send together"):
             await load_attachments([MediaFileType("a"), MediaFileType("b")], context)
@@ -372,7 +377,7 @@ async def test_a_pdf_page_count_reaches_the_token_estimate(context: ExecutionCon
 
     with (
         patch.object(attachments, "store_media_file", stored),
-        patch.object(attachments, "render_in_child", counted),
+        patch.object(preview_render, "render_in_child", counted),
     ):
         (pdf,) = await load_attachments([MediaFileType("doc")], context)
 
@@ -390,7 +395,7 @@ async def test_a_pdf_over_the_page_limit_is_refused(context: ExecutionContext):
 
     with (
         patch.object(attachments, "store_media_file", stored),
-        patch.object(attachments, "render_in_child", counted),
+        patch.object(preview_render, "render_in_child", counted),
     ):
         with pytest.raises(ValueError, match="has 101 pages"):
             await load_attachments([MediaFileType("doc")], context)
@@ -404,7 +409,7 @@ async def test_a_pdf_that_cant_be_counted_is_refused(context: ExecutionContext):
     with (
         patch.object(attachments, "store_media_file", stored),
         patch.object(
-            attachments, "render_in_child", AsyncMock(side_effect=RenderFailed())
+            preview_render, "render_in_child", AsyncMock(side_effect=RenderFailed())
         ),
     ):
         with pytest.raises(ValueError, match="could not be read as a PDF"):
@@ -431,3 +436,47 @@ def test_page_count_reads_a_multi_page_pdf():
     pages[0].save(out, format="PDF", save_all=True, append_images=pages[1:])
 
     assert page_count(out.getvalue(), 0) == b"3"
+
+
+async def test_a_host_that_cant_count_pages_says_so(context: ExecutionContext):
+    """The sandbox failing is the server's problem, not the user's file's."""
+    stored = AsyncMock(return_value=data_uri(PDF_BYTES, "application/pdf"))
+
+    with (
+        patch.object(attachments, "store_media_file", stored),
+        patch.object(
+            preview_render,
+            "render_in_child",
+            AsyncMock(side_effect=RenderUnavailable()),
+        ),
+    ):
+        with pytest.raises(ValueError, match="can't be read on this server"):
+            await load_attachments([MediaFileType("doc")], context)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="the sandboxed child needs RLIMIT_AS, which macOS refuses",
+)
+async def test_the_sandboxed_child_counts_the_pages():
+    out = io.BytesIO()
+    pages = [Image.new("RGB", (50, 50), "white") for _ in range(3)]
+    pages[0].save(out, format="PDF", save_all=True, append_images=pages[1:])
+
+    counted = await preview_render.render_in_child(page_count, out.getvalue(), 0)
+
+    assert counted == b"3"
+
+
+def test_images_for_a_pdf_only_model_are_refused():
+    model = LLMModel.CODESTRAL
+    assert model.supports_pdf_input and not model.supports_image_input
+
+    check_model_accepts(model, {"pdf"})
+    with pytest.raises(ValueError, match="can't read images, only PDF files"):
+        check_model_accepts(model, {"image"})
+
+
+def test_an_image_format_outside_the_list_is_never_parsed():
+    with pytest.raises(ValueError, match="Send PNG, JPEG, GIF or WebP"):
+        to_attachment(image_bytes((10, 10), "TIFF"), "scan.tiff")

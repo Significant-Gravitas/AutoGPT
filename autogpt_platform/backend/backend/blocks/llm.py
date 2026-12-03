@@ -84,6 +84,7 @@ from backend.util.prompt import (
     estimate_file_tokens,
     estimate_token_count,
     estimate_token_count_str,
+    without_estimate_keys,
 )
 from backend.util.settings import Settings
 from backend.util.text import TextFormatter
@@ -202,6 +203,20 @@ def AICredentialsField(*, allow_credential_free: bool = True) -> AICredentials:
             if allow_credential_free and model.metadata.provider == ProviderName.OLLAMA
         },
         default=None if allow_credential_free else PydanticUndefined,
+    )
+
+
+def FilesField() -> list[MediaFileType]:
+    """The Files input of the LLM blocks that send files with the prompt."""
+    return SchemaField(
+        title="Files",
+        default_factory=list,
+        description=(
+            "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
+            "with the prompt. Only some models can read files, and some "
+            "read images but not PDF files."
+        ),
+        advanced=False,
     )
 
 
@@ -533,9 +548,8 @@ async def _llm_call(
         )
 
     if compress_prompt_to_fit:
-        # Images and PDFs can't be shortened, so they don't take the text's
-        # share: with them counted in, a large PDF would cut the system
-        # prompt and the history to nothing while the window had room.
+        # Images and PDFs can't be compacted, so the target covers them on
+        # top of the text's share.
         file_tokens = estimate_file_tokens(prompt, model=llm_model.value)
         target = max(
             min(context_window // 2 + file_tokens, input_limit - tool_tokens), 1
@@ -674,16 +688,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             description="The prompt to send to the language model.",
             placeholder="Enter your prompt here...",
         )
-        files: list[MediaFileType] = SchemaField(
-            title="Files",
-            default_factory=list,
-            description=(
-                "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
-                "with the prompt. Only some models can read files, and some "
-                "read images but not PDF files."
-            ),
-            advanced=False,
-        )
+        files: list[MediaFileType] = FilesField()
         expected_format: dict[str, str] = SchemaField(
             description="Expected format of the response. If provided, the response will be validated against this format. "
             "The keys should be the expected fields in the response, and the values should be the description of the field.",
@@ -848,7 +853,10 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             # The files' data stays out of the log.
             shown = input_data.model_copy(update={"files": []})
             logger.debug(f"Calling LLM with input data: {shown}")
-        prompt = [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+        # A page count a history part carries was not counted here: drop it.
+        prompt = without_estimate_keys(
+            [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+        )
 
         if input_data.prompt_values:
             values = strip_prompt_value_keys(input_data.prompt_values)
@@ -1370,16 +1378,7 @@ class AITextGeneratorBlock(AIBlockBase):
             description="The language model to use for answering the prompt.",
             advanced=False,
         )
-        files: list[MediaFileType] = SchemaField(
-            title="Files",
-            default_factory=list,
-            description=(
-                "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
-                "with the prompt. Only some models can read files, and some "
-                "read images but not PDF files."
-            ),
-            advanced=False,
-        )
+        files: list[MediaFileType] = FilesField()
         credentials: AICredentials = AICredentialsField()
         sys_prompt: str = SchemaField(
             title="System Prompt",

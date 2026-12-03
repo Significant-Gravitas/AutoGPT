@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.blocks._base import BlockCostType
 from backend.blocks.llm import (
     LEGACY_MODEL_MAPPINGS,
     MODEL_METADATA,
@@ -1326,7 +1327,16 @@ def test_models_that_read_files_are_billed_for_them():
         if not (model.supports_image_input or model.supports_pdf_input):
             continue
         assert model.provider in _FILE_INPUT_PROVIDERS, model.slug
-        if model.provider != "open_router":
+        if model.provider == "open_router":
+            member = LLMModel(model.slug)
+            rules = [
+                cost
+                for cost in BLOCK_COSTS[AITextGeneratorBlock]
+                if cost.cost_filter.get("model") == member
+            ]
+            assert rules, model.slug
+            assert all(r.cost_type == BlockCostType.COST_USD for r in rules), model.slug
+        else:
             assert model.cost is not None, model.slug
             assert model.cost.input_credits_per_1m is not None, model.slug
             member = LLMModel(model.slug)

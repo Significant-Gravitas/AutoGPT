@@ -48,6 +48,7 @@ PDF_PAGES_KEY = "_pdf_pages"
 # these parts whole: cutting the text of the parts would corrupt them.
 _IMAGE_PART_TYPES = frozenset({"image_url", "image", "input_image"})
 _PDF_PART_TYPES = frozenset({"document", "input_file", "file"})
+_FILE_PART_TYPES = _IMAGE_PART_TYPES | _PDF_PART_TYPES
 
 # Characters of a Responses API reasoning item's ``encrypted_content`` per
 # token OpenAI bills when the item is sent back as input. The blob is an
@@ -226,8 +227,7 @@ def _has_file_parts(msg: dict) -> bool:
     """Whether the message carries an image or a PDF as a content part."""
     content = msg.get("content")
     return isinstance(content, list) and any(
-        isinstance(item, dict)
-        and item.get("type") in _IMAGE_PART_TYPES | _PDF_PART_TYPES
+        isinstance(item, dict) and item.get("type") in _FILE_PART_TYPES
         for item in content
     )
 
@@ -387,8 +387,7 @@ def estimate_file_tokens(messages: list[dict], *, model: str = "gpt-4o") -> int:
         for message in messages
         if isinstance(message.get("content"), list)
         for item in message["content"]
-        if isinstance(item, dict)
-        and item.get("type") in _IMAGE_PART_TYPES | _PDF_PART_TYPES
+        if isinstance(item, dict) and item.get("type") in _FILE_PART_TYPES
     )
     return int(raw * _token_estimate_factor(model))
 

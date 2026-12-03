@@ -13,6 +13,7 @@ from PIL import Image
 from pydantic import SecretStr
 
 import backend.blocks.llm as llm
+from backend.api.features.workspace import preview_render
 from backend.data.execution import ExecutionContext
 from backend.data.graph import Graph, make_graph_model
 from backend.data.model import APIKeyCredentials, NodeExecutionStats
@@ -129,7 +130,7 @@ async def test_claude_gets_a_pdf_as_a_document():
     with (
         patch.object(attachments, "store_media_file", stored_as_is()),
         patch("anthropic.AsyncAnthropic", return_value=anthropic_client(captured)),
-        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
+        patch.object(preview_render, "render_in_child", AsyncMock(return_value=b"1")),
     ):
         await run_text_block(llm.LLMModel.CLAUDE_4_6_SONNET, [PDF_URI], "anthropic")
 
@@ -215,7 +216,7 @@ async def test_a_model_that_reads_no_files_fails_before_any_call():
 async def test_a_pdf_for_an_images_only_model_fails_before_any_call():
     with (
         patch.object(attachments, "store_media_file", stored_as_is()),
-        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
+        patch.object(preview_render, "render_in_child", AsyncMock(return_value=b"1")),
         patch("openai.AsyncOpenAI") as sdk,
     ):
         with pytest.raises(ValueError, match="can't read PDF files"):
@@ -278,7 +279,9 @@ async def test_a_retry_resends_the_image():
     image_turns = [
         m for m in sent[1] if isinstance(m.get("content"), list) and m["role"] == "user"
     ]
-    assert image_turns[0]["content"][0]["type"] == "image"
+    assert len(image_turns) == 1
+    images = [p for p in image_turns[0]["content"] if p["type"] == "image"]
+    assert [p["source"]["data"] for p in images] == [PNG_B64]
     assert block.execution_stats.input_token_count == 2_000
 
 
@@ -408,3 +411,44 @@ async def test_files_and_text_over_the_window_fail_before_any_call():
             )
 
     sdk.assert_not_called()
+
+
+async def test_a_page_count_in_the_history_is_not_trusted():
+    """A history part claiming its PDF is one page is sent without the claim,
+    so the estimate counts the PDF itself."""
+    captured: dict = {}
+    history = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": "JVBERi0xLjQK",
+                    },
+                    "_pdf_pages": 1,
+                }
+            ],
+        },
+        {"role": "assistant", "content": "Read it."},
+    ]
+    block = llm.AIStructuredResponseGeneratorBlock()
+    input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+        prompt="And now?",
+        expected_format={},
+        conversation_history=history,
+        model=llm.LLMModel.CLAUDE_4_6_SONNET,
+        credentials=cast(llm.AICredentials, llm.TEST_CREDENTIALS_INPUT),
+    )
+    with patch("anthropic.AsyncAnthropic", return_value=anthropic_client(captured)):
+        async for _ in block.run(
+            input_data,
+            credentials=credentials("anthropic"),
+            execution_context=context(),
+        ):
+            pass
+
+    assert "_pdf_pages" not in str(block.prompt)
+    assert "_pdf_pages" not in str(captured["messages"])

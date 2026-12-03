@@ -25,11 +25,6 @@ from urllib.parse import unquote, urlparse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict
 
-from backend.api.features.workspace.preview_render import (
-    PreviewTooLarge,
-    RenderFailed,
-    render_in_child,
-)
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.file import MediaFileType, parse_data_uri, store_media_file
 from backend.util.llm.pdf_pages import page_count
@@ -64,6 +59,9 @@ _IMAGE_FORMATS = {
 }
 logger = logging.getLogger(__name__)
 
+# Only these formats' parsers ever see a file's bytes (Pillow's JPEG parser
+# opens an MPO itself).
+_PIL_FORMATS = ["PNG", "JPEG", "GIF", "WEBP"]
 _PDF_MAGIC = b"%PDF-"
 _EXIF_ORIENTATION = 0x0112
 _JPEG_QUALITY = 85
@@ -151,8 +149,22 @@ async def _counted(raw: bytes, attachment: LLMAttachment) -> LLMAttachment:
     long PDF can't pass the window and price-step checks as a short one.
     Counted by pdfium in a child process, never inside the executor. A PDF
     over ``MAX_PDF_PAGES``, or one that can't be counted, is refused."""
+    # Imported here: the block layer loads the sandbox only to read a PDF.
+    from backend.api.features.workspace.preview_render import (
+        PreviewTooLarge,
+        RenderFailed,
+        RenderUnavailable,
+        render_in_child,
+    )
+
     try:
         pages = int(await render_in_child(page_count, raw, 0))
+    except RenderUnavailable as e:
+        logger.error("PDF page counting is unavailable on this host")
+        raise ValueError(
+            "PDF files can't be read on this server right now. Try again "
+            "later, or send the pages as images."
+        ) from e
     except (RenderFailed, PreviewTooLarge, ValueError) as e:
         logger.warning(f"Could not count the pages of a PDF: {type(e).__name__}")
         raise ValueError(
@@ -315,7 +327,7 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
     """*raw* as an image every provider takes: one frame, at most
     ``MAX_IMAGE_SIDE`` a side and ``MAX_IMAGE_BYTES`` long."""
     try:
-        with Image.open(io.BytesIO(raw)) as image:
+        with Image.open(io.BytesIO(raw), formats=_PIL_FORMATS) as image:
             mime_type = _IMAGE_FORMATS.get(image.format or "")
             if mime_type is None:
                 raise ValueError(UNSUPPORTED_FILE_MESSAGE.format(name=name))
@@ -332,7 +344,7 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
             ):
                 # Reading the EXIF tag has read on, and verify() must start
                 # from a freshly opened file.
-                with Image.open(io.BytesIO(raw)) as fresh:
+                with Image.open(io.BytesIO(raw), formats=_PIL_FORMATS) as fresh:
                     fresh.verify()
                 return raw, mime_type
             # A JPEG decodes straight at a fraction of its size (1/2 to 1/8),
@@ -346,7 +358,7 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
                 raise ValueError(_too_many_pixels(name))
             image.seek(0)
             image.load()
-            return _shrink(ImageOps.exif_transpose(image), name)
+            return _shrink(image, name)
     except Image.DecompressionBombError as e:
         raise ValueError(_too_many_pixels(name)) from e
     except (UnidentifiedImageError, OSError, SyntaxError, EOFError) as e:
@@ -364,6 +376,8 @@ def _shrink(image: Image.Image, name: str) -> tuple[bytes, str]:
     """The first frame, scaled to fit ``MAX_IMAGE_SIDE`` in place: PNG when
     it has transparency and fits, JPEG otherwise."""
     image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
+    # Turned after shrinking, so only the small copy is ever rotated.
+    ImageOps.exif_transpose(image, in_place=True)
     has_alpha = image.mode in ("RGBA", "LA") or (
         image.mode == "P" and "transparency" in image.info
     )
