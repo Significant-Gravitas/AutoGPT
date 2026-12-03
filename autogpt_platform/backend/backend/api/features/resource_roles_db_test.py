@@ -147,6 +147,8 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         "unshown.png",
     )
     outsider = await _user(f"outsider-{suffix}", users)
+    # Every account owns a personal org, so the subject belongs elsewhere, not nowhere.
+    await _personal_org(outsider, orgs)
     pointed_elsewhere = await _submission(
         member,
         await _workflow(member, org.id, team.id),
