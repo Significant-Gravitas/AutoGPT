@@ -10,10 +10,10 @@ from contextlib import asynccontextmanager
 from typing import Annotated, AsyncIterator, Literal
 
 from autogpt_libs import auth
-from fastapi import APIRouter, HTTPException, Path, Security
+from fastapi import APIRouter, HTTPException, Path, Query, Security
 from pydantic import BaseModel, Field
 
-from backend.copilot import participants_db
+from backend.copilot import participants_db, shared_copy
 from backend.copilot.model import (
     ChatSessionInfo,
     get_chat_session_metadata,
@@ -55,6 +55,18 @@ class ChatParticipantsResponse(BaseModel):
 
 class AddChatParticipantsRequest(BaseModel):
     user_ids: list[IDText] = Field(min_length=1, max_length=MAX_CHAT_PARTICIPANTS)
+
+
+class SharedCopyRequest(BaseModel):
+    user_ids: list[IDText] = Field(min_length=1, max_length=MAX_CHAT_PARTICIPANTS)
+    history: shared_copy.History = "all"
+    from_sequence: int | None = Field(
+        default=None, ge=0, description="The user message to start from."
+    )
+
+
+class SharedCopyResponse(BaseModel):
+    session_id: str
 
 
 @router.get("/sessions/{session_id}/participants")
@@ -105,6 +117,58 @@ async def add_participants(
         await invalidate_session_cache(session_id)
         updated = session.model_copy(update={"is_multiplayer": True})
         return await _participants_response(updated)
+
+
+@router.get("/sessions/{session_id}/shared-copies/preview")
+async def preview_shared_copy(
+    session_id: Annotated[str, Path],
+    user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(_view_resource_context)],
+    history: shared_copy.History = Query(default="all"),
+    from_sequence: int | None = Query(default=None, ge=0),
+) -> shared_copy.SharedCopyPreview:
+    """What a shared copy of the chat would show the people added to it."""
+    async with _live_chat_people_action(session_id, user_id, ctx, "view"):
+        try:
+            return await shared_copy.preview_shared_copy(
+                session_id, history, from_sequence
+            )
+        except shared_copy.HistoryChoiceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/shared-copies",
+    responses={
+        404: {"description": "Chat not found"},
+        409: {"description": "Too many people"},
+        422: {"description": "These people or this history can't be shared"},
+    },
+)
+async def create_shared_copy(
+    session_id: Annotated[str, Path],
+    request: SharedCopyRequest,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(_execute_resource_context)],
+) -> SharedCopyResponse:
+    """Start a multiplayer chat with these people from this chat, carrying as
+    much of its history as asked. This chat itself stays as it was."""
+    async with _live_chat_people_action(session_id, user_id, ctx, "execute") as session:
+        _refuse_unshareable(session)
+        await refuse_people_outside(session, request.user_ids)
+        try:
+            new_session_id = await shared_copy.share_as_copy(
+                session,
+                user_id,
+                request.user_ids,
+                request.history,
+                request.from_sequence,
+            )
+        except shared_copy.HistoryChoiceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except participants_db.ChatFullError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return SharedCopyResponse(session_id=new_session_id)
 
 
 @router.delete(

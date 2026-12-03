@@ -225,3 +225,48 @@ async def test_a_private_chat_with_messages_is_shared_as_a_copy_not_in_place(
     assert (
         await _call("GET", f"/sessions/{chat.session_id}", chat.bob)
     ).status_code == 404
+
+
+async def test_sharing_a_copy_starts_a_new_chat_with_the_chosen_history(chat: Chat):
+    for message in (
+        ChatMessage(
+            role="user",
+            content="<user_context>\nAlice's profile\n</user_context>\n\nfirst question",
+        ),
+        ChatMessage(role="assistant", content="first answer"),
+        ChatMessage(role="user", content="second question"),
+    ):
+        await append_and_save_message(chat.session_id, message)
+    copies = f"/sessions/{chat.session_id}/shared-copies"
+
+    preview = await _call(
+        "GET", f"{copies}/preview?history=from_message&from_sequence=2", chat.alice
+    )
+    assert preview.json() == {"message_count": 1, "tools_used": {}}
+    assert (
+        await _call(
+            "POST",
+            copies,
+            chat.alice,
+            {"user_ids": [chat.bob], "history": "from_message", "from_sequence": 1},
+        )
+    ).status_code == 422
+
+    shared = await _call(
+        "POST", copies, chat.alice, {"user_ids": [chat.bob], "history": "all"}
+    )
+
+    assert shared.status_code == 200, shared.text
+    copy_id = shared.json()["session_id"]
+    page = await chat_db.get_chat_messages_paginated(copy_id)
+    assert page is not None
+    # The creator's server-side context stays behind with the original.
+    assert [(m.role, m.content, m.author_user_id) for m in page.messages] == [
+        ("user", "first question", chat.alice),
+        ("assistant", "first answer", None),
+        ("user", "second question", chat.alice),
+    ]
+    assert (await _call("GET", f"/sessions/{copy_id}", chat.bob)).status_code == 200
+    assert (
+        await _call("GET", f"/sessions/{chat.session_id}", chat.bob)
+    ).status_code == 404
