@@ -190,12 +190,19 @@ def _words(text: str, unknown: str = "") -> list[str]:
     # Before NFKD as well, which turns some lookalikes (the lunate sigma Ϲ)
     # into letters that aren't.
     folded = unicodedata.normalize("NFKD", text.translate(_LOOKALIKES))
-    ascii_text = "".join(
-        char if char.isascii() else unknown if char.isalpha() else ""
-        for char in folded.translate(_LOOKALIKES)
-    )
+    ascii_text = "".join(_read(char, unknown) for char in folded.translate(_LOOKALIKES))
     lowered = _CAMEL_CASE.sub(" ", ascii_text).lower()
     return re.findall(rf"[a-z0-9{_UNKNOWN}]+", lowered.translate(_ASCII_LOOKALIKES))
+
+
+def _read(char: str, unknown: str) -> str:
+    """A character as the name reads: printable ASCII as it is, a letter
+    beyond ASCII as `unknown`, and anything unseen (a control character, an
+    accent, an invisible joiner) as nothing, so a caller's own control
+    character can't stand in for the wildcard."""
+    if char.isascii():
+        return char if char.isprintable() else ""
+    return unknown if char.isalpha() else ""
 
 
 # Here rather than with the other constants, since it reads the names

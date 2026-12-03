@@ -1541,7 +1541,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     def validate_oauth_blocked_client_hosts(cls, v: List[str]) -> List[str]:
         """Refuse an entry written as a URL or with a port at startup: it would
         never match a host or a link scheme, so the block would silently do
-        nothing. An IPv6 address keeps its colons."""
+        nothing. An IP address keeps its colons, and is kept as a browser
+        writes it, which is the only way a redirect's host can be written."""
+        entries = []
         for raw_entry in v:
             entry = raw_entry.strip()
             if "/" in entry or (":" in entry and not _is_ip_address(entry)):
@@ -1549,7 +1551,10 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
                     "OAUTH_BLOCKED_CLIENT_HOSTS takes hosts (evil.example) and "
                     f"desktop apps' link schemes (com.evil.app), not {raw_entry!r}"
                 )
-        return v
+            if _is_ip_address(entry):
+                entry = str(ipaddress.ip_address(entry))
+            entries.append(entry)
+        return entries
 
     @field_validator("trusted_frontend_origins")
     @classmethod

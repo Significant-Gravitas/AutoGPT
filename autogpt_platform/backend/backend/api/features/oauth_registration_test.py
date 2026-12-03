@@ -178,8 +178,11 @@ METADATA = "invalid_client_metadata"
         ({"redirect_uris": [WEBSITE], "client_name": "CIaude"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "C1aude"}, METADATA),
         ({"redirect_uris": [WEBSITE], "client_name": "0tto"}, METADATA),
-        # Asterisks aren't letters, so they hide nothing.
+        # Asterisks aren't letters, so they hide nothing, and a control
+        # character, unseen, reads as nothing.
         ({"redirect_uris": [WEBSITE], "client_name": "**Claude**"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Clau\x1ade"}, METADATA),
+        ({"redirect_uris": [WEBSITE], "client_name": "Cl\x00aude"}, METADATA),
         # A letter the lookalike table doesn't know, in place of one or added.
         (
             {
