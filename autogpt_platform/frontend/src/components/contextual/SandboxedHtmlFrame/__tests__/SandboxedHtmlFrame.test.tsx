@@ -78,7 +78,11 @@ describe("SandboxedHtmlFrame", () => {
     expect(document).not.toContain(window.location.origin);
   });
 
-  it.each(["//cdn.example.com/assets/", "/assets/"])(
+  it.each([
+    "//cdn.example.com/assets/",
+    "/assets/",
+    `${window.location.protocol}/assets/`,
+  ])(
     "resolves a relative artifact base (%s) without the page path",
     async (href) => {
       const frames = captureFrameDocuments();

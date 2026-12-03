@@ -13,15 +13,17 @@ function safeBaseMarkup(html: string) {
     .querySelector("base[href]")
     ?.getAttribute("href")
     ?.trim();
-  if (href && /^[a-z][a-z\d+.-]*:/i.test(href)) return "";
-
   const root = `${window.location.origin}/`;
-  const base = document.createElement("base");
+  let resolved = root;
   try {
-    base.href = new URL(href ?? "", root).href;
+    resolved = new URL(href ?? "", root).href;
   } catch {
-    base.href = root;
+    // An invalid explicit base falls back to the app origin.
   }
+  if (href === resolved) return "";
+
+  const base = document.createElement("base");
+  base.href = resolved;
   return base.outerHTML;
 }
 
