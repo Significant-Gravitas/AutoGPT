@@ -16,10 +16,12 @@ from backend.util.prompt import (
     _truncate_middle_tokens,
     _truncate_tool_message_content,
     compress_context,
+    estimate_file_tokens,
     estimate_token_count,
     estimate_token_count_str,
     get_compression_target,
     get_context_window,
+    remember_pdf_pages,
 )
 
 
@@ -1343,3 +1345,21 @@ class TestFileParts:
             reserve=0,
         )
         assert last.messages[-1] == image_message
+
+    def test_a_remembered_page_count_wins_over_the_bytes(self):
+        payload = "JVBERi0xLjQKJSVFT0YK"  # "%PDF-1.4\n%%EOF\n": no page objects
+        remember_pdf_pages(payload, 12)
+        part = {
+            "type": "input_file",
+            "file_data": f"data:application/pdf;base64,{payload}",
+        }
+
+        assert estimate_file_tokens([{"role": "user", "content": [part]}]) == 12 * 3000
+
+    def test_file_tokens_count_only_the_files(self):
+        messages = [
+            {"role": "system", "content": "word " * 500},
+            {"role": "user", "content": [{"type": "text", "text": "hi"}, self.IMAGE]},
+        ]
+
+        assert estimate_file_tokens(messages) == 4096

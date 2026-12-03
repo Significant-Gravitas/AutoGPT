@@ -36,6 +36,13 @@ _IMAGE_TOKEN_ESTIMATE = 4096
 _PDF_PAGE_TOKEN_ESTIMATE = 3000
 _PDF_PAGE_OBJECT = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
 
+# Page counts of PDFs a caller has read properly (``remember_pdf_pages``),
+# by the hash of the PDF's base64. Without one, the estimate counts the page
+# objects it can see in the bytes, which misses pages kept in compressed
+# object streams.
+_KNOWN_PDF_PAGES: dict[int, int] = {}
+_MAX_KNOWN_PDFS = 256
+
 # Content part types that carry a file's bytes (images and PDFs), in the
 # Anthropic, OpenAI Responses and Chat Completions shapes. Compaction keeps
 # these parts whole: cutting the text of the parts would corrupt them.
@@ -160,6 +167,14 @@ def _content_tokens(content: Any, enc) -> int:
     return tokens
 
 
+def remember_pdf_pages(data_base64: str, pages: int) -> None:
+    """Have the token estimate count *pages* for the PDF whose base64 is
+    *data_base64*, in any of the part shapes that carry it."""
+    if len(_KNOWN_PDF_PAGES) >= _MAX_KNOWN_PDFS:
+        _KNOWN_PDF_PAGES.pop(next(iter(_KNOWN_PDF_PAGES)))
+    _KNOWN_PDF_PAGES[hash(data_base64)] = pages
+
+
 def _pdf_part_tokens(item: dict) -> int:
     """Estimated input tokens of a PDF content part, from its page count."""
     file = item.get("file")
@@ -172,12 +187,13 @@ def _pdf_part_tokens(item: dict) -> int:
     if not isinstance(data, str):
         return _IMAGE_TOKEN_ESTIMATE
     _, _, payload = data.rpartition(",")
-    try:
-        raw = base64.b64decode(payload)
-    except (binascii.Error, ValueError):
-        return _IMAGE_TOKEN_ESTIMATE
-    # Pages kept in compressed object streams don't show; count one at least.
-    pages = max(len(_PDF_PAGE_OBJECT.findall(raw)), 1)
+    pages = _KNOWN_PDF_PAGES.get(hash(payload))
+    if pages is None:
+        try:
+            raw = base64.b64decode(payload)
+        except (binascii.Error, ValueError):
+            return _IMAGE_TOKEN_ESTIMATE
+        pages = max(len(_PDF_PAGE_OBJECT.findall(raw)), 1)
     return pages * _PDF_PAGE_TOKEN_ESTIMATE
 
 
@@ -331,6 +347,24 @@ def estimate_token_count(
     token_model = _normalize_model_for_tokenizer(model)
     enc = encoding_for_model(token_model)
     raw = sum(_msg_tokens(m, enc) for m in messages)
+    return int(raw * _token_estimate_factor(model))
+
+
+def estimate_file_tokens(messages: list[dict], *, model: str = "gpt-4o") -> int:
+    """The part of ``estimate_token_count`` that is images and PDFs, which
+    compaction can't shorten."""
+    raw = sum(
+        (
+            _IMAGE_TOKEN_ESTIMATE
+            if item.get("type") in _IMAGE_PART_TYPES
+            else _pdf_part_tokens(item)
+        )
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for item in message["content"]
+        if isinstance(item, dict)
+        and item.get("type") in _IMAGE_PART_TYPES | _PDF_PART_TYPES
+    )
     return int(raw * _token_estimate_factor(model))
 
 

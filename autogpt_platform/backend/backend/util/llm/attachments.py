@@ -15,6 +15,8 @@ import asyncio
 import base64
 import binascii
 import io
+import logging
+import math
 import posixpath
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal
@@ -23,8 +25,15 @@ from urllib.parse import unquote, urlparse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.workspace.preview_render import (
+    PreviewTooLarge,
+    RenderFailed,
+    render_in_child,
+)
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.file import MediaFileType, parse_data_uri, store_media_file
+from backend.util.llm.pdf_pages import page_count
+from backend.util.prompt import remember_pdf_pages
 
 if TYPE_CHECKING:
     from backend.data.execution import ExecutionContext
@@ -35,6 +44,12 @@ if TYPE_CHECKING:
 # 3.75 MB of bytes is 5 MB of base64. A larger image is scaled down to fit.
 MAX_IMAGE_BYTES = 3_750_000
 MAX_IMAGE_SIDE = 2000
+# The most pixels decoded to scale an image down (a 40 MP RGBA image is
+# 160 MB in memory). A JPEG is decoded at a fraction of its size first, so a
+# 48 MP phone photo fits; a PNG or WebP that large is refused.
+MAX_DECODE_PIXELS = 40_000_000
+# Anthropic and OpenAI read up to 100 pages of a PDF.
+MAX_PDF_PAGES = 100
 MAX_FILES = 20
 # Well under the providers' request limits (Anthropic: 128 MB), with base64
 # adding a third.
@@ -47,6 +62,8 @@ _IMAGE_FORMATS = {
     "GIF": "image/gif",
     "WEBP": "image/webp",
 }
+logger = logging.getLogger(__name__)
+
 _PDF_MAGIC = b"%PDF-"
 _JPEG_QUALITY = 85
 
@@ -114,6 +131,8 @@ async def load_attachments(
         name = _file_name(file, index)
         raw = _decode_data_uri(data_uri, name)
         attachment = await asyncio.to_thread(to_attachment, raw, name)
+        if attachment.kind == "pdf":
+            await _count_pages(raw, attachment)
         total += len(attachment.data_base64) * 3 // 4
         if total > MAX_TOTAL_FILE_BYTES:
             raise ValueError(
@@ -122,6 +141,24 @@ async def load_attachments(
             )
         attachments.append(attachment)
     return attachments
+
+
+async def _count_pages(raw: bytes, attachment: LLMAttachment) -> None:
+    """Refuse a PDF over ``MAX_PDF_PAGES``, and give the token estimate its
+    page count. Counted in a child process: pdfium never parses a file the
+    user sent inside the executor. A PDF it can't count goes on, with the
+    estimate's own guess, and the provider judges it."""
+    try:
+        pages = int(await render_in_child(page_count, raw, 0))
+    except (RenderFailed, PreviewTooLarge, ValueError) as e:
+        logger.warning(f"Could not count the pages of a PDF: {type(e).__name__}")
+        return
+    if pages > MAX_PDF_PAGES:
+        raise ValueError(
+            f"{attachment.filename} has {pages} pages. Models read up to "
+            f"{MAX_PDF_PAGES} pages of a PDF: split it, or send the pages needed."
+        )
+    remember_pdf_pages(attachment.data_base64, pages)
 
 
 def to_attachment(raw: bytes, name: str) -> LLMAttachment:
@@ -166,8 +203,9 @@ def user_message(
 
 
 def without_file_data(prompt: list[dict]) -> list[dict]:
-    """A copy of *prompt* with each file part replaced by a short note, in the
-    same provider's text part, so the copy can be shown and sent again."""
+    """A copy of *prompt* with each message that carries files turned into
+    plain text, a note in place of each file. Plain text can be shown, and
+    sent again in a conversation history to a model of any provider."""
     copied: list[dict] = []
     for message in prompt:
         content = message.get("content")
@@ -176,25 +214,26 @@ def without_file_data(prompt: list[dict]) -> list[dict]:
         ):
             copied.append(message)
             continue
-        copied.append(
-            {**message, "content": [_note_for(part) or part for part in content]}
-        )
+        lines = [_note_for(part) or _text_of(part) for part in content]
+        copied.append({**message, "content": "\n".join(line for line in lines if line)})
     return copied
 
 
-def _note_for(part: object) -> dict | None:
+def _note_for(part: object) -> str | None:
     if not isinstance(part, dict):
         return None
     kind = part.get("type")
-    if kind in ("image", "image_url"):
-        return {"type": "text", "text": "[image omitted]"}
-    if kind in ("document", "file"):
-        return {"type": "text", "text": "[PDF omitted]"}
-    if kind == "input_image":
-        return {"type": "input_text", "text": "[image omitted]"}
-    if kind == "input_file":
-        return {"type": "input_text", "text": "[PDF omitted]"}
+    if kind in ("image", "image_url", "input_image"):
+        return "[image omitted]"
+    if kind in ("document", "file", "input_file"):
+        return "[PDF omitted]"
     return None
+
+
+def _text_of(part: object) -> str:
+    if isinstance(part, dict) and isinstance(part.get("text"), str):
+        return part["text"]
+    return ""
 
 
 def _anthropic_part(attachment: LLMAttachment) -> dict:
@@ -254,9 +293,6 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
             mime_type = _IMAGE_FORMATS.get(image.format or "")
             if mime_type is None:
                 raise ValueError(UNSUPPORTED_FILE_MESSAGE.format(name=name))
-            limit = Image.MAX_IMAGE_PIXELS
-            if limit is not None and image.width * image.height > limit:
-                raise ValueError(f"{name} has too many pixels to read.")
             animated = bool(getattr(image, "is_animated", False))
             if (
                 not animated
@@ -266,33 +302,49 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
             ):
                 image.verify()
                 return raw, mime_type
+            # A JPEG decodes straight at a fraction of its size (1/2 to 1/8),
+            # so a large photo never needs its full pixels in memory.
+            scale = min(MAX_IMAGE_SIDE / max(image.size), 1)
+            image.draft(
+                "RGB",
+                (math.ceil(image.width * scale), math.ceil(image.height * scale)),
+            )
+            if image.width * image.height > MAX_DECODE_PIXELS:
+                raise ValueError(_too_many_pixels(name))
             image.seek(0)
             image.load()
             return _shrink(image, name)
     except Image.DecompressionBombError as e:
-        raise ValueError(f"{name} has too many pixels to read.") from e
+        raise ValueError(_too_many_pixels(name)) from e
     except (UnidentifiedImageError, OSError, SyntaxError, EOFError) as e:
         raise ValueError(UNSUPPORTED_FILE_MESSAGE.format(name=name)) from e
 
 
-def _shrink(image: Image.Image, name: str) -> tuple[bytes, str]:
-    """The first frame, scaled to fit ``MAX_IMAGE_SIDE``: PNG when it has
-    transparency and fits, JPEG otherwise."""
-    frame = image.copy()
-    frame.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
-    has_alpha = frame.mode in ("RGBA", "LA") or (
-        frame.mode == "P" and "transparency" in frame.info
+def _too_many_pixels(name: str) -> str:
+    return (
+        f"{name} is too large to read: scale it down to under "
+        f"{MAX_DECODE_PIXELS // 1_000_000} megapixels."
     )
+
+
+def _shrink(image: Image.Image, name: str) -> tuple[bytes, str]:
+    """The first frame, scaled to fit ``MAX_IMAGE_SIDE`` in place: PNG when
+    it has transparency and fits, JPEG otherwise."""
+    image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
+    has_alpha = image.mode in ("RGBA", "LA") or (
+        image.mode == "P" and "transparency" in image.info
+    )
+    frame = image.convert("RGBA" if has_alpha else "RGB")
     if has_alpha:
         png = io.BytesIO()
-        frame.convert("RGBA").save(png, format="PNG", optimize=True)
+        frame.save(png, format="PNG", optimize=True)
         if png.tell() <= MAX_IMAGE_BYTES:
             return png.getvalue(), "image/png"
         background = Image.new("RGB", frame.size, (255, 255, 255))
-        background.paste(frame.convert("RGBA"), mask=frame.convert("RGBA"))
+        background.paste(frame, mask=frame)
         frame = background
     jpeg = io.BytesIO()
-    frame.convert("RGB").save(jpeg, format="JPEG", quality=_JPEG_QUALITY, optimize=True)
+    frame.save(jpeg, format="JPEG", quality=_JPEG_QUALITY, optimize=True)
     if jpeg.tell() > MAX_IMAGE_BYTES:
         raise ValueError(
             f"{name} is too large to send, even scaled down to "

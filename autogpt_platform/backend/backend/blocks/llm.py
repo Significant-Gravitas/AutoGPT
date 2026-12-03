@@ -81,6 +81,7 @@ from backend.util.llm.saturation import track_llm_call
 from backend.util.logging import TruncatedLogger
 from backend.util.prompt import (
     compress_context,
+    estimate_file_tokens,
     estimate_token_count,
     estimate_token_count_str,
 )
@@ -532,7 +533,13 @@ async def _llm_call(
         )
 
     if compress_prompt_to_fit:
-        target = max(min(context_window // 2, input_limit - tool_tokens), 1)
+        # Images and PDFs can't be shortened, so they don't take the text's
+        # share: with them counted in, a large PDF would cut the system
+        # prompt and the history to nothing while the window had room.
+        file_tokens = estimate_file_tokens(prompt, model=llm_model.value)
+        target = max(
+            min(context_window // 2 + file_tokens, input_limit - tool_tokens), 1
+        )
         # Pass the model so compaction measures in the same corrected token
         # space as the max_tokens sizing below — or Claude-5 prompts pass
         # compaction on raw counts and overflow at serve time.

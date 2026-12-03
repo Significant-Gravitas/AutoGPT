@@ -6,12 +6,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from PIL import Image
 
+from backend.api.features.workspace.preview_render import RenderFailed
 from backend.data.execution import ExecutionContext
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.file import MediaFileType
 from backend.util.llm import attachments
 from backend.util.llm.attachments import (
     MAX_IMAGE_SIDE,
+    MAX_PDF_PAGES,
     LLMAttachment,
     check_model_accepts,
     load_attachments,
@@ -19,6 +21,8 @@ from backend.util.llm.attachments import (
     user_message,
     without_file_data,
 )
+from backend.util.llm.pdf_pages import page_count
+from backend.util.prompt import estimate_file_tokens
 
 # A one-page PDF, as small as a valid one gets.
 PDF_BYTES = (
@@ -159,10 +163,21 @@ def test_other_files_are_refused_with_the_formats_to_use(raw: bytes):
 
 
 def test_an_image_with_too_many_pixels_is_refused(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    monkeypatch.setattr(attachments, "MAX_DECODE_PIXELS", 1_000_000)
 
-    with pytest.raises(ValueError, match="too many pixels"):
-        to_attachment(image_bytes((20, 20)), "huge.png")
+    with pytest.raises(ValueError, match="scale it down to under 1 megapixels"):
+        to_attachment(image_bytes((2500, 500)), "huge.png")
+
+
+def test_a_large_jpeg_is_decoded_at_a_fraction_of_its_size(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A 4000x3000 JPEG (12 MP) decodes at half size, under a 4 MP budget."""
+    monkeypatch.setattr(attachments, "MAX_DECODE_PIXELS", 4_000_000)
+
+    attachment = to_attachment(image_bytes((4000, 3000), "JPEG"), "photo.jpg")
+
+    assert decoded(attachment).size == (MAX_IMAGE_SIDE, 1500)
 
 
 # ---- which models read which files ---------------------------------------
@@ -270,7 +285,7 @@ def test_ollama_gets_no_files():
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai", "open_router"])
-def test_the_shown_prompt_leaves_the_file_bytes_out(provider: str):
+def test_the_shown_prompt_is_plain_text_without_the_file_bytes(provider: str):
     prompt = [
         {"role": "system", "content": "Be brief."},
         user_message(provider, "Describe them", [IMAGE, PDF]),
@@ -278,18 +293,16 @@ def test_the_shown_prompt_leaves_the_file_bytes_out(provider: str):
 
     shown = without_file_data(prompt)
 
-    assert "aW1n" not in str(shown) and "cGRm" not in str(shown)
-    assert "Describe them" in str(shown)
-    assert "[image omitted]" in str(shown) and "[PDF omitted]" in str(shown)
     assert shown[0] is prompt[0]
+    assert shown[1]["role"] == "user"
+    # Plain text, so another block can send it to a model of any provider.
+    assert isinstance(shown[1]["content"], str)
+    assert "aW1n" not in shown[1]["content"] and "cGRm" not in shown[1]["content"]
+    assert "Describe them" in shown[1]["content"]
+    assert "[image omitted]" in shown[1]["content"]
+    assert "[PDF omitted]" in shown[1]["content"]
     # The prompt sent is left as it was.
     assert "aW1n" in str(prompt)
-
-
-def test_the_shown_openai_prompt_keeps_responses_part_types():
-    shown = without_file_data([user_message("openai", "hi", [IMAGE])])
-
-    assert {part["type"] for part in shown[0]["content"]} == {"input_text"}
 
 
 # ---- loading the files a block was given ---------------------------------
@@ -345,3 +358,45 @@ async def test_files_too_large_together_are_refused(
     with patch.object(attachments, "store_media_file", stored):
         with pytest.raises(ValueError, match="too large to send together"):
             await load_attachments([MediaFileType("a"), MediaFileType("b")], context)
+
+
+async def test_a_pdf_page_count_reaches_the_token_estimate(context: ExecutionContext):
+    stored = AsyncMock(return_value=data_uri(PDF_BYTES, "application/pdf"))
+    counted = AsyncMock(return_value=b"40")
+
+    with (
+        patch.object(attachments, "store_media_file", stored),
+        patch.object(attachments, "render_in_child", counted),
+    ):
+        (pdf,) = await load_attachments([MediaFileType("doc")], context)
+
+    part = user_message("anthropic", "", [pdf])
+    assert estimate_file_tokens([part]) == 40 * 3000
+    assert counted.await_args is not None
+    assert counted.await_args.args[0] is page_count
+
+
+async def test_a_pdf_over_the_page_limit_is_refused(context: ExecutionContext):
+    stored = AsyncMock(return_value=data_uri(PDF_BYTES, "application/pdf"))
+    counted = AsyncMock(return_value=str(MAX_PDF_PAGES + 1).encode())
+
+    with (
+        patch.object(attachments, "store_media_file", stored),
+        patch.object(attachments, "render_in_child", counted),
+    ):
+        with pytest.raises(ValueError, match="has 101 pages"):
+            await load_attachments([MediaFileType("doc")], context)
+
+
+async def test_a_pdf_that_cant_be_counted_still_goes(context: ExecutionContext):
+    stored = AsyncMock(return_value=data_uri(PDF_BYTES, "application/pdf"))
+
+    with (
+        patch.object(attachments, "store_media_file", stored),
+        patch.object(
+            attachments, "render_in_child", AsyncMock(side_effect=RenderFailed())
+        ),
+    ):
+        (pdf,) = await load_attachments([MediaFileType("doc")], context)
+
+    assert pdf.kind == "pdf"

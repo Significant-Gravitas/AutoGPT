@@ -25,6 +25,8 @@ from backend.integrations.credentials_store import (
 )
 from backend.util.file import MediaFileType
 from backend.util.llm import attachments
+from backend.util.llm.attachments import user_message
+from backend.util.prompt import remember_pdf_pages
 
 
 def png_data_uri(size: tuple[int, int] = (32, 32)) -> str:
@@ -131,6 +133,7 @@ async def test_claude_gets_a_pdf_as_a_document():
     with (
         patch.object(attachments, "store_media_file", stored_as_is()),
         patch("anthropic.AsyncAnthropic", return_value=anthropic_client(captured)),
+        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
     ):
         await run_text_block(llm.LLMModel.CLAUDE_4_6_SONNET, [PDF_URI], "anthropic")
 
@@ -215,6 +218,7 @@ async def test_a_model_that_reads_no_files_fails_before_any_call():
 async def test_a_pdf_for_an_images_only_model_fails_before_any_call():
     with (
         patch.object(attachments, "store_media_file", stored_as_is()),
+        patch.object(attachments, "render_in_child", AsyncMock(return_value=b"1")),
         patch("openai.AsyncOpenAI") as sdk,
     ):
         with pytest.raises(ValueError, match="can't read PDF files"):
@@ -355,3 +359,39 @@ async def test_empty_file_entries_are_ignored():
 
     store.assert_not_awaited()
     assert captured["messages"] == [{"role": "user", "content": "What is it?"}]
+
+
+async def test_a_large_pdf_leaves_the_system_prompt_whole():
+    """A 40-page PDF on Claude Sonnet 4.6 (about 120,000 estimated tokens,
+    more than half the window) doesn't make compaction cut the system
+    prompt, which still fits beside it."""
+    pdf = "JVBERi0xLjQK" + "A" * 400
+    remember_pdf_pages(pdf, 40)
+    system = "Answer in the house style. " * 250
+    captured: dict = {}
+
+    with patch("anthropic.AsyncAnthropic", return_value=anthropic_client(captured)):
+        await llm.llm_call(
+            credentials=credentials("anthropic"),
+            llm_model=llm.LLMModel.CLAUDE_4_6_SONNET,
+            prompt=[
+                {"role": "system", "content": system},
+                user_message(
+                    "anthropic",
+                    "Summarise it.",
+                    [
+                        attachments.LLMAttachment(
+                            kind="pdf",
+                            mime_type="application/pdf",
+                            data_base64=pdf,
+                            filename="report.pdf",
+                        )
+                    ],
+                ),
+            ],
+            max_tokens=100,
+            on_abandoned=None,
+        )
+
+    assert captured["system"][0]["text"] == system
+    assert captured["messages"][0]["content"][0]["source"]["data"] == pdf
