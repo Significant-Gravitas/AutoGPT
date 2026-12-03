@@ -124,9 +124,10 @@ const nextConfig = {
   },
   images: {
     // Only public/ images go through the optimizer (Next adds static imports).
-    // Listed by directory so a new route or rewrite stays out by default.
+    // Root files by image extension, the rest by directory, so a new route or
+    // rewrite stays out by default.
     localPatterns: [
-      { pathname: "/*" },
+      { pathname: "/*.{avif,gif,ico,jpeg,jpg,png,svg,webp}" },
       { pathname: "/autogpt-characters/**" },
       { pathname: "/experts/**" },
       { pathname: "/images/**" },

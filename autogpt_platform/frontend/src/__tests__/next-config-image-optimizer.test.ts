@@ -25,6 +25,7 @@ describe("next.config.mjs image optimizer", () => {
     "/api/proxy/api/store/media/user-123/images/thumbnail.png",
     "/api/proxy/api/workspace/files/file-123/download",
     "/images/../api/store/media/user-123/images/thumbnail.png",
+    "/profile",
   ])("does not optimize %s", async (path) => {
     const { images } = await loadConfig();
 
@@ -33,6 +34,8 @@ describe("next.config.mjs image optimizer", () => {
 
   it.each([
     "/placeholder.png",
+    "/favicon.ico",
+    "/google-logo.svg",
     "/autogpt-characters/v1.1/otto/neutral/128.webp",
     "/experts/covers/otto-cover-3.png",
     "/images/tour-og.png",
