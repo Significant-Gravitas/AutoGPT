@@ -19,7 +19,7 @@ export function redactURL(url: string): string {
 
 /** Mask the credentials in every URL inside a span description or message. */
 export function redactURLsInText(text: string): string {
-  return redactCredentialPaths(text.replace(QUERY_IN_TEXT, redactQuery));
+  return redactCredentialPaths(text.replace(QUERY_IN_TEXT, redactQueryInText));
 }
 
 /**
@@ -149,8 +149,21 @@ const QUERY_ATTRIBUTES = new Set([
 ]);
 const HEADER_ATTRIBUTE_PREFIX = "http.request.header.";
 const ROUTER_STATE_HEADER = /next[-_]router[-_]state[-_]tree$/i;
-const QUERY_IN_TEXT = /[?#](?:[^\s"'<>)]|["'](?=[\w&=]))+/g;
+const QUERY_IN_TEXT = /[?#](?:[^\s"'<>]|["'](?=[\w&=]))+/g;
 const QUERY_VALUE = /=[^&]*/g;
+
+function redactQueryInText(query: string) {
+  const trailing = query.match(/\)+$/)?.[0].length ?? 0;
+  if (trailing === 0) return redactQuery(query);
+
+  let balance = 0;
+  for (const match of query.matchAll(/[()]/g)) {
+    balance += match[0] === "(" ? 1 : -1;
+  }
+  const closingProseParens = Math.min(trailing, Math.max(0, -balance));
+  const end = query.length - closingProseParens;
+  return redactQuery(query.slice(0, end)) + query.slice(end);
+}
 
 function redactQuery(query: string) {
   return query.replace(QUERY_VALUE, `=${REDACTED}`);
