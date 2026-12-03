@@ -1058,7 +1058,7 @@ class TestSmallCallReasoning:
         )
 
     @pytest.mark.parametrize("effort", ["low", "none"])
-    def test_the_floor_applies_only_to_a_model_that_still_reasons(self, effort):
+    def test_the_floor_applies_only_to_a_model_that_still_reasons(self, effort: str):
         with patch.dict(
             "backend.util.llm.providers._OPENROUTER_LEAST_REASONING_EFFORT",
             {"vendor/new-reasoner": effort},
