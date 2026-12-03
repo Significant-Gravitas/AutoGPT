@@ -1899,6 +1899,9 @@ async def move_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
+    _check_folder_write(
+        library_model.FolderMoveRequest, target_parent_id=target_parent_id
+    )
     logger.debug(f"Moving folder #{folder_id} to parent #{target_parent_id}")
 
     # Authorization: update uses where={"id": ...} without userId,

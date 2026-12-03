@@ -11,14 +11,33 @@ from backend.api.features.library import db as library_db
 from backend.api.features.library.exceptions import FolderValidationError
 from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
+_TOO_LONG_NAME = "n" * (MAX_NAME_LENGTH + 1)
+_TOO_LONG_ID = "p" * (MAX_ID_LENGTH + 1)
+
 REFUSED = {
-    "create: name too long": ("create", "name", "n" * (MAX_NAME_LENGTH + 1)),
-    "create: icon too long": ("create", "icon", "i" * (MAX_NAME_LENGTH + 1)),
+    "create: name too long": ("create", "name", _TOO_LONG_NAME),
+    "create: icon too long": ("create", "icon", _TOO_LONG_NAME),
     "create: color not #RRGGBB": ("create", "color", "red"),
-    "create: parent_id too long": ("create", "parent_id", "p" * (MAX_ID_LENGTH + 1)),
-    "update: name too long": ("update", "name", "n" * (MAX_NAME_LENGTH + 1)),
-    "update: icon too long": ("update", "icon", "i" * (MAX_NAME_LENGTH + 1)),
+    "create: parent_id too long": ("create", "parent_id", _TOO_LONG_ID),
+    "update: name too long": ("update", "name", _TOO_LONG_NAME),
+    "update: icon too long": ("update", "icon", _TOO_LONG_NAME),
     "update: color not #RRGGBB": ("update", "color", "red"),
+    "move: target_parent_id too long": ("move", "target_parent_id", _TOO_LONG_ID),
+}
+
+AT_BOUNDS = {
+    "create": {
+        "name": "n" * MAX_NAME_LENGTH,
+        "icon": "i" * MAX_NAME_LENGTH,
+        "color": "#A1b2C3",
+        "parent_id": "p" * MAX_ID_LENGTH,
+    },
+    "update": {
+        "name": "n" * MAX_NAME_LENGTH,
+        "icon": "i" * MAX_NAME_LENGTH,
+        "color": "#A1b2C3",
+    },
+    "move": {"target_parent_id": "p" * MAX_ID_LENGTH},
 }
 
 
@@ -27,43 +46,44 @@ class _Reached(Exception):
 
 
 @pytest.mark.parametrize("writer, field, value", REFUSED.values(), ids=REFUSED.keys())
-async def test_text_the_request_model_refuses_is_refused_before_any_query(
+async def test_a_value_the_request_model_refuses_is_refused_before_any_query(
     writer: str, field: str, value: str
 ):
     queried = AssertionError("queried")
     with _queries(write=queried, ownership=queried):
         with pytest.raises(FolderValidationError, match=field) as refused:
-            await _write(writer, **{"name": "Folder", field: value})
+            await _write(writer, **{field: value})
 
     assert value not in str(refused.value)
 
 
-@pytest.mark.parametrize("writer", ["create", "update"])
-async def test_text_at_the_bounds_is_written(writer: str):
-    at_bounds = {
-        "name": "n" * MAX_NAME_LENGTH,
-        "icon": "i" * MAX_NAME_LENGTH,
-        "color": "#A1b2C3",
-    }
-    if writer == "create":
-        at_bounds["parent_id"] = "p" * MAX_ID_LENGTH
-
+@pytest.mark.parametrize("writer", AT_BOUNDS.keys())
+async def test_values_at_the_bounds_are_written(writer: str):
     with _queries(write=_Reached()), pytest.raises(_Reached):
-        await _write(writer, **at_bounds)
+        await _write(writer, **AT_BOUNDS[writer])
 
 
 async def _write(writer: str, **supplied: str):
+    """Call *writer* with *supplied*, plus whatever else it requires."""
     if writer == "create":
-        return await library_db.create_folder(user_id="user-1", **supplied)
+        return await library_db.create_folder(
+            user_id="user-1", **{"name": "Folder", **supplied}
+        )
+    if writer == "move":
+        return await library_db.move_folder(
+            folder_id="f-1", user_id="user-1", **supplied
+        )
     return await library_db.update_folder(folder_id="f-1", user_id="user-1", **supplied)
 
 
 @contextmanager
 def _queries(write: Exception, ownership: Exception | None = None):
     """The folder write raises *write*; a folder read raises *ownership*, or
-    answers as if the folder were the user's."""
+    answers as if the folder were the user's and had no subfolders."""
     client = MagicMock(
-        create=AsyncMock(side_effect=write), update=AsyncMock(side_effect=write)
+        create=AsyncMock(side_effect=write),
+        update=AsyncMock(side_effect=write),
+        find_many=AsyncMock(return_value=[]),
     )
     with (
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
