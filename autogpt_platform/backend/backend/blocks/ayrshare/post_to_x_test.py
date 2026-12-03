@@ -50,7 +50,11 @@ def test_running_or_saving_a_workflow_with_it_names_the_replacement(
 
 
 def test_otto_search_does_not_offer_it() -> None:
-    assert X_BLOCK_ID not in {entry.id for entry in block_entries()}
+    # The same catalogue with switched-off blocks kept, so the check can fail.
+    assert f"block:{X_BLOCK_ID}" in {
+        entry.id for entry in block_entries(include_disabled=True)
+    }
+    assert f"block:{X_BLOCK_ID}" not in {entry.id for entry in block_entries()}
 
 
 @pytest.mark.asyncio
