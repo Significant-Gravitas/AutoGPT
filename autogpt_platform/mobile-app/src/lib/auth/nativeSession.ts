@@ -54,6 +54,11 @@ export function hasSession() {
   return current !== null;
 }
 
+/** The signed-in user's id, read when called, for code outside React. */
+export function currentUserID() {
+  return current?.user.id ?? null;
+}
+
 /** The signed credential, which names the session: a new sign-in gets a new one. */
 export function sessionToken() {
   return current?.token ?? null;

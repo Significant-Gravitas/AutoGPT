@@ -1,4 +1,6 @@
 import "@/polyfills";
+// Sets the handler that decides what shows while the app is open.
+import "@/features/push/pushSetup";
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
