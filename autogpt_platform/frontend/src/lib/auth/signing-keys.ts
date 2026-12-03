@@ -1,0 +1,112 @@
+import type { GenericEndpointContext } from "@better-auth/core";
+import { runWithAdapter } from "@better-auth/core/context";
+import * as Sentry from "@sentry/nextjs";
+import { createJwk, type Jwk, type JwtOptions } from "better-auth/plugins/jwt";
+import { withSigningKeyLock } from "./signing-key-lock";
+import {
+  forBetterAuth,
+  needsNewKey,
+  retirements,
+  rotationDue,
+  SIGNING_ALG,
+  withAlgorithm,
+} from "./signing-key-plan";
+
+// RSA-3072 meets CNSA 1.0, the interim suite NSA's December 2026 advisory
+// points to until ML-DSA, which Better Auth and PyJWT don't support yet. The
+// advisory asks to move off 256-bit elliptic curves such as P-256.
+const MODULUS_LENGTH = 3072;
+
+// Tokens last an hour (auth.ts). A key that has stopped signing stays
+// published this long, so every token it signed verifies until it expires.
+const RETIRED_KEY_GRACE_SECONDS = 24 * 60 * 60;
+
+// No key signs for more than 90 days; the next one is published a day ahead.
+const ROTATION_INTERVAL_SECONDS = 90 * 24 * 60 * 60;
+
+// After a failed rotation, keep signing with the keys there are and try again
+// this much later rather than on every request.
+const RETRY_DELAY_MS = 60 * 1000;
+
+/**
+ * The jwt plugin's key options, shared by auth.ts and mintServiceToken so user
+ * and service tokens always sign with the same key.
+ */
+export const SIGNING_KEY_OPTIONS = {
+  jwks: {
+    keyPairConfig: { alg: SIGNING_ALG, modulusLength: MODULUS_LENGTH },
+    rotationInterval: ROTATION_INTERVAL_SECONDS,
+    gracePeriod: RETIRED_KEY_GRACE_SECONDS,
+  },
+  adapter: { getJwks: readSigningKeys },
+} satisfies JwtOptions;
+
+let rotation: Promise<Jwk[] | null> | null = null;
+let retryAfter = 0;
+
+/**
+ * Better Auth reads every signing key through this, for signing and for the
+ * published key set alike. It makes and retires keys first when they are due,
+ * so the switch to a new algorithm, and each later rotation, happen on their
+ * own.
+ */
+export async function readSigningKeys(
+  ctx: GenericEndpointContext,
+): Promise<Jwk[]> {
+  const keys = await loadKeys(ctx);
+  if (!rotationDue(keys, new Date())) return forBetterAuth(keys, new Date());
+  const rotated = await rotateOnce(ctx);
+  return forBetterAuth(rotated ?? keys, new Date());
+}
+
+function rotateOnce(ctx: GenericEndpointContext) {
+  if (Date.now() < retryAfter) return Promise.resolve(null);
+  rotation ??= rotate(ctx)
+    .catch((error: unknown) => {
+      retryAfter = Date.now() + RETRY_DELAY_MS;
+      Sentry.captureException(error, {
+        tags: { context: "auth-signing-key-rotation" },
+      });
+      return null;
+    })
+    .finally(() => {
+      rotation = null;
+    });
+  return rotation;
+}
+
+// Outside any transaction the request is in, so a rollback there can't undo
+// a key that other processes may already be publishing.
+function rotate(ctx: GenericEndpointContext) {
+  return withSigningKeyLock(async () => {
+    const keys: Jwk[] = await runWithAdapter(ctx.context.adapter, () =>
+      replaceKeys(ctx),
+    );
+    return keys;
+  });
+}
+
+async function replaceKeys(ctx: GenericEndpointContext) {
+  let keys = await loadKeys(ctx);
+  if (needsNewKey(keys, new Date())) {
+    await createJwk(ctx, SIGNING_KEY_OPTIONS);
+    keys = await loadKeys(ctx);
+  }
+  for (const { key, expiresAt } of retirements(keys, new Date())) {
+    await ctx.context.adapter.update({
+      model: "jwks",
+      where: [{ field: "id", value: key.id }],
+      update: {
+        expiresAt,
+        ...(key.alg ? { alg: key.alg } : {}),
+        ...(key.crv ? { crv: key.crv } : {}),
+      },
+    });
+  }
+  return loadKeys(ctx);
+}
+
+async function loadKeys(ctx: GenericEndpointContext) {
+  const rows = await ctx.context.adapter.findMany<Jwk>({ model: "jwks" });
+  return rows.map(withAlgorithm);
+}
