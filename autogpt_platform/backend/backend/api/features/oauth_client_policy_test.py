@@ -4,7 +4,8 @@ look like the Latin letters they stand for, so a mistake in it can't be seen."""
 import pytest
 from pydantic import ValidationError
 
-from backend.api.features.oauth_client_policy import _LOOKALIKES
+from backend.api.features import oauth_client_policy
+from backend.api.features.oauth_client_policy import _LOOKALIKES, redirect_host_blocked
 from backend.util.settings import Config
 
 
@@ -22,6 +23,22 @@ def test_a_blocklist_entry_that_could_never_match_is_refused_at_startup(entry: s
     """A URL or a port never equals a host, so the block would do nothing."""
     with pytest.raises(ValidationError):
         Config(oauth_blocked_client_hosts=[entry])
+
+
+def test_an_address_in_the_blocklist_is_kept_as_a_browser_writes_it(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A redirect's host is an address only in that form, so an entry
+    written another way must be stored in it to match."""
+    entries = Config(
+        oauth_blocked_client_hosts=["2001:0DB8:0:0:0:0:0:1"]
+    ).oauth_blocked_client_hosts
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config, "oauth_blocked_client_hosts", entries
+    )
+
+    assert entries == ["2001:db8::1"]
+    assert redirect_host_blocked("https://[2001:db8::1]/callback")
 
 
 def test_hosts_link_schemes_and_addresses_are_blocklist_entries():
