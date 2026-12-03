@@ -167,6 +167,7 @@ async def test_a_code_exchange_the_revoke_overtakes_gets_no_tokens(
     )
 
     assert response.status_code == 400
+    assert response.json()["error"] == "invalid_grant"
     live = {"userId": world.user_id, "revokedAt": None}
     assert await OAuthAccessToken.prisma().count(where=live) == 0
     assert await OAuthRefreshToken.prisma().count(where=live) == 0
