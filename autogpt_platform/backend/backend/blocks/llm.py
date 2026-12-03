@@ -731,16 +731,23 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         if input_data.prompt:
             prompt.append({"role": "user", "content": input_data.prompt})
 
-        def validate_response(parsed: object) -> str | None:
-            try:
-                if not isinstance(parsed, dict):
-                    return f"Expected a dictionary, but got {type(parsed)}"
-                miss_keys = set(input_data.expected_format.keys()) - set(parsed.keys())
-                if miss_keys:
-                    return f"Missing keys: {miss_keys}"
-                return None
-            except JSONDecodeError as e:
-                return f"JSON decode error: {e}"
+        def validate_response(items: list[Any]) -> str | None:
+            # One line per distinct failure, however many items share it.
+            failures = [
+                f"Expected a dictionary, but got {item_type}"
+                for item_type in dict.fromkeys(
+                    type(item) for item in items if not isinstance(item, dict)
+                )
+            ]
+            missing_keys = {
+                key
+                for item in items
+                if isinstance(item, dict)
+                for key in input_data.expected_format.keys() - item.keys()
+            }
+            if missing_keys:
+                failures.append(f"Missing keys: {missing_keys}")
+            return "\n".join(failures) or None
 
         error_feedback_message = ""
         refusal: PromptRefusedError | RequestTooLargeError | None = None
@@ -828,19 +835,10 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                             )
                             continue
 
-                    # Every item is held to the same format, so the first invalid
-                    # one is all the model needs to correct the rest.
-                    validation_error = next(
-                        (
-                            item_error
-                            for response_item in (
-                                response_obj
-                                if isinstance(response_obj, list)
-                                else [response_obj]
-                            )
-                            if (item_error := validate_response(response_item))
-                        ),
-                        None,
+                    validation_error = validate_response(
+                        response_obj
+                        if isinstance(response_obj, list)
+                        else [response_obj]
                     )
 
                     if not validation_error:

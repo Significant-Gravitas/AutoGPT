@@ -1362,13 +1362,17 @@ async def test_a_refused_prompt_fails_the_block_with_a_plain_error():
     assert provider.await_count == 1
 
 
-async def test_an_invalid_list_response_is_reported_once_not_per_item():
-    """The re-prompt names the first invalid item's missing keys, not every item's."""
+async def test_an_invalid_list_response_lists_each_distinct_failure_once():
+    """The re-prompt names every key some item lacks, and each non-object type, once."""
     expected_format = {f"key{n}": "" for n in range(50)}
+    items: list[Any] = [
+        {key: "value" for key in expected_format if key != f"key{n % 50}"}
+        for n in range(200)
+    ]
     answer = llm.LLMResponse(
         raw_response="",
         prompt=[],
-        response=json.dumps([dict.fromkeys(expected_format, "value")] + [{}] * 200),
+        response=json.dumps(items + ["text"] * 100 + [1] * 100),
         tool_calls=None,
         prompt_tokens=0,
         completion_tokens=0,
@@ -1395,6 +1399,8 @@ async def test_an_invalid_list_response_is_reported_once_not_per_item():
     feedback = str(caught.value)
     assert feedback.count("Missing keys: ") == 1
     assert all(f"'{key}'" in feedback for key in expected_format)
+    assert feedback.count("Expected a dictionary") == 2
+    assert "<class 'str'>" in feedback and "<class 'int'>" in feedback
 
 
 class TestLLMModelMissing:
