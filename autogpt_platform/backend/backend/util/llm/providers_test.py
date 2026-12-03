@@ -1014,8 +1014,10 @@ class TestSmallCallWireRequest:
 
 
 class TestSmallCallReasoning:
-    """Claude 5 thinks adaptively on OpenRouter and the thinking counts against
-    ``max_tokens``, so a small call asks for none; bigger calls keep theirs."""
+    """A model's reasoning on OpenRouter counts against ``max_tokens``, so a
+    small call on a model that reasons by default asks for its least: none on
+    Claude 5, the least effort plus a raised cap on a model in the table.
+    Bigger calls and other models keep theirs."""
 
     @pytest.mark.parametrize(
         ("model", "max_tokens", "off"),
@@ -1032,7 +1034,38 @@ class TestSmallCallReasoning:
         self, model: str, max_tokens: int, off: bool
     ):
         expected = {"reasoning": {"enabled": False}} if off else {}
-        assert small_call_reasoning(model, max_tokens) == expected
+        assert small_call_reasoning(model, max_tokens) == (expected, max_tokens)
+
+    @pytest.mark.parametrize(
+        ("max_tokens", "expected"),
+        [
+            # AI Condition's call: low effort, and room for the reasoning.
+            (16, ({"reasoning": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR)),
+            (
+                NO_REASONING_MAX_TOKENS,
+                ({"reasoning": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            ),
+            # A normal-size call keeps the model's own reasoning and its cap.
+            (NO_REASONING_MAX_TOKENS + 1, ({}, NO_REASONING_MAX_TOKENS + 1)),
+            (8192, ({}, 8192)),
+        ],
+    )
+    def test_a_small_mistral_large_4_call_reasons_at_low_effort(
+        self, max_tokens: int, expected: tuple
+    ):
+        assert small_call_reasoning("mistralai/mistral-large-4-0", max_tokens) == (
+            expected
+        )
+
+    @pytest.mark.parametrize("effort", ["low", "none"])
+    def test_the_floor_applies_only_to_a_model_that_still_reasons(self, effort):
+        with patch.dict(
+            "backend.util.llm.providers._OPENROUTER_LEAST_REASONING_EFFORT",
+            {"vendor/new-reasoner": effort},
+        ):
+            body, cap = small_call_reasoning("vendor/new-reasoner", 16)
+        assert body == {"reasoning": {"effort": effort}}
+        assert cap == (16 if effort == "none" else SMALL_CALL_REASONING_FLOOR)
 
     @pytest.mark.asyncio
     async def test_call_provider_sends_it_on_openrouter(self):
@@ -1067,6 +1100,49 @@ class TestSmallCallReasoning:
             "usage": {"include": True},
             "reasoning": {"enabled": False},
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("max_tokens", "extra", "sent_cap"),
+        [
+            (16, {"reasoning": {"effort": "low"}}, SMALL_CALL_REASONING_FLOOR),
+            (4096, {}, 4096),
+        ],
+    )
+    async def test_call_provider_sends_mistral_large_4_its_effort_and_cap(
+        self, max_tokens: int, extra: dict, sent_cap: int
+    ):
+        async_create = AsyncMock(
+            return_value=_fake_openai_chat_response("true", prompt=1, completion=81)
+        )
+        with (
+            patch(
+                "backend.util.llm.providers.openai.AsyncOpenAI",
+                return_value=_compat_client(async_create),
+            ),
+            patch(
+                "backend.util.llm.providers.extract_openai_reasoning", return_value=None
+            ),
+            patch(
+                "backend.util.llm.providers.extract_openai_tool_calls",
+                return_value=None,
+            ),
+            patch(
+                "backend.util.llm.providers.extract_openrouter_cost", return_value=None
+            ),
+        ):
+            result = await call_provider(
+                provider="open_router",
+                model="mistralai/mistral-large-4-0",
+                api_key="sk-or-test",
+                messages=[_msg("user", "true or false?")],
+                max_tokens=max_tokens,
+            )
+
+        sent = async_create.call_args.kwargs
+        assert sent["extra_body"] == {"usage": {"include": True}, **extra}
+        assert sent["max_tokens"] == sent_cap
+        assert result.content == "true"
 
     @pytest.mark.asyncio
     async def test_an_answer_cut_off_at_the_cap_reports_max_tokens(self):
@@ -1133,6 +1209,22 @@ class TestSmallCallReasoning:
         )
 
         assert async_create.call_args.kwargs["extra_body"] == expected
+
+    @pytest.mark.asyncio
+    async def test_the_sync_helper_raises_mistral_large_4s_small_cap(self):
+        async_create = AsyncMock(
+            return_value=_fake_openai_chat_response("ok", prompt=1, completion=1)
+        )
+        await call_provider_openai_compat_sync(
+            model="mistralai/mistral-large-4-0",
+            messages=[_msg("user", "hi")],
+            max_tokens=20,
+            client=_compat_client(async_create, "https://openrouter.ai/api/v1"),
+        )
+
+        sent = async_create.call_args.kwargs
+        assert sent["extra_body"] == {"reasoning": {"effort": "low"}}
+        assert sent["max_tokens"] == SMALL_CALL_REASONING_FLOOR
 
 
 class TestLlamaAPI:

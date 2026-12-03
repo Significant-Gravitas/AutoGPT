@@ -1309,3 +1309,5 @@ def test_mistral_large_4_bills_at_authored_rates():
     )
     assert large_entry.price_tier == 2
     assert large_entry.context_window == 524288
+    # It reasons by default on OpenRouter.
+    assert large_entry.supports_reasoning is True
