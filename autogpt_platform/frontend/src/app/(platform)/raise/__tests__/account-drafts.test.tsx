@@ -34,12 +34,12 @@ const UNFINISHED: RaiseDraft = {
   about: PRIVATE_ABOUT,
 };
 
-function renderRaise() {
-  return render(
+function raisePage() {
+  return (
     <>
       <RaisePage />
       <Toaster />
-    </>,
+    </>
   );
 }
 
@@ -55,7 +55,7 @@ afterEach(() => {
 test("restores an unfinished expert for the account that started it", async () => {
   saveDraft("user-1", UNFINISHED);
 
-  renderRaise();
+  render(raisePage());
 
   expect(
     (await screen.findAllByText(PRIVATE_ABOUT, {}, { timeout: 5000 })).length,
@@ -64,9 +64,11 @@ test("restores an unfinished expert for the account that started it", async () =
 
 test("does not show another account's unfinished expert to the next account signing in on this tab", async () => {
   saveDraft("user-1", UNFINISHED);
+  const { rerender } = render(raisePage());
+  expect(await screen.findAllByText(PRIVATE_ABOUT)).not.toHaveLength(0);
   auth.userId = "user-2";
 
-  renderRaise();
+  rerender(raisePage());
 
   expect(
     await screen.findByRole(
@@ -86,7 +88,7 @@ test("does not restore an unfinished expert saved without an owner", async () =>
     JSON.stringify(UNFINISHED),
   );
 
-  renderRaise();
+  render(raisePage());
 
   expect(
     await screen.findByRole(
