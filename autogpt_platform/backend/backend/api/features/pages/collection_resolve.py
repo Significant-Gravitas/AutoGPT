@@ -2,7 +2,7 @@
 
 import asyncio
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from backend.copilot.tools.render_ui_models import (
@@ -12,6 +12,7 @@ from backend.copilot.tools.render_ui_models import (
     StatsBlock,
 )
 from backend.data.collections.model import (
+    MAX_CONDITIONS,
     Aggregate,
     CollectionField,
     CollectionRowRecord,
@@ -32,6 +33,7 @@ from .collection_design import (
 )
 from .resolved import (
     BoardColumn,
+    Drill,
     PageButton,
     PageCollectionActivity,
     PageCollectionBoard,
@@ -167,6 +169,7 @@ async def _numbers(
         kind="collection_numbers",
         **base,
         block=StatsBlock(type="stats", items=items),
+        drills=[_drill(n.filter) for n in section.numbers],
     )
 
 
@@ -205,6 +208,7 @@ async def _board(
             option=option,
             rows=[_only(row, names) for row in page.rows],
             total=page.total,
+            drill=_drill([*section.filter, _in_column(group, option)]),
         )
         for option, page in zip(options, pages)
         if option is not None or page.total
@@ -278,8 +282,12 @@ async def _chart(
         conditions=section.filter,
         today=today,
     )
-    block = None
+    block, drills = None, []
     if groups:
+        drills = [
+            _drill([*section.filter, *_in_group(group, g.label, section.bucket)])
+            for g in groups
+        ]
         name = "Rows" if section.value == "count" or measured is None else measured.name
         block = ChartBlock(
             type="chart",
@@ -290,7 +298,11 @@ async def _chart(
             unit=measured.unit if measured and section.value != "count" else None,
         )
     return PageCollectionChart(
-        kind="collection_chart", **base, title=section.title, block=block
+        kind="collection_chart",
+        **base,
+        title=section.title,
+        block=block,
+        drills=drills,
     )
 
 
@@ -310,6 +322,27 @@ def _buttons(buttons: list[RowButton], sources: PageSources) -> list[PageButton]
             )
         )
     return resolved
+
+
+def _drill(conditions: list[Condition]) -> Drill:
+    return list(conditions) if len(conditions) <= MAX_CONDITIONS else None
+
+
+def _in_group(
+    group: CollectionField, label: str | None, bucket: str
+) -> list[Condition]:
+    """The rows one bar counted: a select's option, or a date's day, week or month."""
+    if label is None or group.type is not FieldType.DATE or bucket == "day":
+        return [_in_column(group, label)]
+    start = date.fromisoformat(label if bucket == "week" else f"{label}-01")
+    if bucket == "week":
+        end = start + timedelta(days=7)
+    else:
+        end = (start + timedelta(days=31)).replace(day=1)
+    return [
+        Condition(field=group.name, op="gte", value=start.isoformat()),
+        Condition(field=group.name, op="lt", value=end.isoformat()),
+    ]
 
 
 def _in_column(group: CollectionField, option: str | None) -> Condition:
