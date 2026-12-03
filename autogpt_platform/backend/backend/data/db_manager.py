@@ -90,6 +90,7 @@ from backend.data.account_erasure.sweep import start_account_erasure_sweep
 from backend.data.activity_event import create_activity_event
 from backend.data.alerts import (
     count_alerts_sent_since,
+    get_alert_condition,
     get_briefing_alert_conditions,
     get_pending_alert_conditions,
     get_users_with_matured_alerts,
@@ -571,6 +572,7 @@ class DatabaseManager(AppService):
     delete_content_embedding = _(delete_content_embedding)
 
     # ============ Alerts ============ #
+    get_alert_condition = _(get_alert_condition)
     raise_alert_condition = _(raise_alert_condition)
     resolve_alert_condition = _(resolve_alert_condition)
     # The notification service drives the Alert and Briefing passes from here;
@@ -998,6 +1000,7 @@ class DatabaseManagerClient(AppServiceClient):
     get_user_email_by_id = _(d.get_user_email_by_id)
 
     # Alerts
+    get_alert_condition = _(d.get_alert_condition)
     raise_alert_condition = _(d.raise_alert_condition)
     resolve_alert_condition = _(d.resolve_alert_condition)
     count_scheduled_agents = _(d.count_scheduled_agents)
@@ -1121,6 +1124,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_notification_preference = d.get_user_notification_preference
 
     # ============ Alerts ============ #
+    get_alert_condition = d.get_alert_condition
     raise_alert_condition = d.raise_alert_condition
     resolve_alert_condition = d.resolve_alert_condition
     count_scheduled_agents = d.count_scheduled_agents

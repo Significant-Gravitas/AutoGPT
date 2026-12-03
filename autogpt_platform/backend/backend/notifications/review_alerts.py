@@ -8,6 +8,7 @@ approving the last item resolves the condition instead of leaving a stale alert
 behind.
 """
 
+import asyncio
 import logging
 from urllib.parse import quote
 
@@ -17,11 +18,16 @@ from prisma.types import PendingHumanReviewWhereInput
 
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.data import alerts as alerts_db
+from backend.data.alerts import LIVE_STATUSES
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.push.triggers import push_review_waiting
 from backend.util.logging import TruncatedLogger
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
+
+# Strong refs for in-flight phone pushes; asyncio only keeps weak ones.
+_push_tasks: set[asyncio.Task] = set()
 
 
 async def sync_awaiting_review(
@@ -77,12 +83,25 @@ async def sync_awaiting_review(
             count=len(waiting),
             since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
         )
+        # Read before raising, which overwrites the stored count. A resolved
+        # condition counts from 0, so raising it again rings the phone again.
+        existing = await alerts_db.get_alert_condition(user_id, cause_key)
+        previous_count = (
+            existing.data.get("count", 0)
+            if existing and existing.status in LIVE_STATUSES
+            else 0
+        )
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
             cause_key=cause_key,
             data=cause.model_dump(mode="json"),
         )
+        task = asyncio.create_task(
+            push_review_waiting(user_id, cause_key, cause, previous_count)
+        )
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
     except Exception:
         logger.warning(
             f"Could not sync the awaiting-review alert for user {user_id} {scope}",

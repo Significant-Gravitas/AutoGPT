@@ -1,0 +1,350 @@
+import asyncio
+from datetime import datetime, timezone
+from typing import Literal
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from prisma.enums import AlertCause, AlertConditionStatus
+
+from backend.api.features.experts.models import ExpertIdentity
+from backend.api.model import CopilotCompletionPayload, NotificationPayload
+from backend.copilot.db import PaginatedMessages
+from backend.copilot.model import ChatMessage, ChatSessionInfo, PendingQuestion
+from backend.data import notification_bus
+from backend.data.alerts import AlertConditionDTO
+from backend.data.notification_bus import (
+    AsyncRedisNotificationEventBus,
+    NotificationEvent,
+)
+from backend.notifications import review_alerts
+from backend.notifications.push import triggers
+from backend.notifications.review_alerts import sync_awaiting_review
+
+USER = "user-1"
+SESSION = "session-1"
+EXPERT = "expert-1"
+NOW = datetime(2026, 12, 3, 9, 30, tzinfo=timezone.utc)
+
+
+async def _settle() -> None:
+    """Let the fire-and-forget push tasks run to the end."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+@pytest.fixture
+def sent(mocker):
+    messages: list = []
+
+    async def _send(user_id, message):
+        messages.append((user_id, message))
+        return 1
+
+    mocker.patch.object(triggers, "send_to_user", side_effect=_send)
+    return messages
+
+
+@pytest.fixture
+def web_push(mocker):
+    mocker.patch.object(AsyncRedisNotificationEventBus, "publish_event", AsyncMock())
+    return mocker.patch.object(notification_bus, "send_push_for_user", AsyncMock())
+
+
+# ---------- waiting approvals ---------- #
+
+
+def _condition(count: int, status: AlertConditionStatus) -> AlertConditionDTO:
+    return AlertConditionDTO(
+        id="c1",
+        user_id=USER,
+        cause=AlertCause.AWAITING_REVIEW,
+        cause_key=f"awaiting_review:chat:{SESSION}",
+        data={"count": count},
+        status=status,
+        created_at=NOW,
+        sent_at=None,
+        briefed_at=None,
+    )
+
+
+@pytest.fixture
+def alerts(mocker):
+    db = MagicMock(
+        get_alert_condition=AsyncMock(return_value=None),
+        resolve_alert_condition=AsyncMock(),
+        raise_alert_condition=AsyncMock(),
+    )
+    mocker.patch.object(review_alerts, "alerts_db", db)
+    return db
+
+
+def _seed_waiting(mocker, count: int) -> None:
+    rows = [MagicMock(createdAt=NOW) for _ in range(count)]
+    mocker.patch.object(
+        review_alerts.PendingHumanReview,
+        "prisma",
+        return_value=MagicMock(find_many=AsyncMock(return_value=rows)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_approval_reaches_the_phone_once(mocker, alerts, sent):
+    """The end-to-end case: a signed-in device, one new approval, one message."""
+    _seed_waiting(mocker, 1)
+
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    ((user_id, message),) = sent
+    assert user_id == USER
+    assert message.kind == "approval" and message.category == "needs_you"
+    assert message.title == "Otto is waiting on your review"
+    assert message.href == f"/copilot?sessionId={SESSION}"
+    assert message.collapse_id == f"awaiting_review:chat:{SESSION}"
+    assert message.badge == 1
+
+
+@pytest.mark.asyncio
+async def test_approving_one_of_three_sends_nothing(mocker, alerts, sent):
+    alerts.get_alert_condition.return_value = _condition(
+        3, AlertConditionStatus.PENDING
+    )
+    _seed_waiting(mocker, 2)
+
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    assert sent == []
+    alerts.raise_alert_condition.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_third_review_after_two_sends_one_message_with_badge_3(
+    mocker, alerts, sent
+):
+    alerts.get_alert_condition.return_value = _condition(2, AlertConditionStatus.SENT)
+    _seed_waiting(mocker, 3)
+
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.badge == 3
+
+
+@pytest.mark.asyncio
+async def test_a_resolved_alert_raised_again_counts_from_zero(mocker, alerts, sent):
+    alerts.get_alert_condition.return_value = _condition(
+        3, AlertConditionStatus.RESOLVED
+    )
+    _seed_waiting(mocker, 1)
+
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.badge == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failing_sender_does_not_fail_the_review_sync(mocker, alerts):
+    mocker.patch.object(
+        triggers, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
+    )
+    _seed_waiting(mocker, 1)
+
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    alerts.raise_alert_condition.assert_awaited_once()
+
+
+# ---------- finished chats ---------- #
+
+
+def _chat(
+    *,
+    expert_id: str | None = None,
+    question: str | None = None,
+    messages: list[ChatMessage] | None = None,
+) -> PaginatedMessages:
+    session = ChatSessionInfo(
+        session_id=SESSION,
+        user_id=USER,
+        usage=[],
+        started_at=NOW,
+        updated_at=NOW,
+        expert_id=expert_id,
+    )
+    if question:
+        session.metadata.pending_question = PendingQuestion(text=question, asked_at=NOW)
+    return PaginatedMessages(
+        messages=messages or [],
+        has_more=False,
+        oldest_sequence=0,
+        session=session,
+    )
+
+
+def _identity(name: str, *, archived: bool = False) -> ExpertIdentity:
+    return ExpertIdentity(
+        id=EXPERT, name=name, avatar_url=None, role="Analyst", is_archived=archived
+    )
+
+
+@pytest.fixture
+def chat(mocker):
+    chats = MagicMock(get_chat_messages_paginated=AsyncMock(return_value=None))
+    experts = MagicMock(list_expert_identities=AsyncMock(return_value=[]))
+    mocker.patch.object(triggers, "chat_db", return_value=chats)
+    mocker.patch.object(triggers, "experts_db", return_value=experts)
+    return MagicMock(chats=chats, experts=experts)
+
+
+def _finished(
+    status: Literal["completed", "failed"] = "completed"
+) -> NotificationEvent:
+    return NotificationEvent(
+        user_id=USER,
+        payload=CopilotCompletionPayload(
+            type="copilot_completion",
+            event="session_completed",
+            session_id=SESSION,
+            status=status,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_finished_chat_sends_the_reply_from_its_expert(chat, sent, web_push):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        expert_id=EXPERT,
+        messages=[
+            ChatMessage(role="user", content="How did sales go?", sequence=0),
+            ChatMessage(
+                role="assistant", content="**Up 12%** on last week.", sequence=1
+            ),
+            ChatMessage(role="tool", content="{}", sequence=2),
+            ChatMessage(role="assistant", content="", sequence=3),
+        ],
+    )
+    chat.experts.list_expert_identities.return_value = [_identity("Maya")]
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    ((user_id, message),) = sent
+    assert user_id == USER
+    assert message.kind == "reply" and message.category == "reply"
+    assert message.title == "Maya"
+    assert message.body == "Up 12% on last week."
+    assert message.private_body == "Maya replied"
+    assert message.href == f"/copilot?sessionId={SESSION}"
+    web_push.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_finished_chat_with_an_open_question_sends_the_question(
+    chat, sent, web_push
+):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        question="Which region should I start with?",
+        messages=[ChatMessage(role="assistant", content="Before I go on…", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.title == "Otto"
+    assert message.body == "Which region should I start with?"
+    assert message.private_body == "Otto has a question"
+
+
+@pytest.mark.asyncio
+async def test_an_archived_expert_replies_as_otto(chat, sent, web_push):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        expert_id=EXPERT,
+        messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+    chat.experts.list_expert_identities.return_value = [
+        _identity("Maya", archived=True)
+    ]
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.title == "Otto"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_readable_text_sends_nothing(chat, sent, web_push):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        messages=[
+            ChatMessage(role="assistant", content="An older reply.", sequence=0),
+            ChatMessage(role="user", content="Go on", sequence=1),
+            ChatMessage(role="assistant", content="", sequence=2),
+        ],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_onboarding_events_send_nothing(chat, sent, web_push):
+    event = NotificationEvent(
+        user_id=USER,
+        payload=NotificationPayload(type="onboarding", event="step_completed"),
+    )
+
+    await AsyncRedisNotificationEventBus().publish(event)
+    await _settle()
+
+    assert sent == []
+    chat.chats.get_chat_messages_paginated.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_other_events_send_nothing_to_the_phone(chat, sent, web_push):
+    event = NotificationEvent(
+        user_id=USER, payload=NotificationPayload(type="info", event="hi")
+    )
+
+    await AsyncRedisNotificationEventBus().publish(event)
+    await _settle()
+
+    assert sent == []
+    web_push.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_sender_does_not_fail_the_publish(mocker, chat, web_push):
+    mocker.patch.object(
+        triggers, "send_to_user", AsyncMock(side_effect=RuntimeError("Expo down"))
+    )
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    web_push.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_web_push_does_not_stop_the_phone_push(chat, sent, web_push):
+    web_push.side_effect = RuntimeError("Web Push down")
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished("failed"))
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.body == "Something went wrong. Open the chat to try again."

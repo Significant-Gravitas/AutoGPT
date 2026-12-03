@@ -9,9 +9,12 @@ from backend.notifications import review_alerts
 @pytest.fixture
 def alerts(mocker):
     db = MagicMock(
-        resolve_alert_condition=AsyncMock(), raise_alert_condition=AsyncMock()
+        get_alert_condition=AsyncMock(return_value=None),
+        resolve_alert_condition=AsyncMock(),
+        raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
+    mocker.patch.object(review_alerts, "push_review_waiting", AsyncMock())
     return db
 
 
