@@ -13,6 +13,7 @@ import {
   getRunStatus as readStatusBadge,
   waitForAgentPageLoad,
 } from "../pages/library.page";
+import { clickUntilOpen } from "../utils/waits";
 
 // The marketplace journey's steps: the agent each test builds, and what its
 // creator, the admin and the shopper do with its listing.
@@ -328,15 +329,6 @@ export async function approveInReviewPage(
     row.getByText("Approved", { exact: true }),
     "the review page should show the listing approved",
   ).toBeVisible();
-}
-
-// The page is server-rendered, and a click that lands before it hydrates
-// does nothing, so click again until the dialog shows.
-export async function clickUntilOpen(trigger: Locator, dialog: Locator) {
-  await expect(async () => {
-    if (!(await dialog.isVisible())) await trigger.click({ timeout: 2_000 });
-    await expect(dialog).toBeVisible({ timeout: 2_000 });
-  }).toPass({ timeout: 20_000 });
 }
 
 // The decision goes to the backend through a server action, which reports a
