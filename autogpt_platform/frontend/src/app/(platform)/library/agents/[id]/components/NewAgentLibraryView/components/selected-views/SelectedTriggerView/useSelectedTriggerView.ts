@@ -86,7 +86,8 @@ export function useSelectedTriggerView({
     setCredentials(preset.credentials || {});
   }
 
-  const reseedForm = useSeedPresetForm({
+  const applySaved = useSeedPresetForm({
+    presetID: triggerId,
     preset: query.data,
     schemasLoaded: [!!inputSchema, !!triggerConfigSchema],
     seed: seedForm,
@@ -102,7 +103,7 @@ export function useSelectedTriggerView({
           // The form takes what was stored, once; the refetch below is a
           // re-read of the same preset, so it leaves the form alone.
           const saved = okData(response);
-          if (saved) reseedForm(saved);
+          if (saved) applySaved(saved);
           queryClient.invalidateQueries({
             queryKey: getGetV2GetASpecificPresetQueryKey(triggerId),
           });
