@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
-import { AppState, Linking } from "react-native";
+import { AccessibilityInfo, AppState, Linking } from "react-native";
 
 import NotificationsScreen from "@/app/(app)/notifications";
 import { isPushOff, saveShowPreviews, showPreviews } from "@/features/push/pushState";
@@ -73,7 +73,13 @@ function previewsSwitch() {
 }
 
 beforeEach(() => {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({
+    // No garbage-collection timers, which would hold Jest open after the run.
+    defaultOptions: {
+      queries: { retry: false, gcTime: Infinity },
+      mutations: { gcTime: Infinity },
+    },
+  });
   jest.mocked(getNotificationPreferences).mockResolvedValue(saved);
   jest.mocked(getTimezone).mockResolvedValue({ timezone: "Europe/Madrid" });
   jest.mocked(updateNotificationPreferences).mockImplementation(async (next) => next);
@@ -160,6 +166,7 @@ it("shows the way to system settings when the phone has notifications denied", a
   ).toBeTruthy();
   expect(screen.queryByRole("switch", { name: "Push notifications" })).toBeNull();
   expect(screen.queryByText("Couldn't save. Try again.")).toBeNull();
+  expect(screen.queryByText("Couldn't turn on notifications. Try again.")).toBeNull();
 
   await fireEvent.press(screen.getByRole("button", { name: "Open settings" }));
   expect(openSettings).toHaveBeenCalledTimes(1);
@@ -167,6 +174,27 @@ it("shows the way to system settings when the phone has notifications denied", a
   jest.mocked(pushStatus).mockResolvedValue("on");
   await act(async () => foreground());
   await waitFor(() => expect(pushSwitch()).toBeChecked());
+});
+
+it("says why the switch went back when the phone couldn't be registered", async () => {
+  const announce = jest
+    .spyOn(AccessibilityInfo, "announceForAccessibility")
+    .mockImplementation(() => {});
+  jest.mocked(registerForPush).mockResolvedValue("off");
+  await renderScreen();
+  await screen.findByText("Push");
+
+  await fireEvent.press(pushSwitch());
+
+  expect(await screen.findByText("Couldn't turn on notifications. Try again.")).toBeTruthy();
+  expect(pushSwitch()).not.toBeChecked();
+  expect(announce).toHaveBeenCalledWith("Couldn't turn on notifications. Try again.");
+
+  jest.mocked(registerForPush).mockResolvedValue("on");
+  await fireEvent.press(pushSwitch());
+
+  await waitFor(() => expect(pushSwitch()).toBeChecked());
+  expect(screen.queryByText("Couldn't turn on notifications. Try again.")).toBeNull();
 });
 
 it("shows no Push group on a simulator", async () => {

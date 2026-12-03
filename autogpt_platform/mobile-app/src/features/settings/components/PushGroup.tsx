@@ -14,11 +14,15 @@ export function PushGroup() {
   // Unknown yet, or a simulator: no group that would then vanish.
   if (push.status === null || push.status === "unavailable") return null;
 
+  function handlePushChange(isOn: boolean) {
+    void push.setPushOn(isOn);
+  }
+
   function renderRows() {
     if (push.status === "denied") {
       return [
         <View key="denied" style={styles.row}>
-          <Text style={styles.text}>
+          <Text accessibilityLiveRegion="polite" style={styles.text}>
             {"Notifications are off for AutoGPT in your phone's settings."}
           </Text>
         </View>,
@@ -39,8 +43,15 @@ export function PushGroup() {
         label="Push notifications"
         value={isOn}
         disabled={push.isChanging}
-        onValueChange={push.setPushOn}
+        onValueChange={handlePushChange}
       />,
+      push.turnOnError ? (
+        <View key="error" style={styles.row}>
+          <Text accessibilityLiveRegion="polite" style={styles.error}>
+            {push.turnOnError}
+          </Text>
+        </View>
+      ) : null,
       <SwitchRow
         key="previews"
         label="Show previews"
@@ -69,4 +80,5 @@ const useStyles = createStyles((colors) => ({
   pressed: { backgroundColor: colors.surfacePressed },
   text: { ...type.body, color: colors.text },
   actionText: { ...type.body, color: colors.accentText },
+  error: { ...type.small, color: colors.error },
 }));
