@@ -171,7 +171,7 @@ def remember_pdf_pages(data_base64: str, pages: int) -> None:
     """Have the token estimate count *pages* for the PDF whose base64 is
     *data_base64*, in any of the part shapes that carry it."""
     if len(_KNOWN_PDF_PAGES) >= _MAX_KNOWN_PDFS:
-        _KNOWN_PDF_PAGES.pop(next(iter(_KNOWN_PDF_PAGES)))
+        _KNOWN_PDF_PAGES.pop(next(iter(_KNOWN_PDF_PAGES), 0), None)
     _KNOWN_PDF_PAGES[hash(data_base64)] = pages
 
 

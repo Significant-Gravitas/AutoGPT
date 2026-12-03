@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import unquote, urlparse
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.workspace.preview_render import (
@@ -65,6 +65,7 @@ _IMAGE_FORMATS = {
 logger = logging.getLogger(__name__)
 
 _PDF_MAGIC = b"%PDF-"
+_EXIF_ORIENTATION = 0x0112
 _JPEG_QUALITY = 85
 
 UNSUPPORTED_FILE_MESSAGE = (
@@ -294,13 +295,20 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
             if mime_type is None:
                 raise ValueError(UNSUPPORTED_FILE_MESSAGE.format(name=name))
             animated = bool(getattr(image, "is_animated", False))
+            # A photo turned by its EXIF tag is turned in its pixels instead:
+            # not every provider reads the tag.
+            turned = image.getexif().get(_EXIF_ORIENTATION, 1) != 1
             if (
                 not animated
+                and not turned
                 and image.format != "MPO"
                 and max(image.size) <= MAX_IMAGE_SIDE
                 and len(raw) <= MAX_IMAGE_BYTES
             ):
-                image.verify()
+                # Reading the EXIF tag has read on, and verify() must start
+                # from a freshly opened file.
+                with Image.open(io.BytesIO(raw)) as fresh:
+                    fresh.verify()
                 return raw, mime_type
             # A JPEG decodes straight at a fraction of its size (1/2 to 1/8),
             # so a large photo never needs its full pixels in memory.
@@ -313,7 +321,7 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
                 raise ValueError(_too_many_pixels(name))
             image.seek(0)
             image.load()
-            return _shrink(image, name)
+            return _shrink(ImageOps.exif_transpose(image), name)
     except Image.DecompressionBombError as e:
         raise ValueError(_too_many_pixels(name)) from e
     except (UnidentifiedImageError, OSError, SyntaxError, EOFError) as e:

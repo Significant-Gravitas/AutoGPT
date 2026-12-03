@@ -400,3 +400,25 @@ async def test_a_pdf_that_cant_be_counted_still_goes(context: ExecutionContext):
         (pdf,) = await load_attachments([MediaFileType("doc")], context)
 
     assert pdf.kind == "pdf"
+
+
+def test_a_photo_turned_by_exif_is_turned_in_its_pixels():
+    """A landscape-shot JPEG tagged "rotate 90" reaches the model upright."""
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    raw = image_bytes((400, 300), "JPEG", exif=exif.tobytes())
+
+    attachment = to_attachment(raw, "phone.jpg")
+
+    image = decoded(attachment)
+    assert image.size == (300, 400)
+    assert image.getexif().get(0x0112, 1) == 1
+
+
+def test_page_count_reads_a_multi_page_pdf():
+    """The renderer the child process runs, run here directly."""
+    out = io.BytesIO()
+    pages = [Image.new("RGB", (50, 50), "white") for _ in range(3)]
+    pages[0].save(out, format="PDF", save_all=True, append_images=pages[1:])
+
+    assert page_count(out.getvalue(), 0) == b"3"
