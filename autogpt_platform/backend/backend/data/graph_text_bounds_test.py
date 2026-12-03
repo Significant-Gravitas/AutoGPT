@@ -12,6 +12,7 @@ import pytest
 
 from backend.data import graph as graph_db
 from backend.data.graph import GRAPH_TEXT_MAX_LENGTHS, Graph, GraphModel
+from backend.util.cron import MAX_CRON_LENGTH
 
 # Module-level, so the name is not mangled by the class-scope rule.
 _create_graph = vars(graph_db)["__create_graph"]
@@ -44,18 +45,15 @@ class _ReachedTheFirstQuery(Exception):
     pass
 
 
-def _text_of_length(field_name: str, length: int) -> str:
-    if field_name == "recommended_schedule_cron":
-        # A cron must also parse, and a zero-padded minute still does.
-        return "0" * (length - len(" * * * *")) + " * * * *"
-    return "x" * length
+def _cron_of_length(length: int) -> str:
+    return "0" * (length - len(" * * * *")) + " * * * *"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field_name", sorted(GRAPH_TEXT_MAX_LENGTHS))
 async def test_a_save_accepts_metadata_at_the_bound(field_name: str, mocker):
     max_length = GRAPH_TEXT_MAX_LENGTHS[field_name]
-    graph = _graph(**{field_name: _text_of_length(field_name, max_length)})
+    graph = _graph(**{field_name: "x" * max_length})
     mocker.patch.object(graph_db, "graph_owner_id", side_effect=_ReachedTheFirstQuery)
 
     with pytest.raises(_ReachedTheFirstQuery):
@@ -145,6 +143,7 @@ def _stored_schedules(mocker) -> list[str | None]:
         "0 9 * * 8",
         "not a cron",
         "0 9 31 2 *",
+        _cron_of_length(MAX_CRON_LENGTH + 1),
     ],
 )
 async def test_a_save_drops_an_invalid_recommended_schedule(cron: str, mocker):
@@ -168,7 +167,10 @@ async def test_a_sub_graph_invalid_recommended_schedule_is_dropped_too(mocker):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cron", ["0 9 * * 1-5", "*/15 * * * *", "0 8 1 1,6 *"])
+@pytest.mark.parametrize(
+    "cron",
+    ["0 9 * * 1-5", "*/15 * * * *", "0 8 1 1,6 *", _cron_of_length(MAX_CRON_LENGTH)],
+)
 async def test_a_save_keeps_a_valid_recommended_schedule(cron: str, mocker):
     written = _stored_schedules(mocker)
     graph = _graph(recommended_schedule_cron=cron)
@@ -182,10 +184,15 @@ async def test_a_save_keeps_a_valid_recommended_schedule(cron: str, mocker):
 @pytest.mark.parametrize(
     "copy_with", [graph_db.fork_graph, graph_db.copy_graph], ids=["fork", "copy"]
 )
+@pytest.mark.parametrize(
+    "cron",
+    ["*/0 * * * *", _cron_of_length(MAX_CRON_LENGTH + 1)],
+    ids=["invalid", "overlong"],
+)
 async def test_a_stored_invalid_schedule_does_not_block_a_fork_or_copy(
-    copy_with, mocker
+    copy_with, cron, mocker
 ):
-    source = _stored(mocker, name="a workflow", recommended_schedule_cron="*/0 * * * *")
+    source = _stored(mocker, name="a workflow", recommended_schedule_cron=cron)
 
     with pytest.raises(_ReachedTheFirstQuery):
         await copy_with("graph-1", 1, "user-1")
