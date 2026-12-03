@@ -2,6 +2,8 @@
 
 import json
 import logging
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -28,6 +30,7 @@ from backend.api.external.v2.mcp_server import (
     _create_tool_handler,
     acts_on_resources,
     create_mcp_server,
+    mcp_scopes,
     protected_resource_metadata,
 )
 from backend.api.external.v2.mcp_tenancy import TENANTED_ARGS
@@ -158,6 +161,23 @@ def test_the_protected_resource_document_answers_where_clients_look():
     assert any(
         route.matches(scope)[0] == Match.FULL for route in app.routes
     ), f"nothing on the root app answers {derived.path}"
+
+
+def test_the_docs_list_every_permission_a_client_asks_for():
+    """A client asks for every permission in `mcp_scopes()`, and the consent
+    page refuses an app that isn't allowed one. So an app registered from the
+    docs stops signing in the day a tool needs a permission they leave out:
+    add it to the docs, and to every registered MCP app, before that ships."""
+    docs = Path(__file__).parents[6] / "docs/platform/integrating/mcp-server.md"
+    listed = re.search(
+        r"every permission the server's tools need: ([^.]+)\.",
+        docs.read_text(encoding="utf-8"),
+    )
+
+    assert listed, "the MCP server docs no longer list the permissions"
+    assert sorted(re.split(r", | and ", listed.group(1))) == sorted(
+        scope.replace("_", " ").title() for scope in mcp_scopes()
+    )
 
 
 async def test_a_rejected_tool_call_is_an_error_not_a_successful_denial(
