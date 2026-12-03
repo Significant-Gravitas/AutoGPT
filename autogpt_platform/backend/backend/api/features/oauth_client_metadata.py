@@ -42,7 +42,7 @@ from backend.data.auth.oauth import (
     save_metadata_document_client,
 )
 from backend.data.redis_client import get_redis_async
-from backend.util.request import Requests
+from backend.util.request import Requests, UnresolvableHostError
 from backend.util.settings import Settings
 from backend.util.text_limits import (
     MAX_LONG_NAME_LENGTH,
@@ -224,6 +224,11 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
             timeout=FETCH_TIMEOUT_SECONDS,
             headers={"Accept": "application/json"},
         )
+    except UnresolvableHostError as e:
+        # A name that doesn't resolve is the host's failure, like a timeout.
+        raise DocumentUnreachable(
+            "the client's metadata document's host didn't resolve"
+        ) from e
     except ValueError as e:
         # Refused before or while reading: a private address, or too large.
         raise ClientMetadataError(

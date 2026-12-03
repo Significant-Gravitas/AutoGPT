@@ -28,6 +28,7 @@ from backend.api.features.oauth_client_metadata import (
     open_client_refusal,
 )
 from backend.data.auth.oauth import OAuthApplicationInfo
+from backend.util.request import UnresolvableHostError
 
 CLIENT_ID = "https://agents.example/oauth/client.json"
 USER = "user-1"
@@ -317,6 +318,7 @@ async def test_a_document_on_a_private_address_is_never_fetched(client_id: str):
     [
         (503, None, True),
         (200, TimeoutError(), True),
+        (200, UnresolvableHostError("Unable to resolve IP address"), True),
         (404, None, False),
         (200, ValueError("the document is larger than 10000 bytes"), False),
     ],
