@@ -50,8 +50,10 @@ function socialErrorCopy(failure: SignInFailure, provider: string) {
   if (failure.status === 404) {
     return `This server doesn't offer ${provider} sign-in yet. Sign in with your email and password.`;
   }
+  // Also what an address the provider didn't confirm gets, so it doesn't say
+  // whether an account uses the address.
   if (isNotLinked(failure)) {
-    return `Your AutoGPT account isn't linked to this ${provider} account yet. Sign in with your email and password.`;
+    return `Couldn't sign you in with that ${provider} account. If you already have an AutoGPT account, sign in with your email and password.`;
   }
   if (failure.code === "OAUTH_LINK_ERROR") {
     return `Couldn't sign in with ${provider}. Try again, or sign in with your email and password.`;

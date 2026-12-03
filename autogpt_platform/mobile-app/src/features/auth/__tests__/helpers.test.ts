@@ -29,19 +29,19 @@ describe("signInErrorCopy", () => {
   ])(
     "points an account that can't take the provider yet to its password (%o)",
     (failure) => {
-      expect(signInErrorCopy(failure, "google")).toMatch(
-        /isn't linked to this Google account yet/,
+      expect(signInErrorCopy(failure, "google")).toBe(
+        "Couldn't sign you in with that Google account. If you already have an AutoGPT account, sign in with your email and password.",
       );
     },
   );
 
-  it("names Microsoft when its account isn't linked yet", () => {
+  it("names Microsoft when it refuses the account", () => {
     expect(
       signInErrorCopy(
         { status: 403, code: "account_not_linked", message: "" },
         "microsoft",
       ),
-    ).toMatch(/isn't linked to this Microsoft account yet/);
+    ).toMatch(/^Couldn't sign you in with that Microsoft account\./);
   });
 
   it("shows the server's own words for a refusal it explains", () => {
