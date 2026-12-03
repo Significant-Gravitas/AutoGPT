@@ -20,8 +20,14 @@ import { PostgresDialect } from "kysely";
 import { assertSignInAllowed, assertSignUpAllowed } from "./access-blocks";
 import { authDbPool } from "./auth-db-pool";
 import { assertNotBannedAddress } from "./ban-record";
+import {
+  AUTH_COOKIE_PREFIX,
+  getAuthBaseURL,
+  usesSecureCookies,
+} from "./base-url";
 import { getTrustedClientIP, trustedProxies } from "./client-ip";
 import { DISABLED_AUTH_PATHS } from "./disabled-paths";
+import { IP_ADDRESS_HEADERS } from "./ip-address-headers";
 import { assertNotDisposableEmail } from "./disposable-email";
 import { runAfterResponse } from "./background-tasks";
 import { mirrorVerifiedEmailToPlatformUser } from "./email-mirror";
@@ -70,6 +76,7 @@ import {
 } from "./signup-gate";
 import { supabaseBridge } from "./supabase-bridge";
 import { getMicrosoftLoginProvider } from "./microsoft-login";
+import { nativeMicrosoftIdToken } from "./microsoft-native-sign-in";
 import {
   assertSignInScopes,
   withoutProviderTokens,
@@ -83,10 +90,7 @@ import { assertMicrosoftSignUpAllowed } from "./microsoft-sign-up-policy";
 import { assertTeamEmailUsesGoogle } from "./team-email-policy";
 import { sendVerificationLink } from "./verification-link";
 
-const baseURL =
-  process.env.BETTER_AUTH_URL ||
-  process.env.NEXT_PUBLIC_FRONTEND_BASE_URL ||
-  "http://localhost:3000";
+const baseURL = getAuthBaseURL();
 
 function getSocialProviders() {
   const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {};
@@ -107,9 +111,14 @@ function getSocialProviders() {
   if (apple) providers.apple = apple;
 
   const microsoft = getMicrosoftLoginProvider();
-  return microsoft
-    ? { ...providers, microsoft: microsoftLoginProvider(microsoft) }
-    : providers;
+  if (!microsoft) return providers;
+  return {
+    ...providers,
+    microsoft: {
+      ...microsoftLoginProvider(microsoft),
+      ...nativeMicrosoftIdToken(microsoft),
+    },
+  };
 }
 
 async function findAppleAccountUser(
@@ -391,9 +400,16 @@ export const auth = betterAuth({
     },
   },
   advanced: {
+    // Better Auth's own choices, made explicit: the middleware looks the
+    // session cookie and its cache up under the names these give them.
+    cookiePrefix: AUTH_COOKIE_PREFIX,
+    useSecureCookies: usesSecureCookies(baseURL),
     // Behind a proxy chain the client IP is only resolvable from the hops the
     // operator lists; without them every such caller shares one rate-limit bucket.
-    ipAddress: { trustedProxies: trustedProxies() },
+    ipAddress: {
+      ipAddressHeaders: IP_ADDRESS_HEADERS,
+      trustedProxies: trustedProxies(),
+    },
     database: {
       // Keep UUID ids: platform User rows reuse the auth user id, and all
       // pre-migration ids are Supabase UUIDs.

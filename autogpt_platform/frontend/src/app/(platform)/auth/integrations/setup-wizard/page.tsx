@@ -19,6 +19,7 @@ import { useSearchParams } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { CircleIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { UnreviewedAppNotice } from "../../authorize/components/UnreviewedAppNotice";
 
 /**
  * Provider configuration for the setup wizard.
@@ -257,6 +258,10 @@ export default function IntegrationSetupWizardPage() {
             following integrations to your AutoGPT account.
           </Text>
 
+          {appInfo.self_registered && (
+            <UnreviewedAppNotice redirectURI={redirectURI!} />
+          )}
+
           {/* Provider credentials list */}
           <div className="space-y-4">
             {providerConfigs.map((config) => {
@@ -277,7 +282,7 @@ export default function IntegrationSetupWizardPage() {
                         className="object-contain group-disabled:opacity-50"
                       />
                     </div>
-                    <Text className="mx-1" variant="large-medium">
+                    <Text className="mx-1" variant="large" weight="medium">
                       {toDisplayName(config.provider)}
                     </Text>
                     <div className="grow"></div>

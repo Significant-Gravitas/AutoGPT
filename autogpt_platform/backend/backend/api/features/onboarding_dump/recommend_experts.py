@@ -26,13 +26,14 @@ from backend.api.features.onboarding_dump.models import (
     RecommendedExpert,
 )
 from backend.api.features.onboarding_dump.structured import request_json
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_openai_client, helper_model
 
 logger = logging.getLogger(__name__)
 
 # Same reasoning as the provider job: matching needs against a roster is
 # a matching task, and the onboarding loading screen waits on it.
-_MODEL = os.environ.get("BRAIN_DUMP_RECOMMEND_MODEL", "anthropic/claude-haiku-5.5")
+_DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
+_MODEL = os.environ.get("BRAIN_DUMP_RECOMMEND_MODEL", _DEFAULT_MODEL)
 _TIMEOUT_SECONDS = 30
 
 # The plan offers Jev this many owners to choose from and keeps three, so a
@@ -150,7 +151,7 @@ async def generate_expert_recommendations(
         try:
             reply = await request_json(
                 client,
-                model=_MODEL,
+                model=helper_model(_MODEL, _DEFAULT_MODEL),
                 prompt=prompt,
                 temperature=0.2,
                 max_tokens=2000,

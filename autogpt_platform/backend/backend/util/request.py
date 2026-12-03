@@ -1,6 +1,7 @@
 import asyncio
 import codecs
 import ipaddress
+import logging
 import random
 import re
 import socket
@@ -20,6 +21,9 @@ from pydantic import BaseModel, ConfigDict
 from backend.util.json import loads
 from backend.util.request_body import PreparedBody, Uploads, prepare_body
 from backend.util.settings import Config
+from backend.util.url_redaction import is_credential_header
+
+logger = logging.getLogger(__name__)
 
 
 class HTTPClientError(Exception):
@@ -108,6 +112,7 @@ BLOCKED_IP_NETWORKS = [
 ]
 
 ALLOWED_SCHEMES = ["http", "https"]
+DEFAULT_PORTS = {"http": 80, "https": 443}
 HOSTNAME_REGEX = re.compile(r"^[A-Za-z0-9.-]+$")  # Basic DNS-safe hostname pattern
 
 # The longest name DNS allows, checked before IDNA encoding.
@@ -249,9 +254,30 @@ def _is_ip_blocked(ip: str) -> bool:
     return False
 
 
-# Lower-cased: HTTP header names are case-insensitive, so a caller passing
-# ``{"authorization": ...}`` must be stripped just like ``{"Authorization": ...}``.
-SENSITIVE_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+# The headers a hop to another origin drops by name, lower-cased: HTTP header
+# names are case-insensitive, so a caller passing ``{"authorization": ...}``
+# must be stripped just like ``{"Authorization": ...}``. The hop also drops
+# any header ``is_credential_header`` reads as a credential's; the names here
+# are dropped whatever that comes to match.
+SENSITIVE_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        # API keys and tokens under their common names
+        "x-api-key",
+        "api-key",
+        "x-goog-api-key",
+        "x-auth-token",
+        "x-access-token",
+        "x-amz-security-token",
+        # and under names some providers' APIs give them
+        "key",
+        "api_key",
+        "profile-key",
+        "x-access-key",
+    }
+)
 
 
 def _drop_headers(headers: dict, names: Iterable[str]) -> None:
@@ -281,15 +307,29 @@ def _remove_insecure_headers(
     sensitive_headers: Iterable[str] = (),
 ) -> dict:
     """
-    Removes sensitive headers (Authorization, Proxy-Authorization, Cookie,
-    plus any names in *sensitive_headers*) when *cross_origin*.
+    Removes, when *cross_origin*, every header that may carry a credential:
+    those in ``SENSITIVE_HEADERS`` and *sensitive_headers*, and any whose name
+    ``is_credential_header`` reads as a credential's, with ``token``,
+    ``secret``, ``key``, ``auth`` or ``session`` (among others) anywhere in
+    it. A hop that stays on the origin keeps every header.
+
+    The rule also takes some names that carry no credential, such as
+    ``Idempotency-Key``: on a hop to another origin, dropping one of those
+    costs less than sending a credential the rule missed.
 
     The caller decides, so that one origin decision covers every carrier of a
     credential: these headers, and the ``auth=``/``cookies=`` kwargs aiohttp
     turns into headers of its own downstream of this call.
     """
     if cross_origin:
-        _drop_headers(headers, [*SENSITIVE_HEADERS, *sensitive_headers])
+        _drop_headers(
+            headers,
+            [
+                *SENSITIVE_HEADERS,
+                *sensitive_headers,
+                *(name for name in headers if is_credential_header(name)),
+            ],
+        )
     return headers
 
 
@@ -355,7 +395,9 @@ async def validate_url_host(
     point to a private, link-local, or otherwise blocked IP address — unless
     the hostname is explicitly trusted.
 
-    Hosts in `trusted_hostnames` are permitted without checks.
+    Hosts in `trusted_hostnames` are permitted without checks. A caller that
+    passes no list gets the operator's `TRUSTED_ENDPOINTS`, which are empty
+    unless TRUST_ENDPOINTS_FOR_REQUESTS is set.
     All other hosts are resolved and checked against `BLOCKED_IP_NETWORKS`.
 
     Params:
@@ -376,6 +418,29 @@ async def validate_url_host(
         2. Whether the host is trusted (based on the passed `trusted_hostnames`).
         3. List of resolved IP addresses for the host; empty if the host is trusted.
     """
+    parsed, ascii_hostname = _canonical_url(url)
+    if trusted_hostnames is None:
+        trusted_hostnames = list(TRUSTED_ENDPOINTS)
+
+    is_trusted = trusted_hostnames and any(
+        matches_allowed_host(parsed, allowed)
+        for allowed in (
+            # Normalize + parse allowlist entries the same way for consistent matching
+            parse_url(w)
+            for w in trusted_hostnames
+        )
+    )
+
+    if is_trusted:
+        return parsed, True, []
+
+    # If not allowlisted, go ahead with host resolution and IP target check
+    return parsed, False, await resolve_and_check_blocked(ascii_hostname)
+
+
+def _canonical_url(url: str) -> tuple[URL, str]:
+    """*url* parsed, with an allowed scheme and its hostname IDNA-encoded, and
+    that hostname; a ValueError says why the URL check refuses it."""
     parsed = parse_url(url)
 
     if parsed.scheme not in ALLOWED_SCHEMES:
@@ -408,21 +473,7 @@ async def validate_url_host(
         parsed.query,
         parsed.fragment,
     )
-
-    is_trusted = trusted_hostnames and any(
-        matches_allowed_host(parsed, allowed)
-        for allowed in (
-            # Normalize + parse allowlist entries the same way for consistent matching
-            parse_url(w)
-            for w in trusted_hostnames
-        )
-    )
-
-    if is_trusted:
-        return parsed, True, []
-
-    # If not allowlisted, go ahead with host resolution and IP target check
-    return parsed, False, await resolve_and_check_blocked(ascii_hostname)
+    return parsed, ascii_hostname
 
 
 def matches_allowed_host(url: URL, allowed: URL) -> bool:
@@ -433,7 +484,10 @@ def matches_allowed_host(url: URL, allowed: URL) -> bool:
     if allowed.port is None:
         return True
 
-    return url.port == allowed.port
+    # A URL that names no port is on its scheme's, so `mcp.internal:443`
+    # allows `https://mcp.internal/mcp`.
+    port = url.port if url.port is not None else DEFAULT_PORTS.get(url.scheme)
+    return port == allowed.port
 
 
 async def resolve_and_check_blocked(hostname: str) -> list[str]:
@@ -453,16 +507,82 @@ async def resolve_and_check_blocked(hostname: str) -> list[str]:
 
 def parse_url(url: str) -> URL:
     """Canonicalizes and parses a URL string."""
+    return urlparse(_with_scheme(url)[0])
+
+
+def _with_scheme(url: str) -> tuple[str, bool]:
+    """*url* as `parse_url` parses it, with `http://` added when it names no
+    scheme, and whether it named one."""
     url = url.lstrip("/ ").rstrip(" ").replace("\\", "/")
 
     # Ensure scheme is present for proper parsing.
     # Avoid regex to sidestep CodeQL py/polynomial-redos on user-controlled
     # input.  We only need to detect "scheme://"; urlparse() and the
     # ALLOWED_SCHEMES check downstream handle full validation.
-    if "://" not in url:
-        url = f"http://{url}"
+    if "://" in url:
+        return url, True
+    return f"http://{url}", False
 
-    return urlparse(url)
+
+def parse_trusted_endpoints(entries: Iterable[str]) -> tuple[str, ...]:
+    """The operator's TRUST_ENDPOINTS_FOR_REQUESTS as the host[:port] the URL
+    check compares a URL's with. An entry that names its scheme and no port
+    means that scheme's port: `https://mcp.internal` is `mcp.internal:443`.
+
+    An entry that isn't a host or host:port stops the service at startup,
+    rather than leaving the operator to find out by a refused host:
+    - one no URL could match: no host, a scheme or host the check refuses
+      (such as one with an underscore or a wildcard), or a port that isn't a
+      number;
+    - one the check would read as more than it says: an empty port, as every
+      port, or more than a host and port, as its host alone: a network such
+      as `10.0.0.0/8`, a path, a query, a fragment or a user name."""
+    trusted = []
+    for entry in entries:
+        try:
+            canonical, _ = _canonical_url(entry)
+        except ValueError as error:
+            raise ValueError(
+                f"TRUST_ENDPOINTS_FOR_REQUESTS: no URL can match {entry!r}: {error}"
+            ) from error
+        if extra := _not_host_and_port(parse_url(entry)):
+            raise ValueError(
+                f"TRUST_ENDPOINTS_FOR_REQUESTS: {entry!r} has {extra}; "
+                "list each host as host or host:port"
+            )
+        # Read as the URL check reads it, so `https:\\mcp.internal` names its
+        # scheme too.
+        if canonical.port is None and _with_scheme(entry)[1]:
+            trusted.append(f"{canonical.netloc}:{DEFAULT_PORTS[canonical.scheme]}")
+        else:
+            trusted.append(canonical.netloc)
+    return tuple(trusted)
+
+
+def _not_host_and_port(entry: URL) -> str | None:
+    """What keeps an allowlist entry from being a host or host:port, if
+    anything."""
+    if entry.netloc.endswith(":"):
+        return "an empty port"
+    if entry.username is not None:
+        return "a user name"
+    if entry.path or entry.params:
+        return "a path (a network such as 10.0.0.0/8 can't be listed)"
+    if entry.query:
+        return "a query"
+    if entry.fragment:
+        return "a fragment"
+    return None
+
+
+# Hosts the operator trusts though they resolve to private or loopback
+# addresses, such as an MCP server on their own network: each a host or
+# host:port (TRUST_ENDPOINTS_FOR_REQUESTS). A URL check, or a `Requests`, that
+# names no trusted hosts of its own trusts these. Empty unless the operator
+# sets it, so by default every host is resolved and checked.
+TRUSTED_ENDPOINTS: tuple[str, ...] = parse_trusted_endpoints(
+    Config().trust_endpoints_for_requests
+)
 
 
 def pin_url(url: URL, ip_addresses: Optional[list[str]] = None) -> URL:
@@ -624,15 +744,157 @@ class _Redirect(BaseModel):
     """Where a hop's redirect leads, and what the next hop sends with it.
 
     Frozen, and built with ``model_construct`` from values this module made,
-    so a hop neither validates nor copies it; ``_request`` gives it copies of
+    so a hop neither validates nor copies it; ``_next_hop`` gives it copies of
     the headers and kwargs of its own."""
 
     model_config = ConfigDict(frozen=True)
 
     url: str
+    method: str
+    # False once the redirect has turned the request into a GET: the body is
+    # then left behind for the rest of the chain.
+    sends_body: bool
     headers: dict[str, Any]
     drop_headers: frozenset[str]
     kwargs: dict[str, Any]
+
+
+# The headers that describe a request's body besides the ``Content-*`` ones
+# (``Content-Type``, ``Content-Length``, ``Content-Encoding`` and the rest):
+# they go with the body when a redirect leaves it behind.
+_BODY_HEADERS = frozenset(
+    {"transfer-encoding", "expect", "trailer", "digest", "repr-digest"}
+)
+# aiohttp options that frame a body, which a GET without one must not get:
+# ``chunked`` would send a body-less GET a chunked body's terminator, which
+# servers read as the start of the next request, and ``expect100`` asks for a
+# ``100 Continue`` that RFC 9110 §10.1.1 forbids without content.
+_BODY_KWARGS = ("chunked", "expect100")
+
+
+def _next_hop(
+    method: str,
+    status: int,
+    url: URL,
+    location: str,
+    *,
+    headers: dict,
+    drop_headers: frozenset[str],
+    sensitive_headers: Iterable[str],
+    kwargs: dict[str, Any],
+    keep_post_on_same_origin: bool,
+) -> _Redirect:
+    """The hop a redirect from *url* to *location* leads to, and what it sends.
+
+    A 303, and a 301 or 302 answering a POST, makes it a GET without the
+    body, the headers that describe the body or the aiohttp options that
+    frame it; with *keep_post_on_same_origin*, a 301 or 302 that stays on
+    the origin keeps the POST. A hop to another origin also leaves the
+    credentials and the ``Host`` behind.
+    """
+    # Joined onto the URL just requested, so a relative redirect resolves;
+    # parsed with ``parse_url`` because the next hop parses it that way, and
+    # only that folds a backslash in the authority into a slash, naming the
+    # host that is connected to.
+    redirect_url = parse_url(urljoin(url.geturl(), location))
+    # Decided once, for every carrier of the credential below.
+    cross_origin = _is_cross_origin(url, redirect_url)
+    # The caller's opt-in: a 301 or 302 that stays on the origin keeps a POST.
+    keeps_post = keep_post_on_same_origin and not cross_origin and status in (301, 302)
+    drops_body = _drops_body(method, status) and not keeps_post
+    if drops_body and method.upper() != "GET":
+        # The origins only: a URL's path or query may hold a credential.
+        logger.info(
+            "A %s redirect sent a %s on as a GET without its body, from %s to %s",
+            status,
+            method.upper(),
+            _origin(url),
+            _origin(redirect_url),
+        )
+    new_headers = _next_hop_headers(
+        headers, sensitive_headers, cross_origin=cross_origin, drops_body=drops_body
+    )
+    return _Redirect.model_construct(
+        url=redirect_url.geturl(),
+        method="GET" if drops_body else method,
+        sends_body=not drops_body,
+        headers=new_headers,
+        # A dropped header stays dropped for the rest of the chain, though
+        # ``extra_headers`` would put it back on every hop.
+        drop_headers=drop_headers
+        | {k.lower() for k in headers.keys() - new_headers.keys()},
+        kwargs=_next_hop_kwargs(
+            kwargs, cross_origin=cross_origin, drops_body=drops_body
+        ),
+    )
+
+
+def _next_hop_headers(
+    headers: dict,
+    sensitive_headers: Iterable[str],
+    *,
+    cross_origin: bool,
+    drops_body: bool,
+) -> dict:
+    """The headers of the hop a redirect leads to: without the credentials
+    and the ``Host`` when it leaves the origin, and without the body's
+    headers when it leaves the body behind."""
+    new_headers = _remove_insecure_headers(
+        dict(headers), cross_origin, sensitive_headers
+    )
+    if cross_origin:
+        # The last hop's names another host. A pinned hop sets its own, and
+        # aiohttp builds one from the URL for any other.
+        _drop_headers(new_headers, ["host"])
+    if drops_body:
+        _drop_headers(new_headers, [k for k in new_headers if _describes_body(k)])
+    return new_headers
+
+
+def _next_hop_kwargs(
+    kwargs: dict[str, Any], *, cross_origin: bool, drops_body: bool
+) -> dict[str, Any]:
+    """The aiohttp kwargs of the hop a redirect leads to.
+
+    The hop goes to the URL its ``Location`` names, as other clients send it:
+    aiohttp would add ``params=`` to that URL again, repeating a query the
+    server kept and taking whatever it holds to another origin.
+
+    ``auth=`` and ``cookies=`` are not headers at this point — aiohttp builds
+    ``Authorization`` and ``Cookie`` from them per request, downstream of the
+    header strip — so they go with the headers they stand in for on a hop to
+    another origin. Same-origin hops keep them, as they keep those headers:
+    an authenticated same-origin redirect is a normal flow.
+    """
+    next_kwargs = {name: value for name, value in kwargs.items() if name != "params"}
+    if cross_origin:
+        next_kwargs.pop("auth", None)
+        next_kwargs.pop("cookies", None)
+    if drops_body:
+        for name in _BODY_KWARGS:
+            next_kwargs.pop(name, None)
+    return next_kwargs
+
+
+def _drops_body(method: str, status: int) -> bool:
+    """Whether a redirect with *status* makes the next hop a GET without the
+    body, as RFC 9110 §15.4 has it: a 303 does for every method but HEAD, and
+    a 301 or 302 does for a POST, as browsers and aiohttp's own redirects do.
+    A 307 or 308, and a 301 or 302 answering any other method, sends the same
+    method and body again."""
+    if status == 303:
+        return method.upper() != "HEAD"
+    return status in (301, 302) and method.upper() == "POST"
+
+
+def _origin(url: URL) -> str:
+    """*url*'s scheme, host and port, without any user or password."""
+    return f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
+
+
+def _describes_body(header: str) -> bool:
+    name = header.lower()
+    return name.startswith("content-") or name in _BODY_HEADERS
 
 
 def _send_timeout(timeout: Any) -> float | None:
@@ -648,6 +910,11 @@ class Requests:
     A wrapper around an aiohttp ClientSession that validates URLs before
     making requests, preventing SSRF by blocking private networks and
     other disallowed address spaces.
+
+    Hosts in ``trusted_origins`` are reached without that check. A client
+    given no list trusts the operator's ``TRUSTED_ENDPOINTS``
+    (TRUST_ENDPOINTS_FOR_REQUESTS), which are empty unless set; one given a
+    list, even an empty one, trusts that list alone.
 
     A response with a status in ``THROTTLE_RETRY_STATUS_CODES`` is retried,
     with jittered exponential backoff of at most ``retry_max_wait`` seconds
@@ -673,6 +940,27 @@ class Requests:
     sent again, never the hops that redirected to it, and a redirect chain
     shares the attempts: it makes at most that many throttled sends in all.
 
+    A redirect is followed as RFC 9110 §15.4 has it, and as browsers and
+    aiohttp's own redirects do. After a 303, and after a 301 or 302 that
+    answers a POST, the next hop is a GET without the body, the headers that
+    describe it (``Content-Type``, ``Content-Length`` and the rest) or
+    aiohttp's ``chunked`` and ``expect100``, and an ``info`` log names the
+    two origins; a HEAD stays a HEAD. A 307 or 308, and a 301 or 302
+    answering any other method, sends the same method and body again.
+    ``keep_post_on_same_origin_redirect`` makes a 301 or 302 that stays on
+    the origin keep a POST too, never a 303 or a hop to another origin: it is
+    for a JSON-RPC endpoint, such as an MCP server's, that its server moves
+    within its own origin, as nginx does to add a trailing slash.
+
+    Every hop goes to the URL its ``Location`` names, resolved against the URL
+    the last hop requested, its ``params=`` included, and is sent without
+    ``params=`` again, through the same URL checks as the first. A hop to
+    another origin goes without the ``auth=`` and ``cookies=`` it was given,
+    its ``Host``, and any header that may carry a credential: those in
+    ``SENSITIVE_HEADERS`` or ``sensitive_headers``, and any whose name
+    ``is_credential_header`` reads as a credential's. A hop that stays on the
+    origin keeps them all.
+
     A request that may send its body more than once, because it retries or
     follows redirects, sends all of it every time; ``prepare_body`` in
     ``backend.util.request_body`` sets out how. In short, a ``BytesIO`` or a
@@ -694,13 +982,17 @@ class Requests:
         retry_max_attempts: int | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         sensitive_headers: Iterable[str] = (),
+        keep_post_on_same_origin_redirect: bool = False,
     ):
         self.max_response_bytes = max_response_bytes
-        # Headers bound to the request's origin, like ``Authorization``: a
-        # cross-origin redirect drops them along with ``SENSITIVE_HEADERS``.
+        self.keep_post_on_same_origin_redirect = keep_post_on_same_origin_redirect
+        # Headers bound to the request's origin under names neither
+        # ``SENSITIVE_HEADERS`` nor ``is_credential_header`` knows: a
+        # cross-origin redirect drops them too.
         self.sensitive_headers = frozenset(sensitive_headers)
+        # With none of its own, it trusts what the operator does.
         self.trusted_origins = []
-        for url in trusted_origins or []:
+        for url in TRUSTED_ENDPOINTS if trusted_origins is None else trusted_origins:
             hostname = parse_url(url).netloc  # {host}[:{port}]
             if not hostname:
                 raise ValueError(f"Invalid URL: Unable to determine hostname of {url}")
@@ -745,7 +1037,8 @@ class Requests:
         after decompression; a longer body comes back cut to that many bytes
         plus one, so the caller can tell it was cut.
 
-        A throttle status is retried as the class docstring sets out.
+        A throttle status is retried, and a redirect followed, as the class
+        docstring sets out.
         """
         if files is not None and json is not None:
             raise ValueError(
@@ -791,7 +1084,8 @@ class Requests:
     ) -> Response:
         """One hop: sent, and sent again on its own while it meets a throttle
         status and the budget lasts, then the hop its redirect names. A hop
-        is never sent twice for a later hop's sake."""
+        is never sent twice for a later hop's sake, and a hop its redirect
+        turned into a GET sends no body, so nothing reads it again."""
         while True:
             try:
                 hop = await self._request(
@@ -820,11 +1114,13 @@ class Requests:
         if not isinstance(hop, _Redirect):
             return hop
         return await self._hop(
-            method,
+            hop.method,
             hop.url,
             headers=hop.headers,
-            request_body=request_body,
-            json=json,
+            request_body=(
+                request_body if hop.sends_body else PreparedBody.as_it_is(None, None)
+            ),
+            json=json if hop.sends_body else None,
             allow_redirects=allow_redirects,
             max_redirects=max_redirects - 1,
             drop_headers=hop.drop_headers,
@@ -929,41 +1225,20 @@ class Requests:
                             ),
                         )
 
-                    # Joined onto the URL just requested, so a relative
-                    # redirect resolves; parsed with ``parse_url`` because the
-                    # hop below parses it that way, and only that folds a
-                    # backslash in the authority into a slash, naming the host
-                    # that is connected to.
-                    redirect_url = parse_url(urljoin(parsed_url.geturl(), location))
-                    # Decided once, for every carrier of the credential below.
-                    cross_origin = _is_cross_origin(parsed_url, redirect_url)
-                    # Carry forward the same headers but update Host
-                    new_headers = _remove_insecure_headers(
-                        dict(req_headers),
-                        cross_origin,
-                        self.sensitive_headers,
-                    )
-
-                    # ``auth=`` and ``cookies=`` are not headers at this point
-                    # — aiohttp builds ``Authorization`` and ``Cookie`` from
-                    # them per request, downstream of the strip above — so the
-                    # header dance cannot see either, and both would be
-                    # regenerated for the new origin. Drop them with the
-                    # headers they stand in for. Same-origin hops keep them:
-                    # ``_remove_insecure_headers`` keeps the header spellings
-                    # there too, and an authenticated same-origin redirect is
-                    # a normal flow.
-                    redirect_kwargs = dict(kwargs)
-                    if cross_origin:
-                        redirect_kwargs.pop("auth", None)
-                        redirect_kwargs.pop("cookies", None)
-
-                    return _Redirect.model_construct(
-                        url=redirect_url.geturl(),
-                        headers=new_headers,
-                        drop_headers=drop_headers
-                        | {k.lower() for k in req_headers.keys() - new_headers.keys()},
-                        kwargs=redirect_kwargs,
+                    return _next_hop(
+                        method,
+                        response.status,
+                        # Resolved against the URL as requested, with the
+                        # query this send's ``params=`` added to it: a
+                        # reference without a path, such as ``#result``,
+                        # keeps that query.
+                        parsed_url._replace(query=response.url.raw_query_string),
+                        location,
+                        headers=req_headers,
+                        drop_headers=drop_headers,
+                        sensitive_headers=self.sensitive_headers,
+                        kwargs=kwargs,
+                        keep_post_on_same_origin=self.keep_post_on_same_origin_redirect,
                     )
 
                 # Reset response URL to original host for clarity
