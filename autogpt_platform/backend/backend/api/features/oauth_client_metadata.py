@@ -101,7 +101,11 @@ def is_metadata_document_client_id(client_id: str) -> bool:
     """Whether a client ID is a metadata document's URL: https, with a host
     spelled the way a browser reaches it and a path, and no fragment,
     credentials or dot segments."""
-    if len(client_id) > MAX_URL_LENGTH:
+    # The fetch, like a browser, reads a backslash as a slash, and urlsplit
+    # doesn't, so the host every check sees could differ from the one fetched.
+    if len(client_id) > MAX_URL_LENGTH or any(
+        char.isspace() or char == "\\" or not char.isprintable() for char in client_id
+    ):
         return False
     try:
         parts = urlsplit(client_id)

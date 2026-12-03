@@ -60,6 +60,11 @@ def test_an_https_url_with_a_path_is_a_metadata_document_client_id(client_id: st
         # Spellings of a host the blocklist would miss.
         "https://agents.example./client.json",
         "https://%61gents.example/client.json",
+        # Read one way by urlsplit and another by the fetch.
+        "https://evil.example\\.claude.ai/client.json",
+        "https://agents.example/\\claude.ai/client.json",
+        "https://agents.example/client .json",
+        "https://agents.example/client\x00.json",
     ],
 )
 def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):
