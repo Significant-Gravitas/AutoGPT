@@ -128,7 +128,13 @@ async def _rows_so_far(redis: AsyncRedisClient, session_id: str) -> ProfileRows 
             await redis.get(CONFIRMED_PROFILE_KEY.format(session_id=session_id))
         )
         if confirmed is not None and not confirmed.is_empty():
-            return ProfileRows.model_validate(confirmed.model_dump())
+            return ProfileRows(
+                work=confirmed.work,
+                customers=confirmed.customers,
+                team=confirmed.team,
+                time=confirmed.time,
+                tools=confirmed.tools,
+            )
         latest = await redis.get(_LATEST_KEY.format(session_id=session_id))
     except Exception as exc:
         logger.warning(f"Interview rows so far unreadable: {type(exc).__name__}")
