@@ -2,12 +2,14 @@
 cleaned in code."""
 
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from backend.copilot.onboarding_interview_details import (
+    EARLIER_ROWS,
     PROMPT,
     ROWS_TAG,
     SCHEMA,
@@ -25,39 +27,61 @@ def _answer(**fields) -> str:
     return json.dumps({"time_sinks": [], "tools": [], "topics": [], **fields})
 
 
+def _said(said: str, item: str) -> dict[str, str]:
+    return {"said": said, "item": item}
+
+
 def test_the_answer_is_cleaned_and_bounded():
+    tools = [f"tool {n}" for n in range(9)]
+    lines = [("user", f"I use QuickBooks and {' and '.join(tools)}")]
+
     details = parse_details(
         _answer(
             business="  Landscaping\n crew ",
-            tools=["QuickBooks", "QuickBooks", "", 7, *[f"tool {n}" for n in range(9)]],
+            tools=[
+                _said("I use QuickBooks", "  Quick\nBooks "),
+                _said("I use QuickBooks", "Quick Books"),
+                _said("I use QuickBooks", ""),
+                _said("I use QuickBooks", 7),
+                *[_said(tool, tool) for tool in tools],
+            ],
             topics=["tools", "week", "not-a-topic", "work"],
-        )
+        ),
+        lines=lines,
     )
 
     assert details is not None
     assert details.business == "Landscaping crew"
-    assert details.tools[0] == "QuickBooks"
-    assert len(details.tools) == 6
+    assert details.tools[0] == "Quick Books"
+    assert details.tools[1:] == tools[:5]
     # In the interview's order, and only the five it knows.
     assert details.topics == ["work", "week", "tools"]
 
 
-def test_quoted_facts_in_an_answer_are_not_kept():
+def test_no_quote_from_an_answer_is_kept_in_the_details():
+    lines = [("user", "We are a six-person landscaping crew and we use Jobber")]
+
     details = parse_details(
         _answer(
             business="Landscaping",
             facts=[{"label": "Crew", "quote": "a six-person landscaping crew"}],
-        )
+            tools=[_said("we use Jobber", "Jobber")],
+        ),
+        lines=lines,
     )
 
     assert details is not None
-    assert "facts" not in details.model_dump()
-    assert "words" not in details.model_dump()
+    assert details.tools == ["Jobber"]
+    dumped = details.model_dump()
+    assert "facts" not in dumped
+    assert "words" not in dumped
+    assert "said" not in dumped
+    assert "we use Jobber" not in json.dumps(dumped)
 
 
 def test_customers_are_read_apart_from_the_people_they_work_with():
     details = parse_details(
-        _answer(team=" two  bakers ", customers="  wholesale\n cafes ")
+        _answer(team=" two  bakers ", customers="  wholesale\n cafes "), lines=[]
     )
 
     assert details is not None
@@ -77,7 +101,7 @@ def test_details_stored_without_customers_still_read():
 
 @pytest.mark.parametrize("text", [None, "", "not json", "[1, 2]"])
 def test_an_unreadable_answer_reads_as_none(text):
-    assert parse_details(text) is None
+    assert parse_details(text, lines=[]) is None
 
 
 def test_the_conversation_names_each_side_and_keeps_its_latest_part():
@@ -116,6 +140,31 @@ async def test_a_read_asks_for_no_quoted_facts_and_says_what_it_cost():
     assert kwargs["config"].response_json_schema == SCHEMA
     assert "facts" not in SCHEMA["properties"]
     assert '"facts"' not in kwargs["contents"]
+
+
+@pytest.mark.asyncio
+async def test_a_read_checks_its_list_rows_against_the_lines_and_rows_it_was_given():
+    client = _client(
+        _answer(
+            time_sinks=[
+                _said("Weeding and edging", "Weeding and edging"),
+                _said("mulch deliveries", "Mulch deliveries"),
+                _said("chasing late invoices", "Chasing invoices"),
+            ],
+            tools=[_said("Jobber", "Jobber"), _said("I use Jobber", "Jobber")],
+        )
+    )
+    lines = [
+        ("otto", "Where does your week go? Mulch deliveries, maybe?"),
+        ("user", "Mostly chasing late invoices"),
+    ]
+    rows = ProfileRows(time="Weeding and edging")
+
+    read = await extract_details(client, model="m", lines=lines, rows=rows)
+
+    assert read.details is not None
+    assert read.details.time_sinks == ["Weeding and edging", "Chasing invoices"]
+    assert read.details.tools == []
 
 
 LINES = [("otto", "What do you do?"), ("user", "I lead product at Acme")]
@@ -220,3 +269,253 @@ async def test_a_read_sends_the_rows_it_starts_from():
 
     contents = client.aio.models.generate_content.await_args.kwargs["contents"]
     assert contents == prompt_of(LINES, ProfileRows(work="Leads product"))
+
+
+def test_the_schema_asks_for_the_users_words_before_each_list_item():
+    for field in ("time_sinks", "tools"):
+        items = SCHEMA["properties"][field]["items"]
+        assert items["type"] == "object"
+        assert list(items["properties"]) == ["said", "item"]
+        assert items["properties"]["said"] == {"type": "string"}
+        assert items["properties"]["item"] == {"type": "string"}
+        assert items["required"] == ["said", "item"]
+
+
+def test_the_prompt_carries_the_rules_that_keep_otto_out_of_the_rows():
+    prompt = prompt_of(LINES)
+
+    assert "OTTO's lines are there to make sense of the USER's answers" in prompt
+    assert "are never a source" in prompt
+    assert "When Otto offers examples or options in a question" in prompt
+    assert "take one only when the USER then names it or says yes to it" in prompt
+    assert "or that they never get to" in prompt
+    assert "Something they said is quick, easy or already handled is not one" in (
+        prompt
+    )
+    assert '"said" is the USER\'s own words the item rests on' in prompt
+    assert "copied exactly from one USER line" in prompt
+    assert "Leave out an item with no USER words to rest on" in prompt
+    assert prompt.rstrip().endswith("Only USER lines count as what the USER said.")
+    assert prompt.index("CONVERSATION:") < prompt.index("Only USER lines count")
+
+
+def test_the_rows_block_says_a_kept_item_needs_no_user_words():
+    prompt = prompt_of(LINES, ProfileRows(time="Quoting jobs"))
+
+    rule = (
+        "An item kept from a row as it stands needs no USER words: "
+        'give the item again as its "said".'
+    )
+    assert rule in EARLIER_ROWS
+    assert rule in prompt
+
+
+WEEK = [
+    (
+        "otto",
+        "Where does your week go? Say, mowing, edging, quoting jobs or "
+        "answering calls?",
+    ),
+    ("user", "Mowing is quick. What never gets done is the follow-up on old quotes."),
+]
+
+
+def _time_sinks(*entries, lines=WEEK, rows=None) -> list[str]:
+    details = parse_details(_answer(time_sinks=list(entries)), lines=lines, rows=rows)
+    assert details is not None
+    return details.time_sinks
+
+
+def test_an_item_resting_on_a_user_line_is_kept():
+    assert _time_sinks(
+        _said("the follow-up on old quotes", "Following up on old quotes")
+    ) == ["Following up on old quotes"]
+
+
+def test_an_item_resting_only_on_an_otto_line_is_dropped():
+    assert _time_sinks(_said("quoting jobs or answering calls", "Quoting jobs")) == []
+
+
+def test_an_item_resting_on_invented_words_is_dropped():
+    assert _time_sinks(_said("I spend all day on quotes", "Quoting jobs")) == []
+
+
+def test_an_item_with_empty_words_is_dropped():
+    assert _time_sinks(_said("", "Quoting jobs"), _said(" ... ", "Edging")) == []
+
+
+def test_otto_s_listed_options_do_not_become_the_week_when_the_user_names_another():
+    lines = [
+        (
+            "otto",
+            "Where does your week go? For a lot of shop owners it's printing, "
+            "packing and shipping, answering customers, or listing new products.",
+        ),
+        (
+            "user",
+            "Printing and shipping are quick. What never happens is reaching out "
+            "to the shops on my list, week after week.",
+        ),
+    ]
+
+    assert _time_sinks(
+        _said("printing, packing and shipping", "Printing"),
+        _said("packing and shipping", "Packing and shipping"),
+        _said("answering customers", "Answering customers"),
+        _said("I list new products every day", "Listing new products"),
+        _said(
+            "What never happens is reaching out to the shops on my list",
+            "Reaching out to shops",
+        ),
+        lines=lines,
+    ) == ["Reaching out to shops"]
+
+
+def test_items_the_user_agreed_to_rest_on_their_agreement():
+    lines = [
+        ("otto", "Is it watering, pruning or deliveries that eats your week?"),
+        ("user", "All three, honestly."),
+    ]
+
+    assert _time_sinks(
+        _said("All three, honestly", "Watering"),
+        _said("all three honestly", "Pruning"),
+        _said("All three", "Deliveries"),
+        lines=lines,
+    ) == ["Watering", "Pruning", "Deliveries"]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "what NEVER gets done is... the Follow Up on old quotes!",
+        "What never gets done is the follow-up",
+        "What never gets done is a follow-up on old quotes",
+    ],
+    ids=["case-and-punctuation", "trimmed-at-the-end", "one-word-changed"],
+)
+def test_a_lightly_reworded_quote_still_verifies(said):
+    assert _time_sinks(_said(said, "Following up on quotes")) == [
+        "Following up on quotes"
+    ]
+
+
+def test_a_short_quote_with_a_word_changed_is_dropped():
+    assert _time_sinks(_said("on new quotes", "Following up")) == []
+
+
+def test_a_quote_is_matched_on_whole_words():
+    assert _time_sinks(_said("ow", "Owing")) == []
+
+
+@pytest.mark.parametrize(
+    "line,said,item",
+    [
+        (
+            "Больше всего времени уходит на счета для клиентов.",
+            "уходит на счета для клиентов",
+            "Счета для клиентов",
+        ),
+        (
+            "発送は早いです。請求書の作成に毎週時間がかかります。",
+            "請求書の作成に毎週時間がかかります",
+            "請求書の作成",
+        ),
+    ],
+    ids=["cyrillic", "japanese"],
+)
+def test_a_quote_in_a_non_latin_script_verifies(line, said, item):
+    lines = [("otto", "Where does your week go?"), ("user", line)]
+
+    assert _time_sinks(_said(said, item), lines=lines) == [item]
+
+
+def test_a_standing_row_is_kept_without_user_words_however_it_is_split():
+    rows = ProfileRows(time="Scheduling crews and quoting jobs, Invoicing", tools="")
+
+    assert _time_sinks(
+        _said("Scheduling crews", "Scheduling crews"),
+        _said("Quoting jobs", "Quoting jobs"),
+        _said("", "Scheduling crews and quoting jobs, invoicing"),
+        "Invoicing",
+        rows=rows,
+    ) == [
+        "Scheduling crews",
+        "Quoting jobs",
+        "Scheduling crews and quoting jobs, invoicing",
+        "Invoicing",
+    ]
+
+
+def test_a_standing_tools_row_is_kept_and_a_new_tool_still_needs_user_words():
+    lines = [("user", "Most of it lives in a shared spreadsheet")]
+    rows = ProfileRows(tools="Google Sheets, Jobber")
+
+    details = parse_details(
+        _answer(
+            tools=[
+                _said("Google Sheets, Jobber", "Google Sheets, Jobber"),
+                _said("Google Sheets", "Google Sheets"),
+                _said("Mailchimp", "Mailchimp"),
+                _said("a shared spreadsheet", "Shared spreadsheet"),
+            ]
+        ),
+        lines=lines,
+        rows=rows,
+    )
+
+    assert details is not None
+    assert details.tools == [
+        "Google Sheets, Jobber",
+        "Google Sheets",
+        "Shared spreadsheet",
+    ]
+
+
+def test_a_new_item_beside_a_standing_row_still_needs_user_words():
+    rows = ProfileRows(time="Quoting jobs")
+
+    assert _time_sinks(
+        _said("Quoting jobs", "Quoting jobs"),
+        _said("Answering calls", "Answering calls"),
+        rows=rows,
+    ) == ["Quoting jobs"]
+
+
+def test_a_plain_string_item_is_kept_only_from_the_standing_row():
+    rows = ProfileRows(time="Quoting jobs")
+
+    assert _time_sinks(
+        "Quoting jobs", "The follow-up on old quotes", "Mowing", rows=rows
+    ) == ["Quoting jobs"]
+    assert _time_sinks("The follow-up on old quotes") == []
+
+
+def test_cleaning_de_duplication_and_the_cap_hold_after_the_check():
+    tasks = [f"task {n}" for n in range(9)]
+    lines = [("user", " and ".join(tasks))]
+
+    assert _time_sinks(
+        _said("task 0", "  Task\n 0 "),
+        _said("task 0", "Task 0"),
+        _said("task 1", ""),
+        _said("task 1", None),
+        *[_said(task, task.capitalize()) for task in tasks[1:]],
+        lines=lines,
+    ) == ["Task 0", "Task 1", "Task 2", "Task 3", "Task 4", "Task 5"]
+
+
+def test_a_dropped_item_logs_a_count_and_none_of_the_words(caplog):
+    caplog.set_level(
+        logging.DEBUG, logger="backend.copilot.onboarding_interview_details"
+    )
+
+    kept = _time_sinks(
+        _said("quoting jobs or answering calls", "Quoting jobs"),
+        _said("the follow-up on old quotes", "Following up on old quotes"),
+    )
+
+    assert kept == ["Following up on old quotes"]
+    assert "dropped 1 time_sinks" in caplog.text
+    for words in ("quoting jobs", "Quoting jobs", "answering calls", "old quotes"):
+        assert words not in caplog.text
