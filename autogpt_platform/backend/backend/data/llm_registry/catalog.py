@@ -739,13 +739,13 @@ def _build_catalog() -> CatalogPayload:
                 context_window=1048576,
                 max_output_tokens=384000,
                 price_tier=1,
-                # OpenRouter 2026-12-03, median of 29 providers (DigitalOcean):
-                # $0.225/$0.90 per 1M, cache read $0.0045.
+                # OpenRouter 2026-12-03, median of 29 providers (Mancer 2):
+                # $0.2125/$0.75 per 1M, cache read $0.075.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=33.75,
-                    output_credits_per_1m=135.0,
-                    cache_read_credits_per_1m=0.675,
+                    input_credits_per_1m=31.875,
+                    output_credits_per_1m=112.5,
+                    cache_read_credits_per_1m=11.25,
                 ),
             ),
             CatalogModel(
