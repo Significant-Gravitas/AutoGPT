@@ -225,7 +225,25 @@ configure_backend_cors_origin() {
 
 configure_account_registration() {
   normalize_toggle AUTH_ALLOW_NEW_ACCOUNTS true
-  if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true ]]; then
+  # parseAllowlist (frontend/src/lib/auth/signup-gate.ts) splits the allowlist
+  # on commas and drops entries that JavaScript's trim() empties. Remove commas
+  # and every character trim() strips: ASCII tab, LF, VT, FF, CR and space, and
+  # U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and
+  # U+FEFF, matched by their exact UTF-8 bytes so the result does not depend on
+  # the locale. Anything left is a real entry.
+  local allowlist_entries="${AUTH_SIGNUP_ALLOWLIST:-}" ascii_whitespace=$' \t\n\v\f\r' unicode_whitespace
+  allowlist_entries="${allowlist_entries//[,${ascii_whitespace}]/}"
+  for unicode_whitespace in \
+    $'\xc2\xa0' $'\xe1\x9a\x80' $'\xe2\x80\x80' $'\xe2\x80\x81' $'\xe2\x80\x82' \
+    $'\xe2\x80\x83' $'\xe2\x80\x84' $'\xe2\x80\x85' $'\xe2\x80\x86' $'\xe2\x80\x87' \
+    $'\xe2\x80\x88' $'\xe2\x80\x89' $'\xe2\x80\x8a' $'\xe2\x80\xa8' $'\xe2\x80\xa9' \
+    $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80' $'\xef\xbb\xbf'; do
+    allowlist_entries="${allowlist_entries//"${unicode_whitespace}"/}"
+  done
+  if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true && -n "${allowlist_entries}" ]]; then
+    log "account registration is limited to the addresses and domains in AUTH_SIGNUP_ALLOWLIST"
+    log "after signup, run 'docker exec <container> autogpt-admin promote <email>', set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
+  elif [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true ]]; then
     log "WARNING: open account registration is enabled; anyone who can reach the app can sign up"
     log "after creating the intended accounts, set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
   else

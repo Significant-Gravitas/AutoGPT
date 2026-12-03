@@ -451,6 +451,66 @@ def test_a_driver_whose_version_command_fails_is_not_started_on_macos(
     assert "cua-driver start" not in lines
 
 
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "cua-driver 0.38.0 (3f2a91c 2026-11-20)\n",
+        "cua-driver 0.38.0\nupdate check: off\n",
+        "0.38.0\n",
+        "cua-driver (0.38.0), direct runtime\n",
+        "cua-driver v0.38.0.\n",
+        "cua-driver-2 0.38.0\n",
+    ],
+    ids=[
+        "a-build-after-it",
+        "a-line-after-it",
+        "the-version-alone",
+        "in-brackets",
+        "a-v-and-a-full-stop",
+        "a-number-in-its-name",
+    ],
+)
+def test_the_drivers_version_is_found_with_more_printed_after_it(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, printed: str
+) -> None:
+    """The version is the first thing written as one, whatever the driver
+    printed after it or put around it."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
+    driver_commands.state["version"] = printed
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert lines["cua-driver"][0] == "OK"
+    assert lines["cua-driver"][1].startswith("0.38.0 at ")
+    assert lines["cua-driver start"] == ("OK", "0.38.0, 38 tools offered")
+
+
+@pytest.mark.parametrize(
+    "printed",
+    ["cua-driver 0.41.2 (9c1d07e)\n", "cua-driver 0.41.2, as 0.38.0 was\n"],
+    ids=["a-build-after-it", "the-shims-release-named-after-it"],
+)
+def test_a_driver_of_another_version_is_named_with_more_printed_after_it(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, printed: str
+) -> None:
+    """Only the driver's own version is held to the release the shim works
+    with, and not one that the rest of the line names."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version"] = printed
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert lines["cua-driver"][0] == "FAIL"
+    assert " is 0.41.2; " in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
 def test_the_drivers_version_is_asked_with_the_shims_folder(
     tmp_path, monkeypatch, driver_commands, a_fake_driver
 ) -> None:
