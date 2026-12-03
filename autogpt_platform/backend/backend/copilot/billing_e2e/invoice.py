@@ -71,6 +71,7 @@ OPENROUTER_PRICES: dict[str, Price] = {
     KIMI: Price(
         input=1.2375,
         output=5.775,
+        # A discounted cache read, as a real invoice has; the fallback has none.
         cache_read=0.165,
         cache_write_5m=1.2375,
         cache_write_1h=1.2375,

@@ -76,7 +76,7 @@ class TestRateCardUsd:
         )
 
     def test_default_matches_kimi_k2_6(self) -> None:
-        # An uncatalogued slug must not record less than the current K2.x.
+        # An uncatalogued moonshotai/ slug is priced at K2.6's rate, the dearest K2.x.
         assert _DEFAULT_MOONSHOT_RATE_USD_PER_MTOK == _catalog_provider_rate(
             "moonshotai/kimi-k2.6"
         )
