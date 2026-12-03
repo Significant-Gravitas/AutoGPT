@@ -10,6 +10,7 @@ from backend.util.architecture_test import (
     _decorator_name,
     _is_test_file,
     _iter_backend_py_files,
+    _parsed,
 )
 
 # ---------------------------------------------------------------------------
@@ -53,9 +54,7 @@ def test_no_async_client_is_shared_by_the_process():
         f"  backend/{rel.as_posix()}:{line} {what}"
         for py in _iter_backend_py_files()
         if not _is_test_file(rel := py.relative_to(BACKEND_ROOT))
-        for line, what in _process_wide_clients(
-            ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
-        )
+        for line, what in _process_wide_clients(_parsed(py))
     ]
     assert not offenders, (
         "These async clients are shared by every event loop in the process, so "
