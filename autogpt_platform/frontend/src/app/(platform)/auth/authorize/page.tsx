@@ -17,7 +17,10 @@ import { SCOPE_DESCRIPTIONS } from "@/lib/api-key-scopes";
 import { CheckmarkBadge01Icon, Image01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { ClientIdentity } from "./components/ClientIdentity";
+import { LocalAppNotice } from "./components/LocalAppNotice";
 import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
+import { destinationOf } from "./helpers";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -245,6 +248,12 @@ export default function AuthorizePage() {
             <Text variant="h4" className="mb-2">
               {appInfo.name}
             </Text>
+            {appInfo.client_host && (
+              <ClientIdentity
+                host={appInfo.client_host}
+                verified={!!appInfo.verified}
+              />
+            )}
             {appInfo.description && (
               <Text variant="body" tone="secondary">
                 {appInfo.description}
@@ -252,9 +261,16 @@ export default function AuthorizePage() {
             )}
           </div>
 
-          {appInfo.self_registered && (
+          {appInfo.self_registered && !appInfo.verified && (
             <UnreviewedAppNotice redirectURI={redirectURI!} />
           )}
+          {appInfo.verified &&
+            destinationOf(redirectURI!).kind === "computer" && (
+              <LocalAppNotice
+                appName={appInfo.name}
+                redirectURI={redirectURI!}
+              />
+            )}
 
           {/* Permissions */}
           <div>

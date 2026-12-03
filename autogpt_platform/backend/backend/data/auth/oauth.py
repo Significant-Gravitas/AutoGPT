@@ -21,7 +21,7 @@ from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from prisma.enums import APIKeyPermission as APIPermission
@@ -426,6 +426,39 @@ async def register_public_client(
     return OAuthApplicationInfo.from_db(app)
 
 
+async def save_metadata_document_client(
+    client_id: str,
+    name: str,
+    redirect_uris: list[str],
+    grant_types: list[str],
+    scopes: list[APIPermission],
+) -> OAuthApplicationInfo:
+    """Store a client that identifies itself with a Client ID Metadata
+    Document: its client ID is the document's URL, it has no owner and no
+    secret, and its row follows the document each time it's fetched."""
+    app = await PrismaOAuthApplication.prisma().upsert(
+        where={"clientId": client_id},
+        data={
+            "create": {
+                "id": str(uuid.uuid4()),
+                "clientId": client_id,
+                "name": name,
+                "redirectUris": redirect_uris,
+                "grantTypes": grant_types,
+                "scopes": scopes,
+                "isPublic": True,
+            },
+            "update": {
+                "name": name,
+                "redirectUris": redirect_uris,
+                "grantTypes": grant_types,
+                "scopes": scopes,
+            },
+        },
+    )
+    return OAuthApplicationInfo.from_db(app)
+
+
 # An app's private-use scheme is a reverse domain name (RFC 8252 §7.1), so it
 # carries a dot. These MCP clients use one without. Any other dotless scheme
 # could be one the browser runs itself, and the consent page navigates to the
@@ -477,10 +510,32 @@ def _is_app_scheme(scheme: str) -> bool:
 
 
 def validate_redirect_uri(app: OAuthApplicationInfo, redirect_uri: str) -> bool:
-    """Validate that a redirect URI is safe and exactly registered."""
-    return (
-        is_safe_oauth_redirect_uri(redirect_uri) and redirect_uri in app.redirect_uris
+    """Validate that a redirect URI is safe and registered: exactly, or, on the
+    loopback interface, on any port (RFC 8252 §7.3), as a native app listens
+    wherever it can. Claude Code's metadata document lists its loopback
+    redirects without one."""
+    if not is_safe_oauth_redirect_uri(redirect_uri):
+        return False
+    if redirect_uri in app.redirect_uris:
+        return True
+    presented = _without_loopback_port(redirect_uri)
+    return presented is not None and any(
+        _without_loopback_port(registered) == presented
+        for registered in app.redirect_uris
     )
+
+
+def _without_loopback_port(uri: str) -> Optional[str]:
+    """A loopback http URI with its port removed, else None."""
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme != "http" or not host or not is_loopback_host(host):
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
 
 
 def validate_scopes(

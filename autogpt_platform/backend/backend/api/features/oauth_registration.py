@@ -176,7 +176,7 @@ def registration_problem(
     if not 1 <= len(metadata.redirect_uris) <= MAX_REDIRECT_URIS:
         return _invalid_redirect(f"Register 1 to {MAX_REDIRECT_URIS} redirect URIs")
     for uri in metadata.redirect_uris:
-        if reason := _redirect_problem(uri):
+        if reason := redirect_problem(uri):
             return _invalid_redirect(f"{uri} can't be a redirect URI: {reason}")
     if metadata.token_endpoint_auth_method != "none":
         return _invalid_metadata(
@@ -195,7 +195,7 @@ def registration_problem(
         return _invalid_metadata(
             f"client_name is longer than {MAX_CLIENT_NAME_LENGTH} characters"
         )
-    if claimed := _unbacked_claim(metadata.client_name or "", metadata.redirect_uris):
+    if claimed := unbacked_claim(metadata.client_name or "", metadata.redirect_uris):
         return _invalid_metadata(
             f"client_name claims to be {claimed}, but a redirect URI sends users "
             f"to a site that isn't {claimed}'s"
@@ -219,13 +219,14 @@ def redirect_host_blocked(redirect_uri: str) -> bool:
         return False
     for entry in settings.config.oauth_blocked_client_hosts:
         blocked = entry.strip().lower().removeprefix("*.").strip(".")
-        if blocked and _on_domain(host, (blocked,)):
+        if blocked and on_domain(host, (blocked,)):
             return True
     return False
 
 
-def _redirect_problem(uri: str) -> Optional[str]:
-    """Why a self-registered client can't send users to this URI, or None."""
+def redirect_problem(uri: str) -> Optional[str]:
+    """Why a client that registered or described itself can't send users to
+    this URI, or None."""
     if len(uri) > MAX_REDIRECT_URI_LENGTH or not is_safe_oauth_redirect_uri(uri):
         return "use an https URL, http on localhost, or a desktop app's link"
     if redirect_host_blocked(uri):
@@ -245,7 +246,7 @@ def _own_hosts() -> set[str]:
     return {host for host in hosts if host and not is_loopback_host(host)}
 
 
-def _unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
+def unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
     """The name the client claims to be, if a site it redirects to isn't that
     name's. Redirects to an app on the user's device back any name."""
     claims = _claimed_names(name)
@@ -257,7 +258,7 @@ def _unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
     if not claims or not sites:
         return None
     if any(
-        domains and all(_on_domain(site, domains) for site in sites)
+        domains and all(on_domain(site, domains) for site in sites)
         for _, domains in (_CLAIMED_NAMES[claim] for claim in claims)
     ):
         return None
@@ -275,7 +276,7 @@ def _claimed_names(name: str) -> list[str]:
     ]
 
 
-def _on_domain(host: str, domains: tuple[str, ...]) -> bool:
+def on_domain(host: str, domains: tuple[str, ...]) -> bool:
     return any(host == domain or host.endswith(f".{domain}") for domain in domains)
 
 

@@ -2,9 +2,16 @@
 the one it was given, so a URI the browser runs itself, such as javascript:,
 would run in the page's own origin."""
 
-import pytest
+from datetime import UTC, datetime
 
-from backend.data.auth.oauth import is_safe_oauth_redirect_uri
+import pytest
+from prisma.enums import APIKeyPermission
+
+from backend.data.auth.oauth import (
+    OAuthApplicationInfo,
+    is_safe_oauth_redirect_uri,
+    validate_redirect_uri,
+)
 
 
 @pytest.mark.parametrize(
@@ -50,3 +57,42 @@ def test_a_redirect_uri_an_app_can_receive_is_safe(uri: str):
 )
 def test_a_redirect_uri_the_browser_would_handle_itself_is_unsafe(uri: str):
     assert not is_safe_oauth_redirect_uri(uri)
+
+
+@pytest.mark.parametrize(
+    "registered, presented, accepted",
+    [
+        # RFC 8252 §7.3: a native app listens on whatever port it gets, and
+        # Claude Code's metadata document lists its redirects with none.
+        ("http://localhost/callback", "http://localhost:3118/callback", True),
+        ("http://127.0.0.1/callback", "http://127.0.0.1:50211/callback", True),
+        ("http://[::1]/callback", "http://[::1]:50211/callback", True),
+        ("http://localhost:8080/callback", "http://localhost:9090/callback", True),
+        # Only the port is ignored.
+        ("http://localhost/callback", "http://127.0.0.1:3118/callback", False),
+        ("http://localhost/callback", "http://localhost:3118/other", False),
+        ("http://localhost/callback", "http://localhost:3118/callback?x=1", False),
+        # Not on the loopback interface, the port counts.
+        ("https://agents.example/cb", "https://agents.example:8443/cb", False),
+    ],
+)
+def test_a_loopback_redirect_matches_on_any_port(
+    registered: str, presented: str, accepted: bool
+):
+    assert validate_redirect_uri(_app([registered]), presented) is accepted
+
+
+def _app(redirect_uris: list[str]) -> OAuthApplicationInfo:
+    now = datetime.now(UTC)
+    return OAuthApplicationInfo(
+        id="app-1",
+        name="App",
+        client_id="client-1",
+        redirect_uris=redirect_uris,
+        grant_types=["authorization_code"],
+        scopes=[APIKeyPermission.READ_LIBRARY],
+        owner_id=None,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )

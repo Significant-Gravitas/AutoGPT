@@ -718,6 +718,22 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "tells users the app is unreviewed and where it sends them.",
     )
 
+    oauth_client_id_metadata_documents: bool = Field(
+        default=False,
+        description="Let OAuth clients identify themselves with a Client ID "
+        "Metadata Document: an https URL as the client ID, serving the client's "
+        "name and redirect URIs, which Claude, ChatGPT and Claude Code use when a "
+        "server offers it. Such clients are public, must use PKCE and get only "
+        "the MCP server's permissions; the consent page shows the URL's host.",
+    )
+
+    oauth_verified_client_hosts: List[str] = Field(
+        default=["claude.ai", "chatgpt.com"],
+        description="Hosts, each with its subdomains, whose Client ID Metadata "
+        "Documents the consent page marks as verified, as a JSON list. Any other "
+        "client is marked as one AutoGPT hasn't reviewed.",
+    )
+
     oauth_blocked_client_hosts: List[str] = Field(
         default=[],
         description="Hosts an OAuth client may not send users to, each with its "

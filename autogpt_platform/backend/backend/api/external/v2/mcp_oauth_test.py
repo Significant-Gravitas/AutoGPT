@@ -9,6 +9,8 @@ RFC 6749 clients do, and then calls the MCP server with the token it got.
 import secrets
 import uuid
 from collections.abc import AsyncGenerator
+from typing import Optional
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -23,7 +25,8 @@ from prisma.models import OAuthApplication as PrismaOAuthApplication
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import mcp_mount, protected_resource_metadata
-from backend.api.features import oauth_registration
+from backend.api.features import oauth_client_metadata, oauth_registration
+from backend.api.features.oauth_client_metadata import ClientMetadataDocument
 from backend.api.features.oauth_metadata import AUTHORIZE_PAGE_PATH
 from backend.api.rest_api import app
 from backend.data.auth.oauth import ACCESS_TOKEN_TTL
@@ -135,10 +138,54 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
     assert 0 < (storage.tokens.expires_in or 0) <= ACCESS_TOKEN_TTL.total_seconds()
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_mcp_client_signs_in_with_a_metadata_document(
+    mcp_user: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Given a metadata URL, the SDK's client uses it as its client ID once the
+    server advertises support, with registration off. The server fetches the
+    document (stubbed here) and accepts its port-less loopback redirect on
+    the port the client listens on, as it must for Claude Code."""
+    client_id = "https://agents.example/oauth/client.json"
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        True,
+    )
+    document = ClientMetadataDocument(
+        client_id=client_id,
+        client_name="MCP test client",
+        redirect_uris=["http://localhost/callback"],
+    )
+    fetch = AsyncMock(return_value=(document, 300))
+    monkeypatch.setattr(oauth_client_metadata, "_fetch", fetch)
+    storage = _Storage(None)
+    try:
+        await _sign_in(
+            storage,
+            OAuthClientMetadata(
+                redirect_uris=[REDIRECT_URI],
+                token_endpoint_auth_method="none",
+                client_name="MCP test client",
+            ),
+            monkeypatch,
+            client_metadata_url=client_id,
+        )
+    finally:
+        await PrismaOAuthApplication.prisma().delete_many(where={"clientId": client_id})
+
+    fetch.assert_awaited_with(client_id)
+    assert storage.client_info is not None
+    assert storage.client_info.client_id == client_id
+    assert storage.tokens is not None
+    assert set((storage.tokens.scope or "").split()) == set(mcp_scopes())
+
+
 async def _sign_in(
     storage: "_Storage",
     client_metadata: OAuthClientMetadata,
     monkeypatch: pytest.MonkeyPatch,
+    client_metadata_url: Optional[str] = None,
 ) -> "_ConsentPage":
     """Call the MCP server as a signed-out client; it must sign in to get a 200."""
     server_url = str(protected_resource_metadata().resource)
@@ -149,6 +196,7 @@ async def _sign_in(
         storage=storage,
         redirect_handler=consent.open,
         callback_handler=consent.callback,
+        client_metadata_url=client_metadata_url,
     )
     # Put back, not removed: the session's server fixture sets its own.
     monkeypatch.setitem(app.dependency_overrides, get_user_id, lambda: USER_ID)

@@ -33564,7 +33564,18 @@
           "self_registered": {
             "type": "boolean",
             "title": "Self Registered",
-            "description": "The application registered itself; nobody has reviewed it"
+            "description": "The application registered or described itself; nobody has reviewed it"
+          },
+          "client_host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Client Host",
+            "description": "The host of a client identified by a metadata document, whose URL is its client ID"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified",
+            "description": "client_host is one the instance lists as verified",
+            "default": false
           }
         },
         "type": "object",

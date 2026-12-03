@@ -9,6 +9,7 @@ from prisma.enums import APIKeyPermission
 from pydantic import ValidationError
 
 from backend.api.features import oauth, oauth_registration
+from backend.api.features.oauth_metadata import oauth_issuer
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
@@ -76,6 +77,28 @@ async def test_an_unexpected_failure_once_the_redirect_uri_checks_out_goes_back_
     sent_to = urlparse(response.redirect_url)
     assert f"{sent_to.scheme}://{sent_to.netloc}{sent_to.path}" == REGISTERED
     assert parse_qs(sent_to.query)["error"] == ["server_error"]
+
+
+@pytest.mark.asyncio
+async def test_every_answer_names_the_issuer():
+    """RFC 9207: a client that signs in with several servers can tell which
+    one answered, and ChatGPT gives a server that does a stable redirect."""
+    issuer = str(oauth_issuer())
+    app = _app(is_active=True)
+    with (
+        patch.object(oauth, "get_oauth_application", AsyncMock(return_value=app)),
+        patch.object(oauth, "refuse_closed_account", AsyncMock()),
+        patch.object(
+            oauth,
+            "create_authorization_code",
+            AsyncMock(return_value=SimpleNamespace(code="code-1")),
+        ),
+    ):
+        issued = await oauth.authorize(request=_request(REGISTERED), user_id="user")
+    refused = await _authorize("active", REGISTERED, response_type="token")
+
+    for response in (issued, refused):
+        assert parse_qs(urlparse(response.redirect_url).query)["iss"] == [issuer]
 
 
 @pytest.mark.asyncio

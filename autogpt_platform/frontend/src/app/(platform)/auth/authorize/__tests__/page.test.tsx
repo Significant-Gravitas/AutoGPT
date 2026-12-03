@@ -246,6 +246,52 @@ describe("AuthorizePage", () => {
     },
   );
 
+  test.each([
+    { host: "claude.ai", verified: true, badge: "Verified" },
+    { host: "agents.example", verified: false, badge: "Not verified" },
+  ])(
+    "shows a client identified by a metadata document by its host, $badge",
+    async ({ host, verified, badge }) => {
+      openWith(`https://${host}/oauth/callback`);
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Agents",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+          client_host: host,
+          verified,
+        }),
+      );
+
+      render(<AuthorizePage />);
+
+      expect(await screen.findByText(badge)).toBeDefined();
+      expect(screen.getAllByText(host).length).toBeGreaterThan(0);
+      // Only an unverified one carries the unreviewed warning.
+      expect(screen.queryByRole("alert") === null).toBe(verified);
+    },
+  );
+
+  test("warns that any program here could claim a verified client signing in through this computer", async () => {
+    openWith("http://localhost:3118/callback");
+    server.use(
+      getGetOauthGetOauthAppInfoMockHandler200({
+        name: "Claude Code",
+        scopes: ["IDENTITY"],
+        self_registered: true,
+        client_host: "claude.ai",
+        verified: true,
+      }),
+    );
+
+    render(<AuthorizePage />);
+
+    const notice = await screen.findByRole("alert");
+    expect(notice.textContent).toContain("Any program on this computer");
+    expect(notice.textContent).toContain("localhost:3118");
+    expect(notice.textContent).not.toContain("hasn't reviewed");
+  });
+
   test("shows no warning for an app AutoGPT registered", async () => {
     openWith(REGISTERED);
     server.use(

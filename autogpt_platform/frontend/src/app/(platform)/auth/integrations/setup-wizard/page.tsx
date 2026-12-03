@@ -258,7 +258,7 @@ export default function IntegrationSetupWizardPage() {
             following integrations to your AutoGPT account.
           </Text>
 
-          {appInfo.self_registered && (
+          {appInfo.self_registered && !appInfo.verified && (
             <UnreviewedAppNotice redirectURI={redirectURI!} />
           )}
 

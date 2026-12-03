@@ -1,0 +1,264 @@
+"""Client ID Metadata Documents (CIMD), off unless the instance enables it.
+
+An MCP client with no prior relationship to this server can use an https URL
+as its client ID. The JSON document at that URL names the client and lists its
+redirect URIs (draft-ietf-oauth-client-id-metadata-document, which MCP's
+2025-11-25 authorization spec prefers to registration). Claude, ChatGPT and
+Claude Code use one when a server offers it. The URL's host is an identity the
+consent page can show, and only the document's redirect URIs are accepted, so
+nobody else can claim the client and have its code sent to them. Such a client
+is public and gets only the MCP server's permissions, like one that registered
+itself, and its row follows the document each time it's fetched.
+"""
+
+import asyncio
+import hashlib
+import logging
+import re
+from typing import Optional
+from urllib.parse import urlsplit
+
+from prisma.enums import APIKeyPermission
+from pydantic import BaseModel, Field, ValidationError
+
+from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.features.oauth_registration import (
+    MAX_CLIENT_NAME_LENGTH,
+    SUPPORTED_GRANT_TYPES,
+    on_domain,
+    redirect_host_blocked,
+    redirect_problem,
+    registration_enabled,
+    unbacked_claim,
+)
+from backend.data.auth.oauth import (
+    OAuthApplicationInfo,
+    get_oauth_application,
+    save_metadata_document_client,
+)
+from backend.data.redis_client import get_redis_async
+from backend.util.request import Requests
+from backend.util.settings import Settings
+from backend.util.text_limits import (
+    MAX_LONG_NAME_LENGTH,
+    MAX_URL_LENGTH,
+    NameText,
+    URLText,
+)
+
+logger = logging.getLogger(__name__)
+settings = Settings()
+
+FETCH_TIMEOUT_SECONDS = 5
+MAX_DOCUMENT_BYTES = 10_000
+MAX_DOCUMENT_REDIRECT_URIS = 20
+# A fetched document is reused for its Cache-Control max-age, held to these
+# bounds so that a client can't make every sign-in fetch it again.
+MIN_CACHE_SECONDS = 300
+MAX_CACHE_SECONDS = 86_400
+REDIS_TIMEOUT_SECONDS = 2
+
+
+class ClientMetadataError(ValueError):
+    """A client ID's metadata document can't be fetched or used."""
+
+
+class ClientMetadataDocument(BaseModel):
+    """The members of a Client ID Metadata Document this server uses."""
+
+    client_id: URLText
+    client_name: Optional[str] = Field(default=None, max_length=MAX_LONG_NAME_LENGTH)
+    redirect_uris: list[URLText] = Field(
+        min_length=1, max_length=MAX_DOCUMENT_REDIRECT_URIS
+    )
+    grant_types: list[NameText] = Field(default=["authorization_code"], max_length=10)
+    response_types: list[NameText] = Field(default=["code"], max_length=10)
+    token_endpoint_auth_method: NameText = "none"
+
+
+def metadata_documents_enabled() -> bool:
+    """The one reader of the setting, so a test that patches it reaches the
+    metadata that advertises it and every check."""
+    return settings.config.oauth_client_id_metadata_documents
+
+
+def is_metadata_document_client_id(client_id: str) -> bool:
+    """Whether a client ID is a metadata document's URL: https, with a host
+    and a path, and no fragment, credentials or dot segments."""
+    if len(client_id) > MAX_URL_LENGTH:
+        return False
+    try:
+        parts = urlsplit(client_id)
+        host = parts.hostname
+    except ValueError:
+        return False
+    segments = parts.path.split("/")
+    return (
+        parts.scheme == "https"
+        and bool(host)
+        and parts.path not in ("", "/")
+        and not parts.fragment
+        and parts.username is None
+        and parts.password is None
+        and "." not in segments
+        and ".." not in segments
+    )
+
+
+def client_host(app: OAuthApplicationInfo) -> Optional[str]:
+    """The host a metadata-document client's ID is on, which identifies it."""
+    if not is_metadata_document_client_id(app.client_id):
+        return None
+    return (urlsplit(app.client_id).hostname or "").lower() or None
+
+
+def is_verified_client_host(host: str) -> bool:
+    verified = settings.config.oauth_verified_client_hosts
+    return on_domain(host, tuple(h.strip().lower() for h in verified if h.strip()))
+
+
+def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
+    """Why the server won't sign in this app, or None. An app with no owner
+    stops with the setting that admits its kind."""
+    if app.owner_id is not None:
+        return None
+    if is_metadata_document_client_id(app.client_id):
+        if metadata_documents_enabled():
+            return None
+        return "this server doesn't accept clients identified by a metadata document"
+    if registration_enabled():
+        return None
+    return "this server no longer accepts self-registered applications"
+
+
+async def find_metadata_document_client(
+    client_id: str,
+) -> Optional[OAuthApplicationInfo]:
+    """The app a URL client ID names: the one registered under it if there is
+    one, else the client its metadata document describes, fetched again once
+    the copy in use is stale. Raises ClientMetadataError when the document
+    can't be fetched or used."""
+    app = await get_oauth_application(client_id)
+    if not metadata_documents_enabled() or (app and app.owner_id is not None):
+        return app
+    if redirect_host_blocked(client_id):
+        raise ClientMetadataError("the client's host is blocked")
+    if app and await _still_fresh(client_id):
+        return app
+    document, max_age = await _fetch(client_id)
+    if problem := _document_problem(document, client_id):
+        raise ClientMetadataError(problem)
+    app = await save_metadata_document_client(
+        client_id=client_id,
+        name=_name(document, client_id),
+        redirect_uris=document.redirect_uris,
+        grant_types=document.grant_types,
+        scopes=[APIKeyPermission(s) for s in mcp_scopes()],
+    )
+    await _mark_fresh(client_id, max_age)
+    logger.info(f"OAuth client {client_id} identified by its metadata document")
+    return app
+
+
+async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
+    """The document at the client ID, and how long to reuse it."""
+    # No host is trusted, not even the operator's TRUSTED_ENDPOINTS: this URL
+    # comes from whoever starts a sign-in. Redirects aren't followed, as the
+    # document must be at the URL it names.
+    requests = Requests(
+        trusted_origins=[],
+        raise_for_status=False,
+        retry_max_attempts=1,
+        max_response_bytes=MAX_DOCUMENT_BYTES,
+    )
+    try:
+        response = await requests.get(
+            client_id,
+            allow_redirects=False,
+            timeout=FETCH_TIMEOUT_SECONDS,
+            headers={"Accept": "application/json"},
+        )
+    except Exception as e:
+        raise ClientMetadataError(
+            "the client's metadata document couldn't be fetched"
+        ) from e
+    if response.status != 200:
+        raise ClientMetadataError(
+            f"the client's metadata document answered HTTP {response.status}"
+        )
+    try:
+        document = ClientMetadataDocument.model_validate_json(response.content)
+    except ValidationError as e:
+        raise ClientMetadataError("the client's metadata document isn't valid") from e
+    return document, _cache_seconds(response.headers.get("Cache-Control", ""))
+
+
+def _document_problem(
+    document: ClientMetadataDocument, client_id: str
+) -> Optional[str]:
+    """Why the document can't be used, or None."""
+    if document.client_id != client_id:
+        return "its client_id isn't the URL it was fetched from"
+    if document.token_endpoint_auth_method != "none":
+        return (
+            "only public clients can use one: token_endpoint_auth_method must be none"
+        )
+    if "authorization_code" not in document.grant_types or not set(
+        document.grant_types
+    ) <= set(SUPPORTED_GRANT_TYPES):
+        return "grant_types must include authorization_code and may add refresh_token"
+    if document.response_types != ["code"]:
+        return 'response_types must be ["code"]'
+    for uri in document.redirect_uris:
+        if reason := redirect_problem(uri):
+            return f"{uri} can't be a redirect URI: {reason}"
+    # The document's own host is the site a name it claims must be on.
+    if claimed := unbacked_claim(document.client_name or "", [client_id]):
+        return (
+            f"its client_name claims to be {claimed}, but it isn't on {claimed}'s site"
+        )
+    return None
+
+
+def _name(document: ClientMetadataDocument, client_id: str) -> str:
+    """The client's name, or its host when the name is missing or too long."""
+    name = (document.client_name or "").strip()
+    if 0 < len(name) <= MAX_CLIENT_NAME_LENGTH:
+        return name
+    return urlsplit(client_id).hostname or client_id
+
+
+def _cache_seconds(cache_control: str) -> int:
+    match = re.search(r"max-age=(\d{1,9})", cache_control)
+    seconds = int(match.group(1)) if match else MIN_CACHE_SECONDS
+    return max(MIN_CACHE_SECONDS, min(MAX_CACHE_SECONDS, seconds))
+
+
+def _fresh_key(client_id: str) -> str:
+    return f"oauth:cimd:fresh:{hashlib.sha256(client_id.encode()).hexdigest()}"
+
+
+async def _still_fresh(client_id: str) -> bool:
+    """Whether the stored copy of the document is recent enough to use. When
+    Redis can't say, the document is fetched again."""
+    try:
+        redis = await get_redis_async()
+        return bool(
+            await asyncio.wait_for(
+                redis.exists(_fresh_key(client_id)), timeout=REDIS_TIMEOUT_SECONDS
+            )
+        )
+    except Exception as e:
+        logger.warning(f"Couldn't read a client metadata document's freshness: {e}")
+        return False
+
+
+async def _mark_fresh(client_id: str, seconds: int) -> None:
+    try:
+        redis = await get_redis_async()
+        await asyncio.wait_for(
+            redis.set(_fresh_key(client_id), "1", ex=seconds),
+            timeout=REDIS_TIMEOUT_SECONDS,
+        )
+    except Exception as e:
+        logger.warning(f"Couldn't record a client metadata document's freshness: {e}")

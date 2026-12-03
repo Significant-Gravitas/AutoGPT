@@ -5,7 +5,8 @@ import pytest
 from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 
-from backend.api.features import oauth, oauth_registration
+from backend.api.features import oauth, oauth_client_metadata, oauth_registration
+from backend.api.features.oauth_client_metadata import ClientMetadataError
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
@@ -87,9 +88,71 @@ async def test_app_info_accepts_a_desktop_apps_registered_link():
     assert info.name == "Test app"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_id, host, verified",
+    [
+        ("https://claude.ai/oauth/claude-code-client-metadata", "claude.ai", True),
+        ("https://agents.example/oauth/client.json", "agents.example", False),
+    ],
+)
+async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
+    monkeypatch: pytest.MonkeyPatch, client_id: str, host: str, verified: bool
+):
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        True,
+    )
+    app = (await _app_info_app(None, REGISTERED)).model_copy(
+        update={"client_id": client_id}
+    )
+    find = AsyncMock(return_value=app)
+
+    with patch.object(oauth, "find_metadata_document_client", find):
+        info = await oauth.get_oauth_app_info(
+            client_id, redirect_uri=REGISTERED, user_id="user"
+        )
+
+    find.assert_awaited_once_with(client_id)
+    assert info.client_host == host
+    assert info.verified is verified
+    assert info.self_registered
+
+
+@pytest.mark.asyncio
+async def test_a_metadata_document_that_cant_be_used_says_why():
+    client_id = "https://agents.example/oauth/client.json"
+    find = AsyncMock(side_effect=ClientMetadataError("its client_id isn't the URL"))
+
+    with patch.object(oauth, "find_metadata_document_client", find), pytest.raises(
+        HTTPException
+    ) as error:
+        await oauth.get_oauth_app_info(client_id, redirect_uri=None, user_id="user")
+
+    assert error.value.status_code == 400
+    assert "isn't the URL" in error.value.detail
+
+
 def _allow_registration(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", enabled
+    )
+
+
+async def _app_info_app(owner_id: str | None, registered: str):
+    now = datetime.now(UTC)
+    return OAuthApplicationInfo(
+        id="app-123",
+        name="Test app",
+        client_id="client-123",
+        redirect_uris=[registered],
+        grant_types=["authorization_code"],
+        scopes=[APIKeyPermission.READ_GRAPH],
+        owner_id=owner_id,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
     )
 
 

@@ -52,10 +52,16 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
-from backend.api.features.oauth_registration import (
-    redirect_host_blocked,
-    registration_enabled,
+from backend.api.features.oauth_client_metadata import (
+    ClientMetadataError,
+    client_host,
+    find_metadata_document_client,
+    is_metadata_document_client_id,
+    is_verified_client_host,
+    open_client_refusal,
 )
+from backend.api.features.oauth_metadata import oauth_issuer
+from backend.api.features.oauth_registration import redirect_host_blocked
 from backend.api.features.oauth_registration import router as registration_router
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall
@@ -165,7 +171,17 @@ class OAuthApplicationPublicInfo(BaseModel):
     logo_url: Optional[str] = None
     scopes: list[str]
     self_registered: bool = Field(
-        description="The application registered itself; nobody has reviewed it"
+        description="The application registered or described itself; nobody has "
+        "reviewed it"
+    )
+    client_host: Optional[str] = Field(
+        default=None,
+        description="The host of a client identified by a metadata document, "
+        "whose URL is its client ID",
+    )
+    verified: bool = Field(
+        default=False,
+        description="client_host is one the instance lists as verified",
     )
 
 
@@ -206,14 +222,16 @@ async def get_oauth_app_info(
     - description: Application description (if provided)
     - scopes: List of scopes the application is allowed to request
     """
-    app = await get_oauth_application(client_id)
-    # A self-registered app stops with the setting, so the pages don't offer
-    # a sign-in that /authorize would refuse.
-    if (
-        not app
-        or not app.is_active
-        or (app.owner_id is None and not registration_enabled())
-    ):
+    try:
+        app = await _find_app(client_id)
+    except ClientMetadataError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"The application's metadata document can't be used: {e}",
+        ) from e
+    # An app with no owner stops with the setting that admits it, so the pages
+    # don't offer a sign-in that /authorize would refuse.
+    if not app or not app.is_active or open_client_refusal(app):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found",
@@ -233,7 +251,17 @@ async def get_oauth_app_info(
         logo_url=app.logo_url,
         scopes=[s.value for s in app.scopes],
         self_registered=app.owner_id is None,
+        client_host=(host := client_host(app)),
+        verified=bool(host and is_verified_client_host(host)),
     )
+
+
+async def _find_app(client_id: str) -> Optional[OAuthApplicationInfo]:
+    """The app a client ID names, through its metadata document when the ID
+    is one's URL."""
+    if is_metadata_document_client_id(client_id):
+        return await find_metadata_document_client(client_id)
+    return await get_oauth_application(client_id)
 
 
 # ============================================================================
@@ -287,7 +315,13 @@ class DenyAuthorizeRequest(BaseModel):
 async def _get_valid_authorization_app(
     client_id: str, redirect_uri: str
 ) -> OAuthApplicationInfo:
-    app = await get_oauth_application(client_id)
+    try:
+        app = await _find_app(client_id)
+    except ClientMetadataError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid OAuth client: {e}",
+        ) from e
     if not app or not app.is_active:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -416,14 +450,14 @@ async def authorize(
                 "Application is not authorized for all requested scopes. "
                 f"Allowed: {', '.join(s.value for s in app.scopes)}",
             )
-        # Self-registered clients stop with the setting that admits them, and get
-        # only what the MCP tools need now, which can be less than at registration.
-        if app.owner_id is None and not registration_enabled():
+        # An app with no owner stops with the setting that admits its kind, and
+        # gets only what the MCP tools need now, which can be less than before.
+        if refusal := open_client_refusal(app):
             return _error_redirect_url(
                 request.redirect_uri,
                 request.state,
                 "unauthorized_client",
-                "This server no longer accepts self-registered applications",
+                refusal.capitalize(),
             )
         if app.owner_id is None and (
             outside := {s.value for s in requested_scopes} - set(mcp_scopes())
@@ -466,6 +500,7 @@ async def authorize(
         params = {
             "code": auth_code.code,
             "state": request.state,
+            "iss": str(oauth_issuer()),
         }
         redirect_url = _redirect_url_with_params(request.redirect_uri, params)
 
@@ -519,6 +554,7 @@ def _error_redirect_url(
     params = {
         "error": error,
         "state": state,
+        "iss": str(oauth_issuer()),
     }
     if error_description:
         params["error_description"] = error_description
@@ -681,16 +717,16 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
     # Turning the setting off stops every self-registered client getting
     # codes and tokens, not only new registrations. An access token it already
     # holds works until it expires, within the hour.
-    if app.owner_id is None and not registration_enabled():
+    if refusal := open_client_refusal(app):
         raise _TokenError(
             status.HTTP_400_BAD_REQUEST,
             "unauthorized_client",
-            "unauthorized_client: this server no longer accepts "
-            "self-registered applications",
+            f"unauthorized_client: {refusal}",
         )
-    # Blocking a host cuts off the apps that send users there: no new access
-    # tokens, so the ones they hold run out within the hour.
-    if any(redirect_host_blocked(uri) for uri in app.redirect_uris):
+    # Blocking a host cuts off the apps that send users there, and a client
+    # identified by a document on it: no new access tokens, so the ones they
+    # hold run out within the hour.
+    if any(redirect_host_blocked(uri) for uri in [*app.redirect_uris, app.client_id]):
         raise _TokenError(
             status.HTTP_400_BAD_REQUEST,
             "unauthorized_client",

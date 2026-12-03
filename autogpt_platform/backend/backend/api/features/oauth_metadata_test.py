@@ -4,6 +4,7 @@ provider's endpoints using nothing but the URLs the documents give it."""
 from urllib.parse import urlparse
 
 import httpx
+import pytest
 from fastapi.routing import APIRoute
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
@@ -13,6 +14,8 @@ from starlette.routing import Match
 
 import backend.api.features.oauth
 from backend.api.external.v2.mcp_server import WELL_KNOWN_PROTECTED_RESOURCE_PATH
+from backend.api.features import oauth_client_metadata
+from backend.api.features.oauth_metadata import WELL_KNOWN_AUTHORIZATION_SERVER_PATH
 from backend.api.rest_api import app
 
 
@@ -40,6 +43,31 @@ async def test_the_resource_metadata_leads_to_the_authorization_server_metadata(
     assert _route_for("POST", urlparse(str(metadata.token_endpoint)).path) is (
         backend.api.features.oauth.token
     )
+
+
+@pytest.mark.parametrize("documents_on", [True, False])
+async def test_metadata_documents_are_advertised_once_enabled(
+    monkeypatch: pytest.MonkeyPatch, documents_on: bool
+):
+    """Claude uses a metadata document only when both members say so, and
+    every answer names the issuer either way (RFC 9207)."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        documents_on,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        metadata = (await client.get(WELL_KNOWN_AUTHORIZATION_SERVER_PATH)).json()
+
+    assert metadata.get("client_id_metadata_document_supported") is (
+        True if documents_on else None
+    )
+    assert ("none" in metadata["token_endpoint_auth_methods_supported"]) is (
+        documents_on
+    )
+    assert metadata["authorization_response_iss_parameter_supported"] is True
 
 
 def _route_for(method: str, path: str):
