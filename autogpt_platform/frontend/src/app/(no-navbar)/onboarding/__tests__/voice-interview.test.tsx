@@ -5285,3 +5285,184 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
     },
   );
 });
+
+describe("onboarding interview by voice: showing the person is heard", () => {
+  const ON_CALL = "You're on the call with Otto";
+
+  function listening() {
+    return screen.queryByTestId("call-listening");
+  }
+
+  // A fresh call gone live, past Otto's first turn: he spoke, then fell
+  // quiet past the pause he takes between phrases.
+  async function pastOttosFirstTurn() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<OnboardingPage />);
+    const { socket, room } = await liveRoomCall();
+    act(() => {
+      room.ottoJoins();
+      fakes.ottoSounds();
+    });
+    await passTime(100);
+    act(() => fakes.ottoFallsSilent());
+    await passTime(600);
+    return { socket, room };
+  }
+
+  it("shows Listening once the person has spoken for about 200 ms after Otto's first turn", async () => {
+    await pastOttosFirstTurn();
+    expect(listening()).toBeNull();
+
+    fakes.personSpeaks();
+    await passTime(250);
+
+    const line = listening();
+    expect(line?.textContent).toBe("Listening…");
+    expect(line?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("does not show Listening for a single knock", async () => {
+    await pastOttosFirstTurn();
+
+    fakes.personSpeaks(0.9);
+    await passTime(50);
+    fakes.personFallsSilent();
+    await passTime(500);
+
+    expect(listening()).toBeNull();
+  });
+
+  it("goes back to the usual line about a second after the person goes quiet", async () => {
+    await pastOttosFirstTurn();
+    fakes.personSpeaks();
+    await passTime(250);
+    expect(listening()).not.toBeNull();
+
+    fakes.personFallsSilent();
+    await passTime(700);
+    expect(listening()).not.toBeNull();
+    await passTime(400);
+
+    expect(listening()).toBeNull();
+    expect(screen.getByTestId("call-status").className).not.toContain(
+      "opacity-0",
+    );
+  });
+
+  it("never shows Listening while Otto's voice carries sound, nor in the 500 ms after", async () => {
+    await pastOttosFirstTurn();
+    fakes.personSpeaks();
+    await passTime(250);
+    expect(listening()).not.toBeNull();
+
+    act(() => fakes.ottoSounds());
+    await passTime(100);
+    expect(listening()).toBeNull();
+    await passTime(1_000);
+    expect(listening()).toBeNull();
+
+    act(() => fakes.ottoFallsSilent());
+    await passTime(450);
+    expect(listening()).toBeNull();
+    await passTime(400);
+
+    expect(listening()).not.toBeNull();
+  });
+
+  it("never shows Listening before Otto is first heard on a fresh call", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<OnboardingPage />);
+    const { room } = await liveRoomCall();
+    act(() => {
+      room.ottoJoins();
+    });
+
+    fakes.personSpeaks();
+    await passTime(2_000);
+
+    expect(listening()).toBeNull();
+    expect(screen.getByText(ON_CALL)).toBeDefined();
+  });
+
+  it("shows Listening at once on a call rejoined after a drop, before Otto speaks again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    keepTicket();
+    latestCall = liveRoomRecord();
+    callStates[CALL_ID] = [latestCall];
+    render(<OnboardingPage />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Rejoin" }));
+    const socket = await relaySocketAfter();
+    act(() => socket.accept());
+    act(() => socket.relay({ type: "resumed", gap_s: 4.1 }));
+    expect(await screen.findByText("Reconnected")).toBeDefined();
+
+    fakes.personSpeaks();
+    await passTime(250);
+
+    expect(listening()).not.toBeNull();
+  });
+
+  it("clears Listening the moment the person presses Hang up", async () => {
+    await pastOttosFirstTurn();
+    fakes.personSpeaks();
+    await passTime(250);
+    expect(listening()).not.toBeNull();
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Hang up" }));
+
+    expect(listening()).toBeNull();
+    expect(screen.getByText("Hanging up…")).toBeDefined();
+    await passTime(500);
+    expect(listening()).toBeNull();
+  });
+
+  it("keeps the status screen readers hear unchanged as Listening comes and goes", async () => {
+    await pastOttosFirstTurn();
+    const status = screen.getByText(ON_CALL);
+    expect(status.getAttribute("role")).toBe("status");
+    const changes: MutationRecord[] = [];
+    const observer = new MutationObserver((records) =>
+      changes.push(...records),
+    );
+    observer.observe(status, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+
+    fakes.personSpeaks();
+    await passTime(250);
+    const line = listening();
+    expect(line).not.toBeNull();
+    // Listening is drawn over the status, in the same cell, so the line
+    // keeps its height; it is hidden from screen readers and sits outside
+    // the status region.
+    expect(line?.getAttribute("aria-hidden")).toBe("true");
+    expect(line?.closest("[role=status]")).toBeNull();
+    const shown = screen.getByTestId("call-status");
+    expect(shown.contains(status)).toBe(true);
+    expect(line?.parentElement).toBe(shown.parentElement);
+    expect(shown.className).toContain("opacity-0");
+    expect(shown.className).toContain("col-start-1 row-start-1");
+    expect(line?.className).toContain("col-start-1 row-start-1");
+    fakes.personFallsSilent();
+    await passTime(1_200);
+    expect(listening()).toBeNull();
+    observer.disconnect();
+
+    expect(changes).toEqual([]);
+    expect(screen.getByText(ON_CALL)).toBe(status);
+    expect(screen.getByTestId("call-status").className).not.toContain(
+      "opacity-0",
+    );
+    expect(
+      screen
+        .getAllByRole("status")
+        .some((region) => region.textContent?.includes("Listening")),
+    ).toBe(false);
+  });
+});

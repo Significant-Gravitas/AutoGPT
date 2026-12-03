@@ -29,13 +29,18 @@ afterEach(() => {
 
 const OTTO = { kind: "audio", id: "otto-track" } as unknown as MediaStreamTrack;
 
-function callAudio() {
+function callAudio({ isOttoHeard = false } = {}) {
   const context = createCallContext();
   const microphone = fakeMediaStream();
-  const audio = createCallAudio(context, microphone);
+  const onHearing = vi.fn();
+  const audio = createCallAudio(context, microphone, {
+    isOttoHeard,
+    onHearing,
+  });
   return {
     audio,
     microphone,
+    onHearing,
     context: context as unknown as FakeAudioContext,
   };
 }
@@ -223,5 +228,163 @@ describe("the microphone check's reading", () => {
 
     expect(onLevel).not.toHaveBeenCalled();
     expect(onHeard).not.toHaveBeenCalled();
+  });
+});
+
+describe("hearing the person on a call", () => {
+  // A call past Otto's first turn: he spoke, then has been quiet past the
+  // pause he takes between phrases.
+  function pastOttosFirstTurn() {
+    vi.useFakeTimers();
+    const call = callAudio();
+    call.audio.listen(OTTO);
+    fakes.ottoSounds();
+    vi.advanceTimersByTime(100);
+    fakes.ottoFallsSilent();
+    vi.advanceTimersByTime(500);
+    return call;
+  }
+
+  it("hears the person once their microphone carries sound for about 200 ms", () => {
+    const { onHearing } = pastOttosFirstTurn();
+
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(150);
+    expect(onHearing).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(50);
+
+    expect(onHearing).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("says only when hearing starts and stops, not on every read", () => {
+    const { onHearing } = pastOttosFirstTurn();
+
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(3_000);
+    fakes.personFallsSilent();
+    vi.advanceTimersByTime(3_000);
+
+    expect(onHearing.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("does not take a single knock for the person", () => {
+    const { onHearing } = pastOttosFirstTurn();
+
+    for (let knock = 0; knock < 10; knock += 1) {
+      fakes.personSpeaks(0.9);
+      vi.advanceTimersByTime(50);
+      fakes.personFallsSilent();
+      vi.advanceTimersByTime(100);
+    }
+
+    expect(onHearing).not.toHaveBeenCalled();
+  });
+
+  it("stops hearing the person about a second after their microphone goes quiet", () => {
+    const { onHearing } = pastOttosFirstTurn();
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(200);
+
+    fakes.personFallsSilent();
+    vi.advanceTimersByTime(950);
+    expect(onHearing).toHaveBeenLastCalledWith(true);
+    vi.advanceTimersByTime(50);
+
+    expect(onHearing).toHaveBeenLastCalledWith(false);
+  });
+
+  it("keeps hearing the person through a pause shorter than a second", () => {
+    const { onHearing } = pastOttosFirstTurn();
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(200);
+
+    fakes.personFallsSilent();
+    vi.advanceTimersByTime(600);
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(100);
+
+    expect(onHearing.mock.calls).toEqual([[true]]);
+  });
+
+  it("never hears the person over Otto's voice, nor in the 500 ms after it", () => {
+    const { onHearing } = pastOttosFirstTurn();
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(200);
+    expect(onHearing).toHaveBeenLastCalledWith(true);
+
+    // Otto speaks over the person: they stop being heard at once.
+    fakes.ottoSounds();
+    vi.advanceTimersByTime(50);
+    expect(onHearing).toHaveBeenLastCalledWith(false);
+    vi.advanceTimersByTime(2_000);
+    expect(onHearing).toHaveBeenCalledTimes(2);
+
+    // The microphone's run starts over only once Otto has been quiet 500 ms.
+    fakes.ottoFallsSilent();
+    vi.advanceTimersByTime(650);
+    expect(onHearing).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(50);
+
+    expect(onHearing).toHaveBeenLastCalledWith(true);
+  });
+
+  it("does not hear the person before Otto's first sound on a fresh call", () => {
+    vi.useFakeTimers();
+    const { audio, onHearing } = callAudio();
+    audio.listen(OTTO);
+
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(5_000);
+
+    expect(onHearing).not.toHaveBeenCalled();
+  });
+
+  it("hears the person at once on a call rejoined past Otto's first turn", () => {
+    vi.useFakeTimers();
+    const { onHearing } = callAudio({ isOttoHeard: true });
+
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(200);
+
+    expect(onHearing).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("stops hearing the person the moment the microphone is muted, and reads it no more", () => {
+    const { audio, onHearing } = pastOttosFirstTurn();
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(200);
+
+    audio.mute();
+    expect(onHearing).toHaveBeenLastCalledWith(false);
+    vi.advanceTimersByTime(2_000);
+
+    expect(onHearing.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("stops hearing the person when the call's audio closes, and reads it no more", () => {
+    const { audio, onHearing } = pastOttosFirstTurn();
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(200);
+
+    audio.close();
+    expect(onHearing).toHaveBeenLastCalledWith(false);
+    fakes.personFallsSilent();
+    fakes.personSpeaks();
+    vi.advanceTimersByTime(2_000);
+
+    expect(onHearing.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("still tells of Otto's first sound after the microphone is muted", () => {
+    vi.useFakeTimers();
+    const { audio } = callAudio();
+    const onSound = vi.fn();
+    audio.listen(OTTO, onSound);
+
+    audio.mute();
+    fakes.ottoSounds();
+    vi.advanceTimersByTime(50);
+
+    expect(onSound).toHaveBeenCalledTimes(1);
   });
 });

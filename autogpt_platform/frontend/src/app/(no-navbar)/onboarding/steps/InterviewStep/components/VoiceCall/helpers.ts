@@ -318,6 +318,18 @@ export function callStatusCopy({
   }
 }
 
+// While the person is heard on a live call, the line under Otto shows that
+// he is listening, over any of the live call's lines but hanging up and
+// reconnecting.
+export function isListeningShown({
+  phase,
+  isHearing,
+  isHangingUp,
+  isAudioReconnecting,
+}: CallStatus & { isHearing: boolean }) {
+  return phase === "live" && isHearing && !isHangingUp && !isAudioReconnecting;
+}
+
 // --- Finishing a call -------------------------------------------------------
 
 export const FINISHING_LINES = [

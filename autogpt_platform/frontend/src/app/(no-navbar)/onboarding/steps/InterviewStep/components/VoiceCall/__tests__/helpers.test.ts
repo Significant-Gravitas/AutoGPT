@@ -11,6 +11,7 @@ import {
   ENDING_POLL_MS,
   ENDING_WINDOW_MS,
   endedCopy,
+  isListeningShown,
   isRelaySocketUrl,
   microphoneRefusalOf,
   parseRelayMessage,
@@ -485,6 +486,25 @@ describe("the call's copy", () => {
         isAudioReconnecting: false,
       }),
     ).toBeNull();
+  });
+
+  it("shows Otto listening only while the person is heard on a live call that is not hanging up or reconnecting", () => {
+    const heard = {
+      phase: "live" as const,
+      isWrappingUp: true,
+      wasResumed: true,
+      isHangingUp: false,
+      isAudioReconnecting: false,
+      isHearing: true,
+    };
+
+    expect(isListeningShown(heard)).toBe(true);
+    expect(isListeningShown({ ...heard, isHearing: false })).toBe(false);
+    expect(isListeningShown({ ...heard, isHangingUp: true })).toBe(false);
+    expect(isListeningShown({ ...heard, isAudioReconnecting: true })).toBe(
+      false,
+    );
+    expect(isListeningShown({ ...heard, phase: "reconnecting" })).toBe(false);
   });
 
   it("counts a call's length to a tenth of a second", () => {

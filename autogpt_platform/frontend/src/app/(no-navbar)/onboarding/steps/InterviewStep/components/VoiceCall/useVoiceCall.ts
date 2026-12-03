@@ -27,7 +27,6 @@ import {
   type StartFailure,
 } from "../../helpers";
 import {
-  type CallAudio,
   createCallAudio,
   createCallContext,
   createCallPlayer,
@@ -236,6 +235,8 @@ export function useVoiceCall(args: Args) {
   const [held, setHeld] = useState<HeldCall | null>(null);
   const [isLeaving, setIsLeaving] = useState(false);
   const [levels, setLevels] = useState<MediaStream | null>(null);
+  // The person's microphone carries sound while Otto is quiet.
+  const [isHearing, setIsHearing] = useState(false);
 
   useEffect(() => {
     const conn = connRef.current;
@@ -386,7 +387,7 @@ export function useVoiceCall(args: Args) {
       return;
     }
     call.microphone = microphoneSettingsOf(microphone);
-    attachAudio(createCallAudio(context, microphone));
+    attachAudio(context, microphone, { isOttoHeard: false });
     // A join LiveKit refuses, fails or takes too long over is a call that
     // never starts.
     const isInRoom = await callRoom.enterRoom(
@@ -605,7 +606,18 @@ export function useVoiceCall(args: Args) {
     setPhase("idle");
   }
 
-  function attachAudio(audio: CallAudio) {
+  // A rejoined call is past Otto's first turn, so the person may be heard
+  // on it at once. A call's audio stops being heard as it is muted or
+  // closed, and reads nothing after.
+  function attachAudio(
+    context: AudioContext,
+    microphone: MediaStream,
+    { isOttoHeard }: { isOttoHeard: boolean },
+  ) {
+    const audio = createCallAudio(context, microphone, {
+      isOttoHeard,
+      onHearing: setIsHearing,
+    });
     connRef.current.audio = audio;
     setLevels(audio.levels);
   }
@@ -1435,7 +1447,7 @@ export function useVoiceCall(args: Args) {
       closeContext(context);
       return;
     }
-    attachAudio(createCallAudio(context, microphone));
+    attachAudio(context, microphone, { isOttoHeard: true });
     const rejoined: OpenCall = {
       callId: kept.callId,
       relayUrl,
@@ -1549,6 +1561,7 @@ export function useVoiceCall(args: Args) {
     setIsFreshEnding(false);
     setFinishFailure(null);
     setLevels(null);
+    setIsHearing(false);
   }
 
   // Lets the page's own call go without telling the relay anything: a call
@@ -1611,6 +1624,9 @@ export function useVoiceCall(args: Args) {
       now - resumedAt < RESUMED_NOTICE_MS,
     isAudioReconnecting: callRoom.isAudioReconnecting,
     isHangingUp,
+    // The person is heard on a live call: their microphone carries sound
+    // while Otto is quiet.
+    isHearing: phase === "live" && isHearing,
     startFailure,
     ending,
     endReason,

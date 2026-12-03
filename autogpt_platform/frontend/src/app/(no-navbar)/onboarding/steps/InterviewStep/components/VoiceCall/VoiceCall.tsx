@@ -12,6 +12,7 @@ import { CallChoice } from "./components/CallChoice";
 import { CallEnded } from "./components/CallEnded";
 import { CallFinishing } from "./components/CallFinishing";
 import { CallInProgress } from "./components/CallInProgress";
+import { CallStatusLine } from "./components/CallStatusLine";
 import { MicCheck } from "./components/MicCheck";
 import { CoverageMeter } from "../Endings/components/CoverageMeter";
 import { PanelFailure } from "../Endings/components/PanelFailure";
@@ -22,6 +23,7 @@ import {
   callStatusCopy,
   finishingOf,
   isReturnedEnding,
+  isListeningShown,
   isOnCallPhase,
   isSettledEnding,
 } from "./helpers";
@@ -124,9 +126,10 @@ export function VoiceCall({ call, progress }: Props) {
         )}
 
         {status && (
-          <Text variant="body" tone="muted" role="status" align="center">
-            {status}
-          </Text>
+          <CallStatusLine
+            status={status}
+            isListening={isListeningShown(call)}
+          />
         )}
 
         {isOnCall && call.isHalfDuplex && (

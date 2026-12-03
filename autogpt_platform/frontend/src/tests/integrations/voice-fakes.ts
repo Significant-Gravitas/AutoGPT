@@ -344,8 +344,10 @@ export interface VoiceFakes {
   // The relay socket the page opened last.
   socket(): FakeWebSocket | undefined;
   contexts(): FakeAudioContext[];
-  // Otto's speech in the call's room carries sound from now on.
+  // Otto's speech in the call's room carries sound from now on, or silence
+  // again.
   ottoSounds(): void;
+  ottoFallsSilent(): void;
   // Resolves once the page next reads Otto's speech carrying sound, after it
   // has acted on what it heard.
   ottoSoundRead(): Promise<void>;
@@ -437,6 +439,9 @@ export function installVoiceFakes(): VoiceFakes {
     contexts: () => audioContexts,
     ottoSounds() {
       soundLevel = 0.2;
+    },
+    ottoFallsSilent() {
+      soundLevel = 0;
     },
     personSpeaks(level = 0.2) {
       microphoneLevel = level;

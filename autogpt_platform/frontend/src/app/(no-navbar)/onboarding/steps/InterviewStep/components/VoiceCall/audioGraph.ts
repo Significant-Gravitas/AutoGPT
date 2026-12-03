@@ -3,13 +3,19 @@
 // with. The room publishes the microphone and plays Otto through the player
 // (callRoom).
 
-// Otto's track counts as carrying sound once a sample in it reaches this
-// level (about -34 dBFS); it is read this often until it does.
+// A track counts as carrying sound once a sample in it reaches this level
+// (about -34 dBFS); the call's audio is read this often.
 const SOUND_LEVEL = 0.02;
 const SOUND_POLL_MS = 50;
 // The microphone hears the person once it carries sound on this many polls
 // in a row (about 200 ms), so a single click or knock does not count.
 const HEARD_POLLS = 4;
+// On a call the person stops being heard once the microphone has been quiet
+// this many polls (about 1 s). Otto pauses up to about 400 ms between
+// phrases, so the microphone is not read as the person until he has been
+// quiet this many polls (500 ms).
+const QUIET_POLLS = 20;
+const OTTO_QUIET_POLLS = 10;
 // The microphone's level meter: its steps, and the sample level that fills
 // it.
 export const LEVEL_STEPS = 5;
@@ -25,6 +31,30 @@ export interface CallAudio {
   mute(): void;
   // Releases the microphone and closes the context.
   close(): void;
+}
+
+interface CallHearing {
+  // Otto has been heard on this call already, as on a call rejoined after a
+  // drop. Until he has, the relay keeps the microphone closed, so the person
+  // is not heard before then.
+  isOttoHeard: boolean;
+  // When the person starts and stops being heard: their microphone carries
+  // sound while Otto's speech does not.
+  onHearing: (isHearing: boolean) => void;
+}
+
+// The loudest sample *node* carries, read off an analyser fed by it.
+function peakReader(context: AudioContext, node: AudioNode) {
+  const analyser = context.createAnalyser();
+  node.connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  return () => {
+    analyser.getFloatTimeDomainData(samples);
+    return samples.reduce(
+      (loudest, sample) => Math.max(loudest, Math.abs(sample)),
+      0,
+    );
+  };
 }
 
 // Browsers only let a page start audio from a gesture, so the context is made
@@ -77,16 +107,10 @@ export function watchMicrophone(
   { onLevel, onHeard }: MicrophoneWatch,
 ) {
   const source = context.createMediaStreamSource(microphone);
-  const analyser = context.createAnalyser();
-  source.connect(analyser);
-  const samples = new Float32Array(analyser.fftSize);
+  const readPeak = peakReader(context, source);
   let soundPolls = 0;
   const watch = setInterval(() => {
-    analyser.getFloatTimeDomainData(samples);
-    const peak = samples.reduce(
-      (loudest, sample) => Math.max(loudest, Math.abs(sample)),
-      0,
-    );
+    const peak = readPeak();
     onLevel(
       Math.min(LEVEL_STEPS, Math.round((peak / FULL_LEVEL) * LEVEL_STEPS)),
     );
@@ -121,37 +145,69 @@ function flagOf(value: unknown) {
   return typeof value === "boolean" ? value : null;
 }
 
+// The call's audio: the mix for the aura, and one reading of Otto's speech
+// and the person's microphone that says when Otto first carries sound and
+// when the person is heard.
 export function createCallAudio(
   context: AudioContext,
   microphone: MediaStream,
+  { isOttoHeard, onHearing }: CallHearing,
 ): CallAudio {
   const source = context.createMediaStreamSource(microphone);
   const mix = context.createMediaStreamDestination();
   source.connect(mix);
+  const readMicrophone = peakReader(context, source);
   const roomSources: MediaStreamAudioSourceNode[] = [];
-  const soundWatches = new Set<ReturnType<typeof setInterval>>();
+  const ottos: { readPeak: () => number; onSound?: () => void }[] = [];
   let isMicrophoneOpen = true;
   let isClosed = false;
+  let hasOttoSpoken = isOttoHeard;
+  let ottoQuietPolls = OTTO_QUIET_POLLS;
+  let soundPolls = 0;
+  let quietPolls = 0;
+  let isHearing = false;
+  const reading = setInterval(read, SOUND_POLL_MS);
+
+  function read() {
+    let isOttoSounding = false;
+    for (const otto of ottos) {
+      if (otto.readPeak() < SOUND_LEVEL) continue;
+      isOttoSounding = true;
+      const onSound = otto.onSound;
+      otto.onSound = undefined;
+      onSound?.();
+    }
+    if (!isMicrophoneOpen) return;
+    if (isOttoSounding) hasOttoSpoken = true;
+    ottoQuietPolls = isOttoSounding ? 0 : ottoQuietPolls + 1;
+    // Otto's own voice can reach the microphone, so it is not the person
+    // while he speaks or just after.
+    if (!hasOttoSpoken || ottoQuietPolls <= OTTO_QUIET_POLLS) {
+      soundPolls = 0;
+      hear(false);
+      return;
+    }
+    const isSounding = readMicrophone() >= SOUND_LEVEL;
+    soundPolls = isSounding ? soundPolls + 1 : 0;
+    quietPolls = isSounding ? 0 : quietPolls + 1;
+    if (soundPolls >= HEARD_POLLS) hear(true);
+    else if (quietPolls >= QUIET_POLLS) hear(false);
+  }
+
+  // Says only a change, so a reader re-renders only when the person starts
+  // or stops being heard.
+  function hear(isHeard: boolean) {
+    if (isHeard === isHearing) return;
+    isHearing = isHeard;
+    onHearing(isHeard);
+  }
 
   function mute() {
     if (!isMicrophoneOpen) return;
     isMicrophoneOpen = false;
     microphone.getTracks().forEach((track) => track.stop());
     source.disconnect();
-  }
-
-  function watchForSound(otto: AudioNode, onSound: () => void) {
-    const analyser = context.createAnalyser();
-    otto.connect(analyser);
-    const samples = new Float32Array(analyser.fftSize);
-    const watch = setInterval(() => {
-      analyser.getFloatTimeDomainData(samples);
-      if (!samples.some((sample) => Math.abs(sample) >= SOUND_LEVEL)) return;
-      clearInterval(watch);
-      soundWatches.delete(watch);
-      onSound();
-    }, SOUND_POLL_MS);
-    soundWatches.add(watch);
+    hear(false);
   }
 
   return {
@@ -161,15 +217,14 @@ export function createCallAudio(
       const otto = context.createMediaStreamSource(new MediaStream([track]));
       otto.connect(mix);
       roomSources.push(otto);
-      if (onSound) watchForSound(otto, onSound);
+      ottos.push({ readPeak: peakReader(context, otto), onSound });
     },
     mute,
     close() {
       if (isClosed) return;
       isClosed = true;
       mute();
-      soundWatches.forEach((watch) => clearInterval(watch));
-      soundWatches.clear();
+      clearInterval(reading);
       roomSources.forEach((otto) => otto.disconnect());
       void context.close().catch(() => undefined);
     },
