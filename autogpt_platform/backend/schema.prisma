@@ -1459,9 +1459,6 @@ model MobilePushDevice {
 
   // One phone, one account at a time: registering moves the token.
   expoPushToken String  @unique
-  // SHA-256 of the app's install id. Another account may take the token only
-  // from the same install while this row's session is still live.
-  installIdHash String
   platform      String // "ios" | "android"
   appVersion    String?
   showPreviews  Boolean @default(true)

@@ -32861,11 +32861,6 @@
             "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
             "title": "Expo Push Token"
           },
-          "install_id": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{32,128}$",
-            "title": "Install Id"
-          },
           "platform": {
             "type": "string",
             "enum": ["ios", "android"],
@@ -32885,7 +32880,7 @@
           }
         },
         "type": "object",
-        "required": ["expo_push_token", "install_id", "platform"],
+        "required": ["expo_push_token", "platform"],
         "title": "MobilePushDeviceRequest"
       },
       "ModelInfo": {

@@ -24,7 +24,6 @@ class PushUnsubscribeRequest(pydantic.BaseModel):
 
 class MobilePushDeviceRequest(pydantic.BaseModel):
     expo_push_token: ExpoPushToken
-    install_id: str = pydantic.Field(pattern=r"^[A-Za-z0-9_-]{32,128}$")
     platform: Literal["ios", "android"]
     app_version: str | None = pydantic.Field(default=None, max_length=64)
     show_previews: bool = True

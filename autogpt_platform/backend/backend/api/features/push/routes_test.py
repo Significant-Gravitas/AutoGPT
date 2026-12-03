@@ -7,7 +7,6 @@ import fastapi.testclient
 import pytest
 
 from backend.api.features.push.routes import router
-from backend.data.mobile_push_device import PushTokenInUseError
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -250,7 +249,6 @@ def test_subscribe_push_surfaces_cap_as_400(mocker):
 
 
 EXPO_TOKEN = "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"
-INSTALL_ID = "0123456789abcdef0123456789abcdef_-AZ"
 
 
 @pytest.fixture
@@ -279,7 +277,6 @@ def test_register_mobile_device(mocker, test_user_id, session_jwt, token):
         "/devices",
         json={
             "expo_push_token": token,
-            "install_id": INSTALL_ID,
             "platform": "ios",
             "app_version": "0.3.0",
             "show_previews": False,
@@ -291,7 +288,6 @@ def test_register_mobile_device(mocker, test_user_id, session_jwt, token):
         user_id=test_user_id,
         auth_session_id="test-session-id",
         expo_push_token=token,
-        install_id=INSTALL_ID,
         platform="ios",
         app_version="0.3.0",
         show_previews=False,
@@ -306,11 +302,7 @@ def test_register_mobile_device_defaults(mocker, test_user_id, session_jwt):
 
     response = client.post(
         "/devices",
-        json={
-            "expo_push_token": EXPO_TOKEN,
-            "platform": "android",
-            "install_id": INSTALL_ID,
-        },
+        json={"expo_push_token": EXPO_TOKEN, "platform": "android"},
     )
 
     assert response.status_code == 204
@@ -318,7 +310,6 @@ def test_register_mobile_device_defaults(mocker, test_user_id, session_jwt):
         user_id=test_user_id,
         auth_session_id="test-session-id",
         expo_push_token=EXPO_TOKEN,
-        install_id=INSTALL_ID,
         platform="android",
         app_version=None,
         show_previews=True,
@@ -328,32 +319,12 @@ def test_register_mobile_device_defaults(mocker, test_user_id, session_jwt):
 @pytest.mark.parametrize(
     "body",
     [
-        {"expo_push_token": "not-a-token", "platform": "ios", "install_id": INSTALL_ID},
-        {
-            "expo_push_token": "ExponentPushToken[short]",
-            "platform": "ios",
-            "install_id": INSTALL_ID,
-        },
-        {
-            "expo_push_token": "ExponentPushToken[has space here]",
-            "platform": "ios",
-            "install_id": INSTALL_ID,
-        },
-        {
-            "expo_push_token": "https://fcm.googleapis.com/fcm/send/x",
-            "platform": "ios",
-            "install_id": INSTALL_ID,
-        },
+        {"expo_push_token": "not-a-token", "platform": "ios"},
+        {"expo_push_token": "ExponentPushToken[short]", "platform": "ios"},
+        {"expo_push_token": "ExponentPushToken[has space here]", "platform": "ios"},
+        {"expo_push_token": "https://fcm.googleapis.com/fcm/send/x", "platform": "ios"},
         {"expo_push_token": EXPO_TOKEN, "platform": "web"},
-        {"platform": "ios", "install_id": INSTALL_ID},
-        {"expo_push_token": EXPO_TOKEN, "platform": "ios"},
-        {"expo_push_token": EXPO_TOKEN, "platform": "ios", "install_id": "short"},
-        {"expo_push_token": EXPO_TOKEN, "platform": "ios", "install_id": "x" * 129},
-        {
-            "expo_push_token": EXPO_TOKEN,
-            "platform": "ios",
-            "install_id": "has a space in it 0123456789abcdef",
-        },
+        {"platform": "ios"},
     ],
 )
 def test_register_mobile_device_rejects_bad_body(mocker, session_jwt, body):
@@ -377,37 +348,11 @@ def test_register_mobile_device_surfaces_value_error_as_400(mocker, session_jwt)
 
     response = client.post(
         "/devices",
-        json={
-            "expo_push_token": EXPO_TOKEN,
-            "platform": "ios",
-            "install_id": INSTALL_ID,
-        },
+        json={"expo_push_token": EXPO_TOKEN, "platform": "ios"},
     )
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Device limit of 10 per user reached"
-
-
-def test_register_mobile_device_answers_409_when_the_token_is_taken(
-    mocker, session_jwt
-):
-    mocker.patch(
-        "backend.api.features.push.routes.register_mobile_push_device",
-        new_callable=AsyncMock,
-        side_effect=PushTokenInUseError("taken"),
-    )
-
-    response = client.post(
-        "/devices",
-        json={
-            "expo_push_token": EXPO_TOKEN,
-            "platform": "ios",
-            "install_id": INSTALL_ID,
-        },
-    )
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == "This phone is registered to another account."
 
 
 def test_register_mobile_device_without_session_claim_is_401(mocker):
@@ -418,11 +363,7 @@ def test_register_mobile_device_without_session_claim_is_401(mocker):
 
     response = client.post(
         "/devices",
-        json={
-            "expo_push_token": EXPO_TOKEN,
-            "platform": "ios",
-            "install_id": INSTALL_ID,
-        },
+        json={"expo_push_token": EXPO_TOKEN, "platform": "ios"},
     )
 
     assert response.status_code == 401
@@ -458,14 +399,7 @@ def test_unregister_mobile_device_rejects_bad_token(mocker):
 @pytest.mark.parametrize(
     "method,body",
     [
-        (
-            "POST",
-            {
-                "expo_push_token": EXPO_TOKEN,
-                "platform": "ios",
-                "install_id": INSTALL_ID,
-            },
-        ),
+        ("POST", {"expo_push_token": EXPO_TOKEN, "platform": "ios"}),
         ("DELETE", {"expo_push_token": EXPO_TOKEN}),
     ],
 )

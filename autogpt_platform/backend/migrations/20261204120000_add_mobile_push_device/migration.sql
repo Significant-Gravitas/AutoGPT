@@ -9,7 +9,6 @@ CREATE TABLE "MobilePushDevice" (
     "userId" TEXT NOT NULL,
     "authSessionId" TEXT NOT NULL,
     "expoPushToken" TEXT NOT NULL,
-    "installIdHash" TEXT NOT NULL,
     "platform" TEXT NOT NULL,
     "appVersion" TEXT,
     "showPreviews" BOOLEAN NOT NULL DEFAULT true,
