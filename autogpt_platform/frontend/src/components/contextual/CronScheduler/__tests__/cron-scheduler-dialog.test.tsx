@@ -58,14 +58,25 @@ describe("CronExpressionDialog", () => {
   ])("reopening and saving preserves %s", async (expression, label) => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
-    render(
-      <CronExpressionDialog
-        open
-        setOpen={vi.fn()}
-        onSubmit={onSubmit}
-        defaultCronExpression={expression}
-      />,
-    );
+    const setOpen = vi.fn();
+    const props = { setOpen, onSubmit, defaultCronExpression: expression };
+    const { rerender } = render(<CronExpressionDialog {...props} open />);
+
+    if (!expression.startsWith("@every")) {
+      await user.click(await screen.findByRole("combobox"));
+      await user.click(await screen.findByRole("option", { name: "Custom" }));
+    }
+    const field = await screen.findByRole<HTMLInputElement>("spinbutton");
+    await user.clear(field);
+    await user.type(field, "17");
+    expect(field.value).toBe("17");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(setOpen).toHaveBeenCalledWith(false);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    rerender(<CronExpressionDialog {...props} open={false} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    rerender(<CronExpressionDialog {...props} open />);
     if (expression.startsWith("@every")) {
       expect(
         (await screen.findByRole<HTMLInputElement>("spinbutton")).value,

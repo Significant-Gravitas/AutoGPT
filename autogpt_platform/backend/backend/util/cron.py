@@ -10,6 +10,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 MAX_CRON_LENGTH = 200
+MINUTE_INTERVAL_ANCHOR = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # The rarest cron that fires at all (Feb 29 on one weekday) can go 40 years between runs.
 _MAX_CRON_FIRE_GAP = timedelta(days=50 * 366)
 # Unix cron counts its weekdays from Sunday (0, and 7 again); APScheduler from Monday.
@@ -31,7 +32,7 @@ def minute_interval_trigger(
     # A stable UTC anchor keeps the same phase across retries, edits and DST.
     return IntervalTrigger(
         minutes=int(match[1]),
-        start_date=datetime(1970, 1, 1, tzinfo=timezone.utc),
+        start_date=MINUTE_INTERVAL_ANCHOR,
         timezone=user_timezone,
     )
 

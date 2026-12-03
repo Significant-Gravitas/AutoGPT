@@ -465,7 +465,7 @@ curl -s -X POST "$AUTOGPT_API_URL/schedules" \
 }
 ```
 
-* `cron` takes the standard five fields: minute, hour, day of month, month, day of week. An invalid expression fails with `400`.
+* `cron` accepts either a five-field calendar expression (minute, hour, day of month, month, day of week) or a fixed interval of 1 to 60 minutes written as `@every Nm`, for example `@every 45m`. An invalid expression fails with `400`.
 * `timezone` is an IANA name. Without it, the schedule uses the account's time zone.
 * `graph_version` defaults to the active version.
 * `GET /schedules?graph_id=...` lists schedules and `DELETE /schedules/{schedule_id}` removes one. Each scheduled run shows up in `GET /runs` like any other run.
