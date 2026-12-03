@@ -99,7 +99,7 @@ Resources not listed here are not used by any use case. ‡ marks a call that th
 | `rest_server` | [Building and editing workflows in the builder](#building-and-editing-workflows-in-the-builder)<br>[Running a workflow](#running-a-workflow)<br>[Setting up a run schedule](#setting-up-a-run-schedule)<br>[Chatting with Otto](#chatting-with-otto)<br>[File upload with virus scanning](#file-upload-with-virus-scanning)<br>[Using Otto from chat platforms](#using-otto-from-chat-platforms)<br>[Linking a chat account](#linking-a-chat-account)<br>[Uploading images and videos for store listings](#uploading-images-and-videos-for-store-listings)<br>[Sign-up confirmation, password reset and other account emails](#sign-up-confirmation-password-reset-and-other-account-emails)<br>[Cancelling a run](#cancelling-a-run)<br>[Event notification emails](#event-notification-emails)<br>[Workflow runs started by integration webhooks](#workflow-runs-started-by-integration-webhooks) |
 | `executor` | [Running a workflow](#running-a-workflow)<br>[Scheduled workflow runs](#scheduled-workflow-runs)<br>[Cancelling a run](#cancelling-a-run)<br>[Workflow runs started by integration webhooks](#workflow-runs-started-by-integration-webhooks) |
 | `copilot_executor` | [Chatting with Otto](#chatting-with-otto)<br>[Using Otto from chat platforms](#using-otto-from-chat-platforms) |
-| `websocket_server` | [Live run updates in the browser](#live-run-updates-in-the-browser) |
+| `websocket_server` | [Live run updates in the browser](#live-run-updates-in-the-browser)<br>[Chatting with Otto](#chatting-with-otto) ‡ |
 | `database_manager` | [Running a workflow](#running-a-workflow)<br>[Live run updates in the browser](#live-run-updates-in-the-browser)<br>[Setting up a run schedule](#setting-up-a-run-schedule)<br>[Scheduled workflow runs](#scheduled-workflow-runs)<br>[Sending alert emails](#sending-alert-emails)<br>[Sending briefing emails](#sending-briefing-emails)<br>[Chatting with Otto](#chatting-with-otto)<br>[Using Otto from chat platforms](#using-otto-from-chat-platforms)<br>[Event notification emails](#event-notification-emails) |
 | `scheduler_server` | [Setting up a run schedule](#setting-up-a-run-schedule)<br>[Scheduled workflow runs](#scheduled-workflow-runs)<br>[Sending alert emails](#sending-alert-emails)<br>[Sending briefing emails](#sending-briefing-emails)<br>[Event notification emails](#event-notification-emails) ‡ |
 | `notification_server` | [Sending alert emails](#sending-alert-emails)<br>[Sending briefing emails](#sending-briefing-emails)<br>[Sign-up confirmation, password reset and other account emails](#sign-up-confirmation-password-reset-and-other-account-emails)<br>[Event notification emails](#event-notification-emails) |
@@ -300,7 +300,7 @@ T is how the use case starts. Numbers match the diagram.
 | 4 | `notification_server` → Postmark (email delivery) | Postmark | 443 |
 | 5 | `notification_server` → `redis-0`, `redis-1`, `redis-2` | Redis (send claims) | 17000, 17001, 17002 |
 
-- **T.** APScheduler interval job every 60 seconds (`flush_matured_alerts`): 43,200-44,640 a month.
+- **T.** APScheduler interval job every 60 seconds (`flush_matured_alerts`): 40,320-44,640 a month.
 - **1.** Reads due users, notification preferences and pending alerts or run results through RPC to `database_manager`.
 - **2.** `database_manager` reads PostgreSQL with Prisma and records what was sent.
 - **3.** Publishes per-user work (`notification.work`) and mail (`notification.user`) to the notifications exchange and consumes them itself.
@@ -331,7 +331,7 @@ T is how the use case starts. Numbers match the diagram.
 | 4 | `notification_server` → Postmark (email delivery) | Postmark | 443 |
 | 5 | `notification_server` → `redis-0`, `redis-1`, `redis-2` | Redis (send claims) | 17000, 17001, 17002 |
 
-- **T.** APScheduler cron job "30 * * * *" (`send_due_briefings`): 720-744 a month.
+- **T.** APScheduler cron job "30 * * * *" (`send_due_briefings`): 672-744 a month.
 - **1.** Reads due users, notification preferences and pending alerts or run results through RPC to `database_manager`.
 - **2.** `database_manager` reads PostgreSQL with Prisma and records what was sent.
 - **3.** Publishes per-user work (`notification.work`) and mail (`notification.user`) to the notifications exchange and consumes them itself.
