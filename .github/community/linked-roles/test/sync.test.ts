@@ -1,0 +1,226 @@
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+import { DAY, HOUR, MINUTE } from "../src/env";
+import { selectBatch, type LinkRow } from "../src/store";
+import { batchSize, runCron } from "../src/sync";
+import { allLinks, insertLink, makeWorld, resetDb, seedTiers, type World } from "./helpers";
+
+let world: World;
+
+beforeEach(async () => {
+  await resetDb();
+  await seedTiers();
+  world = await makeWorld();
+});
+
+async function linked(
+  discordId: string,
+  githubId: number,
+  counts: { opened: number; merged: number },
+  row: Partial<LinkRow> = {},
+  roles: string[] = [],
+): Promise<void> {
+  world.github.users.set(githubId, { login: `user${githubId}`, ...counts });
+  world.discord.members.set(discordId, { roles, pending: false });
+  await insertLink(
+    {
+      discord_id: discordId,
+      github_id: githubId,
+      github_login: `user${githubId}`,
+      opened_prs: counts.opened,
+      merged_prs: counts.merged,
+      ...row,
+    },
+    world.clock.now,
+  );
+}
+
+async function link(discordId: string): Promise<LinkRow | undefined> {
+  return (await allLinks()).find((row) => row.discord_id === discordId);
+}
+
+describe("tier changes", () => {
+  it("moves a member to a tier added as a row, with no code change", async () => {
+    await linked("d1", 201, { opened: 70, merged: 60 }, { applied_role_id: "role-merged-25" }, ["role-merged-25"]);
+
+    await env.DB.prepare(
+      "INSERT INTO tiers (role_id, name, min_opened, min_merged) VALUES ('role-merged-50', '50+ Merged PRs', 1, 50)",
+    ).run();
+    expect((await link("d1"))?.apply_due_at).toBe(0);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-50"]);
+    expect((await link("d1"))?.applied_role_id).toBe("role-merged-50");
+    expect(world.net.count("GET", /search\/issues/)).toBe(0);
+  });
+
+  it("moves holders of a deleted tier to the next tier down", async () => {
+    await linked("d1", 202, { opened: 12, merged: 12 }, { applied_role_id: "role-merged-10" }, ["role-merged-10"]);
+
+    await env.DB.prepare("DELETE FROM tiers WHERE role_id = 'role-merged-10'").run();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+  });
+
+  it("reconciles a member holding two tier roles to exactly one", async () => {
+    await linked(
+      "d1",
+      203,
+      { opened: 3, merged: 1 },
+      { applied_role_id: "role-merged", apply_due_at: 0 },
+      ["role-merged", "role-merged-10", "unrelated"],
+    );
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged", "unrelated"]);
+  });
+
+  it("gives no role to a member who hasn't accepted the rules, and keeps it due", async () => {
+    await linked("d1", 204, { opened: 2, merged: 1 }, { apply_due_at: 0 });
+    world.discord.members.set("d1", { roles: [], pending: true });
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual([]);
+    expect((await link("d1"))?.apply_due_at).toBe(world.clock.now + 4 * MINUTE);
+  });
+});
+
+describe("the batch", () => {
+  it("takes dirty rows, then due roles, then day-old counts, and stops at the batch size", async () => {
+    const now = world.clock.now;
+    await linked("stale-older", 301, { opened: 1, merged: 0 }, { synced_at: now - 3 * DAY });
+    await linked("stale-newer", 302, { opened: 1, merged: 0 }, { synced_at: now - 2 * DAY });
+    await linked("due", 303, { opened: 1, merged: 0 }, { apply_due_at: now - MINUTE });
+    await linked("due-later", 304, { opened: 1, merged: 0 }, { apply_due_at: now + MINUTE });
+    // Dirty rows go least recently synced first, so one that keeps failing
+    // doesn't hold up the rest.
+    await linked("dirty-synced-1h", 305, { opened: 1, merged: 0 }, { dirty_since: now - MINUTE, synced_at: now - HOUR });
+    await linked("dirty-synced-2h", 306, { opened: 1, merged: 0 }, { dirty_since: now, synced_at: now - 2 * HOUR });
+    await linked("fresh", 307, { opened: 1, merged: 0 });
+
+    const batch = await selectBatch(world.env, now, 4);
+    expect(batch.map((item) => [item.kind, item.row.discord_id])).toEqual([
+      ["dirty", "dirty-synced-2h"],
+      ["dirty", "dirty-synced-1h"],
+      ["due", "due"],
+      ["stale", "stale-older"],
+    ]);
+
+    const report = await runCron({ ...world.env, SYNC_BATCH_SIZE: "4" }, world.deps);
+    expect(report).toEqual({ members: 4, recounted: 3, applied: 4 });
+    expect((await link("stale-newer"))?.synced_at).toBe(now - 2 * DAY);
+    expect((await link("stale-older"))?.synced_at).toBe(now);
+  });
+
+  it("caps the batch at what fits in one run's requests", () => {
+    expect(batchSize({ ...world.env, SYNC_BATCH_SIZE: "50" })).toBe(6);
+    expect(batchSize({ ...world.env, SYNC_BATCH_SIZE: "nonsense" })).toBe(5);
+    expect(batchSize({ ...world.env, SYNC_BATCH_SIZE: "2" })).toBe(2);
+  });
+});
+
+describe("recounts", () => {
+  it("never lowers a stored count", async () => {
+    const now = world.clock.now;
+    await linked(
+      "d1",
+      401,
+      { opened: 30, merged: 26 },
+      { applied_role_id: "role-merged-25", synced_at: now - 2 * DAY },
+      ["role-merged-25"],
+    );
+    world.github.users.set(401, { login: "user401", opened: 3, merged: 2 });
+
+    await runCron(world.env, world.deps);
+
+    expect(await link("d1")).toMatchObject({ opened_prs: 30, merged_prs: 26, synced_at: now });
+    expect(world.discord.roles("d1")).toEqual(["role-merged-25"]);
+  });
+
+  it("keeps a member dirty until the new PR shows up in search", async () => {
+    const now = world.clock.now;
+    await linked("d1", 402, { opened: 1, merged: 0 }, { dirty_since: now, applied_role_id: "role-opened" }, [
+      "role-opened",
+    ]);
+
+    await runCron(world.env, world.deps);
+    expect((await link("d1"))?.dirty_since).toBe(now);
+
+    world.github.users.set(402, { login: "user402", opened: 1, merged: 1 });
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect((await link("d1"))?.dirty_since).toBeNull();
+    expect(world.discord.roles("d1")).toEqual(["role-merged"]);
+  });
+
+  it("drops a dirty mark after an hour even if the count never rises", async () => {
+    const now = world.clock.now;
+    await linked("d1", 403, { opened: 1, merged: 0 }, { dirty_since: now - HOUR - MINUTE });
+
+    await runCron(world.env, world.deps);
+
+    expect((await link("d1"))?.dirty_since).toBeNull();
+  });
+
+  it("follows a GitHub rename, and doesn't search the old login of a deleted account", async () => {
+    const now = world.clock.now;
+    await linked("renamed", 404, { opened: 1, merged: 0 }, { synced_at: now - 2 * DAY });
+    world.github.users.set(404, { login: "new-name", opened: 2, merged: 0 });
+    await linked("deleted", 405, { opened: 4, merged: 2 }, { synced_at: now - 2 * DAY });
+    world.github.users.delete(405);
+
+    await runCron(world.env, world.deps);
+
+    expect(await link("renamed")).toMatchObject({ github_login: "new-name", opened_prs: 2 });
+    expect(await link("deleted")).toMatchObject({ github_login: "user405", opened_prs: 4, merged_prs: 2, synced_at: now });
+    expect(world.net.calls.some((call) => decodeURIComponent(call.url).includes("author:user405"))).toBe(false);
+  });
+
+  it("retries someone outside the server every run for a day, then daily", async () => {
+    const now = world.clock.now;
+    await linked("ghost", 406, { opened: 1, merged: 0 }, { apply_due_at: 0, linked_at: now });
+    world.discord.members.delete("ghost");
+
+    await runCron(world.env, world.deps);
+    expect((await link("ghost"))?.apply_due_at).toBe(now + 4 * MINUTE);
+
+    world.clock.advance(DAY + MINUTE);
+    await env.DB.prepare("UPDATE links SET apply_due_at = 0, synced_at = ?").bind(world.clock.now).run();
+    await runCron(world.env, world.deps);
+    expect((await link("ghost"))?.apply_due_at).toBe(world.clock.now + DAY);
+  });
+});
+
+describe("the installation token", () => {
+  it("is re-minted only when less than ten minutes remain, and stored encrypted", async () => {
+    await runCron(world.env, world.deps);
+    expect(world.github.installationTokens).toHaveLength(1);
+
+    world.clock.advance(45 * MINUTE);
+    await runCron(world.env, world.deps);
+    expect(world.github.installationTokens).toHaveLength(1);
+
+    world.clock.advance(6 * MINUTE);
+    await runCron(world.env, world.deps);
+    expect(world.github.installationTokens).toHaveLength(2);
+
+    const stored = await env.DB.prepare("SELECT value_enc FROM app_tokens").first<{ value_enc: string }>();
+    expect(stored?.value_enc).toBeTruthy();
+    expect(stored?.value_enc).not.toContain("ghs-");
+  });
+
+  it("still sets due roles when GitHub is down", async () => {
+    await linked("d1", 501, { opened: 1, merged: 1 }, { apply_due_at: 0 });
+    await linked("d2", 502, { opened: 1, merged: 1 }, { synced_at: world.clock.now - 2 * DAY });
+    world.net.on("POST", /\/app\/installations\//, () => Response.json({ message: "down" }, { status: 503 }));
+
+    const report = await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged"]);
+    expect(report).toEqual({ members: 2, recounted: 0, applied: 1 });
+  });
+});
