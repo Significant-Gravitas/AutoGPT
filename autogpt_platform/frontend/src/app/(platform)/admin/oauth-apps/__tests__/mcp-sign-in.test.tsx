@@ -42,8 +42,12 @@ function card() {
 }
 
 const REGISTER = { name: "Register an app for MCP clients" };
-const NOT_PUBLISHED =
-  "this version of AutoGPT does not publish where its sign-in page and token endpoint are";
+const NO_BASE_URL =
+  "PLATFORM_BASE_URL is not set, so this deployment tells clients its MCP server is at https://platform.agpt.co/api/v2/mcp/";
+const REGISTER_THEMSELVES =
+  /^Clients that run on a person's own computer can register themselves to sign in/;
+const NEEDS_AN_APP =
+  /^A client that sends people back to a website can't register itself\./;
 
 describe("MCP sign-in card", () => {
   test("names the apps a client can sign in through and where clients connect", async () => {
@@ -58,13 +62,49 @@ describe("MCP sign-in card", () => {
     expect(
       within(card()).queryByText("They can still connect with an API key."),
     ).toBeNull();
+    expect(within(card()).queryByText(REGISTER_THEMSELVES)).toBeNull();
+  });
+
+  test("is ready with no app when clients may register themselves, and offers an app for the ones that can't", async () => {
+    serve({
+      mcp: {
+        ...NO_MCP_APP_CHECK,
+        self_registration: true,
+        problems: [],
+        notes: ["Claude Code (claude-code) is turned off"],
+      },
+    });
+
+    render(await OAuthAppsPage());
+
+    expect(await screen.findByText(REGISTER_THEMSELVES)).toBeDefined();
+    expect(within(card()).getByText("Ready")).toBeDefined();
+    expect(within(card()).getByText(NEEDS_AN_APP)).toBeDefined();
+    expect(
+      within(card()).getByText("Claude Code (claude-code) is turned off"),
+    ).toBeDefined();
+    expect(within(card()).getByRole("button", REGISTER)).toBeDefined();
+    expect(
+      within(card()).queryByText("They can still connect with an API key."),
+    ).toBeNull();
+  });
+
+  test("names both ways in when there is an app and clients may register themselves", async () => {
+    serve({ mcp: { ...READY_MCP_CHECK, self_registration: true } });
+
+    render(await OAuthAppsPage());
+
+    expect(await screen.findByText(REGISTER_THEMSELVES)).toBeDefined();
+    expect(within(card()).getByText("Claude Code (claude-code)")).toBeDefined();
+    expect(within(card()).queryByText(NEEDS_AN_APP)).toBeNull();
+    expect(within(card()).queryByRole("button", REGISTER)).toBeNull();
   });
 
   test("lists what stops sign-in, the nearest app and the permissions an app needs", async () => {
     serve({
       mcp: {
         ...NO_MCP_APP_CHECK,
-        problems: [NOT_PUBLISHED, NO_MCP_APP],
+        problems: [NO_BASE_URL, NO_MCP_APP],
         notes: ["Claude Code (claude-code) is turned off"],
       },
     });
@@ -72,9 +112,10 @@ describe("MCP sign-in card", () => {
     render(await OAuthAppsPage());
 
     expect(await screen.findByText(NO_MCP_APP)).toBeDefined();
-    expect(within(card()).getByText(NOT_PUBLISHED)).toBeDefined();
+    expect(within(card()).getByText(NO_BASE_URL)).toBeDefined();
     expect(within(card()).getByText("Can't sign in")).toBeDefined();
     expect(within(card()).queryByText("Ready")).toBeNull();
+    expect(within(card()).queryByText(NEEDS_AN_APP)).toBeNull();
     expect(
       within(card()).getByText("They can still connect with an API key."),
     ).toBeDefined();
@@ -93,11 +134,11 @@ describe("MCP sign-in card", () => {
   });
 
   test("keeps naming a ready app, without offering another, when only the deployment stops sign-in", async () => {
-    serve({ mcp: { ...READY_MCP_CHECK, problems: [NOT_PUBLISHED] } });
+    serve({ mcp: { ...READY_MCP_CHECK, problems: [NO_BASE_URL] } });
 
     render(await OAuthAppsPage());
 
-    expect(await screen.findByText(NOT_PUBLISHED)).toBeDefined();
+    expect(await screen.findByText(NO_BASE_URL)).toBeDefined();
     expect(within(card()).getByText("Can't sign in")).toBeDefined();
     expect(within(card()).getByText("Claude Code (claude-code)")).toBeDefined();
     expect(within(card()).queryByRole("button", REGISTER)).toBeNull();

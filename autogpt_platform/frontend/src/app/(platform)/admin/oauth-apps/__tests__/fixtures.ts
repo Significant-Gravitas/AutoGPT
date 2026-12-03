@@ -64,13 +64,14 @@ export const MCP_SERVER_URL = "https://backend.example.com/api/v2/mcp/";
 export const READY_MCP_CHECK: MCPSignInCheck = {
   server_url: MCP_SERVER_URL,
   scopes: ["READ_LIBRARY", "RUN_AGENT"],
+  self_registration: false,
   apps: [{ id: "mcp-app", name: "Claude Code", client_id: "claude-code" }],
   problems: [],
   notes: [],
 };
 
 export const NO_MCP_APP =
-  "no registered app that is turned on may ask for every permission the MCP server's tools need";
+  "no registered app that is turned on may ask for every permission the MCP server's tools need, and clients may not register themselves (OAUTH_DYNAMIC_CLIENT_REGISTRATION is off)";
 
 export const NO_MCP_APP_CHECK: MCPSignInCheck = {
   ...READY_MCP_CHECK,

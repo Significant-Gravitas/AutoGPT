@@ -71,7 +71,7 @@ async def create_oauth_app(
 ) -> RegisteredOAuthApp:
     """Register an app owned by ``owner_id``. A confidential app's secret is
     returned here and never again; a public app stores a random placeholder
-    (the columns can't be empty) and returns none. 409 for a taken client ID."""
+    nothing compares, and returns none. 409 for a taken client ID."""
     client_id = request.client_id or f"agpt_client_{secrets.token_urlsafe(16)}"
     secret = f"agpt_secret_{secrets.token_urlsafe(32)}"
     # Scrypt takes tens of milliseconds; keep it off the event loop.

@@ -131,7 +131,7 @@ class AdminOAuthApp(BaseModel):
     is_public: bool
     created_at: datetime
     updated_at: datetime
-    # None when the app has no owning user.
+    # None for a client that registered itself.
     owner_id: str | None
     owner_email: str | None
 

@@ -26,6 +26,7 @@ from prisma.models import (
 )
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.features import oauth_registration
 from backend.api.rest_api import app as rest_app
 from backend.data import db
 from backend.data.auth import oauth as oauth_data
@@ -645,3 +646,35 @@ async def test_the_mcp_check_lists_an_app_only_while_a_client_can_sign_in_throug
         data={"grantTypes": {"set": ["authorization_code"]}},
     )
     assert listing not in (await check())["apps"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_client_that_registered_itself_is_listed_with_no_owner_and_is_no_app_to_hand_out(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    name = f"Claude Code {uuid.uuid4().hex[:8]}"
+    registered = await oauth_data.register_public_client(
+        name=name,
+        redirect_uris=["http://127.0.0.1:8765/callback"],
+        grant_types=["authorization_code", "refresh_token"],
+        scopes=[APIKeyPermission(scope) for scope in mcp_scopes()],
+    )
+    try:
+        listed = (await api.get("/admin/apps", params={"search": name})).json()["apps"]
+        off = (await api.get("/admin/mcp")).json()
+        monkeypatch.setattr(
+            oauth_registration.settings.config,
+            "oauth_dynamic_client_registration",
+            True,
+        )
+        on = (await api.get("/admin/mcp")).json()
+    finally:
+        await OAuthApplication.prisma().delete(where={"id": registered.id})
+
+    assert [
+        (app["client_id"], app["owner_id"], app["owner_email"], app["is_public"])
+        for app in listed
+    ] == [(registered.client_id, None, None, True)]
+    assert (off["self_registration"], on["self_registration"]) == (False, True)
+    for check in (off, on):
+        assert registered.client_id not in [app["client_id"] for app in check["apps"]]

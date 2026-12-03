@@ -32678,6 +32678,11 @@
             "title": "Scopes",
             "description": "What a client asks for: every permission a tool can need."
           },
+          "self_registration": {
+            "type": "boolean",
+            "title": "Self Registration",
+            "description": "Whether a client on a person's own computer may register itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
+          },
           "apps": {
             "items": { "$ref": "#/components/schemas/MCPSignInApp" },
             "type": "array",
@@ -32698,7 +32703,7 @@
           }
         },
         "type": "object",
-        "required": ["server_url", "scopes"],
+        "required": ["server_url", "scopes", "self_registration"],
         "title": "MCPSignInCheck"
       },
       "MCPStoreTokenRequest": {

@@ -27,6 +27,7 @@ def _row(**changes) -> OAuthApplication:
         "id": "app-1",
         "createdAt": datetime(2026, 12, 1, tzinfo=UTC),
         "updatedAt": datetime(2026, 12, 1, tzinfo=UTC),
+        "lastUsedAt": datetime(2026, 12, 1, tzinfo=UTC),
         "name": "AutoGPT Local Executor",
         "description": None,
         "logoUrl": None,

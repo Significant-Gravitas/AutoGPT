@@ -35,6 +35,7 @@ describe("OAuth apps list", () => {
           is_public: true,
           is_active: false,
           scopes: ["CONNECT_LOCAL_EXECUTOR"],
+          owner_id: null,
           owner_email: null,
         }),
       ],
@@ -62,7 +63,11 @@ describe("OAuth apps list", () => {
     expect(
       within(desktop).getByRole("button", { name: "Turn on Desktop helper" }),
     ).toBeDefined();
-    expect(within(desktop).getByText(/^Owner: none/)).toBeDefined();
+    expect(
+      within(desktop).getByText(
+        "Owner: none, the client registered itself · Registered 4 Mar 2026",
+      ),
+    ).toBeDefined();
   });
 
   test("says when no app is registered", async () => {

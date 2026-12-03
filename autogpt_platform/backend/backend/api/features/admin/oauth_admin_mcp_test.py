@@ -3,18 +3,15 @@ rows handed in. ``oauth_admin_db_test.py`` reads them from a real Postgres."""
 
 from datetime import UTC, datetime
 
-import fastapi
 import pytest
 from prisma.enums import APIKeyPermission
 from prisma.models import OAuthApplication
 
 from .oauth_admin_mcp import (
-    AUTHORIZATION_SERVER_METADATA_PATH,
     GRANT_TYPES,
     MCPSignInApp,
     MCPSignInCheck,
     compare_mcp_sign_in,
-    publishes_sign_in_endpoints,
 )
 
 SERVER_URL = "https://backend.example.com/api/v2/mcp/"
@@ -26,13 +23,8 @@ SCOPES = [
 ]
 NO_APP = (
     "no registered app that is turned on may ask for every permission the "
-    "MCP server's tools need"
-)
-NOT_PUBLISHED = (
-    "this version of AutoGPT does not publish where its sign-in page and "
-    "token endpoint are (/.well-known/oauth-authorization-server), which a "
-    "client reads before it starts a sign-in; no setting on this deployment "
-    "changes that"
+    "MCP server's tools need, and clients may not register themselves "
+    "(OAUTH_DYNAMIC_CLIENT_REGISTRATION is off)"
 )
 
 
@@ -41,6 +33,7 @@ def _row(**changes) -> OAuthApplication:
         "id": "app-1",
         "createdAt": datetime(2026, 12, 3, tzinfo=UTC),
         "updatedAt": datetime(2026, 12, 3, tzinfo=UTC),
+        "lastUsedAt": datetime(2026, 12, 3, tzinfo=UTC),
         "name": "Claude Code",
         "description": None,
         "logoUrl": None,
@@ -61,7 +54,7 @@ def _check(**changes) -> MCPSignInCheck:
     told = {
         "server_url": SERVER_URL,
         "base_url_is_set": True,
-        "endpoints_published": True,
+        "self_registration": False,
         "scopes": SCOPES,
         "usable": [],
         "near": [],
@@ -69,10 +62,11 @@ def _check(**changes) -> MCPSignInCheck:
     return compare_mcp_sign_in(**(told | changes))
 
 
-def test_a_usable_app_on_a_deployment_that_publishes_its_endpoints_is_ready():
+def test_a_usable_app_is_all_a_client_needs():
     assert _check(usable=[_row()]) == MCPSignInCheck(
         server_url=SERVER_URL,
         scopes=SCOPES,
+        self_registration=False,
         apps=[MCPSignInApp(id="app-1", name="Claude Code", client_id="claude-code")],
     )
 
@@ -137,37 +131,32 @@ def test_an_unset_base_url_is_a_problem_naming_the_address_clients_are_told():
     ]
 
 
-def test_unpublished_endpoints_stop_a_client_even_with_a_usable_app():
-    check = _check(endpoints_published=False, usable=[_row()])
-
-    assert check.problems == [NOT_PUBLISHED]
-    assert [app.client_id for app in check.apps] == ["claude-code"]
-
-
 def test_every_problem_is_reported_together():
-    check = _check(base_url_is_set=False, endpoints_published=False)
+    check = _check(base_url_is_set=False)
 
     assert check.problems == [
         f"PLATFORM_BASE_URL is not set, so this deployment tells clients its "
         f"MCP server is at {SERVER_URL}",
-        NOT_PUBLISHED,
         NO_APP,
     ]
 
 
-@pytest.mark.parametrize(
-    "path, method, published",
-    [
-        (AUTHORIZATION_SERVER_METADATA_PATH, "GET", True),
-        (AUTHORIZATION_SERVER_METADATA_PATH, "POST", False),
-        (f"/api{AUTHORIZATION_SERVER_METADATA_PATH}", "GET", False),
-        ("/.well-known/oauth-protected-resource/api/v2/mcp", "GET", False),
-    ],
-)
-def test_endpoints_are_published_only_by_a_get_route_at_the_discovery_path(
-    path: str, method: str, published: bool
-):
-    app = fastapi.FastAPI()
-    app.add_api_route(path, lambda: {}, methods=[method])
+def test_clients_that_may_register_themselves_need_no_app():
+    lacks_one = _row(scopes=SCOPES[:3])
 
-    assert publishes_sign_in_endpoints(app) is published
+    check = _check(self_registration=True, near=[lacks_one])
+
+    assert check.self_registration
+    assert check.problems == []
+    assert check.apps == []
+    # Still named: a client that can't register itself needs an app.
+    assert check.notes == ["Claude Code (claude-code) may not ask for WRITE_LIBRARY"]
+
+
+def test_registering_themselves_does_not_make_up_for_an_unset_base_url():
+    check = _check(self_registration=True, base_url_is_set=False)
+
+    assert check.problems == [
+        "PLATFORM_BASE_URL is not set, so this deployment tells clients its "
+        f"MCP server is at {SERVER_URL}"
+    ]

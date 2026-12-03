@@ -89,8 +89,8 @@ function AppDetails({ app }: { app: AdminOAuthApp }) {
         {app.client_id}
       </Text>
       <Text variant="small" tone="secondary">
-        Owner: {app.owner_email ?? "none"} · Registered{" "}
-        {format(app.created_at, "d MMM yyyy")}
+        Owner: {app.owner_email ?? "none, the client registered itself"} ·
+        Registered {format(app.created_at, "d MMM yyyy")}
       </Text>
       <ul aria-label="Scopes" className="flex flex-wrap gap-1">
         {app.scopes.map((scope) => (

@@ -17,7 +17,7 @@ from backend.api.features.local_executor.oauth_app import RegistrationCheck
 from backend.api.rest_api import app as rest_app
 from backend.util.exceptions import ConflictError, NotFoundError
 
-from .oauth_admin_mcp import AUTHORIZATION_SERVER_METADATA_PATH, MCPSignInCheck
+from .oauth_admin_mcp import MCPSignInCheck
 from .oauth_admin_models import RegisteredOAuthApp
 from .oauth_admin_routes import router
 
@@ -132,37 +132,30 @@ def test_registering_the_executor_makes_the_admin_its_owner(
     ensure.assert_awaited_once_with(admin_user_id)
 
 
-@pytest.mark.parametrize("published", [False, True])
-def test_the_mcp_check_is_told_whether_the_app_serving_it_publishes_its_endpoints(
-    published: bool, mock_jwt_admin, mocker: pytest_mock.MockerFixture
+def test_the_mcp_check_is_sent_as_it_was_reported(
+    mocker: pytest_mock.MockerFixture,
 ) -> None:
-    deployment = fastapi.FastAPI()
-    deployment.include_router(router)
-    deployment.dependency_overrides[get_jwt_payload] = mock_jwt_admin["get_jwt_payload"]
-    if published:
-        deployment.add_api_route(
-            AUTHORIZATION_SERVER_METADATA_PATH, lambda: {}, methods=["GET"]
-        )
-    check = mocker.patch(
+    mocker.patch(
         f"{_MOCK_MODULE}.check_mcp_sign_in",
         new_callable=AsyncMock,
         return_value=MCPSignInCheck(
             server_url="https://backend.example.com/api/v2/mcp/",
             scopes=[APIKeyPermission.RUN_AGENT],
+            self_registration=True,
         ),
     )
 
-    response = fastapi.testclient.TestClient(deployment).get("/admin/mcp")
+    response = client.get("/admin/mcp")
 
     assert response.status_code == 200
     assert response.json() == {
         "server_url": "https://backend.example.com/api/v2/mcp/",
         "scopes": ["RUN_AGENT"],
+        "self_registration": True,
         "apps": [],
         "problems": [],
         "notes": [],
     }
-    check.assert_awaited_once_with(endpoints_published=published)
 
 
 @pytest.mark.parametrize(

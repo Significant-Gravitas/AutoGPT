@@ -5,13 +5,13 @@ import type { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPerm
 import type { MCPSignInCheck } from "@/app/api/__generated__/models/mCPSignInCheck";
 import { okData } from "@/app/api/helpers";
 import { Badge } from "@/components/atoms/Badge/Badge";
-import { Button } from "@/components/atoms/Button/Button";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import { toHttpError } from "../../helpers";
 import { CheckList } from "../CheckList";
+import { NeededApp } from "./components/NeededApp";
 
 interface Props {
   onRegister: (scopes: APIKeyPermission[]) => void;
@@ -68,7 +68,7 @@ export function McpSignInCard({ onRegister }: Props) {
         </Badge>
       </div>
       {canSignIn ? (
-        <ReadyBody check={check} />
+        <ReadyBody check={check} onRegister={onRegister} />
       ) : (
         <BlockedBody check={check} onRegister={onRegister} />
       )}
@@ -76,30 +76,45 @@ export function McpSignInCard({ onRegister }: Props) {
   );
 }
 
-function ReadyBody({ check }: { check: MCPSignInCheck }) {
-  return (
-    <div className="flex flex-col gap-3">
-      <CheckList
-        title="MCP clients can sign in to this deployment with OAuth, through:"
-        items={appNames(check)}
-      />
-      <Text variant="small" tone="secondary">
-        Give the client that app&apos;s client ID, and its secret if it has one.
-        The address the client listens on for its sign-in has to be one of the
-        app&apos;s redirect URIs.
-      </Text>
-    </div>
-  );
-}
-
-interface BlockedProps {
+interface BodyProps {
   check: MCPSignInCheck;
   onRegister: (scopes: APIKeyPermission[]) => void;
 }
 
-function BlockedBody({ check, onRegister }: BlockedProps) {
+function ReadyBody({ check, onRegister }: BodyProps) {
   const apps = appNames(check);
-  const notes = check.notes ?? [];
+
+  return (
+    <div className="flex flex-col gap-3">
+      {apps.length > 0 ? (
+        <>
+          <CheckList
+            title="MCP clients can sign in to this deployment with OAuth, through:"
+            items={apps}
+          />
+          <Text variant="small" tone="secondary">
+            Give the client that app&apos;s client ID, and its secret if it has
+            one. The address the client listens on for its sign-in has to be one
+            of the app&apos;s redirect URIs.
+          </Text>
+        </>
+      ) : null}
+      {check.self_registration ? (
+        <Text variant="body" tone="body">
+          Clients that run on a person&apos;s own computer can register
+          themselves to sign in, so they need no client ID
+          (OAUTH_DYNAMIC_CLIENT_REGISTRATION is on).
+        </Text>
+      ) : null}
+      {apps.length === 0 ? (
+        <NeededApp check={check} onRegister={onRegister} />
+      ) : null}
+    </div>
+  );
+}
+
+function BlockedBody({ check, onRegister }: BodyProps) {
+  const apps = appNames(check);
 
   return (
     <div className="flex flex-col gap-3">
@@ -110,13 +125,6 @@ function BlockedBody({ check, onRegister }: BlockedProps) {
       <Text variant="body" tone="body">
         They can still connect with an API key.
       </Text>
-      {notes.length > 0 ? (
-        <CheckList
-          title="The nearest app, and what stops it:"
-          items={notes}
-          tone="secondary"
-        />
-      ) : null}
       {apps.length > 0 ? (
         <CheckList
           title="Apps that are ready for them:"
@@ -124,38 +132,8 @@ function BlockedBody({ check, onRegister }: BlockedProps) {
           tone="secondary"
         />
       ) : (
-        <NeededApp scopes={check.scopes} onRegister={onRegister} />
+        <NeededApp check={check} onRegister={onRegister} />
       )}
-    </div>
-  );
-}
-
-interface NeededAppProps {
-  scopes: APIKeyPermission[];
-  onRegister: (scopes: APIKeyPermission[]) => void;
-}
-
-function NeededApp({ scopes, onRegister }: NeededAppProps) {
-  return (
-    <div className="flex flex-col items-start gap-2">
-      <Text variant="body" weight="medium" tone="body">
-        An app for MCP clients has to be allowed all of these permissions:
-      </Text>
-      <ul
-        aria-label="Permissions MCP clients ask for"
-        className="flex flex-wrap gap-1"
-      >
-        {scopes.map((scope) => (
-          <li key={scope}>
-            <Badge variant="outline" size="tiny-normal">
-              <span className="font-mono">{scope}</span>
-            </Badge>
-          </li>
-        ))}
-      </ul>
-      <Button variant="primary" size="small" onClick={() => onRegister(scopes)}>
-        Register an app for MCP clients
-      </Button>
     </div>
   );
 }

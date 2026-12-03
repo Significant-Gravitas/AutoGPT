@@ -1,28 +1,29 @@
 """Whether an MCP client can sign in to this deployment's MCP server with
 OAuth, as ``GET /api/oauth/admin/mcp`` reports it.
 
-A client reads where to sign in from the deployment itself, asks for every
-permission the server's tools can need, and signs in through a registered app
-whose client ID its user gave it. The check holds the deployment and its apps
-to that. It is admin-wide by design: the route is admin-gated, and nothing
-here filters by user.
+A client reads where to sign in from the deployment itself and asks for every
+permission the server's tools can need. It signs in through a registered app
+whose client ID its user gave it, or, where the deployment allows that, as a
+client it registered itself. The check holds the deployment and its apps to
+that. It is admin-wide by design: the route is admin-gated, and nothing here
+filters by user.
 """
 
 from prisma.enums import APIKeyPermission
 from prisma.models import OAuthApplication
+from prisma.types import OAuthApplicationWhereInput
 from pydantic import BaseModel, Field
-from starlette.applications import Starlette
-from starlette.routing import Match
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import protected_resource_metadata
+from backend.api.features.oauth_registration import registration_enabled
 from backend.util.settings import Settings
 
-# RFC 8414: the document a client reads the sign-in page and the token
-# endpoint from.
-AUTHORIZATION_SERVER_METADATA_PATH = "/.well-known/oauth-authorization-server"
 # A client signs in with the first and stays signed in with the second.
 GRANT_TYPES = ["authorization_code", "refresh_token"]
+# An app with no owner is one client's own registration: nobody hands its
+# client ID to another client, and it stops working with the setting.
+REGISTERED_BY_SOMEONE: OAuthApplicationWhereInput = {"ownerId": {"not": None}}
 MAX_APPS_LISTED = 20
 MAX_APPS_COMPARED = 100
 
@@ -42,6 +43,10 @@ class MCPSignInCheck(BaseModel):
     scopes: list[APIKeyPermission] = Field(
         description="What a client asks for: every permission a tool can need."
     )
+    self_registration: bool = Field(
+        description="Whether a client on a person's own computer may register "
+        "itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
+    )
     apps: list[MCPSignInApp] = Field(
         default_factory=list,
         description="Apps a client can sign in through, newest first.",
@@ -56,12 +61,13 @@ class MCPSignInCheck(BaseModel):
     )
 
 
-async def check_mcp_sign_in(endpoints_published: bool) -> MCPSignInCheck:
+async def check_mcp_sign_in() -> MCPSignInCheck:
     """Read what this deployment tells an MCP client and which of its apps a
     client can sign in through. Changes nothing."""
     scopes = [APIKeyPermission(scope) for scope in mcp_scopes()]
     usable = await OAuthApplication.prisma().find_many(
         where={
+            **REGISTERED_BY_SOMEONE,
             "isActive": True,
             "scopes": {"has_every": scopes},
             "grantTypes": {"has_every": GRANT_TYPES},
@@ -73,7 +79,7 @@ async def check_mcp_sign_in(endpoints_published: bool) -> MCPSignInCheck:
         []
         if usable
         else await OAuthApplication.prisma().find_many(
-            where={"scopes": {"has_some": scopes}},
+            where={**REGISTERED_BY_SOMEONE, "scopes": {"has_some": scopes}},
             order=[{"createdAt": "desc"}, {"id": "asc"}],
             take=MAX_APPS_COMPARED,
         )
@@ -81,38 +87,29 @@ async def check_mcp_sign_in(endpoints_published: bool) -> MCPSignInCheck:
     return compare_mcp_sign_in(
         server_url=f"{protected_resource_metadata().resource}/",
         base_url_is_set=bool(Settings().config.platform_base_url),
-        endpoints_published=endpoints_published,
+        self_registration=registration_enabled(),
         scopes=scopes,
         usable=usable,
         near=near,
     )
 
 
-def publishes_sign_in_endpoints(app: Starlette) -> bool:
-    """Whether the app answers RFC 8414 discovery. A client that finds no such
-    document has nowhere to send its user, whatever is registered."""
-    request = {
-        "type": "http",
-        "method": "GET",
-        "path": AUTHORIZATION_SERVER_METADATA_PATH,
-    }
-    return any(route.matches(request)[0] is Match.FULL for route in app.routes)
-
-
 def compare_mcp_sign_in(
     *,
     server_url: str,
     base_url_is_set: bool,
-    endpoints_published: bool,
+    self_registration: bool,
     scopes: list[APIKeyPermission],
     usable: list[OAuthApplication],
     near: list[OAuthApplication],
 ) -> MCPSignInCheck:
     """``usable`` are the apps a client can sign in through; ``near`` are apps
-    holding some of ``scopes``, read only when there is no usable one."""
+    holding some of ``scopes``, read only when there is no usable one. A
+    client that may register itself needs neither."""
     check = MCPSignInCheck(
         server_url=server_url,
         scopes=scopes,
+        self_registration=self_registration,
         apps=[
             MCPSignInApp(id=app.id, name=app.name, client_id=app.clientId)
             for app in usable
@@ -123,19 +120,14 @@ def compare_mcp_sign_in(
             "PLATFORM_BASE_URL is not set, so this deployment tells clients "
             f"its MCP server is at {server_url}"
         )
-    if not endpoints_published:
-        check.problems.append(
-            "this version of AutoGPT does not publish where its sign-in page "
-            f"and token endpoint are ({AUTHORIZATION_SERVER_METADATA_PATH}), "
-            "which a client reads before it starts a sign-in; no setting on "
-            "this deployment changes that"
-        )
     if usable:
         return check
-    check.problems.append(
-        "no registered app that is turned on may ask for every permission the "
-        "MCP server's tools need"
-    )
+    if not self_registration:
+        check.problems.append(
+            "no registered app that is turned on may ask for every permission "
+            "the MCP server's tools need, and clients may not register "
+            "themselves (OAUTH_DYNAMIC_CLIENT_REGISTRATION is off)"
+        )
     nearest = _nearest(near, scopes)
     if nearest:
         check.notes.append(
