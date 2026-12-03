@@ -182,8 +182,9 @@ def block_replacement(block_id: Any, model: Any, offered: set[str]) -> str | Non
     *model*, a value that list no longer offers: what the block's model enum
     reads a saved retired value as (Stagehand's ``_RETIRED_MODELS``, Code
     Generation's ``RETIRED_CODEX_MODELS``). None when the block reads it as
-    nothing it offers, or its model field is the shared ``LLMModel``, whose
-    retired values the catalog's fallbacks cover."""
+    nothing it offers, in its own or the catalog's spelling, or its model
+    field is the shared ``LLMModel``, whose retired values the catalog's
+    fallbacks cover."""
     if not isinstance(block_id, str) or not isinstance(model, str) or model in offered:
         return None
     block = get_block(block_id)
@@ -195,11 +196,16 @@ def block_replacement(block_id: Any, model: Any, offered: set[str]) -> str | Non
         or model_type is LLMModel
     ):
         return None
-    try:
-        runs = model_type(model).value
-    except ValueError:
-        return None
-    return runs if runs in offered and not is_switched_off(runs) else None
+    # The catalog's spelling too, so a provider-prefixed one resolves.
+    named = llm_model_named(model)
+    for spelling in dict.fromkeys([model, *([named.value] if named else [])]):
+        try:
+            runs = model_type(spelling).value
+        except ValueError:
+            continue
+        if runs in offered and not is_switched_off(runs):
+            return runs
+    return None
 
 
 def live_default(default: str, choices: Sequence[str]) -> str:

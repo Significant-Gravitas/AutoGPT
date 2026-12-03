@@ -137,6 +137,8 @@ def test_the_model_list_no_longer_offers_a_retired_model(retired: str):
     [
         (GPT_4_1, StagehandRecommendedLLMModel.GPT6_1_TERRA.value),
         (GPT_4_1_MINI, StagehandRecommendedLLMModel.GPT6_LUNA.value),
+        (f"openai/{GPT_4_1}", StagehandRecommendedLLMModel.GPT6_1_TERRA.value),
+        (f"openai/{GPT_4_1_MINI}", StagehandRecommendedLLMModel.GPT6_LUNA.value),
     ],
 )
 def test_otto_moves_a_stagehand_node_off_gpt_4_1_to_its_openai_replacement(
@@ -144,7 +146,8 @@ def test_otto_moves_a_stagehand_node_off_gpt_4_1_to_its_openai_replacement(
 ):
     """The fixer runs on every workflow Otto writes or edits. A model the
     list lacks would otherwise get the block's default, a Claude model the
-    node's OpenAI key can't run."""
+    node's OpenAI key can't run. Otto may write the provider-prefixed
+    spelling too."""
     from backend.copilot.tools.agent_generator.fixer import AgentFixer
 
     block = StagehandObserveBlock().get_info().model_dump()
@@ -159,7 +162,7 @@ def test_otto_moves_a_stagehand_node_off_gpt_4_1_to_its_openai_replacement(
     }
 
     fixed = AgentFixer().fix_ai_model_parameter(
-        agent, [block], saved_models={"stagehand": retired}
+        agent, [block], saved_models={"stagehand": retired.removeprefix("openai/")}
     )
 
     assert fixed["nodes"][0]["input_default"]["model"] == replacement
