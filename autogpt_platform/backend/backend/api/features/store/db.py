@@ -1677,28 +1677,7 @@ async def _record_submission_review(
         else:
             reactivated_id = await withdraw_store_version(tx, submission)
 
-        # With the version locked, the verdict applies only to the content the
-        # review read: an edit since then rolls the whole review back.
-        await lock_review_target(tx, submission.id)
-        if not await prisma.models.StoreListingVersion.prisma(tx).count(
-            where={
-                "id": submission.id,
-                "name": submission.name,
-                "subHeading": submission.subHeading,
-                "description": submission.description,
-                "changesSummary": submission.changesSummary,
-                "instructions": submission.instructions,
-                "categories": {"equals": submission.categories},
-                "imageUrls": {"equals": submission.imageUrls},
-                "videoUrl": submission.videoUrl,
-                "agentOutputDemoUrl": submission.agentOutputDemoUrl,
-                "recommendedScheduleCron": submission.recommendedScheduleCron,
-            }
-        ):
-            raise ConflictError(
-                "This submission changed during review. "
-                "Refresh the listing before reviewing it."
-            )
+        await _ensure_reviewed_content_unchanged(tx, submission)
 
         reviewed_submission = await prisma.models.StoreListingVersion.prisma(tx).update(
             where={"id": submission.id},
@@ -1720,6 +1699,33 @@ async def _record_submission_review(
                 f"Failed to update store listing version {submission.id}"
             )
     return reviewed_submission, reactivated_id
+
+
+async def _ensure_reviewed_content_unchanged(
+    tx: prisma.Prisma, submission: prisma.models.StoreListingVersion
+) -> None:
+    # With the version locked, the verdict applies only to the content the
+    # review read: an edit since then rolls the whole review back.
+    await lock_review_target(tx, submission.id)
+    if not await prisma.models.StoreListingVersion.prisma(tx).count(
+        where={
+            "id": submission.id,
+            "name": submission.name,
+            "subHeading": submission.subHeading,
+            "description": submission.description,
+            "changesSummary": submission.changesSummary,
+            "instructions": submission.instructions,
+            "categories": {"equals": submission.categories},
+            "imageUrls": {"equals": submission.imageUrls},
+            "videoUrl": submission.videoUrl,
+            "agentOutputDemoUrl": submission.agentOutputDemoUrl,
+            "recommendedScheduleCron": submission.recommendedScheduleCron,
+        }
+    ):
+        raise ConflictError(
+            "This submission changed during review. "
+            "Refresh the listing before reviewing it."
+        )
 
 
 async def _approve_direct_submission(

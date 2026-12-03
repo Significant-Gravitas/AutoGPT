@@ -51,7 +51,7 @@ it.each(["Approve", "Reject"] as const)(
       { wrapper: TooltipProvider },
     );
 
-    await user.click(screen.getByRole("button", { name: action, exact: true }));
+    await user.click(screen.getByRole("button", { name: action }));
     const dialog = within(await screen.findByRole("dialog"));
     if (action === "Reject") {
       await user.type(
@@ -59,7 +59,7 @@ it.each(["Approve", "Reject"] as const)(
         "Please revise",
       );
     }
-    await user.click(dialog.getByRole("button", { name: action, exact: true }));
+    await user.click(dialog.getByRole("button", { name: action }));
 
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(
