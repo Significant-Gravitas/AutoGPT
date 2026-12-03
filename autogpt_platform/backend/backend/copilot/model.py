@@ -24,7 +24,13 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr
 
-from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
+from backend.data.db_accessors import (
+    chat_db,
+    chat_db_is_local,
+    experts_db,
+    library_db,
+    orgs_db,
+)
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
 from backend.util import json
@@ -1948,6 +1954,31 @@ def _client_session_in_scope(
     if expert_id is not None:
         return True
     return session.organization_id == organization_id and session.team_id == team_id
+
+
+async def resolve_session_tenancy(
+    session: ChatSessionInfo,
+    fallback_organization_id: str | None = None,
+    fallback_team_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """The organization and team a turn in *session* acts in.
+
+    A chat anchors its turns to the organization and team it holds, but only
+    while its owner still belongs to them; otherwise the owner's default, as a
+    scheduled turn and a run do. Membership alone decides, as for a scheduled
+    turn: a role term here would pre-empt which roles may run work. An expert
+    session is re-derived from its expert every turn, and an untagged session
+    follows the caller's context.
+    """
+    if session.expert_id is not None:
+        return session.organization_id, session.team_id
+    if not session.organization_id:
+        return fallback_organization_id, fallback_team_id
+    if await orgs_db().is_active_member(
+        session.user_id, session.organization_id, session.team_id
+    ):
+        return session.organization_id, session.team_id
+    return await orgs_db().resolve_default_tenancy(session.user_id)
 
 
 async def get_or_create_builder_session(

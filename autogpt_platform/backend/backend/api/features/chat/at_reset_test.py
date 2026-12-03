@@ -78,6 +78,18 @@ def session(mocker: pytest_mock.MockerFixture) -> MagicMock:
     return chat
 
 
+@pytest.fixture(autouse=True)
+def orgs(mocker: pytest_mock.MockerFixture) -> MagicMock:
+    """The membership the chat's organization is kept by; a test that moves the
+    owner out flips ``is_active_member``."""
+    store = MagicMock(
+        is_active_member=AsyncMock(return_value=True),
+        resolve_default_tenancy=AsyncMock(return_value=("personal-org", None)),
+    )
+    mocker.patch("backend.copilot.model.orgs_db", return_value=store)
+    return store
+
+
 @pytest.fixture
 def run_at(mocker: pytest_mock.MockerFixture) -> AsyncMock:
     return mocker.patch.object(
@@ -138,6 +150,20 @@ def test_resume_at_reset(scheduler, session, run_at, test_user_id):
     # The listing shows a readable line; what fires is the note itself.
     assert job["message"] == as_model_prompt(RESUMED_AT_RESET_NOTE)
     assert (job["organization_id"], job["team_id"]) == ("org-1", "team-1")
+
+
+def test_a_resume_acts_in_the_default_org_once_its_owner_leaves_the_chats(
+    scheduler, session, run_at, orgs
+):
+    orgs.is_active_member.return_value = False
+
+    response = client.post(
+        f"/sessions/{SESSION}/at-reset", json={"kind": "resume", "message": "x"}
+    )
+
+    assert response.status_code == 200
+    job = scheduler.add_copilot_turn_schedule.await_args.kwargs
+    assert (job["organization_id"], job["team_id"]) == ("personal-org", None)
 
 
 def test_send_at_reset_keeps_the_users_message(scheduler, session, run_at):

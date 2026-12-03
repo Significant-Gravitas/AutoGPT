@@ -4013,6 +4013,10 @@ def _mock_stream_queue_internals(
         mock_session.id = "sess-1"
         mock_session.expert_id = None
         mock_session.archived_at = None
+        # The route anchors turn tenancy on the row, so an auto-created
+        # attribute would read as a real org; None takes the ctx fallback.
+        mock_session.organization_id = None
+        mock_session.team_id = None
         mocker.patch(
             "backend.api.features.chat.routes._validate_and_get_session",
             new_callable=AsyncMock,
