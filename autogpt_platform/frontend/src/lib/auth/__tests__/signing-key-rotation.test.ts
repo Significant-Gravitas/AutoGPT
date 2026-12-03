@@ -269,11 +269,12 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     await seedLegacyKey();
     const instance = await startThisRelease();
     const releaseLock = await lock.acquire();
+    const signing = instance.sign();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
       const token = await Promise.race([
-        instance.sign(),
+        signing,
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error("waited on the lock")),
@@ -285,8 +286,11 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     } finally {
       clearTimeout(timer);
       releaseLock();
+      // Drain the request and its rotation even when the guard won, so
+      // neither writes into the next test's database.
+      await signing.catch(() => undefined);
+      await instance.settle();
     }
-    await instance.settle();
     expect(rsaKeys(await instance.publishedKeys())).toHaveLength(1);
   });
 
