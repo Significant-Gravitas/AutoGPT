@@ -50,6 +50,7 @@ def test_a_redirect_uri_an_app_can_receive_is_safe(uri: str):
         "https://3405803783/callback",
         "https://203.0.28935/callback",
         "https://0xcb.0.113.7/callback",
+        "https://0xcb007107/callback",
         "https://203.000.113.007/callback",
         "https://[0:0:0:0:0:0:0:1]:9000/callback",
         "https://[::ffff:cb00:7107]/callback",

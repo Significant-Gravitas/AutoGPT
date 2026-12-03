@@ -196,22 +196,29 @@ describe("AuthorizePage", () => {
     expect(requested?.searchParams.get("redirect_uri")).toBe(REGISTERED);
   });
 
-  test("warns that a self-registered app is unreviewed and names where it sends the user", async () => {
-    openWith("http://localhost:8765/callback");
-    server.use(
-      getGetOauthGetOauthAppInfoMockHandler200({
-        name: "Totally Official",
-        scopes: ["IDENTITY"],
-        self_registered: true,
-      }),
-    );
+  test.each([
+    "http://localhost:8765/callback",
+    "https://localhost:8765/callback",
+  ])(
+    "warns that a self-registered app is unreviewed and sends the user back to this computer at %s",
+    async (redirect) => {
+      openWith(redirect);
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Totally Official",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+        }),
+      );
 
-    render(<AuthorizePage />);
+      render(<AuthorizePage />);
 
-    const notice = await screen.findByRole("alert");
-    expect(notice.textContent).toContain("hasn't reviewed this app");
-    expect(notice.textContent).toContain("localhost:8765");
-  });
+      const notice = await screen.findByRole("alert");
+      expect(notice.textContent).toContain("hasn't reviewed this app");
+      expect(notice.textContent).toContain("from an app on this computer");
+      expect(notice.textContent).toContain("localhost:8765");
+    },
+  );
 
   test.each([
     {
