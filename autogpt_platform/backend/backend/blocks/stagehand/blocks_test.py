@@ -166,3 +166,26 @@ def test_otto_moves_a_stagehand_node_off_gpt_4_1_to_its_openai_replacement(
     )
 
     assert fixed["nodes"][0]["input_default"]["model"] == replacement
+
+
+def test_otto_respells_a_prefixed_current_stagehand_model_without_a_move():
+    """``openai/gpt-6.1-terra`` is the offered model in another spelling, not
+    a retired one, so Otto is told of no switched-off model."""
+    from backend.copilot.tools.agent_generator.fixer import AgentFixer
+
+    block = StagehandObserveBlock().get_info().model_dump()
+    agent = {
+        "nodes": [
+            {
+                "id": "stagehand",
+                "block_id": block["id"],
+                "input_default": {"model": "openai/gpt-6.1-terra"},
+            }
+        ]
+    }
+    fixer = AgentFixer()
+
+    fixed = fixer.fix_ai_model_parameter(agent, [block])
+
+    assert fixed["nodes"][0]["input_default"]["model"] == "gpt-6.1-terra"
+    assert fixer.retired_models_replaced == []

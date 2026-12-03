@@ -196,8 +196,11 @@ def block_replacement(block_id: Any, model: Any, offered: set[str]) -> str | Non
         or model_type is LLMModel
     ):
         return None
-    # The catalog's spelling too, so a provider-prefixed one resolves.
     named = llm_model_named(model)
+    if named is not None and named.value in offered:
+        # Another spelling of a model the block offers: a respelling, not a move.
+        return None
+    # The catalog's spelling too, so a provider-prefixed one resolves.
     for spelling in dict.fromkeys([model, *([named.value] if named else [])]):
         try:
             runs = model_type(spelling).value
